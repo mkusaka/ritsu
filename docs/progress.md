@@ -1900,3 +1900,30 @@ cross-platform checks are separate gates.
 - Passed stable (756), Ohm (649), memory and runtime Loom (49 and 170),
   formatting, Clippy and rustdoc. The same two pathname cases still
   need the unrestricted CI host.
+
+### Admission, shared futures and Hyper task ownership
+
+- The Shared poll guard preserves the first panic across a second
+  destructor failure and marks the state before other observers resume.
+  Both regressions previously aborted in isolation. Eight source
+  mutations were rejected across Shared and FutureSet.
+- The vacancy projection passed 27 results and five negative controls.
+  [Admission measurements](../perf/spawn-wait.md) compare 168 batches
+  with a Tokio permit on a shared host. These are exploratory results.
+- Composed finite clone retries across both counters through upgrade
+  and rollback. The proof does not derive eventual success from CAS
+  failure. The weak clients passed 96 and 70 results.
+- Hyper now rejects exhausted task identities. Five Verus results
+  check the actual successor, reservation, publication and retirement
+  bodies and transfer a linear handle through both publication orders.
+  The mutex, atomic update, mutable lookup, scheduler and destructor
+  calls remain trusted. Both lost-handle and wrap mutations failed.
+- Before the stress suite integration, 758 stable, 650 Ohm and 219
+  Loom tests passed. Two pathname tests remained CI-only locally.
+- Both blocked pathname cases passed on the [Linux stable job](https://github.com/mkusaka/ritsu/actions/runs/52016815223/job/160832801454)
+  at 61a2c64f. After importing the stress suite, fixed three Clippy
+  pinning diagnostics. Passed 834 stable and 713 Ohm tests plus the
+  previously ignored broadcast release regression separately. Enabled
+  that regression by default. Thirteen ignored cases in the original
+  counts included two deliberate harness failures. The five new direct
+  coverage entries belong to the stress harness.

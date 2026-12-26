@@ -1,5 +1,5 @@
 //! Issues from the usability backlog in docs/plan.md that no other suite
-//! covers. Each test describes the wanted behavior and fails today. Remove
+//! covers. Each ignored test describes a known issue. Remove
 //! the attribute together with the backlog row.
 
 use ritsu::{
@@ -96,7 +96,6 @@ fn finished_lock_panics_when_polled_again() {
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Broadcast"]
 fn read_broadcast_values_are_released() {
     let ledger = ritsu_stress::Ledger::new();
     let (tx, mut rx) = channel::broadcast::channel(4);

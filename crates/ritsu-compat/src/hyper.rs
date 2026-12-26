@@ -19,6 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+include!("entry_steps.rs");
+macro_rules! native_entry {
+    ($($item:item)*) => { $($item)* };
+}
+entry_steps!(native_entry);
+
 const SCRATCH: usize = 8 * 1024;
 
 impl<T: PollRead + Unpin> Read for Compat<T> {
@@ -124,7 +130,7 @@ impl Timer for HyperTimer {
 /// still running, so keep a clone while connections are served. A task that
 /// holds a clone itself, such as an HTTP/2 connection, keeps the executor and
 /// its tasks alive until it finishes or the runtime stops. hyper cannot
-/// observe a rejected task. If the runtime is full or closed the future is
+/// observe a rejected task. If the runtime is full or closed, or task IDs are exhausted, the future is
 /// dropped, which closes its connection or stream, and
 /// [rejected](Self::rejected) grows by one.
 #[derive(Clone)]
@@ -181,8 +187,16 @@ where
     F::Output: Send,
 {
     fn execute(&self, future: F) {
-        let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
-        self.shared.tasks.lock().unwrap().insert(id, None);
+        // Reusing a live ID could drop its task under the registry lock.
+        let Ok(id) =
+            self.shared
+                .next
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, next_task_id)
+        else {
+            self.shared.rejected.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        reserve_task(&mut self.shared.tasks.lock().unwrap(), id);
         // The task must not own the executor, or it could never be dropped.
         let entry = Entry {
             id,
@@ -198,13 +212,7 @@ where
         };
         // The task may have finished and removed its entry already.
         let mut tasks = self.shared.tasks.lock().unwrap();
-        let finished = match tasks.get_mut(&id) {
-            Some(slot) => {
-                *slot = Some(task);
-                None
-            }
-            None => Some(task),
-        };
+        let finished = publish_task(tasks.get_mut(&id), task);
         drop(tasks);
         drop(finished);
     }
@@ -218,9 +226,28 @@ struct Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         if let Some(shared) = self.shared.upgrade() {
-            let task = shared.tasks.lock().unwrap().remove(&self.id);
+            let task = retire_task(&mut shared.tasks.lock().unwrap(), self.id);
             // Dropping the handle can call a waker. Do it without the lock.
             drop(task);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_ids_preserve_live_tasks() {
+        let runtime = ritsu::Runtime::new(1, 4).unwrap();
+        let executor = HyperExecutor::new(runtime.spawner());
+        executor.execute(std::future::pending::<()>());
+        executor.shared.next.store(u64::MAX - 1, Ordering::Relaxed);
+        executor.execute(std::future::pending::<()>());
+        executor.execute(async { panic!("exhausted submission must not run") });
+        executor.execute(async { panic!("IDs must not restart at zero") });
+        assert_eq!(executor.active(), 2);
+        assert_eq!(executor.rejected(), 2);
+        assert!(executor.shared.tasks.lock().unwrap().contains_key(&0));
     }
 }

@@ -297,7 +297,7 @@ fn subjects() -> Vec<Subject> {
         false,
         || {
             // Arrive and leave again.
-            let mut wait = Box::pin(barrier.wait());
+            let mut wait = std::pin::pin!(barrier.wait());
             let _ = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         },
         || async {
@@ -350,7 +350,7 @@ fn subjects() -> Vec<Subject> {
             cell.wait().await;
         },
         || {
-            let mut set = Box::pin(cell.set(1));
+            let mut set = std::pin::pin!(cell.set(1));
             let _ = set.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         },
     ));

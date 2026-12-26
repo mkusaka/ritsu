@@ -158,3 +158,17 @@ if "$verus" "$tmp/$model" --verify-root --verify-function advance_marker >"$tmp/
     exit 1
 fi
 echo 'Rejected entering without the sole queued marker.'
+
+# A task can finish before execute receives its handle.
+model=crates/ritsu-compat/proofs/entry.rs
+"$verus" "$model"
+sed 's|../src/entry_steps.rs|entry_steps.rs|' "$model" >"$tmp/entry.rs"
+for change in 's/None => Some(task)/None => None/' 's/{ None } else/{ Some(0) } else/'; do
+    sed "$change" crates/ritsu-compat/src/entry_steps.rs >"$tmp/entry_steps.rs"
+    if "$verus" "$tmp/entry.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo "Rejected Hyper registry mutation $change"
+done

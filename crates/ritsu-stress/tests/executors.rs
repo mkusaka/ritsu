@@ -284,7 +284,7 @@ fn ticket_executor_model() {
         }
         assert_eq!(executor.available(), capacity, "slots were lost");
         for (_, reply, plan, result, aborted) in tasks {
-            let mut reply = Box::pin(reply);
+            let mut reply = std::pin::pin!(reply);
             let mut context = std::task::Context::from_waker(Waker::noop());
             match std::future::Future::poll(reply.as_mut(), &mut context) {
                 Poll::Ready(Ok(value)) => assert_eq!(value.id, result),

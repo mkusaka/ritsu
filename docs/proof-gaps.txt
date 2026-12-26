@@ -1,6 +1,4 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
-direct  crates/ritsu-compat/src/hyper.rs drop
-direct  crates/ritsu-compat/src/hyper.rs execute
 direct  crates/ritsu-http/src/pool.rs update
 direct  crates/ritsu-http/src/serve.rs drop
 direct  crates/ritsu-http/src/server.rs collect
