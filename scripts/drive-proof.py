@@ -158,6 +158,61 @@ def check_visits(source):
         split(compact, re.sub(r'\s+', '', fragment))
 
 
+def project_park():
+    """Execute the ordered tail of an unsuccessful speculative lease in Verus."""
+    helpers = runpy.run_path(str(ROOT / 'scripts/observer-cuts.py'))
+    compact, body, exact = (helpers[k] for k in ('compact', 'body', 'exact'))
+    runtime = ROOT / 'crates/ritsu/src/runtime'
+    idle = compact((runtime / 'idle.rs').read_text())
+    seat = compact((runtime / 'seat.rs').read_text())
+    source = compact(SOURCE)
+    exact(idle, 'fn restore_token(', 'thread::current().unpark();')
+    exact(source, 'fn released(', 'lanes.vacancy.released();')
+    exact(seat, 'impl Drop for Lease', """
+        fn drop(&mut self) {
+            let (lane, index) = locate(self.position);
+            let bit = IndexQueue::release_mask(index);
+            let old = self.lanes[lane].free.fetch_or(bit, LEASE_RELEASE);
+            debug_assert_eq!(old & bit, 0);
+            released(&self.lanes);
+        }
+    """)
+    # A successful transfer may call user code too. It must either exit
+    # or leave the armed state before installing the transferred task.
+    split(body(source, 'fn drive('), compact("""
+        let Ok(job) = accept_claim(job, owner.0.closed()) else {break;};
+        if let Some(job) = job {
+            if armed {owner.0.idle.leave(); armed = false;}
+            if job.embedded() {assert!(executor.try_spawn_embedded(job));}
+            else {assert!(executor.try_spawn_inline(job));}
+        }}
+        if armed {
+            thread::park();
+            owner.0.idle.leave();
+            armed = false;
+            turns = 0;
+            warm = false;
+            continue;
+        }
+    """))
+    _, tail = split(body(source, 'fn steal('), compact("""
+        if let Some(ticket) = claim {
+            let mut task = source.take(restore(i, ticket));
+            task.transfer(lease);
+            Idle::published();
+            source.signal(false);
+            return Some(task);
+        }
+    """))
+    steps, rest = split(tail, '}}None')
+    if rest:
+        raise ValueError('unexpected operations after speculative probes')
+    steps = substitute(steps, 'drop(lease);', 'callback(&mut token,left);')
+    steps = substitute(steps, 'Idle::restore_token();', 'restore(&mut token);')
+    template = (SUPPORT / 'park_token.rs').read_text()
+    return substitute(template, '// FAILED_LEASE', steps)
+
+
 def project():
     check_tickets()
     check_visits(SOURCE)
@@ -185,7 +240,7 @@ def project():
     template = (SUPPORT / 'drive.rs').read_text()
     for key, val in [('CLOCK', clock), ('PREFERRED', preferred), ('FALLBACK', fallback), ('TICK', tick)]:
         template = substitute(template, '// ' + key, val)
-    return template
+    return template + '\n' + project_park()
 
 
 if __name__ == '__main__':
@@ -196,6 +251,8 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('callback(&mut token,left);restore(&mut token);',
+             'restore(&mut token);callback(&mut token,left);', 'ensures returned_token,'),
             ('pool_size > 1 && prefer_peer(', 'pool_size > 2 && prefer_peer(', 'let next=out.2;'),
             ('if full_scan {\n', 'if false {\n', '*final(remote_seen)=='),
         ]

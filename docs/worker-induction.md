@@ -366,3 +366,28 @@ thread may finish after the replacement begins. This complements
 `delayed_result_callbacks_cannot_poll_a_reused_tail_slot` in the
 ticket executor tests, where real one-shot callbacks are forwarded
 across several generations of one slot.
+
+## Callback order in the armed scan
+
+The core review found a concrete token consumer between the final scan
+and park. A thief can reserve a destination lease and lose the source
+race. Returning that unused lease may run arbitrary waiter code. The
+worker must restore its own token after the callback returns. A failed
+probe can therefore cost one extra rescan even when nobody was waiting.
+
+The order is checkable. `scripts/drive-proof.py` extracts the two
+production statements from the lost branch and substitutes an arbitrary
+post-callback token and the unpark contract, preserving order. The
+`park_token.rs` projection covers an arbitrary finite sequence of such
+losses. A preexisting token survives. Even with no earlier token, any
+loss leaves one. A negative control restores before the callback.
+The source check also covers the lease destructor, the restore target,
+and the successful admission branch leaving the armed state.
+
+The projection assumes a returning callback and the thread token
+contract. It excludes additional concurrent publications, which can
+only set the bit between these operations. It does not verify that
+every future callback site is included. The callback Loom cases in
+`crates/ritsu/loom/tests/atomic_pool.rs` add a blocking consumer and
+race closure or submission. The production stress test is
+`crates/ritsu/tests/worker_park.rs`.
