@@ -13,6 +13,13 @@ backend=Native ms=7200000 rounds=512 jobs=8192 files=12288 aborted_jobs=4096 can
 
 
 class Summary(unittest.TestCase):
+    def test_interrupted_marker_archive(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        check = runpy.run_path(str(root / "scripts/fault-report.py"))
+        records = (root / "perf/uring-recovery-1bc057b5.txt").read_text()
+        self.assertIn("7,946 six-lane waves", check["report"](records, 1800))
+        self.assertIn("15,892 recoveries", check["pressure_report"](records, 1800, True))
+
     def test_scheduler(self):
         self.assertIn("ticket-stealing", report(SAMPLE, 7200))
         atomic = SAMPLE.replace("ticket", "atomic")

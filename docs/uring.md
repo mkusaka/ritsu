@@ -922,3 +922,19 @@ interrupted enter before submitting the backup. Five scans trigger
 the replacement, one retries the unconsumed SQE, and at least one more
 must observe its CQE. The direct preflight checks the observed SQ depth
 and that a loan cannot return while the replacement is only queued.
+
+### Repeated recovery reports
+
+The [prefix client](../crates/ritsu/proofs/ring_prefix.rs) applies the
+shared slot reservation, settlement and refund operations to finite
+observations in status-lock order. Equal counts represent repeated
+scans. Late completions can reduce the count after exit. The callback
+can run at most once, only after normal exit with no live report. Owner
+unwind keeps the reservation even when a later scan reaches zero.
+
+The client stops before an increasing count, excess depth, repeated
+exit or the first recovery report after normal exit. Those constraints
+are premises about the owner and monitor. It does not prove that the
+mutex order has these properties or that the kernel will make progress.
+The [paired native run](soak.md#paired-recovery-with-interrupted-backup-submission)
+exercises both recovery modes. CI replays the archived summary records.

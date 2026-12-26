@@ -282,3 +282,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root
     exit 1
 fi
 echo 'Rejected enqueueing a new NOP while a replacement is still queued.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_prefix.rs --cfg forget_report_control --verify-root --verify-function prefix >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(refunded==(exited && remaining(report)==0))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected dropping the last live report on normal ring exit.'
