@@ -328,10 +328,17 @@ fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
     }
     Ok(())
 }
-fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
-    let fd = net::socket(domain, SocketType::STREAM, None)?;
+/// A nonblocking socket that is closed on exec. Writes to a closed peer
+/// return BrokenPipe without SIGPIPE, as with sockets created by std.
+pub(super) fn socket(domain: AddressFamily, kind: SocketType) -> io::Result<OwnedFd> {
+    let fd = net::socket(domain, kind, None)?;
     fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
+    net::sockopt::set_socket_nosigpipe(&fd, true)?;
     nonblocking(&fd)?;
+    Ok(fd)
+}
+fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
+    let fd = socket(domain, SocketType::STREAM)?;
     match net::connect(&fd, addr) {
         Ok(()) | Err(Errno::INPROGRESS) => Ok(fd),
         Err(e) => Err(e.into()),

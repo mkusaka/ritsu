@@ -98,6 +98,8 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
+/// Nonblocking TCP listener. Dropping it closes the socket.
+#[derive(Debug)]
 pub struct Listener(Async<TcpListener>);
 /// Nonblocking TCP connection. Dropping it closes the socket.
 #[derive(Debug)]
@@ -170,6 +172,7 @@ impl Stream {
 }
 
 /// Nonblocking UDP socket. One successful call consumes or emits one datagram.
+#[derive(Debug)]
 pub struct Datagram(Async<std::net::UdpSocket>);
 impl Datagram {
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
@@ -211,7 +214,9 @@ impl UnixStream {
     }
 }
 
+/// Local stream listener. Dropping it closes the socket and keeps its path.
 #[cfg(unix)]
+#[derive(Debug)]
 pub struct UnixListener(Async<std::os::unix::net::UnixListener>);
 #[cfg(unix)]
 impl UnixListener {
@@ -224,6 +229,15 @@ impl UnixListener {
     }
 }
 
+mod net;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod socket_builder;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use socket_builder::SocketBuilder;
+#[cfg(unix)]
+mod unix_datagram;
+#[cfg(unix)]
+pub use unix_datagram::UnixDatagram;
 mod split;
 pub use split::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, ReuniteError, WriteHalf};
 mod transfer;
@@ -372,6 +386,7 @@ byte_stream!(Stream);
 #[cfg(unix)]
 byte_stream!(UnixStream);
 impl Stream {
+    /// Disable or enable Nagle's algorithm.
     pub fn set_nodelay(&self, value: bool) -> io::Result<()> {
         self.0.get_ref().set_nodelay(value)
     }

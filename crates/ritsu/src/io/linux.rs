@@ -239,13 +239,13 @@ impl<T: AsFd> Async<T> {
         &self.reactor.failure
     }
 }
+/// A nonblocking socket that is closed on exec.
+pub(super) fn socket(domain: AddressFamily, kind: SocketType) -> io::Result<OwnedFd> {
+    let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+    Ok(net::socket_with(domain, kind, flags, None)?)
+}
 fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
-    let fd = net::socket_with(
-        domain,
-        SocketType::STREAM,
-        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-        None,
-    )?;
+    let fd = socket(domain, SocketType::STREAM)?;
     match net::connect(&fd, addr) {
         Ok(()) | Err(Errno::INPROGRESS) => Ok(fd),
         Err(e) => Err(e.into()),

@@ -844,3 +844,26 @@ closes after both halves are gone. `reunite` restores the stream without
 affecting either direction, for example before `close_gracefully`. Halves of
 different streams are returned in the error. Borrowed halves never shut down
 on drop.
+
+## Socket options
+
+| Need | API | Notes |
+| --- | --- | --- |
+| Reuse, IPv6-only, buffers and backlog before bind or connect | `SocketBuilder` with `listen`, `connect` or `datagram` | Linux and macOS. Listeners reuse addresses by default |
+| Buffer sizes on an open socket | `set_recv_buffer_size`, `set_send_buffer_size` | Linux and macOS. The kernel can clamp them. Linux reports double |
+| TTL, NODELAY | `set_ttl`, `set_nodelay` | TTL covers IPv4 only |
+| Keepalive, linger | `set_keepalive`, `set_linger` | Linux and macOS |
+| Look at data without consuming it | `Stream::peek`, `Datagram::peek_from` | The next read returns the same data |
+| Broadcast and multicast | `Datagram::set_broadcast`, `join_multicast_v4` and related calls | Bind with address reuse for several receivers per host |
+| Interoperate with std and other crates | `from_std`, `into_std`, AsFd, AsRawFd | The descriptor stays nonblocking |
+
+Zero linger resets the connection on close. A positive linger blocks the
+thread that drops the stream. Prefer `close_gracefully` for a bounded close.
+macOS stores linger in 10 ms ticks and rejects more than 327 seconds here.
+Linux rounds up to seconds.
+
+`UnixDatagram` sends packets by path, to a connected peer or over a pair. A
+full receiver queue makes senders wait. The kernel need not signal the sender
+when another socket's queue drains, and macOS reports the condition as ENOBUFS.
+A waiting send therefore also retries every 10 ms. This only costs work while a
+queue is full.

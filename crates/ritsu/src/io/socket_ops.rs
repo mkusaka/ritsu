@@ -23,7 +23,12 @@ impl Async<TcpStream> {
         } else {
             AddressFamily::INET6
         };
-        let stream = Self::new(connect(domain, &addr)?.into())?;
+        Self::established(connect(domain, &addr)?).await
+    }
+
+    /// Wait for a connection attempt that has already started.
+    pub(super) async fn established(fd: OwnedFd) -> io::Result<Self> {
+        let stream = Self::new(fd.into())?;
         stream.writable().await?;
         if let Some(e) = stream.get_ref().take_error()? {
             return Err(e);
