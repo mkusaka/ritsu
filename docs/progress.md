@@ -32,3 +32,7 @@ Next parallel work: track a unique queue obligation through cancellation and cle
 ## 2026-12-26 — CI checkout
 
 The first observed Actions run failed before setup because Git could not fetch the event object ID. Use the explicit event ref for checkout and cancel superseded runs on each ref. If a branch moves during startup, checkout may resolve its newer tip. Check the logged checkout revision before attributing a result to a specific commit.
+
+## 2026-12-26 — Worker and I/O integration
+
+Added bounded owner shards, remote join and cancellation, structured groups, a virtual clock, simulated completion ownership, TCP readiness, timers and a bounded blocking pool. Ran 27 Ritsu tests on stable including eight worker tests and five driver tests. Loopback and timeouts exercise real OS behavior. The virtual driver exercises both orders of cancellation and completion. No kernel completion backend is claimed.
