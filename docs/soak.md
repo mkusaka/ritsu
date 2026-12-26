@@ -185,3 +185,14 @@ outer batch timeout. Short CI uses it for the atomic scheduler run. The
 ticket-stealing control retains the original wait policy. Before this
 change [strict native tests on 8ba95144](https://github.com/mkusaka/ritsu/actions/runs/51980322900/job/160715055213)
 passed 54 cases, including the lost-completion timeout and actual drain.
+
+### Pooled ticket-stealing run
+
+[Native run on 4a52a898](https://github.com/mkusaka/ritsu/actions/runs/51967952548/job/160675998398)
+passed validation after 7,200,002 ms with 2,227,736 rounds, 35,643,776
+jobs, 17,821,888 aborts, 53,465,664 file operations and 17,713,287
+file cancellations. Descriptor endpoints were 7 and 7, sampled peak 8.
+RSS endpoints were 2,620 and 2,924 KiB. The post-warmup fit across
+8,666 samples was +3.05 KiB/hour. This measures ordinary pooled traffic
+and cannot establish leak freedom or bound recovery time. Subsequent
+workflow runs require a matching 3,000 ms native stall policy record.

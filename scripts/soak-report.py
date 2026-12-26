@@ -20,10 +20,13 @@ def number(field):
     return int(field.removeprefix("Some(").removesuffix(")"))
 
 
-def report(log, seconds, scheduler="ticket-stealing"):
+def report(log, seconds, scheduler="ticket-stealing", stall_ms=None):
     lines = log.splitlines()
     require(scheduler in ("atomic-stealing", "ticket-stealing"), "Unsupported scheduler")
     require(fields(lines, "scheduler") == {"scheduler": scheduler}, "Wrong scheduler")
+    if stall_ms is not None:
+        require(int(stall_ms) > 0 and fields(lines, "stall_ms") == {"stall_ms": str(stall_ms)},
+                "Wrong native stall timeout")
     row = fields(lines, "backend")
     trend = fields(lines, "post_warmup_samples")
     require(row.pop("backend") == "Native", "Native ring required")
@@ -43,6 +46,7 @@ def report(log, seconds, scheduler="ticket-stealing"):
 
 | Metric | Result |
 | --- | ---: |
+| Required stall timeout (ms) | {stall_ms if stall_ms is not None else 'unspecified'} |
 | Duration (ms) | {elapsed:,} |
 | Rounds | {rounds:,} |
 | Jobs | {values['jobs']:,} |

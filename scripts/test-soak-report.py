@@ -18,6 +18,13 @@ class Summary(unittest.TestCase):
         with self.assertRaises(ValueError):
             report(atomic, 7200)
 
+    def test_stall_policy(self):
+        bounded = SAMPLE + "stall_ms=3000\n"
+        self.assertIn("3000", report(bounded, 7200, stall_ms="3000"))
+        for log in (SAMPLE, bounded + "stall_ms=3000\n", bounded.replace("3000", "50")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                report(log, 7200, stall_ms=3000)
+
     def test_invalid_runs(self):
         for broken in (
             SAMPLE.replace("Native", "Blocking"),

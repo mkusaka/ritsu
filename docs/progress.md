@@ -921,3 +921,7 @@ Miri passed all three join tests including the failing case.
 The [copy comparison](io.md) retains cooperative checkpoints. A single
 slice borrow lowered short-write median latency, with a remaining gap
 against smol. The transfer progress check verified 21 items.
+
+The fourth [two-hour native run](soak.md#pooled-ticket-stealing-run)
+passed on 4a52a898. The endurance validator now rejects absent, duplicate
+and mismatched stall records when the workflow requires bounded waits.

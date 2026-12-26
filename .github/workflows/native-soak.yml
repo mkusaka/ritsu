@@ -30,6 +30,7 @@ jobs:
         env:
           RITSU_REQUIRE_URING: "1"
           SCHEDULER: ${{ inputs.scheduler || 'atomic-stealing' }}
+          RITSU_STALL_MS: "3000"
           RITSU_SOAK_SECONDS: "7200"
         shell: bash
         run: |
@@ -40,7 +41,7 @@ jobs:
             *) exit 2 ;;
           esac
           timeout 7500s target/release/examples/soak |& tee native-soak.log
-          python3 scripts/soak-report.py native-soak.log "$RITSU_SOAK_SECONDS" "$SCHEDULER" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/soak-report.py native-soak.log "$RITSU_SOAK_SECONDS" "$SCHEDULER" "$RITSU_STALL_MS" >> "$GITHUB_STEP_SUMMARY"
       - name: Recheck dropped completion recovery after endurance
         env:
           RITSU_REQUIRE_URING: "1"
