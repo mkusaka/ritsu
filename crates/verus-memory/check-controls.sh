@@ -2716,3 +2716,15 @@ if "$verus" "$tmp/proofs/index_progress.rs" --verify-module queued_strong >"$tmp
     exit 1
 fi
 echo 'Negative control passed: sibling publications must transfer distinct strong rights.'
+
+# The exact exclusive value projection used by both inline queue clients
+# must also restore the observed occupancy when the request is wrong.
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/store(prior_state,Ordering::Release)/store(expected,Ordering::Release)/' "$tmp/src/atomic_slot_steps.rs"
+if "$verus" "$tmp/proofs/exclusive_slot.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert($this.wf())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the leased swap restores the exact exclusive occupancy.'

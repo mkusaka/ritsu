@@ -78,4 +78,47 @@ macro_rules! exclusive_api {
     }
 }
 atomic_slot_api!(exclusive_api);
+// InlineQueue holds the slot lease and calls the swap path, including
+// the tag restoration branch. Keep the public CAS proof independent.
+macro_rules! exclusive_lease {
+    ($empty:item $full:item $busy:item
+    fn exchange_held(&$this:ident,$next:ident:Option<T>)->Result<Option<T>,Option<T>> {
+        let ($expected:ident,$after:ident)=$choice:expr;
+        let $claim:ident=$a:ident.state.swap(BUSY,Ordering::Acquire);
+        if $seen:ident!=$want:ident {
+            if $wrong:ident!=BUSY { $restore:ident.state.store($tag:ident,Ordering::Release); }
+            return Err($reject:ident);
+        }
+        let $prior:ident=unsafe { replace_cell(&$p:ident.data,$value:ident) };
+        $release:ident.state.store($state:ident,Ordering::Release);
+        Ok($result:ident)
+    }) => {
+        verus! {
+            impl<T> AtomicSlot<T> {
+                pub fn exchange_held(&mut $this,$next:Option<T>)->(out:Result<Option<T>,Option<T>>)
+                    requires old($this).wf(),
+                    ensures final($this).wf(), if old($this).value().is_some()==$next.is_some() {
+                        out==Err($next) && final($this).value()==old($this).value()
+                    } else {
+                        out==Ok(old($this).value()) && final($this).value()==$next
+                    },
+                {
+                    let ($expected,$after)=$choice;
+                    let $claim=$a.state.swap(Tracked($a.tag.borrow_mut()),BUSY);
+                    if $seen!=$want {
+                        if $wrong!=BUSY {
+                            $restore.state.store(Tracked($restore.tag.borrow_mut()),$tag);
+                        }
+                        assert($this.wf());
+                        return Err($reject);
+                    }
+                    let $prior=$p.data.replace(Tracked($p.access.borrow_mut()),$value);
+                    $release.state.store(Tracked($release.tag.borrow_mut()),$state);
+                    Ok($result)
+                }
+            }
+        }
+    };
+}
+atomic_slot_steps!(exclusive_lease,leased);
 fn main(){}

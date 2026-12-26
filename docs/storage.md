@@ -3217,3 +3217,15 @@ attempt the fast debit before either drop finishes. A successful
 observer reads through the payload reference and checks that no
 destructor has run. Both terminal paths still require exactly one
 destructor and permanent upgrade rejection.
+
+### B259. Exact leased exchange for inline queue ownership
+
+The SC inline clients previously used the public CAS slot API. The
+private transport uses the leased swap. Its shared production macro
+already exposes every step needed to project the swap, defensive tag
+restoration and payload replacement onto one exclusively owned PCell.
+The quiescent and overlapping clients now use that projection for
+placement, rejection and consumption. They check the previous value
+and the published tag together. The independent public CAS proof and
+concurrent leased proof remain in place. The exclusive argument cannot
+by itself justify the absence of an overlapping BUSY caller in Rust.

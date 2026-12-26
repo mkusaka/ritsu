@@ -79,8 +79,8 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         }
     };
     proof {assert(matches_slot(old(q),id));}
-    let placed=q.cells[id as usize].try_push(value);
-    assert(placed.is_ok());
+    let placed=q.cells[id as usize].exchange_held(Some(value));
+    assert(placed==Ok::<Option<T>,Option<T>>(None));
     let ghost reserved=q.phases@.insert(id,Phase::Reserved);
     let ghost staged=reserved.insert(id,Phase::Initialized);
     proof {pointer_cut(q.bits@.value(),plain(b),reserved,id,Phase::Initialized);}
@@ -104,7 +104,7 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         }
         Ok(id)
     } else {
-        let original=q.cells[id as usize].try_pop().unwrap();
+        let Ok(Some(original))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
         let ghost returned=staged.insert(id,Phase::Returned);
         release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
         proof {
@@ -163,7 +163,7 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
             && len(x)+1==len(b);
         injective(x,actual);
     }
-    let value=q.cells[id as usize].try_pop().unwrap();
+    let Ok(Some(value))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
     let ghost returned=claimed.insert(id,Phase::Returned);
     proof {pointer_cut(bits,plain(actual),claimed,id,Phase::Returned);}
     release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(actual),Ghost(returned));
