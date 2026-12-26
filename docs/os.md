@@ -56,6 +56,16 @@ streams implement `AsyncRead` and `AsyncWrite`.
 let output = Command::new("git").args(["status", "-s"]).output().await?;
 ```
 
+To connect two children, pass one end to the other command:
+
+```rust
+let input = producer.stdout.take().unwrap().into_stdio()?;
+let output = Command::new("wc").stdin(input).output().await?;
+```
+
+A command keeps such an end open until it is dropped. Do not store it, or the
+other child may never see EOF or a closed pipe.
+
 | Topic | Contract |
 | --- | --- |
 | Deadlock | `output` and `wait_with_output` drain both pipes concurrently. With `wait`, drain piped output yourself at the same time |
@@ -90,8 +100,7 @@ step. A launch at the same moment could pass it to an unrelated child, which
 then delays EOF until it exits. Ritsu serializes its own launches there.
 Launches through `std::process` or other libraries can still interfere.
 
-Not provided: signals to process groups, connecting the output pipe of one
-child to the stdin of another, and pseudo-terminals.
+Not provided: signals to process groups and pseudo-terminals.
 
 ## Standard streams
 

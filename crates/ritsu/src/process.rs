@@ -216,6 +216,16 @@ fn pipe(end: impl Into<OwnedFd>) -> io::Result<Async<File>> {
     Async::new(File::from(end.into()))
 }
 
+/// The other child needs a blocking descriptor. The duplicate shares its
+/// status flags with ours, which is closed right after.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn blocking(end: Async<File>) -> io::Result<Stdio> {
+    use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+    let file = end.get_ref().try_clone()?;
+    fcntl_setfl(&file, fcntl_getfl(&file)? - OFlags::NONBLOCK)?;
+    Ok(file.into())
+}
+
 /// The write end of a child's stdin. Dropping it signals EOF.
 pub struct ChildStdin(Async<File>);
 /// The read end of a child's stdout.
@@ -224,6 +234,15 @@ pub struct ChildStdout(Async<File>);
 pub struct ChildStderr(Async<File>);
 
 impl ChildStdin {
+    /// Turn this end into stdout or stderr of another [Command], so that
+    /// both children exchange data without this program. That command keeps
+    /// it open until it is dropped or given another stream. Drop it after
+    /// the launch, or this child never sees EOF. An error closes this end.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn into_stdio(self) -> io::Result<Stdio> {
+        blocking(self.0)
+    }
+
     /// Write a prefix. Cancellation before completion writes nothing. A
     /// closed read end reports BrokenPipe.
     pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -245,6 +264,17 @@ impl AsyncWrite for ChildStdin {
 macro_rules! output_pipe {
     ($kind:ty) => {
         impl $kind {
+            /// Turn this end into stdin of another [Command], so that both
+            /// children exchange data without this program. Bytes already
+            /// read are not returned. That command keeps it open until it
+            /// is dropped or given another stream. Drop it after the
+            /// launch, or this child never sees a closed pipe. An error
+            /// closes this end.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            pub fn into_stdio(self) -> io::Result<Stdio> {
+                blocking(self.0)
+            }
+
             /// Read available bytes. Zero on a nonempty buffer is EOF.
             /// Cancellation before completion consumes nothing.
             pub async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {

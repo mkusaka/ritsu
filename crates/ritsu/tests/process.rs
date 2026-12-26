@@ -138,6 +138,34 @@ fn pipes_implement_the_byte_stream_traits() {
 }
 
 #[test]
+fn children_form_a_pipeline_in_either_launch_order() {
+    let _guard = shared();
+    let produce = format!("head -c {LARGE} /dev/zero");
+    // The consumer reads slowly enough to fill the pipe, which would break
+    // a producer with a nonblocking descriptor.
+    let consume = "sleep 0.1; wc -c";
+    let count = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().parse::<usize>();
+
+    let mut producer = shell(&produce).stdout(Stdio::piped()).spawn().unwrap();
+    let input = producer.stdout.take().unwrap().into_stdio().unwrap();
+    let output = within(shell(consume).stdin(input).output()).unwrap();
+    assert_eq!(count(&output.stdout), Ok(LARGE));
+    assert!(within(producer.wait()).unwrap().success());
+
+    let mut consumer = shell(consume)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sink = consumer.stdin.take().unwrap().into_stdio().unwrap();
+    // The temporary command is dropped here, so the consumer sees EOF.
+    let status = within(shell(&produce).stdout(sink).status()).unwrap();
+    assert!(status.success());
+    let output = within(consumer.wait_with_output()).unwrap();
+    assert_eq!(count(&output.stdout), Ok(LARGE));
+}
+
+#[test]
 fn a_cancelled_wait_can_be_repeated_until_killed() {
     let _guard = shared();
     let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
