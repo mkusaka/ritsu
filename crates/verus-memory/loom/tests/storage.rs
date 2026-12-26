@@ -279,3 +279,56 @@ fn failed_second_retain_releases_the_anchor() {
 fn upgrade_overtakes_a_pending_final_release() {
     loom::model(weak::check_takeover);
 }
+
+// Pause the producer between placement and publication to force the
+// rejected branch while retaining the real Strong and Weak code.
+#[cfg(target_has_atomic = "64")]
+mod cancelled {
+    include!("../../src/box_queue.rs");
+
+    #[test]
+    fn observer_races_final_release_after_physical_rollback() {
+        use super::{sync, thread, weak, Arc};
+        use sync::atomic::AtomicUsize;
+
+        struct Payload {
+            callback: sync::Mutex<Option<weak::Weak<Payload>>>,
+            drops: Arc<AtomicUsize>,
+        }
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                let observer = self.callback.lock().unwrap().take().unwrap();
+                assert!(observer.upgrade().is_none());
+                assert_eq!(self.drops.fetch_add(1, Ordering::Relaxed), 0);
+            }
+        }
+
+        loom::model(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let owner = weak::StrongWithWeak::new(Payload {
+                callback: sync::Mutex::new(None),
+                drops: drops.clone(),
+            });
+            let observer = owner.downgrade();
+            *owner.callback.lock().unwrap() = Some(observer.clone());
+
+            let q = BoxQueue::new();
+            let index = q.0.reserve().unwrap();
+            q.0.cells[index].store(Box::new(owner));
+            assert!(q.close());
+            assert!(q.0.fifo.try_push(index as u8).is_err());
+            let rejected = q.0.release(index);
+            drop(q);
+
+            let remote = observer.clone();
+            let task = thread::spawn(move || remote.upgrade());
+            drop(rejected);
+            let retained = task.join().unwrap();
+            let expected = usize::from(retained.is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), expected);
+            drop(retained);
+            assert!(observer.upgrade().is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        });
+    }
+}

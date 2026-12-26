@@ -3167,3 +3167,12 @@ empty queue and take the slow release path. The payload callback checks
 that the observer already sees a detached anchor. The final weak
 release consumes the anchor allocation. This models exclusive access to
 the slot using a PCell. Native mutex exclusion remains a premise.
+
+### B253. Weak upgrade during cancellation under Loom
+
+The storage model forces closure after the producer stores its owner's
+box. It rolls back the physical cell, disposes of the queue and races
+an external upgrade with the returned owner's release. A successful
+upgrade must defer payload destruction. Destruction itself attempts
+another upgrade and must observe a detached anchor. The model checks
+the production queue and counted owner with instrumented atomics.
