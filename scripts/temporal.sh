@@ -321,7 +321,7 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
-"$verus" "${tla_args[@]}" "$root/temporal/worker_resolution.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/worker_idle.rs"
 if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'ensures work_rank(t)<work_rank(s)' "$tmp/log"; then
@@ -383,3 +383,10 @@ if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg wrong_predecessor_
     exit 1
 fi
 echo 'Rejected crediting a queued poll for a predecessor reservation.'
+if "$verus" "${tla_args[@]}" --cfg drive_parked_control --verify-root --verify-function idle_disabled "$root/temporal/worker_idle.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures !enabled(active_role(true))(s),!enabled(active_role(false))(s),' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected charging dormant work to active service.'

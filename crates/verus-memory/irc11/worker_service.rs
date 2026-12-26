@@ -162,8 +162,7 @@ fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,copie
     let selected=take_owner(old_head,old_take,Ghost(r.f),Ghost(r.old)).unwrap();
     assert(selected==byte);
     let Payload{body,perm}=job.take().unwrap();
-    let (wake,perm)=reply::pending_abort(body,perm,credit,&mut worker,byte,parent,old_mask,
-        Ghost(a.trace),Ghost(lane));
+    let (wake,perm)=reply::pending_abort(body,perm,credit,&mut worker,byte,parent);
     *job=Some(Payload{body,perm});
     let gone=take_job(job,true);
     assert(gone.is_none() && job.is_some() && credit.is_some());

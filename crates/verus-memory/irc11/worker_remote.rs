@@ -13,35 +13,10 @@ mod reply {
     include!("../../ritsu/proofs/shared/inline_steps.rs");
     include!("../../ritsu/proofs/shared/inline_exit.rs");
     include!("worker_lane_exit.rs");
+    include!("worker_drop_exit.rs");
     include!("../../verus-async/proofs/shared/remote_outcome.rs");
+    include!("worker_waiting.rs");
     verus! {
-    pub(super) fn pending_abort<F>(body:PPtr<Option<F>>,perm:Tracked<PointsTo<Option<F>>>,
-            credit:&mut Option<usize>,worker:&mut Option<Option<u8>>,byte:u8,parent:Option<usize>,
-            prior:u8,Ghost(a):Ghost<LeaseTrace>,Ghost(lane):Ghost<usize>)
-            ->(out:(Option<u8>,Tracked<PointsTo<Option<F>>>))
-        requires perm@.pptr()==body,perm@.is_init(),perm@.value().is_some(),
-            old(credit).is_some(),old(credit).unwrap()==lane as int*7+a.index,old(worker).is_some(),
-            holds(a),prior==a.mask[a.release].previous,
-        ensures *final(credit)==*old(credit),final(worker).is_none(),out.1@==perm@,
-            ({let due=out.0;due==Some(byte)}),
-    {
-        let same=matches!(*worker,Some(Some(w)) if w==byte);
-        let poll=match worker_plan(worker,same) {
-            Some(run)=>run,
-            None=>arm(worker,byte).0,
-        };
-        assert(poll);
-        let mut state=Exit{body,perm,locked:true,returned:None,worker:*worker,
-            slot:Slot::<Result<(),()>,usize>::Waiting(parent),sent:None,rejected:None};
-        let mut bit=0u8;
-        let result=release_exit(&mut state,credit,Some(Ok(Poll::Pending)),true,
-            prior,&mut bit,Ghost(a),Ghost(lane));
-        assert(result==Poll::<()>::Pending && bit==0 && !state.locked);
-        assert(state.worker==*worker && state.sent.is_none() && state.returned.is_none());
-        let wake=disarm(worker);
-        (if cfg!(forget_abort_wake_control) {None} else {wake},state.perm)
-    }
-
     pub fn settle<C,T>(credit:&mut Option<C>,byte:u8,value:Option<T>,early:bool)
             ->(out:(C,Option<T>,Option<Option<u8>>,bool))
         requires old(credit).is_some(),early ==> value.is_none(),

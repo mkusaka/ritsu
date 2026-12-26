@@ -641,6 +641,84 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_of_parked_stolen_job_releases_after_drop_before_observation() {
+        use std::{
+            pin::Pin,
+            task::{Context, Poll, Wake, Waker},
+        };
+        struct Watch {
+            lanes: Arc<Vec<Lane>>,
+            dropped: AtomicU8,
+            observed: AtomicU8,
+        }
+        impl Wake for Watch {
+            fn wake(self: Arc<Self>) {
+                let free = self.lanes[0].free.load(Ordering::Acquire);
+                self.observed.store(free, Ordering::Release);
+            }
+        }
+        struct Park {
+            watch: Arc<Watch>,
+            wake: Option<Waker>,
+            fail: bool,
+        }
+        impl Future for Park {
+            type Output = ();
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                assert!(self.wake.replace(cx.waker().clone()).is_none());
+                Poll::Pending
+            }
+        }
+        impl Drop for Park {
+            fn drop(&mut self) {
+                self.wake.take().unwrap().wake();
+                let free = self.watch.lanes[0].free.load(Ordering::Acquire);
+                self.watch.dropped.store(free, Ordering::Release);
+                if self.fail {
+                    panic!("parked destructor");
+                }
+            }
+        }
+        for limit in [0, usize::MAX] {
+            for fail in [false, true] {
+                let pool = [Inbox::new(1, true, limit), Inbox::new(1, true, limit)];
+                let mut ex = TicketExecutor::with_capacity(1);
+                let watch = Arc::new(Watch {
+                    lanes: pool[1].lanes.clone(),
+                    dropped: AtomicU8::new(255),
+                    observed: AtomicU8::new(255),
+                });
+                let task = Park {
+                    watch: watch.clone(),
+                    wake: None,
+                    fail,
+                };
+                let mut join = submit::<_, Waker>(&pool, [0].into_iter(), task, true).unwrap();
+                let observer = Waker::from(watch.clone());
+                assert!(Pin::new(&mut join)
+                    .poll(&mut Context::from_waker(&observer))
+                    .is_pending());
+                let weak = join.abort_handle();
+                let job = steal(&pool, 1, &mut (0, 0)).unwrap();
+                if job.embedded() {
+                    assert!(ex.try_spawn_embedded(job));
+                } else {
+                    assert!(ex.try_spawn_inline(job));
+                }
+                assert!(ex.try_tick());
+                assert!(!ex.try_tick());
+                pool[1].close();
+                drop(ex);
+                assert_eq!(watch.dropped.load(Ordering::Acquire), 0);
+                assert_eq!(watch.observed.load(Ordering::Acquire), 1);
+                assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+                assert_eq!(weak.storage_count(), 0);
+                weak.abort();
+            }
+        }
+    }
+
+    #[test]
     fn close_between_steal_and_install_returns_destination_lease() {
         let pool = [Inbox::new(1, true, 0), Inbox::new(1, true, 0)];
         let join = submit::<_, std::task::Waker>(

@@ -1,0 +1,232 @@
+//! Eight-byte loopback ping-pong with fixed endpoints and reactor controls.
+#![forbid(unsafe_code)]
+use ritsu::io::{Listener, Stream};
+use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
+use std::{alloc::System, io, net::SocketAddr, thread, time::Instant};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    runtime::Builder,
+};
+
+#[global_allocator]
+static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+const N: usize = 4096;
+const WARM: usize = 256;
+
+enum Socket {
+    Native(Stream),
+    Tokio(TcpStream),
+}
+
+impl Socket {
+    async fn exchange(&mut self, frame: &mut [u8; 8], write: bool) {
+        match self {
+            Self::Native(s) => {
+                if write {
+                    s.write_all(frame).await.unwrap()
+                } else {
+                    s.read_exact(frame).await.unwrap()
+                }
+            }
+            Self::Tokio(s) => {
+                let mut offset = 0;
+                while offset < frame.len() {
+                    let result = if write {
+                        s.writable().await.unwrap();
+                        s.try_write(&frame[offset..])
+                    } else {
+                        s.readable().await.unwrap();
+                        s.try_read(&mut frame[offset..])
+                    };
+                    match result {
+                        Ok(0) => panic!("short frame"),
+                        Ok(n) => offset += n,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            continue
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            }
+        }
+    }
+}
+enum Server {
+    Native(Listener),
+    Tokio(TcpListener),
+}
+async fn echo(listener: Server) {
+    let socket = match listener {
+        Server::Native(l) => {
+            let s = l.accept().await.unwrap().0;
+            s.set_nodelay(true).unwrap();
+            Socket::Native(s)
+        }
+        Server::Tokio(l) => {
+            let s = l.accept().await.unwrap().0;
+            s.set_nodelay(true).unwrap();
+            Socket::Tokio(s)
+        }
+    };
+    serve(socket).await;
+}
+
+async fn serve(mut socket: Socket) {
+    for i in 0..N + WARM {
+        let mut frame = [0; 8];
+        socket.exchange(&mut frame, false).await;
+        assert_eq!(frame, (i as u64).to_le_bytes());
+        socket.exchange(&mut frame, true).await;
+    }
+}
+
+async fn client(addr: SocketAddr, native: bool, round: usize, label: &str) {
+    let socket = if native {
+        let s = Stream::connect(addr).await.unwrap();
+        s.set_nodelay(true).unwrap();
+        Socket::Native(s)
+    } else {
+        let s = TcpStream::connect(addr).await.unwrap();
+        s.set_nodelay(true).unwrap();
+        Socket::Tokio(s)
+    };
+    measure(socket, round, label).await;
+}
+
+async fn measure(mut socket: Socket, round: usize, label: &str) {
+    let mut samples = Vec::with_capacity(N);
+    let mut region = Region::new(GLOBAL);
+    for i in 0..N + WARM {
+        if i == WARM {
+            region.reset();
+        }
+        let mut frame = (i as u64).to_le_bytes();
+        let start = Instant::now();
+        socket.exchange(&mut frame, true).await;
+        frame.fill(0);
+        socket.exchange(&mut frame, false).await;
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(frame, (i as u64).to_le_bytes());
+        if i >= WARM {
+            samples.push(elapsed);
+        }
+    }
+    let stats = region.change();
+    samples.sort_unstable();
+    println!(
+        "{label},{round},{N},{},{},{},{},{}",
+        samples[N / 2],
+        samples[N * 99 / 100],
+        samples[N * 999 / 1000],
+        stats.allocations,
+        stats.bytes_allocated
+    );
+}
+fn sample(round: usize, label: &'static str) {
+    let native = !label.ends_with("-tokio");
+    let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    if label.ends_with("-dedicated") {
+        let driver = Builder::new_current_thread().enable_io().build().unwrap();
+        let listener = std::net::TcpListener::bind(addr).unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = listener.accept().unwrap().0;
+        let register = |socket: std::net::TcpStream| {
+            let _guard = driver.enter();
+            socket.set_nonblocking(true).unwrap();
+            socket.set_nodelay(true).unwrap();
+            Socket::Tokio(TcpStream::from_std(socket).unwrap())
+        };
+        let peer = register(peer);
+        let client = register(client);
+        let (stop, done) = tokio::sync::oneshot::channel::<()>();
+        let io = thread::spawn(move || driver.block_on(done).unwrap());
+        tokio_sample(label, serve(peer), measure(client, round, label));
+        stop.send(()).unwrap();
+        io.join().unwrap();
+        return;
+    }
+    let (server, addr) = if native {
+        let l = Listener::bind(addr).unwrap();
+        let addr = l.local_addr().unwrap();
+        (Server::Native(l), addr)
+    } else {
+        let l = std::net::TcpListener::bind(addr).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let addr = l.local_addr().unwrap();
+        // Register inside the server's runtime below.
+        return tokio_sample(
+            label,
+            async move { echo(Server::Tokio(TcpListener::from_std(l).unwrap())).await },
+            client(addr, false, round, label),
+        );
+    };
+    if label.starts_with("split") || label.starts_with("shared") {
+        return tokio_sample(label, echo(server), client(addr, true, round, label));
+    }
+    let rt = match label {
+        "fixed-native" => ritsu::Runtime::new(2, 8),
+        "atomic-native" => ritsu::Runtime::with_atomic_slots(2, 8),
+        "embedded-native" => ritsu::Runtime::with_embedded_wakes(2, 8),
+        _ => unreachable!(),
+    }
+    .unwrap();
+    let sp = rt.spawner();
+    let server = sp.spawn_on(0, echo(server)).unwrap();
+    let client = sp.spawn_on(1, client(addr, true, round, label)).unwrap();
+    ritsu::LocalExecutor::new().run_until(async {
+        client.await.unwrap();
+        server.await.unwrap();
+    });
+    rt.shutdown();
+}
+
+fn tokio_sample(
+    label: &'static str,
+    server: impl std::future::Future<Output = ()> + Send + 'static,
+    client: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    if label.starts_with("split") {
+        let worker = || Builder::new_current_thread().enable_io().build().unwrap();
+        let peer = thread::spawn(move || worker().block_on(server));
+        worker().block_on(client);
+        peer.join().unwrap();
+    } else {
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_io()
+            .build()
+            .unwrap();
+        let peer = rt.spawn(server);
+        let request = rt.spawn(client);
+        rt.block_on(async {
+            request.await.unwrap();
+            peer.await.unwrap()
+        });
+    }
+}
+
+fn main() {
+    println!("scheduler_io,round,trips,p50_ns,p99_ns,p999_ns,allocations,bytes");
+    let mut labels = [
+        "fixed-native",
+        "split-tokio",
+        "embedded-native",
+        "shared-native",
+        "atomic-native",
+        "shared-tokio",
+        "split-native",
+        "shared-dedicated",
+        "split-dedicated",
+    ];
+    for round in 0..labels.len() {
+        for label in labels {
+            sample(round, label);
+        }
+        labels.rotate_left(1);
+    }
+}

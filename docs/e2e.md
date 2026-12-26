@@ -1247,3 +1247,17 @@ A caught cleanup failure routes a successful user value to rejection
 even when the join is still waiting. The ownership proof ends at the
 disposition of the returned values and callback rights. Running user
 destructors and reacting to arbitrary callback code remain assumptions.
+
+### No outstanding wake
+
+[Suspension](../crates/verus-memory/irc11/worker_suspension.rs)
+checks the same exit path across any finite list of dispatched Pending
+polls. It preserves the initialized permission and reservation without
+assuming a later release, matching wake or terminal poll.
+[Demand-based service](../crates/verus-async/temporal/worker_idle.rs)
+requires publisher and worker fairness only for active work. Each
+requested epoch reaches resolution, a later epoch, or a parked state
+with no current request. While parked, neither action is enabled.
+A notification can create a new request and shutdown can initiate
+cleanup. The theorem permits indefinite dormancy and makes no claim
+of progress for a future which never returns from a poll.
