@@ -1,0 +1,106 @@
+// A single channel lock covers occupancy, retry selection and mutation.
+// The retained operation owns its payload until this transaction succeeds.
+include!("subscription.rs");
+include!("../src/retry_cut.rs");
+include!("../src/retry_steps.rs");
+use std::collections::VecDeque;
+
+mod payload_transfer {
+include!("channel.rs");
+verus! {
+    pub fn send<T>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,value:T)->(out:Result<(),T>)
+        requires old(fifo)@.len()<=limit, closed || old(fifo)@.len()<limit,
+        ensures if closed {
+            out==Err::<(),T>(value) && final(fifo)@==old(fifo)@
+        } else {
+            out.is_ok() && final(fifo)@==old(fifo)@.push(value)
+        },
+    {
+        match commit(fifo,closed,limit,value) {
+            Ok(())=>Ok(()),
+            Err(TrySendError::Closed(v))=>Err(v),
+            Err(TrySendError::Full(v))=>{assert(false);Err(v)}
+        }
+    }
+    pub fn receive<T>(fifo:&mut VecDeque<T>,closed:bool)->(out:Option<T>)
+        requires closed || old(fifo)@.len()>0,
+        ensures if old(fifo)@.len()>0 {
+            out==Some(old(fifo)@[0])
+            && final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int)
+        } else {
+            closed && out.is_none() && final(fifo)@==old(fifo)@
+        },
+    {
+        match consume(fifo,closed) {
+            Ok(v)=>Some(v),
+            Err(TryRecvError::Closed)=>None,
+            Err(TryRecvError::Empty)=>{assert(false);None}
+        }
+    }
+}
+}
+
+macro_rules! shared_retry {
+    (fn retry_ready($s:ident:bool, $c:ident:bool, $n:ident:usize, $l:ident:usize)->bool $body:block
+     $transfer:item) => {
+        verus! {
+            fn retry_ready($s:bool,$c:bool,$n:usize,$l:usize)->(out:bool)
+                ensures out==($c || if $s {$n<$l} else {$n>0}),
+            $body
+        }
+    }
+}
+retry_steps!(shared_retry);
+
+verus! {
+spec fn queued<W>(q:Map<u128,W>,ticket:Option<u128>)->bool {
+    ticket.is_some() && q.contains_key(ticket.unwrap())
+}
+
+fn send_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,value:&mut Option<T>)
+    -> (out:(Option<Result<(),T>>,Option<W>))
+    requires old(fifo)@.len()<=limit,old(value).is_some(),btree_map_wf(old(q)),
+        fresh(old(q)@,*old(next)),*old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
+        out.0.is_some()==final(ticket).is_none(),
+        queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
+        !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),
+        out.0.is_some() ==> final(q)@==old(q)@,
+        out.0.is_some()==(!queued(old(q)@,*old(ticket)) && (closed || old(fifo)@.len()<limit)),
+        out.0.is_some()==final(value).is_none(),
+        match out.0 {
+            None=> *final(value)==*old(value) && final(fifo)@==old(fifo)@
+                && queued(final(q)@,*final(ticket)),
+            Some(Ok(()))=> !closed && final(fifo)@==old(fifo)@.push(old(value).unwrap()),
+            Some(Err(v))=> closed && Some(v)==*old(value) && final(fifo)@==old(fifo)@,
+        },
+{
+    let ready=retry_ready(true,closed,fifo.len(),limit);
+    retry_cut!(poll_retry(q,next,ticket,wake,ready),
+        payload_transfer::send(fifo,closed,limit,value.take().unwrap()))
+}
+
+fn receive_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W)
+    -> (out:(Option<Option<T>>,Option<W>))
+    requires old(fifo)@.len()<=limit,btree_map_wf(old(q)),fresh(old(q)@,*old(next)),
+        *old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
+        out.0.is_some()==final(ticket).is_none(),
+        queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
+        !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),
+        out.0.is_some() ==> final(q)@==old(q)@,
+        out.0.is_some()==(!queued(old(q)@,*old(ticket)) && (closed || old(fifo)@.len()>0)),
+        match out.0 {
+            None=>final(fifo)@==old(fifo)@ && queued(final(q)@,*final(ticket)),
+            Some(None)=>closed && old(fifo)@.len()==0 && final(fifo)@==old(fifo)@,
+            Some(Some(v))=>old(fifo)@.len()>0 && v==old(fifo)@[0]
+                && final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int),
+        },
+{
+    let ready=retry_ready(false,closed,fifo.len(),limit);
+    retry_cut!(poll_retry(q,next,ticket,wake,ready),
+        payload_transfer::receive(fifo,closed))
+}
+}

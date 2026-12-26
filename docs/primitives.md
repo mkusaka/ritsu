@@ -393,10 +393,9 @@ fresh key behind existing peers. Reporting a spurious pending poll as
 ready fails its contract.
 
 These local steps require correct registration of live future keys and
-eventual repoll or cancellation. A successful poll consumes the ticket
-before the caller reattempts the payload operation. The interval between
-those locks, including execution of any observer destructor, must be
-accounted for separately as an in-flight retry. The ticket count alone
+eventual repoll or cancellation. Selected retries recheck and commit
+under the same lock. This closes the earlier interval in which a caller
+had released its retry right before committing. The ticket count alone
 cannot establish global progress. The [Loom schedules](../crates/ritsu/loom/tests/retry.rs)
 and [public tests](../crates/ritsu/tests/native_sync.rs) cover refill,
 requeue and cancellation. Channel close and paired wakes drain the
@@ -416,11 +415,11 @@ For a live noncancelling operation, assume repeated service or removal
 of predecessors, eventual repoll after selection, and continued execution
 of an attempt. If the operation loses finitely many races, it eventually
 commits or observes closure. Every lost race spends one unit of a finite
-ghost budget. This includes immediate retries that never actually park.
+ghost budget. Rejoining the queue can increase the number of predecessors.
 The ranking function gives each remaining loss enough weight to cover
 any new queue rank. A mutant rejoining without spending that unit fails
 the proof. Run `bash scripts/temporal.sh` for the positive client, which
-verified 51 items including imports.
+verified 55 items including imports.
 
 The theorem cannot guarantee a finite number of losses against endless
 barging. It checks the projections of individual steps, assuming a
@@ -743,3 +742,35 @@ Miri. They cover panic, cancellation, contention across drivers, predicate
 loops and notification forwarding. The proof assumes standard library
 storage, serialization and fair delivery. No bounded time guarantee or
 independent performance result follows from the checks.
+
+## Combined channel retry and payload mutation
+
+A blocked send now owns its value in a one-use operation. At the first
+eligible repoll, the [shared retry decision](../crates/ritsu/src/retry_cut.rs)
+commits it under the same mutex as the readiness check and registration
+update. A failed eligibility check leaves the operation intact. Receive
+follows the same rule. There is no second race for the slot between
+a successful recheck and the payload operation. A competing caller can
+still take the slot before the recheck.
+
+[Verus](../crates/ritsu/proofs/composed.rs) checks the concrete map,
+payload and closure transitions and the shared conditional operation
+(44 items including imports). A mutation running the operation only on
+an ineligible poll fails. Selected retries now project directly to
+requeue or completion in the temporal theorem. The client assumes the
+channel mutex covers the transaction, dispatches the correct side and
+serializes closure with detaching both registration maps. It leaves
+actual wake delivery and scheduling as progress assumptions.
+[Loom](../crates/ritsu/loom/tests/retry.rs) checks selected send against
+close and a competing publisher, and selected receive against a competing
+consumer. The ring worker batch API is unchanged.
+
+[CPU control](../perf/retry-cpu.csv) used
+`python3 perf/channel_cpu.py BEFORE AFTER composed` with the same hints
+enabled for both builds. On the nine-CPU set, median wall time for 16,384
+single-slot transfers changed from 6.12 to 5.32 ms for SPSC, 82.53 to
+82.40 ms for MPSC and 41.69 to 25.25 ms for MPMC. CPU time changed
+from 12.32 to 13.31, 147.62 to 161.06 and 91.80 to 82.43 ms respectively.
+On one pinned CPU, elapsed time changed from 33.97 to 32.63, 41.27 to
+42.38 and 52.69 to 52.48 ms. Shared-host scheduling remains a source
+of variability. The MPSC CPU increase needs a larger controlled sample.

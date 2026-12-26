@@ -86,12 +86,11 @@ verus! {
 enum Retry {
     Waiting(u128,nat),
     Selected(nat),
-    Executing(nat),
     Finished,
 }
 
-// After selection an operation can lose the condition either before the
-// repoll, or between a positive readiness check and the commit lock.
+// The selected operation can lose its condition before repoll.
+// Recheck and payload mutation share a single locked transition.
 // Finishing includes observing closure. A cancelled target is excluded.
 spec fn retry_step() -> ActionPred<Retry> {
     |s:Retry, t:Retry| match s {
@@ -99,10 +98,7 @@ spec fn retry_step() -> ActionPred<Retry> {
             t==Retry::Selected(remaining) // selection or channel closure
             || (rank>0 && t==Retry::Waiting((rank-1) as u128,remaining)),
         Retry::Selected(remaining) =>
-            t==Retry::Executing(remaining) || rejoined(t,remaining),
-        Retry::Executing(remaining) =>
-            t==Retry::Finished || rejoined(t,remaining)
-            || (remaining>0 && t==Retry::Executing((remaining-1) as nat)),
+            t==Retry::Finished || rejoined(t,remaining),
         Retry::Finished => t==Retry::Finished,
     }
 }
@@ -119,11 +115,10 @@ spec fn retry_next() -> ActionPred<Retry> {
 }
 
 spec fn retry_rank(s:Retry) -> nat {
-    let span = u128::MAX as nat + 3;
+    let span = u128::MAX as nat + 2;
     match s {
-        Retry::Waiting(rank,remaining) => remaining*span + rank as nat + 3,
-        Retry::Selected(remaining) => remaining*span + 2,
-        Retry::Executing(remaining) => remaining*span + 1,
+        Retry::Waiting(rank,remaining) => remaining*span + rank as nat + 2,
+        Retry::Selected(remaining) => remaining*span + 1,
         Retry::Finished => 0,
     }
 }
@@ -133,7 +128,7 @@ spec fn within(bound:nat) -> StatePred<Retry> {
 }
 
 // Weak fairness requires service or predecessor removal while queued,
-// repoll once selected and eventual completion of an executing attempt.
+// and eventual repoll after selection.
 // It does not constrain where the target rejoins after a lost race.
 proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
     requires model.entails(always(lift_action(retry_next()))),
@@ -144,19 +139,12 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
     assert forall|s:Retry,t:Retry| #[trigger] retry_step()(s,t)
         implies retry_rank(t)<retry_rank(s) || retry_rank(t)==0 by {
         match s {
-            Retry::Selected(left) | Retry::Executing(left) => {
-                if let Retry::Executing(after) = t {
-                    if after < left {
-                        let span = u128::MAX as nat + 3;
-                        assert(left == after + 1);
-                        assert((after + 1)*span == after*span + span) by(nonlinear_arith);
-                    }
-                }
+            Retry::Selected(left) => {
                 if let Retry::Waiting(rank,after) = t {
-                    let span = u128::MAX as nat + 3;
+                    let span = u128::MAX as nat + 2;
                     assert(left == after + 1);
                     assert((after + 1)*span == after*span + span) by(nonlinear_arith);
-                    assert(rank as nat + 3 <= span);
+                    assert(rank as nat + 2 <= span);
                     assert(retry_rank(t) <= left*span);
                 }
             }
@@ -169,7 +157,6 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
             let t=match s {
                 Retry::Waiting(r,b) => if r==0 { Retry::Selected(b) }
                     else { Retry::Waiting((r-1) as u128,b) },
-                Retry::Selected(b) => Retry::Executing(b),
                 _ => Retry::Finished,
             };
             assert(retry_step()(s,t));
@@ -184,8 +171,8 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
 // Run the temporal predicates against the executable queue client under
 // the same verifier invocation. This does not add a Cargo dependency.
 mod projection {
-use super::{Wait,Retry,handoff,next,retry_next,retry_step};
-include!("../../ritsu/proofs/subscription.rs");
+use super::{Wait,Retry,handoff,next,retry_step};
+include!("../../ritsu/proofs/composed.rs");
 
 verus! {
 spec fn in_queue<W>(q:Map<u128,W>, target:u128, remaining:nat) -> Retry {
@@ -225,7 +212,7 @@ fn cancellation_cut<W>(q:&mut BTreeMap<u128,W>, target:u128, other:u128, Ghost(r
     requires btree_map_wf(old(q)), old(q)@.contains_key(target), other!=target,
     ensures btree_map_wf(final(q)), final(q)@.contains_key(target),
         next()(Wait::Queued(ahead(old(q)@,target).len()),Wait::Queued(ahead(final(q)@,target).len())),
-        retry_next()(in_queue(old(q)@,target,remaining),in_queue(final(q)@,target,remaining)),
+        super::retry_next()(in_queue(old(q)@,target,remaining),in_queue(final(q)@,target,remaining)),
 {
     proof { physical_rank(q,target); }
     other_drop(q,target,other)
@@ -242,93 +229,68 @@ fn close_cut<W>(q:&mut BTreeMap<u128,W>, target:u128, Ghost(left):Ghost<nat>)
     detach(q)
 }
 
-// After a rejected commit the next subscription has no ticket. Other
-// operations may already have restored readiness by this lock cut.
-fn rejoin_cut<W>(q:&mut BTreeMap<u128,W>, counter:&mut u128, ticket:&mut Option<u128>,
-    value:W, ready:bool, Ghost(left):Ghost<nat>) -> (out:(bool,Option<W>))
-    requires btree_map_wf(old(q)), fresh(old(q)@,*old(counter)), *old(counter)<u128::MAX,
-        old(ticket).is_none(), left>0,
-    ensures btree_map_wf(final(q)), out.0==ready,
-        out.0 == final(ticket).is_none(),
-        retry_step()(Retry::Executing(left),
-            if out.0 { Retry::Executing((left-1) as nat) }
-            else { in_queue(final(q)@,final(ticket).unwrap(),(left-1) as nat) }),
+// A spurious poll refreshes only its observer. The guarded mutation
+// must not run even when an unrelated retry currently has capacity.
+fn spurious<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
+    value:W,ready:bool,Ghost(left):Ghost<nat>) -> (out:(Option<bool>,Option<W>))
+    requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),*old(next)<u128::MAX,
+        queued(old(q)@,*old(ticket)),
+    ensures out.0.is_none(),*final(ticket)==*old(ticket),
+        in_queue(old(q)@,old(ticket).unwrap(),left)==in_queue(final(q)@,final(ticket).unwrap(),left),
 {
-    let out=poll_retry(q,counter,ticket,value,ready);
-    if !out.0 {
+    let id=ticket.unwrap();
+    let result=retry_cut!(poll_retry(q,next,ticket,value,ready),true);
+    assert(ahead(old(q)@,id) =~= ahead(q@,id));
+    result
+}
+
+// Completed cuts include the payload mutation. A lost race requeues
+// under a fresh key and spends one unit of the finite interference bound.
+spec fn outcome<W>(q:Map<u128,W>, ticket:Option<u128>,left:nat) -> Retry {
+    match ticket {
+        None=>Retry::Finished,
+        Some(id)=>in_queue(q,id,(left-1) as nat),
+    }
+}
+
+fn retry_sender<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,value:&mut Option<T>,Ghost(left):Ghost<nat>)
+    -> (out:(Option<Result<(),T>>,Option<W>))
+    requires old(fifo)@.len()<=limit,old(value).is_some(),btree_map_wf(old(q)),
+        fresh(old(q)@,*old(next)),*old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+        old(ticket).is_some(), !queued(old(q)@,*old(ticket)),
+        !closed && old(fifo)@.len()==limit ==> left>0,
+    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,*final(ticket),left)),
+        out.0.is_some()==final(ticket).is_none(),
+        out.0.is_none() ==> *final(value)==*old(value) && final(fifo)@==old(fifo)@,
+        out.0==Some(Ok::<(),T>(())) ==> final(fifo)@==old(fifo)@.push(old(value).unwrap()),
+        closed ==> out.0==Some(Err::<(),T>(old(value).unwrap())),
+{
+    let result=send_cut(fifo,closed,limit,q,next,ticket,wake,value);
+    if !result.0.is_some() {
         proof { physical_rank(q,ticket.unwrap()); }
     }
-    out
+    result
 }
 
-// The selected waiter either consumes readiness or spends one loss and
-// rejoins at the back. A spurious poll cannot change its rank.
-fn poll_cut<W>(q:&mut BTreeMap<u128,W>, counter:&mut u128, ticket:&mut Option<u128>,
-    value:W, ready:bool, Ghost(left):Ghost<nat>) -> (out:(bool,Option<W>))
-    requires btree_map_wf(old(q)), fresh(old(q)@,*old(counter)), *old(counter)<u128::MAX,
-        old(ticket).is_some(), old(ticket).unwrap()<*old(counter),
-        old(q)@.contains_key(old(ticket).unwrap()) || ready || left>0,
-    ensures btree_map_wf(final(q)),
-        retry_next()(
-            if old(q)@.contains_key(old(ticket).unwrap()) {
-                in_queue(old(q)@,old(ticket).unwrap(),left)
-            } else { Retry::Selected(left) },
-            if out.0 { Retry::Executing(left) } else {
-                in_queue(final(q)@,final(ticket).unwrap(),
-                    if *old(ticket)==*final(ticket) { left } else { (left-1) as nat })
-            }),
+fn retry_reader<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
+    next:&mut u128,ticket:&mut Option<u128>,wake:W,Ghost(left):Ghost<nat>)
+    -> (out:(Option<Option<T>>,Option<W>))
+    requires old(fifo)@.len()<=limit,btree_map_wf(old(q)),
+        fresh(old(q)@,*old(next)),*old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+        old(ticket).is_some(), !queued(old(q)@,*old(ticket)),
+        !closed && old(fifo)@.len()==0 ==> left>0,
+    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,*final(ticket),left)),
+        out.0.is_some()==final(ticket).is_none(),
+        out.0.is_none() ==> final(fifo)@==old(fifo)@,
+        old(fifo)@.len()>0 ==> out.0==Some(Some(old(fifo)@[0])),
+        closed && old(fifo)@.len()==0 ==> out.0==Some(None::<T>),
 {
-    let id = ticket.unwrap();
-    let out = poll_retry(q,counter,ticket,value,ready);
-    proof { physical_rank(q,id); }
-    if !out.0 {
-        if ticket.unwrap()==id {
-            assert(ahead(old(q)@,id) =~= ahead(q@,id));
-        } else {
-            assert(left>0 && ticket.unwrap()==*old(counter));
-        }
+    let result=receive_cut(fifo,closed,limit,q,next,ticket,wake);
+    if result.0.is_none() {
+        proof { physical_rank(q,ticket.unwrap()); }
     }
-    out
-}
-}
-}
-
-mod payload {
-use super::{Retry,retry_step};
-include!("../../ritsu/proofs/channel.rs");
-
-verus! {
-// None means that readiness was true again at the subsequent check.
-// That retry still spends one loss even without joining the queue.
-spec fn after_attempt(blocked:bool, remaining:nat, requeue:Option<u128>) -> Retry {
-    if !blocked { Retry::Finished }
-    else { match requeue {
-        Some(rank) => Retry::Waiting(rank,(remaining-1) as nat),
-        None => Retry::Executing((remaining-1) as nat),
-    } }
-}
-
-fn writer<T>(q:&mut VecDeque<T>, closed:bool, limit:usize, value:T,
-    Ghost(left):Ghost<nat>,Ghost(requeue):Ghost<Option<u128>>)
-    -> (out:Result<(),TrySendError<T>>)
-    requires old(q)@.len()<=limit, !closed && old(q)@.len()==limit ==> left>0,
-    ensures retry_step()(Retry::Executing(left),
-        after_attempt(out==Err::<(),_>(TrySendError::Full(value)),left,requeue)),
-        out.is_ok() ==> final(q)@==old(q)@.push(value),
-        out.is_err() ==> final(q)@==old(q)@,
-{
-    commit(q,closed,limit,value)
-}
-
-fn reader<T>(q:&mut VecDeque<T>, closed:bool, Ghost(left):Ghost<nat>,
-    Ghost(requeue):Ghost<Option<u128>>) -> (out:Result<T,TryRecvError>)
-    requires !closed && old(q)@.len()==0 ==> left>0,
-    ensures retry_step()(Retry::Executing(left),
-        after_attempt(out==Err::<T,_>(TryRecvError::Empty),left,requeue)),
-        out.is_ok() ==> out.unwrap()==old(q)@[0],
-        out.is_err() ==> final(q)@==old(q)@,
-{
-    consume(q,closed)
+    result
 }
 }
 }

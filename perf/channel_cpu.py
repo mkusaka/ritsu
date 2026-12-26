@@ -23,7 +23,7 @@ def sample(binary, cpus, kind):
     )
 
 
-def main(before, hint):
+def main(before, after, label="hint"):
     allowed = sorted(os.sched_getaffinity(0))
     if len(allowed) < 2:
         raise RuntimeError("at least two logical CPUs required")
@@ -31,7 +31,7 @@ def main(before, hint):
     writer.writerow(
         ["cpus", "kind", "round", "build", "elapsed_ns", "user_ns", "system_ns", "p99_ns"]
     )
-    versions = [("before", before), ("hint", hint)]
+    versions = [("before", before), (label, after)]
     for iteration in range(9):
         for cpus in [str(allowed[0]), ",".join(map(str, allowed))]:
             for kind in ["spsc", "mpsc", "mpmc"]:

@@ -20,6 +20,7 @@ channel_steps!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
 include!("retry_steps.rs");
+include!("retry_cut.rs");
 retry_steps!(rust_items);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +204,10 @@ impl<T> Subscription<'_, T> {
             self.shared.limit,
         )
     }
-    async fn wait(&mut self) {
+    // The operation is an internal queue mutation. Consuming a selected
+    // retry and committing the payload share one critical section.
+    async fn retry<R>(&mut self, operation: impl FnOnce(&mut State<T>) -> R) -> R {
+        let mut operation = Some(operation);
         std::future::poll_fn(|cx| {
             let wake = cx.waker().clone();
             if self.ticket.is_none() && self.shared.limit == 1 {
@@ -212,15 +216,16 @@ impl<T> Subscription<'_, T> {
             // A stale hint cannot skip registration or claim readiness.
             let mut state = self.shared.state.lock().unwrap();
             let ready = self.ready(&state);
-            let (retry, old) = self
-                .queue(&mut state)
-                .poll_retry(&mut self.ticket, wake, ready);
+            let (result, old) = retry_cut!(
+                self.queue(&mut state)
+                    .poll_retry(&mut self.ticket, wake, ready),
+                operation.take().unwrap()(&mut state)
+            );
             drop(state);
             drop(old);
-            if retry {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
+            match result {
+                Some(result) => Poll::Ready(result),
+                None => Poll::Pending,
             }
         })
         .await
@@ -249,73 +254,103 @@ impl<T> Drop for Subscription<'_, T> {
     }
 }
 
-impl<T> Sender<T> {
-    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-        self.try_commit(value, false)
-    }
-    fn try_commit(&self, value: T, waited: bool) -> Result<(), TrySendError<T>> {
-        let shared = self.shared();
-        let mut state = shared.state.lock().unwrap();
-        let closed = state.closed;
-        commit(&mut state.queue, closed, shared.limit, value)?;
-        if shared.limit == 1 {
-            shared.hint.publish(true);
+struct WakeSet {
+    sleeping: bool,
+    reader: Option<Waker>,
+    writer: Option<Waker>,
+}
+
+impl WakeSet {
+    #[inline]
+    fn deliver(self, available: &Condvar) {
+        if self.sleeping {
+            available.notify_one();
         }
-        let sleeping = state.sleepers > 0;
-        let reader = select(&mut state.readers);
-        let writer = if pass_writer(waited, state.queue.len(), shared.limit) {
-            select(&mut state.writers)
-        } else {
-            None
-        };
-        drop(state);
-        if sleeping {
-            shared.available.notify_one();
-        }
-        match (writer, reader) {
+        match (self.writer, self.reader) {
             (Some(first), Some(second)) => wake_batch([first, second]),
             (Some(wake), None) | (None, Some(wake)) => wake.wake(),
             (None, None) => {}
         }
+    }
+}
+
+impl<T> Shared<T> {
+    #[inline]
+    fn push(
+        &self,
+        state: &mut State<T>,
+        value: T,
+        waited: bool,
+    ) -> Result<WakeSet, TrySendError<T>> {
+        commit(&mut state.queue, state.closed, self.limit, value)?;
+        if self.limit == 1 {
+            self.hint.publish(true);
+        }
+        let reader = select(&mut state.readers);
+        let writer = if pass_writer(waited, state.queue.len(), self.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
+        Ok(WakeSet {
+            sleeping: state.sleepers > 0,
+            reader,
+            writer,
+        })
+    }
+
+    #[inline]
+    fn pop(&self, state: &mut State<T>) -> Result<(T, Option<Waker>), TryRecvError> {
+        let before = state.queue.len();
+        let value = consume(&mut state.queue, state.closed)?;
+        if self.limit == 1 {
+            self.hint.publish(false);
+        }
+        let writer = if start_writer(before, self.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
+        Ok((value, writer))
+    }
+}
+
+impl<T> Sender<T> {
+    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        let shared = self.shared();
+        let wake = shared.push(&mut shared.state.lock().unwrap(), value, false)?;
+        wake.deliver(&shared.available);
         Ok(())
     }
+
     /// Cancelling a pending send discards its uncommitted value.
-    pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
+    pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
-        let mut waited = false;
-        loop {
-            value = match self.try_commit(value, waited) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Closed(v)) => return Err(SendError(v)),
-                Err(TrySendError::Full(v)) => v,
-            };
-            waited = true;
-            Subscription {
-                shared: self.shared(),
-                sending: true,
-                ticket: None,
-            }
-            .wait()
-            .await;
+        let value = match self.try_send(value) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Closed(value)) => return Err(SendError(value)),
+            Err(TrySendError::Full(value)) => value,
+        };
+        let shared = self.shared();
+        let wake = Subscription {
+            shared,
+            sending: true,
+            ticket: None,
         }
+        .retry(|state| shared.push(state, value, true))
+        .await
+        .map_err(|err| match err {
+            TrySendError::Closed(value) => SendError(value),
+            TrySendError::Full(_) => unreachable!("writer rechecked under the same lock"),
+        })?;
+        wake.deliver(&shared.available);
+        Ok(())
     }
 }
 impl<T> Receiver<T> {
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let shared = self.shared();
-        let mut state = shared.state.lock().unwrap();
-        let closed = state.closed;
-        let before = state.queue.len();
-        let value = consume(&mut state.queue, closed)?;
-        if shared.limit == 1 {
-            shared.hint.publish(false);
-        }
-        let writer = if start_writer(before, shared.limit) {
-            select(&mut state.writers)
-        } else {
-            None
-        };
-        drop(state);
+        let (value, writer) = shared.pop(&mut shared.state.lock().unwrap())?;
         if let Some(wake) = writer {
             wake.wake();
         }
@@ -324,20 +359,27 @@ impl<T> Receiver<T> {
     /// Cancelling a receive before Ready consumes nothing.
     pub async fn recv(&self) -> Result<T, RecvError> {
         crate::coop::checkpoint().await;
-        loop {
-            match self.try_recv() {
-                Ok(value) => return Ok(value),
-                Err(TryRecvError::Closed) => return Err(RecvError),
-                Err(TryRecvError::Empty) => {}
-            }
-            Subscription {
-                shared: self.shared(),
-                sending: false,
-                ticket: None,
-            }
-            .wait()
-            .await;
+        match self.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(TryRecvError::Closed) => return Err(RecvError),
+            Err(TryRecvError::Empty) => {}
         }
+        let shared = self.shared();
+        let (value, writer) = Subscription {
+            shared,
+            sending: false,
+            ticket: None,
+        }
+        .retry(|state| shared.pop(state))
+        .await
+        .map_err(|err| match err {
+            TryRecvError::Closed => RecvError,
+            TryRecvError::Empty => unreachable!("reader rechecked under the same lock"),
+        })?;
+        if let Some(wake) = writer {
+            wake.wake();
+        }
+        Ok(value)
     }
     /// For dedicated blocking workers. Never call from a cooperative poll.
     pub fn recv_blocking(&self) -> Result<T, RecvError> {
@@ -348,17 +390,7 @@ impl<T> Receiver<T> {
             state = shared.available.wait(state).unwrap();
             state.sleepers -= 1;
         }
-        let closed = state.closed;
-        let before = state.queue.len();
-        let value = consume(&mut state.queue, closed).map_err(|_| RecvError)?;
-        if shared.limit == 1 {
-            shared.hint.publish(false);
-        }
-        let writer = if start_writer(before, shared.limit) {
-            select(&mut state.writers)
-        } else {
-            None
-        };
+        let (value, writer) = shared.pop(&mut state).map_err(|_| RecvError)?;
         drop(state);
         if let Some(wake) = writer {
             wake.wake();

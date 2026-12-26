@@ -158,3 +158,91 @@ fn selected_retry_racing_refill_and_cancellation() {
         assert!(guard.0.is_empty());
     });
 }
+
+include!("../../src/retry_cut.rs");
+
+#[test]
+fn selected_sender_commits_or_requeues_before_a_newcomer_can_intervene() {
+    loom::model(|| {
+        let mut pending = BTreeMap::new();
+        let mut next = 0;
+        let mut ticket = Some(book(&mut pending, &mut next, 1));
+        assert_eq!(extract(&mut pending), Some((0, 1)));
+        let shared = Arc::new(Mutex::new((VecDeque::new(), pending, false)));
+        let peer = shared.clone();
+        let newcomer = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            let closed = state.2;
+            commit(&mut state.0, closed, 1, 8)
+        });
+        let peer = shared.clone();
+        let close = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            assert!(seal(&mut state.2));
+            detach(&mut state.1)
+        });
+        let mut value = Some(7);
+        let result = {
+            let mut state = shared.lock().unwrap();
+            let (fifo, queue, closed) = &mut *state;
+            let ready = retry_ready(true, *closed, fifo.len(), 1);
+            retry_cut!(
+                poll_retry(queue, &mut next, &mut ticket, 2, ready),
+                commit(fifo, *closed, 1, value.take().unwrap())
+            )
+        };
+        let other = newcomer.join().unwrap();
+        let batch = close.join().unwrap();
+        let state = shared.lock().unwrap();
+        assert!(state.2);
+        match result.0 {
+            Some(Ok(())) => {
+                assert!(other.is_err());
+                assert_eq!(state.0.front(), Some(&7));
+            }
+            Some(Err(TrySendError::Closed(7))) => assert!(value.is_none()),
+            None => {
+                assert_eq!(value, Some(7));
+                assert!(other.is_ok());
+                assert_eq!(batch.get(&ticket.unwrap()), Some(&2));
+            }
+            _ => panic!("capacity changed during a locked recheck"),
+        }
+        assert_eq!(state.0.front() == Some(&8), other.is_ok());
+        assert_eq!(result.0.is_some(), ticket.is_none());
+    });
+}
+
+#[test]
+fn selected_receiver_cannot_double_consume_a_stolen_payload() {
+    loom::model(|| {
+        let mut pending = BTreeMap::new();
+        let mut next = 0;
+        let mut ticket = Some(book(&mut pending, &mut next, 1));
+        assert_eq!(extract(&mut pending), Some((0, 1)));
+        let shared = Arc::new(Mutex::new((VecDeque::from([5]), pending)));
+        let peer = shared.clone();
+        let newcomer = thread::spawn(move || consume(&mut peer.lock().unwrap().0, false));
+        let result = {
+            let mut state = shared.lock().unwrap();
+            let (fifo, queue) = &mut *state;
+            let ready = retry_ready(false, false, fifo.len(), 1);
+            retry_cut!(
+                poll_retry(queue, &mut next, &mut ticket, 2, ready),
+                consume(fifo, false)
+            )
+        };
+        let other = newcomer.join().unwrap();
+        let mut state = shared.lock().unwrap();
+        assert_eq!(result.0.is_some(), ticket.is_none());
+        if other.is_ok() {
+            assert_eq!(other, Ok(5));
+            assert_eq!(result.0, None);
+            assert_eq!(extract(&mut state.1), Some((1, 2)));
+        } else {
+            assert_eq!(result.0, Some(Ok(5)));
+            assert!(state.1.is_empty());
+        }
+        assert!(state.0.is_empty());
+    });
+}
