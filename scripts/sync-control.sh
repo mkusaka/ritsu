@@ -203,3 +203,13 @@ if "$verus" "$tmp/proofs/inline_event.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected an inline observer jumping ahead of the overflow queue'
+
+sed 's/if SEND { writers } else { readers }/if SEND { readers } else { writers }/' \
+    crates/ritsu/src/channel/retry_role.rs >"$tmp/src/channel/retry_role.rs"
+if "$verus" "$tmp/proofs/roles.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures if SEND' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a retry ticket routed to the opposite endpoint'

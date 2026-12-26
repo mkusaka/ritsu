@@ -422,3 +422,46 @@ fn sleeping_receivers_finish_after_delayed_signal_and_close() {
         assert!(state.0.is_empty());
     });
 }
+
+include!("../../src/channel/retry_role.rs");
+retry_role!(run);
+
+#[test]
+fn identical_ticket_numbers_cannot_cross_retry_directions() {
+    loom::model(|| {
+        let mut sender = new_role::<true>();
+        let mut receiver = new_role::<false>();
+        let mut readers = BTreeMap::new();
+        let mut writers = BTreeMap::new();
+        let mut rn = 0;
+        let mut wn = 0;
+        receiver.ticket = Some(book(
+            route::<_, false>(&mut readers, &mut writers),
+            &mut rn,
+            10,
+        ));
+        sender.ticket = Some(book(
+            route::<_, true>(&mut readers, &mut writers),
+            &mut wn,
+            20,
+        ));
+        assert_eq!(sender.ticket, receiver.ticket);
+        let queues = Arc::new(Mutex::new((readers, writers)));
+        let other = queues.clone();
+        let cancelled = thread::spawn(move || {
+            let mut state = other.lock().unwrap();
+            let (r, w) = &mut *state;
+            withdraw(route::<_, true>(r, w), sender.ticket.take().unwrap())
+        });
+        {
+            let mut state = queues.lock().unwrap();
+            let (r, w) = &mut *state;
+            let q = route::<_, false>(r, w);
+            assert_eq!(refresh(q, receiver.ticket.unwrap(), 11), Ok(10));
+            assert_eq!(extract(q), Some((0, 11)));
+        }
+        assert_eq!(cancelled.join().unwrap(), Some(20));
+        let state = queues.lock().unwrap();
+        assert!(state.0.is_empty() && state.1.is_empty());
+    });
+}

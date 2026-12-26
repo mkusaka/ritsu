@@ -1201,8 +1201,9 @@ The [temporal client](../crates/verus-async/temporal/permit.rs) now
 projects selected sends and receives, physical cancellation forwarding
 and dual-map closure directly from these cuts. The delivery and temporal
 clients verify 59 and 83 items respectively, with overlapping imports.
-The Rust wrappers must still supply accurate live identities, choose
-the correct side and serialize the operation under one mutex. Conditional
+The role projection below checks queue selection and preserves live
+identities. Rust wrappers still establish the initial association between
+a fresh future and a specific channel and serialize each operation. Conditional
 progress assumes finite interference, eventual service while queued and
 repoll after selection. It does not cover a forgotten future or a caller
 that never yields.
@@ -1566,3 +1567,29 @@ races an independent cancellation with these detachments and reuses
 the descriptor generation. Eventual failure observation assumes fair
 callback traversal and repoll. No guarantee follows for successful I/O
 that never becomes ready.
+
+## Channel future roles
+
+A [subscription](../crates/ritsu/src/channel/retry_role.rs) stores the
+ticket inside a type carrying its queue direction. The same direction
+controls readiness, hint probing, queue routing and Drop. A reader and
+writer may both hold ticket zero. The [Verus client](../crates/ritsu/proofs/roles.rs)
+checks that the returned mutable reference updates only the requested
+queue. Reversing the route breaks its postcondition.
+
+For each channel and direction, an ownership map assigns a future
+lifetime to each live ticket. Its domain is the live set used by the
+delivery proof. Polling preserves the association, consumes it, or
+replaces a selected ticket with a fresh one. Completing or dropping
+a subscription removes its right. The proof preserves the exact ticket
+of every other associated future. The [Loom suite](../crates/ritsu/loom/tests/retry.rs)
+also races equal ticket numbers in different directions. Fresh lifetime
+naming, the mapping from the compiler-generated async state machine to
+these fields, lock boundaries and eventual Drop remain assumptions.
+
+Nine measured capacity-one runs after warmup alternated release binaries
+with 16,384 messages using `channels`. Single-core median elapsed time
+before and after was 30.68 and 31.12 ms for SPSC, 41.44 and 41.35 ms
+for MPSC and 53.52 and 52.63 ms for MPMC. Median process CPU stayed
+within 0.1 ms in all three. Four-core medians varied more widely and
+serve only as regression checks.

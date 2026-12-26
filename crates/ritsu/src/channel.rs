@@ -5,7 +5,7 @@ mod fanout;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
-use crate::primitives::{wake_batch, Ticket, Tickets};
+use crate::primitives::{wake_batch, Tickets};
 pub use fanout::{broadcast, watch};
 use std::task::{Poll, Waker};
 use std::{
@@ -35,6 +35,8 @@ writer_steps!(rust_items);
 include!("retry_steps.rs");
 include!("retry_cut.rs");
 retry_steps!(rust_items);
+include!("channel/retry_role.rs");
+retry_role!(rust_items);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
@@ -232,26 +234,16 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 // Each successful transfer wakes at most one asynchronous peer. A ticket
 // removed by the peer carries a retry opportunity, never ownership of data.
 // Cancelling it must forward the wake while the condition still holds.
-struct Subscription<'a, T> {
+struct Subscription<'a, T, const SEND: bool> {
     shared: &'a Shared<T>,
-    sending: bool,
-    ticket: Option<Ticket>,
+    role: RetryRole<SEND>,
 }
-impl<T> Subscription<'_, T> {
-    fn queue<'s>(&self, state: &'s mut State<T>) -> &'s mut Tickets {
-        if self.sending {
-            &mut state.writers
-        } else {
-            &mut state.readers
-        }
+impl<T, const SEND: bool> Subscription<'_, T, SEND> {
+    fn queue(state: &mut State<T>) -> &mut Tickets {
+        route::<_, SEND>(&mut state.readers, &mut state.writers)
     }
     fn ready(&self, state: &State<T>) -> bool {
-        retry_ready(
-            self.sending,
-            state.closed,
-            state.queue.len(),
-            self.shared.limit,
-        )
+        retry_ready(SEND, state.closed, state.queue.len(), self.shared.limit)
     }
     // The operation is an internal queue mutation. Consuming a selected
     // retry and committing the payload share one critical section.
@@ -259,15 +251,14 @@ impl<T> Subscription<'_, T> {
         let mut operation = Some(operation);
         std::future::poll_fn(|cx| {
             let wake = cx.waker().clone();
-            if self.ticket.is_none() && self.shared.limit == 1 {
-                self.shared.hint.probe(self.sending);
+            if self.role.ticket.is_none() && self.shared.limit == 1 {
+                self.shared.hint.probe(SEND);
             }
             // A stale hint cannot skip registration or claim readiness.
             let mut state = self.shared.state.lock().unwrap();
             let ready = self.ready(&state);
             let (result, old) = retry_cut!(
-                self.queue(&mut state)
-                    .poll_retry(&mut self.ticket, wake, ready),
+                Self::queue(&mut state).poll_retry(&mut self.role.ticket, wake, ready),
                 operation.take().unwrap()(&mut state)
             );
             drop(state);
@@ -283,15 +274,15 @@ impl<T> Subscription<'_, T> {
 fn select(queue: &mut Tickets) -> Option<Waker> {
     queue.select().and_then(|(_, wake)| wake)
 }
-impl<T> Drop for Subscription<'_, T> {
+impl<T, const SEND: bool> Drop for Subscription<'_, T, SEND> {
     fn drop(&mut self) {
-        if self.ticket.is_none() {
+        if self.role.ticket.is_none() {
             return;
         }
         let mut state = self.shared.state.lock().unwrap();
-        let (old, _) = self.queue(&mut state).abandon(&mut self.ticket);
+        let (old, _) = Self::queue(&mut state).abandon(&mut self.role.ticket);
         let forward = if transfer_retry(old.is_some(), self.ready(&state)) {
-            select(self.queue(&mut state))
+            select(Self::queue(&mut state))
         } else {
             None
         };
@@ -383,8 +374,7 @@ impl<T> Producers<T> {
         let shared = &self.shared;
         let wake = Subscription {
             shared,
-            sending: true,
-            ticket: None,
+            role: new_role::<true>(),
         }
         .retry(|state| shared.push(state, value, true))
         .await
@@ -416,8 +406,7 @@ impl<T> Consumers<T> {
         let shared = &self.shared;
         let (value, writer) = Subscription {
             shared,
-            sending: false,
-            ticket: None,
+            role: new_role::<false>(),
         }
         .retry(|state| shared.pop(state))
         .await
