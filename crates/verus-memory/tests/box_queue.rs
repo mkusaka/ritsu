@@ -246,3 +246,59 @@ fn unwinding_drop_still_destroys_every_other_box_once() {
         assert!(drops.iter().all(|count| count.load(Ordering::Relaxed) == 1));
     }
 }
+
+#[test]
+fn exclusive_destruction_matches_every_sparse_layout() {
+    use std::cell::RefCell;
+
+    struct Record<'a>(usize, &'a RefCell<Vec<usize>>);
+    impl Drop for Record<'_> {
+        fn drop(&mut self) {
+            self.1.borrow_mut().push(self.0);
+        }
+    }
+
+    // First fill every slot. Selectively steal movable entries to leave
+    // each possible subset pinned, then optionally reuse the first hole.
+    for pinned in 0u8..128 {
+        for reuse in [false, true] {
+            let log = RefCell::new(Vec::new());
+            let queue = BoxQueue::new();
+            let mut expected = [None; 7];
+            for (id, slot) in expected.iter_mut().enumerate() {
+                let value = Box::new(Record(id, &log));
+                if pinned & (1 << id) == 0 {
+                    assert!(queue.try_push(value).is_ok());
+                } else {
+                    assert!(queue.try_push_local(value).is_ok());
+                    *slot = Some(id);
+                }
+            }
+            let mut removed = Vec::new();
+            for (id, value) in expected.iter().enumerate() {
+                if value.is_none() {
+                    let item = queue.try_steal_oldest().unwrap();
+                    assert_eq!(item.0, id);
+                    removed.push(item);
+                }
+            }
+            assert!(queue.try_steal().is_none());
+            if reuse {
+                if let Some(slot) = expected.iter_mut().find(|slot| slot.is_none()) {
+                    assert!(queue.try_push(Box::new(Record(7, &log))).is_ok());
+                    *slot = Some(7);
+                }
+                assert!(queue.close());
+            }
+            let mut order: Vec<_> = expected.into_iter().flatten().collect();
+            assert_eq!(queue.len(), order.len());
+            drop(queue);
+            assert_eq!(*log.borrow(), order);
+            for item in removed {
+                order.push(item.0);
+                drop(item);
+            }
+            assert_eq!(*log.borrow(), order);
+        }
+    }
+}

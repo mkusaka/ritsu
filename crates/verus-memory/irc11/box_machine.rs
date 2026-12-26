@@ -68,6 +68,7 @@ spec fn live<T>(m:&Machine<T>)->bool {
 // The cut contracts for reservation and publication require an open
 // predecessor on success. A repeated mask seal changes no phases.
 spec fn follows<T>(s:Machine<T>,t:Machine<T>,k:Option<u8>)->bool {
+    &&& s.b.cells==t.b.cells || match k {Some(i)=>isolated(&s.b,&t.b,i),None=>false}
     &&& live(&t)
     &&& capacity(&s) ==> capacity(&t)
     &&& s.b.layout==t.b.layout

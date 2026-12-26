@@ -29,6 +29,37 @@ spec fn phases(s:Map<u8,Stage>)->Map<u8,Phase> {
 pub(super) closed spec fn repr(bits:u8,b:[u8;8],s:Map<u8,Stage>)->bool {
     live_word(bits,b,phases(s))
 }
+pub(super) proof fn lookup(bits:u8,b:[u8;8],s:Map<u8,Stage>,id:u8)
+    requires repr(bits,b,s),id<7,
+    ensures ticket(id)(spec_u64_from_le_bytes(b@))==(s[id]==Stage::Published),
+        bit(id)(bits)==(s[id]==Stage::Free),
+{
+    route(bits,b,phases(s),id);
+    assert(phases(s).dom().contains(id));
+    assert(phases(s)[id]==stage(s[id]));
+}
+
+pub(super) proof fn position(bits:u8,b:[u8;8],s:Map<u8,Stage>,k:u64)->(id:u8)
+    requires repr(bits,b,s), k<((spec_u64_from_le_bytes(b@)>>56u64)&7u64),
+    ensures id<7,lane_matches(spec_u64_from_le_bytes(b@),k,id),
+        forall|j:u64| #[trigger] lane_matches(spec_u64_from_le_bytes(b@),j,id) ==> j==k,
+{
+    let w=encoded(b);
+    length_field(b);
+    projection(b);
+    ticket_lane(b,k);
+    let id=ids(b)[k as int];
+    assert(ids(b).contains(id));
+    assert(ids(b).to_set().contains(id));
+    assert(id<7);
+    assert forall|j:u64| #[trigger] lane_matches(w,j,id) implies j==k by {
+        ticket_lane(b,j);
+        assert(ids(b)[j as int]==id);
+        if j!=k {assert(ids(b)[j as int]!=ids(b)[k as int]);}
+    }
+    id
+}
+
 pub(super) proof fn initial_board(s:Map<u8,Stage>)
     requires s==Map::<u8,Stage>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Stage::Free),
     ensures repr(127,[0u8,0,0,0,0,0,0,0],s),spec_u64_from_le_bytes([0u8,0,0,0,0,0,0,0]@)==0,

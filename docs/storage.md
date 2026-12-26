@@ -1832,3 +1832,66 @@ view over both atomic frontiers and the return of all seven lease
 rights. Free slots use the mask message. Published slots use the
 FIFO message. Omitting the FIFO frontier fails. Individual pointer
 RMWs still come from the weak exchange relation.
+
+### B133. Actual terminal atomic views
+
+[Final consumption](../crates/verus-memory/irc11/box_final.rs)
+calls into_inner on the weak mask and FIFO permissions. It extracts
+each frontier view and joins them before consuming the pointer
+permissions. The owner no longer has to provide a separate proof of
+that view. The supplied pointer exchanges must start after this
+boundary. This is a verification client, not a change to the
+instructions emitted for Rust drop glue. Dropping the FIFO permission's
+view fails the join check.
+
+### B134. Relating terminal words to destructor inputs
+
+[Balance](../crates/verus-memory/irc11/box_balance.rs) projects
+the executable terminal mask and packed FIFO to the slot ledger.
+Coverage of every index by a free bit or ticket implies return of
+all external leases. Every recovered payload corresponds to a live
+ticket and each empty slot to a free bit, including on sealed queues.
+The argument needs exclusive ownership. Independent concurrent
+snapshots cannot establish this condition. Omitting coverage fails.
+
+### B135. Sparse destruction on the runtime implementation
+
+The [Rust test](../crates/verus-memory/tests/box_queue.rs)
+exercises all 128 physical subsets twice. It leaves selected cells
+pinned, steals the others, and either drops the open queue or reuses
+the lowest hole when available before closing. It checks the full
+destructor order including the caller's retained boxes. The
+[Loom test](../crates/verus-memory/loom/tests/box_queue.rs) races
+publication with stealing, closure and dropping the last queue
+reference. A claimed or rejected box must remain live outside the
+queue. Nextest, strict-provenance Tree Borrows Miri on the sparse
+test, and all nine BoxQueue Loom tests passed.
+
+### B136. One destructor input per live FIFO position
+
+[Position correspondence](../crates/verus-memory/irc11/box_bijection.rs)
+proves a bijection between occupied destructor inputs and live positions
+in the terminal packed word. It projects each active byte to its cell
+index and uses the partition's uniqueness invariant, including for
+pinned entries. It never compares the payload values or their addresses.
+The executable disposal contract now exposes both directions. A
+one-way implication allowing missing inputs fails verification.
+
+### B137. Eventual disposal without running every job
+
+[Settlement](../crates/verus-memory/irc11/box_settle.rs)
+proves that after both seals, every sufficiently late machine state
+meets the paired-word balance test. The shutdown rank bounds the number
+of successful phase changes. Stutters can be unbounded. Only checked-out
+rights need service, so published jobs can stay in the queue until
+destruction. Removing that service assumption fails. This proof gives
+no deadline for obtaining exclusive ownership.
+
+### B138. Allocation preservation over shutdown history
+
+The machine now requires every cut to retain its cells or prove
+isolation at the one changed slot. All checked machine operations
+satisfy this stronger condition. [Preservation](../crates/verus-memory/irc11/box_preserve.rs)
+then traces any remaining publication back to its exact cell at
+shutdown, including the typed allocation receipt and pointer event.
+Removing the frame condition fails verification.

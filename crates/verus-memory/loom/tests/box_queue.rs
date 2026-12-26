@@ -164,3 +164,35 @@ fn seal_excludes_new_reservations_and_accepts_all_credit_returns() {
         assert_eq!(queue::mask(&q), 255);
     });
 }
+
+#[test]
+fn exclusive_drop_after_close_keeps_returned_box_alive() {
+    use sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Probe(Arc<AtomicUsize>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            assert_eq!(self.0.fetch_add(1, Relaxed), 0);
+        }
+    }
+    loom::model(|| {
+        let pinned = Arc::new(AtomicUsize::new(0));
+        let movable = Arc::new(AtomicUsize::new(0));
+        let queue = Arc::new(BoxQueue::new());
+        assert!(queue
+            .try_push_local(Box::new(Probe(pinned.clone())))
+            .is_ok());
+        let producer = queue.clone();
+        let value = Box::new(Probe(movable.clone()));
+        let worker = thread::spawn(move || producer.try_push(value).err());
+        let stolen = queue.try_steal_oldest();
+        assert!(queue.close());
+        drop(queue);
+        let rejected = worker.join().unwrap();
+        assert!(stolen.is_none() || rejected.is_none());
+        assert_eq!(pinned.load(Relaxed), 1);
+        let saved = stolen.or(rejected);
+        assert_eq!(movable.load(Relaxed), usize::from(saved.is_none()));
+        drop(saved);
+        assert_eq!(movable.load(Relaxed), 1);
+    });
+}
