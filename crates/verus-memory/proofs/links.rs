@@ -17,10 +17,10 @@ macro_rules! check_links {
     (struct Link<T> $fields:tt
      $(#[$attr:meta])* pub struct AdmissionDeque<T> $queue:tt
      impl<T> AdmissionDeque<T> {
-         pub fn push_back(&mut $s:ident,$v:ident:T,$m:ident:bool) $push:block
+         $(#[$push_doc:meta])* pub fn push_back(&mut $s:ident,$v:ident:T,$m:ident:bool) $push:block
          fn unlink(&mut $q:ident,$i:ident:usize)->Option<T> $remove:block
-         pub fn pop_front(&mut $p:ident)->Option<T> $pop:block
-         pub fn steal(&mut $t:ident)->Option<T> $steal:block
+         $(#[$pop_doc:meta])* pub fn pop_front(&mut $p:ident)->Option<T> $pop:block
+         $(#[$steal_doc:meta])* pub fn steal(&mut $t:ident)->Option<T> $steal:block
      }) => {
         verus! {
             struct Link<T> $fields

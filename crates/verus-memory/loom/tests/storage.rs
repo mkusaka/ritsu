@@ -267,3 +267,10 @@ fn racing_weak_owners_publish_before_detach() {
         assert_eq!(destroyed.load(Ordering::Relaxed), 1);
     });
 }
+
+#[test]
+fn failed_second_retain_releases_the_anchor() {
+    // Loom unwraps std poisoning internally. The locked injection
+    // is exercised by the native test and Miri instead.
+    loom::model(|| weak::check_partial_clone(false));
+}

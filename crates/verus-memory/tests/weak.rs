@@ -118,3 +118,38 @@ fn racing_weak_owners_unwind_only_once_and_release_both_allocations() {
     assert!(weak.upgrade().is_none());
     drop(weak);
 }
+
+#[test]
+fn cancelled_owner_rejects_late_observers_after_reentrant_drop() {
+    use std::future::{pending, Future};
+    use std::task::{Context, Waker};
+
+    for polled in [false, true] {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let source = StrongWithWeak::new(Enter {
+            callback: Mutex::new(None),
+            drops: drops.clone(),
+        });
+        *source.callback.lock().unwrap() = Some(source.downgrade());
+        let mut observers: Vec<_> = (0..17).map(|_| source.downgrade()).collect();
+        let mut task = Box::pin(async move {
+            let peer = source.clone();
+            drop(source);
+            pending::<()>().await;
+            drop(peer);
+        });
+        if polled {
+            assert!(task
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(task);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        while let Some(observer) = observers.pop() {
+            assert!(observer.upgrade().is_none());
+            assert!(observer.clone().upgrade().is_none());
+        }
+    }
+}

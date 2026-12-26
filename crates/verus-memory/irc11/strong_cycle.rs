@@ -1,6 +1,6 @@
 // Both physical allocations originate here. One actual weak observer
 // supplies the reentrant denial check and survives until final service.
-include!("strong_fanout.rs");
+include!("strong_fork.rs");
 verus! {
 fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,Ghost(delay):Ghost<nat>,Ghost(wait):Ghost<nat>)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
@@ -22,6 +22,8 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,Ghost(delay):Gho
     let Tracked(mut gate)=gate;
     let (Tracked(mut current),payload,_)=churn(anchor,&lock,Tracked(&mut gate),Tracked(current),
         Tracked(&observer),payload,Tracked(&mut caller),attempts,contenders);
+    let (Tracked(mut current),payload)=fork(anchor,owner,&lock,Tracked(&mut gate),Tracked(current),
+        Tracked(root.borrow()),payload,Tracked(active.borrow()),Tracked(&mut caller));
     let (rights,views,count)=fanout(anchor,Tracked(&mut current),Tracked(root.borrow()),
         Tracked(observer),Tracked(&mut caller),extra);
     proof {

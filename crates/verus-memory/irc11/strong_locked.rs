@@ -53,6 +53,7 @@ fn locked_denied<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Trac
     Tracked(vs):Tracked<&mut ViewSeen>)->(out:bool)
     requires ready(lock,old(g),roots),linked(a,roots),owns(roots,weak),old(g).snapshot.value().is_none(),
     ensures out,ready(lock,final(g),roots),final(g).snapshot==old(g).snapshot,
+        final(g).last==old(g).last+2,
         final(vs)@.contains(old(vs)@),final(vs)@.contains(published(old(g))),
         published(final(g)).contains(published(old(g))),
 {

@@ -2469,3 +2469,62 @@ and permits arbitrary finite delays for its loan and final callback.
 Dropping a share from the map or selecting a missing callback share
 fails verification. The cycle passed 80 obligations. The witness
 does not establish scheduler fairness.
+
+### Capacity notification cost
+
+A diagnostic A/B compared the current per-worker notification swap with
+a disposable build whose `Capacity::signal` body was empty. That control
+cannot serve waiting submitters. Only the nonwaiting `atomic_workers`
+benchmark is valid for this comparison. Both builds used the same sources,
+Rust toolchain, optimization profile and benchmark settings. An older
+binary produced inconsistent differences and was excluded because it also
+predated unrelated runtime changes.
+
+Use two disposable source copies with the same lockfiles. In the control
+copy only, replace the body of `signal` in
+`crates/ritsu/src/runtime/admission/capacity.rs` with an empty block.
+Set `CURRENT` and `CONTROL` to the corresponding absolute directories.
+
+```sh
+for tree in "$CURRENT" "$CONTROL"; do
+    cargo +stable build --locked --release --manifest-path "$tree/perf/Cargo.toml" --bin atomic_workers
+done
+for tree in "$CURRENT" "$CONTROL" "$CONTROL" "$CURRENT" "$CONTROL" "$CURRENT" "$CURRENT" "$CONTROL"; do
+    taskset -c 5-8 "$tree/perf/target/release/atomic_workers" >> "$tree/rotations.csv"
+done
+```
+
+Exclude round zero from each run. Compare median ns/task over 36 rounds
+for each worker count, backend and placement. Across 15 cases, the
+geometric mean of current/control ratios was 1.014. Individual differences
+ranged from −30% to +80% on this loaded host. For a sensitivity check,
+restrict the benchmark to one worker, replace ROUNDS = 64 with 512,
+reverse the order and use `taskset -c 5`. Median control/current ns per
+task were 271/258 (atomic), 306/293 (inline) and 280/266 (slots). These
+samples do not establish a speedup or a regression bound. The benchmark
+never registers a waiter and does not measure broadcast contention.
+
+### B197. Direct owner rollback
+
+A direct clone now uses the same anchor-first evaluation as upgrade.
+The [physical fork](../crates/verus-memory/irc11/strong_fork.rs) in the
+full cycle tests both retain cuts, returns the provisional anchor on a
+failed payload retain and debits a successful peer before releasing the
+anchor. Omitting that release violates the restored count. The cycle
+passed 81 obligations. Rust nextest and strict Miri passed eight cases,
+including an injected second-retain panic that checks both physical counts.
+All thirteen storage Loom cases passed. The proof treats failure as an
+explicit branch. Rust unwinding and mutex poisoning remain trust boundaries.
+
+### B198. Cancellation and late observers
+
+After the payload and initial anchor owner are gone, the [late denial
+loop](../crates/verus-memory/irc11/strong_denials.rs) uses each surviving
+share once to attempt an upgrade. Every check acquires and releases the
+empty anchor, then its view enters the existing retirement service.
+Skipping the check fails the timestamp assertion. The cycle passed
+83 obligations. A Rust test cancels both unpolled and parked owner
+futures with a reentrant final destructor and seventeen surviving weak
+handles. Nine nextest and strict Miri cases plus thirteen Loom cases
+passed. The proof covers the physical release path once cancellation
+drops the owner. Future scheduling is external to that proof.

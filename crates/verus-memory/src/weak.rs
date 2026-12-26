@@ -41,12 +41,23 @@ impl<T> StrongWithWeak<T> {
     }
 }
 
+impl<T> StrongWithWeak<T> {
+    // The only production caller retains the same payload. A failed
+    // second retain unwinds the provisional anchor before propagation.
+    fn clone_with(&self, retain: impl FnOnce(&Strong<T>) -> Strong<T>) -> Self {
+        let (anchor, owner) =
+            upgrade_pair!(self.owner, payload, self.anchor.clone(), retain(payload))
+                .expect("active owner");
+        Self {
+            anchor,
+            owner: Some(owner),
+        }
+    }
+}
+
 impl<T> Clone for StrongWithWeak<T> {
     fn clone(&self) -> Self {
-        Self {
-            anchor: self.anchor.clone(),
-            owner: self.owner.clone(),
-        }
+        self.clone_with(Strong::clone)
     }
 }
 
@@ -85,11 +96,18 @@ impl<T> Drop for StrongWithWeak<T> {
 impl<T> Weak<T> {
     /// Returns None permanently after the last active owner detaches.
     pub fn upgrade(&self) -> Option<StrongWithWeak<T>> {
+        self.upgrade_with(Strong::clone)
+    }
+
+    fn upgrade_with(
+        &self,
+        retain: impl FnOnce(&Strong<T>) -> Strong<T>,
+    ) -> Option<StrongWithWeak<T>> {
         let slot = self
             .anchor
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let (anchor, owner) = upgrade_pair!(slot, payload, self.anchor.clone(), payload.clone())?;
+        let (anchor, owner) = upgrade_pair!(slot, payload, self.anchor.clone(), retain(payload))?;
         Some(StrongWithWeak {
             owner: Some(owner),
             anchor,
@@ -102,4 +120,36 @@ impl<T> Clone for Weak<T> {
             anchor: self.anchor.clone(),
         }
     }
+}
+
+// Run under both the crate test harness and Loom's instrumented atomics.
+#[cfg(test)]
+pub(super) fn check_partial_clone(guarded: bool) {
+    let source = StrongWithWeak::new(7);
+    let weak = source.downgrade();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fault = |payload: &Strong<i32>| -> Strong<i32> {
+            assert_eq!(payload.strong_count(), 2);
+            assert_eq!(source.anchor.strong_count(), 3);
+            panic!("injected payload retain failure");
+        };
+        if guarded {
+            drop(weak.upgrade_with(fault));
+        } else {
+            drop(source.clone_with(fault));
+        }
+    }));
+    let Err(reason) = failed else {
+        panic!("injection bypassed")
+    };
+    assert_eq!(
+        reason.downcast_ref::<&str>(),
+        Some(&"injected payload retain failure")
+    );
+    assert_eq!(weak.anchor.strong_count(), 2);
+    let peer = weak.upgrade().unwrap();
+    assert_eq!(*peer, 7);
+    drop((peer, source));
+    assert!(weak.upgrade().is_none());
+    assert_eq!(weak.anchor.strong_count(), 1);
 }

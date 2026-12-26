@@ -775,7 +775,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     client=cycle
-    for child in fanout observers churn excursion peer owner initialize retire reenter clear locked busy guard upgrade collect; do
+    for child in fork fanout observers churn excursion peer owner initialize retire denials reenter clear locked busy guard upgrade collect; do
         if ! grep -Fxq "include!(\"strong_${child}.rs\");" "crates/verus-memory/irc11/strong_${client}.rs"; then
             echo "Missing strong proof include from $client to $child" >&2
             exit 1
@@ -2231,4 +2231,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: every successful downgrade must supply its own retirement share.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let rest=release(a,.*/let rest=Tracked(current);/' "$tmp/irc11/strong_fork.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_fork.rs" --verify-root --verify-function fork >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest@.n==roots.n)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a direct clone cannot strand its provisional anchor.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let closed=locked_denied(.*/let closed=true;/' "$tmp/irc11/strong_denials.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_denials.rs" --verify-root --verify-function denials >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(g.last==before+2)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a late denial must acquire and return the observer gate.'
 fi

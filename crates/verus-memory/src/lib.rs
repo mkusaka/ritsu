@@ -47,3 +47,13 @@ pub use shard::{ShardedKey, ShardedSlab};
 
 mod wheel;
 pub use wheel::TimingWheel;
+
+#[test]
+fn failed_second_retain_releases_the_anchor() {
+    weak::check_partial_clone(false);
+}
+
+#[test]
+fn failed_upgrade_releases_the_provisional_anchor_and_recovers_poison() {
+    weak::check_partial_clone(true);
+}

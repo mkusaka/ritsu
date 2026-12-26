@@ -1,6 +1,6 @@
 // Keep the closed gate and protected slot alive for an arbitrary
 // nonempty set of weak observers. The last release consumes both.
-include!("strong_reenter.rs");
+include!("strong_denials.rs");
 verus! {
 fn finish_gate<T>(lock:AtomicUsize,Tracked(g):Tracked<Gate<T>>)->(out:Tracked<Permit<T>>)
     requires guarded(&lock,&g),g.stored.is_some(),
@@ -38,14 +38,19 @@ fn retire<T>(owner:*mut Allocation<T>,p:*mut Allocation<Slot<T>>,lock:AtomicUsiz
     let Tracked(rest)=release(p,Tracked(roots),Tracked(root),Tracked(&mut view),
         |_ignored:Slot<T>| ()).unwrap_err();
     let ghost cell=rest.credit.resource().value().value;
-    let (_,Tracked(last))=drain(p,Tracked(rest),Tracked(weak),Tracked(remote),count,Ghost(schedule),
+    let Tracked(mut gate)=closed;
+    let Tracked(seen)=denials(p,&lock,Tracked(&mut gate),Tracked(&rest),Tracked(&weak),Tracked(&remote),count);
+    let (_,Tracked(last))=drain(p,Tracked(rest),Tracked(weak),Tracked(seen),count,Ghost(schedule),
         move |s:Slot<T>| requires s==cell, {
-            let permission=finish_gate::<T>(lock,closed);
+            let permission=finish_gate::<T>(lock,Tracked(gate));
             let retired=s.into_inner(permission);
             assert(retired.is_none());
         });
     proof {
         assert(rest.seen.contains(detached));
+        assert forall|j:nat| #[trigger] remote.dom().contains(j) implies last@.contains(remote[j]@) by {
+            ThreadView::contains_trans(last@,seen[j]@,remote[j]@);
+        }
         assert(last@.contains(detached));
         ThreadView::contains_trans(last@,detached,caller@);
         ThreadView::contains_trans(last@,detached,callback@);

@@ -25,6 +25,7 @@ macro_rules! admission_links {
                 len: usize,
             }
             impl<T> AdmissionDeque<T> {
+                /// Append a job. Only movable jobs can be stolen.
                 pub fn push_back(&mut self, value: T, movable: bool) {
                     let link = Link {
                         value: Some(value),
@@ -82,9 +83,11 @@ macro_rules! admission_links {
                     self.len -= 1;
                     value
                 }
+                /// Remove the oldest job, including pinned jobs.
                 pub fn pop_front(&mut self) -> Option<T> {
                     self.unlink(self.head)
                 }
+                /// Remove the newest movable job while preserving all other jobs in order.
                 pub fn steal(&mut self) -> Option<T> {
                     self.unlink(self.newest)
                 }
