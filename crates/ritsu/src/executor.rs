@@ -13,6 +13,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 
+#[path = "executor_output.rs"]
+mod output;
+pub(crate) use output::returning;
+
 include!("turn.rs");
 macro_rules! turn_items {
     ($($i:item)*) => { $($i)* };
@@ -143,9 +147,7 @@ impl<T> Sender<T> {
         // Drop may run while the child is already unwinding. Never let an
         // observer or an abandoned output replace the original panic.
         match outcome {
-            Ok(Some(waker)) => {
-                let _ = isolated(|| waker.wake());
-            }
+            Ok(Some(waker)) => crate::primitives::wake_selected(waker),
             Ok(None) => {}
             Err(result) => {
                 let _ = isolated(|| drop(result));
@@ -341,10 +343,7 @@ impl LocalExecutor {
         let sender = Sender(parts.join.clone());
         let job = Job {
             signal: signal.clone(),
-            future: Box::pin(async move {
-                let value = future.await;
-                sender.finish(Ok(value));
-            }),
+            future: Box::pin(returning(future, move |value| sender.finish(Ok(value)))),
         };
         registry.slots[id] = Some(job);
         drop(registry);

@@ -603,9 +603,10 @@ result. Otherwise publication returns the result to the child for disposal.
 An unchanged observer can stay registered across polls. Each replacement
 clones outside the borrow and checks the slot again after cloning.
 
-Local child poll panics still propagate. Join notification, displaced observer
-destruction and abandoned result destruction run in independent unwind guards
-after the slot borrow ends. A panicking observer may fail to schedule its own
+Local child poll panics still propagate. Join notification runs after
+the slot borrow ends. Its panic propagates on normal publication and
+is isolated during an existing unwind. Displaced observer and abandoned
+result destruction have independent unwind guards. A panicking observer may fail to schedule its own
 parent. Poll the join manually to inspect its already-published result.
 `completion_queue.rs::abandoned_local` checks both withdrawal orders with
 distinct live pointer permissions for the observer and output and a repeated
@@ -619,3 +620,16 @@ gates before invoking a destructor. The shared `retain_failure` decision is
 checked with two independent panic payloads in `proofs/listener.rs`.
 Iteration, unwinding and panic hooks remain Rust assumptions. Tests in
 `tests/teardown.rs` exercise pending and unpolled jobs and late cancellation.
+
+Local joins and ticket result jobs use a pinned output adapter. A successful
+poll retires its future before sending its value. If retirement unwinds, the
+adapter drops the value separately and preserves the original panic. A poll
+failure similarly guards future destruction. Plain ticket jobs isolate job
+destruction during poll unwind after gate retirement and slot accounting.
+The first panic still reaches the caller. This cannot catch user code that
+double-panics entirely within a single callback or aborts the process.
+
+`proofs/inline.rs::local_output` checks exclusive sender and result ownership
+using the same `after_cleanup` and `settle_inline` bodies as the adapter and
+remote jobs. Rust pin projection, replacement on unwind, and panic disposal
+are exercised under Miri in `tests/poll_cleanup.rs`.

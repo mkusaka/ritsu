@@ -139,6 +139,10 @@ impl Drop for PollGuard<'_> {
         if let Some(job) = self.slot.job.take() {
             self.slot.draining = job.signal().gate.retire();
             finish_slot(self.id, self.slot.draining, self.live, self.free);
+            if thread::panicking() {
+                let _ = crate::blocking::isolated(|| drop(job));
+                return;
+            }
             if let Job::Routed(signal, _) = job {
                 self.slot.spare = Some(signal);
             }
@@ -214,9 +218,11 @@ impl TicketExecutor {
         let (tx, rx) = oneshot::channel();
         let handle = self.install(
             id,
-            Box::pin(async move {
-                let _ = tx.send(future.await);
-            }),
+            Box::pin(crate::executor::returning(future, move |value| {
+                if let Err(abandoned) = tx.send(value) {
+                    let _ = crate::blocking::isolated(|| drop(abandoned));
+                }
+            })),
         );
         Ok((handle, rx))
     }

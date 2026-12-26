@@ -192,3 +192,28 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     }
 }
 }
+
+verus! {
+// The local output adapter preserves the sender on failed pinned cleanup.
+// Its destructor publishes cancellation. Successful cleanup instead moves
+// sender and value together to the completion callback.
+fn local_output<T,S>(value:T, sender:S, clean:bool) -> (out:(T,S,bool))
+    ensures out==(value,sender,clean),
+{
+    let (p,Tracked(v))=PPtr::new(value);
+    let (s,Tracked(w))=PPtr::new(sender);
+    let mut pending=Some(s);
+    let (deliver,rejected)=after_cleanup(Some(p),None,clean);
+    let action=settle_inline(&mut pending,deliver);
+    let (payload,route,sent)=if clean {
+        assert(pending.is_none() && rejected.is_none());
+        let (sender,value)=action.unwrap();
+        (value,sender,true)
+    } else {
+        assert(action.is_none());
+        (rejected.unwrap().unwrap(),pending.take().unwrap(),false)
+    };
+    assert(pending.is_none());
+    (payload.into_inner(Tracked(v)),route.into_inner(Tracked(w)),sent)
+}
+}
