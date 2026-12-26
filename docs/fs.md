@@ -1,7 +1,9 @@
 # Bounded filesystem service
 
 `ritsu::fs::FileSystem::new(workers, capacity)` allocates a fixed blocking
-pool. Keep the service alive while borrowed File handles exist. Shutdown
+pool. `FileSystem::shared()` uses the [process-wide
+pool](runtime.md#shared-blocking-pool) instead and cannot be drained.
+Keep the service alive while borrowed File handles exist. Shutdown
 drains admitted work and joins the pool outside the executor. The queue
 limit excludes currently executing workers. Operations wait for room in
 the queue. Dropping one that is still waiting prevents it. A closed

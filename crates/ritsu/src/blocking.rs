@@ -1,4 +1,7 @@
-//! Fixed worker count and bounded admission for blocking operations.
+//! Threads for blocking operations.
+//!
+//! [`spawn`] uses a pool shared by the whole process. A [`Pool`] has a fixed
+//! number of threads and its own queue, and can be drained.
 use crate::channel::{bounded, Sender, TrySendError};
 use crate::oneshot::{self, channel, Receiver};
 use std::{
@@ -11,6 +14,9 @@ use std::{
     task::Poll,
     thread,
 };
+mod shared;
+pub use shared::{set_max_threads, spawn, JobError};
+
 include!("blocking_steps.rs");
 macro_rules! plain {
     ($item:item) => {

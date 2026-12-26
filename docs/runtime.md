@@ -354,6 +354,54 @@ Tokio differs in these points:
 - Tokio has no graceful form. Its users combine a TaskTracker and a
   CancellationToken from tokio-util.
 
+## Shared blocking pool
+
+```rust
+use ritsu::{blocking, Runtime};
+
+let runtime = Runtime::new(2, 64).unwrap();
+let sum = runtime.block_on(blocking::spawn(|| (1..=1000u64).sum::<u64>()));
+assert_eq!(sum.unwrap(), 500500);
+```
+
+blocking::spawn runs a closure on a pool that belongs to the process. It works
+on every executor and starts no thread before its first use.
+
+| Property | Value |
+| --- | --- |
+| Threads | Started when the waiting jobs outnumber idle threads, up to 512. set_max_threads changes the limit |
+| Idle exit | After 10 seconds without work |
+| Queue | 1024 jobs. Later submitters wait in arrival order |
+| Failure to start a thread | Ignored while another thread exists. Otherwise the call returns JobError::NoThread |
+| Panic | JobError::Panicked with the payload |
+
+These limits follow Tokio and smol and have not been tuned here.
+
+- The closure is submitted when the future is polled, not when it is created.
+  Dropping the future before the job has a place in the queue drops the closure
+  unrun. Later the closure runs to its end and the pool discards the result.
+- The threads are detached. When main returns, the process ends without waiting
+  for a running closure, and queued ones never start. Await the results that
+  matter, or use a private blocking::Pool, which can drain.
+- Shutting down a runtime does not wait for this pool. A task waiting for a
+  result is cancelled at once. Its closure continues.
+- FileSystem::shared runs file operations and name resolution on this pool.
+  The reference is static, so a spawned task can own a File opened through it.
+  Pass it to Stream::connect_host too. A private FileSystem remains useful to
+  keep slow disks or lookups from using up the shared threads.
+
+| | Ritsu | Tokio spawn_blocking | smol blocking |
+| --- | --- | --- | --- |
+| Owner | Process | Runtime | Process |
+| Queue | Bounded, submitters wait | Unbounded | Unbounded |
+| Starts | On the first poll | At the call | At the call |
+| Thread limit | 512 | 512 | 500 |
+| Idle exit | 10 s | 10 s | 500 ms |
+| New thread | When waiting jobs outnumber idle threads | When no thread is idle | When waiting jobs exceed five times the idle threads |
+| Exit | Does not wait | Dropping the runtime waits for running closures | Does not wait |
+| No thread can start | Error | Panic | The job stays queued |
+| Panic | Error | Error | Resumes in the caller |
+
 ## Evidence and limits
 
 Run `cargo nextest run -p ritsu --test runtime` for admission, cross-thread

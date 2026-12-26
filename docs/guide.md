@@ -124,26 +124,42 @@ if let Err(error) = result {
 
 ## Blocking work
 
-A blocking call stalls every task on its worker. Use a pool and await the result.
+A blocking call stalls every task on its worker. Hand it to the shared pool and
+await the result.
+
+```rust
+use ritsu::{blocking, LocalExecutor};
+
+let total = LocalExecutor::new()
+    .run_until(blocking::spawn(|| (1..=1000u64).sum::<u64>()))
+    .unwrap();
+assert_eq!(total, 500500);
+```
+
+- The pool needs no setup and grows to 512 threads. When its queue is full, the
+  call waits.
+- Unlike Tokio's `spawn_blocking`, nothing starts until you await or poll the
+  future. Dropping it after that does not stop the closure.
+- The process does not wait for the pool when `main` returns. Neither does
+  `Runtime::shutdown`. See [the details](runtime.md#shared-blocking-pool).
+
+To limit a class of work, or to finish it before exit, create a `Pool`.
 
 ```rust
 use ritsu::{blocking::Pool, LocalExecutor};
 
 let pool = Pool::new(4, 64).unwrap();
-let total = LocalExecutor::new().run_until(async {
-    let result = pool
-        .submit_wait(|| (1..=1000u64).sum::<u64>())
-        .await
-        .unwrap();
+let answer = LocalExecutor::new().run_until(async {
+    let result = pool.submit_wait(|| 42).await.unwrap();
     result.await.unwrap()
 });
-assert_eq!(total, 500500);
+assert_eq!(answer, 42);
 pool.shutdown();
 ```
 
 `submit_wait` waits for a place in the queue. `submit` fails when it is full and
-returns the closure in the error. The
-job runs to completion even if you drop the receiver.
+returns the closure in the error. The job runs to completion even if you drop the
+receiver.
 
 Long computations also need to yield. Channels, locks, sockets and file operations
 yield after 64 completions in one poll, so a surrounding timeout can fire. Code that
@@ -212,13 +228,14 @@ Timers and sockets work with either executor and need no setup.
 
 ## Files
 
-`fs::FileSystem` runs file operations on its own threads.
+`fs::FileSystem` runs file operations on the shared blocking pool, or on its own
+threads.
 
 ```rust
 use ritsu::{fs::FileSystem, LocalExecutor};
 
 fn main() -> std::io::Result<()> {
-    let fs = FileSystem::new(2, 64)?;
+    let fs = FileSystem::shared();
     let path = std::env::temp_dir().join(format!("ritsu-guide-{}", std::process::id()));
 
     LocalExecutor::new().run_until(async {
@@ -228,19 +245,19 @@ fn main() -> std::io::Result<()> {
         file.close().await?;
         assert_eq!(fs.read(&path).await?, b"hello");
         fs.remove_file(&path).await
-    })?;
-
-    fs.shutdown();
-    Ok(())
+    })
 }
 ```
 
+- `FileSystem::new(threads, capacity)` creates a private service, which can be
+  drained and shut down.
 - Operations wait when the queue is full. The capacity bounds queued work, not the
   number of callers.
 - A cancelled operation may still happen. A cancelled read can move the file
   position and lose the data.
-- `File` borrows the `FileSystem`. In a spawned task, own an `Arc<FileSystem>` and
-  open the file there.
+- `File` borrows the `FileSystem`. A spawned task can own a file opened through
+  `shared`. With a private service, own an `Arc<FileSystem>` and open the file in
+  the task.
 - For positional reads and writes that return your buffer, see
   [owned file operations](files.md). Linux can run them on
   [io_uring](uring.md) with the `uring` feature.

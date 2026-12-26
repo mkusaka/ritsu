@@ -47,7 +47,7 @@ impl JoinError {
         Self(Reason::Cancelled)
     }
 
-    pub(super) fn panic(payload: Payload) -> Self {
+    pub(crate) fn panic(payload: Payload) -> Self {
         Self(Reason::Panic(Box::new(Mutex::new(payload))))
     }
 

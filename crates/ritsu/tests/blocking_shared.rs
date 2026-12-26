@@ -1,0 +1,155 @@
+//! The process-wide blocking pool and its users.
+use ritsu::{
+    blocking::{self, JobError},
+    fs::FileSystem,
+    io, JoinError, LocalExecutor,
+};
+use std::{
+    panic::{panic_any, resume_unwind},
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+#[path = "support/backends.rs"]
+mod backends;
+
+const LONG: Duration = Duration::from_secs(60);
+
+struct Hostile;
+impl Drop for Hostile {
+    fn drop(&mut self) {
+        panic!("payload cleanup");
+    }
+}
+
+#[test]
+fn it_serves_every_executor_and_returns_panics() {
+    let ex = LocalExecutor::new();
+    let caller = thread::current().id();
+    let other = ex.run_until(blocking::spawn(|| thread::current().id()));
+    assert_ne!(other.unwrap(), caller);
+    let error = ex
+        .run_until(blocking::spawn(|| -> u8 {
+            resume_unwind(Box::new("lost"))
+        }))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "blocking task panicked: lost");
+    let JobError::Panicked(error) = error else {
+        panic!("wrong error");
+    };
+    assert_eq!(error.into_panic().downcast_ref(), Some(&"lost"));
+    let error = ex.run_until(blocking::spawn(|| panic_any(7))).unwrap_err();
+    let error = std::io::Error::from(error);
+    let inner = error.into_inner().unwrap();
+    assert!(inner.downcast::<JoinError>().unwrap().is_panic());
+
+    for start in backends::ALL {
+        let rt = start(2, 4).unwrap();
+        let task = rt.spawn(async {
+            // Dropped without an observer, on the pool.
+            let abandoned = async {
+                let _ = blocking::spawn(|| Hostile).await;
+            };
+            ritsu::future::race(abandoned, async {}).await;
+            blocking::spawn(|| 42).await.unwrap()
+        });
+        assert_eq!(rt.block_on(task.unwrap()), Ok(42));
+    }
+}
+
+#[test]
+fn a_runtime_does_not_wait_for_the_shared_pool() {
+    for start in backends::ALL {
+        let rt = start(1, 1).unwrap();
+        let (started, wait) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let task = rt.spawn(blocking::spawn(move || {
+            started.send(()).unwrap();
+            gate.recv_timeout(LONG).unwrap_err()
+        }));
+        wait.recv_timeout(LONG).unwrap();
+        rt.shutdown_timeout(LONG).unwrap();
+        let error = LocalExecutor::new().run_until(task.unwrap()).err();
+        assert!(error.unwrap().is_cancelled());
+        drop(release);
+    }
+}
+
+#[test]
+fn files_and_names_need_no_private_pool() {
+    let rt = ritsu::Runtime::new(2, 4).unwrap();
+    let path = std::env::temp_dir().join(format!("ritsu-shared-{}", std::process::id()));
+    let name = path.clone();
+    let task = rt.spawn(async move {
+        // The file borrows a static, so a spawned task can own it.
+        let fs = FileSystem::shared();
+        let file = fs.create(&name).await?;
+        file.write_all(b"shared".to_vec()).await?;
+        let owned = file.write_owned(b"!".to_vec()).await?;
+        assert_eq!((owned.0, owned.1?), (b"!".to_vec(), 1));
+        file.close().await?;
+        let bytes = fs.read(&name).await?;
+        fs.remove_file(&name).await?;
+        let missing = fs.read(&name).await.unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let refused = fs.drain().await.unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+        fs.metadata(std::env::temp_dir()).await?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+    assert_eq!(rt.block_on(task.unwrap()).unwrap().unwrap(), b"shared!");
+
+    let listener = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    rt.block_on(async {
+        let fs = FileSystem::shared();
+        let peer = io::Stream::connect_host(fs, "127.0.0.1", port, LONG).await;
+        assert_eq!(peer.unwrap().peer_addr().unwrap().port(), port);
+        listener.accept().await.unwrap();
+    });
+}
+
+// Runs in a child process, which ends with one job blocked and one idle thread.
+#[test]
+#[ignore = "started by the_process_exits_with_a_job_still_blocked"]
+fn leave_a_job_blocked() {
+    let ex = LocalExecutor::new();
+    ex.run_until(blocking::spawn(|| ())).unwrap();
+    let (started, wait) = mpsc::channel();
+    let stuck = blocking::spawn(move || {
+        started.send(()).unwrap();
+        loop {
+            thread::park();
+        }
+    });
+    let stuck = ex.spawn_local(async move {
+        let _: Result<(), _> = stuck.await;
+    });
+    while wait.try_recv().is_err() {
+        ex.run_until(ritsu::coop::yield_now());
+    }
+    drop(stuck);
+}
+
+#[test]
+fn the_process_exits_with_a_job_still_blocked() {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "leave_a_job_blocked", "--ignored"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + LONG;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > end {
+            child.kill().unwrap();
+            panic!("the pool kept the process alive");
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success());
+}

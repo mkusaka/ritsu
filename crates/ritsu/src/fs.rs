@@ -1,7 +1,7 @@
 //! Bounded filesystem and resolver work. Once admitted, a blocking job
 //! keeps its resources and can have side effects after its observer drops.
 use crate::{
-    blocking::Pool,
+    blocking::{self, JobError, Pool},
     files::{Handle, Operation},
     io::{AsyncRead, AsyncWrite},
     primitives::Semaphore,
@@ -26,7 +26,8 @@ cursor_result!(rust_items);
 include!("position_steps.rs");
 position_steps!(rust_items);
 
-/// File system operations on a private pool of blocking threads.
+/// File system operations on blocking threads, either [shared](Self::shared) by
+/// the process or [private](Self::new).
 ///
 /// Every operation waits for room in the queue. `BrokenPipe` means the service
 /// is closed or the job panicked.
@@ -48,36 +49,79 @@ position_steps!(rust_items);
 /// fs.shutdown();
 /// # Ok::<_, std::io::Error>(())
 /// ```
-pub struct FileSystem(Pool);
+pub struct FileSystem(Threads);
+enum Threads {
+    Own(Pool),
+    Shared,
+}
 impl FileSystem {
+    /// The service on the threads of [`blocking::spawn`]. Needs no setup.
+    ///
+    /// The reference is static, so a spawned task can open and own a
+    /// [`File`]. The service cannot be drained or shut down, and the end of the
+    /// process cuts off unfinished operations. An error from starting the first
+    /// thread is returned by the operation.
+    ///
+    /// ```
+    /// use ritsu::{fs::FileSystem, Runtime};
+    ///
+    /// let runtime = Runtime::new(1, 4)?;
+    /// let task = runtime.spawn(async {
+    ///     FileSystem::shared().metadata(std::env::temp_dir()).await
+    /// });
+    /// assert!(runtime.block_on(task.unwrap()).unwrap()?.is_dir());
+    /// # Ok::<_, std::io::Error>(())
+    /// ```
+    pub fn shared() -> &'static Self {
+        static SHARED: FileSystem = FileSystem(Threads::Shared);
+        &SHARED
+    }
     /// Start `workers` threads with room for `capacity` waiting operations.
     ///
     /// # Errors
     /// Returns `InvalidInput` if either argument is zero, or the error from
     /// starting a thread.
     pub fn new(workers: usize, capacity: usize) -> io::Result<Self> {
-        Pool::new(workers, capacity).map(Self)
+        Pool::new(workers, capacity).map(|pool| Self(Threads::Own(pool)))
     }
     /// Stop accepting path and cursor operations and wait for accepted jobs.
     /// Existing handles can still perform independent positional operations.
+    ///
+    /// Returns `Unsupported` for the [shared](Self::shared) service.
     pub async fn drain(&self) -> io::Result<()> {
-        self.0.drain().await
+        match &self.0 {
+            Threads::Own(pool) => pool.drain().await,
+            Threads::Shared => Err(io::ErrorKind::Unsupported.into()),
+        }
     }
     /// Finish accepted operations and join the threads. Blocks the calling thread.
     pub fn shutdown(self) {
-        self.0.shutdown()
+        if let Threads::Own(pool) = self.0 {
+            pool.shutdown()
+        }
     }
     async fn run<R: Send + 'static>(
         &self,
         work: impl FnOnce() -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
-        // The queue charges the cooperative budget before admission.
-        self.0
-            .submit_wait(work)
-            .await
-            .map_err(|_| io::ErrorKind::BrokenPipe)?
-            .await
-            .map_err(|_| io::ErrorKind::BrokenPipe)?
+        self.job(work).await?
+    }
+    // The queue charges the cooperative budget before admission.
+    async fn job<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> R + Send + 'static,
+    ) -> io::Result<R> {
+        let lost = io::Error::from(io::ErrorKind::BrokenPipe);
+        match &self.0 {
+            Threads::Own(pool) => match pool.submit_wait(work).await {
+                Ok(reply) => reply.await.map_err(|_| lost),
+                Err(_) => Err(lost),
+            },
+            Threads::Shared => blocking::spawn(work).await.map_err(|error| match error {
+                JobError::NoThread(error) => error,
+                _ => lost,
+            }),
+        }
     }
     /// Open an existing file for reading.
     pub async fn open(&self, path: impl AsRef<Path>) -> io::Result<File<'_>> {
@@ -176,8 +220,8 @@ pub trait AsyncSeek: Send {
 
 /// An open file that borrows its [`FileSystem`].
 ///
-/// Because of the borrow, a spawned task has to own an `Arc<FileSystem>` and
-/// open the file inside the task.
+/// Because of the borrow, a spawned task has to use [`FileSystem::shared`], or
+/// own an `Arc<FileSystem>` and open the file inside the task.
 ///
 /// Operations using the cursor run one at a time in FIFO order. An operation
 /// that was queued keeps its turn until it ends, even if its future is
@@ -285,10 +329,9 @@ impl File<'_> {
             file: self.file.clone(),
             permit: self.serial.acquire().await,
         };
-        let reply = self
+        let (bytes, n) = self
             .owner
-            .0
-            .submit_wait(move || {
+            .job(move || {
                 lease.execute(|file| {
                     let mut f = file.as_ref();
                     let result = if write {
@@ -299,9 +342,7 @@ impl File<'_> {
                     finish_cursor(bytes, requested, result)
                 })
             })
-            .await
-            .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let (bytes, n) = reply.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+            .await?;
         Ok((
             bytes,
             n.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into())),
@@ -469,6 +510,15 @@ mod tests {
         time::Duration,
     };
 
+    impl FileSystem {
+        fn own(&self) -> &Pool {
+            match &self.0 {
+                Threads::Own(pool) => pool,
+                Threads::Shared => unreachable!("private service"),
+            }
+        }
+    }
+
     #[test]
     fn admitted_job_keeps_serial_guard_after_observer_cancellation() {
         let fs = FileSystem::new(1, 1).unwrap();
@@ -488,7 +538,7 @@ mod tests {
         assert_eq!(file.serial.available_permits(), 0);
         let mut later = Box::pin(file.metadata());
         assert!(later.as_mut().poll(&mut cx).is_pending());
-        let queued = fs.0.submit(|| {}).unwrap();
+        let queued = fs.own().submit(|| {}).unwrap();
         let mut waiting = Box::pin(fs.read("Cargo.toml"));
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         go.send(()).unwrap();
@@ -510,16 +560,17 @@ mod tests {
         // Drop before the worker runs the read, then after it has finished.
         for finished in [false, true] {
             let (go, wait) = mpsc::channel::<()>();
-            let gate =
-                fs.0.submit(move || wait.recv_timeout(Duration::from_secs(5)).unwrap())
-                    .unwrap();
+            let gate = fs
+                .own()
+                .submit(move || wait.recv_timeout(Duration::from_secs(5)).unwrap())
+                .unwrap();
             let mut read = Box::pin(AsyncRead::read(&mut file, &mut bytes));
             assert!(read.as_mut().poll(&mut cx).is_pending());
             if finished {
                 go.send(()).unwrap();
                 ex.run_until(gate).unwrap();
                 // The only worker runs jobs in order.
-                ex.run_until(fs.0.submit(|| {}).unwrap()).unwrap();
+                ex.run_until(fs.own().submit(|| {}).unwrap()).unwrap();
                 drop(read);
             } else {
                 drop(read);
@@ -559,8 +610,9 @@ mod tests {
             let block = || {
                 let (go, wait) = mpsc::channel::<()>();
                 let (started, ready) = mpsc::channel();
-                let job =
-                    fs.0.submit(move || {
+                let job = fs
+                    .own()
+                    .submit(move || {
                         started.send(()).unwrap();
                         wait.recv_timeout(Duration::from_secs(5)).unwrap();
                     })
@@ -572,7 +624,7 @@ mod tests {
             let (go_second, ready, second) = block();
             let mut read = Box::pin(AsyncRead::read(&mut file, &mut bytes));
             assert!(read.as_mut().poll(&mut cx).is_pending());
-            assert!(fs.0.submit(|| {}).is_err());
+            assert!(fs.own().submit(|| {}).is_err());
             if admitted {
                 // The read enters the queue behind the second job.
                 go_first.send(()).unwrap();

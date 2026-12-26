@@ -154,7 +154,8 @@ impl Stream {
         connect_ordered(addresses, per_attempt, Self::connect).await
     }
 
-    /// Resolve on the supplied blocking pool and try the returned addresses
+    /// Resolve on the supplied blocking pool, for example
+    /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and try the addresses
     /// in order. The per-attempt duration excludes name resolution. Wrap
     /// the whole call in [timeout] to also bound the wait for DNS.
     pub async fn connect_host(
