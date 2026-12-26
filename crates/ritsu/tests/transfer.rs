@@ -83,9 +83,15 @@ fn invalid_and_zero_counts_cannot_advance() {
 #[test]
 fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
     let (mut a, mut b) = ritsu::io::UnixStream::pair()?;
-    LocalExecutor::new().run_until(async {
+    #[cfg(target_os = "linux")]
+    assert!(!ritsu::io::shutdown_idle_reactor()?);
+    LocalExecutor::new().run_until(async move {
         a.write_all(b"abcdef").await?;
+        #[cfg(not(miri))]
         a.shutdown(std::net::Shutdown::Write)?;
+        // Miri supports socketpair EOF on close but not shutdown(2).
+        #[cfg(miri)]
+        drop(a);
         let (mut first, mut second) = ([0; 1], [0; 2]);
         let n = b
             .read_vectored(&mut [
@@ -104,5 +110,92 @@ fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
         assert_eq!(read.position(), 6 - n);
         assert_eq!(&read.into_inner()[..6 - n], &b"abcdef"[n..]);
         b.read_exact(&mut []).await
-    })
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+        assert!(ritsu::io::shutdown_idle_reactor()?);
+        assert!(!ritsu::io::shutdown_idle_reactor()?);
+        let next = ritsu::io::UnixStream::pair()?;
+        drop(next);
+        assert!(ritsu::io::shutdown_idle_reactor()?);
+    }
+    Ok(())
+}
+
+struct Source(&'static [u8], usize);
+impl AsyncRead for Source {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        self.1 += 1;
+        if self.1 == 1 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = self.0.len().min(dst.len());
+        dst[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn copy_cancellation_preserves_loan_suffix_and_terminal_state() {
+    let pool = ritsu::io::BufferPool::new(1, 4).unwrap();
+    let loan = pool.try_acquire().unwrap();
+    let base = loan.as_ptr();
+    let mut copy = ritsu::io::CopyState::new(loan).unwrap();
+    let mut source = Source(b"abcdefg", 0);
+    let mut sink = Sink::default();
+    {
+        let mut op = std::pin::pin!(copy.run(&mut source, &mut sink));
+        assert!(op
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    }
+    assert_eq!(copy.written(), 2);
+    assert_eq!(copy.pending(), b"cd");
+    assert_eq!(copy.pending().as_ptr(), base.wrapping_add(2));
+    assert_eq!(source.0, b"efg");
+    assert!(pool.try_acquire().is_none());
+    let ex = LocalExecutor::new();
+    for _ in 0..2 {
+        assert_eq!(ex.run_until(copy.run(&mut source, &mut sink)).unwrap(), 7);
+        assert_eq!(sink.0, b"abcdefg");
+        assert!(copy.pending().is_empty());
+        assert_eq!(source.1, 4);
+    }
+    drop(copy);
+    let returned = pool.try_acquire().unwrap();
+    assert_eq!(returned.as_ptr(), base);
+    assert_eq!(&*returned, &[0; 4]);
+}
+
+#[test]
+fn copy_rejects_oversized_and_zero_writes_before_next_read() {
+    let pool = ritsu::io::BufferPool::new(1, 4).unwrap();
+    let mut copy = ritsu::io::CopyState::new(pool.try_acquire().unwrap()).unwrap();
+    let ex = LocalExecutor::new();
+    let mut bad = Count(5);
+    let mut sink = Sink::default();
+    assert_eq!(
+        ex.run_until(copy.run(&mut bad, &mut sink))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(copy.pending().is_empty());
+    let mut source = Source(b"xyz", 0);
+    for (n, kind) in [
+        (0, io::ErrorKind::WriteZero),
+        (4, io::ErrorKind::InvalidData),
+    ] {
+        assert_eq!(
+            ex.run_until(copy.run(&mut source, &mut Count(n)))
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+        assert_eq!(copy.written(), 0);
+        assert_eq!(copy.pending(), b"xyz");
+        assert_eq!(source.1, 2);
+    }
 }

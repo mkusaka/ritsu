@@ -895,3 +895,18 @@ proving eventual reaper service remain open.
   test passed. The ready-value loss mutation failed. The new unified
   file driver can adopt the native owner's wait policy. Stable all
   features passed 343 tests and Ohm passed 306 before driver adoption.
+
+### Resource lifetime and stream handoff
+
+- A. Writer service now covers FIFO gate admission, active reader
+  retirement and final repoll under fair releases.
+- B. Weak ownership checks follow both allocations into finalization.
+  The slab witness consumes a generation-checked group token before
+  deallocation. The allocator and raw pointer implementation remain trusted.
+- C. Local observer withdrawal isolates abandoned outputs and callbacks
+  during child unwind. Strict Miri exercised 18 executor tests.
+- D. A variadic ioctl argument mismatch under Miri led to Linux flag
+  setup via fcntl. Idle reactor shutdown now releases the worker between
+  lifetimes. All five transfer tests passed strict Miri with leak checking.
+  Stream copy preserves the unwritten suffix across cancellation. The
+  omitted-count mutation failed. Live syscall behavior remains external.

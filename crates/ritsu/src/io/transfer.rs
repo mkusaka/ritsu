@@ -62,3 +62,81 @@ impl Transfer<&[u8]> {
         Ok(())
     }
 }
+
+include!("copy_steps.rs");
+copy_steps!(items);
+
+/// A resumable, single-buffer stream copy. Keep this value across cancellation.
+/// The remaining bytes stay in the pool loan until written or dropped.
+pub struct CopyState {
+    buffer: super::OwnedBuffer,
+    start: usize,
+    end: usize,
+    total: u64,
+    eof: bool,
+}
+
+impl CopyState {
+    /// An empty loan cannot distinguish EOF from an empty read.
+    pub fn new(buffer: super::OwnedBuffer) -> io::Result<Self> {
+        if buffer.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            buffer,
+            start: 0,
+            end: 0,
+            total: 0,
+            eof: false,
+        })
+    }
+
+    /// Number of bytes confirmed by the sink.
+    pub fn written(&self) -> u64 {
+        self.total
+    }
+
+    /// Bytes already consumed from the source and awaiting a confirmed write.
+    pub fn pending(&self) -> &[u8] {
+        &self.buffer[self.start..self.end]
+    }
+
+    /// Continue until EOF without flushing or closing the sink. Retry only
+    /// with endpoints whose cancelled calls have no unreported effects.
+    /// A completed copy is idempotent. At u64::MAX written bytes, a
+    /// further read is refused before consuming more input.
+    pub async fn run<R: AsyncRead + ?Sized, W: AsyncWrite + ?Sized>(
+        &mut self,
+        source: &mut R,
+        sink: &mut W,
+    ) -> io::Result<u64> {
+        while !self.eof {
+            crate::coop::checkpoint().await;
+            if self.start == self.end {
+                let size = room(self.buffer.len(), self.total);
+                if size == 0 {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+                let n = match source.read(&mut self.buffer[..size]).await {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
+                self.end = advance(0, size, n).ok_or(io::ErrorKind::InvalidData)?;
+                self.start = 0;
+                self.eof = n == 0;
+            } else {
+                let n = match sink.write(self.pending()).await {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
+                if n == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                if !commit_write(&mut self.start, self.end, &mut self.total, n) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+        }
+        Ok(self.total)
+    }
+}

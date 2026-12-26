@@ -71,3 +71,14 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected skipping the last byte of a scan block'
+
+cp crates/ritsu/proofs/buffered.rs "$tmp/crates/ritsu/proofs/"
+sed 's/\*total+=n as u64;/\*total+=0;/' crates/ritsu/src/io/copy_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+sed 's|../src/io/copy_steps.rs|broken.rs|' crates/ritsu/proofs/copy.rs >"$tmp/crates/ritsu/proofs/copy.rs"
+if "$verus" "$tmp/crates/ritsu/proofs/copy.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'copy_steps!(checked_copy)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected consuming a copy suffix without advancing the written count'

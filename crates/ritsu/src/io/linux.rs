@@ -12,7 +12,8 @@ use rustix::{
         epoll::{self, EventFlags as Flags},
         poll, PollFd, PollFlags, Timespec,
     },
-    io::{ioctl_fionbio, Errno},
+    fs::{fcntl_getfl, fcntl_setfl, OFlags},
+    io::Errno,
     net::{self, AddressFamily, SocketFlags, SocketType},
 };
 use std::{
@@ -30,6 +31,7 @@ use std::{
 include!("readiness_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 readiness_steps!(rust_items);
+shutdown_steps!(rust_items);
 
 #[derive(Default)]
 struct Interest {
@@ -47,21 +49,68 @@ struct Reactor {
     table: Mutex<Table>,
     failure: OnceLock<Errno>,
 }
+struct Running {
+    reactor: Arc<Reactor>,
+    worker: std::thread::JoinHandle<()>,
+}
+static REACTOR: Mutex<Option<Running>> = Mutex::new(None);
+
+/// Stop the shared Linux readiness thread if no client holds it. A
+/// concurrent registration can start a successor before this returns.
+/// Returns false if it is busy, absent or called from the driver itself.
+pub fn shutdown_idle_reactor() -> io::Result<bool> {
+    use rustix::event::{eventfd, EventfdFlags};
+    let (running, signal) = {
+        let mut shared = REACTOR.lock().unwrap();
+        let Some(current) = shared.as_ref() else {
+            return Ok(false);
+        };
+        let reactor = &current.reactor;
+        // The registry and live thread each own a strong reference.
+        // New clients must pass through this lock before registration.
+        if !may_stop(
+            Arc::strong_count(reactor),
+            current.worker.thread().id() == std::thread::current().id(),
+            reactor.failure.get().is_some(),
+        ) {
+            return Ok(false);
+        }
+        // Token zero is reserved. This one-off eventfd imposes no cost
+        // on active reactors. Keep it open until the worker has exited.
+        let signal = eventfd(1, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+        epoll::add(
+            &reactor.epoll,
+            &signal,
+            epoll::EventData::new_u64(0),
+            Flags::IN,
+        )?;
+        (shared.take().unwrap(), signal)
+    };
+    running
+        .worker
+        .join()
+        .map_err(|_| io::Error::other("epoll worker panicked"))?;
+    drop(signal);
+    Ok(true)
+}
+
 impl Reactor {
     fn get() -> io::Result<Arc<Self>> {
-        static REACTOR: Mutex<Option<Arc<Reactor>>> = Mutex::new(None);
         let mut shared = REACTOR.lock().unwrap();
-        if let Some(reactor) = shared.as_ref() {
+        if let Some(Running { reactor, .. }) = shared.as_ref() {
             if reactor.failure.get().is_none() {
                 return Ok(reactor.clone());
             }
         }
         let reactor = Self::create()?;
         let worker = reactor.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("ritsu-epoll".into())
             .spawn(move || worker.run())?;
-        *shared = Some(reactor.clone());
+        *shared = Some(Running {
+            reactor: reactor.clone(),
+            worker,
+        });
         Ok(reactor)
     }
     fn create() -> io::Result<Arc<Self>> {
@@ -95,6 +144,9 @@ impl Reactor {
             }
             for event in events.drain(..) {
                 let id = event.data.u64();
+                if is_stop(id) {
+                    return;
+                }
                 let Some(interest) = self
                     .table
                     .lock()
@@ -136,8 +188,13 @@ impl<T: AsFd> Drop for Async<T> {
     }
 }
 impl<T: AsFd> Async<T> {
+    /// Set nonblocking mode before registration. Do not concurrently
+    /// change status flags through another alias of the open file.
     pub fn new(fd: T) -> io::Result<Self> {
-        ioctl_fionbio(&fd, true)?;
+        let flags = fcntl_getfl(&fd)?;
+        if !flags.contains(OFlags::NONBLOCK) {
+            fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+        }
         Self::register(fd, Reactor::get()?)
     }
     fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {

@@ -96,3 +96,33 @@ fn round_trip<T>(pool:&mut Vec<T>)
 }
 }
 fn main(){}
+
+macro_rules! checked_shutdown {
+    (fn may_stop($n:ident:usize,$w:ident:bool,$f:ident:bool)->bool $body:block
+     fn is_stop($t:ident:u64)->bool $test:block) => {
+        verus! {
+            fn may_stop($n:usize,$w:bool,$f:bool)->(out:bool)
+                ensures out <==> $n==2 && !$w && !$f,
+            $body
+            fn is_stop($t:u64)->(out:bool)
+                ensures out <==> $t==0,
+            $test
+        }
+    };
+}
+shutdown_steps!(checked_shutdown);
+verus! {
+// The registry mutex prevents new clients of this worker during its
+// removal. Registry and worker each hold a reference on a live ring.
+fn registration_or_stop(owners:usize,clients:usize,high:u64,on_worker:bool,failed:bool)
+    requires !failed ==> owners==clients+2,
+{
+    if may_stop(owners,on_worker,failed) {
+        assert(clients==0 && !failed && !on_worker);
+    }
+    if let Some(token)=next_token(high) {
+        let stop=is_stop(token);
+        assert(!stop);
+    }
+}
+}

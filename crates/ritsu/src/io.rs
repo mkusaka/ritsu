@@ -4,7 +4,7 @@ mod linux;
 #[cfg(not(target_os = "linux"))]
 pub use async_io::Async;
 #[cfg(target_os = "linux")]
-pub use linux::Async;
+pub use linux::{shutdown_idle_reactor, Async};
 mod interval;
 mod time;
 pub use interval::{Interval, MissedTick};
@@ -134,7 +134,7 @@ impl UnixListener {
 }
 
 mod transfer;
-pub use transfer::Transfer;
+pub use transfer::{CopyState, Transfer};
 mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;

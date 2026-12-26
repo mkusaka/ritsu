@@ -21,3 +21,14 @@ macro_rules! readiness_steps {
         }
     }
 }
+
+macro_rules! shutdown_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn may_stop(owners:usize,on_worker:bool,failed:bool)->bool{
+                owners==2 && !on_worker && !failed
+            }
+            fn is_stop(token:u64)->bool{token==0}
+        }
+    };
+}

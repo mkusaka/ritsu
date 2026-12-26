@@ -108,3 +108,27 @@ fn old_cancellation_cannot_detach_reused_slot() {
         assert_eq!(detach_edge(&mut state.lock().unwrap(), high), Some(20));
     });
 }
+
+shutdown_steps!(items);
+#[test]
+fn registration_cannot_acquire_an_idle_generation_after_detachment() {
+    loom::model(|| {
+        let worker = Arc::new(());
+        let registry = Arc::new(Mutex::new(Some(worker.clone())));
+        let other = registry.clone();
+        let client = thread::spawn(move || other.lock().unwrap().clone());
+        let stopped = {
+            let mut entry = registry.lock().unwrap();
+            if may_stop(Arc::strong_count(entry.as_ref().unwrap()), false, false) {
+                entry.take();
+                true
+            } else {
+                false
+            }
+        };
+        let acquired = client.join().unwrap();
+        assert_eq!(acquired.is_none(), stopped);
+        assert!(is_stop(0));
+        assert!(!is_stop(next_token(0).unwrap()));
+    });
+}

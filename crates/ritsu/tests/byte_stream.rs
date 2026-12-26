@@ -2,7 +2,7 @@
 use ritsu::{
     files::{Backend, Driver, Policy},
     fs::FileSystem,
-    io::{timeout, AsyncRead, AsyncWrite, BufferPool, Listener, Stream},
+    io::{timeout, AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, Stream},
     LocalExecutor,
 };
 use std::{io, net::Shutdown, path::PathBuf, time::Duration};
@@ -11,30 +11,8 @@ async fn copy<R: AsyncRead, W: AsyncWrite>(
     source: &mut R,
     out: &mut W,
     pool: &BufferPool,
-) -> io::Result<usize> {
-    let mut total = 0;
-    let mut buffer = pool.acquire().await;
-    loop {
-        let (count, bytes) = source.read_owned(buffer).await;
-        let n = count?;
-        if n == 0 {
-            return Ok(total);
-        }
-        let (first, bytes) = out.write_owned(bytes, n).await;
-        let mut offset = first?;
-        if offset == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
-        while offset < n {
-            let written = out.write(&bytes[offset..n]).await?;
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            offset += written;
-        }
-        total += n;
-        buffer = bytes;
-    }
+) -> io::Result<u64> {
+    CopyState::new(pool.acquire().await)?.run(source, out).await
 }
 
 struct Temp(PathBuf);
@@ -81,7 +59,7 @@ fn positioned_input_streams_over_loopback_then_round_trips() -> io::Result<()> {
                 let total = copy(&mut peer, &mut destination, &service).await?;
                 destination.close().await?;
                 fs.shutdown();
-                Ok::<usize, io::Error>(total)
+                Ok::<u64, io::Error>(total)
             });
             let mut client = Stream::connect(addr).await?;
             let sent = copy(&mut source, &mut client, &pool).await?;

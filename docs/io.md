@@ -321,3 +321,36 @@ required. A reset changes the target and starts a new obligation.
 The Rust mapping of Instant to ordered ticks and the Condvar remain
 external. Miri checks a pending operation dropped once and a ready owned
 value surviving a tie. Loom checks competing detach and cancellation.
+
+### Idle Linux reactor shutdown
+
+`io::shutdown_idle_reactor()` joins a running idle reactor. It returns
+false if none is available, a client still holds it, or it would join
+itself. A successful attempt registers a one-off readable eventfd at
+reserved token zero and detaches the worker under the registry lock.
+Joining happens after unlocking. A concurrent registration can create
+a replacement before the join returns. A callback that never returns
+can delay a join. Do not hold locks needed by callbacks during shutdown.
+
+Registration uses F_GETFL and sets O_NONBLOCK with F_SETFL when needed.
+The change avoids a Miri variadic type error on the rustix libc FIONBIO
+path. Aliases must not change status flags concurrently. Miri exercises
+close for EOF because it cannot half-close a socketpair. Native tests
+still use shutdown. Loom exercises client acquisition against detachment.
+The registry mutex, Arc accounting and epoll signal delivery are trusted.
+
+### Resumable pooled copies
+
+`CopyState::new(pool.acquire().await)?` takes one nonempty initialized
+loan. Keep the state and call `run(&mut source, &mut sink)` until EOF.
+It never reads past an outstanding write. `written()` counts confirmed
+bytes and `pending()` exposes the unsent suffix after cancellation or
+error. Drop returns the loan. A successful copy does not flush or close
+the sink. The count stops before any read beyond u64::MAX bytes.
+
+Retry only if cancelled underlying calls cannot have unreported effects.
+In particular a dispatched file operation may advance its OS offset
+even after dropping the future. [Copy checks](../crates/ritsu/proofs/copy.rs)
+establish a byte partition for honest completion counts, including short
+writes and over-report rejection. The [loopback test](../crates/ritsu/tests/byte_stream.rs)
+uses the same public copy state for both directions.
