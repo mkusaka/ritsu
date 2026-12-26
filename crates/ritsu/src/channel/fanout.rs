@@ -16,11 +16,30 @@ version_steps!(run);
 fanout_steps!(run);
 
 struct State<T> {
-    history: VecDeque<Arc<T>>,
+    // For broadcast, each cursor occupies one boundary. The first bucket
+    // counts readers awaiting the oldest value (including lagged readers).
+    // Each value stores the count immediately after it. Sending appends
+    // a zero count, so even a large fanout needs no scan of receivers.
+    first: usize,
+    history: VecDeque<(Arc<T>, usize)>,
     revision: u64,
     receivers: usize,
     closed: bool,
 }
+impl<T> State<T> {
+    fn boundary(&mut self, index: usize) -> &mut usize {
+        if index == 0 {
+            &mut self.first
+        } else {
+            &mut self.history[index - 1].1
+        }
+    }
+
+    fn retire(&mut self) -> Option<Arc<T>> {
+        release_front(&mut self.history, &mut self.first)
+    }
+}
+
 struct Shared<T> {
     state: Mutex<State<T>>,
     limit: usize,
@@ -39,7 +58,8 @@ fn pair<T>(capacity: usize, initial: Option<T>) -> (Arc<Publisher<T>>, Cursor<T>
     let seen = u64::from(watch);
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
-            history: initial.into_iter().map(Arc::new).collect(),
+            first: usize::from(!watch),
+            history: initial.into_iter().map(|v| (Arc::new(v), 0)).collect(),
             revision: seen,
             receivers: 1,
             closed: false,
@@ -71,7 +91,12 @@ impl<T> Publisher<T> {
             return Err(SendError(value));
         }
         let count = state.receivers;
-        let evicted = append(&mut state.history, self.0.limit, Arc::new(value));
+        let evicted = append(&mut state.history, self.0.limit, (Arc::new(value), 0));
+        if let Some((_, waiting)) = &evicted {
+            // Cursors that missed the evicted value and those that just
+            // finished reading it now need the same oldest value.
+            add_readers(&mut state.first, *waiting);
+        }
         state.revision = next;
         state.closed = closed;
         drop(state);
@@ -84,6 +109,10 @@ impl<T> Publisher<T> {
         let shared = self.0.clone();
         let mut state = shared.state.lock().unwrap();
         state.receivers += 1;
+        if !shared.watch {
+            let end = state.history.len();
+            add_readers(state.boundary(end), 1);
+        }
         let seen = state.revision;
         drop(state);
         Cursor { shared, seen }
@@ -97,7 +126,13 @@ impl<T> Drop for Publisher<T> {
 impl<T> Clone for Cursor<T> {
     fn clone(&self) -> Self {
         let shared = self.shared.clone();
-        shared.state.lock().unwrap().receivers += 1;
+        let mut state = shared.state.lock().unwrap();
+        state.receivers += 1;
+        if !shared.watch {
+            let index = frontier(state.revision, state.history.len(), self.seen);
+            add_readers(state.boundary(index), 1);
+        }
+        drop(state);
         Self {
             shared,
             seen: self.seen,
@@ -108,20 +143,35 @@ impl<T> Drop for Cursor<T> {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().unwrap();
         state.receivers -= 1;
-        if state.receivers == 0 && !self.shared.watch {
+        if self.shared.watch {
+            return;
+        }
+        if state.receivers == 0 {
+            state.first = 0;
             let old = std::mem::take(&mut state.history);
             drop(state);
             drop(old);
+            return;
         }
+        let index = frontier(state.revision, state.history.len(), self.seen);
+        leave(state.boundary(index));
+        // The slowest cursor can be many items behind its successor.
+        // Run all payload destructors after unlocking, including on reentry.
+        let mut retired = Vec::new();
+        while let Some(value) = state.retire() {
+            retired.push(value);
+        }
+        drop(state);
+        drop(retired);
     }
 }
 
 impl<T> Cursor<T> {
     fn check(shared: &Shared<T>, seen: &mut u64) -> Option<Result<Arc<T>, broadcast::RecvError>> {
-        let state = shared.state.lock().unwrap();
+        let mut state = shared.state.lock().unwrap();
         if shared.watch {
             return observe(state.revision, state.closed, seen).map(|revision| match revision {
-                Some(_) => Ok(state.history.back().unwrap().clone()),
+                Some(_) => Ok(state.history.back().unwrap().0.clone()),
                 None => Err(broadcast::RecvError::Closed),
             });
         }
@@ -129,7 +179,14 @@ impl<T> Cursor<T> {
             Position::Wait => None,
             Position::Closed => Some(Err(broadcast::RecvError::Closed)),
             Position::Lagged(n) => Some(Err(broadcast::RecvError::Lagged(n))),
-            Position::Index(index) => Some(Ok(state.history[index].clone())),
+            Position::Index(index) => {
+                leave(state.boundary(index));
+                add_readers(state.boundary(index + 1), 1);
+                // A last read moves the channel's Arc directly to its caller.
+                Some(Ok(state
+                    .retire()
+                    .unwrap_or_else(|| state.history[index].0.clone())))
+            }
         }
     }
 
@@ -198,8 +255,8 @@ macro_rules! endpoints {
 /// Sending never waits. When the history is full the oldest value is dropped,
 /// and a receiver that had not read it gets [`RecvError::Lagged`] with the
 /// number of missed values before it resumes at the oldest retained one.
-/// Values stay allocated until later sends displace them or all receivers are
-/// gone.
+/// The channel releases each value after its last reader receives it or
+/// drops out. Returned snapshots remain valid independently.
 ///
 /// [`RecvError::Lagged`]: broadcast::RecvError::Lagged
 ///
@@ -302,6 +359,7 @@ pub mod watch {
                 .history
                 .back()
                 .unwrap()
+                .0
                 .clone()
         }
         /// Wait for a value this receiver has not seen and return the newest one.

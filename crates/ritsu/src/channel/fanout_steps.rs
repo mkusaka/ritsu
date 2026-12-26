@@ -21,6 +21,34 @@ macro_rules! fanout_steps {
                 }
             }
 
+            // Bucket zero includes lagged cursors. Their exact loss remains
+            // encoded in seen, so reporting lag never moves a bucket.
+            fn frontier(revision:u64, retained:usize, seen:u64)->usize {
+                let oldest = revision - retained as u64;
+                if seen <= oldest { 0 } else { (seen - oldest) as usize }
+            }
+
+            fn add_readers(waiting:&mut usize,count:usize) {
+                *waiting += count;
+            }
+
+            fn leave(waiting:&mut usize) {
+                *waiting -= 1;
+            }
+
+            // Remove the front only when no reader needs it. Its trailing
+            // reader count now belongs to the new front (possibly empty).
+            fn release_front<T>(history:&mut VecDeque<(T,usize)>,waiting:&mut usize)->Option<T> {
+                if *waiting != 0 { return None; }
+                match history.pop_front() {
+                    Some((value,next)) => {
+                        *waiting = next;
+                        Some(value)
+                    }
+                    None => None,
+                }
+            }
+
             fn append<T>(history:&mut VecDeque<T>,limit:usize,value:T)->Option<T> {
                 let old=if history.len()==limit {history.pop_front()} else {None};
                 history.push_back(value);

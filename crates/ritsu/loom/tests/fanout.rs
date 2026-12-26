@@ -59,3 +59,61 @@ fn competing_publication_and_close_leave_a_single_ordered_suffix() {
         );
     });
 }
+
+#[test]
+fn last_read_and_lagging_drop_release_once_across_eviction() {
+    loom::model(|| {
+        let mut history = VecDeque::new();
+        append(&mut history, 1, (1u8, 0usize));
+        let shared = Arc::new(Mutex::new((history, 2usize, 1u64)));
+        let peer = shared.clone();
+        let reader = thread::spawn(move || {
+            let mut guard = peer.lock().unwrap();
+            let (history, first, revision) = &mut *guard;
+            let mut seen = 0;
+            if *revision == 2 {
+                assert_eq!(
+                    locate(*revision, history.len(), false, &mut seen),
+                    Position::Lagged(1)
+                );
+            }
+            assert_eq!(
+                locate(*revision, history.len(), false, &mut seen),
+                Position::Index(0)
+            );
+            leave(first);
+            add_readers(&mut history[0].1, 1);
+            let value = history[0].0;
+            let retired = release_front(history, first);
+            assert_eq!(value as u64, *revision);
+            retired
+        });
+        let peer = shared.clone();
+        let cancel = thread::spawn(move || {
+            let mut guard = peer.lock().unwrap();
+            let (history, first, revision) = &mut *guard;
+            assert_eq!(frontier(*revision, history.len(), 0), 0);
+            leave(first);
+            release_front(history, first)
+        });
+        let displaced = {
+            let mut guard = shared.lock().unwrap();
+            let (history, first, revision) = &mut *guard;
+            let old = append(history, 1, (2, 0));
+            if let Some((_, count)) = old {
+                add_readers(first, count);
+            }
+            *revision += 1;
+            old.map(|pair| pair.0)
+        };
+        let mut retired: Vec<_> = [reader.join().unwrap(), cancel.join().unwrap(), displaced]
+            .into_iter()
+            .flatten()
+            .collect();
+        let guard = shared.lock().unwrap();
+        assert_eq!(guard.1, 1);
+        retired.extend(guard.0.iter().map(|pair| pair.0));
+        retired.sort_unstable();
+        assert_eq!(retired, [1, 2]);
+    });
+}

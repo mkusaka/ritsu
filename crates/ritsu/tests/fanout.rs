@@ -116,3 +116,73 @@ fn evicted_payload_can_reenter_its_publisher() {
     assert!(tx.send(Probe(Some(tx.clone()))).is_ok());
     assert!(tx.send(Probe(None)).is_ok());
 }
+
+#[test]
+fn broadcast_releases_each_value_on_its_last_read() {
+    let (tx, mut a) = broadcast::channel(4);
+    tx.send(1).unwrap();
+    tx.send(2).unwrap();
+    let mut b = a.clone();
+    let _late = tx.subscribe();
+    let first = a.try_recv().unwrap().unwrap();
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    assert_eq!(weak.strong_count(), 1);
+    let second = a.try_recv().unwrap().unwrap();
+    assert_eq!(Arc::strong_count(&second), 2);
+    tx.close();
+    let driver = LocalExecutor::new();
+    assert_eq!(*driver.run_until(b.recv()).unwrap(), 1);
+    assert_eq!(weak.strong_count(), 0);
+    assert_eq!(Arc::strong_count(&second), 2);
+    assert_eq!(*driver.run_until(b.recv()).unwrap(), 2);
+    assert_eq!(Arc::strong_count(&second), 1);
+}
+
+#[test]
+fn dropping_the_last_lagging_cursor_reclaims_only_its_unread_prefix() {
+    let (tx, mut a) = broadcast::channel(3);
+    let mut b = a.clone();
+    for n in 0..6 {
+        tx.send(n).unwrap();
+    }
+    let mut lagging_copy = b.clone();
+    assert_eq!(b.try_recv(), Some(Err(RecvError::Lagged(3))));
+    assert_eq!(a.try_recv(), Some(Err(RecvError::Lagged(3))));
+    let first = a.try_recv().unwrap().unwrap();
+    let second = a.try_recv().unwrap().unwrap();
+    let tail = a.clone();
+    drop(b);
+    assert_eq!(Arc::strong_count(&first), 2);
+    assert_eq!(lagging_copy.try_recv(), Some(Err(RecvError::Lagged(3))));
+    drop(lagging_copy);
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
+    let last = a.try_recv().unwrap().unwrap();
+    assert_eq!(*last, 5);
+    assert_eq!(Arc::strong_count(&last), 2);
+    drop(tail);
+    assert_eq!(Arc::strong_count(&last), 1);
+}
+
+#[test]
+fn reclaimed_broadcast_prefix_runs_destructors_outside_the_history_lock() {
+    struct Entry(
+        broadcast::Sender<Entry>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    );
+    impl Drop for Entry {
+        fn drop(&mut self) {
+            let _ = self.0.receiver_count();
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let (tx, lagging) = broadcast::channel(3);
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..3 {
+        assert!(tx.send(Entry(tx.clone(), drops.clone())).is_ok());
+    }
+    let _late = tx.subscribe();
+    drop(lagging);
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 3);
+}

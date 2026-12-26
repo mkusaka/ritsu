@@ -6,6 +6,10 @@ include!("../src/channel/fanout_steps.rs");
 macro_rules! client {
     ($view:item
      fn locate($r:ident:u64,$n:ident:usize,$c:ident:bool,$s:ident:&mut u64)->Position $locate:block
+     fn frontier($rev:ident:u64,$size:ident:usize,$cursor:ident:u64)->usize $bucket:block
+     fn add_readers($dst:ident:&mut usize,$nread:ident:usize) $add:block
+     fn leave($src:ident:&mut usize) $leave:block
+     fn release_front<T>($hist:ident:&mut VecDeque<(T,usize)>,$waiting:ident:&mut usize)->Option<T> $release:block
      fn append<T>($q:ident:&mut VecDeque<T>,$l:ident:usize,$v:ident:T)->Option<T> $append:block) => {
         verus! {
             $view
@@ -25,6 +29,28 @@ macro_rules! client {
                     },
             $locate
 
+            fn frontier($rev:u64,$size:usize,$cursor:u64)->(index:usize)
+                requires $size<=$rev, $cursor<=$rev,
+                ensures index<=$size, index==bucket($rev,$size,$cursor),
+            $bucket
+
+            fn add_readers($dst:&mut usize,$nread:usize)
+                requires *old($dst)+$nread<=usize::MAX,
+                ensures *final($dst)==*old($dst)+$nread,
+            $add
+
+            fn leave($src:&mut usize)
+                requires *old($src)>0,
+                ensures *final($src)+1==*old($src),
+            $leave
+
+            fn release_front<T>($hist:&mut VecDeque<(T,usize)>,$waiting:&mut usize)->(out:Option<T>)
+                ensures if *old($waiting)==0 && old($hist)@.len()>0 {
+                    out==Some(old($hist)@[0].0) && *final($waiting)==old($hist)@[0].1
+                        && final($hist)@==old($hist)@.subrange(1,old($hist)@.len() as int)
+                } else {out.is_none() && *final($waiting)==*old($waiting) && final($hist)@==old($hist)@},
+            $release
+
             fn append<T>($q:&mut VecDeque<T>,$l:usize,$v:T)->(out:Option<T>)
                 requires 0<$l,old($q)@.len()<=$l,
                 ensures 1<=final($q)@.len()<=$l,
@@ -35,6 +61,11 @@ macro_rules! client {
             $append
         }
     }
+}
+verus! {
+spec fn bucket(revision:u64,retained:usize,seen:u64)->int {
+    if seen<=revision-retained {0} else {seen-(revision-retained)}
+}
 }
 fanout_steps!(client);
 
@@ -97,5 +128,74 @@ fn publication<T>(q:&mut VecDeque<T>,limit:usize,revision:&mut u64,closed:&mut b
     *revision=next;
     *closed=sealed;
     Ok(retired)
+}
+}
+
+verus! {
+// A lag report does not move the reader count. Only reading a value
+// crosses a boundary, and the new boundary is inside the same history.
+fn read_boundary(revision:u64,retained:usize,closed:bool,seen:&mut u64)
+    requires retained<=revision,*old(seen)<=revision,
+    ensures *final(seen)<=revision,
+        bucket(revision,retained,*final(seen))==bucket(revision,retained,*old(seen))
+           + if revision-retained<=*old(seen)<revision {1int} else {0int},
+{
+    let before=frontier(revision,retained,*seen);
+    match locate(revision,retained,closed,seen) {
+        Position::Index(index)=>{
+            assert(index==before && index<retained);
+            let after=frontier(revision,retained,*seen);assert(after==index+1);
+        },
+        _=>{let after=frontier(revision,retained,*seen);assert(after==before);}
+    }
+}
+
+// Every live cursor stays on the same boundary when the queue grows.
+// On eviction only the first two counts merge. A lagging cursor remains
+// on bucket zero until it reads a retained value.
+proof fn publication_boundary(revision:u64,retained:usize,limit:usize,seen:u64)
+    requires seen<=revision,retained<=revision< u64::MAX,0<limit,retained<=limit,
+    ensures if retained==limit {
+        bucket((revision+1) as u64,retained,seen)==
+            if bucket(revision,retained,seen)<=1 {0} else {bucket(revision,retained,seen)-1}
+    } else {
+        bucket((revision+1) as u64,(retained+1) as usize,seen)==bucket(revision,retained,seen)
+    },
+{}
+
+// All surviving readers have passed an item before a non-evicting
+// retirement. Removing it cannot invent lag or change the next revision.
+proof fn shift_after_release(revision:u64,retained:usize,seen:u64)
+    requires seen<=revision,0<retained<=revision,bucket(revision,retained,seen)>0,
+    ensures seen>=revision-(retained-1),
+        bucket(revision,(retained-1) as usize,seen)+1==bucket(revision,retained,seen),
+{}
+
+// Two readers share a publication. The second can either leave or
+// receive. In both cases the last outstanding read retires the sole
+// history ownership right without waiting for another publication.
+fn last_reader<T>(value:T,second_reads:bool)->(out:T)
+    ensures out==value,
+{
+    let (pointer,Tracked(permission))=PPtr::new(value);
+    let mut history=VecDeque::new();
+    let mut first=1usize;
+    let _=append(&mut history,2,(pointer,0usize));
+    add_readers(&mut first,1);
+    leave(&mut first);
+    let (stored,mut next)=history.pop_front().unwrap();
+    add_readers(&mut next,1);
+    history.push_back((stored,next));
+    let kept=release_front(&mut history,&mut first);
+    assert(kept.is_none());
+    leave(&mut first);
+    if second_reads {
+        let (stored,mut next)=history.pop_front().unwrap();
+        add_readers(&mut next,1);
+        history.push_back((stored,next));
+    }
+    let retired=release_front(&mut history,&mut first).unwrap();
+    assert(history@.len()==0 && first==if second_reads {2usize}else{1usize});
+    retired.into_inner(Tracked(permission))
 }
 }
