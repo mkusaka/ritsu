@@ -90,7 +90,9 @@ impl<P,W> Pool<P,W> {
         requires old(self).inv(),old(source).is_some(),
         ensures final(self).inv(),same_pool(old(self),final(self)),
             final(self).live@==old(self).live@,final(self).queue@==old(self).queue@,
+            final(self).next==old(self).next,
             out.is_some()==(old(self).free>0),
+            out.is_some() ==> admissible(old(self).live@@.dom(),None,old(self).held@@.dom().len(),old(self).cap),
             if let Some(p)=out {
                 final(self).owns(&p) && Some(p.pool)==*old(source) && final(source).is_none()
                 && final(self).held@@.dom().len()==old(self).held@@.dom().len()+1
@@ -115,6 +117,7 @@ impl<P,W> Pool<P,W> {
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
             final(self).live@@.dom()==advance(old(self).live@@.dom(),*old(ticket),*final(ticket)),
             old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
+            out.0.is_some() ==> admissible(old(self).live@@.dom(),*old(ticket),old(self).held@@.dom().len(),old(self).cap),
             !out.0.is_some() ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(old(self).next)},
             final(self).next==old(self).next+(if old(ticket).is_none() && !out.0.is_some(){1int}else{0int}),
             out.0.is_some()==final(ticket).is_none(),out.0.is_some()==final(source).is_none(),
@@ -269,5 +272,45 @@ fn reentrant_acquire<P>(p:P,r:P,panic:bool)->(out:(P,P))
     assert(pool.live@@.dom() =~= Set::empty());
     proof {pool.restored();}
     (one.into_inner(Tracked(first)),two.into_inner(Tracked(second)))
+}
+}
+
+verus! {
+// Two turns illustrate the distinction between selection and delivery.
+// The head keeps its reservation while a later recipient finishes first.
+fn independent_delivery()->(out:(u8,u8,usize))
+    ensures out==(10u8,20u8,2usize),
+{
+    let mut pool=Pool::<(),u8>::new(2);
+    let a=pool.fast(&mut Some(())).unwrap();
+    let b=pool.fast(&mut Some(())).unwrap();
+    assert(pool.free==0);
+    let mut head=None;
+    let mut next=None;
+    let (_,first,_)=pool.poll(&mut Some(()),&mut head,Tracked(None),10);
+    let (_,second,_)=pool.poll(&mut Some(()),&mut next,Tracked(None),20);
+    assert(head==Some(0u128) && next==Some(1u128));
+    assert(pool.queue@.dom() =~= set![0u128,1u128]);
+    assert(pool.queue@.contains_pair(0u128,10u8) && pool.queue@.contains_pair(1u128,20u8));
+    let (_,one)=pool.release(a);
+    if let Some((k,_))=one {assert(k==0);}
+    assert(one==Some((0u128,10u8)));
+    assert(pool.queue@.dom() =~= set![1u128]);
+    let (_,two)=pool.release(b);
+    if let Some((k,_))=two {assert(k==1);}
+    assert(two==Some((1u128,20u8)));
+    assert(pool.live@@.dom() =~= set![0u128,1u128]);
+    assert(!at_front(pool.live@@.dom(),next));
+    let (stage,_,_)=pool.poll(&mut Some(()),&mut next,second,21);
+    let later=pool.expose(stage.unwrap());
+    assert(pool.live@@.dom() =~= set![0u128]);
+    let _=pool.release(later);
+    assert(pool.free==1 && at_front(pool.live@@.dom(),head));
+    let (stage,_,_)=pool.poll(&mut Some(()),&mut head,first,11);
+    let earlier=pool.expose(stage.unwrap());
+    let _=pool.release(earlier);
+    assert(pool.live@@.dom() =~= Set::empty());
+    proof {pool.restored();}
+    (one.unwrap().1,two.unwrap().1,pool.free)
 }
 }

@@ -390,3 +390,36 @@ fn redirected_buffer_keeps_the_latest_observer_and_cleared_allocation() {
     drop(buffer);
     assert_eq!(pool.available(), 1);
 }
+
+#[test]
+fn a_delayed_recipient_keeps_one_grant_without_blocking_the_other() {
+    let sem = Semaphore::new(2);
+    let one = sem.try_acquire().unwrap();
+    let two = sem.try_acquire().unwrap();
+    let mut first = sem.acquire();
+    let mut later = sem.acquire();
+    let head = Arc::new(Count::default());
+    let next = Arc::new(Count::default());
+    assert!(poll(&mut first, &head.clone().into()).is_pending());
+    assert!(poll(&mut later, &next.clone().into()).is_pending());
+    drop(one);
+    assert_eq!(head.0.load(Ordering::Relaxed), 1);
+    assert_eq!(next.0.load(Ordering::Relaxed), 0);
+    drop(two);
+    assert_eq!(next.0.load(Ordering::Relaxed), 1);
+    assert!(sem.try_acquire().is_none());
+    let Poll::Ready(permit) = poll(&mut later, Waker::noop()) else {
+        panic!("the second grant was blocked by an earlier recipient")
+    };
+    drop(permit);
+    for _ in 0..128 {
+        let _turn = sem.try_acquire().unwrap();
+        assert!(sem.try_acquire().is_none());
+    }
+    assert_eq!(sem.available_permits(), 1);
+    let Poll::Ready(permit) = poll(&mut first, Waker::noop()) else {
+        panic!("the delayed recipient lost its grant")
+    };
+    drop(permit);
+    assert_eq!(sem.available_permits(), 2);
+}

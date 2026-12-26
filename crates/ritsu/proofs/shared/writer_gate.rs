@@ -47,10 +47,13 @@ impl Gate {
         ensures final(self).ok(),old(self).owner().is_none(),final(self).owner()==Some(turn),
             final(self).calls()==old(self).calls().remove(ticket),
             final(self).queue()==old(self).queue(),retired==wake,
+            forall|j:u128| #[trigger] old(self).calls().contains_key(j) ==> ticket<=j,
     {
         proof {
             let q=self.0.pending@.dom();
             let live=self.0.futures@.dom();
+            admission_bound(self.0.pending@,live,Some(ticket),self.0.next,self.0.free,self.0.owned@.dom().len(),1);
+            assert(at_front(live,Some(ticket)));
             assert(q.subset_of(live.remove(ticket)));
             vstd::set_lib::lemma_len_subset(q,live.remove(ticket));
             assert(self.0.owned@.is_empty());

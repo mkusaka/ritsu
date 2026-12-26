@@ -280,3 +280,4 @@ fn signal_return<P,W>(s:&mut Signals<P,W>,d:Staged<P>,ok:bool)->(out:(P,Option<(
 }
 
 include!("registered_credit.rs");
+include!("inventory.rs");

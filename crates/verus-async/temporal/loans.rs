@@ -1,27 +1,6 @@
 // Included inside the credit refinement so a grant and the buffer move
 // form one indivisible projection at the inventory mutex boundary.
-mod storage {
-    include!("../../ritsu/proofs/recycle.rs");
-    verus! {
-        pub fn put(entries:&mut Vec<Vec<u8>>,mut bytes:Vec<u8>)
-            requires old(entries).len()<usize::MAX,
-            ensures final(entries)@.len()==old(entries)@.len()+1,
-                final(entries)@.drop_last()==old(entries)@,
-                final(entries)@.last().len()==bytes.len(),
-                forall|j:int|0<=j<bytes.len() ==> #[trigger] final(entries)@.last()@[j]==0,
-        {
-            clear_bytes(bytes.as_mut_slice());
-            recycle(entries,bytes);
-            assert(entries@.drop_last() =~= old(entries)@);
-        }
-        pub fn take(entries:&mut Vec<Vec<u8>>)->(bytes:Vec<u8>)
-            requires old(entries).len()>0,
-            ensures final(entries)@==old(entries)@.drop_last(),bytes==old(entries)@.last(),
-        {
-            checkout(entries).unwrap()
-        }
-    }
-}
+include!("../../ritsu/proofs/shared/buffer_storage.rs");
 
 verus! {
 fn return_loan<W>(entries:&mut Vec<Vec<u8>>,bytes:Vec<u8>,q:&mut BTreeMap<u128,W>,

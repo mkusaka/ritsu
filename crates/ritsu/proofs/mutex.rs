@@ -87,6 +87,7 @@ verus! {
 // absent. Only that key can acquire or forward a reserved payload.
 spec fn valid<W>(q:Map<u128,W>, live:Set<u128>, next:u128, stored:bool, reserved:bool) -> bool {
     &&& q.dom().subset_of(live)
+    &&& selected_prefix(q,live)
     &&& forall|i:u128| #[trigger] live.contains(i) ==> i<next
     &&& if reserved {
         stored && exists|id:u128| #[trigger] live.contains(id) && !q.contains_key(id)
@@ -102,7 +103,7 @@ spec fn rights(live:Set<u128>, prior:Option<u128>, after:Option<u128>) -> Set<u1
 proof fn selected_owner<W>(q:Map<u128,W>, live:Set<u128>, next:u128, stored:bool,
     reserved:bool, id:u128)
     requires valid(q,live,next,stored,reserved), live.contains(id),!q.contains_key(id),
-    ensures reserved, stored, live.remove(id)==q.dom(),
+    ensures reserved, stored, live.remove(id)==q.dom(),at_front(live,Some(id)),
 {
     let key=choose|k:u128| #[trigger] live.contains(k) && !q.contains_key(k)
         && live==q.dom().insert(k);
@@ -131,6 +132,7 @@ fn observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
     ensures btree_map_wf(final(q)),
         valid(final(q)@,rights(live,*old(ticket),*final(ticket)),*final(next),
             final(slot).is_some(),*final(reserved)),
+        out.0.is_some() ==> at_front(live,*old(ticket)),
         out.0.is_some() ==> out.0==*old(slot) && final(slot).is_none(),
         out.0.is_none() ==> *old(slot)==*final(slot),
         out.0.is_some()==final(ticket).is_none(),

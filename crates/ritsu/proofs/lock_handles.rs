@@ -131,6 +131,7 @@ impl<T,W> Protected<T,W> {
         requires old(self).inv(),
         ensures final(self).inv(),same_mutex(old(self),final(self)),
             final(self).queue@==old(self).queue@,final(self).live@==old(self).live@,
+            out.is_some() ==> at_front(old(self).live@@.dom(),None),
             out.is_some()==(old(self).value.is_some() && !old(self).reserved),
             if let Some(g)=out {
                 g.belongs(final(self)) && Some(g.owner@)==old(self).owner@
@@ -148,6 +149,7 @@ impl<T,W> Protected<T,W> {
         ensures final(self).inv(),same_mutex(old(self),final(self)),
             ticket_owner(&final(self).live@,*final(ticket),out.1@),
             final(self).live@@.dom()==rights(old(self).live@@.dom(),*old(ticket),*final(ticket)),
+            out.0.is_some() ==> at_front(old(self).live@@.dom(),*old(ticket)),
             out.0.is_some()==final(ticket).is_none(),
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),
             if let Some(g)=out.0 {

@@ -2425,3 +2425,38 @@ Each removal establishes the same service step for every remaining
 target. Ordinary cancellation returns the removed observer without
 sending a notice. Swapping these two outputs failed the cancellation
 contract. External callback execution is still an assumption.
+
+### Pool inventory with live loans
+
+The [inventory client](../crates/verus-async/temporal/inventory.rs)
+starts from a nonempty cache of initialized zeroed buffers. Its
+authoritative charge table and actual cached vectors sum to capacity.
+Each checkout, including a repoll after selection, returns the vector
+with an affine permit for this pool. Both cancellation and credit
+return account for registered observers. A selected cancellation moves
+a grant without moving a vector. Clearing takes place outside the
+inventory lock while the charge remains live.
+
+The direct access proof uses the same suffix and padding contracts as
+the native completion model. A concrete write to any exposed byte,
+clear, return and second checkout yields zero there. Disabling the
+clear failed the ownership-preserving scrub contract. Once the live
+and charged tables are empty the cache has every credit, only clean
+entries and no outstanding callbacks in the queue. This assumes a
+correct initial allocator and locking. It does not prove eventual
+return of forgotten leases or backend completion.
+
+### Ordering at acquisition
+
+Mutex and the single-turn RwLock gate grant a guard only to the
+oldest live ticket. An immediate mutex acquisition requires no live
+ticket. The semaphore proves a different bound at successful claim.
+The number of earlier live tickets plus the number of already held
+credits is strictly below capacity. This includes unobserved grants.
+It implies strict ticket order at capacity one.
+
+The claim does not bound how many later operations can finish before
+a delayed recipient. A two-permit proof and native test let the second
+recipient finish while the first retains its reservation. The test
+cycles the other permit 128 times and then recovers both credits.
+Forcing strict completion order at every capacity failed verification.

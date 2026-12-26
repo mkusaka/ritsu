@@ -5,7 +5,7 @@ include!("../../ritsu/proofs/shared/observer_cut.rs");
 include!("registered_observers.rs");
 
 macro_rules! grant_poll {
-    ($name:ident,$pool:ident,$link:ident,$armed:ident) => {
+    ($name:ident,$pool:ident,$link:ident,$armed:ident,$charged:ident) => {
         verus! {
             fn $name<P,W>(s:&mut $pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
                 source:&mut Option<P>,ticket:&mut Option<u128>,Tracked(h):Tracked<Option<Waiting<P>>>,wake:W)
@@ -15,6 +15,8 @@ macro_rules! grant_poll {
                     old(ticket).is_some() || old(s).free>0 || old(s).next<u128::MAX,
                 ensures final(s).inv(),$link(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
                     pending_handle(&final(s).live@,out.1@,*final(ticket),old(source).unwrap()),
+                    final(s).$charged@@.dom().len()==old(s).$charged@@.dom().len()
+                        +if out.0.is_some() {1nat}else{0nat},
                     if let Some(d)=out.0 {
                         &&& final(s).$armed(&d) && d.pool==*old(source)
                         &&& final(ticket).is_none() && final(source).is_none()
@@ -49,8 +51,8 @@ macro_rules! grant_poll {
         }
     };
 }
-grant_poll!(poll_permit,Pool,same_pool,staged);
-grant_poll!(poll_signal,Signals,linked,armed);
+grant_poll!(poll_permit,Pool,same_pool,staged,held);
+grant_poll!(poll_signal,Signals,linked,armed,staged);
 
 verus! {
 spec fn dispatches<W>(before:WakeRights<W>,after:WakeRights<W>,notice:Option<W>)->bool {
@@ -94,6 +96,7 @@ fn return_registered<P,W>(s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRig
     requires old(s).inv(),witnesses(old(s).queue@,*old(r)),h.id()==old(s).held@.id(),h.value()==pool,
     ensures final(s).inv(),same_pool(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
         final(s).held@@==old(s).held@@.remove(h.key()),final(s).live==old(s).live,
+        final(s).held@@.dom().len()+1==old(s).held@@.dom().len(),
         out.0==pool,dispatches(*old(r),*final(r),out.1),
 {
     let (pool,wake)=s.return_charge(pool,Tracked(h));

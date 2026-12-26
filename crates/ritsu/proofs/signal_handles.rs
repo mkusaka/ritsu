@@ -78,6 +78,7 @@ impl<P,W> Signals<P,W> {
         ensures final(self).inv(),linked(old(self),final(self)),
             final(self).published@==old(self).published@,final(self).consumed@==old(self).consumed@,
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
+            final(self).staged@@.dom().len()==old(self).staged@@.dom().len()+if out.0.is_some() {1nat}else{0nat},
             old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),
             if let Some(d)=out.0 {

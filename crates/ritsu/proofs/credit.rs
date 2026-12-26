@@ -109,11 +109,36 @@ spec fn balanced<W>(q:Map<u128,W>, live:Set<u128>, next:u128, free:usize, held:n
     &&& selected_prefix(q,live)
 }
 
-spec fn selected_prefix<W>(q:Map<u128,W>,live:Set<u128>)->bool {
-    // Detached grants form a prefix of the remaining live tickets,
-    // even if a selected recipient has not polled or observed its wake.
-    forall|i:u128,j:u128| #[trigger] live.contains(i) && #[trigger] q.contains_key(j)
-        && !q.contains_key(i) ==> i<j
+// Capacity bounds how many older live reservations can remain when
+// the recipient obtains its guard. This does not bound callback time.
+spec fn admissible(live:Set<u128>,ticket:Option<u128>,held:nat,cap:usize)->bool {
+    let earlier=match ticket {Some(id)=>live.filter(|i:u128|i<id),None=>live};
+    &&& earlier.len()+held<cap
+    &&& cap==1 ==> at_front(live,ticket)
+}
+
+proof fn admission_bound<W>(q:Map<u128,W>,live:Set<u128>,ticket:Option<u128>,next:u128,
+        free:usize,held:nat,cap:usize)
+    requires balanced(q,live,next,free,held,cap),
+        match ticket {Some(id)=>live.contains(id) && !q.contains_key(id),None=>free>0},
+    ensures admissible(live,ticket,held,cap),
+{
+    if let Some(id)=ticket {
+        let earlier=live.filter(|i:u128|i<id);
+        assert(!q.contains_key(id));
+        assert(earlier.disjoint(q.dom()));
+        assert((earlier+q.dom()).subset_of(live.remove(id)));
+        vstd::set_lib::lemma_set_disjoint_lens(earlier,q.dom());
+        vstd::set_lib::lemma_len_subset(earlier+q.dom(),live.remove(id));
+        if cap==1 {
+            assert(earlier.is_empty());
+            assert forall|j:u128| #[trigger] live.contains(j) implies id<=j by {
+                if j<id {assert(earlier.contains(j));}
+            }
+        }
+    } else {
+        assert(q.dom().is_empty());
+    }
 }
 
 spec fn advance(live:Set<u128>, old:Option<u128>, new:Option<u128>)->Set<u128> {
@@ -136,6 +161,7 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
         balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
             *final(free),if out.0 { held+1 } else {held},cap),
+        out.0 ==> admissible(live,*old(ticket),held,cap),
         old(ticket).is_none() ==> (out.0==(*old(free)>0)),
         *final(free)+(if old(ticket).is_none() && out.0 {1int}else{0int})==*old(free),
         *final(next)==*old(next)+(if old(ticket).is_none() && !out.0 {1int}else{0int}),
@@ -153,6 +179,7 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
     let prior=*ticket;
     let out=poll_credit(q,next,ticket,free,wake);
     proof {
+        if out.0 {admission_bound(old(q)@,live,prior,*old(next),*old(free),held,cap);}
         if in_queue(old(q)@,prior) {
             assert(advance(live,prior,*ticket) =~= live);
             assert(q@.dom() =~= old(q)@.dom());
@@ -228,9 +255,10 @@ fn try_now<W>(free:&mut usize, next:u128,cap:usize,Ghost(q):Ghost<Map<u128,W>>,
     Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>)->(out:bool)
     requires balanced(q,live,next,*old(free),held,cap),
     ensures balanced(q,live,next,*final(free),if out {held+1} else {held},cap),
-        out ==> q.is_empty(),
+        out ==> q.is_empty() && admissible(live,None,held,cap),
         out==(*old(free)>0),
 {
+    proof {if *free>0 {admission_bound(q,live,None,next,*free,held,cap);}}
     take_signal(free)
 }
 

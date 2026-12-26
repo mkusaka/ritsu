@@ -6,30 +6,6 @@ use vstd::layout::valid_layout;
 
 mod window {
 include!("alignment.rs");
-include!("../src/io/window_steps.rs");
-macro_rules! checked_window {
-    (fn window_start($l:ident:usize,$n:ident:usize)->usize $body:block
-     fn exposed($x:ident:&[u8],$len:ident:usize)->&[u8] $read:block
-     fn exposed_mut($y:ident:&mut [u8],$sz:ident:usize)->&mut [u8] $write:block) => {
-        verus! {
-            fn window_start($l:usize,$n:usize)->(out:usize)
-                requires $n<=$l,
-                ensures out+$n==$l,
-            $body
-            fn exposed($x:&[u8],$len:usize)->(out:&[u8])
-                requires $len<=$x.len(),
-                ensures out@==$x@.subrange($x.len()-$len,$x.len() as int),out.len()==$len,
-            $read
-            fn exposed_mut($y:&mut [u8],$sz:usize)->(out:&mut [u8])
-                requires $sz<=old($y).len(),
-                ensures out@==old($y)@.subrange(old($y).len()-$sz,old($y).len() as int),
-                    out.len()==$sz,
-                    final($y)@==old($y)@.subrange(0,old($y).len()-$sz)+final(out)@,
-            $write
-        }
-    }
-}
-window_steps!(checked_window);
 include!("../src/buffer_steps.rs");
 macro_rules! window_completion {
     ($kind:item $route:item

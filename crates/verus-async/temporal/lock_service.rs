@@ -214,6 +214,7 @@ fn poll_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wake
         ticket_owner(&final(q).live@,*final(id),out.1@),
         if let Some(g)=out.0 {
             &&& g.belongs(final(q)) && Some(g.owner@)==old(q).owner@
+            &&& at_front(old(q).live@@.dom(),*old(id))
             &&& out.2==Some(wake) && *final(r)==*old(r) && final(id).is_none()
         } else {
             let k=final(id).unwrap();
