@@ -13,7 +13,7 @@ mod tickets {
         resume: super::sync::mpsc::Receiver<()>,
     ) {
         let once = std::cell::Cell::new(false);
-        let before = tx.apply(|b| {
+        let before = tx.0.apply(|b| {
             if !once.replace(true) {
                 loaded.send(()).unwrap();
                 resume.recv().unwrap();
@@ -143,5 +143,25 @@ fn weakened_acquire_can_lose_publication() {
         if let Some(seen) = reader.join().unwrap() {
             assert_eq!(seen, 42, "stale publication");
         }
+    });
+}
+
+#[test]
+fn inline_consumers_race_at_close() {
+    loom::model(|| {
+        let lane = sync::Arc::new(tickets::Word::new());
+        lane.try_send(255).unwrap();
+        let other = lane.clone();
+        let peer = thread::spawn(move || other.try_recv());
+        assert!(lane.close());
+        let owner = lane.try_recv();
+        let remote = peer.join().unwrap();
+        assert!(matches!(
+            (owner, remote),
+            (Ok(255), Err(RecvError::Empty | RecvError::Closed))
+                | (Err(RecvError::Closed), Ok(255))
+        ));
+        assert_eq!(lane.try_recv(), Err(RecvError::Closed));
+        assert_eq!(lane.try_send(0), Err(SendError::Closed(0)));
     });
 }

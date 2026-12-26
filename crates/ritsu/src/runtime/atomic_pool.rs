@@ -21,44 +21,31 @@ include!("handoff_steps.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
 handoff_steps!(items);
 
-struct Lane {
-    ready: IndexQueue,
-    free: Arc<AtomicU8>,
-    slots: Box<[Mutex<Option<Inline>>]>,
-}
-impl Lane {
-    fn new(capacity: usize) -> Self {
-        Self {
-            ready: IndexQueue::new(),
-            free: Arc::new(AtomicU8::new((1 << capacity) - 1)),
-            slots: (0..capacity).map(|_| Mutex::new(None)).collect(),
-        }
-    }
+const _: () = assert!(IndexQueue::CAPACITY == 7);
+impl Inbox {
     // The writing producer owns the slot until publication. Successful
     // pop, steal or failed publication transfers it to exactly one taker.
     // Mutex supplies safe interior mutability. No operation waits for it.
-    fn take(&self, id: u8) -> Inline {
-        take_slot(
-            &mut self.slots[id as usize]
-                .try_lock()
-                .expect("exclusive ticket"),
-        )
+    fn take(&self, position: usize) -> Inline {
+        take_slot(&mut self.slots[position].try_lock().expect("exclusive ticket"))
     }
-    fn publish(&self, id: u8, task: Inline, movable: bool) -> Result<(), SpawnError> {
+    fn publish(&self, position: usize, task: Inline, movable: bool) -> Result<(), SpawnError> {
+        let (lane, id) = locate(position);
+        let ready = &self.lanes[lane].ready;
         {
-            let mut slot = self.slots[id as usize].try_lock().expect("exclusive lease");
+            let mut slot = self.slots[position].try_lock().expect("exclusive lease");
             stage_slot(&mut slot, task);
         }
         let published = if movable {
-            self.ready.try_push(id)
+            ready.try_push(id)
         } else {
-            self.ready.try_push_local(id)
+            ready.try_push_local(id)
         };
         if published.is_err() {
             // A free bit implies room in the queue. Closure can race
             // publication, in which case this producer still owns cleanup.
-            debug_assert!(self.ready.is_closed());
-            drop(self.take(id));
+            debug_assert!(ready.is_closed());
+            drop(self.take(position));
             return Err(SpawnError::Closed);
         }
         Ok(())
@@ -66,7 +53,8 @@ impl Lane {
 }
 
 pub(super) struct Inbox {
-    lanes: Box<[Lane]>,
+    lanes: Arc<Vec<Lane>>,
+    slots: Box<[Mutex<Option<Inline>>]>,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
     idle: Idle,
@@ -75,10 +63,13 @@ impl Inbox {
     pub(super) fn new(capacity: usize) -> Self {
         const N: usize = IndexQueue::CAPACITY;
         Self {
-            lanes: (0..capacity)
-                .step_by(N)
-                .map(|base| Lane::new((capacity - base).min(N)))
-                .collect(),
+            lanes: Arc::new(
+                (0..capacity)
+                    .step_by(N)
+                    .map(|base| Lane::new(capacity - base))
+                    .collect(),
+            ),
+            slots: (0..capacity).map(|_| Mutex::new(None)).collect(),
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
             idle: Idle::default(),
@@ -97,23 +88,22 @@ impl Inbox {
         false
     }
     pub(super) fn close(&self) {
-        for lane in &self.lanes {
+        for lane in self.lanes.iter() {
             lane.ready.close();
         }
         Idle::published();
         self.signal(false);
     }
-    fn claim(&self) -> Option<(&Lane, Lease)> {
+    fn claim(&self) -> Option<Lease> {
         // A hint can race with any claim or release. Always wrap the full
         // scan before reporting saturation, including the last short lane.
         let start = self.hint.load(Ordering::Relaxed);
         for i in (start..self.lanes.len()).chain(0..start) {
-            let lane = &self.lanes[i];
-            if let Some(lease) = Lease::claim(&lane.free) {
+            if let Some(lease) = Lease::claim(&self.lanes, i) {
                 if i != start {
                     self.hint.store(i, Ordering::Relaxed);
                 }
-                return Some((lane, lease));
+                return Some(lease);
             }
         }
         None
@@ -123,10 +113,10 @@ impl Inbox {
     }
     fn pop(&self, next: &mut usize) -> Option<Inline> {
         for _ in 0..self.lanes.len() {
-            let lane = &self.lanes[*next];
-            *next = (*next + 1) % self.lanes.len();
-            if let Some(id) = lane.ready.try_pop() {
-                return Some(lane.take(id));
+            let lane = *next;
+            *next = advance(lane, self.lanes.len());
+            if let Some(id) = self.lanes[lane].ready.try_pop() {
+                return Some(self.take(restore(lane, id)));
             }
         }
         None
@@ -148,13 +138,13 @@ where
         if inbox.closed() {
             continue;
         }
-        let Some((lane, lease)) = inbox.claim() else {
+        let Some(lease) = inbox.claim() else {
             error = SpawnError::Full;
             continue;
         };
-        let id = lease.index();
+        let position = lease.position;
         let (task, join) = Inline::atomic(future, lease);
-        lane.publish(id, task, movable)?;
+        inbox.publish(position, task, movable)?;
         Idle::published();
         inbox.signal(false);
         if movable {
@@ -177,13 +167,13 @@ fn steal(pool: &[Inbox], id: usize, next: &mut usize) -> Option<Inline> {
             continue;
         }
         let source = &pool[victim];
-        for lane in &source.lanes {
+        for (i, lane) in source.lanes.iter().enumerate() {
             if !lane.ready.has_movable() {
                 continue;
             }
-            let (_, lease) = pool[id].claim()?;
+            let lease = pool[id].claim()?;
             if let Some(ticket) = lane.ready.try_steal() {
-                let mut task = lane.take(ticket);
+                let mut task = source.take(restore(i, ticket));
                 task.transfer(lease);
                 // The source might have fallen asleep at capacity while
                 // we owned the stolen lease but had not returned it yet.
@@ -272,6 +262,28 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
 mod tests {
     use super::*;
     use crate::{Cancelled, LocalExecutor};
+
+    #[test]
+    fn short_lanes_never_grant_past_the_flat_payload_array() {
+        for capacity in 1..=23 {
+            let inbox = Inbox::new(capacity);
+            let mut held = Vec::new();
+            for expected in 0..capacity {
+                let lease = inbox.claim().unwrap();
+                assert_eq!(lease.position, expected);
+                held.push(lease);
+            }
+            assert!(inbox.claim().is_none());
+            for _ in 0..capacity {
+                let old = held.remove(0);
+                let expected = old.position;
+                drop(old);
+                let replacement = inbox.claim().unwrap();
+                assert_eq!(replacement.position, expected);
+                held.push(replacement);
+            }
+        }
+    }
 
     #[test]
     fn close_between_steal_and_install_returns_destination_lease() {

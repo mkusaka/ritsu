@@ -86,3 +86,23 @@ fn each_producer_preserves_order() {
     assert_eq!(progress, [2048; 8]);
     assert_eq!(rx.try_recv(), Err(RecvError::Empty));
 }
+
+#[test]
+fn inline_words_hold_all_byte_values_and_close_independently() {
+    use verus_memory::tickets::Word;
+    let lanes: [Word; 8] = std::array::from_fn(|_| Word::new());
+    for start in (0u16..256).step_by(8) {
+        for (i, lane) in lanes.iter().enumerate() {
+            lane.try_send((start + i as u16) as u8).unwrap();
+        }
+        for (i, lane) in lanes.iter().enumerate() {
+            assert_eq!(lane.try_recv(), Ok((start + i as u16) as u8));
+        }
+    }
+    for (i, lane) in lanes.iter().enumerate() {
+        lane.try_send(i as u8).unwrap();
+        assert!(lane.close());
+        assert_eq!(lane.try_recv(), Ok(i as u8));
+        assert!(lane.try_recv().is_err());
+    }
+}

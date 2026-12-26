@@ -215,6 +215,21 @@ pub struct Spawner {
 }
 
 impl Spawner {
+    fn worker_count(&self) -> usize {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            return pool.len();
+        }
+        self.shards.len()
+    }
+    fn allows_stealing(&self) -> bool {
+        #[cfg(target_has_atomic = "64")]
+        if self.atomic.is_some() {
+            return true;
+        }
+        self.directory.is_some()
+    }
+
     /// Try each worker once, starting at a rotating index.
     pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError>
     where
@@ -232,11 +247,12 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.shards.len();
+        let workers = self.worker_count();
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % workers;
         self.submit(
-            (start..self.shards.len()).chain(0..start),
+            (start..workers).chain(0..start),
             future,
-            self.directory.is_some(),
+            self.allows_stealing(),
         )
     }
 
@@ -246,7 +262,9 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
+        if worker >= self.worker_count() {
+            return Err(SpawnError::InvalidWorker);
+        }
         self.submit(std::iter::once(worker), future, false)
     }
 
@@ -261,8 +279,10 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
-        self.submit(std::iter::once(worker), future, self.directory.is_some())
+        if worker >= self.worker_count() {
+            return Err(SpawnError::InvalidWorker);
+        }
+        self.submit(std::iter::once(worker), future, self.allows_stealing())
     }
 
     fn submit<F, O: Observer>(
@@ -544,9 +564,16 @@ impl Runtime {
                 "zero workers or capacity",
             ));
         }
+        // Atomic workers own their own admission table. Do not also
+        // allocate a legacy mutex inbox and discovery bitmap per worker.
+        let legacy = match backend {
+            #[cfg(target_has_atomic = "64")]
+            Backend::Atomic => 0,
+            _ => workers,
+        };
         let mut runtime = Self {
             spawner: Spawner {
-                shards: (0..workers).map(|_| Shard::default()).collect(),
+                shards: (0..legacy).map(|_| Shard::default()).collect(),
                 cursor: Arc::default(),
                 #[cfg(target_has_atomic = "64")]
                 inline: matches!(backend, Backend::Inline),
@@ -557,22 +584,26 @@ impl Runtime {
                         .collect()
                 }),
                 capacity: capacity_per_worker,
-                directory: stealing.then(|| {
+                directory: (stealing && legacy != 0).then(|| {
                     Arc::new(Directory {
                         work: Bits::new(workers),
                         idle: Bits::new(workers),
                     })
                 }),
             },
-            threads: Vec::new(),
+            threads: Vec::with_capacity(workers),
         };
-        for (id, shard) in runtime.spawner.shards.iter().enumerate() {
-            let owner = Owner(shard.clone(), id, runtime.spawner.directory.clone());
+        for id in 0..workers {
+            let owner = runtime
+                .spawner
+                .shards
+                .get(id)
+                .map(|shard| Owner(shard.clone(), id, runtime.spawner.directory.clone()));
             let pool = stealing.then(|| runtime.spawner.clone());
             let worker = thread::Builder::new()
                 .name(format!("ritsu-{id}"))
                 .spawn(move || match backend {
-                    Backend::Fixed | Backend::Stealing => drive(owner, id, pool),
+                    Backend::Fixed | Backend::Stealing => drive(owner.unwrap(), id, pool),
                     #[cfg(target_has_atomic = "64")]
                     Backend::Atomic => {
                         let pool = pool.unwrap();
@@ -580,7 +611,7 @@ impl Runtime {
                     }
                     #[cfg(target_has_atomic = "64")]
                     Backend::TicketStealing | Backend::Inline => {
-                        ticket_pool::drive(owner, id, pool.unwrap())
+                        ticket_pool::drive(owner.unwrap(), id, pool.unwrap())
                     }
                 })?;
             #[cfg(target_has_atomic = "64")]

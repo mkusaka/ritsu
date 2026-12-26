@@ -21,11 +21,11 @@ mod protocol {
     #[test]
     fn destination_close_before_or_after_stolen_install() {
         loom::model(|| {
-            let free = Arc::new(AtomicU8::new(1));
+            let free = Arc::new(vec![Lane::new(1)]);
             let target = Arc::new(IndexQueue::new());
             let closer = target.clone();
             let closer = thread::spawn(move || closer.close());
-            let lease = Lease::claim(&free).unwrap();
+            let lease = Lease::claim(&free, 0).unwrap();
             let mut slot = None;
             stage_slot(&mut slot, 41usize);
             let task = take_slot(&mut slot);
@@ -34,27 +34,27 @@ mod protocol {
             assert_eq!(accepted.is_err(), closed);
             drop(accepted);
             assert!(closer.join().unwrap());
-            assert_eq!(free.load(Ordering::Acquire), 1);
+            assert_eq!(free[0].free.load(Ordering::Acquire), 1);
         });
     }
 
     #[test]
     fn transfer_vs_owner_returns_both_leases() {
         loom::model(|| {
-            let source = Arc::new(AtomicU8::new(1));
-            let destination = Arc::new(AtomicU8::new(1));
+            let source = Arc::new(vec![Lane::new(1)]);
+            let destination = Arc::new(vec![Lane::new(1)]);
             let queue = Arc::new(IndexQueue::new());
-            let lease = Lease::claim(&source).unwrap();
+            let lease = Lease::claim(&source, 0).unwrap();
             let slot = Arc::new(Mutex::new(Some(lease)));
             queue.try_push(0).unwrap();
             let other = slot.clone();
             let remote = queue.clone();
             let credit = destination.clone();
             let thief = thread::spawn(move || {
-                let dst = Lease::claim(&credit).unwrap();
+                let dst = Lease::claim(&credit, 0).unwrap();
                 if let Some(ticket) = remote.try_steal() {
                     let task = other.try_lock().unwrap().take().unwrap();
-                    assert_eq!(task.index(), ticket);
+                    assert_eq!(locate(task.position).1, ticket);
                     drop(task);
                     drop(dst);
                     true
@@ -66,12 +66,12 @@ mod protocol {
             let owned = queue.try_pop();
             if let Some(ticket) = owned {
                 let task = slot.try_lock().unwrap().take().unwrap();
-                assert_eq!(task.index(), ticket);
+                assert_eq!(locate(task.position).1, ticket);
                 drop(task);
             }
             assert_ne!(owned.is_some(), thief.join().unwrap());
-            assert_eq!(source.load(Ordering::Acquire), 1);
-            assert_eq!(destination.load(Ordering::Acquire), 1);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 1);
+            assert_eq!(destination[0].free.load(Ordering::Acquire), 1);
             assert!(slot.try_lock().unwrap().is_none());
         });
     }
@@ -80,14 +80,14 @@ mod protocol {
     fn close_vs_publisher_returns_one_lease() {
         loom::model(|| {
             let queue = Arc::new(IndexQueue::new());
-            let source = Arc::new(AtomicU8::new(1));
+            let source = Arc::new(vec![Lane::new(1)]);
             let slot = Arc::new(Mutex::new(None));
             let next = queue.clone();
             let free = source.clone();
             let other = slot.clone();
             let writer = thread::spawn(move || {
-                let lease = Lease::claim(&free).unwrap();
-                let id = lease.index();
+                let lease = Lease::claim(&free, 0).unwrap();
+                let id = locate(lease.position).1;
                 *other.try_lock().unwrap() = Some(lease);
                 if next.try_push_local(id).is_err() {
                     drop(other.try_lock().unwrap().take().unwrap());
@@ -100,26 +100,26 @@ mod protocol {
             let pulled = queue.try_pop();
             if let Some(ticket) = pulled {
                 let task = slot.try_lock().unwrap().take().unwrap();
-                assert_eq!(task.index(), ticket);
+                assert_eq!(locate(task.position).1, ticket);
                 drop(task);
             }
             assert_eq!(pulled.is_some(), writer.join().unwrap());
-            assert_eq!(source.load(Ordering::Acquire), 1);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 1);
         });
     }
 
     #[test]
     fn competing_reservations_are_disjoint() {
         loom::model(|| {
-            let source = Arc::new(AtomicU8::new(3));
+            let source = Arc::new(vec![Lane::new(2)]);
             let free = source.clone();
-            let other = thread::spawn(move || Lease::claim(&free).unwrap());
-            let local = Lease::claim(&source).unwrap();
+            let other = thread::spawn(move || Lease::claim(&free, 0).unwrap());
+            let local = Lease::claim(&source, 0).unwrap();
             let remote = other.join().unwrap();
-            assert_ne!(local.index(), remote.index());
-            assert!(Lease::claim(&source).is_none());
+            assert_ne!(locate(local.position).1, locate(remote.position).1);
+            assert!(Lease::claim(&source, 0).is_none());
             drop((local, remote));
-            assert_eq!(source.load(Ordering::Acquire), 3);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 3);
         });
     }
 }

@@ -309,3 +309,37 @@ and the [selective wake run](../perf/atomic-workers.csv).
 The shared host exhibited large variation between rounds and the locked
 baseline also changed. These samples support continued testing with
 isolated CPU placement. They do not establish a scaling guarantee.
+
+### Worker creation and admission storage
+
+The atomic backend keeps all queue words and free masks in one shared
+vector per worker. A second flat array stores runners at the absolute
+slot index. A lease holds the vector and the index. It never holds the
+runner array, so enqueuing a task cannot create an ownership cycle.
+Atomic workers no longer allocate a second set of mutex inboxes or the
+legacy discovery bitmaps. The [lane proof](../crates/ritsu/proofs/lanes.rs)
+checks the shared tail-mask body and the round trip between a valid
+reservation bit, its flat index and its release destination. It assumes
+the live mask contains no bit beyond configured capacity. Unit tests
+exhaust and individually replace every credit for capacities 1 to 23.
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin worker_cold`.
+The [baseline](../perf/worker-cold-before.csv) and [flat storage](../perf/worker-cold.csv)
+samples count a complete lifecycle from runtime construction through
+one submitted and joined job per worker, shutdown and handle drop.
+These process-wide counts include thread startup and the local driver.
+Each cell shows median allocator calls and bytes over six rounds after
+warmup.
+
+| Workers | Capacity each | Earlier atomic | Flat admission |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 24 / 1,139 B | 20 / 851 B |
+| 1 | 64 | 51 / 9,563 B | 29 / 8,915 B |
+| 1 | 1,024 | 462 / 137,915 B | 166 / 131,787 B |
+| 4 | 1 | 69 / 3,548 B | 62 / 2,876 B |
+| 4 | 64 | 177 / 37,244 B | 98 / 35,132 B |
+| 4 | 1,024 | 1,821 / 550,652 B | 646 / 526,620 B |
+
+The atomic path preallocates runner storage even when most slots stay
+empty. Four inline workers using locked admission at capacity 1,024
+allocated 322,316 bytes in the same sample.

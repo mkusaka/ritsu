@@ -20,27 +20,27 @@ mod lease {
     fn transferred() {
         loom::model(|| {
             let signal = Arc::new(AtomicU8::new(0));
-            let queue = Arc::new(IndexQueue::new());
-            let free = Arc::new(AtomicU8::new(1));
-            let destination = Lease::claim(&free).unwrap();
+            let queue = Arc::new(vec![Lane::new(1)]);
+            let lanes = Arc::new(vec![Lane::new(1)]);
+            let destination = Lease::claim(&lanes, advance(0, lanes.len())).unwrap();
             let written = signal.clone();
             let offered = queue.clone();
             let producer = thread::spawn(move || {
                 written.store(41, Ordering::Relaxed);
-                offered.try_push(0).unwrap();
+                offered[0].ready.try_push(0).unwrap();
             });
             let retired = Arc::new(AtomicU8::new(0));
             let task = retired.clone();
             let thief = thread::spawn(move || {
-                let stole = queue.try_steal().is_some();
+                let stole = queue[0].ready.try_steal().is_some();
                 if stole {
                     task.store(1, Ordering::Relaxed);
                 }
                 drop(destination);
                 stole
             });
-            let observed = Lease::claim(&free).map(|next| {
-                assert_eq!(next.index(), 0);
+            let observed = Lease::claim(&lanes, 0).map(|next| {
+                assert_eq!(next.position, 0);
                 (
                     retired.load(Ordering::Relaxed),
                     signal.load(Ordering::Relaxed),
@@ -64,16 +64,21 @@ mod lease {
 
     fn retirement(relaxed: bool) {
         loom::model(move || {
-            let free = Arc::new(AtomicU8::new(1));
-            let current = Lease::claim(&free).unwrap();
+            let lanes = Arc::new(vec![Lane::new(1)]);
+            let current = Lease::claim(&lanes, 0).unwrap();
             let signal = Arc::new(AtomicU8::new(0));
             let written = signal.clone();
             let prior = thread::spawn(move || {
                 written.store(1, Ordering::Relaxed);
                 drop(current);
             });
-            let lease = if relaxed { None } else { Lease::claim(&free) };
+            let lease = if relaxed {
+                None
+            } else {
+                Lease::claim(&lanes, 0)
+            };
             let next = if relaxed {
+                let free = &lanes[0].free;
                 let old = free.load(Ordering::Relaxed);
                 IndexQueue::reserve_mask(old).is_some_and(|(_, new)| {
                     free.compare_exchange(old, new, Ordering::Relaxed, Ordering::Relaxed)

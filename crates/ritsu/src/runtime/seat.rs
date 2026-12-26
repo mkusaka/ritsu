@@ -1,17 +1,39 @@
 // Included by the executor and by Loom with its instrumented atomics.
+include!("../ticket_route.rs");
+include!("lane_steps.rs");
+macro_rules! seat_items { ($($i:item)*) => { $($i)* }; }
+ticket_route!(seat_items);
+lane_steps!(seat_items);
+
+struct Lane {
+    ready: IndexQueue,
+    free: AtomicU8,
+}
+impl Lane {
+    fn new(remaining: usize) -> Self {
+        Self {
+            ready: IndexQueue::new(),
+            free: AtomicU8::new(lane_mask(remaining)),
+        }
+    }
+}
+
+// The lease holds metadata only. The flat payload array is owned by
+// the inbox, so a queued task cannot form a cycle through its lease.
 pub(super) struct Lease {
-    seats: Arc<AtomicU8>,
-    index: u8,
+    lanes: Arc<Vec<Lane>>,
+    position: usize,
 }
 impl Lease {
-    fn claim(seats: &Arc<AtomicU8>) -> Option<Self> {
+    fn claim(lanes: &Arc<Vec<Lane>>, lane: usize) -> Option<Self> {
+        let seats = &lanes[lane].free;
         let mut old = seats.load(Ordering::Relaxed);
         while let Some((index, next)) = IndexQueue::reserve_mask(old) {
             match seats.compare_exchange(old, next, Ordering::Acquire, Ordering::Relaxed) {
                 Ok(_) => {
                     return Some(Self {
-                        seats: seats.clone(),
-                        index,
+                        lanes: lanes.clone(),
+                        position: restore(lane, index),
                     })
                 }
                 Err(actual) => old = actual,
@@ -19,14 +41,12 @@ impl Lease {
         }
         None
     }
-    fn index(&self) -> u8 {
-        self.index
-    }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let bit = IndexQueue::release_mask(self.index);
-        let old = self.seats.fetch_or(bit, Ordering::Release);
+        let (lane, index) = locate(self.position);
+        let bit = IndexQueue::release_mask(index);
+        let old = self.lanes[lane].free.fetch_or(bit, Ordering::Release);
         debug_assert_eq!(old & bit, 0);
     }
 }

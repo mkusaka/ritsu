@@ -22,15 +22,31 @@ pub enum RecvError {
 }
 
 #[derive(Clone)]
-pub struct Sender(Arc<AtomicU64>);
-pub struct Receiver(Sender);
-
-pub fn channel() -> (Sender, Receiver) {
-    let tx = Sender(Arc::new(AtomicU64::new(0)));
-    (tx.clone(), Receiver(tx))
+pub struct Sender(Arc<Word>);
+pub struct Receiver {
+    sender: Sender,
 }
 
-impl Sender {
+pub fn channel() -> (Sender, Receiver) {
+    let sender = Sender(Arc::new(Word::new()));
+    (sender.clone(), Receiver { sender })
+}
+
+/// Inline ticket FIFO. Embedding several words in a single allocation
+/// avoids a separate Arc per lane. No endpoint closes this word on drop.
+pub struct Word(AtomicU64);
+
+impl Default for Word {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Word {
+    pub fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
     // No private reservation. A failed strong CAS implies the shared state
     // changed. A successful CAS publishes the complete new FIFO in one step.
     fn apply(&self, step: impl Fn([u8; 8]) -> [u8; 8]) -> [u8; 8] {
@@ -66,12 +82,11 @@ impl Sender {
     pub fn close(&self) -> bool {
         self.apply(seal)[7] < 8
     }
-}
 
-impl Receiver {
-    /// Exclusive receiver. After close, drain accepted entries before Closed.
-    pub fn try_recv(&mut self) -> Result<u8, RecvError> {
-        let before = self.0.apply(remove);
+    /// Atomically take the oldest ticket. Concurrent consumers race on
+    /// the complete word. Close still permits draining accepted tickets.
+    pub fn try_recv(&self) -> Result<u8, RecvError> {
+        let before = self.apply(remove);
         match before[7] {
             0 => Err(RecvError::Empty),
             8 => Err(RecvError::Closed),
@@ -79,8 +94,25 @@ impl Receiver {
         }
     }
 }
+
+impl Sender {
+    pub fn try_send(&self, ticket: u8) -> Result<(), SendError> {
+        self.0.try_send(ticket)
+    }
+    pub fn close(&self) -> bool {
+        self.0.close()
+    }
+}
+
+impl Receiver {
+    /// Exclusive receiver. After close, drain accepted entries before Closed.
+    pub fn try_recv(&mut self) -> Result<u8, RecvError> {
+        self.sender.0.try_recv()
+    }
+}
+
 impl Drop for Receiver {
     fn drop(&mut self) {
-        self.0.close();
+        self.sender.close();
     }
 }
