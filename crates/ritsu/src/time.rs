@@ -11,6 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod rate;
+mod retry;
+pub use rate::{ExceedsCapacity, Limited, RateLimiter};
+pub use retry::{GaveUp, Jitter, RandomSource, Retry, RetryError, SplitMix64};
+
 /// A monotonic source of time and timers.
 ///
 /// Instants are durations since an origin chosen by the clock. Only compare

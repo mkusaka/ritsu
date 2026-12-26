@@ -123,3 +123,20 @@ started by a child is then outside the scope.
 
 The [supervised example](../crates/ritsu/examples/supervised.rs) restarts a
 crashing runtime task and drains it.
+
+## Rate limits and retries
+
+[RateLimiter](../crates/ritsu/src/time/rate.rs) is a token bucket with
+integer accounting. The front waiter holds a FIFO lock while it sleeps, so a
+large request is not starved by small ones. Tokens are taken only when an
+acquire completes. A cancelled acquire takes none and passes its turn on.
+try_acquire fails instead of overtaking a waiter.
+
+[Retry](../crates/ritsu/src/time/retry.rs) repeats an operation with
+exponential backoff and jitter. It stops on success, after a number of
+attempts, on an error the predicate rejects, or at a total deadline. An
+attempt running at the deadline is dropped, and a delay that would reach it
+is skipped. The error keeps the last failure. Randomness comes from the
+caller or from a small internal generator that is not meant for secrets.
+
+Both take a Clock. The tests run them on simulated time.

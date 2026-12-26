@@ -1,0 +1,280 @@
+use ritsu::{
+    future::join_all,
+    sim::Clock,
+    time::{
+        Backoff, ExceedsCapacity, GaveUp, Jitter, Limited, RandomSource, RateLimiter, Retry,
+        RetryError, SplitMix64,
+    },
+    LocalExecutor,
+};
+use std::{
+    cell::{Cell, RefCell},
+    future::{pending, ready, Future},
+    num::NonZeroU32,
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
+    time::{Duration, Instant},
+};
+
+const fn ns(n: u64) -> Duration {
+    Duration::from_nanos(n)
+}
+const fn count(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+fn poll<F: Future>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+}
+fn limiter(clock: &Clock, capacity: u32, period: u64) -> RateLimiter<Clock> {
+    RateLimiter::with_clock(clock.clone(), count(capacity), ns(period))
+}
+
+#[test]
+fn bucket_accrues_whole_tokens_up_to_capacity() {
+    let clock = Clock::default();
+    let rate = limiter(&clock, 3, 10);
+    assert_eq!(rate.try_acquire(4), Err(Limited::ExceedsCapacity));
+    assert_eq!(rate.try_acquire(3), Ok(()));
+    assert_eq!(rate.try_acquire(1), Err(Limited::RetryAfter(ns(10))));
+    clock.advance(15);
+    assert_eq!(rate.try_acquire(2), Err(Limited::RetryAfter(ns(5))));
+    assert_eq!(rate.try_acquire(1), Ok(()));
+    // The half period left over is kept.
+    clock.advance(5);
+    assert_eq!(rate.try_acquire(1), Ok(()));
+    clock.advance(1_000_000);
+    assert_eq!(rate.try_acquire(3), Ok(()));
+    assert_eq!(rate.try_acquire(1), Err(Limited::RetryAfter(ns(10))));
+    assert_eq!(rate.try_acquire(0), Ok(()));
+}
+
+#[test]
+fn waiters_are_fifo_and_cancellation_takes_nothing() {
+    let clock = Clock::default();
+    let rate = limiter(&clock, 2, 10);
+    rate.try_acquire(2).unwrap();
+    let mut large = Box::pin(rate.acquire(2));
+    let mut small = Box::pin(rate.acquire(1));
+    let mut last = Box::pin(rate.acquire(1));
+    assert!(poll(&mut large).is_pending());
+    assert!(poll(&mut small).is_pending());
+    assert!(poll(&mut last).is_pending());
+    clock.advance(10);
+    assert!(poll(&mut small).is_pending(), "small must not overtake");
+    assert_eq!(rate.try_acquire(1), Err(Limited::Queued));
+    drop(large);
+    assert_eq!(poll(&mut small), Poll::Ready(Ok(())), "its token remains");
+    assert!(poll(&mut last).is_pending());
+    clock.advance(9);
+    assert!(poll(&mut last).is_pending());
+    clock.advance(1);
+    assert_eq!(poll(&mut last), Poll::Ready(Ok(())));
+    drop((small, last));
+    assert_eq!(rate.try_acquire(1), Err(Limited::RetryAfter(ns(10))));
+    assert_eq!(
+        poll(&mut Box::pin(rate.acquire(3))),
+        Poll::Ready(Err(ExceedsCapacity))
+    );
+}
+
+#[test]
+fn concurrent_tasks_respect_the_virtual_rate() {
+    let ex = LocalExecutor::new();
+    let clock = Clock::default();
+    let rate = Rc::new(limiter(&clock, 4, 10));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tasks: Vec<_> = (0..20)
+        .map(|_| {
+            let (rate, taken, clock) = (rate.clone(), taken.clone(), clock.clone());
+            ex.spawn_local(async move {
+                rate.acquire(1).await.unwrap();
+                taken.borrow_mut().push(clock.now());
+            })
+        })
+        .collect();
+    while taken.borrow().len() < 20 {
+        while ex.tick() {}
+        clock.advance(1);
+    }
+    ex.run_until(join_all(tasks));
+    let expected: Vec<u64> = (0..20u64).map(|i| i.saturating_sub(3) * 10).collect();
+    assert_eq!(*taken.borrow(), expected);
+}
+
+#[test]
+fn the_system_clock_never_runs_early() {
+    let period = Duration::from_millis(2);
+    let start = Instant::now();
+    let rate = RateLimiter::new(count(1), period);
+    LocalExecutor::new().run_until(async {
+        for _ in 0..4 {
+            rate.acquire(1).await.unwrap();
+        }
+    });
+    assert!(start.elapsed() >= 3 * period);
+}
+
+fn retry(clock: &Clock, attempts: u32) -> Retry<Clock> {
+    Retry::new(count(attempts), Backoff::exponential(ns(10), ns(25)))
+        .jitter(Jitter::None)
+        .clock(clock.clone())
+}
+
+#[test]
+fn attempts_follow_the_backoff() {
+    let clock = Clock::default();
+    let starts = RefCell::new(Vec::new());
+    let mut policy = retry(&clock, 4);
+    let mut run = Box::pin(policy.run(|attempt| {
+        starts.borrow_mut().push((attempt, clock.now()));
+        ready(Err::<(), _>(attempt))
+    }));
+    for _ in 0..55 {
+        assert!(poll(&mut run).is_pending());
+        clock.advance(1);
+    }
+    let error = RetryError {
+        reason: GaveUp::Attempts,
+        attempts: 4,
+        last: Some(3),
+    };
+    assert_eq!(error.to_string(), "attempts exhausted after 4 attempts: 3");
+    assert_eq!(poll(&mut run), Poll::Ready(Err(error)));
+    assert_eq!(*starts.borrow(), [(0, 0), (1, 10), (2, 30), (3, 55)]);
+}
+
+#[test]
+fn success_and_predicate_stop_at_once() {
+    let clock = Clock::default();
+    let result = poll(&mut Box::pin(
+        retry(&clock, 9).run(|_| ready(Ok::<_, ()>("done"))),
+    ));
+    assert_eq!(result, Poll::Ready(Ok("done")));
+    let mut policy = retry(&clock, 9);
+    let mut run = Box::pin(policy.run_if(
+        |error| *error != "fatal",
+        |attempt| ready(Err::<(), _>(["busy", "fatal"][attempt as usize])),
+    ));
+    assert!(poll(&mut run).is_pending());
+    clock.advance(10);
+    let error = RetryError {
+        reason: GaveUp::NotRetryable,
+        attempts: 2,
+        last: Some("fatal"),
+    };
+    assert_eq!(poll(&mut run), Poll::Ready(Err(error)));
+}
+
+#[test]
+fn deadlines_cut_attempts_and_skip_useless_delays() {
+    struct Note<'a>(&'a Cell<bool>);
+    impl Drop for Note<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let clock = Clock::default();
+    let dropped = Cell::new(false);
+    let mut policy = retry(&clock, 9).deadline(ns(20));
+    let mut run = Box::pin(policy.run(|attempt| {
+        let note = Note(&dropped);
+        async move {
+            if attempt == 1 {
+                let _note = note;
+                pending::<()>().await;
+            }
+            Err::<(), _>("busy")
+        }
+    }));
+    assert!(poll(&mut run).is_pending());
+    clock.advance(10);
+    dropped.set(false);
+    assert!(poll(&mut run).is_pending());
+    clock.advance(9);
+    assert!(poll(&mut run).is_pending());
+    assert!(!dropped.get());
+    clock.advance(1);
+    let error = RetryError {
+        reason: GaveUp::Deadline,
+        attempts: 2,
+        last: Some("busy"),
+    };
+    assert_eq!(poll(&mut run), Poll::Ready(Err(error)));
+    assert!(dropped.get());
+    drop(run);
+    // The second delay would end after the deadline, so it never starts.
+    let mut policy = retry(&clock, 9).deadline(ns(30));
+    let mut run = Box::pin(policy.run(|_| ready(Err::<(), _>("busy"))));
+    assert!(poll(&mut run).is_pending());
+    clock.advance(10);
+    assert_eq!(poll(&mut run), Poll::Ready(Err(error)));
+    drop(run);
+    let mut policy = retry(&clock, 9).deadline(ns(0));
+    let hit = poll(&mut Box::pin(policy.run(|_| ready(Ok::<_, ()>(1)))));
+    assert_eq!(hit, Poll::Ready(Ok(1)), "a ready result wins");
+    let miss = poll(&mut Box::pin(policy.run(|_| pending::<Result<(), ()>>())));
+    assert!(matches!(
+        miss,
+        Poll::Ready(Err(RetryError { last: None, .. }))
+    ));
+}
+
+#[test]
+fn cancelling_a_retry_drops_the_attempt_and_the_policy_is_reusable() {
+    let clock = Clock::default();
+    let token = Rc::new(());
+    let mut policy = retry(&clock, 3);
+    let mut run = Box::pin(policy.run(|_| {
+        let held = token.clone();
+        async move {
+            pending::<()>().await;
+            drop(held);
+            Ok::<_, ()>(())
+        }
+    }));
+    assert!(poll(&mut run).is_pending());
+    assert_eq!(Rc::strong_count(&token), 2);
+    drop(run);
+    assert_eq!(Rc::strong_count(&token), 1);
+    let again = poll(&mut Box::pin(policy.run(|n| ready(Ok::<_, ()>(n)))));
+    assert_eq!(again, Poll::Ready(Ok(0)));
+}
+
+#[test]
+fn immediate_retries_yield_to_peers() {
+    let ex = LocalExecutor::new();
+    let stop = Rc::new(Cell::new(false));
+    let seen = stop.clone();
+    let busy = ex.spawn_local(async move {
+        Retry::new(NonZeroU32::MAX, Backoff::constant(Duration::ZERO))
+            .run(|_| ready(if seen.get() { Ok(()) } else { Err(()) }))
+            .await
+    });
+    let peer = ex.spawn_local(async move { stop.set(true) });
+    assert_eq!(ex.run_until(busy), Ok(Ok(())));
+    ex.run_until(peer).unwrap();
+}
+
+#[test]
+fn jitter_covers_its_inclusive_range() {
+    let mut low = || 0;
+    let mut high = || u64::MAX;
+    let delay = ns(101);
+    assert_eq!(Jitter::None.apply(delay, &mut low), delay);
+    assert_eq!(Jitter::Full.apply(delay, &mut low), ns(0));
+    assert_eq!(Jitter::Full.apply(delay, &mut high), delay);
+    assert_eq!(Jitter::Equal.apply(delay, &mut low), ns(51));
+    assert_eq!(Jitter::Equal.apply(delay, &mut high), delay);
+    assert!(Jitter::Full.apply(Duration::MAX, &mut high) <= Duration::MAX);
+    // Reference output of SplitMix64 with seed zero.
+    let mut random = SplitMix64::new(0);
+    assert_eq!(random.next_u64(), 0xe220_a839_7b1d_cdaf);
+    let mut small = [0; 4];
+    for _ in 0..1000 {
+        small[Jitter::Full.apply(ns(3), &mut random).as_nanos() as usize] += 1;
+    }
+    assert!(small.iter().all(|n| *n > 150), "{small:?}");
+}
