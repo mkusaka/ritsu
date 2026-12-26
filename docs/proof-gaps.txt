@@ -1,7 +1,6 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
 direct  crates/ritsu-http/src/pool.rs update
 direct  crates/ritsu-http/src/serve.rs drop
-direct  crates/ritsu-http/src/serve.rs spawn_connection
 direct  crates/ritsu-http/src/server.rs collect
 direct  crates/ritsu-http/src/server.rs drop
 direct  crates/ritsu/src/channel.rs try_recv
@@ -30,6 +29,8 @@ direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
 direct  crates/ritsu/src/runtime/join_set.rs drop
+direct  crates/ritsu/src/runtime/reply/inline.rs reclaim
+direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
 direct  crates/ritsu/src/sim.rs register
@@ -66,6 +67,7 @@ no-proof  crates/ritsu/src/fs_steps.rs cursor_lease!
 no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
+no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/verus-memory/src/arena_claim.rs
 no-proof  crates/verus-memory/src/inline_queue.rs
 no-proof  crates/verus-memory/src/transport_api.rs transport_api!

@@ -76,6 +76,15 @@ macro_rules! marker_steps {
                     false
                 }
             }
+            // Only the sole queued marker authorizes another enter.
+            // Re-read the SQ even on an error, which may consume it.
+            fn advance_marker<F:FnOnce()->usize>(prior:Marker,pending:usize,enter:F)->Marker {
+                let state=marker_state(prior,pending);
+                if !matches!(state,Marker::Queued) {
+                    return state;
+                }
+                marker_state(state,enter())
+            }
             fn marker_state(prior:Marker,pending:usize)->Marker {
                 match prior {
                     Marker::Queued if pending==0 => Marker::Armed,

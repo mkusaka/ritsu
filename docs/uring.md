@@ -885,3 +885,13 @@ remains charged even after exit. Otherwise the returned storage is clear
 and a reservation can be refunded only after exit. This projection assumes
 exclusive observation and an accurate exit flag. It does not prove kernel
 completion, mutex behavior or the correspondence of every earlier slot.
+
+### Marker enter permission
+
+The shared advance_marker function reads the pending count before a
+possible enter and obtains the new count from the callback. The callback
+has a Verus precondition only for Queued with exactly one pending SQE.
+An error result from enter cannot substitute for observing the new head.
+A mutation entering unconditionally fails the call precondition. The
+existing empty-SQ check at marker insertion is essential. Linux must
+still report accurate SQ depth and obey the single-submitter contract.

@@ -146,3 +146,15 @@ for operation in 'detach(live,token);' 'release_fd(fds,fd);'; do
 done
 
 python3 scripts/subscription.py
+
+# A ring with no queued marker has no permission to enter again.
+model=crates/ritsu/proofs/uring.rs
+sed 's|../src/ring_steps.rs|broken.rs|' "$model" >"$tmp/$model"
+sed 's/if !matches!(state,Marker::Queued)/if false/' crates/ritsu/src/ring_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+if "$verus" "$tmp/$model" --verify-root --verify-function advance_marker >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'callee.requires(args)' "$tmp/log" ||
+    ! grep -Fq 'marker_state(state,enter())' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected entering without the sole queued marker.'

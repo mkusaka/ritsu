@@ -1794,3 +1794,33 @@ cross-platform checks are separate gates.
   chunk survive an arbitrary number of failed acquisitions and a return.
   The mutex, notification delivery and actual write count are premises.
   Coverage checks 179 shared bodies and 382 roots.
+
+### Shared Strong operands and receipt service
+
+- The reference-counted allocation now selects the same raw owner for
+  the decrement and terminal disposition. Retain and fast release share
+  CAS inputs and orderings. The raw SC proof passed 15 results, the weak
+  cycle 93 and failed-observation replay 66. The [storage log](storage.md)
+  lists both Miri borrow models, Loom and the remaining wrapper assumption.
+- Added per-receipt callback service and a conditional owner visit bound.
+  Fair notification and physical capacity remain premises.
+- Before the parallel builder and spawn API merge, 697 stable, 598 Ohm,
+  49 memory Loom and 164 runtime Loom tests passed with Clippy and rustdoc.
+  After the merge the coverage ledger flags the new vacancy protocol and
+  inline rejected-future reclamation. Run the integration suite again
+  against the new API before treating it as validated.
+
+### Recheck after the runtime API merge
+
+- Replaced two heap pins in the waiting-spawn test following Clippy.
+  Passed 717 stable, 618 Ohm, 49 memory Loom and 169 runtime Loom
+  tests, Clippy and rustdoc with the merged API. The coverage ledger
+  checks 180 shared bodies and 382 roots.
+- The io_uring enter decision now shares an executable body with Verus
+  and Loom. The ring proof passed 36 results and rejected unconditional
+  reentry. See [the marker contract](uring.md#marker-enter-permission).
+  The previous 30-minute soak predates this extraction.
+- Checked the actual busy-turn driver against the merged worker code.
+  The drive projection passed 15 results and two controls. BoxQueue
+  pointer exchange passed both Miri borrow models and the physical
+  weak-memory client. Pointer-to-view correspondence remains trusted.

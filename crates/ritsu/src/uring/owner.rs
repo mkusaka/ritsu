@@ -329,12 +329,11 @@ fn submit_marker(
     marker: Marker,
     enter: impl FnOnce(&mut IoUring) -> io::Result<usize>,
 ) -> Marker {
-    let state = marker_state(marker, ring.submission().len());
-    if !matches!(state, Marker::Queued) {
-        return state;
-    }
-    let _ = enter(ring);
-    marker_state(state, ring.submission().len())
+    let pending = ring.submission().len();
+    advance_marker(marker, pending, || {
+        let _ = enter(ring);
+        ring.submission().len()
+    })
 }
 
 fn reap_visible(

@@ -214,7 +214,7 @@ fn retrying_the_same_marker_cannot_retire_before_consumption() {
         let cqe = thread::spawn(move || claim_completion(&mut late.lock().unwrap(), 7, 7));
         let mut state = Marker::Queued;
         for pending in [1, 1, 0] {
-            state = marker_state(state, pending);
+            state = advance_marker(state, 1, || pending);
             let confirmed = witnessed(matches!(state, Marker::Armed), u64::MAX, 0);
             let lease = after_drain(&mut owner.lock().unwrap(), confirmed);
             if pending == 1 {
@@ -529,4 +529,19 @@ fn replacement_capacity_requires_exit_and_terminal_retirement() {
         }
         assert_eq!(*free.lock().unwrap(), if admitted { 1 } else { 3 });
     });
+}
+
+#[test]
+fn enter_only_for_the_sole_unconsumed_marker() {
+    for (marker, depth, expected) in [
+        (Marker::Absent, 1, Marker::Absent),
+        (Marker::Armed, 1, Marker::Armed),
+        (Marker::Queued, 2, Marker::Absent),
+        (Marker::Queued, 0, Marker::Armed),
+    ] {
+        assert_eq!(
+            advance_marker(marker, depth, || panic!("unexpected enter")),
+            expected
+        );
+    }
 }
