@@ -1,5 +1,6 @@
 //! Experimental, bounded, single-owner scheduler with remote byte-ticket wakes.
 //! Futures may be !Send. Only the signal crosses threads.
+use crate::oneshot;
 use std::{
     future::Future,
     pin::Pin,
@@ -14,6 +15,12 @@ pub use tickets::CAPACITY;
 use verus_memory::tickets::{self, SendError};
 
 include!("ticket_gate.rs");
+include!("ticket_route.rs");
+macro_rules! rust_items {
+    ($($i:item)*) => { $($i)* };
+}
+ticket_route!(rust_items);
+const _: () = assert!(CAPACITY == 7);
 
 struct Signal {
     slot: u8,
@@ -64,6 +71,9 @@ struct Slot {
 // A wake may already own publication rights, even before its ticket arrives.
 struct PollGuard<'a> {
     slot: &'a mut Slot,
+    id: usize,
+    free: &'a mut Vec<usize>,
+    live: &'a mut usize,
     pending: bool,
 }
 impl Drop for PollGuard<'_> {
@@ -73,25 +83,32 @@ impl Drop for PollGuard<'_> {
         }
         if let Some(job) = self.slot.job.take() {
             self.slot.draining = job.signal.gate.retire();
+            *self.live -= 1;
+            if !self.slot.draining {
+                self.free.push(self.id);
+            }
         }
     }
 }
 
-/// A bounded scheduler, tied to its creating thread by its local future slots.
-pub struct TicketExecutor {
-    slots: [Slot; CAPACITY],
+struct Shard {
     tx: tickets::Sender,
     rx: tickets::Receiver,
 }
 
+/// A bounded scheduler, tied to its creating thread by its local future slots.
+/// Each shard owns up to seven slots, with FIFO order within the shard.
+pub struct TicketExecutor {
+    slots: Box<[Slot]>,
+    shards: Box<[Shard]>,
+    cursor: usize,
+    free: Vec<usize>,
+    live: usize,
+}
+
 impl Default for TicketExecutor {
     fn default() -> Self {
-        let (tx, rx) = tickets::channel();
-        Self {
-            slots: std::array::from_fn(|_| Slot::default()),
-            tx,
-            rx,
-        }
+        Self::with_capacity(CAPACITY)
     }
 }
 
@@ -100,45 +117,106 @@ impl TicketExecutor {
         Self::default()
     }
 
+    /// Preallocate exactly this many task slots. Zero rejects every spawn.
+    pub fn with_capacity(capacity: usize) -> Self {
+        let shards = (0..capacity.div_ceil(CAPACITY))
+            .map(|_| {
+                let (tx, rx) = tickets::channel();
+                Shard { tx, rx }
+            })
+            .collect();
+        Self {
+            slots: (0..capacity).map(|_| Slot::default()).collect(),
+            shards,
+            cursor: 0,
+            free: (0..capacity).rev().collect(),
+            live: 0,
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Quarantined slots remain unavailable until their stale ticket drains.
+    pub fn available(&self) -> usize {
+        self.free.len()
+    }
+
     /// Return the original unpolled future if all slots are occupied or
     /// awaiting drain of a concurrent wake. Drive the executor before retrying.
     pub fn try_spawn<F: Future<Output = ()> + 'static>(
         &mut self,
         future: F,
     ) -> Result<AbortHandle, F> {
-        let Some(id) = self
-            .slots
-            .iter()
-            .position(|s| s.job.is_none() && !s.draining)
-        else {
+        let Some(id) = self.free.pop() else {
             return Err(future);
         };
+        Ok(self.install(id, future))
+    }
+
+    /// Publish a typed result through a one-shot. Dropping the receiver
+    /// relinquishes observation. Aborted tasks close their sender on cleanup.
+    pub fn try_spawn_result<F: Future + 'static>(
+        &mut self,
+        future: F,
+    ) -> Result<(AbortHandle, oneshot::Receiver<F::Output>), F> {
+        let Some(id) = self.free.pop() else {
+            return Err(future);
+        };
+        let (tx, rx) = oneshot::channel();
+        let handle = self.install(id, async move {
+            let _ = tx.send(future.await);
+        });
+        Ok((handle, rx))
+    }
+
+    fn install(&mut self, id: usize, future: impl Future<Output = ()> + 'static) -> AbortHandle {
+        let (shard, slot) = locate(id);
         let signal = Arc::new(Signal {
-            slot: id as u8,
-            tx: self.tx.clone(),
+            slot,
+            tx: self.shards[shard].tx.clone(),
             owner: thread::current(),
             gate: Gate::new(),
             aborted: AtomicBool::new(false),
         });
+        self.live += 1;
         self.slots[id].job = Some(Job {
             signal: signal.clone(),
             future: Box::pin(future),
         });
         signal.wake_by_ref();
-        Ok(AbortHandle(signal))
+        AbortHandle(signal)
+    }
+
+    fn next_ticket(&mut self) -> Option<usize> {
+        let count = self.shards.len();
+        for _ in 0..count {
+            let shard = self.cursor;
+            self.cursor = advance(shard, count);
+            if let Ok(byte) = self.shards[shard].rx.try_recv() {
+                return Some(restore(shard, byte));
+            }
+        }
+        None
     }
 
     /// Consume at most one ticket, including a retired task's final wake.
+    /// Start the next search immediately after the last successful shard.
     pub fn try_tick(&mut self) -> bool {
-        let Ok(id) = self.rx.try_recv() else {
+        let Some(id) = self.next_ticket() else {
             return false;
         };
-        let slot = &mut self.slots[id as usize];
+        let slot = &mut self.slots[id];
         if std::mem::take(&mut slot.draining) {
+            self.free.push(id);
             return true;
         }
         let mut guard = PollGuard {
             slot,
+            id,
+            free: &mut self.free,
+            live: &mut self.live,
             pending: false,
         };
         let job = guard.slot.job.as_mut().expect("ticket must have an owner");
@@ -163,7 +241,7 @@ impl TicketExecutor {
     pub fn run(&mut self) {
         loop {
             if !self.try_tick() {
-                if self.slots.iter().all(|s| s.job.is_none()) {
+                if self.live == 0 {
                     return;
                 }
                 thread::park();
@@ -174,7 +252,9 @@ impl TicketExecutor {
 
 impl Drop for TicketExecutor {
     fn drop(&mut self) {
-        self.tx.close();
+        for shard in &self.shards {
+            shard.tx.close();
+        }
         for job in self.slots.iter().filter_map(|slot| slot.job.as_ref()) {
             job.signal.gate.retire();
         }

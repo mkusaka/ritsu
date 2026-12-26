@@ -1,0 +1,53 @@
+//! Identity and cyclic traversal for the physical ticket queues.
+use vstd::prelude::*;
+include!("../src/ticket_route.rs");
+
+macro_rules! checked {
+    (fn locate($id:ident: usize) -> (usize, u8) $split:block
+     fn restore($i:ident: usize, $b:ident: u8) -> usize $join:block
+     fn advance($s:ident: usize, $n:ident: usize) -> usize $inc:block) => {
+        verus! {
+            fn locate($id: usize) -> (out: (usize, u8))
+                ensures out.0 as int * 7 + out.1 == $id, out.1 < 7,
+            $split
+
+            fn restore($i: usize, $b: u8) -> (out: usize)
+                requires $i as int * 7 + $b <= usize::MAX,
+                ensures out == $i as int * 7 + $b,
+            $join
+
+            fn advance($s: usize, $n: usize) -> (out: usize)
+                requires $s < $n,
+                ensures out < $n, out == (if $s + 1 == $n { 0int } else { $s as int + 1 }),
+            $inc
+        }
+    }
+}
+ticket_route!(checked);
+
+verus! {
+fn round_trip(id: usize, capacity: usize, shards: usize) -> (out: usize)
+    requires id < capacity, capacity <= shards as int * 7,
+    ensures out == id, out < capacity,
+{
+    let (shard, byte) = locate(id);
+    assert(shard < shards);
+    restore(shard, byte)
+}
+
+spec fn distance(cursor: int, target: int, count: int) -> int {
+    if cursor <= target { target - cursor } else { count - cursor + target }
+}
+
+// Every non-target visit strictly reduces the number of remaining visits
+// before the next examination of the target shard.
+fn visit(cursor: usize, target: usize, count: usize) -> (out: usize)
+    requires cursor < count, target < count, cursor != target,
+    ensures out < count,
+        0 <= distance(out as int, target as int, count as int)
+        < distance(cursor as int, target as int, count as int) < count,
+{
+    advance(cursor, count)
+}
+}
+fn main() {}

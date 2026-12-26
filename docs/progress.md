@@ -181,3 +181,14 @@ Local checks including the burst and pinned-growth test passed with
 stable all-feature nextest and warning-denied rustdoc. Stable default and Ohm
 each ran 90 tests, all features ran 102, and the two Loom suites ran 12 each.
 Local Linux cannot run the strict native suite. See [remaining work](follow-ups.md).
+
+## 2026-12-26 — Driver loss and shard routing
+
+The [last consumer](files.md) closes and drains abandoned operations with
+producers still alive. Gate checks cover terminal loss. Local file and ring
+tests passed 15/15 with kernel setup unavailable. CI now requires 60 seconds
+of native load. [Ticket scheduling](ticket-executor.md) supports exact
+capacities, typed results and round-robin service across seven-slot shards.
+Stable and Ohm passed eight scheduler tests, memory Loom passed thirteen
+and Verus checked five routing items. Global FIFO and lock-free results
+are outside this contract.

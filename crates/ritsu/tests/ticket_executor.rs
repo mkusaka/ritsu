@@ -128,3 +128,125 @@ fn unwind_after_self_wake_reclaims_every_slot() {
     }
     ex.run();
 }
+
+#[test]
+fn arbitrary_capacity_returns_typed_future_on_saturation() {
+    for n in [0, 1, 6, 7, 8, 14, 15, 255, 256, 257, 1025] {
+        let mut ex = TicketExecutor::with_capacity(n);
+        assert_eq!(ex.capacity(), n);
+        for _ in 0..3 {
+            for _ in 0..n {
+                assert!(ex.try_spawn(ready(())).is_ok());
+            }
+            assert_eq!(ex.available(), 0);
+            let pending = ex.try_spawn_result(ready(123)).err().unwrap();
+            assert_eq!(ritsu::LocalExecutor::new().run_until(pending), 123);
+            ex.run();
+            assert_eq!(ex.available(), n);
+        }
+    }
+}
+
+#[test]
+fn busy_first_shard_cannot_starve_a_partial_tail() {
+    let mut ex = TicketExecutor::with_capacity(15);
+    let order = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut handles = Vec::new();
+    for id in 0..15 {
+        let trace = order.clone();
+        let h = ex
+            .try_spawn(poll_fn(move |cx| {
+                trace.borrow_mut().push(id);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }))
+            .ok()
+            .unwrap();
+        handles.push(h);
+    }
+    for _ in 0..21 {
+        assert!(ex.try_tick());
+    }
+    for (i, row) in order.borrow().as_chunks::<3>().0.iter().enumerate() {
+        assert_eq!(*row, [i, i + 7, 14]);
+    }
+    for h in handles {
+        h.abort();
+    }
+    ex.run();
+    assert_eq!(ex.available(), 15);
+}
+
+#[test]
+fn remote_wake_reaches_each_slot_past_byte_index_and_reuse() {
+    let mut ex = TicketExecutor::with_capacity(513);
+    let (tx, rx) = mpsc::channel();
+    let mut results = Vec::new();
+    for id in 0..ex.capacity() {
+        let mut sender = Some(tx.clone());
+        let (_, result) = ex
+            .try_spawn_result(poll_fn(move |cx| {
+                if let Some(tx) = sender.take() {
+                    tx.send(cx.waker().clone()).unwrap();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Rc::new(id))
+                }
+            }))
+            .ok()
+            .unwrap();
+        results.push(result);
+    }
+    while ex.try_tick() {}
+    let wakes: Vec<_> = rx.try_iter().collect();
+    assert_eq!(wakes.len(), ex.capacity());
+    thread::scope(|s| {
+        for chunk in wakes.chunks(65) {
+            s.spawn(move || {
+                for w in chunk.iter().rev() {
+                    w.wake_by_ref();
+                }
+            });
+        }
+        ex.run();
+    });
+    let observer = ritsu::LocalExecutor::new();
+    for (id, result) in results.into_iter().enumerate() {
+        assert_eq!(*observer.run_until(result).unwrap(), id);
+    }
+    let handles: Vec<_> = (0..ex.capacity())
+        .map(|_| ex.try_spawn(pending()).ok().unwrap())
+        .collect();
+    while ex.try_tick() {}
+    for w in wakes {
+        w.wake();
+    }
+    assert!(!ex.try_tick());
+    for h in handles {
+        h.abort();
+    }
+    ex.run();
+    assert_eq!(ex.available(), ex.capacity());
+}
+
+#[test]
+fn result_closes_after_abort_unwind_or_owner_drop() {
+    let mut ex = TicketExecutor::with_capacity(3);
+    let (abort, cancelled) = ex.try_spawn_result(pending::<usize>()).ok().unwrap();
+    let (_, panicked) = ex
+        .try_spawn_result(async {
+            panic!("test unwind");
+        })
+        .ok()
+        .unwrap();
+    let (_, stopped) = ex.try_spawn_result(pending::<usize>()).ok().unwrap();
+    thread::spawn(move || abort.abort()).join().unwrap();
+    assert!(ex.try_tick());
+    assert!(catch_unwind(AssertUnwindSafe(|| ex.try_tick())).is_err());
+    assert_eq!(ex.available(), 2);
+    drop(ex);
+    let observer = ritsu::LocalExecutor::new();
+    assert!(observer.run_until(cancelled).is_err());
+    assert!(observer.run_until(panicked).is_err());
+    assert!(observer.run_until(stopped).is_err());
+}

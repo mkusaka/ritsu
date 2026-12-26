@@ -59,3 +59,32 @@ fn wake_either_requeues_or_publishes_to_current_poll() {
         }
     });
 }
+
+include!("../../../ritsu/src/ticket_route.rs");
+macro_rules! rust_items {
+    ($($i:item)*) => { $($i)* };
+}
+ticket_route!(rust_items);
+
+#[test]
+fn paused_claim_does_not_block_another_shard_with_the_same_local_byte() {
+    loom::model(|| {
+        let (a, mut rx_a) = tickets::channel();
+        let (b, mut rx_b) = tickets::channel();
+        let gate = Gate::new();
+        assert!(gate.claim());
+        let (first, x) = locate(0);
+        let (second, y) = locate(7);
+        assert_eq!(x, y);
+        let producer = thread::spawn(move || b.try_send(y).unwrap());
+        producer.join().unwrap();
+        assert_eq!(rx_a.try_recv(), Err(tickets::RecvError::Empty));
+        assert_eq!(advance(first, 2), second);
+        assert_eq!(restore(second, rx_b.try_recv().unwrap()), 7);
+        assert!(gate.retire());
+        a.try_send(x).unwrap();
+        assert_eq!(advance(second, 2), first);
+        assert_eq!(restore(first, rx_a.try_recv().unwrap()), 0);
+        assert!(!gate.claim());
+    });
+}
