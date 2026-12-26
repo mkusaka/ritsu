@@ -203,9 +203,15 @@ impl<W> Listeners<W> {
             final(self).next==old(self).next,
             final(self).slots().is_empty(),final(self).observers@.is_empty(),
             out.valid(),out.slots()==old(self).slots(),out.observers@==old(self).observers@,
+            out.slots().dom().len()<=usize::MAX+1,
             forall|k:u128| #[trigger] old(self).live@@.contains_key(k) ==>
                 notify()(old(self).status(k),final(self).status(k)),
     {
+        let count=self.tail.len();
+        if let Some((k,_))=self.head {
+            assert(self.slots().dom() =~= self.tail@.dom().insert(k));
+        }
+        assert(self.slots().dom().len()<=usize::MAX+1);
         let (head,tail)=detach_event(&mut self.head,&mut self.tail);
         let mut observers=Tracked(Map::tracked_empty());
         std::mem::swap(&mut observers,&mut self.observers);
@@ -248,6 +254,7 @@ impl<W> Batch<W> {
     fn collect(self)->(out:(Vec<W>,Ghost<Seq<u128>>))
         requires self.valid(),
         ensures out.0@.len()==self.observers@.dom().len(),out.1@.len()==out.0@.len(),
+            out.1@.to_set()==self.observers@.dom(),
             forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() ==>
                 self.observers@.contains_key(out.1@[i]) && out.0@[i]==self.observers@[out.1@[i]].value(),
             forall|i:int,j:int| #![trigger out.1@[i],out.1@[j]]
@@ -258,8 +265,10 @@ impl<W> Batch<W> {
         let ghost count=original.dom().len();
         let mut batch=self;
         let mut out=Vec::new();
+        assert(keys.to_set() =~= original.dom().difference(batch.observers@.dom()));
         loop
             invariant
+                keys.to_set()==original.dom().difference(batch.observers@.dom()),
                 batch.valid(),original==self.observers@,count==original.dom().len(),
                 out@.len()+batch.observers@.dom().len()==count,keys.len()==out@.len(),
                 forall|k:u128| #[trigger] batch.observers@.contains_key(k) ==>
@@ -282,6 +291,8 @@ impl<W> Batch<W> {
                         proof {
                             let prior=keys;
                             keys=keys.push(id);
+                            prior.lemma_push_to_set_commute(id);
+                            assert(keys.to_set() =~= original.dom().difference(batch.observers@.dom()));
                             assert forall|i:int,k:u128| #![trigger keys[i],batch.slots().contains_key(k)]
                                 0<=i<keys.len() && batch.slots().contains_key(k) implies keys[i]<k by {
                                 assert(old_slots.contains_key(k) && id<k);
@@ -289,11 +300,13 @@ impl<W> Batch<W> {
                             }
                         }
                     }
+                    assert(keys.to_set() =~= original.dom().difference(batch.observers@.dom()));
                     assert(batch.slots().dom().len()+1==old_slots.dom().len());
                 },
                 None=>{
                     assert(before.dom() =~= Set::empty());
                     assert(out@.len()==count);
+                    assert(keys.to_set() =~= original.dom());
                     return (out,Ghost(keys));
                 },
             }
@@ -313,6 +326,7 @@ impl<W> Batch<W> {
         requires self.valid(),forall|w:W| #[trigger] run.requires((w,)),
             forall|f:F| #[trigger] dispose.requires((f,)),
         ensures out.1@.len()==self.observers@.dom().len(),out.1@.len()==out.2@.len(),
+            out.1@.to_set()==self.observers@.dom(),
             forall|i:int,j:int| #![trigger out.1@[i],out.1@[j]]
                 0<=i<j<out.1@.len() ==> out.1@[i]<out.1@[j],
             forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() ==>
@@ -372,5 +386,293 @@ fn detached_reuse<W>(first:W,second:W,recheck:W,later:W)->(out:(W,W,W,W))
     let retired=q.cancel(c,Tracked(hc.tracked_unwrap()));
     assert(retired.is_none() && q.live@@.is_empty() && q.observers@.is_empty());
     (head.unwrap(),peer.unwrap(),unused.unwrap(),last.unwrap())
+}
+}
+
+verus! {
+// Track the batch which removed the target only. Concurrent
+// publications can dispatch separate batches without acquiring any
+// rights to the target's already detached observer.
+enum ServiceInput { Notify(bool), Poll, Visit(bool), Return(bool), Other }
+enum Responsible { Publisher, Poller, Iterator, Callback, Complete }
+struct Service {
+    ticket:Interest,
+    batch:Dispatch,
+    last:ServiceInput,
+}
+
+spec fn pending(s:Interest)->bool { s.keys.contains(s.target) }
+spec fn service_valid(s:Service)->bool {
+    &&& !s.ticket.keys.contains(u128::MAX)
+    &&& pending(s.ticket) ==> work(s.batch)==0
+}
+spec fn service_next()->ActionPred<Service> {
+    |s:Service,t:Service| {
+        &&& service_valid(s) && service_valid(t)
+        &&& match t.last {
+            ServiceInput::Notify(all)=>{
+                &&& notify()(s.ticket,t.ticket)
+                &&& if pending(s.ticket) && !pending(t.ticket) {
+                    &&& t.batch.writes==0 && !t.batch.failed
+                    &&& if all {
+                        !t.batch.calling && t.batch.reads==s.ticket.keys.len()
+                            && t.batch.reads<=usize::MAX+1 && t.ticket.keys.is_empty()
+                    } else {t.batch.reads==0 && t.ticket.keys==s.ticket.keys.remove(s.ticket.target)}
+                } else {t.batch==s.batch}
+            },
+            ServiceInput::Poll=>repolled()(s.ticket,t.ticket) && t.batch==s.batch,
+            ServiceInput::Visit(call)=>!s.batch.calling && s.ticket==t.ticket
+                && t.batch==advance_dispatch(s.batch,false,call),
+            ServiceInput::Return(fail)=>s.batch.calling && s.ticket==t.ticket
+                && t.batch==advance_dispatch(s.batch,fail,false),
+            ServiceInput::Other=>s.ticket.target==t.ticket.target
+                && (s.ticket.target==u128::MAX || next()(s.ticket,t.ticket))
+                && pending(s.ticket)==pending(t.ticket) && s.batch==t.batch,
+        }
+    }
+}
+spec fn service_work(s:Service)->nat {
+    rank(s.ticket)+work(s.batch)+if pending(s.ticket) {2*(usize::MAX as nat+1)}else{0nat}
+}
+spec fn who(s:Service)->Responsible {
+    if pending(s.ticket) {Responsible::Publisher}
+    else if s.batch.calling {Responsible::Callback}
+    else if work(s.batch)>0 {Responsible::Iterator}
+    else if s.ticket.target!=u128::MAX {Responsible::Poller}
+    else {Responsible::Complete}
+}
+spec fn event_input()->ActionPred<Service> {
+    |s:Service,t:Service| match who(s) {
+        Responsible::Publisher=>t.last is Notify,
+        Responsible::Poller=>t.last==ServiceInput::Poll,
+        Responsible::Iterator=>t.last is Visit,
+        Responsible::Callback=>t.last is Return,
+        Responsible::Complete=>true,
+    }
+}
+spec fn resolved()->StatePred<Service> {
+    |s:Service|s.ticket.target==u128::MAX && s.batch.reads==0
+        && s.batch.writes==0 && !s.batch.calling
+}
+proof fn service_descent(s:Service,t:Service)
+    requires service_next()(s,t),
+    ensures service_work(t)<=service_work(s),
+        event_input()(s,t) && service_work(s)>0 ==> service_work(t)<service_work(s),
+        service_work(s)==service_work(t) ==> who(t)==who(s),
+        resolved()(s)==(service_work(s)==0),resolved()(t)==(service_work(t)==0),
+{
+    if s.ticket.target!=u128::MAX {monotone(s.ticket,t.ticket);}
+    match t.last {
+        ServiceInput::Visit(_)=>{if s.batch.reads>0 {} else if s.batch.writes>0 {}},
+        ServiceInput::Notify(all)=>{if pending(s.ticket) && !pending(t.ticket) {}},
+        _=>{},
+    }
+}
+}
+
+mod listener_service { include!("role_progress.rs"); }
+verus! {
+spec fn obligations()->listener_service::Duties<Service,Responsible> {
+    listener_service::Duties{next:service_next(),service:event_input(),
+        role:|s:Service|who(s),rank:|s:Service|service_work(s)}
+}
+proof fn callback_and_repoll(model:TempPred<Service>)
+    requires model.entails(always(lift_action(service_next()))),
+        forall|r:Responsible| #[trigger] model.entails(weak_fairness(obligations().duty(r))),
+    ensures model.entails(lift_state(|s:Service|pending(s.ticket)).leads_to(always(lift_state(resolved())))),
+{
+    assert forall|s:Service| #[trigger] enabled(event_input())(s) by {
+        let last=match who(s) {
+            Responsible::Publisher=>ServiceInput::Notify(true),
+            Responsible::Poller=>ServiceInput::Poll,
+            Responsible::Iterator=>ServiceInput::Visit(false),
+            Responsible::Callback=>ServiceInput::Return(false),
+            Responsible::Complete=>ServiceInput::Other,
+        };
+        assert(event_input()(s,Service{last,..s}));
+    }
+    assert forall|s:Service,t:Service| #[trigger] service_next()(s,t) implies {
+        &&& service_work(t)<=service_work(s)
+        &&& event_input()(s,t) && service_work(s)>0 ==> service_work(t)<service_work(s)
+        &&& service_work(s)==service_work(t) ==> who(t)==who(s)
+        &&& resolved()(s)==(service_work(s)==0) && resolved()(t)==(service_work(t)==0)
+    } by {service_descent(s,t);}
+    obligations().settle(model,|s:Service|pending(s.ticket),resolved());
+}
+}
+
+verus! {
+impl<W> Listeners<W> {
+    proof fn excludes_done(&self)
+        requires self.valid(),
+        ensures !self.slots().dom().contains(u128::MAX),
+    {
+        if self.slots().dom().contains(u128::MAX) {assert(self.live@@.contains_key(u128::MAX));}
+    }
+
+    spec fn observes(&self,s:Service)->bool {
+        self.valid() && service_valid(s) && self.status(s.ticket.target)==s.ticket
+        && (s.ticket.target!=u128::MAX ==> self.live@@.contains_key(s.ticket.target))
+    }
+
+    spec fn cut(&self,s:Service,last:ServiceInput)->Service {
+        Service{ticket:self.status(s.ticket.target),last,..s}
+    }
+
+    fn detach_cut(&mut self,Ghost(s):Ghost<Service>,guarded:bool)->(out:Batch<W>)
+        requires old(self).observes(s),pending(s.ticket),
+        ensures out.valid(),out.observers@==old(self).observers@,
+            final(self).observes(Service{ticket:final(self).status(s.ticket.target),
+                batch:out.view(false,false,guarded),last:ServiceInput::Notify(true)}),
+            service_next()(s,Service{ticket:final(self).status(s.ticket.target),
+                batch:out.view(false,false,guarded),last:ServiceInput::Notify(true)}),
+    {
+        let b=self.detach_all();
+        proof {self.excludes_done();}
+        b
+    }
+
+    fn wake_cut(&mut self,Ghost(s):Ghost<Service>)->(out:(u128,Option<W>))
+        requires old(self).observes(s),pending(s.ticket),
+        ensures service_next()(s,Service{ticket:final(self).status(s.ticket.target),
+            batch:if out.0==s.ticket.target {
+                Dispatch{reads:0,writes:0,calling:out.1.is_some(),failed:false,guarded:false}
+            } else {s.batch},last:ServiceInput::Notify(false)}),
+            out.1==value_of(right_at(old(self).observers@,out.0)),
+    {
+        let out=self.wake().unwrap();
+        proof {
+            self.excludes_done();
+            assert(self.slots().dom() =~= old(self).slots().dom().remove(out.0));
+        }
+        out
+    }
+
+    fn poll_cut(&mut self,k:&mut u128,h:Tracked<ListenerKey>,w:W,Ghost(s):Ghost<Service>)
+        ->(out:(Tracked<Option<ListenerKey>>,Option<W>))
+        requires old(self).observes(s),old(self).live@.id()==h@.id(),*old(k)==h@.key(),
+            *old(k)==s.ticket.target,
+        ensures final(self).observes(Service{ticket:final(self).status(*final(k)),last:ServiceInput::Poll,..s}),
+            service_next()(s,Service{ticket:final(self).status(*final(k)),last:ServiceInput::Poll,..s}),
+            out.0@.is_some()==pending(s.ticket),!pending(s.ticket) ==> out.1==Some(w),
+    {
+        let out=self.poll(k,h,w);
+        proof {self.excludes_done();}
+        out
+    }
+
+    fn new_cut(&mut self,Ghost(s):Ghost<Service>)->(out:(u128,Tracked<ListenerKey>))
+        requires old(self).observes(s),old(self).next<u128::MAX,
+        ensures service_next()(s,final(self).cut(s,ServiceInput::Other)),
+            final(self).observes(final(self).cut(s,ServiceInput::Other)),
+            out.1@.key()==out.0,out.1@.id()==final(self).live@.id(),
+    {
+        let out=self.listen();
+        proof {
+            self.excludes_done();
+        }
+        out
+    }
+
+    fn cancel_cut(&mut self,k:u128,h:Tracked<ListenerKey>,Ghost(s):Ghost<Service>)->(out:Option<W>)
+        requires old(self).observes(s),old(self).live@.id()==h@.id(),k==h@.key(),k!=s.ticket.target,
+        ensures service_next()(s,final(self).cut(s,ServiceInput::Other)),
+            final(self).observes(final(self).cut(s,ServiceInput::Other)),
+            out==value_of(right_at(old(self).observers@,k)),
+    {
+        let out=self.cancel(k,h);
+        proof {
+            self.excludes_done();
+        }
+        out
+    }
+}
+}
+
+verus! {
+fn dispatch_cut<W>(b:&mut Batch<W>,Ghost(s):Ghost<Service>)->(out:(u128,Option<W>))
+    requires service_valid(s),old(b).valid(),!old(b).slots().is_empty(),
+        s.batch==old(b).view(false,s.batch.failed,s.batch.guarded),
+    ensures final(b).valid(),out.1==value_of(right_at(old(b).observers@,out.0)),
+        final(b).observers@==old(b).observers@.remove(out.0),
+        service_next()(s,Service{last:ServiceInput::Visit(out.1.is_some()),
+            batch:final(b).view(out.1.is_some(),s.batch.failed,s.batch.guarded),..s}),
+{
+    let out=b.step(Ghost(s.batch.failed),Ghost(s.batch.guarded)).unwrap();
+    assert(old(b).slots().dom().len()>0);
+    out
+}
+
+fn callback_cut<F>(saved:&mut Option<F>,fault:Option<F>,guarded:bool,Ghost(s):Ghost<Service>)
+    ->(out:Option<F>)
+    requires service_valid(s),s.batch.calling,s.batch.failed==old(saved).is_some(),
+        s.batch.guarded==guarded,
+    ensures service_next()(s,Service{last:ServiceInput::Return(fault.is_some()),
+            batch:Dispatch{calling:false,failed:final(saved).is_some(),..s.batch},..s}),
+        if guarded || old(saved).is_some() {out==fault && *final(saved)==*old(saved)}
+            else {out.is_none() && *final(saved)==fault},
+{
+    callback_return(saved,fault,guarded,Ghost(s.batch))
+}
+}
+
+// Follow one registered listener through detach and the actual visit
+// loop. The matching callback may fail. It is still invoked exactly once
+// and the outcome for this ticket is in that same log position.
+verus! {
+fn deliver_ticket<W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
+    q:&mut Listeners<W>,target:u128,run:R,dispose:D,
+)->(out:(Option<F>,Ghost<Seq<u128>>,Ghost<Seq<Outcome<F>>>,Ghost<int>))
+    requires old(q).valid(),old(q).observers@.contains_key(target),
+        forall|w:W| #[trigger] run.requires((w,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures final(q).valid(),final(q).live@==old(q).live@,final(q).slots().is_empty(),
+        out.1@.to_set()==old(q).observers@.dom(),out.1@.len()==out.2@.len(),
+        0<=out.3@<out.2@.len(),out.1@[out.3@]==target,
+        forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() && out.1@[i]==target ==> i==out.3@,
+        run.ensures((old(q).observers@[target].value(),),out.2@[out.3@]),
+        first_failure(out.2@,out.0),disposed(dispose,out.2@),
+{
+    let batch=q.detach_all();
+    let (failed,keys,log)=batch.invoke(run,dispose);
+    assert(keys@.to_set().contains(target));
+    assert(keys@.contains(target));
+    let ghost at=choose|i:int| 0<=i<keys@.len() && keys@[i]==target;
+    proof {
+        assert forall|i:int| #![trigger keys@[i]] 0<=i<keys@.len() && keys@[i]==target implies i==at by {
+            if i<at {assert(keys@[i]<keys@[at]);}
+            if at<i {assert(keys@[at]<keys@[i]);}
+        }
+        assert(run.ensures((batch.observers@[keys@[at]].value(),),log@[at]));
+    }
+    (failed,keys,log,Ghost(at))
+}
+}
+
+verus! {
+impl<W> Listeners<W> {
+    // The listener may have already consumed the detached ticket.
+    // The old batch still owns its callbacks during newer publications.
+    fn later_publication(&mut self,Ghost(s):Ghost<Service>)->(out:Batch<W>)
+        requires old(self).observes(s),!pending(s.ticket),
+        ensures out.valid(),out.observers@==old(self).observers@,
+            service_next()(s,final(self).cut(s,ServiceInput::Notify(true))),
+            final(self).observes(final(self).cut(s,ServiceInput::Notify(true))),
+    {
+        let b=self.detach_all();
+        assert(self.slots().dom() =~= Set::empty());
+        b
+    }
+
+    fn peer_poll_cut(&mut self,k:&mut u128,h:Tracked<ListenerKey>,w:W,Ghost(s):Ghost<Service>)
+        ->(out:(Tracked<Option<ListenerKey>>,Option<W>))
+        requires old(self).observes(s),old(self).live@.id()==h@.id(),*old(k)==h@.key(),
+            *old(k)!=s.ticket.target,
+        ensures service_next()(s,final(self).cut(s,ServiceInput::Other)),
+            final(self).observes(final(self).cut(s,ServiceInput::Other)),
+            out.0@.is_some()==old(self).slots().contains_key(*old(k)),
+    {
+        self.poll(k,h,w)
+    }
 }
 }

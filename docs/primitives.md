@@ -2706,3 +2706,32 @@ the target. A holder's internal work before release is covered by that
 release assumption. The proof leaves executor scheduling and the standard
 library lock and Arc implementations trusted. Two controls reject treating
 any operation as a release and omitting a peer cancellation.
+
+### Listener service including detached callbacks
+
+**Proof scope.** The listener service proof can track the exact identities
+of callbacks across a detach, including a listener repolled before
+its own callback. The existing permission map and ordered visit loop
+support an exact partition of visited and outstanding observers.
+This permits conditional progress from the physical ticket through
+both dispatch and repoll. It assumes the callback returns or reports a
+caught failure, the registering task remains interested and receives
+another poll, and publication continues while the ticket is queued.
+
+The visit sequence now has exactly the detached permission domain.
+For any registered callback, the checked loop returns a unique index
+whose outcome satisfies that callback's contract. Listener keys without
+registered observers have no callback. The representation of consuming
+iteration by ordered extraction and the Rust callback adapter remain
+trusted.
+
+One temporal argument covers the FIFO prefix, selection or broadcast,
+the associated callback work and the target's final poll. Its rank
+reserves room for one inline key and the maximum tree length before
+selection. New subscribers and later broadcasts cannot add work to the
+detached batch. The checked operations allow a repoll before a callback
+returns, including a failed callback. Completion needs both consumption
+of the ticket and settlement of the tracked dispatch. A callback that
+does not schedule a poll requires independent repolling. Controls
+reject an unrelated operation counted as a callback return and loss
+of an in-flight callback while visiting a slot.

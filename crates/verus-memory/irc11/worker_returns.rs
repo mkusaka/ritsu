@@ -137,14 +137,21 @@ verus! {
 fn publish(cell:&Returns,Tracked(s):Tracked<&mut State>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(live):Ghost<nat>)
     ->(wake:bool)
     requires inv(cell,old(s)),old(s).n<live<=usize::MAX,
-    ensures inv(cell,final(s)),final(s).n==old(s).n+1,final(s).n<=live,posted(final(s)),
+    ensures inv(cell,final(s)),final(s).n==old(s).n+1,final(s).n<=live,posted(final(s)),recorded(final(s),final(vs)@),
         final(s).action.is_some(),({
             let c=final(s).action.unwrap();
             &&& valid(c) && c.order==Ordering::AcqRel && !c.next && wake==c.previous
             &&& c.before==old(s).gate && c.after==final(s).gate && recorded(final(s),c.start)
         }),
 {
-    publish_return!(checked_return,[cell,s,vs])
+    let wake=publish_return!(checked_return,[cell,s,vs]);
+    proof {
+        let c=s.action.unwrap();
+        ThreadView::contains_strict_contains(c.end,c.op.intermediate_thread_view);
+        ThreadView::contains_trans(c.end,c.op.intermediate_thread_view,c.start);
+        s.pt.get_timestamp_monotonic(c.end,c.start);
+    }
+    wake
 }
 
 fn drain(cell:&Returns,live:&mut usize,Tracked(s):Tracked<&mut State>,Tracked(vs):Tracked<&mut ViewSeen>)

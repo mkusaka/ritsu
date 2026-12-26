@@ -54,7 +54,7 @@ fn return_credit(cell:&Returns,Tracked(s):Tracked<&mut State>,Tracked(c):Tracked
     ->(wake:bool)
     requires inv(cell,old(s)),balance(old(c),old(s),live),h.id()==old(c).auth.id(),
     ensures inv(cell,final(s)),balance(final(c),final(s),live),final(c).auth.id()==old(c).auth.id(),
-        final(s).n==old(s).n+1,posted(final(s)),wake==final(s).action.unwrap().previous,
+        final(s).n==old(s).n+1,posted(final(s)),recorded(final(s),final(vs)@),wake==final(s).action.unwrap().previous,
 {
     proof {consume(c,h);}
     assert(s.n<live);
@@ -121,6 +121,7 @@ fn admit(cell:&Returns,live:&mut usize,cap:usize,Tracked(s):Tracked<&mut State>,
     requires inv(cell,old(s)),balance(old(c),old(s),*old(live)),*old(live)<=cap,
     ensures inv(cell,final(s)),balance(final(c),final(s),*final(live)),*final(live)<=cap,
         final(c).auth.id()==old(c).auth.id(),
+        final(s).n>0 ==> final(s).pt==old(s).pt && final(s).last==old(s).last,
         match out {
             Some(h)=>h@.id()==final(c).auth.id() &&
                 *final(live)+old(s).n==*old(live)+final(s).n+1,
@@ -148,5 +149,67 @@ fn cancel_admission(cell:&Returns,live:&mut usize,cap:usize,Tracked(s):Tracked<&
 {
     let Some(h)=admit(cell,live,cap,Tracked(&mut *s),Tracked(&mut *c),Tracked(scanner)) else {return None;};
     Some(return_credit(cell,Tracked(s),Tracked(c),h,Tracked(worker),Ghost(*live)))
+}
+}
+
+verus! {
+// An open worker accepts or rejects each request. Completion consumes
+// one outstanding point. Shutdown services every remaining owner and
+// a final drain after joining the completed producer views.
+fn lifecycle(cap:usize,operations:Vec<bool>)->(out:usize)
+    ensures out==0,
+{
+    let (pending,Tracked(pt),_,Ghost(base))=PAtomicWeakUsize::new(0);
+    let (parked_full,Tracked(gate),_,Ghost(gbase))=PAtomicWeakBool::new(false);
+    let cell=Returns{pending,parked_full};
+    let tracked mut s=State{pt,gate,n:0,base,last:base,gbase,glast:gbase,flag:false,action:None};
+    let tracked (auth,_)=GhostMapAuth::<nat,()>::new(Map::empty());
+    let tracked mut c=Credits{auth,next:0};
+    let tracked mut owned=Map::<usize,Reservation>::tracked_empty();
+    let tracked mut scanner=ViewSeen::new();
+    let tracked mut joined=ViewSeen::new();
+    let mut live=0usize;
+    let mut held=0usize;
+    let mut i=0usize;
+    while i<operations.len() || held>0
+        invariant i<=operations.len(),live<=cap,inv(&cell,&s),balance(&c,&s,live),
+            held==c.auth@.dom().len(),s.n>0 ==> recorded(&s,joined@),
+            forall|k:usize| #[trigger] owned.dom().contains(k)==(k<held),
+            forall|k:usize| #[trigger] owned.dom().contains(k) ==> owned[k].id()==c.auth.id(),
+        decreases operations.len()-i,held,
+    {
+        let submit=if i<operations.len() {
+            let b=operations[i];
+            i+=1;
+            b
+        } else {false};
+        if submit {
+            let next=admit(&cell,&mut live,cap,Tracked(&mut s),Tracked(&mut c),Tracked(&mut scanner));
+            if let Some(right)=next {
+                let Tracked(h)=right;
+                proof {owned.tracked_insert(held,h);}
+                held+=1;
+            }
+        } else if held>0 {
+            held-=1;
+            assert(owned.dom().contains(held));
+            assert(owned[held].id()==c.auth.id());
+            let tracked h=owned.tracked_remove(held);
+            let tracked mut worker=ViewSeen::new();
+            let _=return_credit(&cell,Tracked(&mut s),Tracked(&mut c),Tracked(h),Tracked(&mut worker),Ghost(live));
+            proof {
+                let v=worker@;
+                let earlier=joined@;
+                joined=joined.join(worker);
+                ThreadView::join_contains(earlier,v);
+                s.pt.get_timestamp_monotonic(joined@,v);
+            }
+        }
+    }
+    assert(owned.dom() =~= Set::empty());
+    assert(s.n==live);
+    drain(&cell,&mut live,Tracked(&mut s),Tracked(&mut joined));
+    assert(s.n==0);
+    live
 }
 }

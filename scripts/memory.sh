@@ -581,3 +581,13 @@ echo 'iRC11 rejected reading the failure flag without importing the last exit.'
     fi
     echo 'Rejected suppressing the first remote interrupt.'
 )
+
+model=crates/verus-memory/irc11/worker_visits.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg skip_priority_control --verify-root --verify-function spend "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(a<b)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected charging a target probe without an oldest claim.'

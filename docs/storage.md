@@ -2684,3 +2684,15 @@ a stale drain. The proof covers this section of submission, excluding
 inbox selection, allocation, insertion and waiter callbacks. The iRC11
 client passed 61 obligations and four mutations, the arithmetic and
 dispatch clients passed 34 and 74, and all eight remote Loom cases passed.
+
+### B210. Finite reservation lifecycle
+
+The executable lifecycle starts with two empty atomics and a new
+authoritative map. It accepts a finite request and completion schedule
+at arbitrary capacity, stores each accepted job's unique right and
+retires the remaining jobs in reverse acceptance order. Joining the
+publisher views permits a final drain to reconcile every live credit.
+All 63 obligations and five controls passed. The final drain is a test
+client operation. Runtime shutdown may instead discard a closed inbox,
+and this proof does not cover joining the current worker or justify
+that thread progress is guaranteed.

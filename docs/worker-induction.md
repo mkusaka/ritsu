@@ -146,3 +146,41 @@ and empties the cell. This is a discard job with no Begin right. The
 mask still owns its credit, ready for the cleanup-only branch of
 `poll_exit` above. This cut checks ownership up to that boundary. The
 Rust destructor and its unwinding behavior are outside this proof.
+
+## Busy worker service decision
+
+A finite admission bound is provable for one movable occurrence in an
+open lane. Count successful busy ticks on one peer with a free executor
+slot on every iteration. Include all victim visits, even visits to self
+and extra probes after sparse scans. Charge the first probe of the
+target lane to a distinct successful oldest claim unless the occurrence
+was already removed. This requires access to destination credit, a fresh
+observation of the target and CAS service at those probes. The existing
+RMW history bounds successful oldest claims. Combine it with the
+production rotating cursor and the cold-start delay to the next mandatory
+probe. The resulting bound covers admission from the packed queue,
+not service after migration, a stalled poll, park cycles or elapsed time.
+
+`worker_visits.rs` now checks this bound for W workers and L lanes per
+worker. The deliberately conservative upper bound is **238 × W × L**
+successful busy ticks, starting at an iteration boundary after posting.
+The proof uses at most seven oldest claims, W × L victim visits per
+rotation including skipped self visits, and 34 ticks per visit including
+a cold start. A visit can reset the tick allowance. Every tick strictly
+spends it. `busy_service` sums over arbitrary interleavings of ticks and
+visits and applies the packed occurrence theorem in `worker_priority.rs`.
+The bound no longer requires priority claims after the occurrence leaves.
+The `skip_priority_control` mutation removes the distinct oldest claim
+at the target and fails the rank comparison.
+
+The busy and cursor clients use the production turn and victim selectors.
+Matching the full drive loop to the sequence remains a premise. In
+particular, this bound assumes continuous busy turns with physical room,
+no restart or shutdown, and the fresh, successful priority probes above.
+It allows removal by another worker before the observed thief arrives.
+It covers neither pinned work on a blocked owner nor subsequent poll
+service. Run this with `IRC11_VERUS` set as in [memory.md](memory.md).
+
+```sh
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_visits.rs
+```

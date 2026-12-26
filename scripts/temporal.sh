@@ -154,6 +154,25 @@ writer_control peer_cancel 's/m.withdraw_gate(id)/(None,None)/' \
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/ownership.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/listener.rs"
+# Keep the actual queue and callback operations in the mutant.
+sed -e '/include!("listener_handles.rs")/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
+    "$root/temporal/listener.rs" >"$tmp/listener.rs"
+listener_control() {
+    local name=$1 change=$2 expected=$3
+    sed -e 's|include!("|include!("'"$PWD/$root/temporal/"'|g' -e "$change" \
+        "$root/temporal/listener_handles.rs" >"$tmp/listener_handles.rs"
+    if "$verus" "${tla_args[@]}" "$tmp/listener.rs" --verify-root --verify-function "$name" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected a broken listener $name transition."
+}
+listener_control service_descent 's/Responsible::Callback=>t.last is Return,/Responsible::Callback=>true,/' \
+    'event_input()(s,t) && service_work(s)>0'
+listener_control dispatch_cut 's/last:ServiceInput::Visit(out.1.is_some())/last:ServiceInput::Visit(false)/' \
+    'service_next()(s,Service{last:ServiceInput::Visit(false)'
 
 # Validate the same poll-to-pop edge with a missing allocation transfer.
 mkdir -p "$tmp/credits"

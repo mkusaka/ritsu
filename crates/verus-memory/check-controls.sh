@@ -2375,4 +2375,14 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a newly accepted job increments the live count.'
+    cp crates/ritsu/src/runtime/return_steps.rs "$dir/ritsu/src/runtime"
+    cp crates/verus-memory/irc11/worker_credits.rs "$dir/verus-memory/irc11"
+    sed -i '/drain(\&cell,\&mut live,Tracked(\&mut s),Tracked(\&mut joined));/d' "$dir/verus-memory/irc11/worker_credits.rs"
+    if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.n==0)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: terminal credit reconciliation requires a drain.'
 fi
