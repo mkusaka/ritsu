@@ -97,17 +97,17 @@ race winner for each attempted cancellation.
 
 ## Kernel ownership boundary
 
-The sole unsafe SQ push in owner.rs publishes one initialized Vec range per
+The data SQ push in owner.rs publishes one initialized Vec range per
 file operation. No SQPOLL, linked operations, multishot or skipped completions
 are enabled. The thread retains each descriptor and allocation in ManuallyDrop
-until a matching final CQE. It reuses indices only after draining the batch.
+until a matching final CQE or an acknowledged recovery drain. It reuses indices only after draining the batch.
 An interrupted enter keeps the outstanding set. Ordinary shutdown still
 drains accepted work. One slow operation can delay the next batch.
 
 ## Loss and recovery
 
 An enter failure, invalid completion or unwinding batch freezes submission
-and closes admission. Recovery never calls enter or resubmits a write.
+and closes admission. Recovery never submits a data SQE. Only an empty data SQ can receive a drain marker.
 This depends on one owner, no SQPOLL, no external use of the ring fd,
 all pushes preceding the first enter and no previous batch outstanding.
 
@@ -117,27 +117,40 @@ all pushes preceding the first enter and no previous batch outstanding.
    returning from enter freezes a contiguous consumed prefix.
 2. Read visible CQEs for that prefix. If requests remain, attempt synchronous
    ring cancellation with a 20 ms timeout and scan for up to 80 ms more.
-   Cancellation is best effort. Only a matching final CQE permits releasing
+   Cancellation is best effort. In this phase only a matching final CQE permits releasing
    a consumed request. Interrupted or unsupported cancellation does not
    change that rule. A write may already have taken effect.
 3. Return each unsubmitted vector with an inner BrokenPipe. For requests
    still outstanding, release the reply permit and close the response.
    The caller sees outer BrokenPipe without receiving the allocation.
-4. A late completion thread keeps the failed ring and outstanding storage
-   and checks CQEs every 20 ms. It closes descriptors and releases bytes
-   once, then exits. Shutdown reports the original failure without joining
-   this thread. A permanently missing CQE can retain a thread and up to one
-   batch indefinitely. If thread creation fails, the original worker keeps draining inline.
-   In that case shutdown can block until the last completion arrives. There is no byte bound.
-   No speculative reclamation or automatic retry is safe in these cases.
+4. A late completion thread keeps the ring and unresolved storage. It
+   drains visible CQEs, then may push one pointer-free NOP marked
+   IOSQE_IO_DRAIN **only if the entire data batch was consumed and the
+   SQ is empty**. It never submits a marker behind queued writes. The
+   marker token is u64::MAX, outside the normal range of 0 to 255.
+   A successful marker CQE proves previous operations finished even if
+   the application missed an individual CQE. Release their allocations
+   without inferring byte counts or retrying any operation. The result
+   remains unknown to the observer.
+5. A failed or absent marker is not evidence of quiescence. Continue to
+   poll for individual completions every 20 ms. An unentered suffix, a
+   permanently stalled kernel, or a missing marker and missing CQE may
+   retain storage indefinitely. If a thread cannot be started, the original
+   worker continues draining and shutdown can block. No global byte limit
+   applies. See the kernel's
+   [drain ordering contract](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html).
 
 The [Verus client](../crates/ritsu/proofs/uring.rs) covers token matching,
 a frozen prefix, rejection of premature withdrawal and a late take after
-observer loss. Mutation checks invert token and release conditions.
+observer loss. A finite history client checks arbitrary tokens and failed
+drain results. Four mutations target token identity, prefix ownership,
+submission behind a queued tail and accepting a failed marker.
 Loom exercises real gate transitions with loss and cancellation. Miri
 exercises reordered synthetic completions, permit return and late reclaim.
 The strict Linux tests exercise actual zero, partial and full submission
-boundaries, file contents and descriptor closure by the reaper. They inject
+boundaries, file contents and descriptor closure by the reaper. Another test removes a real write
+CQE before dispatch and checks the descriptor closes after a marker, while
+a later overwrite remains intact. They inject
 the recovery boundary directly, without causing a kernel fault. The kernel
 ABI, SQ measurements, eventual completion, callback behavior and raw pointer
 lifetime remain trusted. See [io_uring_enter](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)

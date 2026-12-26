@@ -109,3 +109,25 @@ fn frozen_submission_boundary_racing_loss_and_final_cqe() {
         });
     }
 }
+
+fence_steps!(items);
+#[test]
+fn observer_loss_does_not_grant_drain_permission() {
+    for pending in 0..=1 {
+        loom::model(move || {
+            let gate = Arc::new(Gate::new());
+            assert!(gate.start());
+            let other = gate.clone();
+            let observer = thread::spawn(move || other.lose());
+            let armed = can_fence(2, consumed_prefix(2, pending), pending);
+            let mut slot = Some(Box::new(11));
+            assert!(after_drain(&mut slot, witnessed(armed, u64::MAX, -1)).is_none());
+            let terminal = gate.finish();
+            let drain = after_drain(&mut slot, witnessed(armed, u64::MAX, 0));
+            let data = claim_completion(&mut slot, 0, 0);
+            assert_ne!(observer.join().unwrap(), terminal);
+            assert_eq!(drain.is_some(), pending == 0);
+            assert_ne!(drain.is_some(), data.is_some());
+        });
+    }
+}

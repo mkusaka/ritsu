@@ -163,3 +163,65 @@ fn recover_once<T>(v:T, n:usize, pending:usize, i:usize, token:u64, lose:bool) -
     }
 }
 }
+
+macro_rules! checked_fence {
+    (fn can_fence($n:ident: usize, $k:ident: usize, $p:ident: usize) -> bool $arm:block
+     fn witnessed($a:ident: bool, $t:ident: u64, $r:ident: i32) -> bool $ack:block
+     fn after_drain<T>($s:ident: &mut Option<T>, $c:ident: bool) -> Option<T> $take:block) => {
+        verus! {
+            fn can_fence($n:usize, $k:usize, $p:usize) -> (ok:bool)
+                ensures ok <==> $k == $n && $p == 0,
+            $arm
+            fn witnessed($a:bool, $t:u64, $r:i32) -> (ok:bool)
+                ensures ok <==> $a && $t == u64::MAX && $r == 0,
+            $ack
+            fn after_drain<T>($s:&mut Option<T>, $c:bool) -> (out:Option<T>)
+                ensures
+                    $c ==> out == *old($s) && final($s).is_none(),
+                    !$c ==> out.is_none() && *final($s) == *old($s),
+            $take
+        }
+    }
+}
+fence_steps!(checked_fence);
+verus! {
+// Arbitrary history of normal CQEs, wrong tokens and failed markers.
+// Kernel assumption: an acknowledged IO_DRAIN orders the consumed prefix.
+fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
+                    events:Vec<(u64,i32)>) -> (out:Option<T>)
+    requires id < n <= 256,
+    ensures
+        out.is_some() ==> out == Some(v),
+        out.is_some() ==> exists|j:int| 0 <= j < events@.len() &&
+            (events@[j].0 == id ||
+             (pending == 0 && submitted && events@[j] == (u64::MAX,0i32))),
+{
+    let k = consumed_prefix(n,pending);
+    let armed = can_fence(n,k,pending) && submitted;
+    let mut slot = Some(v);
+    let mut i = 0usize;
+    while i < events.len()
+        invariant
+            slot == Some(v), i <= events@.len(), id < n <= 256,
+            armed ==> pending == 0 && submitted,
+        decreases events.len() - i,
+    {
+        let (token,rc) = events[i];
+        let ack = witnessed(armed,token,rc);
+        let value = if ack {
+            after_drain(&mut slot,ack)
+        } else {
+            claim_completion(&mut slot,id,token)
+        };
+        if value.is_some() {
+            assert(events@[i as int].0 == id || events@[i as int] == (u64::MAX,0i32));
+            assert(slot.is_none());
+            let duplicate = after_drain(&mut slot,true);
+            assert(duplicate.is_none());
+            return value;
+        }
+        i += 1;
+    }
+    None
+}
+}

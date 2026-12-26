@@ -21,3 +21,16 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Premature release of a submitted prefix rejected"
+for mutant in tail failed; do
+    case "$mutant" in
+        tail) edit='s/consumed == total && pending == 0/consumed == total/' ;;
+        failed) edit='s/token == u64::MAX && result == 0/token == u64::MAX/' ;;
+    esac
+    sed "$edit" crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+    if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+       ! grep -q 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo "Rejected drain control $mutant"
+done

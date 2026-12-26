@@ -6,6 +6,7 @@ include!("../ring_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
 recovery_steps!(rust_items);
+fence_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -73,7 +74,7 @@ impl Flight {
         .user_data(self.token);
         // SAFETY: one single-shot operation over initialized bytes. The
         // batch retains the file and Vec without accessing its allocation
-        // until the matching final CQE. Interrupted submissions keep the
+        // until the final CQE or a successful drain. Interrupts keep the
         // same SQ. Recovery retains unresolved kernel-visible storage.
         // Only drive publishes, once per slot before any CQ processing.
         unsafe { ring.submission().push(&entry) }
@@ -127,8 +128,8 @@ fn run_batch(
 }
 
 // Payloads are protected by ManuallyDrop even if the driver unwinds.
-// Only claim_completion, or a proven unsubmitted slot after freezing submission,
-// may return an allocation to Rust. Do not call submit during recovery.
+// A final CQE, an unsubmitted slot or an acknowledged drain returns
+// ownership. Never enter the kernel with an unconsumed data SQE.
 fn pending_prefix(batch: &[Option<Flight>], consumed: usize) -> bool {
     batch[..consumed].iter().any(Option::is_some)
 }
@@ -179,13 +180,53 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool) {
         }
     }
 
-    // No enter is possible from here. The unsubmitted suffix is safe
+    // No data SQE can be entered from here. The unsubmitted suffix is safe
     // to return, even if the consumed prefix needs a late CQE.
     release_tail(&mut batch, consumed);
     if !pending_prefix(&batch, consumed) {
         return;
     }
     let _ = defer(ring, batch, consumed);
+}
+
+// An empty frozen SQ is essential. A marker behind an unentered suffix
+// would execute writes that recovery already returned to the caller.
+#[allow(unsafe_code)]
+fn arm_drain(ring: &mut IoUring, total: usize, consumed: usize) -> bool {
+    let mut sq = ring.submission();
+    if !can_fence(total, consumed, sq.len()) {
+        return false;
+    }
+    let marker = opcode::Nop::new()
+        .build()
+        .flags(io_uring::squeue::Flags::IO_DRAIN)
+        .user_data(u64::MAX);
+    // SAFETY: NOP references no descriptor or user memory. The exclusive
+    // ring owner has stopped all data submission and observed an empty SQ.
+    if unsafe { sq.push(&marker) }.is_err() {
+        return false;
+    }
+    drop(sq);
+    matches!(ring.submit(), Ok(1)) || ring.submission().is_empty()
+}
+
+fn reap_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize, armed: bool) {
+    let mut confirmed = false;
+    for cqe in ring.completion() {
+        if witnessed(armed, cqe.user_data(), cqe.result()) {
+            confirmed = true;
+        } else {
+            let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+        }
+    }
+    if confirmed {
+        for slot in &mut batch[..consumed] {
+            if let Some(flight) = after_drain(slot, confirmed) {
+                // No byte count is inferred. The observer is already gone.
+                drop(ManuallyDrop::into_inner(flight.data));
+            }
+        }
+    }
 }
 
 fn defer(
@@ -203,9 +244,14 @@ fn defer(
     // On resource exhaustion, the existing owner continues the drain.
     handoff(
         move || {
+            drain_visible(&mut ring, &mut batch, consumed);
+            if !pending_prefix(&batch, consumed) {
+                return;
+            }
+            let armed = arm_drain(&mut ring, batch.len(), consumed);
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
-                drain_visible(&mut ring, &mut batch, consumed);
+                reap_visible(&mut ring, &mut batch, consumed, armed);
             }
         },
         |work| {
@@ -463,5 +509,77 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn retirement_requires_a_successful_armed_marker() {
+        let mut slot = Some(Box::new(19u64));
+        assert!(!can_fence(2, 1, 0));
+        assert!(!can_fence(2, 2, 1));
+        assert!(can_fence(2, 2, 0));
+        for (armed, token, rc) in [
+            (false, u64::MAX, 0),
+            (true, 0, 0),
+            (true, u64::MAX, -1),
+            (true, u64::MAX, 1),
+        ] {
+            assert!(after_drain(&mut slot, witnessed(armed, token, rc)).is_none());
+        }
+        assert_eq!(
+            *after_drain(&mut slot, witnessed(true, u64::MAX, 0)).unwrap(),
+            19
+        );
+        assert!(after_drain(&mut slot, true).is_none());
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_drain_reclaims_a_missing_completion_without_replay() -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let mut ring = match IoUring::new(8) {
+            Ok(ring) => ring,
+            Err(e)
+                if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                    && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        };
+        let path = std::env::temp_dir().join(format!("ritsu-fence-{}", std::process::id()));
+        let file = File::create_new(&path)?;
+        std::fs::remove_file(path)?;
+        let (handle, rx) = Handle::pair(1);
+        let fd = file.try_clone()?;
+        let link = format!("/proc/self/fd/{}", fd.as_raw_fd());
+        let original = std::fs::read_link(&link)?;
+        let op = handle.write_at(fd, vec![8; 4], 0).unwrap();
+        let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
+        job.publish(&mut ring)?;
+        assert!(!arm_drain(&mut ring, 1, 1));
+        assert_eq!(ring.submission().len(), 1);
+        assert_eq!(ring.submit_and_wait(1)?, 1);
+        // Simulate losing the only CQE before dispatching it.
+        let dropped = ring.completion().next().unwrap();
+        assert_eq!(dropped.user_data(), 0);
+        assert_eq!(dropped.result(), 4);
+        file.write_all_at(&[5; 4], 0)?;
+        let mut batch = [Some(job)];
+        drop(batch[0].as_mut().unwrap().reply.take());
+        assert!(LocalExecutor::new().run_until(op).is_err());
+        let armed = arm_drain(&mut ring, 1, 1);
+        assert!(armed);
+        let start = std::time::Instant::now();
+        while pending_prefix(&batch, 1) && start.elapsed() < std::time::Duration::from_secs(3) {
+            reap_visible(&mut ring, &mut batch, 1, armed);
+            thread::yield_now();
+        }
+        assert!(!pending_prefix(&batch, 1));
+        assert_ne!(std::fs::read_link(link).ok(), Some(original));
+        let mut bytes = [0; 4];
+        file.read_exact_at(&mut bytes, 0)?;
+        assert_eq!(bytes, [5; 4]);
+        assert_eq!(handle.permits.available_permits(), 1);
+        Ok(())
     }
 }

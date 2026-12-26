@@ -458,3 +458,22 @@ plus three synthetic ring recovery cases. Clippy, rustdoc and the extended
 checks passed. Linux CI checks out the triggering SHA. The two-hour runs
 are separately scoped in [soak](soak.md). See the [component ledger](p0.md)
 for independent functionality, proof, comparison and trust gaps.
+
+## 2026-12-27 — FIFO service, ticket stealing and lost completion recovery
+
+The grant client projects the rank of a live ticket in the actual ordered
+map. The cancellation mutation that retains an abandoned ticket fails.
+Continued releases and repolling remain conditions of eventual service.
+The first IndexQueue implementation packs owner-only and movable tickets
+in one CAS word. The owner pops oldest and a thief claims the newest
+movable entry before closure. Queue integration with pool admission is a
+separate obligation.
+
+The [ring owner](uring.md) now uses a pointer-free drain marker when the
+SQ has no unentered data. Success retires prior unresolved operations
+without guessing whether a write succeeded. The marker is prohibited
+behind even one queued write. Fifteen Verus checks including imports,
+four mutation controls, seven ring Loom tests and four synthetic owner
+Miri tests passed. The hardware-dependent test intentionally loses a
+write completion and checks the later overwrite survives. Only strict
+Linux CI can establish the real syscall result in this environment.
