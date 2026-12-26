@@ -27,6 +27,8 @@ victim_steps!(items);
 struct Lanes {
     lanes: Vec<Lane>,
     vacancy: Arc<Vacancy>,
+    // Waiters for this inbox alone.
+    pinned: Arc<Vacancy>,
 }
 impl std::ops::Deref for Lanes {
     type Target = [Lane];
@@ -38,6 +40,7 @@ impl std::ops::Deref for Lanes {
 // have mistaken that temporary claim for saturation.
 fn released(lanes: &Lanes) {
     lanes.vacancy.released();
+    lanes.pinned.offered();
 }
 
 const _: () = assert!(IndexQueue::CAPACITY == 7);
@@ -114,6 +117,7 @@ impl Inbox {
                     .map(|base| Lane::new(capacity - base))
                     .collect(),
                 vacancy,
+                pinned: Arc::default(),
             }),
             capacity,
             wake_limit,
@@ -164,6 +168,9 @@ impl Inbox {
     }
     fn closed(&self) -> bool {
         self.lanes[0].ready.is_closed()
+    }
+    pub(super) fn pinned(&self) -> &Arc<Vacancy> {
+        &self.lanes.pinned
     }
     pub(super) fn refuse(&self) {
         self.refusing.store(true, Ordering::Release);
@@ -306,6 +313,7 @@ impl Drop for Owner<'_> {
     fn drop(&mut self) {
         self.0.close();
         self.0.lanes.vacancy.closed();
+        self.0.lanes.pinned.closed();
         // After close no lane can refill. Continuing from the last lane
         // bounds a drain to seven nonempty sweeps and one empty sweep.
         let mut next = 0;

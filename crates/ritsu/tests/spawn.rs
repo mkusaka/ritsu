@@ -485,3 +485,162 @@ fn a_compact_abort_handle_outlives_detach() {
         }
     });
 }
+
+#[test]
+fn a_slot_wakes_only_waiters_able_to_use_it() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(2, 1).unwrap();
+            let spawner = rt.spawner();
+            let ex = LocalExecutor::new();
+            // Occupied but idle, so nothing is left to steal.
+            let hold = |id| {
+                let (started, wait) = mpsc::channel();
+                let task = spawner.spawn_on(id, async move {
+                    started.send(()).unwrap();
+                    pending::<()>().await;
+                });
+                wait.recv_timeout(LIMIT).unwrap();
+                task.unwrap()
+            };
+            let release = |task: ritsu::runtime::RemoteTask<()>| {
+                task.abort();
+                assert!(ex.run_until(task).unwrap_err().is_cancelled());
+            };
+            let mut held = [Some(hold(0)), Some(hold(1))];
+            let marker = Arc::new(());
+            let parents: [Arc<Parent>; 4] = Default::default();
+            let wakes = || parents.each_ref().map(|p| p.wakes());
+            let mut fixed = [0, 1].map(|id| Box::pin(spawner.spawn_on_wait(id, job(&marker))));
+            let mut preferred = Box::pin(spawner.spawn_preferred_wait(1, job(&marker)));
+            let mut any = Box::pin(spawner.spawn_wait(job(&marker)));
+            for (wait, parent) in fixed.iter_mut().zip(&parents) {
+                assert!(parent.poll(wait.as_mut()).is_pending());
+            }
+            assert!(parents[2].poll(preferred.as_mut()).is_pending());
+            assert!(parents[3].poll(any.as_mut()).is_pending());
+
+            // Both kinds of waiter hear of the slot, but not the other worker.
+            release(held[1].take().unwrap());
+            assert_eq!(wakes(), [0, 1, 0, 1]);
+            // The loser keeps its place and is told again.
+            held[1] = Some(hold(1));
+            assert!(parents[1].poll(fixed[1].as_mut()).is_pending());
+            assert!(parents[3].poll(any.as_mut()).is_pending());
+            release(held[1].take().unwrap());
+            assert_eq!(wakes(), [0, 2, 0, 2]);
+            // A departing waiter passes the slot on within its line.
+            let [zero, one] = fixed;
+            drop(one);
+            assert_eq!(wakes(), [0, 2, 1, 2]);
+            let Poll::Ready(task) = parents[2].poll(preferred.as_mut()) else {
+                panic!("a free slot was refused");
+            };
+            drop(ex.run_until(task.unwrap()).unwrap());
+            drop((any, preferred));
+
+            // Shutdown answers waiters of either kind.
+            rt.shutdown();
+            assert_eq!(parents[0].wakes(), 1);
+            let error = ex.run_until(zero).unwrap_err();
+            recover_closed(error);
+            assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    });
+}
+fn recover_closed<F: Future<Output = Token>>(error: SpawnError<F>) {
+    assert!(error.is_closed());
+    drop(LocalExecutor::new().run_until(error.into_inner()));
+}
+
+#[test]
+fn pinned_waiters_race_movable_ones_and_all_finish_in_place() {
+    let jobs = if cfg!(miri) { 4 } else { 60 };
+    bounded(move || {
+        for start in backends::ALL {
+            let rt = start(3, 1).unwrap();
+            let owners: Vec<_> = (0..3)
+                .map(|id| {
+                    let task = rt.spawner().spawn_on(id, async { thread::current().id() });
+                    LocalExecutor::new().run_until(task.unwrap()).unwrap()
+                })
+                .collect();
+            thread::scope(|scope| {
+                for id in 0..6 {
+                    let spawner = rt.spawner();
+                    let owner = owners[id % 3];
+                    scope.spawn(move || {
+                        let ex = LocalExecutor::new();
+                        for i in 0..jobs {
+                            let whoami = async {
+                                ritsu::coop::yield_now().await;
+                                thread::current().id()
+                            };
+                            ex.run_until(async {
+                                let place = id % 3;
+                                match i % 3 {
+                                    0 => {
+                                        let task = spawner.spawn_on_wait(place, whoami).await;
+                                        assert_eq!(task.unwrap().await, Ok(owner));
+                                    }
+                                    1 => {
+                                        let task = spawner.spawn_preferred_wait(place, whoami);
+                                        task.await.unwrap().await.unwrap();
+                                    }
+                                    _ => {
+                                        let task = spawner.spawn_wait(whoami).await;
+                                        task.unwrap().await.unwrap();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            let ex = LocalExecutor::new();
+            let spawner = rt.spawner();
+            let unknown = SpawnErrorKind::InvalidWorker;
+            let error = ex.run_until(spawner.spawn_on_wait(3, async { 5 }));
+            assert_eq!(error.as_ref().unwrap_err().kind(), unknown);
+            assert_eq!(ex.run_until(error.unwrap_err().into_inner()), 5);
+            let error = ex.run_until(spawner.spawn_preferred_wait(3, async { 6 }));
+            assert_eq!(error.unwrap_err().kind(), unknown);
+        }
+    });
+}
+
+// The thief frees a slot on its victim, which only the victim's line can use.
+#[test]
+fn a_steal_wakes_a_waiter_for_the_victim() {
+    bounded(|| {
+        // The first backend does not steal.
+        for start in &backends::ALL[1..] {
+            let rt = start(2, 2).unwrap();
+            let spawner = rt.spawner();
+            let ex = LocalExecutor::new();
+            let block = |id| {
+                let (started, wait) = mpsc::channel();
+                let (release, gate) = mpsc::channel::<()>();
+                let task = spawner.spawn_on(id, async move {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                });
+                wait.recv_timeout(LIMIT).unwrap();
+                (release, task.unwrap())
+            };
+            let (victim, thief) = (block(0), block(1));
+            let movable = spawner.spawn_preferred(0, async {}).unwrap();
+            let parent = Arc::<Parent>::default();
+            let mut wait = Box::pin(spawner.spawn_on_wait(0, async { 9 }));
+            assert!(parent.poll(wait.as_mut()).is_pending());
+            // The victim stays blocked. Only the steal can make room.
+            thief.0.send(()).unwrap();
+            let task = ex.run_until(wait).unwrap();
+            ex.run_until(movable).unwrap();
+            victim.0.send(()).unwrap();
+            assert_eq!(ex.run_until(task), Ok(9));
+            ex.run_until(victim.1).unwrap();
+            ex.run_until(thief.1).unwrap();
+        }
+    });
+}

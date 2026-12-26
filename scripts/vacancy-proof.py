@@ -40,6 +40,7 @@ def project():
           'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
           'fn released(&self) {fence(Ordering::SeqCst); if self.waiting.load(Ordering::Relaxed)!=0'
           '{self.wake_oldest();}}',
+          'fn offered(&self) {if self.waiting.load(Ordering::Relaxed)!=0 {self.wake_oldest();}}',
           'if let Some((_,waker))=self.update(|queue| queue.parked.pop_first())'
           '{let _=isolated(|| waker.wake());}',
           'for (_,waker) in self.update(|queue| std::mem::take(&mut queue.parked))'
@@ -49,7 +50,7 @@ def project():
           'self.lanes[lane].free.fetch_or(bit,LEASE_RELEASE);debug_assert_eq!(old & bit,0);'
           'released(&self.lanes);')
     check((RUNTIME / 'lease_steps.rs').read_text(), '$emit!(Relaxed,Acquire,Relaxed,Release);')
-    check((RUNTIME / 'atomic_pool.rs').read_text(), 'fn released(lanes:&Lanes){lanes.vacancy.released();}')
+    check((RUNTIME / 'atomic_pool.rs').read_text(), 'fn released(lanes:&Lanes){lanes.vacancy.released();lanes.pinned.offered();}')
 
     # Expand Option::get_or_insert_with, preserving its lazy branch.
     reg = body(QUEUE, 'let displaced = self.vacancy.update(|queue| {', '\n        });')
@@ -66,13 +67,15 @@ def project():
 
     check(SPAWN,
           'for inbox in pool.iter(){inbox.close();}} for shard in self.spawner.shards.iter()'
-          '{close(shard);} self.spawner.vacancy.closed();')
-    admission = split(SPAWN, 'async fn spawn_observed_wait<')[1]
-    retry = body(admission.split('\n    }', 1)[0], 'poll_fn(|cx| {', '\n        })')
+          '{close(shard);} self.spawner.answer_waiters();',
+          'fn answer_waiters(&self) {self.vacancy.closed(); for id in 0..self.worker_count()'
+          '{self.pinned(id).expect("worker index").closed();}}')
+    admission = split(SPAWN, 'async fn admit_wait<')[1]
+    retry = body(admission.split('\n}', 1)[0], 'poll_fn(|cx| {', '\n    })')
     if not retry.strip().startswith('ticket.register(cx.waker().clone());'):
         raise ValueError('attempt without prior registration')
     retry = change(retry, 'ticket.register(cx.waker().clone());', '')
-    retry = change(retry, 'self.spawn_observed(next)', 'submit(next,offers)')
+    retry = change(retry, 'submit(next)', 'submit(next,offers)')
     retry = change(retry, 'future = Some(', '*future = Some(')
 
     pool = (RUNTIME / 'atomic_pool.rs').read_text()

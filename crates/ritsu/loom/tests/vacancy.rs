@@ -150,3 +150,23 @@ fn closure_reaches_a_registering_waiter() {
         assert!(seen || waiter.parent.woken());
     });
 }
+
+// Production keeps a second queue for each worker and shares the fence.
+#[test]
+fn one_fence_covers_the_queue_of_the_worker_too() {
+    loom::model(|| {
+        let shared = Arc::new(Vacancy::default());
+        let pinned = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let (events, own, free) = (shared.clone(), pinned.clone(), slots.clone());
+        let releaser = thread::spawn(move || {
+            free.release(&events);
+            own.offered();
+        });
+        let mut waiter = Waiter::new(&pinned);
+        let claimed = waiter.attempt(&slots);
+        releaser.join().unwrap();
+        assert!(claimed || waiter.parent.woken());
+        assert!(claimed || waiter.attempt(&slots));
+    });
+}

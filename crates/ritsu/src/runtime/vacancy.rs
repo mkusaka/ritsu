@@ -1,4 +1,7 @@
-//! Tasks waiting for admission capacity anywhere in one runtime.
+//! Tasks waiting for admission capacity, either anywhere in one runtime or
+//! on one worker. The runtime has one queue for the former and one per worker
+//! for the latter. Each queue is woken only for slots that all of its waiters
+//! can use, so one wakeup per slot is enough and may be passed on blindly.
 //!
 //! A releaser publishes its free slot, fences, then checks for waiters. A
 //! waiter registers, fences, then scans for a slot. At least one of the two
@@ -41,6 +44,14 @@ impl Vacancy {
     /// This can run a waker supplied by the user.
     pub(super) fn released(&self) {
         fence(Ordering::SeqCst);
+        if self.waiting.load(Ordering::Relaxed) != 0 {
+            self.wake_oldest();
+        }
+    }
+
+    /// Offer the slot to a second queue. The fence of the preceding
+    /// [`Self::released`] also orders this check after its publication.
+    pub(super) fn offered(&self) {
         if self.waiting.load(Ordering::Relaxed) != 0 {
             self.wake_oldest();
         }

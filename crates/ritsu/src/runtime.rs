@@ -129,6 +129,8 @@ struct SharedInbox {
     returns: Returns,
     data: Mutex<Inbox>,
     vacancy: Arc<Vacancy>,
+    // Waiters for this inbox alone.
+    pinned: Arc<Vacancy>,
 }
 impl SharedInbox {
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inbox>> {
@@ -151,6 +153,7 @@ impl Drop for Reservation {
                 }
             }
             shard.vacancy.released();
+            shard.pinned.offered();
         }
     }
 }
@@ -405,29 +408,29 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        crate::coop::checkpoint().await;
-        let mut future = match self.spawn_observed(future) {
-            Err(error) if error.is_full() => Some(error.into_inner()),
-            done => return done,
-        };
-        let mut ticket = Ticket::new(self.vacancy.clone());
-        poll_fn(|cx| {
-            ticket.register(cx.waker().clone());
-            let next = future.take().expect("polled after completion");
-            match self.spawn_observed(next) {
-                Err(error) if error.is_full() => {
-                    future = Some(error.into_inner());
-                    Poll::Pending
-                }
-                done => Poll::Ready(done),
-            }
-        })
-        .await
+        admit_wait(&self.vacancy, future, |f| self.spawn_observed(f)).await
+    }
+
+    // Waiters of worker, or None if the index does not exist.
+    fn pinned(&self, worker: usize) -> Option<&Arc<Vacancy>> {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            return pool.get(worker).map(atomic_pool::Inbox::pinned);
+        }
+        self.shards.get(worker).map(|shard| &shard.pinned)
+    }
+
+    fn answer_waiters(&self) {
+        self.vacancy.closed();
+        for id in 0..self.worker_count() {
+            self.pinned(id).expect("worker index").closed();
+        }
     }
 
     /// Assign the task exclusively to a zero-based worker index.
     ///
     /// Never waits for a free slot. A rejected future is returned in the error.
+    /// See [`Self::spawn_on_wait`] for the waiting form.
     pub fn spawn_on<F>(
         &self,
         worker: usize,
@@ -445,7 +448,7 @@ impl Spawner {
 
     /// Admit only at this index. Other workers may claim the job before it
     /// starts if work stealing is enabled. A rejected future is returned in
-    /// the error.
+    /// the error. See [`Self::spawn_preferred_wait`] for the waiting form.
     pub fn spawn_preferred<F>(
         &self,
         worker: usize,
@@ -459,6 +462,74 @@ impl Spawner {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
         self.submit(std::iter::once(worker), future, self.stealing)
+    }
+
+    /// Wait for capacity on one worker, then submit as [`Self::spawn_on`]
+    /// does.
+    ///
+    /// Returns the future in the error at once if the index does not exist,
+    /// or if the runtime closes first. There is no other error.
+    ///
+    /// # Fairness and cancellation
+    /// As for [`Self::spawn_wait`], with one line of waiters per worker. The
+    /// line is shared with [`Self::spawn_preferred_wait`]. A free slot is
+    /// offered to the oldest waiter in this line and to the oldest one in
+    /// `spawn_wait`, and the first to submit takes it.
+    ///
+    /// # Deadlock
+    /// A task that waits here for its own worker keeps a slot on it. If every
+    /// task on that worker does so, none of them can continue, even while
+    /// other workers are idle.
+    ///
+    /// ```
+    /// use ritsu::Runtime;
+    ///
+    /// let runtime = Runtime::new(2, 1).unwrap();
+    /// let spawner = runtime.spawner();
+    /// let last = runtime.block_on(async {
+    ///     for i in 0..8 {
+    ///         // Capacity is one, so this waits for the previous task.
+    ///         spawner.spawn_on_wait(1, async move { i }).await.unwrap().detach();
+    ///     }
+    ///     spawner.spawn_on_wait(1, async { 8 }).await.unwrap().await
+    /// });
+    /// assert_eq!(last, Ok(8));
+    /// ```
+    pub async fn spawn_on_wait<F>(
+        &self,
+        worker: usize,
+        future: F,
+    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        match self.pinned(worker) {
+            Some(line) => admit_wait(line, future, |f| self.spawn_on(worker, f)).await,
+            None => Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future)),
+        }
+    }
+
+    /// Wait for capacity on one worker, then submit as
+    /// [`Self::spawn_preferred`] does.
+    ///
+    /// It never falls back to another worker for admission. With work
+    /// stealing, an idle worker that takes a queued task from this one frees
+    /// a slot here. Errors, fairness, cancellation and the risk of deadlock
+    /// are those of [`Self::spawn_on_wait`].
+    pub async fn spawn_preferred_wait<F>(
+        &self,
+        worker: usize,
+        future: F,
+    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        match self.pinned(worker) {
+            Some(line) => admit_wait(line, future, |f| self.spawn_preferred(worker, f)).await,
+            None => Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future)),
+        }
     }
 
     fn submit<F, O: Observer>(
@@ -544,6 +615,32 @@ impl Spawner {
     }
 }
 
+// Try once, then queue on the vacancy that hears of every slot submit can use.
+async fn admit_wait<F, T>(
+    vacancy: &Arc<Vacancy>,
+    future: F,
+    submit: impl Fn(F) -> Result<T, SpawnError<F>>,
+) -> Result<T, SpawnError<F>> {
+    crate::coop::checkpoint().await;
+    let mut future = match submit(future) {
+        Err(error) if error.is_full() => Some(error.into_inner()),
+        done => return done,
+    };
+    let mut ticket = Ticket::new(vacancy.clone());
+    poll_fn(|cx| {
+        ticket.register(cx.waker().clone());
+        let next = future.take().expect("polled after completion");
+        match submit(next) {
+            Err(error) if error.is_full() => {
+                future = Some(error.into_inner());
+                Poll::Pending
+            }
+            done => Poll::Ready(done),
+        }
+    })
+    .await
+}
+
 /// Proof that no task is left and no submission can still succeed.
 #[cfg(target_has_atomic = "64")]
 type Vacated = Vec<atomic_pool::Lease>;
@@ -562,7 +659,7 @@ impl Spawner {
         for shard in self.shards.iter() {
             shard.lock().unwrap().refusing = true;
         }
-        self.vacancy.closed();
+        self.answer_waiters();
     }
 
     // Call after refuse, and hold the result until admission is closed.
@@ -603,6 +700,7 @@ impl Drop for Owner {
     fn drop(&mut self) {
         close(&self.0);
         self.0.vacancy.closed();
+        self.0.pinned.closed();
         if let Some(dir) = &self.2 {
             dir.work.clear(self.1);
             dir.idle.clear(self.1);
@@ -643,6 +741,8 @@ impl Spawner {
                     // Total capacity is unchanged, but a waiter scanning both
                     // inboxes could have found each full at the wrong moment.
                     local.vacancy.released();
+                    // The victim itself did gain a slot.
+                    remote.pinned.offered();
                     return Some(entry);
                 }
             }
@@ -925,7 +1025,7 @@ impl Runtime {
         for shard in self.spawner.shards.iter() {
             close(shard);
         }
-        self.spawner.vacancy.closed();
+        self.spawner.answer_waiters();
     }
 }
 

@@ -113,10 +113,14 @@ assert_eq!(sum, 28);
 - A wakeup is not a reservation. Another submission, including the first
   attempt of a new waiter, can take the slot. Waiting time is unbounded while
   others keep submitting.
-- There is no waiting form of spawn_on or spawn_preferred. A slot on one
-  worker would have to wake only the waiters able to use it.
+- spawn_on_wait and spawn_preferred_wait on Spawner wait for one worker, in a
+  separate queue per worker. A released slot is offered to the oldest waiter
+  of that worker and to the oldest one of spawn_wait. The first to submit
+  takes it, and the other keeps its place. A slot elsewhere wakes neither
+  form. An unknown index fails at once with InvalidWorker.
 - A task occupies its own slot while it waits. If every running task waits
-  for capacity, nothing can release any.
+  for capacity, nothing can release any. For the forms bound to one worker
+  this takes only the tasks on that worker.
 
 A release publishes its slot, fences and checks for waiters. A waiter
 registers, fences and scans. The [Loom model](../crates/ritsu/loom/tests/vacancy.rs)
@@ -125,7 +129,8 @@ barging waiter and closure. A successful steal on the mutex backends also
 notifies, because a scan can find both inboxes full while a slot moves
 between them. On the atomic backends a thief briefly claims a destination
 seat, and returning that seat notifies as well. When nobody waits, a release
-costs one sequentially consistent fence and one load. That cost has not been
+costs one sequentially consistent fence and two loads. The fence covers both
+queues, which has its own Loom model. That cost has not been
 measured.
 
 ## Optional work stealing

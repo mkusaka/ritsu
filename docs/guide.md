@@ -51,7 +51,8 @@ fn main() -> std::io::Result<()> {
 ```
 
 - **Spawning can fail.** Each worker has a fixed capacity, and `spawn` does not
-  wait for room. The error returns your future. `spawn_wait` waits instead.
+  wait for room. The error returns your future. `spawn_wait` waits instead,
+  and `spawn_on_wait` waits for one worker.
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
   panic from cancellation.
 - `Runtime::new` keeps a task on the worker it was assigned to.

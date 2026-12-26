@@ -43,7 +43,7 @@ that order constrains the enclosing fences. Both reads cannot miss
 while the waiter remains registered and a valid slot remains available.
 A later removal or capacity claim may change that result. This is a
 conditional coherence argument, not an iRC11 verification of SeqCst
-fences. The four Loom tests compile the real vacancy logic. The spawn
+fences. The five Loom tests compile the real vacancy logic. The spawn
 integration suite checks rejected ownership, queue position, shutdown,
 cancellation, concurrent submissions and detach across backends.
 
