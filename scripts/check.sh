@@ -34,6 +34,7 @@ case "${1:-all}" in
   temporal)
     bash scripts/temporal.sh
     bash scripts/slot-control.sh
+    bash scripts/e2e.sh
     ;;
   proofs)
     for model in crates/*/proofs/*.rs; do

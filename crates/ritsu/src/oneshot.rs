@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
+use verus_async::waiter::{claim, register};
 use verus_memory::{Publisher, TryTakeError};
 
 type Waiter = Arc<Mutex<Option<Waker>>>;
@@ -46,7 +47,7 @@ impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         // Publish or close before taking the waiter. Wake outside the lock.
         drop(self.slot.take());
-        let waiter = self.waiter.lock().unwrap().take();
+        let waiter = claim(&mut *self.waiter.lock().unwrap());
         if let Some(w) = waiter {
             w.wake();
         }
@@ -58,7 +59,7 @@ impl<T> Future for Receiver<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Register before checking so a racing send is observed or wakes us.
         let next = cx.waker().clone();
-        let old = self.waiter.lock().unwrap().replace(next);
+        let old = register(&mut *self.waiter.lock().unwrap(), next);
         drop(old);
         let result = match self.slot.try_take() {
             Err(TryTakeError::Empty) => return Poll::Pending,
@@ -72,7 +73,7 @@ impl<T> Future for Receiver<T> {
 
 impl<T> Receiver<T> {
     fn unregister(&self) {
-        let old = self.waiter.lock().unwrap().take();
+        let old = claim(&mut *self.waiter.lock().unwrap());
         drop(old);
     }
 }

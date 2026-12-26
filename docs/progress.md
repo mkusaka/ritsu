@@ -116,3 +116,11 @@ memory, runtime and native I/O have independent work tracks. Lock-free
 adoption and a single-allocation cold path are experiments with explicit
 acceptance criteria. The existing [storage measurements](performance.md)
 include batch and executor costs. This revision changes planning only.
+
+## 2026-12-26 — M1 handoff
+
+The [handoff witness](e2e.md) composes shared publication, waiter, lifecycle
+and join functions for four serialized timing classes plus withdrawal cases.
+The registration mutation fails the expected proof precondition. Four runtime
+tests exercise the handoff. This does not establish refinement for arbitrary
+thread executions, scheduling fairness or the lock implementation.

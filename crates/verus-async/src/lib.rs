@@ -18,3 +18,9 @@ pub mod join {
     include!("join.rs");
     join_transitions!(rust_items);
 }
+
+/// Registration and notification transfer for a single waiting observer.
+pub mod waiter {
+    include!("waiter.rs");
+    waiter_transitions!(rust_items);
+}
