@@ -65,27 +65,32 @@ proof fn single_dispatch(state:u8, length:usize, write:bool)
 include!("../src/buffer_steps.rs");
 macro_rules! owned {
     (pub(crate) enum Transfer<T> $variants:tt
-     pub(crate) fn route_buffer<T>($s:ident: bool, $w:ident: bool, $b:ident: Vec<T>) -> Transfer<T> $route:block
-     pub(crate) fn checked_buffer<T, E>($v:ident: Vec<T>, $r:ident: Result<usize, E>, $e:ident: E)
-         -> (Vec<T>, Result<usize, E>) $check:block
+     pub(crate) fn route_buffer<T: AsRef<[u8]>>($s:ident: bool, $w:ident: bool, $b:ident: T) -> Transfer<T> $route:block
+     pub(crate) fn checked_buffer<T: AsRef<[u8]>, E>($v:ident: T, $r:ident: Result<usize, E>, $e:ident: E)
+         -> (T, Result<usize, E>) $check:block
     ) => {
         verus! {
             enum Transfer<T> $variants
-            fn route_buffer<T>($s: bool, $w: bool, $b: Vec<T>) -> (out: Transfer<T>)
+            // The pair models initialized bytes and an opaque owner identity.
+            // AsRef and the kernel keeping the same owner are trust boundaries.
+            fn initialized<T>(buffer:&(Vec<u8>,T))->(n:usize)
+                ensures n == buffer.0@.len(),
+            { buffer.0.len() }
+            fn route_buffer<T>($s: bool, $w: bool, $b: (Vec<u8>,T)) -> (out: Transfer<(Vec<u8>,T)>)
                 ensures match out {
                     Transfer::Cancelled(b) => !$s && b == $b,
-                    Transfer::Empty(b) => $s && b == $b && b@.len() == 0,
-                    Transfer::Read(b, n) => $s && !$w && b == $b && n == b@.len() && n > 0,
-                    Transfer::Write(b) => $s && $w && b == $b && b@.len() > 0,
+                    Transfer::Empty(b) => $s && b == $b && b.0@.len() == 0,
+                    Transfer::Read(b, n) => $s && !$w && b == $b && n == b.0@.len() && n > 0,
+                    Transfer::Write(b) => $s && $w && b == $b && b.0@.len() > 0,
                 },
             $route
-            fn checked_buffer<T, E>($v: Vec<T>, $r: Result<usize,E>, $e: E)
-                -> (out: (Vec<T>,Result<usize,E>))
+            fn checked_buffer<T, E>($v: (Vec<u8>,T), $r: Result<usize,E>, $e: E)
+                -> (out: ((Vec<u8>,T),Result<usize,E>))
                 ensures
                     out.0 == $v,
-                    match out.1 { Ok(count) => count <= out.0@.len(), Err(_) => true },
+                    match out.1 { Ok(count) => count <= out.0.0@.len(), Err(_) => true },
                     out.1 == match $r {
-                        Ok(n) => if n <= $v@.len() { Ok(n) } else { Err($e) },
+                        Ok(n) => if n <= $v.0@.len() { Ok(n) } else { Err($e) },
                         Err(e) => Err(e),
                     },
             $check
@@ -122,18 +127,19 @@ verus! {
 // A shutdown drain can process a cancelled request or finish an actual
 // operation. For real I/O the caller supplies the backend's returned vector
 // separately. No claim about kernel identity or read contents is assumed.
-fn drain<T>(state: u8, write: bool, input: Vec<T>, returned: Vec<T>,
+fn drain<T>(state: u8, write: bool, input: (Vec<u8>,T), returned: Vec<u8>,
             syscall: Result<usize,u8>, early: bool, late: bool)
-    -> (out: Option<(Vec<T>, Result<usize,u8>)>)
+    -> (out: Option<((Vec<u8>,T), Result<usize,u8>)>)
     requires state == 0 || state == 2,
     ensures
         out.is_none() <==> early || late,
         out.is_some() ==> {
             let (v, r) = out.unwrap();
-            &&& match r { Ok(count) => count <= v@.len(), Err(_) => true }
+            &&& match r { Ok(count) => count <= v.0@.len(), Err(_) => true }
             &&& state == 2 ==> v == input && r == Err(1u8)
-            &&& state == 0 && input@.len() == 0 ==> v == input && r == Ok(0usize)
-            &&& state == 0 && input@.len() > 0 ==> v == returned
+            &&& state == 0 && input.0@.len() == 0 ==> v == input && r == Ok(0usize)
+            &&& state == 0 && input.0@.len() > 0 ==> v.0 == returned
+            &&& v.1 == input.1
         },
 {
     let started = state == 0;
@@ -141,7 +147,7 @@ fn drain<T>(state: u8, write: bool, input: Vec<T>, returned: Vec<T>,
     let (buffer, result) = match route_buffer(started, write, input) {
         Transfer::Cancelled(b) => (b, Err(1u8)),
         Transfer::Empty(b) => (b, Ok(0usize)),
-        Transfer::Read(_, _) | Transfer::Write(_) => (returned, syscall),
+        Transfer::Read(b, _) | Transfer::Write(b) => ((returned,b.1), syscall),
     };
     let pair = checked_buffer(buffer, result, 2u8);
     assert(decide(try_start(state), Action::Finish) == Some(3u8));
@@ -149,11 +155,11 @@ fn drain<T>(state: u8, write: bool, input: Vec<T>, returned: Vec<T>,
     channel::deliver(pair, early, late)
 }
 
-fn cancel_reuse<T>(input: Vec<T>, write: bool) -> (out: Transfer<T>)
+fn cancel_reuse<T>(input: (Vec<u8>,T), write: bool) -> (out: Transfer<(Vec<u8>,T)>)
     ensures match out {
         Transfer::Cancelled(_) => false,
-        Transfer::Empty(b) => b == input && b@.len() == 0,
-        Transfer::Read(b, n) => b == input && n == input@.len() && !write,
+        Transfer::Empty(b) => b == input && b.0@.len() == 0,
+        Transfer::Read(b, n) => b == input && n == input.0@.len() && !write,
         Transfer::Write(b) => b == input && write,
     },
 {

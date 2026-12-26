@@ -71,20 +71,30 @@ impl Trend {
     }
 }
 
-async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Result<usize> {
+async fn batch(
+    rt: &Runtime,
+    driver: &Driver,
+    file: &File,
+    pool: &ritsu::io::BufferPool,
+    round: u64,
+) -> io::Result<usize> {
     let mut tasks = rt.group();
     for id in 0..WIDTH {
         let target = file.try_clone()?;
         let io = driver.handle();
+        let mut bytes = pool
+            .try_acquire()
+            .expect("all leases returned between rounds");
         tasks
             .spawn(async move {
                 let offset = (id * SIZE) as u64;
                 let marker = (round as u8).wrapping_add(id as u8);
-                let mut bytes = vec![marker; SIZE];
+                assert!(bytes.iter().all(|b| *b == 0));
+                bytes.fill(marker);
                 bytes[..8].copy_from_slice(&round.to_le_bytes());
                 let address = bytes.as_ptr().addr();
                 let write = io
-                    .write_at(target.try_clone()?, bytes, offset)
+                    .write_pooled(target.try_clone()?, bytes, offset)
                     .unwrap()
                     .await?;
                 assert_eq!(write.result?, SIZE);
@@ -92,14 +102,14 @@ async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Re
                 bytes = write.buffer;
                 bytes.fill(!marker);
                 let read = io
-                    .read_at(target.try_clone()?, bytes, offset)
+                    .read_pooled(target.try_clone()?, bytes, offset)
                     .unwrap()
                     .await?;
                 assert_eq!(read.result?, SIZE);
                 assert_eq!(read.buffer.as_ptr().addr(), address);
                 assert_eq!(&read.buffer[..8], &round.to_le_bytes());
                 assert!(read.buffer[8..].iter().all(|b| *b == marker));
-                let pending = io.read_at(target, read.buffer, offset).unwrap();
+                let pending = io.read_pooled(target, read.buffer, offset).unwrap();
                 let cancelled = pending.cancel();
                 let last = pending.await?;
                 assert_eq!(last.buffer.as_ptr().addr(), address);
@@ -116,6 +126,7 @@ async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Re
     for task in tasks.join_all().await {
         cancelled += task.unwrap()?;
     }
+    assert_eq!(pool.available(), WIDTH);
     let mut pending = rt.group();
     let token = Arc::new(());
     let probe = Arc::downgrade(&token);
@@ -158,6 +169,7 @@ fn main() -> io::Result<()> {
         Policy::Auto
     };
     let driver = Driver::new(policy, WIDTH)?;
+    let pool = ritsu::io::BufferPool::new(WIDTH, SIZE)?;
     let rt = if std::env::var_os("RITSU_TICKET_STEALING").is_some() {
         #[cfg(target_has_atomic = "64")]
         {
@@ -180,7 +192,7 @@ fn main() -> io::Result<()> {
         cancelled += ex
             .run_until(timeout(
                 Duration::from_secs(5),
-                batch(&rt, &driver, &file, rounds),
+                batch(&rt, &driver, &file, &pool, rounds),
             ))
             .expect("batch timeout")?;
         rounds += 1;

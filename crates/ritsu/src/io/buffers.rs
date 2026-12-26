@@ -80,3 +80,11 @@ impl Drop for OwnedBuffer {
         // The guard is gone before automatic field drop wakes a waiter.
     }
 }
+
+impl std::fmt::Debug for OwnedBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedBuffer")
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}

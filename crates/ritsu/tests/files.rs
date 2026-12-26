@@ -226,3 +226,72 @@ fn abandoned_response_releases_single_flight_credit() -> io::Result<()> {
     assert_eq!(done.buffer.as_ptr(), original);
     Ok(())
 }
+
+#[test]
+fn pooled_round_trip_keeps_the_same_allocation() -> io::Result<()> {
+    for policy in [Policy::Manual, Policy::Blocking, Policy::Auto] {
+        let mut driver = Driver::new(policy, 1)?;
+        if policy == Policy::Auto && std::env::var_os("RITSU_REQUIRE_URING").is_some() {
+            assert_eq!(driver.backend(), Backend::Native);
+        }
+        let ex = LocalExecutor::new();
+        let (temp, file) = scratch()?;
+        let pool = ritsu::io::BufferPool::new(1, 4)?;
+        let mut bytes = pool.try_acquire().unwrap();
+        bytes.copy_from_slice(b"data");
+        let address = bytes.as_ptr();
+        let rejected = driver.read_pooled(file, bytes, u64::MAX).err().unwrap();
+        assert_eq!(rejected.error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(address, rejected.buffer.as_ptr());
+        let op = driver
+            .write_pooled(rejected.file, rejected.buffer, 0)
+            .map_err(|e| e.error)?;
+        assert!(pool.try_acquire().is_none());
+        if policy == Policy::Manual {
+            assert!(driver.step()?);
+        }
+        let mut out = ex.run_until(op)?;
+        assert_eq!(out.result?, 4);
+        assert_eq!(address, out.buffer.as_ptr());
+        out.buffer.fill(0);
+        let op = driver
+            .read_pooled(File::open(&temp.0)?, out.buffer, 1)
+            .map_err(|e| e.error)?;
+        if policy == Policy::Manual {
+            assert!(driver.step()?);
+        }
+        let out = ex.run_until(op)?;
+        assert_eq!(out.result?, 3);
+        assert_eq!(&*out.buffer, b"ata\0");
+        assert_eq!(address, out.buffer.as_ptr());
+        let op = driver
+            .write_pooled(File::open(&temp.0)?, out.buffer, 0)
+            .map_err(|e| e.error)?;
+        driver.shutdown()?;
+        let out = ex.run_until(op)?;
+        assert!(out.result.is_err());
+        assert_eq!(out.buffer.as_ptr(), address);
+        assert_eq!(pool.available(), 0);
+        drop(out);
+        let recycled = pool.try_acquire().unwrap();
+        assert_eq!(address, recycled.as_ptr());
+        assert_eq!(&*recycled, &[0; 4]);
+    }
+    Ok(())
+}
+
+#[test]
+fn abandoned_pool_request_retires_only_on_dispatch() -> io::Result<()> {
+    let mut driver = Driver::new(Policy::Manual, 1)?;
+    let (path, file) = scratch()?;
+    let pool = ritsu::io::BufferPool::new(1, 4)?;
+    let op = driver
+        .write_pooled(file, pool.try_acquire().unwrap(), 0)
+        .map_err(|e| e.error)?;
+    drop(op);
+    assert!(pool.try_acquire().is_none());
+    assert!(driver.step()?);
+    assert_eq!(pool.available(), 1);
+    assert_eq!(std::fs::metadata(&path.0)?.len(), 0);
+    driver.shutdown()
+}

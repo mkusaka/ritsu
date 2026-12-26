@@ -85,3 +85,28 @@ and spare capacity through repeated cancellation and a short shutdown
 read, plus permit recovery after a receiver abandons a blocking operation.
 The [soak](soak.md) checks address stability across each write, read and
 cancellation race. Address equality is runtime evidence only.
+
+## Pool-backed positional transfers
+
+Both file handles and the Linux ring accept `read_pooled` and
+`write_pooled`. They transfer the full initialized slice, including any
+padding. Inspect the returned count before using a read or resubmitting
+its contents. Callers own the same lease after rejection, cancellation
+before dispatch, a short operation, or a syscall error with a receipt.
+The existing vector methods retain their signatures.
+
+The private storage enum holds either the vector or the complete loan.
+Only these two cases can supply a kernel pointer. Moving a request moves
+the owner without relocating the allocation. A dropped receipt releases
+neither the pool permit nor a kernel reference. The reaper can disconnect
+the receipt and return admission credit while storage is still withheld.
+A terminal CQE or a confirmed drain allows destruction. Unresolved ownership
+can cost one pool slot indefinitely. Recycling clears the full allocation
+before another borrower can acquire it.
+
+The executable route and count checks in `proofs/files.rs` carry an opaque
+owner identity alongside bytes, including across cancellation and delivery
+loss. The syscall may change the bytes. Slice projection, private variant
+matching, physical pointer identity, Drop and kernel ordering remain
+trusted. Tests separately check addresses, erasure, rejections, driver
+loss and a deliberately discarded real write CQE.

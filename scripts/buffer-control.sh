@@ -11,7 +11,7 @@ ln -s "$PWD/crates/verus-memory" "$tmp/crates/verus-memory"
 ln -s "$PWD/crates/ritsu/src" "$tmp/crates/ritsu/src"
 model=crates/ritsu/proofs/files.rs
 "$verus" "$model"
-sed 's/n <= buffer.len()/n >= buffer.len()/' crates/ritsu/src/buffer_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+sed 's/n <= initialized(&buffer)/n >= initialized(\&buffer)/' crates/ritsu/src/buffer_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
 sed 's|../src/buffer_steps.rs|broken.rs|' "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1; then
     echo "Invalid completion length was accepted" >&2

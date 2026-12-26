@@ -111,3 +111,8 @@ checks backend, scheduler, elapsed time, file operations, cancellation
 counts, final descriptor growth and a finite post-warmup RSS slope.
 No RSS threshold is inferred from a single host. Repeat by dispatching the
 Native endurance workflow on the exact revision being qualified.
+
+The pooled workload uses eight preallocated buffers and checks zeroing
+before each reuse. Every round must return all eight permits before the
+next group starts. Native loss tests run before and after endurance in
+separate processes. Earlier vector-based runs remain separate baselines.

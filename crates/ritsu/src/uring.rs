@@ -13,33 +13,34 @@ use std::{
 };
 mod owner;
 
-use crate::files::{checked_buffer, route_buffer, Inbox, Reply, Transfer};
+use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
 use crate::uring_state::Gate;
 
 /// A completed request returns its original vector, including on syscall error.
 /// Only the first `result?` bytes of a read were read from the file.
 #[derive(Debug)]
-pub struct Completion {
+pub struct Completion<B = Vec<u8>> {
     pub result: io::Result<usize>,
-    pub buffer: Vec<u8>,
+    pub buffer: B,
 }
 
 /// Submission did not transfer ownership to the worker.
 #[derive(Debug)]
-pub struct Rejected {
+pub struct Rejected<B = Vec<u8>> {
     pub error: io::Error,
     pub file: File,
-    pub buffer: Vec<u8>,
+    pub buffer: B,
 }
 
 /// The outer error reports driver loss. Inspect [Completion::result] for I/O errors.
 #[must_use = "dropping an operation requests cancellation before submission"]
-pub struct Operation {
+pub struct Operation<B = Vec<u8>> {
+    marker: std::marker::PhantomData<fn() -> B>,
     gate: Arc<Gate>,
-    response: oneshot::Receiver<Completion>,
+    response: oneshot::Receiver<Completion<Storage>>,
 }
 
-impl Operation {
+impl<B> Operation<B> {
     /// True only when this call prevented the worker from starting the request.
     /// Once started, a write can still take effect even after the handle is dropped.
     pub fn cancel(&self) -> bool {
@@ -47,17 +48,21 @@ impl Operation {
     }
 }
 
-impl Drop for Operation {
+impl<B> Drop for Operation<B> {
     fn drop(&mut self) {
         self.cancel();
     }
 }
 
-impl Future for Operation {
-    type Output = io::Result<Completion>;
+impl<B: Pack> Future for Operation<B> {
+    type Output = io::Result<Completion<B>>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.response)
             .poll(cx)
+            .map_ok(|c| Completion {
+                result: c.result,
+                buffer: B::unpack(c.buffer),
+            })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "io_uring worker stopped"))
     }
 }
@@ -71,8 +76,8 @@ struct Request {
     kind: Kind,
     file: File,
     offset: u64,
-    buffer: Vec<u8>,
-    reply: Reply<Completion>,
+    buffer: Storage,
+    reply: Reply<Completion<Storage>>,
 }
 
 /// Cloneable submission endpoint. Closing the driver invalidates all handles.
@@ -109,18 +114,53 @@ impl Handle {
         self.submit(Kind::Write, file, buffer, offset)
     }
 
-    fn submit(
+    /// Read into a checked-out buffer, retaining its permit until physical retirement.
+    pub fn read_pooled(
+        &self,
+        file: File,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
+        self.submit(Kind::Read, file, buffer, offset)
+    }
+
+    /// Issue one positional write. Handle short writes and avoid append mode.
+    pub fn write_pooled(
+        &self,
+        file: File,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
+        self.submit(Kind::Write, file, buffer, offset)
+    }
+
+    pub(crate) fn submit_storage(
+        &self,
+        file: File,
+        buffer: Storage,
+        offset: u64,
+        write: bool,
+    ) -> Result<Operation<Storage>, Rejected<Storage>> {
+        self.submit(
+            if write { Kind::Write } else { Kind::Read },
+            file,
+            buffer,
+            offset,
+        )
+    }
+    fn submit<B: Pack>(
         &self,
         kind: Kind,
         file: File,
-        buffer: Vec<u8>,
+        buffer: B,
         offset: u64,
-    ) -> Result<Operation, Rejected> {
+    ) -> Result<Operation<B>, Rejected<B>> {
+        let buffer = buffer.pack();
         if offset > i64::MAX as u64 || buffer.len() > i32::MAX as usize {
             return Err(Rejected {
                 error: io::ErrorKind::InvalidInput.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             });
         }
         let Some(permit) = self.permits.try_acquire() else {
@@ -132,7 +172,7 @@ impl Handle {
             return Err(Rejected {
                 error: reason.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             });
         };
         let (response, rx) = oneshot::channel();
@@ -154,10 +194,14 @@ impl Handle {
             Rejected {
                 error: reason.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             }
         })?;
-        Ok(Operation { gate, response: rx })
+        Ok(Operation {
+            gate,
+            response: rx,
+            marker: std::marker::PhantomData,
+        })
     }
 }
 

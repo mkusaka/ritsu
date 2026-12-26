@@ -20,7 +20,7 @@ jobs:
           RITSU_REQUIRE_URING: "1"
         run: |
           cargo +stable test --locked --release -p ritsu --features uring --lib uring::owner::tests::native_
-      - name: Exercise native I/O and ticket stealing for two hours
+      - name: Exercise pooled native I/O and ticket stealing for two hours
         env:
           RITSU_REQUIRE_URING: "1"
           RITSU_TICKET_STEALING: "1"
@@ -30,6 +30,10 @@ jobs:
           set -euo pipefail
           timeout 7500s target/release/examples/soak |& tee native-soak.log
           python3 scripts/soak-report.py native-soak.log "$RITSU_SOAK_SECONDS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Recheck dropped completion recovery after endurance
+        env:
+          RITSU_REQUIRE_URING: "1"
+        run: cargo +stable test --locked --release -p ritsu --features uring --lib uring::owner::tests::native_
       - uses: actions/upload-artifact@v4
         if: always()
         with:

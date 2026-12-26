@@ -11,8 +11,8 @@ fence_steps!(rust_items);
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
 pub(super) struct Flight {
-    data: ManuallyDrop<(File, Vec<u8>)>,
-    reply: Option<Reply<Completion>>,
+    data: ManuallyDrop<(File, Storage)>,
+    reply: Option<Reply<Completion<Storage>>>,
     offset: u64,
     write: bool,
     token: u64,
@@ -363,6 +363,40 @@ mod tests {
     }
 
     #[test]
+    fn lost_reply_cannot_recycle_a_kernel_owned_lease() {
+        let (handle, rx) = Handle::pair(1);
+        let pool = crate::io::BufferPool::new(1, 16).unwrap();
+        for marker in [false, true] {
+            let mut bytes = pool.try_acquire().unwrap();
+            let addr = bytes.as_ptr();
+            bytes.fill(7);
+            let op = handle
+                .read_pooled(File::open("/dev/null").unwrap(), bytes, 0)
+                .ok()
+                .unwrap();
+            let mut batch = [rx.try_recv().unwrap().prepare(0)];
+            drop(batch[0].as_mut().unwrap().reply.take());
+            assert_eq!(
+                LocalExecutor::new().run_until(op).err().unwrap().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            assert_eq!(handle.permits.available_permits(), 1);
+            assert!(pool.try_acquire().is_none());
+            assert!(after_drain(&mut batch[0], false).is_none());
+            if marker {
+                let flight = after_drain(&mut batch[0], true).unwrap();
+                drop(ManuallyDrop::into_inner(flight.data));
+            } else {
+                complete(&mut batch, 0, -5).unwrap();
+            }
+            assert!(complete(&mut batch, 0, 0).is_err());
+            let next = pool.try_acquire().unwrap();
+            assert_eq!(addr, next.as_ptr());
+            assert_eq!(&*next, &[0; 16]);
+        }
+    }
+
+    #[test]
     fn late_success_after_owner_loss_reclaims_only_the_consumed_slot() {
         let (handle, rx) = Handle::pair(2);
         let mut batch = Vec::new();
@@ -553,7 +587,11 @@ mod tests {
         let fd = file.try_clone()?;
         let link = format!("/proc/self/fd/{}", fd.as_raw_fd());
         let original = std::fs::read_link(&link)?;
-        let op = handle.write_at(fd, vec![8; 4], 0).unwrap();
+        let pool = crate::io::BufferPool::new(1, 4)?;
+        let mut lease = pool.try_acquire().unwrap();
+        lease.fill(8);
+        let addr = lease.as_ptr();
+        let op = handle.write_pooled(fd, lease, 0).map_err(|e| e.error)?;
         let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
         job.publish(&mut ring)?;
         assert!(!arm_drain(&mut ring, 1, 1));
@@ -567,6 +605,7 @@ mod tests {
         let mut batch = [Some(job)];
         drop(batch[0].as_mut().unwrap().reply.take());
         assert!(LocalExecutor::new().run_until(op).is_err());
+        assert!(pool.try_acquire().is_none());
         let armed = arm_drain(&mut ring, 1, 1);
         assert!(armed);
         let start = std::time::Instant::now();
@@ -576,6 +615,9 @@ mod tests {
         }
         assert!(!pending_prefix(&batch, 1));
         assert_ne!(std::fs::read_link(link).ok(), Some(original));
+        let lease = pool.try_acquire().unwrap();
+        assert_eq!(lease.as_ptr(), addr);
+        assert_eq!(&*lease, &[0; 4]);
         let mut bytes = [0; 4];
         file.read_exact_at(&mut bytes, 0)?;
         assert_eq!(bytes, [5; 4]);

@@ -22,6 +22,76 @@ file_policy!(items);
 include!("buffer_steps.rs");
 buffer_steps!(items);
 
+fn initialized(buffer: &impl AsRef<[u8]>) -> usize {
+    buffer.as_ref().len()
+}
+
+// The permit is part of the kernel-visible owner, never the observer.
+// Keeping the two variants closed prevents arbitrary AsRef implementations
+// from supplying unstable storage to the SQ.
+pub(crate) enum Storage {
+    Plain(Vec<u8>),
+    Pooled(crate::io::OwnedBuffer),
+}
+impl AsRef<[u8]> for Storage {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Plain(v) => v,
+            Self::Pooled(v) => v,
+        }
+    }
+}
+impl std::ops::Deref for Storage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_ref()
+    }
+}
+impl std::ops::DerefMut for Storage {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Plain(v) => v,
+            Self::Pooled(v) => v,
+        }
+    }
+}
+
+pub(crate) trait Pack: Sized {
+    fn pack(self) -> Storage;
+    fn unpack(storage: Storage) -> Self;
+}
+#[cfg(all(target_os = "linux", feature = "uring"))]
+impl Pack for Storage {
+    fn pack(self) -> Storage {
+        self
+    }
+    fn unpack(storage: Storage) -> Self {
+        storage
+    }
+}
+impl Pack for Vec<u8> {
+    fn pack(self) -> Storage {
+        Storage::Plain(self)
+    }
+    fn unpack(storage: Storage) -> Self {
+        let Storage::Plain(v) = storage else {
+            unreachable!("private request type")
+        };
+        v
+    }
+}
+impl Pack for crate::io::OwnedBuffer {
+    fn pack(self) -> Storage {
+        Storage::Pooled(self)
+    }
+    fn unpack(storage: Storage) -> Self {
+        let Storage::Pooled(v) = storage else {
+            unreachable!("private request type")
+        };
+        v
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Native,
@@ -31,29 +101,29 @@ pub enum Backend {
 
 /// Rejection transfers both resources back without dispatch.
 #[derive(Debug)]
-pub struct Rejected {
+pub struct Rejected<B = Vec<u8>> {
     pub error: io::Error,
     pub file: File,
-    pub buffer: Vec<u8>,
+    pub buffer: B,
 }
 
 /// The buffer is returned even for short operations, errors and cancellation.
 #[derive(Debug)]
-pub struct Completion {
+pub struct Completion<B = Vec<u8>> {
     pub result: io::Result<usize>,
-    pub buffer: Vec<u8>,
+    pub buffer: B,
 }
 
 enum Pending {
-    Queued(Arc<Gate>, oneshot::Receiver<Completion>),
+    Queued(Arc<Gate>, oneshot::Receiver<Completion<Storage>>),
     #[cfg(all(target_os = "linux", feature = "uring"))]
-    Native(crate::uring::Operation),
+    Native(crate::uring::Operation<Storage>),
 }
 
 /// The outer error reports driver loss. Inspect the inner operation result too.
 #[must_use = "dropping a file operation requests cancellation"]
-pub struct Operation(Pending);
-impl Operation {
+pub struct Operation<B = Vec<u8>>(Pending, std::marker::PhantomData<fn() -> B>);
+impl<B> Operation<B> {
     /// True only when this call won the race against dispatch.
     pub fn cancel(&self) -> bool {
         match &self.0 {
@@ -63,7 +133,7 @@ impl Operation {
         }
     }
 }
-impl Drop for Operation {
+impl<B> Drop for Operation<B> {
     fn drop(&mut self) {
         // Native operations implement their own cancellation on drop.
         match &self.0 {
@@ -75,17 +145,21 @@ impl Drop for Operation {
         }
     }
 }
-impl Future for Operation {
-    type Output = io::Result<Completion>;
+impl<B: Pack> Future for Operation<B> {
+    type Output = io::Result<Completion<B>>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match &mut self.0 {
             Pending::Queued(_, rx) => Pin::new(rx)
                 .poll(cx)
+                .map_ok(|c| Completion {
+                    result: c.result,
+                    buffer: B::unpack(c.buffer),
+                })
                 .map_err(|_| io::ErrorKind::BrokenPipe.into()),
             #[cfg(all(target_os = "linux", feature = "uring"))]
             Pending::Native(op) => Pin::new(op).poll(cx).map_ok(|c| Completion {
                 result: c.result,
-                buffer: c.buffer,
+                buffer: B::unpack(c.buffer),
             }),
         }
     }
@@ -147,10 +221,10 @@ impl<T> Reply<T> {
 
 struct Request {
     file: File,
-    buffer: Vec<u8>,
+    buffer: Storage,
     offset: u64,
     write: bool,
-    reply: Reply<Completion>,
+    reply: Reply<Completion<Storage>>,
 }
 
 impl Request {
@@ -227,35 +301,51 @@ impl Handle {
     ) -> Result<Operation, Rejected> {
         self.submit(file, buffer, offset, true)
     }
-    fn submit(
+    /// Read into a checked-out buffer, retaining its permit until physical retirement.
+    pub fn read_pooled(
         &self,
         file: File,
-        buffer: Vec<u8>,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
+        self.submit(file, buffer, offset, false)
+    }
+    /// Issue one write. Use regular files opened without append mode.
+    pub fn write_pooled(
+        &self,
+        file: File,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
+        self.submit(file, buffer, offset, true)
+    }
+    fn submit<B: Pack>(
+        &self,
+        file: File,
+        buffer: B,
         offset: u64,
         write: bool,
-    ) -> Result<Operation, Rejected> {
+    ) -> Result<Operation<B>, Rejected<B>> {
+        let buffer = buffer.pack();
         let (tx, permits) = match &self.0 {
             Route::Queue(tx, permits) => (tx, permits),
             #[cfg(all(target_os = "linux", feature = "uring"))]
             Route::Native(driver) => {
-                return if write {
-                    driver.write_at(file, buffer, offset)
-                } else {
-                    driver.read_at(file, buffer, offset)
-                }
-                .map(|op| Operation(Pending::Native(op)))
-                .map_err(|r| Rejected {
-                    error: r.error,
-                    file: r.file,
-                    buffer: r.buffer,
-                });
+                return driver
+                    .submit_storage(file, buffer, offset, write)
+                    .map(|op| Operation(Pending::Native(op), std::marker::PhantomData))
+                    .map_err(|r| Rejected {
+                        error: r.error,
+                        file: r.file,
+                        buffer: B::unpack(r.buffer),
+                    });
             }
         };
         if offset > i64::MAX as u64 || buffer.len() > i32::MAX as usize {
             return Err(Rejected {
                 error: io::ErrorKind::InvalidInput.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             });
         }
         let Some(permit) = permits.try_acquire() else {
@@ -267,7 +357,7 @@ impl Handle {
             return Err(Rejected {
                 error: kind.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             });
         };
         let gate = Arc::new(Gate::new());
@@ -289,10 +379,13 @@ impl Handle {
             Rejected {
                 error: kind.into(),
                 file,
-                buffer,
+                buffer: B::unpack(buffer),
             }
         })?;
-        Ok(Operation(Pending::Queued(gate, rx)))
+        Ok(Operation(
+            Pending::Queued(gate, rx),
+            std::marker::PhantomData,
+        ))
     }
 }
 

@@ -477,3 +477,28 @@ four mutation controls, seven ring Loom tests and four synthetic owner
 Miri tests passed. The hardware-dependent test intentionally loses a
 write completion and checks the later overwrite survives. Only strict
 Linux CI can establish the real syscall result in this environment.
+
+## 2026-12-27 — Continuous integration across four tracks
+
+[All eight checks](https://github.com/mkusaka/ritsu/actions/runs/51967345085)
+passed at 2b90f13f. This covers strict Linux drain recovery, the explicit
+partition membership lemma after a CI proof failure, the inline task and
+the atomic park token. The following changes extend that baseline.
+
+- A. Isolate callback panics during broadcasts. Verify subscription refresh
+  and retirement. The waiter benchmarks still show room for improvement
+  against event-listener. See [primitive measurements](primitives.md).
+- B. Check affinity, publication, close, reserve and return at atomic cuts.
+  Arbitration was faster in the three-thread trial and slower with one
+  thread. See [raw contention samples](../perf/affinity_contended.csv).
+  A complete weak-memory proof of the composed scheduler remains open.
+- C. The optional inline task measured one allocation and 104 bytes instead
+  of two and 112 during held-worker admission. This excludes ready signals.
+  Miri exercises the new trusted projection. The default remains unchanged.
+- D. Pass the loan through manual, blocking and native file paths. Exercise
+  the same slot after losing a reply, with and without a drain. File proof
+  checks passed (24 including imports), as did the bad-length mutation,
+  eight ring Loom tests and five synthetic Miri tests. An eight-second
+  blocking run completed 52,704 file requests, with 5 descriptors before
+  and after. This is a local smoke test. Earlier native endurance runs
+  predate the pooled workload and cannot validate its reclamation behavior.

@@ -131,3 +131,37 @@ fn observer_loss_does_not_grant_drain_permission() {
         });
     }
 }
+
+#[test]
+fn reply_retirement_does_not_return_the_storage_permit() {
+    use atomic::{AtomicBool, Ordering};
+    struct Lease(Arc<AtomicBool>);
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            assert!(!self.0.swap(true, Ordering::Release));
+        }
+    }
+    for marker in [true, false] {
+        loom::model(move || {
+            let available = Arc::new(AtomicBool::new(false));
+            let gate = Arc::new(Gate::new());
+            let mut flight = Some(Lease(available.clone()));
+            assert!(gate.start());
+            let peer = gate.clone();
+            let observer = thread::spawn(move || peer.lose());
+            assert!(!available.load(Ordering::Acquire));
+            let won = gate.finish();
+            assert!(claim_completion(&mut flight, 1, 2).is_none());
+            assert!(!available.load(Ordering::Acquire));
+            let confirmed = witnessed(marker, u64::MAX, 0);
+            let retired =
+                after_drain(&mut flight, confirmed).or_else(|| claim_completion(&mut flight, 1, 1));
+            assert!(retired.is_some());
+            assert!(!available.load(Ordering::Acquire));
+            drop(retired);
+            assert_ne!(observer.join().unwrap(), won);
+            assert!(available.load(Ordering::Acquire));
+            assert!(flight.is_none());
+        });
+    }
+}
