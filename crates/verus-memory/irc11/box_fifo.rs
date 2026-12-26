@@ -1,6 +1,6 @@
 // One actual AcqRel CAS carries every published slot's placement view.
 // Losing attempts cannot mint a claim or consume a private lease.
-include!("box_word.rs");
+include!("box_issue.rs");
 macro_rules! fifo_orders {
     ($load:ident,$win:ident,$loss:ident) => {
         verus! {
@@ -80,7 +80,7 @@ fn submit<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(b):Tracked
         final(b).cells==old(b).cells,final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         match out {
             Ok(after)=> {
-                &&& frontier(*final(p),base,last+1,spec_u64_from_le_bytes(after@))
+                &&& head==spec_u64_from_le_bytes(before@) && frontier(*final(p),base,last+1,spec_u64_from_le_bytes(after@))
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& packed::repr(bits,after,final(b).ledger.auth@)
                 &&& ticket(id)(spec_u64_from_le_bytes(after@)) && isolated(old(b),final(b),id)

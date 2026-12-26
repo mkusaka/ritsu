@@ -1066,10 +1066,10 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/box_split.rs
-    sed -i 's/Phase::Claimed);/Phase::Reserved);/' "$tmp/irc11/box_split.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/box_split.rs" --verify-root --verify-function checkout_claim >"$tmp/log" 2>&1 ||
+    sed -i 's/checkout(l,id,Phase::Claimed)/checkout(l,id,Phase::Reserved)/' "$tmp/irc11/box_split.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_split.rs" --verify-root --verify-function claim_published >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
-       ! grep -Fq 'checkout(&mut b.ledger,id,Phase::Reserved)' "$tmp/log"; then
+       ! grep -Fq 'checkout(l,id,Phase::Reserved)' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -1201,4 +1201,68 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a winning pop CAS must receive a published lease.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_machine.rs
+    sed -i '/s.mask.last=s.mask.last+1;/d' "$tmp/irc11/box_machine.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_machine.rs" --verify-root --verify-function reserve_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reservation advances the machine mask history.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_dispatch.rs
+    sed -i '/s.fifo.last=s.fifo.last+1;/d' "$tmp/irc11/box_dispatch.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_dispatch.rs" --verify-root --verify-function receive_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: successful claims advance the FIFO history.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_cycle.rs
+    sed -i '/s.bits=s.bits|(1u8<<id);/d' "$tmp/irc11/box_cycle.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_cycle.rs" --verify-root --verify-function release_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Eq 'live\(final\(s\)\)|final\(s\).bits|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: recycle advances the authoritative free mask.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_close.rs
+    sed -i 's/set_bits(a,128,/set_bits(a,0,/' "$tmp/irc11/box_close.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_close.rs" --verify-root --verify-function seal_mask >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the physical mask must receive the seal bit.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/s.bits>=128 ==> t.bits>=128/d' "$tmp/irc11/box_machine.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_progress.rs" --verify-root --verify-function persistent >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'closing(s(i))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: each machine cut must preserve the mask seal.'
 fi

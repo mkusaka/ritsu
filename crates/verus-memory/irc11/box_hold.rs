@@ -57,7 +57,7 @@ proof fn extract<T>(tracked b:&mut Board<T>,id:u8,tracked mut lease:Lease,
     Detached{lease,payload:v.payload,initialized:v.initialized,take}
 }
 
-fn recycle_slot<T>(mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
+fn recycle_slot<T>(mask:u8,id:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(d):Tracked<Detached<T>>,Ghost(r):Ghost<Rmw<u8>>)->(out:Tracked<RawBox<T>>)
     requires ready(old(b)),detached(old(b),id,&d),returned(old(b).layout,id,d.take,r),
         r.previous==mask,packed::repr(mask & 127,word,old(b).ledger.auth@),
@@ -66,7 +66,7 @@ fn recycle_slot<T>(mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         packed::repr(r.next & 127,word,final(b).ledger.auth@),
         final(b).edges==old(b).edges.insert(id,Edge::Recycled(r)),
-        final(b).cells==old(b).cells,
+        final(b).cells==old(b).cells,final(b).ledger.auth@[id]==Phase::Free,
         out@==d.payload,allocated(d.take.previous,&out@),r.start.contains(d.initialized),
 {
     proof {
@@ -74,7 +74,7 @@ fn recycle_slot<T>(mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
         assert(aligned(&b.ledger,b.cells,b.layout,id));
     }
     let bits=mask & 127;
-    let returned=packed::recycle(bits,word,id,Ghost(b.ledger.auth@));
+    let returned=packed::recycle(bits,Ghost(word),id,Ghost(b.ledger.auth@));
     proof {
         let next=r.next;
         assert(returned==next & 127u8) by(bit_vector)

@@ -13,7 +13,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
         final(b).cells==old(b).cells,final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         match out {
             Ok(Some((after,id,r)))=> {
-                &&& head==spec_u64_from_le_bytes(before@)
+                &&& head==spec_u64_from_le_bytes(before@) && (before[7]>=8)==(after[7]>=8)
                 &&& frontier(*final(p),base,last+1,spec_u64_from_le_bytes(after@))
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& held(&final(b).ledger,&r@,id,Phase::Claimed)

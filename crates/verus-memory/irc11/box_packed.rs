@@ -29,6 +29,26 @@ spec fn phases(s:Map<u8,Stage>)->Map<u8,Phase> {
 pub(super) closed spec fn repr(bits:u8,b:[u8;8],s:Map<u8,Stage>)->bool {
     live_word(bits,b,phases(s))
 }
+pub(super) proof fn initial_board(s:Map<u8,Stage>)
+    requires s==Map::<u8,Stage>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Stage::Free),
+    ensures repr(127,[0u8,0,0,0,0,0,0,0],s),spec_u64_from_le_bytes([0u8,0,0,0,0,0,0,0]@)==0,
+{
+    partition_initial();
+    let b=[0u8,0,0,0,0,0,0,0];
+    assert(plain(b)==b);
+    assert(phases(s) =~= Map::<u8,Phase>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Phase::Free));
+    word_roundtrip(0,b);
+    spec_u64_to_le_bytes_to_open(0);
+    assert forall|i:int| 0<=i<8 implies #[trigger] spec_u64_to_le_bytes(0)[i]==b[i] by {
+        unpack(0,i as u64);
+        let shift=(i*8) as u64;
+        assert(((0u64>>shift) & 255u64) as u8==0u8) by(bit_vector);
+        assert(i==0 || i==1 || i==2 || i==3 || i==4 || i==5 || i==6 || i==7);
+    }
+    assert(spec_u64_to_le_bytes(0) =~= b@);
+    assert(encoded(b)==0);
+}
+
 pub(super) closed spec fn target(b:[u8;8],id:u8,local:bool)->u64 {
     stamp(encoded(b),if local {(id+128) as u8} else {id})
 }
@@ -92,6 +112,28 @@ pub(super) fn owner_claim(b:[u8;8],Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,S
     (after,id,next)
 }
 
+pub(super) fn close_candidate(before:[u8;8])->(out:[u8;8])
+    requires snapshot(before),before[7]<8,
+    ensures out[7]>=8,spec_u64_from_le_bytes(out@)!=spec_u64_from_le_bytes(before@),
+        forall|bits:u8,s:Map<u8,Stage>| #[trigger] repr(bits,before,s) ==> repr(bits,out,s),
+{
+    let after=seal(before);
+    proof {
+        if encoded(after)==encoded(before) {
+            word_roundtrip(encoded(before),before);
+            word_roundtrip(encoded(after),after);
+            assert(before==after);
+        }
+        projection(before);
+        projection(after);
+        assert(ids(before) =~= ids(after));
+        assert forall|bits:u8,s:Map<u8,Stage>| #[trigger] repr(bits,before,s) implies repr(bits,after,s) by {
+            same(bits,before,after,phases(s));
+        }
+    }
+    after
+}
+
 pub(super) proof fn drained(mask:u8,b:[u8;8],s:Map<u8,Stage>)
     requires repr(mask&127,b,s),mask>=128,b[7]>=8,
         forall|i:u8|i<7 ==> #[trigger] s[i]==Stage::Free,
@@ -117,9 +159,9 @@ pub(super) fn candidate(bits:u8)->(out:Option<(u8,u8)>)
     reserve_mask(bits)
 }
 
-pub(super) fn reserve(bits:u8,b:[u8;8],Ghost(s):Ghost<Map<u8,Stage>>)->(out:(u8,u8))
+pub(super) fn reserve(bits:u8,Ghost(b):Ghost<[u8;8]>,Ghost(s):Ghost<Map<u8,Stage>>)->(out:(u8,u8))
     requires repr(bits,b,s),0<bits<128,
-    ensures out==choice(bits),out.0<7,s[out.0]==Stage::Free,
+    ensures out==choice(bits),out.1<128,out.0<7,s[out.0]==Stage::Free,
         bit(out.0)(bits),!bit(out.0)(out.1),repr(out.1,b,s.insert(out.0,Stage::Reserved)),
 {
     let (id,left)=reserve_cut(bits,Ghost(plain(b)),Ghost(phases(s)));
@@ -166,7 +208,7 @@ pub(super) fn recycle_bit(id:u8,Ghost(bits):Ghost<u8>,Ghost(b):Ghost<[u8;8]>,Gho
     released(id)
 }
 
-pub(super) fn recycle(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
+pub(super) fn recycle(bits:u8,Ghost(b):Ghost<[u8;8]>,id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
     requires repr(bits,b,s),id<7,s[id]==Stage::Returned,
     ensures out==bits | (1u8<<id),repr(out,b,s.insert(id,Stage::Free)),
 {
@@ -187,7 +229,7 @@ pub(super) closed spec fn removal(b:[u8;8],after:[u8;8],id:u8)->bool {
 
 pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u64))
     requires snapshot(b),
-    ensures out.2==spec_u64_from_le_bytes(out.0@),out.1.is_none() ==> out.0==b,
+    ensures (out.0[7]>=8)==(b[7]>=8),out.2==spec_u64_from_le_bytes(out.0@),out.1.is_none() ==> out.0==b,
         out.1.is_some() ==> removal(b,out.0,out.1.unwrap()) && out.2!=spec_u64_from_le_bytes(b@)
             && (peer ==> movable(b,oldest,out.1.unwrap())),
 {

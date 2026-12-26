@@ -1,6 +1,6 @@
 // Rejection after placement retains the submitter's lease, with no
 // ticket available to consumers. The same removal and mask OR apply.
-include!("box_hold.rs");
+include!("box_close.rs");
 verus! {
 fn reject<T>(word:[u8;8],id:u8,local:bool,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(lease):Tracked<Lease>,Ghost(bits):Ghost<u8>)
@@ -44,5 +44,25 @@ fn cancel<T>(word:[u8;8],id:u8,local:bool,Tracked(b):Tracked<&mut Board<T>>,
     let Tracked(token)=reject::<T>(word,id,local,Tracked(b),Tracked(lease),Ghost(bits));
     let tracked d=extract(b,id,token,take,bits,word);
     Tracked(d)
+}
+}
+
+verus! {
+fn abort_slot<T>(word:[u8;8],id:u8,local:bool,Tracked(s):Tracked<&mut Machine<T>>,
+    Tracked(t):Tracked<Lease>)->(out:Tracked<Lease>)
+    requires live(old(s)),old(s).word==word,word[7]>=8,
+        old(s).b.cells.dom().contains(id),held(&old(s).b.ledger,&t,id,Phase::Initialized),
+    ensures follows(*old(s),*final(s),Some(id)),
+        live(final(s)),final(s).word==word,final(s).bits==old(s).bits,
+        final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,final(s).b.cells==old(s).b.cells,
+        final(s).b.edges[id]==Edge::Aborting,held(&final(s).b.ledger,&out@,id,Phase::Claimed),
+        closing_action(old(s).b.ledger.auth@,final(s).b.ledger.auth@,Some(id)),
+{
+    let token=reject::<T>(word,id,local,Tracked(&mut s.b),Tracked(t),Ghost(s.bits&127));
+    proof {
+        preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
+        preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
+    }
+    token
 }
 }

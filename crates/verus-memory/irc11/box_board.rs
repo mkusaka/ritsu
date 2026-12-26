@@ -62,6 +62,7 @@ spec fn ready<T>(b:&Board<T>)->bool {
 proof fn create_board<T>(a:Layout)->(tracked b:Board<T>)
     requires ranked(a),
     ensures ready(&b),b.layout==a,b.cells.dom().is_empty(),
+        b.ledger.auth@==Map::<u8,Phase>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Phase::Free),
 {
     let empty=Map::<u8,Phase>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Phase::Free);
     let tracked ledger=begin(empty);

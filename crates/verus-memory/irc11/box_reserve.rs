@@ -31,7 +31,7 @@ fn acquire<T>(bits:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
         reserved(final(b),out.0,&out.2@),out.2@.event==m[j],out.1==m[j].next,
         packed::repr(out.1,word,final(b).ledger.auth@),
 {
-    let (id,left)=packed::reserve(bits,word,Ghost(b.ledger.auth@));
+    let (id,left)=packed::reserve(bits,Ghost(word),Ghost(b.ledger.auth@));
     proof {
         assert(aligned(&b.ledger,b.cells,b.layout,id));
         assert(corresponds(b,id));
@@ -72,7 +72,7 @@ proof fn initialize_slot<T>(tracked b:&mut Board<T>,id:u8,tracked r:Reservation,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         packed::repr(bits,word,final(b).ledger.auth@),held(&final(b).ledger,&token,id,Phase::Initialized),
         final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,
-        final(b).edges[id]==Edge::Private,put.previous==ptr_null_mut::<T>(),
+        final(b).cells[id].last==put,final(b).edges[id]==Edge::Private,put.previous==ptr_null_mut::<T>(),
 {
     assert(aligned(&b.ledger,b.cells,b.layout,id));
     if b.cells.dom().contains(id) {

@@ -2,6 +2,14 @@
 // claim stays live across unrelated mask and ticket operations.
 include!("box_packed.rs");
 verus! {
+proof fn claim_published(tracked l:&mut Ledger,id:u8)->(tracked token:Lease)
+    requires sound(old(l)),id<7,old(l).auth@[id]==Phase::Published,
+    ensures sound(final(l)),final(l).auth.id()==old(l).auth.id(),
+        final(l).auth@==old(l).auth@.insert(id,Phase::Claimed),held(final(l),&token,id,Phase::Claimed),
+{
+    checkout(l,id,Phase::Claimed)
+}
+
 proof fn checkout_claim<T>(tracked b:&mut Board<T>,id:u8,q:Seq<Rmw<u64>>,i:int,j:int)
     ->(tracked lease:Lease)
     requires ready(old(b)),id<7,old(b).ledger.auth@[id]==Phase::Published,
@@ -20,7 +28,7 @@ proof fn checkout_claim<T>(tracked b:&mut Board<T>,id:u8,q:Seq<Rmw<u64>>,i:int,j
     reveal(linked);
     latest_grant(q,ticket(id),0,i,j);
     published(q,i,j,b.cells[id].last.end);
-    let tracked token=checkout(&mut b.ledger,id,Phase::Claimed);
+    let tracked token=claim_published(&mut b.ledger,id);
     b.edges=b.edges.insert(id,Edge::Taking(q[j]));
     assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
     frame(old(b),b,id);

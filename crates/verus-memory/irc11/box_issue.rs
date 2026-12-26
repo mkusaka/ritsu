@@ -3,7 +3,7 @@
 // mask trace, even if a stale candidate happens to match again.
 include!("box_reserve.rs");
 verus! {
-fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
+fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(p):Tracked<&mut AtomicPointsTo<u8>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(current):Ghost<u8>)
     ->(out:Result<(u8,Tracked<Reservation>),u8>)
@@ -15,7 +15,7 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,word:[u8;8],Tracked(b):Tracked<&mut Boa
         match out {
             Ok((id,r))=> {
                 let left=packed::choice(current).1;
-                &&& current==bits && current<128 && id==packed::choice(current).0
+                &&& current==bits && left<128 && current<128 && id==packed::choice(current).0
                 &&& frontier(*final(p),base,last+1,left)
                 &&& covered(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& reserved(final(b),id,&r@) && r@.event.end==final(vs)@
@@ -36,7 +36,7 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,word:[u8;8],Tracked(b):Tracked<&mut Boa
         extend(c,base,last,current);
         assert(bits&127u8==bits) by(bit_vector) requires bits<128u8;
     }
-    let _selected=packed::reserve(bits,word,Ghost(b.ledger.auth@));
+    let _selected=packed::reserve(bits,Ghost(word),Ghost(b.ledger.auth@));
     proof {
         assert(aligned(&b.ledger,b.cells,b.layout,id));
         assert(corresponds(b,id));

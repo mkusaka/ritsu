@@ -61,7 +61,7 @@ proof fn retain_free<T>(a:&Board<T>,b:&Board<T>,id:u8,c:Rmw<u8>)
     }
 }
 
-fn restore<T>(a:&PAtomicWeakU8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
+fn restore<T>(a:&PAtomicWeakU8,id:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(d):Tracked<Detached<T>>,Tracked(p):Tracked<&mut AtomicPointsTo<u8>>,
     Tracked(vs):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,
     Ghost(current):Ghost<u8>)->(out:Tracked<RawBox<T>>)
@@ -74,6 +74,7 @@ fn restore<T>(a:&PAtomicWeakU8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T
         ready(final(b)),final(b).layout==old(b).layout,isolated(old(b),final(b),id),
         closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id)),
         packed::repr((current|(1u8<<id))&127,word,final(b).ledger.auth@),
+        final(b).ledger.auth@[id]==Phase::Free,
         out@==d.payload,allocated(d.take.previous,&out@),final(vs)@.contains(d.initialized),
 {
     proof {d.lease.agree(&b.ledger.auth);}
@@ -86,7 +87,7 @@ fn restore<T>(a:&PAtomicWeakU8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T
         assert(current & (1u8 << id)==0u8) by(bit_vector)
             requires (current & 127u8) & (1u8 << id)==0u8,id<7;
     }
-    let value=recycle_slot::<T>(mask,id,word,Tracked(b),Tracked(d),Ghost(r));
+    let value=recycle_slot::<T>(mask,id,Ghost(word),Tracked(b),Tracked(d),Ghost(r));
     proof {
         extend(r,base,last,current);
         retain_free(old(b),b,id,r);

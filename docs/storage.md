@@ -1607,3 +1607,46 @@ intact. A successful weak-atomic client CAS validates the candidate
 against the current board, imports the placement view of the current
 occupant and returns its unique lease. An identical prior FIFO image
 grants no rights. Substituting a reservation for the claim fails.
+
+### B110. Single invariant for two atomic words and seven pointer histories
+
+The [machine client](../crates/verus-memory/irc11/box_machine.rs)
+owns the mask and FIFO permissions together with the board. Singleton
+histories for the initial mask and zero FIFO establish both visibility
+invariants. Reservation and first or repeated pointer placement preserve
+them. Deleting the successful reservation timestamp advance fails
+verification. The caller still supplies distinct physical locations
+and matching pointer exchange events.
+
+### B111 and B112. Preserving both histories through transfer
+
+[Dispatch](../crates/verus-memory/irc11/box_dispatch.rs) verifies
+publication, owner claim and both thief policies with the same machine
+invariant. A matching byte snapshot implies a matching current word,
+and the lease confirms the current phase. Failed attempts preserve
+both histories. [Completion](../crates/verus-memory/irc11/box_cycle.rs)
+checks the pointer exchange and executes the release OR, returning a
+typed allocation to the consumer. Each change to one word preserves
+the other permission and its visibility invariant. Mask operations use
+a ghost FIFO projection without a second runtime observation. Omitting
+either history advance or the mask update fails verification.
+
+### B113. Closing the two physical words
+
+The [close client](../crates/verus-memory/irc11/box_close.rs)
+executes the FIFO CAS and mask OR separately. A stale CAS loss leaves
+the machine unchanged. Successful closure preserves every outstanding
+slot and both message invariants. A competing closer can complete the
+mask OR again after a delayed first closer. Omitting the physical seal
+bit contradicts the authoritative history.
+
+### B114. Conditional progress over the combined weak machine
+
+Each machine cut now proves the same transition contract. From the
+first state after both seals, that contract preserves both seals and
+the physical layout. The [progress proof](../crates/verus-memory/irc11/box_progress.rs)
+projects this run to the shared seven-slot rank. Under eventual service
+it derives permanent physical emptiness and current values of both
+atomic histories, including the all-free mask. The runtime must still
+supply a run of these cuts, pointer-exchange witnesses and fairness.
+Removing seal persistence fails verification.
