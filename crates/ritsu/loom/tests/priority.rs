@@ -1,0 +1,47 @@
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+use std::collections::BTreeMap;
+include!("../../src/primitives/wait_steps.rs");
+include!("../../src/channel/priority_steps.rs");
+macro_rules! run {($($i:item)*)=>{$(#[allow(dead_code)] $i)*};}
+wait_steps!(run);
+ticket_map!(run);
+priority_steps!(run);
+#[test]
+fn raced_priorities_and_equal_arrivals_use_commit_order() {
+    loom::model(|| {
+        let state = Arc::new(Mutex::new((BTreeMap::new(), 0)));
+        let peer = state.clone();
+        let insert = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            let (q, n) = &mut *state;
+            let serial = *n;
+            assert!(!enqueue(q, n, 17, serial));
+        });
+        {
+            let mut state = state.lock().unwrap();
+            let (q, n) = &mut *state;
+            let serial = *n;
+            assert!(!enqueue(q, n, 17, serial));
+            assert!(!enqueue(q, n, 255, 42));
+        }
+        insert.join().unwrap();
+        let mut state = state.lock().unwrap();
+        assert_eq!(extract(&mut state.0).unwrap().1, (255, 42));
+        let (_, (_, a)) = extract(&mut state.0).unwrap();
+        let (_, (_, b)) = extract(&mut state.0).unwrap();
+        assert!(a < b);
+        assert!(state.0.is_empty());
+    });
+}
+#[test]
+fn exhaustion_never_wraps_or_replaces_a_message() {
+    let mut q = BTreeMap::new();
+    let mut n = u64::MAX - 1;
+    assert!(!enqueue(&mut q, &mut n, 0, 1));
+    assert!(enqueue(&mut q, &mut n, 0, 2));
+    assert_eq!(n, u64::MAX);
+    assert_eq!(q.len(), 2);
+}

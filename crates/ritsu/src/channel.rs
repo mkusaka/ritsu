@@ -1,7 +1,9 @@
 //! FIFO handoff with explicit closure and cancellation-safe waits.
 //! Single-side endpoints require exclusive access and cannot be cloned.
+pub mod actor;
 mod fanout;
 pub mod pipe;
+pub mod priority;
 pub mod rendezvous;
 use crate::primitives::{wake_batch, Ticket, Tickets};
 pub use fanout::{broadcast, watch};

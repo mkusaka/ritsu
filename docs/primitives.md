@@ -924,3 +924,45 @@ atomic projection contract (20 verified items before mutation).
 This starts when the non-cancelling writer owns the gate. The Rust Arc
 contract, the gate's exclusion of later readers and fairness of the
 projected execution remain assumptions.
+
+## Priority messaging
+
+`channel::priority::bounded` creates cloneable endpoints for a bounded
+channel with 256 priority levels. Larger bytes come first. Ties use
+commit order. Arrival serials reset only when the queue drains, with
+closure on exhaustion. A pending operation retries after registering
+for a capacity or data transition. An abandoned pending sender has
+neither consumed a slot nor displaced an accepted message. The final
+receiver discards any remaining values after releasing the lock.
+
+The [proof](../crates/ritsu/proofs/priority.rs) checks the runtime key,
+insertion and minimum-key extraction. It establishes preservation of
+the serial bound and highest-priority delivery. Reversing priority
+order fails the key contract (17 items before mutation).
+[Loom](../crates/ritsu/loom/tests/priority.rs) exercises competing
+inserts and exhaustion. [Miri tests](../crates/ritsu/tests/priority.rs)
+cover cancellation, closure and reentrant disposal. Starvation is
+possible under continuous higher priority traffic. The wake protocol
+and sequence reset across arbitrary histories remain to be composed.
+Contention costs of broadcasting to competing waiters remain unmeasured.
+
+## Actor mailbox
+
+`channel::actor::bounded` combines a bounded MPSC and native one-shot
+reply slots. Address clones can send a notification, request a future
+response or await a reply. The actor owns the only mailbox and can move
+a reply sender to a separate task. Graceful closure drains accepted work.
+Dropping the mailbox abandons queued requests. Failed admission returns
+the message, whereas a dropped reply after admission reports abandonment.
+Cancelling the caller after admission does not retract the message.
+
+The [proof](../crates/ritsu/proofs/actor.rs) composes the actual queue,
+admission and publication transitions with linear request and response
+payloads. A client checks one accepted or rejected request across a seal,
+early cancellation, late discard, abandonment and successful consumption.
+Returning a receipt for a rejected message fails verification (28 items
+before mutation). [Loom](../crates/ritsu/loom/tests/actor.rs) races
+reply and caller cancellation. [Miri tests](../crates/ritsu/tests/actor.rs)
+cover independent callers, out-of-order replies, admission cancellation
+and inbox drop. Reply identity across unbounded histories, actor progress
+and fair scheduling are outside the proof.

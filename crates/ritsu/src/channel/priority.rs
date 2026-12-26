@@ -1,0 +1,191 @@
+//! Bounded priority MPMC. Higher priority bytes are served first and
+//! equal priorities preserve commit order. A continuous higher priority
+//! stream can starve lower priorities. Pending sends have no reserved
+//! capacity or priority until they commit.
+use super::{RecvError, SendError, TryRecvError, TrySendError};
+use crate::primitives::Event;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+include!("../primitives/wait_steps.rs");
+include!("priority_steps.rs");
+macro_rules! run {
+    ($($i:item)*)=>{$(#[allow(dead_code)] $i)*};
+}
+wait_steps!(run);
+ticket_map!(run);
+priority_steps!(run);
+
+struct State<T> {
+    queue: BTreeMap<u128, (u8, T)>,
+    next: u64,
+    closed: bool,
+}
+struct Shared<T> {
+    state: Mutex<State<T>>,
+    limit: usize,
+    readable: Event,
+    writable: Event,
+}
+impl<T> Shared<T> {
+    fn notify_closed(&self) {
+        self.readable.notify_guarded();
+        self.writable.notify_guarded();
+    }
+    fn close(&self, discard: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let changed = !state.closed;
+        state.closed = true;
+        let retired = discard.then(|| detach(&mut state.queue));
+        drop(state);
+        if changed {
+            self.notify_closed();
+        }
+        drop(retired);
+        changed
+    }
+}
+
+struct Side<T, const READING: bool>(Arc<Shared<T>>);
+impl<T, const READING: bool> Drop for Side<T, READING> {
+    fn drop(&mut self) {
+        self.0.close(READING);
+    }
+}
+pub struct Sender<T>(Arc<Side<T, false>>);
+pub struct Receiver<T>(Arc<Side<T, true>>);
+macro_rules! endpoint {
+    ($endpoint:ident) => {
+        impl<T> Clone for $endpoint<T> {
+            fn clone(&self) -> Self {
+                Self(self.0.clone())
+            }
+        }
+        impl<T> $endpoint<T> {
+            fn shared(&self) -> &Shared<T> {
+                &self.0.as_ref().0
+            }
+            pub fn close(&self) -> bool {
+                self.shared().close(false)
+            }
+            pub fn is_closed(&self) -> bool {
+                self.shared().state.lock().unwrap().closed
+            }
+            pub fn len(&self) -> usize {
+                self.shared().state.lock().unwrap().queue.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.len() == 0
+            }
+            pub fn capacity(&self) -> usize {
+                self.shared().limit
+            }
+        }
+    };
+}
+endpoint!(Sender);
+endpoint!(Receiver);
+
+/// Panics for zero capacity. After the last representable arrival in a
+/// nonempty run, publication closes and all accepted values can drain.
+pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert!(capacity > 0, "priority capacity must be positive");
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State {
+            queue: BTreeMap::new(),
+            next: 0,
+            closed: false,
+        }),
+        limit: capacity,
+        readable: Event::new(),
+        writable: Event::new(),
+    });
+    (
+        Sender(Arc::new(Side(shared.clone()))),
+        Receiver(Arc::new(Side(shared))),
+    )
+}
+impl<T> Sender<T> {
+    pub fn try_send(&self, priority: u8, value: T) -> Result<(), TrySendError<T>> {
+        let shared = self.shared();
+        let mut state = shared.state.lock().unwrap();
+        if state.closed {
+            return Err(TrySendError::Closed(value));
+        }
+        if state.queue.len() >= shared.limit {
+            return Err(TrySendError::Full(value));
+        }
+        let State {
+            queue,
+            next,
+            closed,
+        } = &mut *state;
+        let first = queue.is_empty();
+        let exhausted = enqueue(queue, next, priority, value);
+        *closed = exhausted;
+        drop(state);
+        if exhausted {
+            shared.notify_closed();
+        } else if first {
+            shared.readable.notify_guarded();
+        }
+        Ok(())
+    }
+    pub async fn send(&self, priority: u8, mut value: T) -> Result<(), SendError<T>> {
+        loop {
+            crate::coop::checkpoint().await;
+            value = match self.try_send(priority, value) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Closed(value)) => return Err(SendError(value)),
+                Err(TrySendError::Full(value)) => value,
+            };
+            let listener = self.shared().writable.listen();
+            match self.try_send(priority, value) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Closed(value)) => return Err(SendError(value)),
+                Err(TrySendError::Full(v)) => value = v,
+            }
+            listener.await;
+        }
+    }
+}
+impl<T> Receiver<T> {
+    pub fn try_recv(&self) -> Result<(u8, T), TryRecvError> {
+        let shared = self.shared();
+        let mut state = shared.state.lock().unwrap();
+        let full = state.queue.len() == shared.limit;
+        let Some((_, payload)) = extract(&mut state.queue) else {
+            return Err(if state.closed {
+                TryRecvError::Closed
+            } else {
+                TryRecvError::Empty
+            });
+        };
+        if state.queue.is_empty() {
+            state.next = 0;
+        }
+        drop(state);
+        if full {
+            shared.writable.notify_guarded();
+        }
+        Ok(payload)
+    }
+    pub async fn recv(&self) -> Result<(u8, T), RecvError> {
+        loop {
+            crate::coop::checkpoint().await;
+            match self.try_recv() {
+                Ok(pair) => return Ok(pair),
+                Err(TryRecvError::Closed) => return Err(RecvError),
+                Err(TryRecvError::Empty) => {}
+            }
+            let listener = self.shared().readable.listen();
+            match self.try_recv() {
+                Ok(pair) => return Ok(pair),
+                Err(TryRecvError::Closed) => return Err(RecvError),
+                Err(TryRecvError::Empty) => listener.await,
+            }
+        }
+    }
+}

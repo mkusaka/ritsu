@@ -1,0 +1,41 @@
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+use std::collections::VecDeque;
+include!("../../src/channel_steps.rs");
+include!("../../src/channel/actor_steps.rs");
+include!("../../../verus-memory/src/transitions.rs");
+macro_rules! run { ($($i:item)*)=>{$($i)*}; }
+channel_steps!(run);
+actor_steps!(run);
+slot_transitions!(run);
+
+#[test]
+fn accepted_call_racing_cancellation_has_one_response_owner() {
+    loom::model(|| {
+        let slot = Arc::new(Mutex::new(Slot::Empty));
+        let mut q = VecDeque::new();
+        let result = commit(&mut q, false, 1, (1, Some(slot.clone()))).map_err(|err| match err {
+            TrySendError::Closed(item) | TrySendError::Full(item) => item,
+        });
+        let receipt = admitted(result, slot).unwrap();
+        let mut closed = false;
+        assert!(seal(&mut closed));
+        let actor = thread::spawn(move || {
+            let (message, port) = consume(&mut q, closed).unwrap();
+            let port = port.unwrap();
+            let result = publish(&mut port.lock().unwrap(), message + 1);
+            result
+        });
+        let mut state = receipt.lock().unwrap();
+        let retired = close(&mut state);
+        assert_eq!(take(&mut state), Err(TryTakeError::Closed));
+        drop(state);
+        match actor.join().unwrap() {
+            Ok(()) => assert!(matches!(retired, Slot::Full(2))),
+            Err(2) => assert!(matches!(retired, Slot::Empty)),
+            _ => unreachable!(),
+        }
+    });
+}
