@@ -58,10 +58,22 @@ join! returns a flat tuple. join, try_join and join! rotate which branch is
 polled first, so a branch that spends the cooperative budget cannot starve the
 others. `biased;` turns this off for join!. race, either, select and select!
 keep a fixed order. There, a branch that spends every budget without completing
-belongs last. select! polls branches from top to bottom, drops
-every future, then runs the handler of the winner. Both are plain
-macro_rules over join and either. Patterns must be irrefutable and there are
-no branch guards. Use Fuse for a branch that is finished or disabled.
+belongs last. Both macros are plain macro_rules over futures in this module.
+
+select! follows the rules of Tokio for conditions, patterns and else. All
+conditions run first, then all future expressions. A false condition or an
+output that does not match its pattern disables a branch. else runs when all
+branches are disabled, and a select without else panics in that case. The
+differences are small.
+
+| | select! here | Tokio |
+| --- | --- | --- |
+| Order | Always top to bottom | Random unless biased |
+| mut, ref or & inside a pattern | Only for Copy values | Any value |
+| Branches | Limited by the recursion limit | 64 |
+
+Every future is dropped before the handler or else starts. Use a condition or
+Fuse for a branch that is finished.
 
 ## Streams
 

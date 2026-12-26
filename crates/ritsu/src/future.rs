@@ -328,47 +328,177 @@ macro_rules! join {
     ($($futures:tt)+) => { $crate::join!(@pin 1 [] $($futures)+) };
 }
 
-/// Wait for the first of several futures, then run its handler.
+/// One branch of [select!](crate::select!). None means that the branch is
+/// disabled, by its guard or because the output does not match its pattern.
+#[doc(hidden)]
+pub async fn __branch<F: std::future::IntoFuture>(
+    enabled: bool,
+    future: F,
+    matches: impl FnOnce(&F::Output) -> bool,
+) -> Option<F::Output> {
+    if !enabled {
+        return None;
+    }
+    let output = future.await;
+    matches(&output).then_some(output)
+}
+
+/// Combine a branch with the ones below it. None means all are disabled.
+#[doc(hidden)]
+pub async fn __first_match<A, B>(
+    branch: impl Future<Output = Option<A>>,
+    rest: impl Future<Output = Option<B>>,
+) -> Option<Either<A, B>> {
+    let (mut branch, mut rest) = (pin!(fuse(branch)), pin!(fuse(rest)));
+    poll_fn(|cx| {
+        if let Poll::Ready(Some(output)) = branch.as_mut().poll(cx) {
+            return Poll::Ready(Some(Either::Left(output)));
+        }
+        if let Poll::Ready(Some(output)) = rest.as_mut().poll(cx) {
+            return Poll::Ready(Some(Either::Right(output)));
+        }
+        if branch.is_terminated() && rest.is_terminated() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// Wait for the first of several futures whose output matches its pattern,
+/// then run its handler.
 ///
-/// Branches are polled from top to bottom, so earlier ones win ties. A
-/// future that spends every budget without completing starves the branches
-/// below it, so put it last. All futures are dropped before the handler starts. The handler can therefore
-/// use values the futures borrowed, and can use `.await`, `?` and `return`.
-/// Patterns must be irrefutable. A loser may lose progress, so pass
-/// `&mut future` in a loop unless the operation is safe to restart. Use
-/// [Fuse](crate::future::Fuse) for branches that complete once.
+/// ```text
+/// select! {
+///     <pattern> = <future> (, if <condition>)? => <handler>,
+///     ...
+///     (else => <expression>)?
+/// }
+/// ```
+///
+/// All conditions are evaluated first, from top to bottom. Then all future
+/// expressions are evaluated, also those of disabled branches, but disabled
+/// futures are never polled. If an output does not match its pattern, the
+/// output is dropped, the branch is disabled and the others go on. If every
+/// branch is disabled, the `else` expression runs.
+///
+/// Branches are polled from top to bottom, so earlier ones win ties. This is
+/// `biased;` in Tokio, which is accepted here and changes nothing. A future
+/// that spends every cooperative budget without completing starves the
+/// branches below it, so put it last. All
+/// futures are dropped before a handler or `else` starts. Handlers can
+/// therefore use values the futures borrowed, and can use `.await`, `?`,
+/// `break` and `return`. A block handler needs no comma.
+///
+/// A loser may lose progress, so pass `&mut future` in a loop unless the
+/// operation is safe to restart. Each use of the macro enables all branches
+/// again. Use a condition or [Fuse](crate::future::Fuse) for a future that
+/// must not be polled after completion.
+///
+/// Patterns are first tested by reference. A binding below the top level
+/// must therefore not use `mut`, `ref` or `&`, unless the bound value is
+/// `Copy`. Bind the plain name and rebind it in the handler.
+///
+/// # Panics
+/// Panics if every branch is disabled and there is no `else`.
 ///
 /// ```
 /// # ritsu::LocalExecutor::new().run_until(async {
-/// let (tx, rx) = ritsu::channel::bounded(1);
+/// let (tx, rx) = ritsu::channel::bounded(2);
 /// tx.try_send(7).unwrap();
-/// let got = ritsu::select! {
-///     message = rx.recv() => message.unwrap(),
-///     () = std::future::pending() => 0,
-/// };
-/// assert_eq!(got, 7);
+/// drop(tx);
+/// let mut paused = false;
+/// let mut sum = 0;
+/// loop {
+///     ritsu::select! {
+///         Ok(message) = rx.recv(), if !paused => {
+///             sum += message;
+///             paused = true;
+///         }
+///         () = std::future::ready(()), if paused => paused = false,
+///         else => break,
+///     }
+/// }
+/// assert_eq!(sum, 7);
 /// # });
 /// ```
 #[macro_export]
 macro_rules! select {
-    (@future) => { ::std::future::pending::<::std::convert::Infallible>() };
-    (@future $output:pat = $future:expr => $handler:expr $(, $($rest:tt)*)?) => {
-        $crate::future::either($future, $crate::select!(@future $($($rest)*)?))
+    // Parse one branch per step. Each step stores its condition in a local
+    // variable that is distinct by hygiene.
+    (@parse [$($branches:tt)*]) => {
+        $crate::select!(@run [$($branches)*]
+            ::std::panic!("all branches are disabled and there is no else branch"))
     };
-    (@handle $won:expr;) => { match $won {} };
-    (@handle $won:expr; $output:pat = $future:expr => $handler:expr $(, $($rest:tt)*)?) => {
-        match $won {
+    (@parse [$($branches:tt)*] else => $otherwise:expr $(,)?) => {
+        $crate::select!(@run [$($branches)*] $otherwise)
+    };
+    (@parse $branches:tt $output:pat = $future:expr, if $condition:expr => $handler:block, $($rest:tt)*) => {
+        $crate::select!(@add $branches ($output = $future, if $condition => $handler) $($rest)*)
+    };
+    (@parse $branches:tt $output:pat = $future:expr, if $condition:expr => $handler:block $($rest:tt)*) => {
+        $crate::select!(@add $branches ($output = $future, if $condition => $handler) $($rest)*)
+    };
+    (@parse $branches:tt $output:pat = $future:expr, if $condition:expr => $handler:expr $(, $($rest:tt)*)?) => {
+        $crate::select!(@add $branches ($output = $future, if $condition => $handler) $($($rest)*)?)
+    };
+    (@parse $branches:tt $output:pat = $future:expr => $handler:block, $($rest:tt)*) => {
+        $crate::select!(@add $branches ($output = $future, if true => $handler) $($rest)*)
+    };
+    (@parse $branches:tt $output:pat = $future:expr => $handler:block $($rest:tt)*) => {
+        $crate::select!(@add $branches ($output = $future, if true => $handler) $($rest)*)
+    };
+    (@parse $branches:tt $output:pat = $future:expr => $handler:expr $(, $($rest:tt)*)?) => {
+        $crate::select!(@add $branches ($output = $future, if true => $handler) $($($rest)*)?)
+    };
+    (@add [$($branches:tt)*] ($output:pat = $future:expr, if $condition:expr => $handler:expr) $($rest:tt)*) => {{
+        let enabled: bool = $condition;
+        $crate::select!(@parse
+            [$($branches)* ($output = $future, if enabled => $handler)] $($rest)*)
+    }};
+
+    (@run [$($branches:tt)*] $otherwise:expr) => {{
+        let selected = $crate::select!(@future $($branches)*).await;
+        match selected {
+            ::std::option::Option::Some(selected) => {
+                $crate::select!(@handle selected; $($branches)*)
+            }
+            ::std::option::Option::None => $otherwise,
+        }
+    }};
+    (@future) => {
+        ::std::future::ready(::std::option::Option::None::<::std::convert::Infallible>)
+    };
+    (@future ($output:pat = $future:expr, if $enabled:ident => $handler:expr) $($rest:tt)*) => {
+        $crate::future::__first_match(
+            $crate::future::__branch($enabled, $future, |output| {
+                #[allow(unused_variables, unused_mut, unreachable_patterns)]
+                #[allow(clippy::match_like_matches_macro, clippy::redundant_pattern)]
+                match output {
+                    $output => true,
+                    _ => false,
+                }
+            }),
+            $crate::select!(@future $($rest)*),
+        )
+    };
+    (@handle $selected:expr;) => { match $selected {} };
+    (@handle $selected:expr; ($output:pat = $future:expr, if $enabled:ident => $handler:expr) $($rest:tt)*) => {
+        match $selected {
             $crate::future::Either::Left($output) => $handler,
-            $crate::future::Either::Right(rest) => {
-                $crate::select!(@handle rest; $($($rest)*)?)
+            #[allow(unreachable_patterns)]
+            $crate::future::Either::Left(_) => ::std::unreachable!("the pattern matched before"),
+            $crate::future::Either::Right(selected) => {
+                $crate::select!(@handle selected; $($rest)*)
             }
         }
     };
-    (@ $($invalid:tt)*) => { ::std::compile_error!("expected `pattern = future => handler,`") };
-    ($($branches:tt)+) => {{
-        let won = $crate::select!(@future $($branches)+).await;
-        $crate::select!(@handle won; $($branches)+)
-    }};
+    (@ $($invalid:tt)*) => {
+        ::std::compile_error!("expected `pattern = future => handler,` with an optional `, if condition` before `=>`, or a final `else => expression`")
+    };
+    (biased; $($branches:tt)+) => { $crate::select!(@parse [] $($branches)+) };
+    ($($branches:tt)+) => { $crate::select!(@parse [] $($branches)+) };
 }
 
 #[cfg(test)]

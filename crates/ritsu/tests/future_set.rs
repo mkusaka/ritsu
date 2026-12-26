@@ -133,6 +133,118 @@ fn macros_are_flat_biased_and_release_borrows() {
 }
 
 #[test]
+fn select_guards_patterns_and_else() {
+    LocalExecutor::new().run_until(async {
+        // A disabled future is evaluated but never polled.
+        let evaluated = Cell::new(0);
+        let make = || {
+            evaluated.set(evaluated.get() + 1);
+            async { panic!("polled a disabled branch") }
+        };
+        let got = ritsu::select! {
+            biased;
+            () = make(), if evaluated.get() == 1 => 1,
+            n = ready(2), if evaluated.get() == 0 => n,
+        };
+        assert_eq!((got, evaluated.get()), (2, 1), "conditions run first");
+
+        // A mismatch disables the branch, not the whole select.
+        let got = ritsu::select! {
+            Some(n) = ready(None::<i32>) => n,
+            Ok(n) = async { ritsu::coop::yield_now().await; Err::<i32, _>(()) } => n,
+            n = async { for _ in 0..3 { ritsu::coop::yield_now().await } 5 } => n,
+        };
+        assert_eq!(got, 5);
+
+        let got = ritsu::select! {
+            Some(text) = ready(None::<String>) => text,
+            1 | 2 = ready(3), if true => "number".into(),
+            _ = pending::<()>(), if false => unreachable!(),
+            else => "else".to_string(),
+        };
+        assert_eq!(got, "else");
+        assert_eq!(ritsu::select! { else => 4 }, 4);
+
+        // Non-Copy bindings move into the handler. A top-level mut works.
+        let got = ritsu::select! {
+            mut text = ready(String::from("a")) => { text.push('b'); text }
+        };
+        assert_eq!(got, "ab");
+        let got = ritsu::select! {
+            Some(Ok(text)) = ready(Some(Ok::<_, ()>(String::from("c")))) => { text }
+            else => unreachable!(),
+        };
+        assert_eq!(got, "c");
+    });
+}
+
+#[test]
+fn select_drains_a_set_and_uses_its_borrows() {
+    LocalExecutor::new().run_until(async {
+        let mut set: FutureSet<_> = (0..5).map(ready).collect();
+        let mut sum = 0;
+        // Handlers use the set that the future borrowed. The conditions of
+        // later branches may read what earlier futures borrow mutably.
+        loop {
+            ritsu::select! {
+                Some(n) = set.next(), if sum < 100 => {
+                    sum += n;
+                    if n == 4 { set.push(ready(90)); }
+                }
+                () = pending(), if set.len() > 100 => unreachable!(),
+                else => break,
+            }
+        }
+        assert_eq!(sum, 100);
+        let result: Result<(), &str> = async {
+            ritsu::select! { out = ready(Err("early")) => out?, () = pending() => {} }
+            unreachable!()
+        }
+        .await;
+        assert_eq!(result, Err("early"));
+    });
+}
+
+#[test]
+fn select_drops_futures_before_else_and_on_cancellation() {
+    let log = Log::default();
+    let child = |id| {
+        let note = Note(log.clone(), id);
+        async move {
+            pending::<()>().await;
+            drop(note);
+        }
+    };
+    LocalExecutor::new().run_until(async {
+        ritsu::select! {
+            () = child(0), if false => {}
+            None = ready(Some(Note(log.clone(), 1))) => {}
+            else => {
+                let mut dropped = log.borrow().clone();
+                dropped.sort_unstable();
+                assert_eq!(dropped, [0, 1]);
+            }
+        }
+    });
+    log.borrow_mut().clear();
+    let mut op = Box::pin(async {
+        ritsu::select! { () = child(2) => {} () = child(3) => {} }
+    });
+    assert!(poll(&mut op, Waker::noop()).is_pending());
+    drop(op);
+    log.borrow_mut().sort_unstable();
+    assert_eq!(*log.borrow(), [2, 3]);
+}
+
+#[test]
+#[should_panic(expected = "no else branch")]
+fn select_without_an_enabled_branch_panics() {
+    LocalExecutor::new().run_until(async {
+        ritsu::select! { () = ready(()), if false => {} }
+    });
+}
+
+#[test]
 fn collections_keep_order_and_drop_losers_first() {
     let ex = LocalExecutor::new();
     assert_eq!(
