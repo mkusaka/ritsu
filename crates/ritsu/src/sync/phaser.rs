@@ -1,0 +1,102 @@
+use crate::primitives::Event;
+use std::sync::{Arc, Mutex};
+
+include!("phaser_steps.rs");
+macro_rules! run { ($($i:item)*) => { $($i)* }; }
+phaser_steps!(run);
+
+#[derive(Default)]
+struct Round {
+    phase: u64,
+    parties: usize,
+    arrived: usize,
+}
+#[derive(Default)]
+struct State {
+    round: Mutex<Round>,
+    changed: Event,
+}
+
+/// Dynamic, reusable barrier. Each Party participates in the current
+/// phase and all following phases until it is dropped. Registration and
+/// phase completion are serialized. A phase with no participants does
+/// not advance again until a new party joins.
+#[derive(Clone, Default)]
+pub struct Phaser(Arc<State>);
+
+impl Phaser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Phase zero is initial. Phase u64::MAX is terminal.
+    pub fn phase(&self) -> u64 {
+        self.0.round.lock().unwrap().phase
+    }
+    pub fn registered(&self) -> usize {
+        self.0.round.lock().unwrap().parties
+    }
+    /// Enroll in the current phase. Returns None on count or phase exhaustion.
+    pub fn register(&self) -> Option<Party> {
+        let mut round = self.0.round.lock().unwrap();
+        let phase = round.phase;
+        if !enroll(phase, &mut round.parties) {
+            return None;
+        }
+        Some(Party {
+            state: self.0.clone(),
+            seat: None,
+        })
+    }
+}
+
+/// A unique registration. Drop deregisters even during a pending arrival.
+#[must_use]
+pub struct Party {
+    state: Arc<State>,
+    seat: Option<u64>,
+}
+impl Party {
+    fn step(&mut self, leave: bool) {
+        let mut round = self.state.round.lock().unwrap();
+        let Round {
+            phase,
+            parties,
+            arrived,
+        } = &mut *round;
+        let advanced = phase_step(phase, parties, arrived, &mut self.seat, leave);
+        drop(round);
+        if advanced {
+            self.state.changed.notify_guarded();
+        }
+    }
+    /// Return the newly entered phase. Cancelling a pending call retains
+    /// this party's arrival. Calling again resumes the same round. After
+    /// observing the final transition, subsequent calls return None.
+    pub async fn arrive_and_wait(&mut self) -> Option<u64> {
+        crate::coop::checkpoint().await;
+        self.step(false);
+        let start = self.seat?;
+        loop {
+            let now = self.state.round.lock().unwrap().phase;
+            if now != start {
+                self.seat = None;
+                return Some(now);
+            }
+            let listener = self.state.changed.listen();
+            let now = self.state.round.lock().unwrap().phase;
+            if now == start {
+                listener.await;
+            }
+        }
+    }
+
+    /// Equivalent to dropping the party.
+    pub fn deregister(self) {
+        drop(self);
+    }
+}
+impl Drop for Party {
+    fn drop(&mut self) {
+        self.step(true);
+    }
+}

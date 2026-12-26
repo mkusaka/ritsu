@@ -9,6 +9,8 @@ pub use crate::primitives::{
 };
 mod initialization;
 pub use initialization::{Condvar, OnceCell, OnceLock};
+mod phaser;
+pub use phaser::{Party, Phaser};
 mod groups;
 pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
 mod locks;

@@ -884,3 +884,43 @@ before mutation). Slice copying, locking and waker delivery remain trusted.
 the last endpoint drop. [Miri tests](../crates/ritsu/tests/pipe.rs)
 exercise cross-driver order, owned buffers, cancellation and resume.
 Scheduling liveness and performance comparisons remain open.
+
+## Dynamic phase membership
+
+`sync::Phaser` registers a unique `Party` in the current phase.
+`arrive_and_wait` completes when every remaining party has arrived.
+Dropping a party withdraws its membership and any current arrival.
+The last departure from a nonempty group also advances the phase.
+The group accepts new parties again unless the counter reached its
+terminal value. A cancelled arrival stays recorded on the party.
+Retrying that call consumes the same transition even if the phase
+already advanced. Dropping the party instead prevents a stranded seat.
+
+The [proof](../crates/ritsu/proofs/phaser.rs) checks enrollment,
+the executable transition and a refinement to sets of active and
+arrived identities. Omitting the arrival decrement during deregistration
+fails verification (three items before mutation).
+[Loom](../crates/ritsu/loom/tests/phaser.rs) checks departure against
+arrival and tests exhaustion. [Miri tests](../crates/ritsu/tests/phaser.rs)
+cover cancellation, changing membership and multi-driver rounds.
+Unique live identities, the event wake path and progress by all current
+parties remain assumptions. No comparison result is claimed.
+
+## Writer progress after admission
+
+The [temporal drain proof](../crates/verus-async/temporal/drain.rs)
+distinguishes the set of readers with a physical handle from those that
+still owe a departure report. The former must be a subset of the latter.
+The reported and physical counts each include one base reference.
+Releasing a reader's handle or reporting its departure reduces the sum
+of remaining obligations by one. Only the last report can select the
+writer. The executable recheck and reservation then transfer the slot.
+
+The existing temporal service theorem applies to this projection with
+weak fairness for reader retirement and writer repoll. Both a writer
+that encounters no outstanding reader and a writer that must drain
+readers are covered. Ignoring physical releases in the rank fails the
+atomic projection contract (20 verified items before mutation).
+This starts when the non-cancelling writer owns the gate. The Rust Arc
+contract, the gate's exclusion of later readers and fairness of the
+projected execution remain assumptions.
