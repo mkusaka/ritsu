@@ -1387,3 +1387,57 @@ the change of reservation owner fails the control. This proof models
 owner identity as a worker index. It assumes both inbox locks and
 the runtime's capacity checks. Arc downgrade, bitmap notification and
 polling are outside this step.
+
+### B92. Move the shorter side when stealing
+
+StealDeque now moves at most the shorter of the two surviving ranges
+when removing a non-head job. The [prefix proof](../crates/verus-memory/proofs/support/erase_prefix.rs)
+checks every production move, wraparound, the final head advance and
+survivor order. Omitting the head advance fails verification. Fourteen
+strict Miri storage tests passed, including wrapped positions and
+stateful predicate unwinding.
+
+The [fixed-distance comparison](../perf/src/bin/steal_distance.rs)
+repeatedly removes and requeues an eight-word payload in a 128-job
+deque. Eight alternating runs of both builds used stable rustc -O,
+12 rounds per position and 4,096 operations per round. Each binary
+also times VecDeque and checks final payload order. Local medians in
+nanoseconds per operation follow. Shared-host variation also affected
+the reference, so small differences near the tail are inconclusive.
+
+| Offset from head | [Suffix only](../perf/steal_suffix.csv) | [Shorter side](../perf/steal_distance.csv) | VecDeque alongside shorter side |
+| ---: | ---: | ---: | ---: |
+| 1 | 352.23 | 119.10 | 59.74 |
+| 31 | 274.31 | 142.92 | 62.40 |
+| 63 | 187.14 | 175.83 | 66.02 |
+| 120 | 24.75 | 23.01 | 21.68 |
+| 127 | 11.24 | 9.88 | 7.47 |
+
+The generic deque still trails VecDeque. This change affects predicate
+steals. Indexed worker admission already uses direct links.
+
+### B93. Split the wrapped scan at the physical boundary
+
+Two decreasing loops now scan the wrapped tail and the original front
+range in reverse logical order. Each loop uses a contiguous physical
+offset. The shared proof checks both ranges under the same predicate
+contract and the earlier unwinding test covers a stateful callback.
+The [updated comparison](../perf/steal_split.csv) used the B92 settings.
+Local medians at offsets 1, 31, 63, 120 and 127 were 96.62, 123.96,
+159.79, 20.60 and 9.88 ns per operation. VecDeque remained faster on
+the longer scans. No claim is made for other element sizes or machines.
+
+### B94. Seven-cell ownership and physical queue identity
+
+The [board proof](../crates/verus-memory/irc11/box_board.rs) binds
+each tracked cell to the queue ledger identity and the pointer location
+assigned to its index. The supplied layout separates seven pointer
+locations, the FIFO and the free mask. Untouched slots start free.
+First placement, ticket publication and destructive consumption preserve
+the layout and every unrelated cell. Consumption requires the return
+RMW on this queue's mask and carries the initialization view into that
+return. Removing one physical cell twice fails the control.
+
+These checks assume the actual layout has distinct atomic locations
+and the input cuts describe their modification orders. The projection
+still models the ledger across whole operations.

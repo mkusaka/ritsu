@@ -9,6 +9,8 @@ include!("steal_steps.rs");
 steal_steps!(ring_rust);
 include!("erase_steps.rs");
 erase_steps!(ring_rust);
+include!("prefix_steps.rs");
+prefix_steps!(ring_rust);
 include!("grow_steps.rs");
 grow_steps!(ring_rust);
 
@@ -86,6 +88,9 @@ impl<T> StealDeque<T> {
         let selected = newest_slot(&ring.slots, ring.head, ring.len, &mut eligible)?;
         if selected == 0 {
             return ring.pop();
+        }
+        if selected < ring.len / 2 {
+            return erase_prefix(&mut ring.slots, &mut ring.head, &mut ring.len, selected);
         }
         erase_slot(&mut ring.slots, ring.head, &mut ring.len, selected)
     }

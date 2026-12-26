@@ -7,12 +7,13 @@ include!("../proofs/support/slot_ledger.rs");
 verus! {
 tracked struct Cell<T> {
     ghost id:u8,
+    ghost queue:vstd::resource::Loc,
     ghost last:Rmw<*mut T>,
     tracked value:Option<Published<T>>,
 }
 
 spec fn coherent<T>(l:&Ledger,c:&Cell<T>)->bool {
-    &&& sound(l) && c.id<7
+    &&& sound(l) && c.id<7 && c.queue==l.auth.id()
     &&& valid(c.last) && c.last.order==exchange()
     &&& c.last.after.hist().is_max_timestamp(c.last.op.load_timestamp+1)
     &&& c.value.is_some()==resident(l.auth@[c.id])
@@ -42,7 +43,7 @@ proof fn place<T>(tracked l:&mut Ledger,tracked c:Cell<T>,tracked b:RawBox<T>,pu
         m[i].start.contains(c.last.end),put.start.contains(m[j].end),
         valid(put),put.order==exchange(),c.last.after==put.before,
         allocated(put.next,&b),put.start.contains(initialized),
-    ensures coherent(final(l),&out.0),out.0.id==c.id,out.0.last==put,
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out.0),out.0.id==c.id,out.0.last==put,
         held(final(l),&out.1,c.id,Phase::Initialized),
         out.0.value.unwrap().payload==b,out.0.value.unwrap().initialized==initialized,
         final(l).auth@==old(l).auth@.insert(c.id,Phase::Initialized),
@@ -52,12 +53,12 @@ proof fn place<T>(tracked l:&mut Ledger,tracked c:Cell<T>,tracked b:RawBox<T>,pu
     latest(c.last,put);
     advance(l,&mut token,Phase::Reserved,Phase::Initialized);
     assert(l.auth@ =~= old(l).auth@.insert(c.id,Phase::Initialized));
-    (Cell{id:c.id,last:put,value:Some(v)},token)
+    (Cell{id:c.id,queue:c.queue,last:put,value:Some(v)},token)
 }
 
 proof fn commit_cell<T>(tracked l:&mut Ledger,tracked c:&Cell<T>,tracked token:Lease)
     requires coherent(old(l),c),held(old(l),&token,c.id,Phase::Initialized),
-    ensures coherent(final(l),c),final(l).auth@==old(l).auth@.insert(c.id,Phase::Published),
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),c),final(l).auth@==old(l).auth@.insert(c.id,Phase::Published),
 {
     token.agree(&l.auth);
     checkin(l,token,Phase::Published);
@@ -70,7 +71,7 @@ proof fn return_cell<T>(tracked l:&mut Ledger,tracked token:Lease,id:u8,
     requires sound(old(l)),held(old(l),&token,id,Phase::Claimed),
         valid(put),valid(take),adjacent(put,take),take.order==exchange(),
         put.after.hist().is_max_timestamp(put.op.load_timestamp+1),take.next==ptr_null_mut::<T>(),
-    ensures coherent(final(l),&out),out.id==id,out.last==take,
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out),out.id==id,out.last==take,
         final(l).auth@==old(l).auth@.insert(id,Phase::Free),out.value.is_none(),
 {
     let tracked mut lease=token;
@@ -78,7 +79,7 @@ proof fn return_cell<T>(tracked l:&mut Ledger,tracked token:Lease,id:u8,
     advance(l,&mut lease,Phase::Claimed,Phase::Returned);
     checkin(l,lease,Phase::Free);
     assert(l.auth@ =~= old(l).auth@.insert(id,Phase::Free));
-    Cell{id,last:take,value:None}
+    Cell{id,queue:l.auth.id(),last:take,value:None}
 }
 
 fn pop<T>(p:*mut T,Tracked(l):Tracked<&mut Ledger>,Tracked(c):Tracked<Cell<T>>,
@@ -90,7 +91,7 @@ fn pop<T>(p:*mut T,Tracked(l):Tracked<&mut Ledger>,Tracked(c):Tracked<Cell<T>>,
         q[i].start.contains(c.last.end),take.start.contains(q[j].end),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         c.last.after==take.before,
-    ensures coherent(final(l),&out.1@),out.1@.id==c.id,out.1@.last==take,out.1@.value.is_none(),
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out.1@),out.1@.id==c.id,out.1@.last==take,out.1@.value.is_none(),
         out.0==c.value.unwrap().payload.body.value(),take.end.contains(c.value.unwrap().initialized),
         final(l).auth@==old(l).auth@.insert(c.id,Phase::Free),source(q,ticket(c.id),i,j),
 {
@@ -108,7 +109,7 @@ fn rollback<T>(p:*mut T,Tracked(l):Tracked<&mut Ledger>,Tracked(c):Tracked<Cell<
     requires coherent(old(l),&c),held(old(l),&token,c.id,Phase::Initialized),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         c.last.after==take.before,take.start.contains(c.last.end),
-    ensures coherent(final(l),&out.1@),out.1@.id==c.id,out.1@.last==take,out.1@.value.is_none(),
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out.1@),out.1@.id==c.id,out.1@.last==take,out.1@.value.is_none(),
         out.0==c.value.unwrap().payload.body.value(),take.end.contains(c.value.unwrap().initialized),
         final(l).auth@==old(l).auth@.insert(c.id,Phase::Free),
 {

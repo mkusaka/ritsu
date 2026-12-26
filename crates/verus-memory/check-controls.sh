@@ -988,3 +988,27 @@ if "$verus" "$dispatch" --cfg skip_steal_retag --verify-root --verify-function s
     exit 1
 fi
 echo 'Negative control passed: the stolen reservation belongs to the destination.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+"$verus" crates/verus-memory/proofs/steal_progress.rs
+sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$tmp/src/prefix_steps.rs"
+if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function erase_prefix >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'pos(*$head as int,j,cap)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: prefix removal must advance the head.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_board.rs
+    sed -i '/let tracked c=b.cells.tracked_remove(id);/a\    let tracked other=b.cells.tracked_remove(id);' "$tmp/irc11/box_board.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_board.rs" --verify-root --verify-function receive >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'let tracked other=b.cells.tracked_remove(id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a physical cell cannot be removed twice.'
+fi

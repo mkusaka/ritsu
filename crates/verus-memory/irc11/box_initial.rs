@@ -25,7 +25,7 @@ proof fn first_place<T>(tracked l:&mut Ledger,id:u8,tracked b:RawBox<T>,put:Rmw<
         put.start.contains(reserve.end),valid(put),put.order==exchange(),
         put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),msg)),
         allocated(put.next,&b),put.start.contains(initialized),
-    ensures coherent(final(l),&out.0),out.0.id==id,out.0.last==put,
+    ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out.0),out.0.id==id,out.0.last==put,
         held(final(l),&out.1,id,Phase::Initialized),
         out.0.value.unwrap().payload==b,out.0.value.unwrap().initialized==initialized,
         final(l).auth@==old(l).auth@.insert(id,Phase::Initialized),
@@ -35,7 +35,7 @@ proof fn first_place<T>(tracked l:&mut Ledger,id:u8,tracked b:RawBox<T>,put:Rmw<
     let tracked v=publish(b,put,initialized);
     advance(l,&mut lease,Phase::Reserved,Phase::Initialized);
     assert(l.auth@ =~= old(l).auth@.insert(id,Phase::Initialized));
-    (Cell{id,last:put,value:Some(v)},lease)
+    (Cell{id,queue:l.auth.id(),last:put,value:Some(v)},lease)
 }
 
 // Exclusive queue destruction does not consume a ticket. Published
@@ -45,7 +45,7 @@ fn dispose<T>(p:*mut T,Tracked(l):Tracked<&mut Ledger>,Tracked(c):Tracked<Cell<T
     requires coherent(old(l),&c),pooled(old(l).auth@[c.id]),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         c.last.after==take.before,take.start.contains(c.last.end),
-    ensures sound(final(l)),final(l).auth@==old(l).auth@.insert(c.id,Phase::Free),
+    ensures final(l).auth.id()==old(l).auth.id(),sound(final(l)),final(l).auth@==old(l).auth@.insert(c.id,Phase::Free),
         match c.value {
             None=>out.is_none() && p.addr()==0,
             Some(v)=>out==Some(v.payload.body.value()) && p.addr()!=0 && take.end.contains(v.initialized),

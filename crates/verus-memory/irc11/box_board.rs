@@ -1,0 +1,135 @@
+// A fixed physical layout links the seven slot histories to one
+// reservation mask and one FIFO. Untouched slots have no last RMW.
+include!("box_initial.rs");
+use vstd::cell::CellId;
+
+verus! {
+struct Layout {
+    slots:Map<u8,CellId>,
+    mask:CellId,
+    fifo:CellId,
+}
+spec fn ranked(a:Layout)->bool {
+    &&& a.mask!=a.fifo
+    &&& forall|i:u8|i<7 ==> #[trigger] a.slots.dom().contains(i)
+        && a.slots[i]!=a.mask && a.slots[i]!=a.fifo
+    &&& forall|i:u8,j:u8|i<j<7 ==> #[trigger] a.slots[i]!=#[trigger] a.slots[j]
+}
+tracked struct Board<T> {
+    ghost layout:Layout,
+    tracked ledger:Ledger,
+    tracked cells:Map<u8,Cell<T>>,
+}
+
+spec fn aligned<T>(l:&Ledger,cells:Map<u8,Cell<T>>,a:Layout,i:u8)->bool {
+    if cells.dom().contains(i) {
+        coherent(l,&cells[i]) && cells[i].id==i && cells[i].last.after.loc()==a.slots[i]
+    } else {l.auth@[i]==Phase::Free}
+}
+spec fn ready<T>(b:&Board<T>)->bool {
+    &&& ranked(b.layout) && sound(&b.ledger)
+    &&& forall|i:u8|i<7 ==> #[trigger] aligned(&b.ledger,b.cells,b.layout,i)
+    &&& forall|i:u8|#[trigger] b.cells.dom().contains(i) ==> i<7
+}
+
+proof fn create_board<T>(a:Layout)->(tracked b:Board<T>)
+    requires ranked(a),
+    ensures ready(&b),b.layout==a,b.cells.dom().is_empty(),
+{
+    let empty=Map::<u8,Phase>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Phase::Free);
+    let tracked ledger=begin(empty);
+    Board{layout:a,ledger,cells:Map::tracked_empty()}
+}
+
+// Changes to one phase cannot move the other cells into a different
+// ledger or bind them to a different pointer location.
+proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
+    requires ready(old_board),id<7,sound(&b.ledger),old_board.layout==b.layout,
+        b.ledger.auth.id()==old_board.ledger.auth.id(),
+        b.ledger.auth@==old_board.ledger.auth@.insert(id,b.ledger.auth@[id]),
+        b.cells.dom().contains(id),aligned(&b.ledger,b.cells,b.layout,id),
+        b.cells==old_board.cells.insert(id,b.cells[id]),
+    ensures ready(b),
+{
+    assert forall|i:u8|i<7 implies #[trigger] aligned(&b.ledger,b.cells,b.layout,i) by {
+        if i!=id {assert(aligned(&old_board.ledger,old_board.cells,b.layout,i));}
+    }
+}
+
+proof fn install<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
+    put:Rmw<*mut T>,reserve:Rmw<u8>,base:nat,msg:ThreadView,initialized:ThreadView)
+    ->(tracked token:Lease)
+    requires ready(old(b)),id<7,!old(b).cells.dom().contains(id),
+        reserve.after.loc()==old(b).layout.mask,put.after.loc()==old(b).layout.slots[id],
+        valid(reserve),reserve.order==reserve_order(),removed(reserve,bit(id)),
+        put.start.contains(reserve.end),valid(put),put.order==exchange(),
+        put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),msg)),
+        allocated(put.next,&raw),put.start.contains(initialized),
+    ensures ready(final(b)),final(b).layout==old(b).layout,
+        held(&final(b).ledger,&token,id,Phase::Initialized),
+        final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+{
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    let tracked (c,lease)=first_place(&mut b.ledger,id,raw,put,reserve,base,msg,initialized);
+    b.cells.tracked_insert(id,c);
+    frame(old(b),b,id);
+    lease
+}
+}
+
+verus! {
+proof fn announce<T>(tracked b:&mut Board<T>,tracked lease:Lease,id:u8,grant:Rmw<u64>)
+    requires ready(old(b)),old(b).cells.dom().contains(id),
+        held(&old(b).ledger,&lease,id,Phase::Initialized),
+        valid(grant),grant.order==commit(),grant.after.loc()==old(b).layout.fifo,
+        granted(grant,ticket(id)),grant.start.contains(old(b).cells[id].last.end),
+    ensures ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+        final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Published),
+{
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    commit_cell(&mut b.ledger,b.cells.tracked_borrow(id),lease);
+    assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
+    frame(old(b),b,id);
+}
+
+spec fn returned<T>(layout:Layout,id:u8,take:Rmw<*mut T>,r:Rmw<u8>)->bool {
+    &&& valid(r) && r.order==recycle_order() && r.after.loc()==layout.mask
+    &&& r.start.contains(take.end)
+    &&& granted(r,bit(id)) && r.next==r.previous | (1u8<<id)
+}
+
+fn receive<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
+    Ghost(take):Ghost<Rmw<*mut T>>,Ghost(r):Ghost<Rmw<u8>>,Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(i):Ghost<int>,Ghost(j):Ghost<int>)
+    ->(out:T)
+    requires ready(old(b)),id<7,old(b).cells.dom().contains(id),
+        old(b).ledger.auth@[id]==Phase::Published,
+        chain(q,0,j),!ticket(id)(q[0].previous),removed(q[j],ticket(id)),
+        newest(q,ticket(id),i,j),q[i].order==commit(),q[j].order==commit(),
+        q[j].after.loc()==old(b).layout.fifo,
+        q[i].start.contains(old(b).cells[id].last.end),take.start.contains(q[j].end),
+        valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
+        old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),
+    ensures ready(final(b)),final(b).layout==old(b).layout,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+        final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Free),
+        out==old(b).cells[id].value.unwrap().payload.body.value(),
+        take.end.contains(old(b).cells[id].value.unwrap().initialized),
+        r.start.contains(old(b).cells[id].value.unwrap().initialized),
+        take.after.loc()==old(b).layout.slots[id],source(q,ticket(id),i,j),
+        forall|k:u8|k!=id && #[trigger] old(b).cells.dom().contains(k) ==>
+            final(b).cells.dom().contains(k) && final(b).cells[k]==old(b).cells[k],
+{
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    let tracked c=b.cells.tracked_remove(id);
+    let (result,Tracked(empty))=pop(p,Tracked(&mut b.ledger),Tracked(c),Ghost(take),Ghost(q),Ghost(i),Ghost(j));
+    proof {
+        ThreadView::contains_trans(r.start,take.end,c.value.unwrap().initialized);
+        b.cells.tracked_insert(id,empty);
+        assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
+        frame(old(b),b,id);
+    }
+    result
+}
+}

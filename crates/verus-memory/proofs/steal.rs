@@ -1,4 +1,5 @@
 include!("erase.rs");
+include!("support/erase_prefix.rs");
 include!("../src/steal_steps.rs");
 verus! {
 spec fn chooses<T>(q:Seq<T>,accept:spec_fn(T)->bool,index:Option<usize>)->bool {
@@ -13,6 +14,8 @@ macro_rules! scan {
     (fn newest_slot<T,F:FnMut(&T)->bool>($s:ident:&[Option<T>],$h:ident:usize,$n:ident:usize,
         mut $f:ident:F)->Option<usize> {
         let mut $i:ident=$len:ident;
+        let $split:ident=$edge:expr;
+        while $upper:ident>$limit:ident $wrapped:block
         while $k:ident>0 $body:block
         None
     }) => {
@@ -25,8 +28,19 @@ macro_rules! scan {
                 ensures chooses(q,accept,out),
             {
                 let mut $i=$len;
+                let $split=$edge;
+                while $upper>$limit
+                    invariant $i<=$n,$split==$s.len()-$h,represents($s@,$h,$n,q),
+                        forall|x:&T| #[trigger] $f.requires((x,)),
+                        forall|x:&T,y:bool| #[trigger] $f.ensures((x,),y) ==> y==accept(*x),
+                        forall|j:int| $i<=j<q.len() ==> !accept(#[trigger] q[j]),
+                    decreases $i,
+                {
+                    assert($s@[pos($h as int,$i-1,$s.len() as int)]==Some(q[$i-1]));
+                    $wrapped
+                }
                 while $k>0
-                    invariant $i<=$n,represents($s@,$h,$n,q),
+                    invariant $i<=$n,$i<=$split,$split==$s.len()-$h,represents($s@,$h,$n,q),
                         forall|x:&T| #[trigger] $f.requires((x,)),
                         forall|x:&T,y:bool| #[trigger] $f.ensures((x,),y) ==> y==accept(*x),
                         forall|j:int| $i<=j<q.len() ==> !accept(#[trigger] q[j]),
@@ -64,6 +78,8 @@ fn steal<T,F:Fn(&T)->bool>(slots:&mut [Option<T>],head:&mut usize,len:&mut usize
         let value=dequeue(slots,head,len,Ghost(q));
         proof {q.remove_ensures(0);assert(q.skip(1) =~= q.remove(0));}
         value
+    } else if selected<*len/2 {
+        erase_prefix(slots,head,len,selected,Ghost(q))
     } else {
         erase_slot(slots,*head,len,selected,Ghost(q))
     };
