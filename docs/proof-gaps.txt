@@ -27,12 +27,14 @@ direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/coop.rs with_budget
 direct  crates/ritsu/src/future/set.rs pop
 direct  crates/ritsu/src/future/set.rs register
+direct  crates/ritsu/src/future/set.rs retain
 direct  crates/ritsu/src/future/set.rs unpop
 direct  crates/ritsu/src/future/set.rs wake_by_ref
+direct  crates/ritsu/src/future/shared.rs leave
 direct  crates/ritsu/src/future/shared.rs poll
 direct  crates/ritsu/src/future/shared.rs publish
 direct  crates/ritsu/src/future/shared.rs register
-direct  crates/ritsu/src/future/shared.rs unregister
+direct  crates/ritsu/src/future/shared.rs wake_by_ref
 direct  crates/ritsu/src/process.rs launch
 direct  crates/ritsu/src/process/orphan.rs adopt
 direct  crates/ritsu/src/runtime.rs clear
@@ -49,6 +51,7 @@ direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
 direct  crates/ritsu/src/sim.rs register
 direct  crates/ritsu/src/stdio.rs read
+direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/sync.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
@@ -77,6 +80,7 @@ model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
+no-proof  crates/ritsu/src/future/shared.rs
 no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
