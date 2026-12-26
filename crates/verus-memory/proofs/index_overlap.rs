@@ -4,6 +4,29 @@
 include!("index_history.rs");
 use vstd::resource::map::{GhostMapAuth,GhostSubmap,GhostPointsTo};
 verus! {
+// After closure the only source of new work is successful reservation.
+// Each other productive cut removes exactly one unit of shutdown work.
+spec fn units(p:Phase)->nat {
+    match p {
+        Phase::Free=>0,
+        Phase::Reserved=>4,
+        Phase::Initialized | Phase::Published=>3,
+        Phase::Claimed=>2,
+        Phase::Returned=>1,
+    }
+}
+spec fn debt(m:Map<u8,Phase>)->nat {
+    units(m[0])+units(m[1])+units(m[2])+units(m[3])+units(m[4])+units(m[5])+units(m[6])
+}
+spec fn shutdown_cut(a:Map<u8,Phase>,b:Map<u8,Phase>)->bool {
+    b==a || debt(b)+1==debt(a)
+}
+proof fn account(m:Map<u8,Phase>,i:u8,p:Phase)
+    requires i<7,
+    ensures debt(m.insert(i,p))+units(m[i])==debt(m)+units(p),
+{
+    assert(i==0 || i==1 || i==2 || i==3 || i==4 || i==5 || i==6);
+}
 type Lease=GhostPointsTo<u8,Phase>;
 tracked struct Ledger {
     tracked auth:GhostMapAuth<u8,Phase>,
@@ -31,9 +54,12 @@ proof fn checkout(tracked l:&mut Ledger,i:u8,to:Phase)->(tracked token:Lease)
         || (old(l).auth@[i]==Phase::Published && to==Phase::Claimed),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(i,to),
+        debt(final(l).auth@)+units(old(l).auth@[i])==debt(old(l).auth@)+units(to),
         held(final(l),&token,i,to),
 {
     let tracked mut token=l.central.split_points_to(i);
+    token.agree(&l.auth);
+    account(l.auth@,token.key(),to);
     token.update(&mut l.auth,to);
     assert(l.auth@ =~= old(l).auth@.insert(i,to));
     token
@@ -46,9 +72,11 @@ proof fn advance(tracked l:&mut Ledger,tracked token:&mut Lease,from:Phase,to:Ph
         || (from==Phase::Claimed && to==Phase::Returned),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(old(token).key(),to),
+        debt(final(l).auth@)+units(from)==debt(old(l).auth@)+units(to),
         held(final(l),final(token),old(token).key(),to),
 {
     token.agree(&l.auth);
+    account(l.auth@,token.key(),to);
     token.update(&mut l.auth,to);
     assert(l.auth@ =~= old(l).auth@.insert(old(token).key(),to));
 }
@@ -59,7 +87,10 @@ proof fn checkin(tracked l:&mut Ledger,tracked mut token:Lease,to:Phase)
         || (token.value()==Phase::Returned && to==Phase::Free),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(token.key(),to),
+        debt(final(l).auth@)+units(token.value())==debt(old(l).auth@)+units(to),
 {
+    token.agree(&l.auth);
+    account(l.auth@,token.key(),to);
     token.update(&mut l.auth,to);
     l.central.combine_points_to(token);
     assert(l.auth@ =~= old(l).auth@.insert(token.key(),to));
@@ -105,6 +136,8 @@ fn reserve_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     ->(out:Result<Option<(u8,Tracked<Lease>)>,u8>)
     requires shared(q,old(r),old(l)), seen<128,
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        !(out.is_ok() && out.unwrap().is_some()) && closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)==debt(old(r).slots)+(if out.is_ok() && out.unwrap().is_some() {4nat} else {0nat}),
         shared(q,final(r),final(l)), final(l).auth.id()==old(l).auth.id(),
         final(r).owned==old(r).owned,final(r).bytes==old(r).bytes,
         match out {
@@ -142,6 +175,8 @@ fn store_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     requires shared(q,old(r),old(l)),held(old(l),old(t),id,Phase::Reserved),
         payload.ptr()==p, payload.is_init(),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)+1==debt(old(r).slots),
         shared(q,final(r),final(l)), final(l).auth.id()==old(l).auth.id(),
         held(final(l),final(t),id,Phase::Initialized),
         final(r).owned==old(r).owned.insert(id,payload),
@@ -177,6 +212,8 @@ fn publish_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         live_word(previous.0,seen,previous.1),previous.1[id]==Phase::Initialized,
         closed(seen) ==> closed(old(r).bytes),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)+(if out.is_ok() && out.unwrap().is_err() {1nat} else {0nat})==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         final(r).owned==old(r).owned,
         match out {
@@ -226,6 +263,8 @@ fn claim_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     ->(out:Result<Option<(u8,Tracked<Lease>)>,u64>)
     requires shared(q,old(r),old(l)),valid(seen),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)+(if out.is_ok() && out.unwrap().is_some() {1nat} else {0nat})==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         final(r).owned==old(r).owned,
         match out {
@@ -269,6 +308,8 @@ fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     ->(out:(*mut T,Tracked<PointsTo<T>>))
     requires shared(q,old(r),old(l)),held(old(l),old(t),id,Phase::Claimed),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)+1==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         held(final(l),final(t),id,Phase::Returned),
         old(r).owned.dom().contains(id), final(r).owned==old(r).owned.remove(id),
@@ -299,6 +340,8 @@ fn release_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<Lease>)
     requires shared(q,old(r),old(l)),held(old(l),&t,id,Phase::Returned),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)+1==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         final(r).slots[id]==Phase::Free,final(r).owned==old(r).owned,
         free_bit(final(r).bits.value(),id),
@@ -320,6 +363,8 @@ fn close_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,Tracked(l):Tracke
     requires shared(q,old(r),l),live_word(previous.0,seen,previous.1),
         closed(seen) ==> closed(old(r).bytes),
     ensures closed(old(r).bytes) ==> closed(final(r).bytes),
+        closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
+        debt(final(r).slots)==debt(old(r).slots),
         shared(q,final(r),l),
         ids(final(r).bytes)==ids(old(r).bytes),final(r).owned==old(r).owned,
         match out {

@@ -401,3 +401,23 @@ the quiescent FIFO drain theorem applies. The shared invariant must still
 be opened and closed around each atomic cut by the caller. These contracts
 leave Rust thread scheduling, eventual return of all private rights,
 compiler lowering of atomics and iRC11 composition open.
+
+### Conditional shutdown progress
+
+[Shutdown progress](../crates/verus-memory/proofs/index_progress.rs)
+assigns four remaining steps to a reservation, three to a staged or
+published payload, two to a claim, one to a cleared cell and zero to a
+free slot. The split-step contracts check the change in that sum on
+every transition. Once a lane closes and new reservations stop, the
+sum never increases. At most 28 productive steps remain in a full lane.
+An outstanding pre-close caller can still reserve after close, so the
+bound starts after the last such success.
+
+The proof permits unbounded finite delays. A live slot must eventually
+become free or receive service. Service means a granted turn that advances
+the operation, including any necessary retries. An idle poll or stale CAS
+does not count as service. Under these assumptions the lane eventually
+stays empty with all credits free and no retained pointer permissions.
+The proof does not establish OS fairness, a time bound, or return of a
+permanently suspended worker. Allowing dispatch without service breaks
+the strict decrease in the negative control.

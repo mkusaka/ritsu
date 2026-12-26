@@ -120,3 +120,15 @@ if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store
     exit 1
 fi
 echo 'Negative control passed: a staged slot requires its owned pointer.'
+
+# A dispatch that never serves its live slot is insufficient for drain.
+cp crates/verus-memory/proofs/index_overlap.rs "$tmp/proofs/"
+sed -i 's/Some(k) => k<7 .*/Some(k) => k<7,/' "$tmp/proofs/index_progress.rs"
+"$verus" crates/verus-memory/proofs/index_progress.rs
+if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function finish >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'at(r,j+1)<at(r,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a dispatch without service cannot imply drain.'
