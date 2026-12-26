@@ -34,7 +34,8 @@ pub struct ServeConfig {
     /// Longest time for the setup function of [serve_with].
     pub setup_timeout: Duration,
     /// Time for active requests to finish after shutdown begins. Handlers
-    /// still running afterwards are dropped.
+    /// still running afterwards are dropped. This does not reach an
+    /// [Exchange] that a handler moved to a task of its own.
     pub grace: Duration,
     /// First delay after running out of a resource. It doubles up to
     /// max_backoff while the condition lasts.
@@ -73,9 +74,10 @@ pub struct ServeReport {
 /// Runs until the token is cancelled. It then stops accepting, lets active
 /// requests finish within the grace period, and waits until every
 /// connection task has been destroyed. A handler that blocks its thread
-/// delays this. Temporary accept errors, such as a full descriptor table,
-/// are retried. Returns an error if the listener or runtime fails for good,
-/// after stopping in the same way.
+/// delays this. Accept errors, such as a full descriptor table, are counted
+/// and retried after a delay. Returns an error if the runtime is closed or
+/// the listener repeatedly reports itself invalid, after stopping in the same
+/// way.
 ///
 /// Dropping this future closes the listener and cancels every connection
 /// without waiting.
@@ -183,6 +185,7 @@ where
     let mut tasks = HashMap::new();
     let mut report = ServeReport::default();
     let mut backoff = config.min_backoff;
+    let mut broken = 0;
 
     let result = 'serving: loop {
         let ended = std::mem::take(&mut *finished.lock().unwrap());
@@ -198,21 +201,26 @@ where
         let (stream, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
-                match classify(&error) {
-                    Failure::Permanent => break Err(error),
-                    Failure::Connection => report.accept_errors += 1,
-                    Failure::Resource => {
-                        report.accept_errors += 1;
-                        drop(permit);
-                        if !pause(&mut backoff, &config, &shutdown).await {
-                            break Ok(());
-                        }
+                drop(permit);
+                let failure = classify(&error);
+                if matches!(failure, Failure::Listener) {
+                    broken += 1;
+                    if broken == MAX_LISTENER_ERRORS {
+                        break Err(error);
                     }
+                } else {
+                    broken = 0;
+                }
+                report.accept_errors += 1;
+                let delay = !matches!(failure, Failure::Connection);
+                if delay && !pause(&mut backoff, &config, &shutdown).await {
+                    break Ok(());
                 }
                 continue;
             }
         };
         backoff = config.min_backoff;
+        broken = 0;
         report.accepted += 1;
         let id = report.accepted;
         let seat = Seat {
@@ -289,33 +297,38 @@ where
     })
 }
 
-#[derive(Debug, PartialEq)]
+/// Consecutive listener errors after which the server gives up.
+const MAX_LISTENER_ERRORS: u32 = 8;
+
 enum Failure {
     /// Only the connection being accepted is lost.
     Connection,
-    /// The system lacks something that may be released later.
-    Resource,
-    /// The listener will not work again.
-    Permanent,
+    /// The listener itself may be unusable.
+    Listener,
+    /// Anything else, such as a full descriptor table. Accept reports many
+    /// errors that concern the system or the network and pass later.
+    Temporary,
 }
 
 fn classify(error: &io::Error) -> Failure {
     use io::ErrorKind::*;
+    // EBADF and ENOTSOCK, which have no kind. EINVAL is InvalidInput.
+    #[cfg(target_os = "linux")]
+    const BROKEN: [i32; 2] = [9, 88];
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
+    const BROKEN: [i32; 2] = [9, 38];
+    #[cfg(windows)]
+    const BROKEN: [i32; 2] = [10009, 10038];
     match error.kind() {
-        ConnectionAborted | ConnectionReset | Interrupted => return Failure::Connection,
-        // Linux reports pending network errors and firewall refusals here.
-        OutOfMemory | TimedOut | NetworkDown | NetworkUnreachable | HostUnreachable
-        | PermissionDenied => return Failure::Resource,
-        _ => (),
-    }
-    const TABLE_FULL: [i32; 2] = [23, 24]; // ENFILE and EMFILE
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const OTHERS: [i32; 2] = [105, 71]; // ENOBUFS and EPROTO
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    const OTHERS: [i32; 2] = [55, 100];
-    match error.raw_os_error() {
-        Some(code) if TABLE_FULL.contains(&code) || OTHERS.contains(&code) => Failure::Resource,
-        _ => Failure::Permanent,
+        ConnectionAborted | ConnectionReset | Interrupted => Failure::Connection,
+        InvalidInput => Failure::Listener,
+        _ if error
+            .raw_os_error()
+            .is_some_and(|code| BROKEN.contains(&code)) =>
+        {
+            Failure::Listener
+        }
+        _ => Failure::Temporary,
     }
 }
 
@@ -398,9 +411,32 @@ mod tests {
     }
 
     #[test]
+    fn unknown_accept_errors_are_retried() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        // Linux reports pending network errors of the new socket here. A
+        // listener error is also believed only when it repeats.
+        #[cfg(target_os = "linux")]
+        let codes = [92, 112, 64, 95, 71, 105, 22];
+        #[cfg(not(target_os = "linux"))]
+        let codes = [42, 64, 102, 100, 55, 22, 9];
+        let errors = codes.map(|code| Err(io::Error::from_raw_os_error(code)));
+        let listener = Fake::new(errors.into_iter().chain([Ok(1)]));
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let connect = move |_, _, _| {
+            token.cancel();
+            async { Ok(()) }
+        };
+        let serving = accept_loop(listener, runtime.spawner(), config(), stop, connect);
+        let report = within(serving).unwrap();
+        assert_eq!((report.accepted, report.accept_errors), (1, 7));
+    }
+
+    #[test]
     fn a_broken_listener_stops_active_connections_and_reports() {
         let runtime = Runtime::new(1, 8).unwrap();
-        let listener = Fake::new([Ok(1), Err(io::ErrorKind::InvalidInput.into())]);
+        let broken = || Err(io::ErrorKind::InvalidInput.into());
+        let listener = Fake::new([Ok(1)].into_iter().chain((0..100).map(|_| broken())));
         let ended = Arc::new(AtomicUsize::new(0));
         let count = ended.clone();
         let connect = move |_, _, closing: CancellationToken| {
