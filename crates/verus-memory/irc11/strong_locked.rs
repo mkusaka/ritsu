@@ -1,0 +1,68 @@
+// Compose acquisition, the physical upgrade path and unlock, including
+// provisional-credit rollback and detached observers.
+include!("strong_guard.rs");
+verus! {
+spec fn ready<T>(lock:&AtomicUsize,s:&Gate<T>,roots:&Pool<Slot<T>>)->bool {
+    guarded(lock,s) && s.stored.is_some() && protects(roots,&s.snapshot)
+}
+proof fn handoff<T>(s:&Gate<T>,start:ThreadView,prior:ThreadView,
+    acquired:ThreadView,last:ThreadView,end:ThreadView)
+    requires acquired.contains(start),acquired.contains(prior),last.contains(acquired),
+        end.contains(last),published(s).contains(end),
+    ensures end.contains(start),end.contains(prior),published(s).contains(prior),
+{
+    ThreadView::contains_trans(end,last,acquired);
+    ThreadView::contains_trans(end,acquired,start);
+    ThreadView::contains_trans(end,acquired,prior);
+    ThreadView::contains_trans(published(s),end,prior);
+}
+
+fn locked_upgrade<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
+    Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
+    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    ->(out:(Tracked<Pool<Slot<T>>>,Option<Pair<T>>))
+    requires linked(a,&roots),owns(&roots,weak),ready(lock,old(g),&roots),
+        anchor_link(old(payload),&old(g).snapshot),
+    ensures linked(a,&out.0@),owns(&out.0@,weak),ready(lock,final(g),&out.0@),
+        final(g).snapshot==old(g).snapshot,published(final(g)).contains(published(old(g))),
+        out.0@.credit.resource()==roots.credit.resource(),out.0@.free==roots.free,
+        roots.seen.subset_of(out.0@.seen),anchor_link(final(payload),&final(g).snapshot),
+        final(payload).credit.resource()==old(payload).credit.resource(),
+        final(payload).seen==old(payload).seen,final(payload).free==old(payload).free,
+        final(vs)@.contains(old(vs)@),final(vs)@.contains(published(old(g))),
+        match out.1 {
+            None=>out.0@.n==roots.n && final(payload).n==old(payload).n,
+            Some((r,p,t))=>out.0@.n==roots.n+1 && final(payload).n==old(payload).n+1
+                && owns(&out.0@,&r@) && owns(final(payload),&t@) && p==old(g).snapshot.value().unwrap().0,
+        },
+{
+    let entry=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
+    let ghost acquired=vs@;
+    let result=upgrade(a,Tracked(roots),Tracked(weak),Tracked(entry.borrow()),Tracked(payload),Tracked(&mut *vs));
+    let ghost last=vs@;
+    unlock::<T>(lock,Tracked(&mut *g),entry,Tracked(&mut *vs));
+    assert(g.stored.is_some());
+    proof {handoff(g,old(vs)@,published(old(g)),acquired,last,vs@);}
+    result
+}
+
+fn locked_denied<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
+    Tracked(roots):Tracked<&Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
+    Tracked(vs):Tracked<&mut ViewSeen>)->(out:bool)
+    requires ready(lock,old(g),roots),linked(a,roots),owns(roots,weak),old(g).snapshot.value().is_none(),
+    ensures out,ready(lock,final(g),roots),final(g).snapshot==old(g).snapshot,
+        final(vs)@.contains(old(vs)@),final(vs)@.contains(published(old(g))),
+        published(final(g)).contains(published(old(g))),
+{
+    let entry=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
+    let ghost acquired=vs@;
+    let closed=denied(a,Tracked(roots),Tracked(weak),Tracked(entry.borrow()));
+    unlock::<T>(lock,Tracked(&mut *g),entry,Tracked(&mut *vs));
+    assert(g.stored.is_some());
+    proof {
+        ThreadView::contains_refl(acquired);
+        handoff(g,old(vs)@,published(old(g)),acquired,acquired,vs@);
+    }
+    closed
+}
+}

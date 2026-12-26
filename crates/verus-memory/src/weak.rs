@@ -2,6 +2,7 @@ use super::{sync::Mutex, Strong};
 use std::ops::Deref;
 
 include!("weak_steps.rs");
+include!("upgrade_steps.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
 weak_steps!(items);
 
@@ -84,11 +85,7 @@ impl<T> Weak<T> {
             .anchor
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let payload = slot.as_ref()?;
-        // Reserve the anchor first. If its count is exhausted, unwinding
-        // must not leave a temporary payload credit visible to fast drops.
-        let anchor = self.anchor.clone();
-        let owner = payload.clone();
+        let (anchor, owner) = upgrade_pair!(slot, payload, self.anchor.clone(), payload.clone())?;
         Some(StrongWithWeak {
             owner: Some(owner),
             anchor,

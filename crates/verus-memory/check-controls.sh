@@ -774,7 +774,15 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/strong_collect.rs
+    client=cycle
+    for child in churn excursion peer owner initialize retire reenter clear locked guard upgrade collect; do
+        if ! grep -Fxq "include!(\"strong_${child}.rs\");" "crates/verus-memory/irc11/strong_${client}.rs"; then
+            echo "Missing strong proof include from $client to $child" >&2
+            exit 1
+        fi
+        client=$child
+    done
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_cycle.rs
     sed -i '/let ghost detached=view@;/a\    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_collect.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_collect.rs" --verify-root --verify-function collect >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -878,8 +886,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=mask_end
-    for child in mask_bound retry_end ceiling retry_bound late_push drain_return release_progress drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=retry_end
+    for child in retry_bound late_push drain_return release_progress drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -2031,4 +2039,148 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the final failed mask comparison must use the preceding observed byte.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let rest=release(a,Tracked(current).*/let rest=Tracked(current);/' "$tmp/irc11/strong_upgrade.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_upgrade.rs" --verify-root --verify-function upgrade >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest@.n==roots.n)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed payload retain must release its provisional anchor.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/Ordering::Acquire/Ordering::Relaxed/g' "$tmp/irc11/strong_guard.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_guard.rs" --verify-root --verify-function acquire >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ThreadView::contains_trans(c.end,op.store_message_view,op.load_message_view)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: mutex acquisition must import the protected anchor state.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/unlock::<T>(lock,/d' "$tmp/irc11/strong_locked.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_locked.rs" --verify-root --verify-function locked_upgrade >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(g.stored.is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an upgrade must release its anchor guard before returning.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/unlock::<T>(lock,/d' "$tmp/irc11/strong_clear.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function clear >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(g.stored.is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: payload destruction requires the detached gate to be unlocked.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let ghost detached=view@;/a\    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_retire.rs" --verify-root --verify-function retire >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest.seen.contains(detached))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: weak observer retirement must inherit the payload release view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/view=view.join(callback);/d' "$tmp/irc11/strong_reenter.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_reenter.rs" --verify-root --verify-function join_callback >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(view@.contains(observed))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: anchor teardown must carry the nested callback publication.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/PCell::new(Some((p,saved)))/PCell::<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>::new(None)/' "$tmp/irc11/strong_initialize.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_initialize.rs" --verify-root --verify-function initialize >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(permit@.value().is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a fresh anchor must retain its physical payload credit.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/Ghost(0nat)/Ghost(1nat)/' "$tmp/irc11/strong_cycle.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_cycle.rs" --verify-root --verify-function cycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'retire(anchor,lock,Tracked(gate),Tracked(current)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the reentrant callback must use a surviving physical weak share.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/entry)),count)/entry)),1)/' "$tmp/irc11/strong_peer.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_peer.rs" --verify-root --verify-function drop_peer >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(removed.is_none())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: dropping an upgraded peer cannot detach a still-shared payload.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let final_roots=release(a,.*/let final_roots=Tracked(current);/' "$tmp/irc11/strong_excursion.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_excursion.rs" --verify-root --verify-function excursion >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'restored(&roots,&out.0@)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the peer must return its anchor share after releasing the payload.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/attempts-=1;/attempts-=0;/' "$tmp/irc11/strong_churn.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_churn.rs" --verify-root --verify-function churn >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'decreases not satisfied' "$tmp/log" ||
+       ! grep -Fq 'while attempts>0' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: every guarded upgrade attempt must advance the finite service loop.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let root = .*/let owner = $retain;/;t;s/let owner = .*/let root = $anchor;/' "$tmp/src/upgrade_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_upgrade.rs" --verify-root --verify-function upgrade >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'clone_saved(stored,Tracked(&current)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: upgrading a weak handle reserves the anchor before the payload.'
 fi

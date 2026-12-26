@@ -2309,3 +2309,124 @@ for at most one later comparison. A zero or sealed result cannot start
 a new reservation. Losing the final observed-byte link breaks the
 bound. This excludes infinite refreshed failure chains, without
 assuming the entire mask history has a final timestamp.
+
+### B181. Weak upgrade and provisional credit rollback
+
+[The upgrade client](../crates/verus-memory/irc11/strong_upgrade.rs)
+borrows the protected cell via a live weak share, reserves a secondary
+anchor share first, and only then attempts a payload clone. Success
+returns both newly owned credits. A failed payload retain uses the
+physical release path for its reservation, preserving both original
+counts and the observer's share. An empty protected cell denies upgrade
+without accessing payload storage. The proof takes a cell permit from
+the caller and covers one attempt, including saturation refusal. Rust
+mutex acquisition and panic cleanup remain separate obligations.
+
+### B182. Anchor exclusion and publication contract
+
+[The anchor gate](../crates/verus-memory/irc11/strong_guard.rs)
+provides a concrete weak-memory witness for exclusive acquisition and
+release. A free gate stores the protected PCell permission. An Acquire
+swap moves that permission to exactly one winner and imports the
+last publication. A busy observation gets no permission. A Release
+swap returns the matching permission and publishes its holder's view.
+The gate models the required mutex contract. The standard library
+mutex implementation, poisoning and admission fairness remain trusted.
+
+### B183. Locked physical upgrade
+
+[The guarded client](../crates/verus-memory/irc11/strong_locked.rs)
+derives the cell permit from a successful exclusive acquisition and
+returns it on every path. Success, loss of either provisional retain,
+and rejection after detachment all preserve the publication seen by
+the next lock holder. Omitting unlock fails verification. The proof
+starts at an available gate and makes no lock fairness assumption.
+
+### B184. Reentrant destruction after unlock
+
+[The final active release](../crates/verus-memory/irc11/strong_clear.rs)
+acquires the protected cell, debits its physical owner, confirms the
+remaining anchor credit and clears the slot before unlocking. The
+[destructor callback](../crates/verus-memory/irc11/strong_reenter.rs)
+then reacquires the gate via a live weak observer and confirms denial
+before payload storage is freed. Even starting with an empty callback
+view, the acquire imports the detachment. This covers normal return
+under the modeled lock and leaves panic cleanup to the Rust tests.
+
+### B185. Reclamation after the reentrant check
+
+[The retirement suffix](../crates/verus-memory/irc11/strong_retire.rs)
+selects an actual weak share for reentry. After payload destruction,
+the active root releases its physical anchor share. A finite service
+schedule accounts for every outstanding weak observer. The final
+releaser consumes the gate at its latest timestamp, recovers the
+empty protected cell and frees the anchor allocation. Its view
+contains both pools' contributions and the weak holders' views.
+This assumes eventual service for all surviving observers.
+
+### B186. Nested callback visibility
+
+[The reentrant client](../crates/verus-memory/irc11/strong_reenter.rs)
+now returns the observer's actual view from the callback and joins it
+with the releasing owner's view. The last weak release consequently
+imports the callback's publication as well as the detachment itself.
+Deleting the join fails verification.
+
+### B187. Creating the protected anchor
+
+[The initializer](../crates/verus-memory/irc11/strong_initialize.rs)
+allocates the payload and retains its saved share before creating the
+protected cell, anchor allocation and publication gate. A conservative
+failure of the initial retain returns the original input through
+deallocation in this client. Production retries a lost comparison.
+Successful construction establishes the exact one-root and two-payload
+credits needed by the guarded lifetime proof.
+
+### B188. Construction through weak teardown
+
+[The two-allocation cycle](../crates/verus-memory/irc11/strong_cycle.rs)
+starts with an arbitrary input and creates both pools and the protected
+cell. A successful downgrade supplies the exact weak observer used in
+the callback. After arbitrary finite loan and callback delays the
+client returns the original input and retires both allocations. A lost
+initial retain or downgrade also takes a physical cleanup path. The
+[no-observer case](../crates/verus-memory/irc11/strong_owner.rs)
+consumes the protected slot directly at the final anchor release.
+
+### B189. Dropping a temporary upgraded owner
+
+[The peer release client](../crates/verus-memory/irc11/strong_peer.rs)
+handles both a successful shared debit and a failed comparison followed
+by the guarded slow path. With one external owner still live, the
+Acquire count must keep the anchor's saved share attached. Forcing
+detachment at this point fails the proof.
+
+### B190. Guarded upgrade through both physical releases
+
+[The upgrade cycle](../crates/verus-memory/irc11/strong_excursion.rs)
+checks the actual payload reference after a successful upgrade. It
+then releases the temporary payload credit before the anchor credit.
+Both successful and failed attempts preserve allocation identity,
+counts, previous visibility contributions and the saved share.
+Omitting the second physical release fails verification.
+
+### B191. Repeated upgrades in the full lifetime
+
+[The finite upgrade loop](../crates/verus-memory/irc11/strong_churn.rs)
+now runs inside the constructor-to-teardown client. Each iteration
+preserves the original active root and weak observer, both pool
+identities, release contributions and the stored share. The count
+of successful upgrades is bounded by the supplied attempts. This
+covers arbitrary finite repetition of serialized physical paths.
+Interference inside a retain or release still uses separate history
+lemmas. The loop terminates independently of whether attempts succeed.
+
+### B192. Shared production upgrade order
+
+[Weak::upgrade](../crates/verus-memory/src/weak.rs) and its iRC11
+client now expand the [same branch and evaluation order](../crates/verus-memory/src/upgrade_steps.rs).
+The closed case skips both clones. The open case reserves the anchor
+first. A mutation that evaluates the payload retain first fails at
+the credit check. Rust Clippy, Ohm, all four weak tests under nextest
+and strict-provenance Tree Borrows Miri, and all twelve storage
+Loom tests passed.
