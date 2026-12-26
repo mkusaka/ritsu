@@ -133,6 +133,11 @@ fn observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
         out.0.is_some() ==> out.0==*old(slot) && final(slot).is_none(),
         out.0.is_none() ==> *old(slot)==*final(slot),
         out.0.is_some()==final(ticket).is_none(),
+        old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
+            && out.0.is_some()==!old(q)@.contains_key(old(ticket).unwrap()),
+        old(ticket).is_none() ==> final(q)@.dom()==if out.0.is_some(){
+            old(q)@.dom()
+        } else {old(q)@.dom().insert(*old(next))},
 {
     let prior=*ticket;
     proof {
@@ -169,6 +174,9 @@ fn drop_future<W>(q:&mut BTreeMap<u128,W>,reserved:&mut bool,ticket:&mut Option<
     ensures btree_map_wf(final(q)),final(ticket).is_none(),
         valid(final(q)@,live.remove(old(ticket).unwrap()),next,stored,*final(reserved)),
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
+        if out.0.is_some() {
+            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
+        } else {selected(old(q)@,final(q)@,out.1)},
 {
     let id=ticket.unwrap();
     proof {

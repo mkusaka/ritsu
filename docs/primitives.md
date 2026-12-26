@@ -1056,3 +1056,29 @@ of the retained payload and linear recovery of two distinct failures (18
 items with imports). [Miri tests](../crates/ritsu/tests/primitives.rs)
 exercise an outer panic during a broadcast and permit return, and a
 secondary callback whose panic payload panics when dropped.
+
+## FIFO service with live ownership rights
+
+The [ownership temporal client](../crates/verus-async/temporal/ownership.rs)
+uses the same lock return, poll and cancellation clients that establish
+the Mutex and Semaphore ownership invariants. A queued target's position
+counts strictly earlier physical keys. An absent live key means a
+reserved grant. Polling the reserved owner consumes the grant.
+Cancelling any other selected owner immediately forwards service while
+the target is queued. A pending cancellation can remove a predecessor
+or leave the rank unchanged. Arrivals and waker refresh cannot increase
+the rank. The client's 90 verified items include imports. Counting the
+target as its own predecessor fails the rank proof.
+
+The [Notify client](../crates/ritsu/proofs/notify.rs) separately tracks
+published, consumed and merged counts. Outstanding rights absent from
+the physical queue count as reserved signals. With stored credit,
+these four categories account for all publications. A redirected grant
+can merge only with an existing stored signal. The same accounting
+covers initially raised auto-reset events and nonblocking consumption.
+
+Weak fairness requires service while the target waits and eventual
+repoll of a selected live target. FIFO order cannot force a holder to
+release or another task to publish a signal. The proofs still require
+a trace of correctly synchronized calls, unique ticket ownership, no
+counter exhaustion and eventual callback delivery.

@@ -128,6 +128,11 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
         balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
             *final(free),if out.0 { held+1 } else {held},cap),
+        old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
+            && out.0==!old(q)@.contains_key(old(ticket).unwrap()),
+        old(ticket).is_none() ==> final(q)@.dom()==if out.0{
+            old(q)@.dom()
+        } else {old(q)@.dom().insert(*old(next))},
 {
     assert(fresh(q@,*next));
     let prior=*ticket;
@@ -162,6 +167,7 @@ fn release_owned<W>(q:&mut BTreeMap<u128,W>, free:&mut usize, next:u128, cap:usi
     Ghost(live):Ghost<Set<u128>>, Ghost(held):Ghost<nat>)->(wake:Option<(u128,W)>)
     requires btree_map_wf(old(q)),balanced(old(q)@,live,next,*old(free),held,cap),held>0,
     ensures btree_map_wf(final(q)),balanced(final(q)@,live,next,*final(free),(held-1) as nat,cap),
+        given(old(q)@,*old(free),final(q)@,*final(free),wake,false),
 {
     proof { vstd::set_lib::lemma_len_subset(q@.dom(),live); }
     let wake=give(q,free,false);
@@ -175,7 +181,10 @@ fn drop_credit<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut usi
         old(ticket).is_some(),live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),final(ticket).is_none(),
         balanced(final(q)@,live.remove(old(ticket).unwrap()),next,*final(free),held,cap),
-        out.0.is_some() ==> out.1.is_none(),
+        out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
+        if out.0.is_some() {
+            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
+        } else {given(old(q)@,*old(free),final(q)@,*final(free),out.1,false)},
 {
     let id=ticket.unwrap();
     proof {
@@ -224,7 +233,8 @@ proof fn one_signal<W>(q:Map<u128,W>,free:usize,after:Map<u128,W>,available:usiz
 
 fn signal<W>(q:&mut BTreeMap<u128,W>,free:&mut usize)->(wake:Option<(u128,W)>)
     requires btree_map_wf(old(q)),notified(old(q)@,*old(free)),
-    ensures notified(final(q)@,*final(free)),wake.is_some()==!old(q)@.is_empty(),
+    ensures btree_map_wf(final(q)),notified(final(q)@,*final(free)),wake.is_some()==!old(q)@.is_empty(),
+        given(old(q)@,*old(free),final(q)@,*final(free),wake,true),
 {
     let wake=give(q,free,true);
     proof { one_signal(old(q)@,*old(free),q@,*free,wake); }
@@ -234,9 +244,13 @@ fn signal<W>(q:&mut BTreeMap<u128,W>,free:&mut usize)->(wake:Option<(u128,W)>)
 fn cancel_signal<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut usize)
     -> (out:(Option<W>,Option<(u128,W)>))
     requires btree_map_wf(old(q)),notified(old(q)@,*old(free)),old(ticket).is_some(),
-    ensures notified(final(q)@,*final(free)),final(ticket).is_none(),
+    ensures btree_map_wf(final(q)),notified(final(q)@,*final(free)),final(ticket).is_none(),
         out.0.is_some() ==> out.1.is_none() && *final(free)==*old(free),
         out.0.is_none() ==> out.1.is_some()==!old(q)@.is_empty(),
+        out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
+        if out.0.is_some() {
+            final(q)@==old(q)@.remove(old(ticket).unwrap())
+        } else {given(old(q)@,*old(free),final(q)@,*final(free),out.1,true)},
 {
     let id=ticket.unwrap();
     let out=cancel_credit(q,ticket,free,true);
