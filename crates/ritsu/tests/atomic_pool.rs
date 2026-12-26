@@ -1,5 +1,7 @@
 #![cfg(target_has_atomic = "64")]
-use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
+#[path = "support/backends.rs"]
+mod backends;
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
 use std::{
     future::pending,
     sync::{
@@ -11,11 +13,7 @@ use std::{
 
 #[test]
 fn partial_final_lane_preserves_capacity_and_owner_order() {
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         assert!(start(0, 3).is_err());
         assert!(start(2, 0).is_err());
         let rt = start(1, 17).unwrap();
@@ -76,11 +74,7 @@ impl Drop for Probe {
 
 #[test]
 fn racing_submit_close_and_steal_destroy_every_payload_once() {
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         let rt = start(3, 9).unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(Barrier::new(5));
@@ -122,11 +116,7 @@ fn racing_submit_close_and_steal_destroy_every_payload_once() {
 
 #[test]
 fn concurrent_producers_reuse_every_lane_under_contention() {
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         let rt = start(4, 15).unwrap();
         let n = if cfg!(miri) { 2 } else { 64 };
         thread::scope(|scope| {
@@ -156,11 +146,7 @@ fn concurrent_producers_reuse_every_lane_under_contention() {
 
 #[test]
 fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         use std::{
             future::poll_fn,
             sync::mpsc,
@@ -248,11 +234,7 @@ fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
 
 #[test]
 fn movable_publication_skips_a_saturated_thief() {
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         use std::{sync::mpsc, time::Duration};
         let rt = start(3, 2).unwrap();
         let pool = rt.spawner();
@@ -306,11 +288,7 @@ fn movable_publication_skips_a_saturated_thief() {
 fn sustained_local_admission_leaves_a_turn_for_a_blocked_peer() {
     use std::{sync::mpsc, time::Duration};
     let limit = Duration::from_secs(5);
-    for start in [
-        Runtime::with_atomic_stealing,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::atomic, backends::slots, backends::embedded] {
         let rt = start(2, 128).unwrap();
         let ex = LocalExecutor::new();
         let pool = rt.spawner();

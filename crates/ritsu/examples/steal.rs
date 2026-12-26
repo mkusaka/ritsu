@@ -1,4 +1,6 @@
 //! Compare identical skewed submissions with fixed and movable placement.
+#[path = "../tests/support/backends.rs"]
+mod backends;
 use ritsu::{LocalExecutor, Runtime};
 use std::hint::black_box;
 use std::time::Instant;
@@ -37,7 +39,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--tickets") {
         compare(
             Runtime::with_work_stealing(2, WIDTH).unwrap(),
-            Runtime::with_ticket_stealing(2, WIDTH).unwrap(),
+            backends::ticket(2, WIDTH).unwrap(),
             "sample,stealing_ns,tickets_ns",
         );
         return;

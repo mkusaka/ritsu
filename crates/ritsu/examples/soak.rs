@@ -1,4 +1,6 @@
 //! Bounded soak across worker admission, file completion and group cancellation.
+#[path = "../tests/support/backends.rs"]
+mod backends;
 use ritsu::{
     files::{Driver, Policy},
     io::{sleep, timeout},
@@ -199,10 +201,10 @@ fn main() -> io::Result<()> {
         {
             if atomic {
                 println!("scheduler=atomic-stealing");
-                Runtime::with_atomic_stealing(4, WIDTH)?
+                backends::atomic(4, WIDTH)?
             } else {
                 println!("scheduler=ticket-stealing");
-                Runtime::with_ticket_stealing(4, WIDTH)?
+                backends::ticket(4, WIDTH)?
             }
         }
         #[cfg(not(target_has_atomic = "64"))]

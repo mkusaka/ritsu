@@ -1,9 +1,9 @@
 # Atomic transfer slots
 
-Use `Runtime::with_atomic_slots(workers, capacity)` for the experimental
+Use `ExperimentalBackend::AtomicSlots` for the experimental
 inline admission cells. Existing constructors retain their storage policy.
 The new backend shares atomic lane words, lease masks and the ticket
-executor with `with_atomic_stealing`. It replaces the individual admission
+executor with `ExperimentalBackend::Atomic`. It replaces the individual admission
 seat's mutex with a checked in-place transfer. The future body and result
 still have their own synchronization.
 

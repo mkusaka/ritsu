@@ -1,12 +1,17 @@
 # Ticket workers with work stealing
 
-On targets with 64-bit atomics, opt in at construction. The other two
-constructors keep their previous scheduling backends.
+On targets with 64-bit atomics, opt in through the builder.
 
 ```rust
-use ritsu::{LocalExecutor, Runtime};
+use ritsu::{runtime::ExperimentalBackend, LocalExecutor, Runtime};
 
-let pool = Runtime::with_ticket_stealing(4, 64).unwrap();
+let pool = Runtime::builder()
+    .workers(4)
+    .capacity(64)
+    .work_stealing(true)
+    .experimental_backend(ExperimentalBackend::Ticket)
+    .build()
+    .unwrap();
 let task = pool.spawner().spawn_preferred(0, async { 42 }).unwrap();
 assert_eq!(LocalExecutor::new().run_until(task), Ok(42));
 pool.shutdown();

@@ -862,7 +862,12 @@ mod tests {
     #[test]
     fn a_missing_hint_under_continuous_ticks_cannot_hide_admission() {
         use std::{future::poll_fn, sync::mpsc, task::Poll, time::Duration};
-        let rt = crate::Runtime::with_atomic_slots(1, 1024).unwrap();
+        let rt = crate::Runtime::builder()
+            .workers(1)
+            .capacity(1024)
+            .experimental_backend(crate::runtime::ExperimentalBackend::AtomicSlots)
+            .build()
+            .unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let ticks = count.clone();
         let (started, wait) = mpsc::channel();

@@ -1,5 +1,7 @@
 //! Release an in-flight poll after close. Count cancelled, unstarted tasks.
-use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
 use std::{
     sync::mpsc,
     thread,
@@ -12,9 +14,9 @@ fn main() {
         for atomic in [false, true] {
             for round in 0..=8 {
                 let runtime = if atomic {
-                    Runtime::with_atomic_slots(1, capacity)
+                    backends::slots(1, capacity)
                 } else {
-                    Runtime::with_atomic_stealing(1, capacity)
+                    backends::atomic(1, capacity)
                 }
                 .unwrap();
                 let engine = if atomic { "slots" } else { "legacy" };

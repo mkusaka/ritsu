@@ -152,6 +152,8 @@ impl AbortHandle {
         Weak::ptr_eq(self.0.as_ref().unwrap(), other.0.as_ref().unwrap())
     }
 
+    /// Request cancellation on the owner. This does nothing once the task has
+    /// finished. A poll already in progress may still complete.
     pub fn abort(&self) {
         if let Some(shared) = self.0.as_ref().and_then(Weak::upgrade) {
             shared.request();
@@ -320,6 +322,18 @@ impl<T> Handle<T, Waker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_has_atomic = "64")]
+    fn embedded(workers: usize, capacity: usize, limit: usize) -> io::Result<Runtime> {
+        Runtime::builder()
+            .workers(workers)
+            .capacity(capacity)
+            .work_stealing(true)
+            .experimental_backend(ExperimentalBackend::Embedded)
+            .max_embedded_size(limit)
+            .build()
+    }
+
     #[test]
     fn worker_reuses_then_replaces_and_retires_its_route() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -372,7 +386,7 @@ mod tests {
     fn embedded_wakes_release_the_last_strong_reference_after_shutdown() {
         use std::{future::poll_fn, sync::mpsc, time::Duration};
         for action in 0..4 {
-            let runtime = Runtime::with_embedded_wakes(1, 1).unwrap();
+            let runtime = embedded(1, 1, usize::MAX).unwrap();
             let marker = Arc::new(());
             let guard = marker.clone();
             let (send, wait) = mpsc::channel();
@@ -436,7 +450,7 @@ mod tests {
         use std::future::poll_fn;
 
         for copies in [1, 2, 31] {
-            let runtime = Runtime::with_embedded_wakes(1, 1).unwrap();
+            let runtime = embedded(1, 1, usize::MAX).unwrap();
             let marker = Arc::new(());
             let guard = marker.clone();
             let task = runtime
@@ -476,7 +490,7 @@ mod tests {
     fn bounded_wakes_choose_per_payload_and_result_after_stealing() {
         use std::{future::poll_fn, sync::mpsc, time::Duration};
         for limit in [0, 512, usize::MAX] {
-            let rt = Runtime::with_bounded_wakes(2, 4, limit).unwrap();
+            let rt = embedded(2, 4, limit).unwrap();
             let spawner = rt.spawner();
             let ex = LocalExecutor::new();
             let (send, ready) = mpsc::channel();

@@ -1,4 +1,6 @@
 #![cfg(target_has_atomic = "64")]
+#[path = "support/backends.rs"]
+mod backends;
 use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     cell::Cell,
@@ -50,11 +52,7 @@ impl Drop for Pinned {
 
 #[test]
 fn stolen_pinned_send_only_payload_survives_remote_wake_and_abort() {
-    for start in [
-        Runtime::with_inline_tasks,
-        Runtime::with_atomic_slots,
-        Runtime::with_embedded_wakes,
-    ] {
+    for start in [backends::inline, backends::slots, backends::embedded] {
         for abort in [false, true] {
             let rt = start(2, 2).unwrap();
             let pool = rt.spawner();
@@ -117,7 +115,7 @@ impl Drop for Probe {
 
 #[test]
 fn never_started_and_withdrawn_release_once_without_polling() {
-    let rt = Runtime::with_inline_tasks(1, 2).unwrap();
+    let rt = backends::inline(1, 2).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -172,7 +170,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
             Poll::Ready(7)
         }
     }
-    let rt = Runtime::with_inline_tasks(1, 1).unwrap();
+    let rt = backends::inline(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let task = rt.spawn(async { panic!("poll failed") }).unwrap();
     assert!(ex.run_until(task).unwrap_err().is_panic());
@@ -183,7 +181,7 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
 
 #[test]
 fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
-    let rt = Runtime::with_inline_tasks(1, 1).unwrap();
+    let rt = backends::inline(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let (unlock, gate) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -212,12 +210,12 @@ fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
     use std::sync::Barrier;
     for (start, compact) in [
         (
-            Runtime::with_inline_tasks as fn(usize, usize) -> std::io::Result<Runtime>,
+            backends::inline as fn(usize, usize) -> std::io::Result<Runtime>,
             false,
         ),
-        (Runtime::with_atomic_stealing, false),
-        (Runtime::with_inline_tasks, true),
-        (Runtime::with_atomic_stealing, true),
+        (backends::atomic, false),
+        (backends::inline, true),
+        (backends::atomic, true),
     ] {
         let rt = start(1, 1).unwrap();
         let count = Arc::new(AtomicUsize::new(0));

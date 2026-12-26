@@ -1,5 +1,7 @@
 //! Active subsets selected after admission, initial steals and first poll.
 #![forbid(unsafe_code)]
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
 use ritsu::{coop, oneshot, LocalExecutor, Runtime};
 use std::{
     future::{poll_fn, Future},
@@ -36,7 +38,7 @@ fn sample(label: &str, round: usize, first: usize, work: usize) {
     let rt = match label {
         "steal" => Runtime::with_work_stealing(2, SLOTS),
         #[cfg(target_has_atomic = "64")]
-        "slots" => Runtime::with_atomic_slots(2, SLOTS),
+        "slots" => backends::slots(2, SLOTS),
         _ => unreachable!(),
     }
     .unwrap();

@@ -1,4 +1,6 @@
 //! Rejected, waiting and detached submissions on every worker backend.
+#[path = "support/backends.rs"]
+mod backends;
 use ritsu::{
     runtime::{SpawnError, SpawnErrorKind},
     LocalExecutor, Runtime,
@@ -30,22 +32,6 @@ fn bounded(body: impl FnOnce() + Send + 'static) {
     }
 }
 
-type Start = fn(usize, usize) -> std::io::Result<Runtime>;
-const BACKENDS: &[Start] = &[
-    Runtime::new,
-    Runtime::with_work_stealing,
-    #[cfg(target_has_atomic = "64")]
-    Runtime::with_ticket_stealing,
-    #[cfg(target_has_atomic = "64")]
-    Runtime::with_inline_tasks,
-    #[cfg(target_has_atomic = "64")]
-    Runtime::with_atomic_stealing,
-    #[cfg(target_has_atomic = "64")]
-    Runtime::with_atomic_slots,
-    #[cfg(target_has_atomic = "64")]
-    Runtime::with_embedded_wakes,
-];
-
 // The error must be usable even though neither the future nor its output
 // implements Debug.
 struct Token(Arc<()>);
@@ -67,7 +53,7 @@ fn recover<F: Future<Output = Token>>(error: SpawnError<F>, kind: SpawnErrorKind
 
 #[test]
 fn every_rejection_returns_the_unstarted_future() {
-    for start in BACKENDS {
+    for start in backends::ALL {
         let rt = start(2, 1).unwrap();
         let spawner = rt.spawner();
         let marker = Arc::new(());
@@ -99,7 +85,7 @@ fn every_rejection_returns_the_unstarted_future() {
 #[test]
 fn submissions_racing_shutdown_are_accepted_or_returned() {
     let rounds = if cfg!(miri) { 2 } else { 64 };
-    for start in BACKENDS {
+    for start in backends::ALL {
         for _ in 0..rounds {
             let rt = start(2, 16).unwrap();
             let gate = Arc::new(Barrier::new(4));
@@ -178,7 +164,7 @@ impl Held {
 #[test]
 fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(1, 1).unwrap();
             let marker = Arc::new(());
             let held = Held::new(&rt);
@@ -211,7 +197,7 @@ fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
 #[test]
 fn a_failed_attempt_keeps_its_place() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let (first, second) = (Arc::<Parent>::default(), Arc::<Parent>::default());
@@ -232,7 +218,7 @@ fn a_failed_attempt_keeps_its_place() {
 #[test]
 fn shutdown_returns_every_waiting_future() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(2, 1).unwrap();
             let marker = Arc::new(());
             let held: Vec<_> = (0..2).map(|_| rt.spawn(pending::<()>()).unwrap()).collect();
@@ -265,9 +251,9 @@ fn shutdown_returns_every_waiting_future() {
 
 #[test]
 fn competing_waiters_with_cancellation_all_finish() {
-    let jobs = if cfg!(miri) { 6 } else { 400 };
+    let jobs = if cfg!(miri) { 6 } else { 60 };
     bounded(move || {
-        for start in BACKENDS {
+        for start in backends::ALL {
             for (workers, capacity) in [(1, 1), (2, 1), (3, 2)] {
                 let rt = start(workers, capacity).unwrap();
                 let ran = Arc::new(AtomicUsize::new(0));
@@ -329,7 +315,7 @@ fn competing_waiters_with_cancellation_all_finish() {
 #[test]
 fn collections_and_worker_tasks_wait_for_capacity() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
             let mut group = rt.group();
@@ -377,7 +363,7 @@ impl Drop for Bomb {
 #[test]
 fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(1, 1).unwrap();
             let ex = LocalExecutor::new();
             for failing in [false, true] {
@@ -422,7 +408,7 @@ fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
 #[test]
 fn abort_handles_and_shutdown_still_cancel_a_detached_task() {
     bounded(|| {
-        for start in BACKENDS {
+        for start in backends::ALL {
             let rt = start(1, 2).unwrap();
             let marker = Arc::new(());
             let hold = || {

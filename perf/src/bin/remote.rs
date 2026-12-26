@@ -1,4 +1,6 @@
 //! Measure admission while a single worker is stalled before it can install jobs.
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
 use ritsu::{runtime::AbortHandle, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -13,17 +15,9 @@ const N: usize = 256;
 
 fn main() {
     println!("backend,round,phase,tasks,allocations,bytes,ns");
-    run(
-        "separate",
-        Runtime::with_ticket_stealing(1, N + 1).unwrap(),
-        2,
-    );
-    run("inline", Runtime::with_inline_tasks(1, N + 1).unwrap(), 1);
-    run(
-        "atomic",
-        Runtime::with_atomic_stealing(1, N + 1).unwrap(),
-        1,
-    );
+    run("separate", backends::ticket(1, N + 1).unwrap(), 2);
+    run("inline", backends::inline(1, N + 1).unwrap(), 1);
+    run("atomic", backends::atomic(1, N + 1).unwrap(), 1);
 }
 fn run(backend: &str, rt: Runtime, expected: usize) {
     let local = LocalExecutor::new();

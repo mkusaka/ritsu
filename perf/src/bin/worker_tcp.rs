@@ -1,5 +1,7 @@
 //! Eight-byte loopback ping-pong with fixed endpoints and reactor controls.
 #![forbid(unsafe_code)]
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
 use ritsu::io::{Listener, Stream};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, io, net::SocketAddr, thread, time::Instant};
@@ -170,8 +172,8 @@ fn sample(round: usize, label: &'static str) {
     }
     let rt = match label {
         "fixed-native" => ritsu::Runtime::new(2, 8),
-        "atomic-native" => ritsu::Runtime::with_atomic_slots(2, 8),
-        "embedded-native" => ritsu::Runtime::with_embedded_wakes(2, 8),
+        "atomic-native" => backends::slots(2, 8),
+        "embedded-native" => backends::embedded(2, 8),
         _ => unreachable!(),
     }
     .unwrap();

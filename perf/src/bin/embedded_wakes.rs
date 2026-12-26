@@ -1,6 +1,8 @@
 //! Count submission through owner poll and result collection, excluding
 //! startup. The reuse mode drops each cloned waker before returning Ready.
-use ritsu::{LocalExecutor, Runtime};
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
+use ritsu::LocalExecutor;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,
@@ -19,9 +21,9 @@ fn sample<const SIZE: usize, const OUT: usize, const RETAIN: bool>(
     sweep: bool,
 ) {
     let (layout, rt) = match limit {
-        0 => ("separate", Runtime::with_atomic_slots(1, N)),
-        usize::MAX => ("embedded", Runtime::with_embedded_wakes(1, N)),
-        _ => ("bounded", Runtime::with_bounded_wakes(1, N, limit)),
+        0 => ("separate", backends::slots(1, N)),
+        usize::MAX => ("embedded", backends::embedded(1, N)),
+        _ => ("bounded", backends::bounded(1, N, limit)),
     };
     let rt = rt.unwrap();
     let ex = LocalExecutor::new();

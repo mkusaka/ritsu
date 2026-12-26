@@ -7,9 +7,9 @@ states the cancellation behavior of each operation.
 
 | Tokio | Ritsu |
 | --- | --- |
-| `Runtime::block_on` | `LocalExecutor::new().run_until(future)` |
-| `#[tokio::main]`, `#[tokio::test]` | `#[ritsu::main]`, `#[ritsu::test]` with the `macros` feature. They use a `LocalExecutor` |
-| `tokio::spawn` | `Runtime::spawn`, or a cloned `Spawner` inside tasks |
+| `Runtime::block_on` | `Runtime::block_on`, or `LocalExecutor::new().run_until(future)` without workers |
+| `#[tokio::main]`, `#[tokio::test]` | `#[ritsu::main]`, `#[ritsu::test]` with the `macros` feature. They use a `LocalExecutor`. `#[ritsu::main(workers = N)]` starts a `Runtime` |
+| `tokio::spawn` | `Runtime::spawn`, or `Spawner::current` inside tasks |
 | `spawn_local`, `LocalSet` | `LocalExecutor::spawn_local` |
 | `JoinSet` | `Runtime::join_set`, or `Runtime::group` for submission order |
 | `spawn_blocking` | `blocking::Pool` |
@@ -36,7 +36,7 @@ fn main() -> std::io::Result<()> {
         let parent = spawner.clone();
         let task = spawner
             .spawn(async move {
-                // Nested tasks need a spawner too.
+                // Spawner::current() would also find this runtime.
                 let child = parent.spawn(async { 40 }).unwrap();
                 child.await.unwrap() + 2
             })
@@ -50,12 +50,13 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-- **Spawning can fail.** Each worker has a fixed capacity, and spawning does not
-  wait for room. Handle the error or bound your own concurrency.
-- Awaiting a handle returns a `Result`. It is an error if the task was cancelled
-  or did not finish normally.
-- `Runtime::new` keeps a task on the worker it was assigned to. The other
-  constructors are experiments with work stealing and storage. Start with `new`.
+- **Spawning can fail.** Each worker has a fixed capacity, and `spawn` does not
+  wait for room. The error returns your future. `spawn_wait` waits instead.
+- Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
+  panic from cancellation.
+- `Runtime::new` keeps a task on the worker it was assigned to.
+  `Runtime::builder` offers work stealing and other
+  [options](runtime.md#configuration).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
   workers. It blocks the thread, and a task that never yields blocks it forever.
 
@@ -67,9 +68,9 @@ cancellation at once. A poll that is already running can still finish.
 
 - Keep the handle, or put the task in a `join_set()` or `group()`. Dropping either
   collection cancels its tasks.
-- A handle from `Runtime::spawn` has no `detach`. A handle from
-  `LocalExecutor::spawn_local` does, but the task only runs while the executor is
-  being driven.
+- Call `detach` to let the task continue without a handle. Shutdown still cancels
+  it. A task from `LocalExecutor::spawn_local` can detach too, but it only runs
+  while the executor is being driven.
 - To ask a task to clean up, share a `sync::CancellationToken` and keep awaiting
   the handle.
 

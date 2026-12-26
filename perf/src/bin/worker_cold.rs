@@ -1,7 +1,9 @@
 //! End-to-end allocator counts through worker creation, a first task
 //! per worker, validated joins and shutdown. No running threads remain
 //! from previous samples.
-use ritsu::{LocalExecutor, Runtime};
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
+use ritsu::LocalExecutor;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::alloc::System;
 #[global_allocator]
@@ -12,11 +14,8 @@ fn main() {
         for capacity in [1, 64, 1024] {
             for round in 0..=6 {
                 for (kind, build) in [
-                    (
-                        "atomic",
-                        Runtime::with_atomic_stealing as fn(usize, usize) -> _,
-                    ),
-                    ("inline", Runtime::with_inline_tasks),
+                    ("atomic", backends::atomic as fn(usize, usize) -> _),
+                    ("inline", backends::inline),
                 ] {
                     let sample = Region::new(GLOBAL);
                     {

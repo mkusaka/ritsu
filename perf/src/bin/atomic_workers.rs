@@ -1,5 +1,7 @@
 //! Joined ready-task latency for equal admission limits. One controller
 //! submits either round-robin jobs or movable work at the same inbox.
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
 use ritsu::{runtime::SpawnErrorKind, LocalExecutor, Runtime};
 use std::{hint::black_box, time::Instant};
 
@@ -51,12 +53,9 @@ fn main() {
             }
             for round in 0..=9 {
                 let mut variants = [
-                    (
-                        "inline",
-                        Runtime::with_inline_tasks as fn(usize, usize) -> _,
-                    ),
-                    ("atomic", Runtime::with_atomic_stealing),
-                    ("slots", Runtime::with_atomic_slots),
+                    ("inline", backends::inline as fn(usize, usize) -> _),
+                    ("atomic", backends::atomic),
+                    ("slots", backends::slots),
                 ];
                 variants.rotate_left(round % 3);
                 for (name, build) in variants {

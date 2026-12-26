@@ -1,4 +1,6 @@
 //! Force transfer before the first poll and control the terminal poll from the test.
+#[path = "support/backends.rs"]
+mod backends;
 use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::pending,
@@ -28,11 +30,11 @@ fn stolen_poll(finish: Finish) {
     for start in [
         Runtime::with_work_stealing,
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_atomic_stealing,
+        backends::atomic,
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_atomic_slots,
+        backends::slots,
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_embedded_wakes,
+        backends::embedded,
     ] {
         controlled_transfer(start(2, 2).unwrap(), finish);
     }
@@ -161,15 +163,15 @@ mod isolation {
             Runtime::new,
             Runtime::with_work_stealing,
             #[cfg(target_has_atomic = "64")]
-            Runtime::with_ticket_stealing,
+            backends::ticket,
             #[cfg(target_has_atomic = "64")]
-            Runtime::with_inline_tasks,
+            backends::inline,
             #[cfg(target_has_atomic = "64")]
-            Runtime::with_atomic_stealing,
+            backends::atomic,
             #[cfg(target_has_atomic = "64")]
-            Runtime::with_atomic_slots,
+            backends::slots,
             #[cfg(target_has_atomic = "64")]
-            Runtime::with_embedded_wakes,
+            backends::embedded,
         ] {
             let rt = start(1, capacity).unwrap();
             test(&rt);

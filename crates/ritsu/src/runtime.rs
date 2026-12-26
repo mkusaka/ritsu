@@ -1,10 +1,14 @@
 //! Fixed-owner workers with bounded admission and cooperative shutdown.
 
 use crate::LocalExecutor;
+mod builder;
+mod context;
 mod join_error;
 mod reply;
 mod spawn_error;
 mod vacancy;
+pub use builder::{ExperimentalBackend, RuntimeBuilder};
+pub use context::NoRuntime;
 pub use join_error::JoinError;
 use join_error::Payload;
 pub use reply::AbortHandle;
@@ -13,7 +17,7 @@ pub use spawn_error::{SpawnError, SpawnErrorKind};
 use vacancy::{Ticket, Vacancy};
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 ///
-/// Use [`detach`](RemoteTask::detach) to leave the task running instead.
+/// Call `detach` to leave the task running instead.
 ///
 /// Awaiting it returns the value or a [`JoinError`]. A panic in the task
 /// never reaches the awaiting thread unless the caller resumes it.
@@ -281,6 +285,7 @@ struct Directory {
 pub struct Spawner {
     shards: Arc<[Shard]>,
     cursor: Arc<AtomicUsize>,
+    stealing: bool,
     #[cfg(target_has_atomic = "64")]
     inline: bool,
     #[cfg(target_has_atomic = "64")]
@@ -298,12 +303,43 @@ impl Spawner {
         }
         self.shards.len()
     }
-    fn allows_stealing(&self) -> bool {
-        #[cfg(target_has_atomic = "64")]
-        if self.atomic.is_some() {
-            return true;
+
+    /// Find the runtime that owns the current thread.
+    ///
+    /// Works in tasks on its workers, including their destructors, and in
+    /// the future driven by [`Runtime::block_on`]. A task that blocks on
+    /// another runtime sees that one until the call returns.
+    ///
+    /// # Errors
+    /// Fails on every other thread, including blocking pool threads and a
+    /// standalone [`LocalExecutor`].
+    ///
+    /// ```
+    /// use ritsu::runtime::{Runtime, Spawner};
+    ///
+    /// let runtime = Runtime::new(2, 8).unwrap();
+    /// let task = runtime.spawn(async {
+    ///     let child = Spawner::current().unwrap().spawn(async { 42 });
+    ///     child.unwrap().await.unwrap()
+    /// });
+    /// assert_eq!(runtime.block_on(task.unwrap()), Ok(42));
+    /// assert!(Spawner::current().is_err());
+    /// ```
+    pub fn current() -> Result<Self, NoRuntime> {
+        context::current()
+    }
+
+    /// Create a collection of owned children, joined as they finish.
+    pub fn join_set<T>(&self) -> JoinSet<T> {
+        JoinSet::new(self.clone())
+    }
+
+    /// Create a cancellation group of owned children with a common output type.
+    pub fn group<T>(&self) -> TaskGroup<T> {
+        TaskGroup {
+            spawner: self.clone(),
+            children: VecDeque::new(),
         }
-        self.directory.is_some()
     }
 
     /// Try each worker once, starting at a rotating index.
@@ -327,11 +363,7 @@ impl Spawner {
     {
         let workers = self.worker_count();
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % workers;
-        self.submit(
-            (start..workers).chain(0..start),
-            future,
-            self.allows_stealing(),
-        )
+        self.submit((start..workers).chain(0..start), future, self.stealing)
     }
 
     /// Wait for capacity on any worker, then submit as [`Self::spawn`] does.
@@ -424,7 +456,7 @@ impl Spawner {
         if worker >= self.worker_count() {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
-        self.submit(std::iter::once(worker), future, self.allows_stealing())
+        self.submit(std::iter::once(worker), future, self.stealing)
     }
 
     fn submit<F, O: Observer>(
@@ -650,22 +682,6 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
     }));
 }
 
-#[derive(Clone, Copy)]
-enum Backend {
-    Fixed,
-    Stealing,
-    #[cfg(target_has_atomic = "64")]
-    TicketStealing,
-    #[cfg(target_has_atomic = "64")]
-    Inline,
-    #[cfg(target_has_atomic = "64")]
-    Atomic,
-    #[cfg(target_has_atomic = "64")]
-    AtomicSlots,
-    #[cfg(target_has_atomic = "64")]
-    Embedded(usize),
-}
-
 /// A fixed set of worker threads. Started tasks stay on their owner.
 pub struct Runtime {
     spawner: Spawner,
@@ -673,92 +689,55 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Start workers with a positive per-worker limit on outstanding tasks.
+    /// Start fixed-owner workers with a positive per-worker limit on
+    /// outstanding tasks. See [`Self::builder`] for other options.
     pub fn new(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::Fixed)
+        Self::builder()
+            .workers(workers)
+            .capacity(capacity_per_worker)
+            .build()
     }
 
     /// Enable stealing of unstarted jobs except those pinned by Spawner::spawn_on.
     pub fn with_work_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::Stealing)
+        Self::builder()
+            .workers(workers)
+            .capacity(capacity_per_worker)
+            .work_stealing(true)
+            .build()
     }
 
-    /// Steal unstarted jobs, then drive each claimed job on its owner with
-    /// lock-free ticket queues. Admission, steals and results still use locks.
-    /// Preallocates capacity_per_worker task slots on each worker.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_ticket_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::TicketStealing)
+    /// Configure a runtime. Same as [`RuntimeBuilder::new`].
+    pub fn builder() -> RuntimeBuilder {
+        RuntimeBuilder::new()
     }
 
-    /// Ticket workers with coallocated remote future, control and result.
-    /// A join or weak abort handle may retain storage for the entire allocation.
-    /// The worker still destroys the future before waking the joiner.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_inline_tasks(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::Inline)
-    }
-
-    /// Inline tasks with bounded atomic admission lanes and atomic steals.
-    /// The owner takes the oldest job per lane and rotates across lanes.
-    /// In-flight reservations, including attempted steals, count toward capacity.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_atomic_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::Atomic)
-    }
-
-    /// As with_atomic_stealing, with an inline SC transfer cell per
-    /// admission seat. Result and private future access still use locks.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_atomic_slots(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::AtomicSlots)
-    }
-
-    /// Atomic slots with one allocation for the remote task, join state
-    /// and wake route. Escaped wakers retain the entire empty task storage
-    /// after retirement. Prefer separate signals for large futures whose
-    /// wakers may outlive their joins.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_embedded_wakes(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::with_bounded_wakes(workers, capacity_per_worker, usize::MAX)
-    }
-
-    /// Use embedded wakes when the combined task storage (including
-    /// result, control and signal, excluding Arc header and heap data)
-    /// fits the given size. Larger tasks use a separate wake signal.
-    /// Zero disables embedding. The limit applies to each task individually.
-    #[cfg(target_has_atomic = "64")]
-    pub fn with_bounded_wakes(
-        workers: usize,
-        capacity_per_worker: usize,
-        max_task_bytes: usize,
-    ) -> io::Result<Self> {
-        Self::start(
+    fn start(config: RuntimeBuilder) -> io::Result<Self> {
+        use ExperimentalBackend as Backend;
+        let RuntimeBuilder {
             workers,
-            capacity_per_worker,
-            Backend::Embedded(max_task_bytes),
-        )
-    }
-
-    fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
-        let stealing = !matches!(backend, Backend::Fixed);
-        if workers == 0 || capacity_per_worker == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "zero workers or capacity",
-            ));
-        }
+            capacity,
+            stealing,
+            backend,
+            ..
+        } = config;
         // Atomic workers own their own admission table. Do not also
-        // allocate a legacy mutex inbox and discovery bitmap per worker.
-        let legacy = match backend {
-            #[cfg(target_has_atomic = "64")]
-            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_) => 0,
-            _ => workers,
-        };
+        // allocate a mutex inbox and discovery bitmap per worker.
+        #[cfg(target_has_atomic = "64")]
+        let atomic = matches!(
+            backend,
+            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded
+        );
+        #[cfg(not(target_has_atomic = "64"))]
+        let atomic = false;
+        let shards = if atomic { 0 } else { workers };
+        // Ticket workers always use the directory. Without stealing no job
+        // is movable, so they never find one.
+        let directory = !atomic && (stealing || backend != Backend::Mutex);
         let vacancy = Arc::<Vacancy>::default();
         let mut runtime = Self {
             spawner: Spawner {
-                shards: (0..legacy)
+                shards: (0..shards)
                     .map(|_| {
                         Arc::new(SharedInbox {
                             vacancy: vacancy.clone(),
@@ -767,31 +746,30 @@ impl Runtime {
                     })
                     .collect(),
                 cursor: Arc::default(),
+                stealing,
                 #[cfg(target_has_atomic = "64")]
-                inline: matches!(backend, Backend::Inline),
+                inline: backend == Backend::Inline,
                 #[cfg(target_has_atomic = "64")]
-                atomic: matches!(
-                    backend,
-                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_)
-                )
-                .then(|| {
+                atomic: atomic.then(|| {
+                    let limit = if backend == Backend::Embedded {
+                        config.embedded
+                    } else {
+                        0
+                    };
                     (0..workers)
                         .map(|_| {
                             atomic_pool::Inbox::sharing(
-                                capacity_per_worker,
-                                !matches!(backend, Backend::Atomic),
-                                match backend {
-                                    Backend::Embedded(limit) => limit,
-                                    _ => 0,
-                                },
+                                capacity,
+                                backend != Backend::Atomic,
+                                limit,
                                 vacancy.clone(),
                             )
                         })
                         .collect()
                 }),
-                capacity: capacity_per_worker,
+                capacity,
                 vacancy,
-                directory: (stealing && legacy != 0).then(|| {
+                directory: directory.then(|| {
                     Arc::new(Directory {
                         work: Bits::new(workers),
                         idle: Bits::new(workers),
@@ -806,19 +784,22 @@ impl Runtime {
                 .shards
                 .get(id)
                 .map(|shard| Owner(shard.clone(), id, runtime.spawner.directory.clone()));
-            let pool = stealing.then(|| runtime.spawner.clone());
+            let pool = runtime.spawner.clone();
             let worker = thread::Builder::new()
-                .name(format!("ritsu-{id}"))
-                .spawn(move || match backend {
-                    Backend::Fixed | Backend::Stealing => drive(owner.unwrap(), id, pool),
-                    #[cfg(target_has_atomic = "64")]
-                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_) => {
-                        let pool = pool.unwrap();
-                        atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, pool.capacity);
-                    }
-                    #[cfg(target_has_atomic = "64")]
-                    Backend::TicketStealing | Backend::Inline => {
-                        ticket_pool::drive(owner.unwrap(), id, pool.unwrap())
+                .name(format!("{}-{id}", config.name))
+                .spawn(move || {
+                    // Outlives every task, so destructors can use it too.
+                    let _context = context::enter(pool.clone());
+                    match backend {
+                        Backend::Mutex => drive(owner.unwrap(), id, stealing.then_some(pool)),
+                        #[cfg(target_has_atomic = "64")]
+                        Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => {
+                            atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, capacity);
+                        }
+                        #[cfg(target_has_atomic = "64")]
+                        Backend::Ticket | Backend::Inline => {
+                            ticket_pool::drive(owner.unwrap(), id, pool)
+                        }
                     }
                 })?;
             #[cfg(target_has_atomic = "64")]
@@ -854,17 +835,35 @@ impl Runtime {
         self.spawner.spawn_wait(future).await
     }
 
+    /// Drive a future on the calling thread until it finishes.
+    ///
+    /// The future may hold non-Send values and borrow local ones. It runs on
+    /// a [`LocalExecutor`], uses no worker and takes no capacity. Tasks it
+    /// submits run on the workers and continue after this call returns.
+    /// [`Spawner::current`] finds this runtime inside the future.
+    ///
+    /// # Panics
+    /// Propagates a panic of the future. Panics when called from one of this
+    /// runtime's own workers, which would stop the tasks being waited for.
+    /// Await a task there instead.
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        let caller = thread::current().id();
+        assert!(
+            self.threads.iter().all(|t| t.thread().id() != caller),
+            "Runtime::block_on called on a worker of the same runtime"
+        );
+        let _context = context::enter(self.spawner());
+        LocalExecutor::new().run_until(future)
+    }
+
     /// Create a collection of owned children, joined as they finish.
     pub fn join_set<T>(&self) -> JoinSet<T> {
-        JoinSet::new(self.spawner())
+        self.spawner.join_set()
     }
 
     /// Create a cancellation group of owned children with a common output type.
     pub fn group<T>(&self) -> TaskGroup<T> {
-        TaskGroup {
-            spawner: self.spawner(),
-            children: VecDeque::new(),
-        }
+        self.spawner.group()
     }
 
     /// Close admission, cancel outstanding work, and join workers.
@@ -936,6 +935,7 @@ impl<T: Send + 'static> TaskGroup<T> {
         self.children.len()
     }
 
+    /// Whether every child result has been collected.
     pub fn is_empty(&self) -> bool {
         self.children.is_empty()
     }

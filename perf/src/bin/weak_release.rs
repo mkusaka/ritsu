@@ -1,5 +1,7 @@
 //! Count exact storage retained by escaped weak cancellation rights after
 //! every worker has stopped. The measurement includes no handle-vector drop.
+#[path = "../../../crates/ritsu/tests/support/backends.rs"]
+mod backends;
 use ritsu::{runtime::AbortHandle, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, hint::black_box};
@@ -20,14 +22,14 @@ fn trial<const SIZE: usize>(clones: usize) {
     for (layout, start, compact) in [
         (
             "separate",
-            Runtime::with_ticket_stealing as fn(usize, usize) -> std::io::Result<Runtime>,
+            backends::ticket as fn(usize, usize) -> std::io::Result<Runtime>,
             false,
         ),
-        ("inline", Runtime::with_inline_tasks, false),
-        ("atomic", Runtime::with_atomic_stealing, false),
-        ("separate-relay", Runtime::with_ticket_stealing, true),
-        ("inline-relay", Runtime::with_inline_tasks, true),
-        ("atomic-relay", Runtime::with_atomic_stealing, true),
+        ("inline", backends::inline, false),
+        ("atomic", backends::atomic, false),
+        ("separate-relay", backends::ticket, true),
+        ("inline-relay", backends::inline, true),
+        ("atomic-relay", backends::atomic, true),
     ] {
         let rt = start(1, N).unwrap();
         let local = LocalExecutor::new();

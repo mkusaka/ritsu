@@ -13,9 +13,55 @@ runtime.shutdown();
 ```
 
 Each OS thread drives one FIFO local executor. Runtime::new fixes ownership
-at admission. With either policy, a job claimed by a local executor stays
+at admission. [Configuration](#configuration) lists the other options. With either policy, a job claimed by a local executor stays
 there through destruction. The runtime leaves CPU affinity to the OS. Cross-thread submission requires a Send + 'static future and output.
 Use a standalone LocalExecutor for non-Send work.
+
+## Configuration
+
+```rust
+use ritsu::{runtime::Spawner, Runtime};
+
+let runtime = Runtime::builder()
+    .workers(2)
+    .capacity(64)
+    .work_stealing(true)
+    .thread_name("app")
+    .build()
+    .unwrap();
+let answer = runtime.block_on(async {
+    let parent = Spawner::current().unwrap().spawn(async {
+        let child = Spawner::current().unwrap().spawn(async { 40 });
+        child.unwrap().await.unwrap() + 2
+    });
+    parent.unwrap().await.unwrap()
+});
+assert_eq!(answer, 42);
+```
+
+| Option | Default |
+| --- | --- |
+| workers | available_parallelism, or 1 if unknown |
+| capacity | 1024 outstanding tasks per worker |
+| work_stealing | off |
+| thread_name | "ritsu", followed by the worker index |
+| max_embedded_size | 2048 bytes, used only by the embedded backend. Provisional |
+| experimental_backend | Mutex, the backend of Runtime::new |
+
+Runtime::new(workers, capacity) and Runtime::with_work_stealing are
+shorthands. The other worker implementations are variants of
+ExperimentalBackend. They can change or disappear, and the sections below
+describe them. The default stays until Linux measurements support a change.
+work_stealing(false) also works with them. It pins every task at admission.
+
+block_on drives its future on the calling thread with a new LocalExecutor.
+The future needs no Send bound, uses no worker and takes no capacity. Calling
+it on a worker of the same runtime panics, because that worker might own the
+awaited task. Blocking on another runtime is allowed and stalls the worker.
+
+Spawner::current finds the runtime of the running task through a thread
+local. It also works in task destructors and inside block_on. It returns
+NoRuntime on other threads, including blocking pool threads.
 
 ## Admission and wakeups
 
@@ -260,7 +306,7 @@ for the exact coverage of transfer and shutdown.
 
 [Ticket workers with work stealing](ticket-pool.md) combine the existing
 bounded inbox transfer with private, sharded ticket queues. Use
-`Runtime::with_ticket_stealing` on targets with 64-bit atomics.
+`ExperimentalBackend::Ticket` on targets with 64-bit atomics.
 
 ## Shared remote ownership
 
@@ -330,7 +376,7 @@ Linux host does not establish a speedup.
 
 ## Inline remote tasks
 
-On targets with 64-bit atomics, Runtime::with_inline_tasks uses ticket
+On targets with 64-bit atomics, ExperimentalBackend::Inline uses ticket
 workers with the same placement and backpressure policy. One Arc owns the
 future, join slot, cancellation state and output storage. The inbox moves
 the sole runner and admission credit together. A RemoteTask can access
@@ -362,10 +408,10 @@ join latency are outside the warm admission claim.
 ## Atomic admission and steals
 
 [Atomic transfer slots](atomic-slot.md) are available separately through
-Runtime::with_atomic_slots. This opt-in replaces per-seat try_lock with
+ExperimentalBackend::AtomicSlots. This opt-in replaces per-seat try_lock with
 a single checked CAS, in-place replacement and publication store.
 
-Runtime::with_atomic_stealing uses the inline layout and ticket executor.
+ExperimentalBackend::Atomic uses the inline layout and ticket executor.
 Each worker preallocates seven-seat lanes, truncating the final lane to
 the requested capacity. A producer claims a free bit, stores its runner
 under an exclusive try_lock and publishes a byte in the lane word. A
@@ -608,7 +654,7 @@ not evidence of a throughput improvement.
 
 ## Embedded wake routes
 
-`Runtime::with_embedded_wakes(workers, capacity_per_worker)` opts into
+`ExperimentalBackend::Embedded` opts into
 atomic slots and one shared allocation for the future, remote result,
 control and signal. The final owner binds the route exactly once after
 any steal. Only Send submissions can use this layout. A wake reads the
@@ -623,8 +669,7 @@ its route, even after the worker has stopped. Large futures or outputs
 with long-lived wakers should use separate signals. Compact abort
 handles do not reduce storage retained by wakers.
 
-For mixed workloads, `Runtime::with_bounded_wakes(workers, capacity,
-max_task_bytes)` compares the size of the embedded task against a
+For mixed workloads, `RuntimeBuilder::max_embedded_size` compares the size of the embedded task against a
 per-task limit. This includes space for both the future and result plus
 inline control and signal fields. Arc metadata, indirect heap allocations
 and weak-handle retention are outside the limit. Larger jobs use separate

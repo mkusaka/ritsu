@@ -1,6 +1,8 @@
 #![cfg(target_has_atomic = "64")]
 
-use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
+#[path = "support/backends.rs"]
+mod backends;
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
 use std::{
     future::{pending, poll_fn},
     sync::mpsc,
@@ -13,7 +15,7 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn stolen_task_resumes_and_drops_on_the_thief() {
-    for start in [Runtime::with_ticket_stealing, Runtime::with_atomic_stealing] {
+    for start in [backends::ticket, backends::atomic] {
         let rt = start(2, 2).unwrap();
         let pool = rt.spawner();
         let ex = LocalExecutor::new();
@@ -79,7 +81,7 @@ impl Drop for Report {
 #[test]
 fn stale_ticket_drain_restarts_full_worker_admission() {
     let ex = LocalExecutor::new();
-    let rt = Runtime::with_ticket_stealing(1, 1).unwrap();
+    let rt = backends::ticket(1, 1).unwrap();
     for i in 0..256 {
         let job = rt
             .spawn(poll_fn(move |cx| {
@@ -97,7 +99,7 @@ fn stale_ticket_drain_restarts_full_worker_admission() {
 
 #[test]
 fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
-    for start in [Runtime::with_ticket_stealing, Runtime::with_atomic_stealing] {
+    for start in [backends::ticket, backends::atomic] {
         let rt = start(2, 2).unwrap();
         let ex = LocalExecutor::new();
         let pool = rt.spawner();
@@ -137,9 +139,9 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
 
 #[test]
 fn groups_cross_many_shards_and_preserve_submission_order() {
-    assert!(Runtime::with_ticket_stealing(0, 1).is_err());
-    assert!(Runtime::with_ticket_stealing(1, 0).is_err());
-    let rt = Runtime::with_ticket_stealing(4, 64).unwrap();
+    assert!(backends::ticket(0, 1).is_err());
+    assert!(backends::ticket(1, 0).is_err());
+    let rt = backends::ticket(4, 64).unwrap();
     let ex = LocalExecutor::new();
     let mut jobs = rt.group();
     let (ready, wakes) = mpsc::channel();

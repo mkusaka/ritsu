@@ -1,3 +1,5 @@
+#[path = "support/backends.rs"]
+mod backends;
 use ritsu::{Cancelled, LocalExecutor, Runtime};
 use std::{
     future::{pending, Future},
@@ -21,13 +23,13 @@ fn pools() -> Vec<Runtime> {
         Runtime::new(2, 8).unwrap(),
         Runtime::with_work_stealing(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_ticket_stealing(2, 8).unwrap(),
+        backends::ticket(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_inline_tasks(2, 8).unwrap(),
+        backends::inline(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_atomic_stealing(2, 8).unwrap(),
+        backends::atomic(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
-        Runtime::with_embedded_wakes(2, 8).unwrap(),
+        backends::embedded(2, 8).unwrap(),
     ]
 }
 
