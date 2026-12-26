@@ -27,7 +27,7 @@ jobs:
           cat graph
           if grep -E '^(async-io|tokio|smol) ' graph; then exit 1; fi
       - run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
-      - run: cargo +stable test --locked -p ritsu --lib io::
-      - run: cargo +stable test --locked -p ritsu --lib --features inline-readiness io::
+      - run: 'cargo +stable test --locked -p ritsu --lib io::'
+      - run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
       - run: cargo +stable test --locked -p ritsu --test io --test transfer --test buffered --test readiness --test clock_shutdown --test fs
       - run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
