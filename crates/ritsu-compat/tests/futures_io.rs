@@ -1,0 +1,110 @@
+use futures_util::io::{
+    copy, AllowStdIo, AsyncReadExt as _, AsyncWriteExt as _, BufWriter, Cursor,
+};
+use ritsu::{
+    io::{timeout, AsyncRead, AsyncWrite, BufReader, Listener, Stream, Transfer},
+    LocalExecutor,
+};
+use ritsu_compat::{Compat, FromFutures};
+use std::{
+    future::Future,
+    io::{ErrorKind, IoSlice},
+    time::Duration,
+};
+
+fn within<T>(future: impl Future<Output = T>) -> T {
+    LocalExecutor::new()
+        .run_until(timeout(Duration::from_secs(20), future))
+        .expect("test timed out")
+}
+async fn pair() -> (Stream, Stream) {
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let client = Stream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    (client, listener.accept().await.unwrap().0)
+}
+
+#[test]
+fn ritsu_stream_round_trip_through_futures_io() {
+    const TOTAL: usize = 1 << 20;
+    let ex = LocalExecutor::new();
+    ex.run_until(timeout(Duration::from_secs(20), async {
+        let (client, server) = pair().await;
+        // One wrapper per half on the server, one shared wrapper on the client.
+        let (read, write) = server.into_split();
+        let echo = ex.spawn_local(async move {
+            let mut write = Compat::new(write);
+            let n = copy(Compat::new(read), &mut write).await.unwrap();
+            write.close().await.unwrap();
+            n
+        });
+        let (mut read, mut write) = Compat::new(client).split();
+        let sender = ex.spawn_local(async move {
+            write.write_all(&vec![9; TOTAL]).await.unwrap();
+            write.flush().await.unwrap();
+            write.close().await.unwrap();
+        });
+        let mut bytes = Vec::new();
+        read.read_to_end(&mut bytes).await.unwrap();
+        assert!(bytes.len() == TOTAL && bytes.iter().all(|&b| b == 9));
+        assert_eq!(echo.await.unwrap(), TOTAL as u64);
+        sender.await.unwrap();
+    }))
+    .unwrap();
+}
+
+#[test]
+fn cancelled_read_keeps_data_and_the_stream_can_be_unwrapped() {
+    within(async {
+        let (client, mut server) = pair().await;
+        let mut client = Compat::new(client);
+        let mut bytes = [0; 8];
+        assert!(timeout(Duration::from_millis(1), client.read(&mut bytes))
+            .await
+            .is_err());
+        server.write_all(b"ab").await.unwrap();
+        assert_eq!(client.read(&mut bytes[..1]).await.unwrap(), 1);
+        let parts = [IoSlice::new(b"x"), IoSlice::new(b"y")];
+        assert_eq!(client.write_vectored(&parts).await.unwrap(), 2);
+        // Nothing was read ahead.
+        let mut client = client.into_inner();
+        client.read_exact(&mut bytes[1..2]).await.unwrap();
+        assert_eq!(&bytes[..2], b"ab");
+        server.read_exact(&mut bytes[..2]).await.unwrap();
+        assert_eq!(&bytes[..2], b"xy");
+    });
+}
+
+#[test]
+fn futures_stream_gets_ritsu_traits() {
+    within(async {
+        let source = FromFutures::new(Cursor::new(b"line one\nrest".to_vec()));
+        let mut lines = BufReader::with_capacity(4, source).unwrap();
+        let mut line = Vec::new();
+        lines.read_until(b'\n', &mut line, 64).await.unwrap();
+        assert_eq!(line, b"line one\n");
+
+        let mut sink = FromFutures::new(BufWriter::new(AllowStdIo::new(Vec::new())));
+        Transfer::new(&b"buffered"[..])
+            .write_all(&mut sink)
+            .await
+            .unwrap();
+        assert!(sink.get_ref().get_ref().get_ref().is_empty());
+        sink.flush().await.unwrap();
+        assert_eq!(sink.get_ref().get_ref().get_ref(), b"buffered");
+        sink.close().await.unwrap();
+
+        // Both adapters together still speak to a socket and report errors.
+        let (client, server) = pair().await;
+        let mut client = FromFutures::new(Compat::new(client));
+        let mut server = FromFutures::new(Compat::new(server));
+        AsyncWrite::write(&mut client, b"z").await.unwrap();
+        client.close().await.unwrap();
+        let mut bytes = [0; 2];
+        assert_eq!(AsyncRead::read(&mut server, &mut bytes).await.unwrap(), 1);
+        assert_eq!(AsyncRead::read(&mut server, &mut bytes).await.unwrap(), 0);
+        let error = AsyncWrite::write(&mut client, b"late").await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    });
+}

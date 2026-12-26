@@ -3,11 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Separate the graph compiled into Linux applications from test and
 # comparison engines. This host check makes no claim about other targets.
+# ritsu-compat adapts other ecosystems on purpose and is not part of the core.
 for mode in default all dev comparison; do
-    args=(--workspace --edges normal)
+    args=(--workspace --exclude ritsu-compat --edges normal)
     case "$mode" in
         all) args+=(--all-features) ;;
-        dev) args=(--workspace --all-features --edges normal,build,dev) ;;
+        dev) args=(--workspace --exclude ritsu-compat --all-features --edges normal,build,dev) ;;
         comparison) args=(--manifest-path perf/Cargo.toml --edges normal) ;;
     esac
     graph=$(cargo +stable tree --locked --prefix none "${args[@]}" | awk 'NF { print $1, $2 }' | sort -u)

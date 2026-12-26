@@ -1,0 +1,36 @@
+[package]
+name = "ritsu-compat"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+futures-io = ["dep:futures-io", "dep:ritsu"]
+tokio-io = ["dep:tokio", "dep:ritsu"]
+hyper = ["dep:hyper", "dep:ritsu"]
+
+[dependencies]
+futures-io = { version = "0.3", optional = true }
+hyper = { version = "1", optional = true }
+ritsu = { path = "../ritsu", optional = true }
+# Only the I/O traits. Do not enable features here.
+tokio = { version = "1", default-features = false, optional = true }
+
+[dev-dependencies]
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["io"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+
+[[test]]
+name = "futures_io"
+required-features = ["futures-io"]
+
+[[test]]
+name = "tokio_io"
+required-features = ["tokio-io"]
+
+[[test]]
+name = "hyper"
+required-features = ["hyper"]

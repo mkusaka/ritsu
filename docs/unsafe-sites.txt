@@ -1,3 +1,4 @@
+crates/ritsu-compat/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu/src/lib.rs  #![deny(unsafe_code)]
 crates/ritsu/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
 crates/ritsu/src/io/kqueue.rs  #[allow(unsafe_code)]
