@@ -143,6 +143,11 @@ assert_eq!(total, 500500);
 - The process does not wait for the pool when `main` returns. Neither does
   `Runtime::shutdown`. See [the details](runtime.md#shared-blocking-pool).
 
+There is no `block_in_place`, because a started task cannot leave its worker. Move
+the data into the closure and return it. The
+[reasons and alternatives](runtime.md#why-there-is-no-block_in_place) are listed
+separately.
+
 To limit a class of work, or to finish it before exit, create a `Pool`.
 
 ```rust

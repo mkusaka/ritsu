@@ -402,6 +402,55 @@ These limits follow Tokio and smol and have not been tuned here.
 | No thread can start | Error | Panic | The job stays queued |
 | Panic | Error | Error | Resumes in the caller |
 
+### Why there is no block_in_place
+
+Tokio's block_in_place lets a task block its own thread. The scheduler state of
+that worker first moves to another thread, which keeps polling the other tasks.
+Ritsu cannot offer this, because a started task never leaves its thread:
+
+- The tasks next to the blocking one are started. Continuing them elsewhere
+  would move them, which breaks the affinity that spawn_on promises and that
+  destruction on the owner thread relies on.
+- The executor is a value on the stack of its thread, borrowed by the poll that
+  wants to block. LocalExecutor also holds non-Send tasks and Rc state. Wake
+  routes and abort paths store the owner's Thread and unpark that thread only.
+- Moving only the tasks that have not started is possible, but adds nothing.
+  With work stealing, idle workers already take movable ones from a blocked
+  worker. Pinned and started tasks would still stall, so the name would promise
+  more than it does.
+
+A version that merely called the closure would hide the stall. Changing this
+means letting started tasks migrate, with new wake routes and new proofs.
+
+Use one of these instead:
+
+- blocking::spawn for most calls. The closure must own its data. Move a value in
+  and return it with the result where block_in_place would have borrowed it.
+- blocking::Pool or a dedicated thread with a channel for long or frequent
+  work.
+- A second Runtime for tasks that block between awaits. They stall only each
+  other there. Await their handles from the first runtime.
+- Runtime::block_on for the outermost future. It runs on the calling thread and
+  owns no worker, so blocking there stalls no spawned task.
+
+```rust
+use ritsu::{blocking, Runtime};
+
+let runtime = Runtime::new(1, 4).unwrap();
+let task = runtime.spawn(async {
+    let mut rows = vec![3, 1, 2];
+    // Lend the vector to the pool and take it back.
+    rows = blocking::spawn(move || {
+        rows.sort();
+        rows
+    })
+    .await
+    .unwrap();
+    rows
+});
+assert_eq!(runtime.block_on(task.unwrap()).unwrap(), [1, 2, 3]);
+```
+
 ## Evidence and limits
 
 Run `cargo nextest run -p ritsu --test runtime` for admission, cross-thread
