@@ -1,0 +1,7 @@
+//! Cooperative execution for thread-local futures with thread-safe notification.
+#![forbid(unsafe_code)]
+
+use verus_async as state;
+
+mod executor;
+pub use executor::{Cancelled, LocalExecutor, Task};

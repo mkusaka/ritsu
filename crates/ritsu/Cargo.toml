@@ -1,0 +1,11 @@
+[package]
+name = "ritsu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+verus-async = { path = "../verus-async" }
+
+[dev-dependencies]
+verus-memory = { path = "../verus-memory" }

@@ -1,0 +1,6 @@
+[package]
+name = "verus-memory"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Publication protocols and memory safety models for Ritsu"

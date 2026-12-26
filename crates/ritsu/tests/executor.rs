@@ -1,0 +1,184 @@
+use ritsu::{Cancelled, LocalExecutor};
+use std::cell::Cell;
+use std::future::{pending, poll_fn};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::task::Poll;
+use std::thread;
+
+#[test]
+fn local_future_and_borrowing_root() {
+    let ex = LocalExecutor::new();
+    let state = Rc::new(Cell::new(0));
+    let shared = state.clone();
+    let task = ex.spawn_local(async move {
+        shared.set(1);
+        shared
+    });
+    assert_eq!(state.get(), 0);
+    ex.run_until(async {
+        assert!(Rc::ptr_eq(&task.await.unwrap(), &state));
+    });
+    assert_eq!(state.get(), 1);
+    assert!(!ex.tick());
+}
+
+#[test]
+fn coalesces_wakes_during_poll_and_requeues_at_tail() {
+    let ex = LocalExecutor::new();
+    let first = Rc::new(Cell::new(true));
+    let seen = first.clone();
+    let task = ex.spawn_local(poll_fn(move |cx| {
+        if seen.replace(false) {
+            cx.waker().wake_by_ref();
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(42)
+        }
+    }));
+    let other = ex.spawn_local(async { 7 });
+    assert!(ex.tick());
+    assert!(!first.get());
+    assert_eq!(ex.run_until(other), Ok(7));
+    assert!(ex.tick());
+    assert!(!ex.tick());
+    assert_eq!(ex.run_until(task), Ok(42));
+}
+
+#[test]
+fn remote_wake_reaches_owner_and_stale_wake_is_inert() {
+    let ex = LocalExecutor::new();
+    let (tx, rx) = mpsc::channel();
+    let mut first = true;
+    let task = ex.spawn_local(poll_fn(move |cx| {
+        if std::mem::take(&mut first) {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::Pending
+        } else {
+            Poll::Ready(thread::current().id())
+        }
+    }));
+    assert!(ex.tick());
+    let stale = rx.recv().unwrap();
+    let remote = stale.clone();
+    thread::spawn(move || remote.wake()).join().unwrap();
+    assert!(ex.tick());
+    assert_eq!(ex.run_until(task), Ok(thread::current().id()));
+    stale.wake();
+    assert!(!ex.tick());
+}
+
+#[test]
+fn idle_abort_releases_future_and_reports_cancellation() {
+    let ex = LocalExecutor::new();
+    let marker = Rc::new(());
+    let held = marker.clone();
+    let task = ex.spawn_local(async move {
+        pending::<()>().await;
+        drop(held);
+    });
+    assert!(ex.tick());
+    assert!(!ex.tick());
+    task.abort();
+    task.abort();
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    assert_eq!(Rc::strong_count(&marker), 1);
+    assert!(!ex.tick());
+}
+
+#[test]
+fn drop_cancels_but_detach_runs() {
+    let ex = LocalExecutor::new();
+    drop(ex.spawn_local(async { panic!("cancelled task ran") }));
+    let flag = Rc::new(Cell::new(false));
+    let out = flag.clone();
+    ex.spawn_local(async move { out.set(true) }).detach();
+    assert!(ex.tick());
+    assert!(!flag.get());
+    assert!(ex.tick());
+    assert!(flag.get());
+    assert!(!ex.tick());
+}
+
+#[test]
+fn shutdown_resolves_outstanding_handle() {
+    let ex = LocalExecutor::new();
+    let task = ex.spawn_local(pending::<()>());
+    drop(ex);
+    assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled));
+}
+
+#[test]
+fn panic_retires_task_and_executor_remains_usable() {
+    let ex = LocalExecutor::new();
+    let mut task = ex.spawn_local(async { panic!("task failed") });
+    let result = catch_unwind(AssertUnwindSafe(|| ex.run_until(&mut task)));
+    assert!(result.is_err());
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    assert_eq!(ex.run_until(ex.spawn_local(async { 1 })), Ok(1));
+}
+
+#[test]
+fn abort_during_poll_respects_the_returned_outcome() {
+    use std::cell::RefCell;
+
+    let ex = LocalExecutor::new();
+    for ready in [false, true] {
+        let handle = Rc::new(RefCell::new(None::<ritsu::Task<u32>>));
+        let inner = handle.clone();
+        let task = ex.spawn_local(poll_fn(move |cx| {
+            cx.waker().wake_by_ref();
+            inner.borrow().as_ref().unwrap().abort();
+            cx.waker().wake_by_ref();
+            if ready {
+                Poll::Ready(8)
+            } else {
+                Poll::Pending
+            }
+        }));
+        handle.replace(Some(task));
+        assert!(ex.tick());
+        assert!(!ex.tick());
+        let outcome = ex.run_until(handle.take().unwrap());
+        assert_eq!(outcome, if ready { Ok(8) } else { Err(Cancelled) });
+    }
+}
+
+#[test]
+fn a_remote_wake_can_drive_the_root_when_no_tasks_exist() {
+    let ex = LocalExecutor::new();
+    let (tx, rx) = mpsc::channel::<std::task::Waker>();
+    let worker = thread::spawn(move || rx.recv().unwrap().wake());
+    let mut first = true;
+    ex.run_until(poll_fn(move |cx| {
+        if std::mem::take(&mut first) {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }));
+    worker.join().unwrap();
+}
+
+#[test]
+fn dropping_pending_future_can_wake_without_deadlock() {
+    struct OnDrop(std::task::Waker);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.wake_by_ref();
+        }
+    }
+
+    let ex = LocalExecutor::new();
+    let task = ex.spawn_local(async {
+        let _guard = poll_fn(|cx| Poll::Ready(OnDrop(cx.waker().clone()))).await;
+        pending::<()>().await;
+    });
+    assert!(ex.tick());
+    drop(task);
+    assert!(ex.tick());
+    assert!(!ex.tick());
+}

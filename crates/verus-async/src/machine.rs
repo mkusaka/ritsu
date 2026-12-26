@@ -1,0 +1,64 @@
+// Expand the same transition table as a Rust const fn or a Verus spec fn.
+macro_rules! define_machine {
+    ($wrapper:ident, [$($mode:tt)*]) => {
+        $wrapper! {
+            /// Logical state of a single task.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum State {
+                /// Waiting for a notification.
+                Idle,
+                /// A runnable exists or its publication is owed.
+                Queued,
+                /// A worker is polling the future.
+                Running,
+                /// A wake arrived during a poll.
+                Notified,
+                /// Finish the current poll before dropping the future.
+                Cancelling,
+                /// No further poll may begin.
+                Terminal,
+            }
+
+            /// Input at a serialized transition point.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Event {
+                Wake,
+                Begin,
+                Pending,
+                Ready,
+                Cancel,
+            }
+
+            /// Action owed by the caller after recording the new state.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Effect {
+                None,
+                Enqueue,
+                Poll,
+                Drop,
+                Complete,
+            }
+
+            /// Coalesce wakes. A result from an in-flight poll wins over cancellation.
+            /// Stale events are ignored. The caller pairs each poll with its own return.
+            pub $($mode)* fn step(state: State, event: Event) -> (State, Effect) {
+                match (state, event) {
+                    (State::Idle, Event::Wake) => (State::Queued, Effect::Enqueue),
+                    (State::Running, Event::Wake) => (State::Notified, Effect::None),
+                    (State::Queued, Event::Begin) => (State::Running, Effect::Poll),
+                    (State::Running, Event::Pending) => (State::Idle, Effect::None),
+                    (State::Notified, Event::Pending) => (State::Queued, Effect::Enqueue),
+                    (State::Cancelling, Event::Pending) => (State::Terminal, Effect::Drop),
+                    (State::Running, Event::Ready) => (State::Terminal, Effect::Complete),
+                    (State::Notified, Event::Ready) => (State::Terminal, Effect::Complete),
+                    (State::Cancelling, Event::Ready) => (State::Terminal, Effect::Complete),
+                    (State::Idle, Event::Cancel) => (State::Terminal, Effect::Drop),
+                    (State::Queued, Event::Cancel) => (State::Terminal, Effect::Drop),
+                    (State::Running, Event::Cancel) => (State::Cancelling, Effect::None),
+                    (State::Notified, Event::Cancel) => (State::Cancelling, Effect::None),
+                    _ => (state, Effect::None),
+                }
+            }
+        }
+    };
+}
