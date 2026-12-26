@@ -1,5 +1,6 @@
 //! One SQ and CQ owner. No SQPOLL, multishot or CQE skip.
 use super::*;
+use crate::channel::TrySendError;
 use crate::files::isolate;
 use io_uring::{opcode, types, IoUring};
 use std::{mem::ManuallyDrop, os::fd::AsRawFd};
@@ -15,6 +16,8 @@ include!("../freeze_steps.rs");
 freeze_steps!(rust_items);
 include!("../submission_steps.rs");
 submission_steps!(rust_items);
+include!("../reaper_steps.rs");
+reaper_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -414,8 +417,8 @@ where
     }));
     match worker {
         Ok(worker) => {
-            if let Err(rejected) = tx.try_send(work) {
-                (rejected.into_inner())();
+            if let Some(local) = fallback(tx.try_send(work)) {
+                local();
             }
             Ok(worker)
         }
@@ -814,6 +817,33 @@ mod tests {
         drop(ex.run_until(first).unwrap());
         assert_eq!(pool.available(), 2);
         assert_eq!(handle.permits.available_permits(), 2);
+    }
+
+    #[test]
+    fn disconnected_reaper_returns_the_exact_loan_to_the_owner() {
+        let pool = crate::io::BufferPool::new(1, 8).unwrap();
+        let loan = pool.try_acquire().unwrap();
+        let address = loan.as_ptr();
+        let owner = thread::current().id();
+        let ran = Arc::new(std::sync::OnceLock::new());
+        let mark = ran.clone();
+        let worker = handoff(
+            move || {
+                assert_eq!(thread::current().id(), owner);
+                mark.set(()).unwrap();
+                drop(loan);
+            },
+            |task| {
+                // Simulate successful spawn followed by exit before receive.
+                drop(task);
+                thread::Builder::new().spawn(|| {})
+            },
+        )
+        .unwrap();
+        worker.join().unwrap();
+        assert!(ran.get().is_some());
+        assert_eq!(pool.available(), 1);
+        assert_eq!(pool.try_acquire().unwrap().as_ptr(), address);
     }
 
     #[test]

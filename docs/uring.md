@@ -410,3 +410,23 @@ The witness models the loss action without deriving its timing from
 kernel calls. Additional proof loads compare persistent records under SC.
 The production ordering uses Acquire and AcqRel. The separate iRC11
 relations retain the observed-CAS premise described in [TCB](tcb.md).
+
+### Disconnect during handoff
+
+[Reaper transfer](../crates/ritsu/proofs/reaper.rs) uses the same
+capacity-one commit and receive as the runtime. A spawn denial leaves
+work on the owner. A rejected send returns the exact closure for local
+execution. A committed send transfers it to the receiver. The witness
+carries a submitted slot with its allocation rights through each case.
+No thread outcome substitutes for a completion or successful drain.
+The proof assumes a committed receiver runs. It does not establish OS
+thread progress. The Loom fixture checks both sides of queue closure,
+and Miri checks the original loan on a disconnected receiver.
+
+The [weak gate bound](../crates/verus-memory/irc11/file_progress.rs)
+derives at most two successful modifications from legal contiguous
+updates. For any nonempty prefix of failed strong compare-exchanges
+anchored to the initial acquire load, each miss advances the observed
+timestamp. At most two misses are possible. This assumes the returned
+failure value is the value actually read, with unchanged history at
+each observed timestamp. It does not bound syscall or scheduling time.

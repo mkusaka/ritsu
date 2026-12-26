@@ -352,3 +352,36 @@ fn queue_loss_is_visible_before_inline_reaping() {
         assert!(released.load(Ordering::Relaxed));
     });
 }
+
+mod reaper_queue {
+    use super::{thread, Arc};
+    use loom::sync::Mutex;
+    use std::collections::VecDeque;
+    include!("../../src/channel_steps.rs");
+    include!("../../src/reaper_steps.rs");
+    channel_steps!(items);
+    reaper_steps!(items);
+
+    #[test]
+    fn closing_before_send_and_draining_after_commit_are_exclusive() {
+        loom::model(|| {
+            let shared = Arc::new(Mutex::new((VecDeque::new(), false)));
+            let receiver = shared.clone();
+            let worker = thread::spawn(move || {
+                let mut inbox = receiver.lock().unwrap();
+                let (queue, closed) = &mut *inbox;
+                assert!(seal(closed));
+                consume(queue, *closed).ok()
+            });
+            let backup = {
+                let mut inbox = shared.lock().unwrap();
+                let (queue, closed) = &mut *inbox;
+                fallback(commit(queue, *closed, 1, Box::new(42)))
+            };
+            let remote = worker.join().unwrap();
+            assert_ne!(backup.is_some(), remote.is_some());
+            assert_eq!(*backup.or(remote).unwrap(), 42);
+            assert!(shared.lock().unwrap().0.is_empty());
+        });
+    }
+}

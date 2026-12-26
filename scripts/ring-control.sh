@@ -116,3 +116,14 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/gate_loop.rs" >"$tmp/lo
     exit 1
 fi
 echo 'Rejected a winning file CAS that writes the old phase'
+
+cp crates/ritsu/src/{uring_transition,channel_steps,batch_steps,writer_steps}.rs "$tmp/src/"
+cp crates/ritsu/proofs/{channel,reaper}.rs "$tmp/proofs/"
+sed 's/Closed(work))=>Some(work)/Closed(_))=>None/' crates/ritsu/src/reaper_steps.rs >"$tmp/src/reaper_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/reaper.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==match $s' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected losing a disconnected reaper closure'

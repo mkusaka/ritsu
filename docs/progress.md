@@ -962,3 +962,9 @@ per-gate history, including competing terminal outcomes. The composition
 with a submitted write verified 40 items. Stable and Ohm passed 62
 focused cases each, Loom passed 16 and Miri passed 13. The negative
 control writes the old phase back on a successful CAS.
+
+The dedicated [weak-memory job](memory.md#weak-memory-automation)
+passed on 1df282db. The next file-gate proof derives a two-miss bound
+under explicit history premises. The [reaper proof](uring.md#disconnect-during-handoff)
+verified 53 items with imports. The disconnected closure regression
+passed in stable, Ohm, Miri and the separate Loom queue model.

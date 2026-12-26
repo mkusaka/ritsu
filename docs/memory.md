@@ -92,3 +92,8 @@ Z3 binary as the stock checks. A successful run must execute both
 scripts/memory.sh and crates/verus-memory/check-controls.sh with
 IRC11_VERUS set. The separate queue allows a running check to finish
 while main advances. Verify the actual revision in each result.
+
+[First weak-memory job on 1df282db](https://github.com/mkusaka/ritsu/actions/runs/51984835065/job/160729405513)
+passed the pinned build, 44 Loom cases, the worker history checks and
+retirement controls through the weak-atomic finalization witness. Later
+gate bounds and worker retry checks require separate runs.
