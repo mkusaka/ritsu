@@ -905,3 +905,17 @@ uses the same body with a competing reservation and separate exit and
 retirement threads. Two controls suppress a refund or collapse a live
 report to zero. This still assumes a faithful report and that an owner
 entering recovery publishes the first report before normal exit.
+
+### Replacement retry
+
+The backup_step callback receives Absent only on the countdown edge
+from one to zero. Queued retries the same SQE. Neither a failed push at
+zero nor an armed backup can request a new NOP. The verifier checks
+this callback contract, and Loom carries a queued retry through a race
+with late data. Kernel head movement still belongs to the ring adapter.
+
+The double-loss and descriptor exhaustion fixtures now inject an
+interrupted enter before submitting the backup. Five scans trigger
+the replacement, one retries the unconsumed SQE, and at least one more
+must observe its CQE. The direct preflight checks the observed SQ depth
+and that a loan cannot return while the replacement is only queued.

@@ -273,3 +273,12 @@ for mutation in 's/Some(n)=>n,None=>0/Some(_)=>0,None=>0/' 's/Some(refund(ticket
     fi
     echo "Rejected settlement mutation $mutation"
 done
+
+sed 's/issue(Marker::Queued)/issue(Marker::Absent)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function backup_step >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'callee.requires(args)' "$tmp/log" ||
+   ! grep -Fq 'issue(Marker::Absent)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected enqueueing a new NOP while a replacement is still queued.'

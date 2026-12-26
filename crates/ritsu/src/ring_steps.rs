@@ -76,6 +76,16 @@ macro_rules! marker_steps {
                     false
                 }
             }
+            // Absent requests a fresh NOP. Queued only retries its enter.
+            fn backup_step<F:FnOnce(Marker)->Marker>(first:Marker,prior:Marker,scans:&mut u8,issue:F)->Marker {
+                if replacement_due(matches!(first,Marker::Armed),scans) {
+                    issue(Marker::Absent)
+                } else if matches!(prior,Marker::Queued) {
+                    issue(Marker::Queued)
+                } else {
+                    prior
+                }
+            }
             // Only the sole queued marker authorizes another enter.
             // Re-read the SQ even on an error, which may consume it.
             fn advance_marker<F:FnOnce()->usize>(prior:Marker,pending:usize,enter:F)->Marker {

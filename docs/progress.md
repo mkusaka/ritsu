@@ -1962,3 +1962,20 @@ cross-platform checks are separate gates.
 - Passed 877 stable, 763 Ohm and 220 Loom tests, Clippy and rustdoc.
   Twelve tests remain ignored upstream and two pathname cases were
   filtered only on this local host.
+
+### Queued backup retries and registry ownership
+
+- Verified the backup drain dispatch (37 ring results). The new
+  mutation retries with a fresh NOP and fails the callback precondition.
+  The next endurance job includes interrupted replacement enters and
+  the mixed eight-slot preflight. Native results are pending.
+- FutureSet admission and removal now share the registry body with
+  Verus. The 89-result payload client derives distinct keys for private
+  joins. StrongWithWeak release dispatch passed 97 weak-memory checks
+  with six mutations rejected.
+- Passed 877 stable, 763 Ohm and 220 Loom tests plus ring controls.
+  See the [HTTP rerun](soak.md#http-load-after-half-close-integration).
+- Held back the separate cooperative acquisition changes. Nine stress
+  cases exposed stale observers on a budget-deferred re-poll. Exact seed
+  replays passed after refreshing those observers. Longer stress testing
+  continues before integration.

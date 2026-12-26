@@ -397,8 +397,20 @@ fn redundant_markers_compete_with_the_late_data_completion() {
         for _ in 0..4 {
             assert!(!replacement_due(true, &mut scans));
         }
-        assert!(replacement_due(true, &mut scans));
-        assert!(!replacement_due(true, &mut scans));
+        let queued = backup_step(Marker::Armed, Marker::Absent, &mut scans, |prior| {
+            assert_eq!(prior, Marker::Absent);
+            Marker::Queued
+        });
+        let entered = backup_step(Marker::Armed, queued, &mut scans, |prior| {
+            assert_eq!(prior, Marker::Queued);
+            Marker::Armed
+        });
+        assert_eq!(
+            backup_step(Marker::Armed, entered, &mut scans, |_| panic!(
+                "duplicate NOP"
+            )),
+            Marker::Armed
+        );
         let mut retired = Vec::new();
         for rc in [-1, 0, 0] {
             let success = witnessed(true, u64::MAX, rc);

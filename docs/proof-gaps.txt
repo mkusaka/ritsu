@@ -15,9 +15,7 @@ direct  crates/ritsu/src/channel.rs try_send
 direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/coop.rs with_budget
-direct  crates/ritsu/src/future/set.rs poll_next_with_key
 direct  crates/ritsu/src/future/set.rs pop
-direct  crates/ritsu/src/future/set.rs push
 direct  crates/ritsu/src/future/set.rs register
 direct  crates/ritsu/src/future/set.rs unpop
 direct  crates/ritsu/src/future/set.rs wake_by_ref

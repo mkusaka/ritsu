@@ -123,6 +123,8 @@ spec fn consumed_prefix_spec(n:usize,pending:usize)->int {
 macro_rules! checked_marker {
     ($enum:item
      fn replacement_due($a:ident:bool,$c:ident:&mut u8)->bool $due:block
+     fn backup_step<F:FnOnce(Marker)->Marker>($first:ident:Marker,$prev:ident:Marker,
+        $left:ident:&mut u8,$issue:ident:F)->Marker $backup:block
      fn advance_marker<F:FnOnce()->usize>($prior:ident:Marker,$before:ident:usize,$run:ident:F)->Marker $step:block
      fn marker_state($m:ident:Marker,$n:ident:usize)->Marker $body:block) => {
         verus! {
@@ -132,6 +134,18 @@ macro_rules! checked_marker {
                     *final($c)==if $a && *old($c)>0 {*old($c)-1} else {*old($c) as int},
                     out ==> *final($c)==0,
             $due
+            fn backup_step<F:FnOnce(Marker)->Marker>($first:Marker,$prev:Marker,$left:&mut u8,$issue:F)->(out:Marker)
+                requires $prev!=Marker::Absent ==> $first==Marker::Armed && *old($left)==0,
+                    $first==Marker::Armed && *old($left)==1 ==> $issue.requires((Marker::Absent,)),
+                    $prev==Marker::Queued ==> $issue.requires((Marker::Queued,)),
+                ensures *final($left)==if $first==Marker::Armed && *old($left)>0 {*old($left)-1} else {*old($left) as int},
+                    out!=Marker::Absent ==> $first==Marker::Armed && *final($left)==0,
+                    if $first==Marker::Armed && *old($left)==1 {
+                        $issue.ensures((Marker::Absent,),out)
+                    } else if $prev==Marker::Queued {
+                        $issue.ensures((Marker::Queued,),out)
+                    } else {out==$prev},
+            $backup
             fn advance_marker<F:FnOnce()->usize>($prior:Marker,$before:usize,$run:F)->(out:Marker)
                 requires $prior==Marker::Queued && $before==1 ==> $run.requires(()),
                 ensures

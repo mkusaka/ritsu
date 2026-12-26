@@ -389,3 +389,36 @@ To repeat on Linux, run the following with the default target directory.
 cargo +stable build --release --locked -p ritsu-http --example http_load
 python3 scripts/http-soak.py target/release/examples/http_load >http-samples.csv
 ```
+
+## HTTP load after half-close integration
+
+At b0c72dbe the same release workload verified 6,000,000 responses
+in 221.68 seconds with 16 clients. ServeReport recorded 16 accepts,
+zero accept errors, zero failures and zero aborts. All 220 samples after
+startup in [the process trace](../perf/http-soak-close.csv) had 37
+descriptors and seven threads. RSS rose from 4,176 to 5,052 KiB.
+This measures the combined process before exit. The host was also
+building and verifying other code. The observed 27,066 responses per
+second cannot isolate the effect of a source change.
+
+An interleaved check used four release runs per revision, each with
+400,000 requests, 16 clients and zero server errors. The earlier
+snapshot has the G90 changes applied before 4b4718fa. The later one
+includes that integration and sets both new client connection limits
+to 16. Times in execution order follow.
+
+| Run | Earlier (s) | Later (s) |
+| --- | ---: | ---: |
+| 1 | 19.37 | |
+| 2 | | 19.42 |
+| 3 | | 10.54 |
+| 4 | 19.42 | |
+| 5 | | 20.58 |
+| 6 | 9.76 | |
+| 7 | 9.66 | |
+| 8 | | 12.35 |
+
+Each revision varies by about a factor of two under concurrent build
+load. The pairwise direction changes. This host cannot resolve a
+regression or establish parity. Repeat on an isolated runner before
+drawing a throughput conclusion.

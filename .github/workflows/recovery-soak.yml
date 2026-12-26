@@ -23,7 +23,11 @@ jobs:
           set -euo pipefail
           cargo +stable test --release --locked -p ritsu --lib --features uring --no-run
           # Check both sides of the SQ-depth guard before the timed waves.
-          for case in native_loss_with_unentered_tail_never_replays_writes native_drain_reclaims_a_missing_completion_without_replay; do
+          # The replacement must survive an interrupted enter. Also test
+          # the full batch while replacement capacity is still charged.
+          for case in native_loss_with_unentered_tail_never_replays_writes \
+                      native_drain_reclaims_a_missing_completion_without_replay \
+                      native_mixed_loss_recovers_full_batch_after_observer_disconnect; do
             timeout 60s cargo +stable test --release --locked -p ritsu --lib --features uring \
               "uring::owner::tests::$case" -- --exact |& tee -a preflight.log
             grep -Fq "test uring::owner::tests::$case ... ok" preflight.log

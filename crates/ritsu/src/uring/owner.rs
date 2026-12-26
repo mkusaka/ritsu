@@ -384,23 +384,40 @@ fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
 // The original arm remains valid while issuing one redundant NOP.
 // Either successful marker covers exactly the same frozen prefix.
 struct BackupDrain {
+    #[cfg(test)]
+    interrupt_next: bool,
     scans: u8,
     marker: Marker,
 }
 impl BackupDrain {
     fn new() -> Self {
         Self {
+            #[cfg(test)]
+            interrupt_next: false,
             scans: 5,
             marker: Marker::Absent,
         }
     }
     fn advance(&mut self, ring: &mut IoUring, total: usize, consumed: usize, first: Marker) {
-        if replacement_due(matches!(first, Marker::Armed), &mut self.scans) {
-            self.marker = queue_marker(ring, total, consumed);
-        }
-        if matches!(self.marker, Marker::Queued) {
-            self.marker = submit_marker(ring, self.marker, |r| r.submit());
-        }
+        self.marker = backup_step(first, self.marker, &mut self.scans, |prior| {
+            let marker = if matches!(prior, Marker::Absent) {
+                queue_marker(ring, total, consumed)
+            } else {
+                prior
+            };
+            if matches!(marker, Marker::Queued) {
+                submit_marker(ring, marker, |r| {
+                    #[cfg(test)]
+                    if std::mem::take(&mut self.interrupt_next) {
+                        assert_eq!(r.submission().len(), 1);
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    r.submit()
+                })
+            } else {
+                marker
+            }
+        });
     }
 }
 
@@ -435,6 +452,13 @@ fn defer(
             let mut unresolved =
                 recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed), 0);
             let mut backup = BackupDrain::new();
+            #[cfg(test)]
+            {
+                backup.interrupt_next = recovery
+                    .0
+                    .hide_first_drain
+                    .load(std::sync::atomic::Ordering::SeqCst);
+            }
             while unresolved != 0 {
                 thread::sleep(std::time::Duration::from_millis(20));
                 if matches!(marker, Marker::Queued) {
@@ -1674,7 +1698,7 @@ mod tests {
             assert_eq!(details.owner, Some(RecoveryOwner::Reaper));
         }
         if matches!(fault, Fault::DoubleLoss | Fault::Exhausted) {
-            assert!(details.backup_queued && details.scans >= 6);
+            assert!(details.backup_queued && details.scans >= 7);
         }
         assert!(!monitor
             .0
@@ -1760,8 +1784,14 @@ mod tests {
             assert_eq!(backup.marker, Marker::Absent);
             assert!(pool.try_acquire().is_none());
         }
+        backup.interrupt_next = true;
+        backup.advance(&mut ring, 1, 1, marker);
+        assert_eq!(backup.marker, Marker::Queued);
+        assert_eq!(ring.submission().len(), 1);
+        assert!(pool.try_acquire().is_none());
         backup.advance(&mut ring, 1, 1, marker);
         assert_eq!(backup.marker, Marker::Armed);
+        assert_eq!(ring.submission().len(), 0);
         let armed = matches!(marker, Marker::Armed);
         let start = std::time::Instant::now();
         while pending_prefix(&batch, 1) && start.elapsed() < std::time::Duration::from_secs(3) {
