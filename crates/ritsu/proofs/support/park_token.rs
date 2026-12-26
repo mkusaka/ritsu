@@ -35,4 +35,21 @@ fn before_park(before:bool,outcomes:&[bool])->(token:bool)
     }
     available
 }
+
+// A transfer that returns from the vacancy callback also returns its
+// entry. Ticket dispatch always receives Some(&pool). Stop leaves the
+// worker immediately. The remaining cases are no admission or Admit.
+fn ticket_park(more:bool,admitted:bool,tick:bool,saturated:bool,open_after:bool)
+        ->(out:(bool,bool))
+    ensures admitted ==> out.1,
+        admitted ==> !out.0,
+        tick ==> !out.0,
+        tick && saturated && open_after ==> out.1,
+        out.0 == (!admitted && !tick),
+{
+    let pool=Some(0u8);
+    let mut rescan=if admitted { /*MORE*/ } else {false};
+    // TICKET_PARK
+    (false,rescan)
+}
 }

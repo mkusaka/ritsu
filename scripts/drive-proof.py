@@ -158,6 +158,47 @@ def check_visits(source):
         split(compact, re.sub(r'\s+', '', fragment))
 
 
+def project_ticket_park(helpers, runtime, template):
+    """Check that neither callback path can reach the ticket worker park."""
+    compact, body = helpers['compact'], helpers['body']
+    inbox = compact(runtime.with_suffix('.rs').read_text())
+    ticket = compact((runtime / 'ticket_pool.rs').read_text())
+    split(body(inbox, 'fn steal('),
+          'drop((src,dst));local.vacancy.released();returnSome(entry);')
+    _, decision = split(body(inbox, 'fn dispatch('), compact("""
+        let job = if scan {pool.unwrap().steal(id)} else {job};
+        match job {Some(entry) => Dispatch::Admit(entry,
+    """))
+    choice, rest = split(decision, '),None=>Dispatch::Wait,}')
+    if rest:
+        raise ValueError('unexpected work after dispatch')
+    _, ending = split(body(ticket, 'fn drive('), compact("""
+        if signal.take() || rescan {
+            rescan = false;
+            match dispatch(&owner, id, Some(&pool), &waiter, executor.available() != 0) {
+                Dispatch::Stop => break,
+                Dispatch::Wait => {}
+                Dispatch::Admit(entry, more) => {
+                    assert!(match entry.job {
+                        super::Submission::Separate(job) =>
+                            executor.try_spawn_pinned(Box::into_pin(job)),
+                        super::Submission::Inline(job) => executor.try_spawn_inline(job),
+                    });
+                    rescan = more;
+                }
+            }
+        }
+        let saturated = executor.available() == 0;
+    """))
+    if not ending.endswith('}'):
+        raise ValueError('unexpected end of ticket drive loop')
+    steps = substitute(ending[:-1], 'ifexecutor.try_tick()', 'if tick')
+    steps = substitute(steps, 'executor.available()!=0', 'open_after')
+    steps = substitute(steps, 'continue;', 'return (false,rescan);')
+    steps = substitute(steps, 'if!rescan{thread::park();}', 'if !rescan{return (true,rescan);}')
+    return substitute(substitute(template, '/*MORE*/', choice), '// TICKET_PARK', steps)
+
+
 def project_park():
     """Execute the ordered tail of an unsuccessful speculative lease in Verus."""
     helpers = runpy.run_path(str(ROOT / 'scripts/observer-cuts.py'))
@@ -210,7 +251,8 @@ def project_park():
     steps = substitute(steps, 'drop(lease);', 'callback(&mut token,left);')
     steps = substitute(steps, 'Idle::restore_token();', 'restore(&mut token);')
     template = (SUPPORT / 'park_token.rs').read_text()
-    return substitute(template, '// FAILED_LEASE', steps)
+    template = substitute(template, '// FAILED_LEASE', steps)
+    return project_ticket_park(helpers, runtime, template)
 
 
 def project():
@@ -251,6 +293,8 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('more||pool.is_some()', 'more', 'admitted ==> out.1'),
+            ('if tick{rescan|=', 'if false{rescan|=', 'tick ==> !out.0'),
             ('callback(&mut token,left);restore(&mut token);',
              'restore(&mut token);callback(&mut token,left);', 'ensures returned_token,'),
             ('pool_size > 1 && prefer_peer(', 'pool_size > 2 && prefer_peer(', 'let next=out.2;'),

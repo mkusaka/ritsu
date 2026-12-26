@@ -391,3 +391,13 @@ every future callback site is included. The callback Loom cases in
 `crates/ritsu/loom/tests/atomic_pool.rs` add a blocking consumer and
 race closure or submission. The production stress test is
 `crates/ritsu/tests/worker_park.rs`.
+
+The other ticket worker uses the locked directory. A successful steal
+runs the vacancy callback after unlocking both inboxes and returns the
+entry immediately. The worker passes a present pool to dispatch. The
+projected admission expression therefore requires a rescan, even when
+the original local queue had no successor. A completed ticket tick
+also continues before parking. The check extracts these two conditions
+from `runtime.rs` and `runtime/ticket_pool.rs`. Controls remove the
+pool test and ignore a successful tick. The result assumes the scan
+with no admission and a failed ticket tick run no other user code.
