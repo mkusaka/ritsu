@@ -248,3 +248,12 @@ if "$verus" "$tmp/proofs/inline_event.rs" --verify-root --verify-function empty_
     exit 1
 fi
 echo 'Rejected skipping the overflow listeners when the inline head is empty'
+
+sed 's/Err(unused)=>(false,Some(unused))/Err(unused)=>(true,Some(unused))/' crates/ritsu/src/io/edge_steps.rs >"$tmp/src/io/edge_steps.rs"
+if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.0==(old($q).is_some()' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected parking an already detached edge registration.'

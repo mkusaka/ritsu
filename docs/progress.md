@@ -1432,3 +1432,16 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   runtime Loom tests, TCB, Clippy and rustdoc. Strict Linux on
   6c429aff passed 86 tests, including delayed prefix retirement
   with an unentered suffix. The a86e2ec0 weak run passed both suites.
+
+## Unwind cleanup and receiver retry
+
+- A112 isolates callback panics during unwinding in the atomic waker
+  and detached waiter paths. B171–172 track interrupted private slot
+  ownership and exclusive teardown. C120–121 separate the conditional
+  13-attempt service rank from the single-receiver append argument.
+- D105–106 protect readiness repoll cleanup during unwind. Seven edge
+  checks cover the shared refresh decision and the pointer client.
+  The stale parking control failed as intended. Four focused tests
+  passed strict-provenance Tree Borrows Miri.
+- Local checks passed 431 stable, 380 Ohm, 46 memory and 153 runtime
+  Loom tests, Clippy, rustdoc and the TCB check.

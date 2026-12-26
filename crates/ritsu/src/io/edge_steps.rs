@@ -24,3 +24,18 @@ macro_rules! edge_steps {
         }
     };
 }
+
+// The return value leaves the slot lock before any destructor runs.
+#[allow(unused_macros)]
+macro_rules! refresh_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn refresh_edge<W>(slot:&mut Option<(u64,Option<W>)>,id:u64,next:W)->(bool,Option<W>) {
+                match exchange(slot,id,next) {
+                    Ok(old)=>(true,old),
+                    Err(unused)=>(false,Some(unused)),
+                }
+            }
+        }
+    };
+}

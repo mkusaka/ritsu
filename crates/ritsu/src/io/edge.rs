@@ -10,6 +10,7 @@ use std::{
 include!("edge_steps.rs");
 macro_rules! emit { ($($i:item)*) => { $($i)* }; }
 edge_steps!(emit);
+refresh_steps!(emit);
 
 #[derive(Default)]
 struct State {
@@ -65,8 +66,11 @@ impl Future for Registration<'_> {
             Self::Shared(wait) => Pin::new(wait).poll(cx),
             Self::Direct(edge, id) => {
                 let next = cx.waker().clone();
-                let result = exchange(&mut edge.state.lock().unwrap().slot, *id, next);
-                if result.is_ok() {
+                let (pending, retired) =
+                    refresh_edge(&mut edge.state.lock().unwrap().slot, *id, next);
+                // The old observer can reenter the reactor while being retired.
+                crate::primitives::retire_observer(retired);
+                if pending {
                     Poll::Pending
                 } else {
                     Poll::Ready(())
@@ -131,6 +135,41 @@ mod tests {
         assert_eq!(first.0.load(Ordering::Relaxed), 0);
         assert_eq!(second.0.load(Ordering::Relaxed), 3);
     }
+    #[test]
+    fn refreshing_during_unwind_preserves_the_original_panic() {
+        struct Hostile;
+        impl Wake for Hostile {
+            fn wake(self: Arc<Self>) {
+                drop(self);
+            }
+        }
+        impl Drop for Hostile {
+            fn drop(&mut self) {
+                panic!("retired during repoll")
+            }
+        }
+        struct Refresh<'a>(Registration<'a>);
+        impl Drop for Refresh<'_> {
+            fn drop(&mut self) {
+                let mut cx = Context::from_waker(Waker::noop());
+                let _ = Pin::new(&mut self.0).poll(&mut cx);
+            }
+        }
+        let edge = Edge::default();
+        let err = std::panic::catch_unwind(|| {
+            let mut refresh = Refresh(edge.listen());
+            let old = Waker::from(Arc::new(Hostile));
+            assert!(Pin::new(&mut refresh.0)
+                .poll(&mut Context::from_waker(&old))
+                .is_pending());
+            drop(old);
+            panic!("primary failure");
+        })
+        .unwrap_err();
+        assert_eq!(err.downcast_ref::<&str>(), Some(&"primary failure"));
+        assert!(matches!(edge.listen(), Registration::Direct(_, _)));
+    }
+
     #[test]
     fn cancel_during_unwind() {
         let edge = Edge::default();

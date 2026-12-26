@@ -74,3 +74,47 @@ fn callback_ownership<W>(a:W,b:W,c:W,early:bool,cancel:bool)->(out:(W,W,W))
     (x.into_inner(Tracked(pa)),y.into_inner(Tracked(pb)),unused.into_inner(Tracked(pc)))
 }
 }
+
+macro_rules! checked_refresh {
+    (fn refresh_edge<W>($q:ident:&mut Option<(u64,Option<W>)>,$i:ident:u64,$w:ident:W)->(bool,Option<W>) $body:block) => {
+        verus! {
+            fn refresh_edge<W>($q:&mut Option<(u64,Option<W>)>,$i:u64,$w:W)->(out:(bool,Option<W>))
+                ensures out.0==(old($q).is_some() && old($q).unwrap().0==$i),
+                    if out.0 {out.1==old($q).unwrap().1 && *final($q)==Some(($i,Some($w)))}
+                    else {out.1==Some($w) && *final($q)==*old($q)},
+            $body
+        }
+    }
+}
+refresh_steps!(checked_refresh);
+
+verus! {
+// Retiring an old observer can immediately detach and reuse the slot.
+// A later poll by the first waiter cannot overwrite the new observer.
+fn reentrant_refresh<W>(a:W,b:W,c:W,d:W)->(out:(W,W,W,W))
+    ensures out==(a,b,c,d),
+{
+    let (first,Tracked(pa))=PPtr::new(a);
+    let (replacement,Tracked(pb))=PPtr::new(b);
+    let (successor,Tracked(pc))=PPtr::new(c);
+    let (stale,Tracked(pd))=PPtr::new(d);
+    let mut slot=None;
+    let mut high=0u64;
+    let id=enroll(&mut high,&mut slot).unwrap();
+    let initial=refresh_edge(&mut slot,id,first);
+    assert(initial.0 && initial.1.is_none());
+    let (pending,retired)=refresh_edge(&mut slot,id,replacement);
+    assert(pending);
+    let old=retired.unwrap().into_inner(Tracked(pa));
+    let selected=detach_edge(&mut slot,high).unwrap();
+    let new_id=enroll(&mut high,&mut slot).unwrap();
+    let installed=refresh_edge(&mut slot,new_id,successor);
+    assert(installed.0 && installed.1.is_none());
+    let (waiting,unused)=refresh_edge(&mut slot,id,stale);
+    assert(!waiting);
+    let cancelled=detach_edge(&mut slot,id);
+    assert(cancelled.is_none());
+    let current=detach_edge(&mut slot,high).unwrap();
+    (old,selected.into_inner(Tracked(pb)),current.into_inner(Tracked(pc)),unused.unwrap().into_inner(Tracked(pd)))
+}
+}
