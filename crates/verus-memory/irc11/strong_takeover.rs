@@ -1,7 +1,7 @@
 // The last active owner loses its unlocked probe at count two. A
 // different thread acquires the anchor and upgrades before the original
 // owner can lock. The pending release must leave this new owner alive.
-include!("strong_fork.rs");
+include!("strong_concurrent.rs");
 verus! {
 type Pending<T>=(Tracked<Pool<Slot<T>>>,Tracked<Share<Slot<T>>>,
     Tracked<Pool<T>>,Tracked<Share<T>>,Tracked<ViewSeen>);
@@ -33,8 +33,14 @@ fn takeover<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize
         // resumes directly at the locked final decrement.
         return (Tracked(current),Tracked(root),Tracked(owners),pending,Tracked(original));
     };
-    let Tracked(mut surviving)=settle_peer(a,lock,Tracked(&mut *g),Tracked(&current),
-        Tracked(&root),p,Tracked(owners),pending,Tracked(&mut original));
+    let ghost upgraded=observer@;
+    let (Tracked(current),Tracked(mut surviving))=during_release(a,p,lock,Tracked(&mut *g),
+        Tracked(current),Tracked(&root),Tracked(owners),pending,Tracked(&mut original),
+        Tracked(new_root.borrow()),Tracked(new_share.borrow()),Tracked(&mut *observer));
+    proof {
+        ThreadView::contains_trans(observer@,upgraded,old(observer)@);
+        assert(roots.seen.subset_of(current.seen));
+    }
     let ghost settled=original@;
     let rest=release(a,Tracked(current),Tracked(root),Tracked(&mut original),|_unused:Slot<T>| ()).unwrap_err();
     assert(rest@.n==roots.n);

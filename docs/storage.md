@@ -2554,3 +2554,15 @@ fails a mutation. The cycle passed 87 obligations, and the deterministic
 Rust replay uses the production locked-release helper. Eleven nextest
 and strict Miri cases and fourteen Loom cases passed. This checks a specific
 interleaving and does not yet compose arbitrary mid-CAS interference.
+
+### B202. A direct clone during the locked release
+
+The [concurrent client](../crates/verus-memory/irc11/strong_concurrent.rs)
+lets the successor retain its anchor and payload while the predecessor
+holds the gate after its debit. The production Acquire load can see
+either two or three owners. Neither observation permits detachment. The
+client returns the gate, retires both additional credits or rolls back a
+partial retain, then resumes the physical takeover and teardown. Removing
+the timestamp bound on the load fails the new control. The cycle passed
+89 obligations. The Rust test replays each observation at the private
+count callback. Production calls `Strong::strong_count` there.

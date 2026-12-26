@@ -775,7 +775,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     client=cycle
-    for child in takeover fork fanout observers churn excursion peer owner initialize retire denials reenter clear locked busy guard upgrade collect; do
+    for child in takeover concurrent fork fanout observers churn excursion peer owner initialize retire denials reenter clear locked busy guard upgrade collect; do
         if ! grep -Fxq "include!(\"strong_${child}.rs\");" "crates/verus-memory/irc11/strong_${client}.rs"; then
             echo "Missing strong proof include from $client to $child" >&2
             exit 1
@@ -2279,4 +2279,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the replaced owner must publish its release view before retiring.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/prior<=old_count.get_timestamp(old(vs)@).unwrap()/true/' "$tmp/irc11/strong_concurrent.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_concurrent.rs" --verify-root --verify-function concurrent_count >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(ld.timestamp==prior || ld.timestamp==pool.last)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the count load must not predate the locked debit.'
 fi

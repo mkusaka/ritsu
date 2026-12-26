@@ -74,20 +74,24 @@ impl<T> Drop for StrongWithWeak<T> {
         let Err(owner) = owner.release_if_shared() else {
             return;
         };
-        release_locked(&self.anchor, owner);
+        release_locked(&self.anchor, owner, Strong::strong_count);
     }
 }
 
 // A failed fast probe preserves both credits. While waiting for the
 // lock, an upgrade can make this a nonfinal release again.
-fn release_locked<T>(anchor: &Anchor<T>, owner: Strong<T>) {
+fn release_locked<T>(
+    anchor: &Anchor<T>,
+    owner: Strong<T>,
+    observe: impl FnOnce(&Strong<T>) -> usize,
+) {
     let mut slot = anchor.lock().unwrap_or_else(|poison| poison.into_inner());
     // The anchor retains the payload during the decrement. Concurrent
     // fast releases leave at least two credits. Only the locked path
     // can reach one, at which point no clone source remains.
     drop(owner);
     let last = detach_then_unlock!(
-        slot.as_ref().expect("active anchor").strong_count(),
+        observe(slot.as_ref().expect("active anchor")),
         &mut slot,
         drop(slot)
     );
@@ -159,6 +163,12 @@ pub(super) fn check_partial_clone(guarded: bool) {
 
 #[cfg(test)]
 pub(super) fn check_takeover() {
+    check_interleaving(true);
+    check_interleaving(false);
+}
+
+#[cfg(test)]
+fn check_interleaving(stale: bool) {
     let owner = Strong::new(7);
     let anchor = Strong::new(Mutex::new(Some(owner.clone())));
     let observer = Weak {
@@ -170,8 +180,21 @@ pub(super) fn check_takeover() {
         panic!("detached early")
     };
     let replacement = observer.upgrade().expect("not detached yet");
-    release_locked(&anchor, pending);
+    // Replay both allowed observations across the lock-free retain.
+    let mut concurrent = None;
+    release_locked(&anchor, pending, |held| {
+        let before = held.strong_count();
+        concurrent = Some(replacement.clone());
+        if stale {
+            before
+        } else {
+            held.strong_count()
+        }
+    });
     drop(anchor);
+    assert_eq!(observer.anchor.strong_count(), 3);
+    assert_eq!(replacement.owner.as_ref().unwrap().strong_count(), 3);
+    drop(concurrent);
     assert_eq!(observer.anchor.strong_count(), 2);
     assert_eq!(*replacement, 7);
     assert_eq!(replacement.owner.as_ref().unwrap().strong_count(), 2);
