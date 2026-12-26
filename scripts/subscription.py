@@ -144,7 +144,8 @@ def check_release(source):
     _, code = method.split(") -> Poll<io::Result<R>> {")
     body = " ".join(re.sub(r"//[^\n]*", "", code).split())
     if body != ("let result = ready!(self.poll_retry(slot, cx, op)); "
-                "*slot = None; Poll::Ready(result) }"):
+                "if let Some(wait) = slot.take() { "
+                "let _ = crate::blocking::isolated(|| drop(wait)); } Poll::Ready(result) }"):
         raise ValueError("review terminal listener release")
 
 
@@ -152,14 +153,18 @@ def verify():
     source = (RITSU / "src/io/readiness.rs").read_text()
     check_budget(source)
     check_release(source)
-    try:
-        check_release(once(source, "*slot = None;", ""))
-    except ValueError as error:
-        if str(error) != "review terminal listener release":
-            raise
-        print("Rejected missing terminal release")
-    else:
-        raise RuntimeError("accepted a retained listener")
+    for old, new, reason in [
+        ("if let Some(wait) = slot.take()", "if let Some(wait) = slot.as_ref()", "retained listener"),
+        ("let _ = crate::blocking::isolated(|| drop(wait));", "drop(wait);", "unprotected release"),
+    ]:
+        try:
+            check_release(once(source, old, new))
+        except ValueError as error:
+            if str(error) != "review terminal listener release":
+                raise
+            print("Rejected", reason)
+        else:
+            raise RuntimeError(f"accepted {reason}")
     try:
         check_budget(once(source, "let _ = Pin::new(wait).poll(cx);", ""))
     except ValueError as error:

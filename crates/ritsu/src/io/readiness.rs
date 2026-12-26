@@ -110,7 +110,11 @@ impl<T> Attempt<'_, T> {
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
         let result = ready!(self.poll_retry(slot, cx, op));
-        *slot = None;
+        // The syscall may already have consumed bytes. Retiring a previous
+        // caller's observer must not unwind past that committed result.
+        if let Some(wait) = slot.take() {
+            let _ = crate::blocking::isolated(|| drop(wait));
+        }
         Poll::Ready(result)
     }
 
@@ -266,6 +270,52 @@ mod tests {
     fn byte(mut fd: &UnixStream) -> io::Result<u8> {
         let mut byte = [0];
         fd.read_exact(&mut byte).map(|_| byte[0])
+    }
+
+    #[test]
+    fn committed_poll_survives_panicking_observer_retirement() {
+        struct Hostile(Arc<AtomicUsize>);
+        impl Wake for Hostile {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(10, Ordering::SeqCst);
+            }
+        }
+        impl Drop for Hostile {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                panic!("retired observer");
+            }
+        }
+
+        // Manual polling may retry successfully before the driver publishes.
+        let source = Direction::default();
+        let failure = OnceLock::new();
+        let attempt = || Attempt {
+            fd: &(),
+            source: &source,
+            failure: &failure,
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let old = Waker::from(Arc::new(Hostile(count.clone())));
+        let mut slot = None;
+        let pending = attempt().poll(&mut slot, &mut Context::from_waker(&old), |_| {
+            Err::<(), _>(io::ErrorKind::WouldBlock.into())
+        });
+        assert!(pending.is_pending());
+        drop(old);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut calls = 0;
+        let ready = attempt().poll(&mut slot, &mut cx, |_| {
+            calls += 1;
+            Ok(17)
+        });
+        assert!(matches!(ready, Poll::Ready(Ok(17))));
+        assert_eq!(calls, 1);
+        assert!(slot.is_none());
+        source.notify_guarded();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
     #[test]
