@@ -177,6 +177,8 @@ fn last_offer<T>(q:&mut Inline<T>,value:T,local:bool)->(out:(Option<T>,Vec<T>))
         Ok(id)=>{
             proof {
                 assert(len(after)==n+1);
+                assert(contents(before).len()==n);
+                assert(contents(after)[n]==if local {(id+128) as u8} else {id});
                 assert(ids(after)[n]==raw_id(contents(after)[n]));
                 assert(ids(after)[n]==id);
                 assert(original_inline(q,n)==value);

@@ -159,25 +159,31 @@ fn insert<T>(
 }
 
 verus! {
-fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
+fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool,oldest:bool)
     ->(out:Option<(u8,*mut T,Tracked<RawBox<T>>)>)
     requires ready(q,old(r)),
     ensures ready(q,final(r)), closed(final(r).bytes)==closed(old(r).bytes),
         match out {
             None => final(r).bytes==old(r).bytes && final(r).owned==old(r).owned
-                && (if steal {blocked(old(r).bytes)} else {len(old(r).bytes)==0}),
+                && (if steal || oldest {blocked(old(r).bytes)} else {len(old(r).bytes)==0}),
             Some((id,p,right)) => old(r).owned.dom().contains(id)
                 && right@==old(r).owned[id] && allocated(p,&right@)
                 && final(r).owned==old(r).owned.remove(id)
-                && matched(old(r).bytes,final(r).bytes,id,steal)
-                && (steal || final(r).word.value()==shift(old(r).word.value()))
+                && (if oldest {matched_oldest(old(r).bytes,final(r).bytes,id)}
+                    else {matched(old(r).bytes,final(r).bytes,id,steal)})
+                && (oldest || steal || final(r).word.value()==shift(old(r).word.value()))
                 && len(final(r).bytes)+1==len(old(r).bytes),
         },
 {
     let b=snapshot(q.fifo.load(Tracked(&r.word)));
     proof { injective(b,r.bytes); }
-    let result=claim_attempt(&q.fifo,Tracked(&mut r.word),b,steal,Ghost(b),
-        Ghost(r.bits.value()),Ghost(r.slots)).unwrap();
+    let result=if oldest {
+        oldest_attempt(&q.fifo,Tracked(&mut r.word),b,Ghost(b),
+            Ghost(r.bits.value()),Ghost(r.slots)).unwrap()
+    } else {
+        claim_attempt(&q.fifo,Tracked(&mut r.word),b,steal,Ghost(b),
+            Ghost(r.bits.value()),Ghost(r.slots)).unwrap()
+    };
     let id=match result {
         None => {
             proof {
@@ -195,7 +201,8 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
         let claimed=r.slots.insert(id,Phase::Claimed);
         let x=choose|x:[u8;8]| #[trigger] encoded(x)==r.word.value()
             && live_word(r.bits.value(),x,claimed)
-            && matched(b,x,id,steal) && len(x)+1==len(b);
+            && (if oldest {matched_oldest(b,x,id)} else {matched(b,x,id,steal)})
+            && len(x)+1==len(b);
         injective(x,actual);
         r.slots=claimed;
         r.bytes=actual;
@@ -284,7 +291,7 @@ fn drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)
         decreases len(r.bytes),
     {
         let ghost before=r.bytes;
-        let item=extract(q,Tracked(&mut *r),false);
+        let item=extract(q,Tracked(&mut *r),false,false);
         match item {
             Some((id,p,right))=>{
                 let ghost earlier=out@;
@@ -440,5 +447,31 @@ fn dispose_pool<T>(q:Pool<T>,Tracked(r):Tracked<Rights<T>>)->(out:Vec<Option<T>>
     }
     assert(pending.dom() =~= Set::<u8>::empty());
     values
+}
+}
+
+verus! {
+// The successful thief owns the transferred allocation. Reclaim it
+// immediately with the receipt returned by the selected slot exchange.
+fn thief_reclaim<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,oldest:bool)
+    ->(out:Option<(u8,T)>)
+    requires ready(q,old(r)),
+    ensures ready(q,final(r)),closed(final(r).bytes)==closed(old(r).bytes),
+        match out {
+            None=>blocked(old(r).bytes) && final(r).bytes==old(r).bytes && final(r).owned==old(r).owned,
+            Some((id,v))=>occupied_value(old(r),id)==Some(v)
+                && final(r).owned==old(r).owned.remove(id)
+                && (if oldest {matched_oldest(old(r).bytes,final(r).bytes,id)}
+                    else {matched(old(r).bytes,final(r).bytes,id,true)})
+                && len(final(r).bytes)+1==len(old(r).bytes),
+        },
+{
+    match extract(q,Tracked(&mut *r),true,oldest) {
+        None=>None,
+        Some((id,p,receipt))=>{
+            let value=box_extract!(p,consume(p,receipt)).unwrap();
+            Some((id,value))
+        }
+    }
 }
 }

@@ -73,7 +73,8 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         match out {
             Err(v)=>v==value && final(q).bytes@==old(q).bytes@ &&
                 (forall|i:int|0<=i<7 ==> #[trigger] final(q).cells@[i].value()==old(q).cells@[i].value()),
-            Ok(id)=>id<7 && old(q).cells@[id as int].value().is_none()
+            Ok(id)=>id<7 && len(final(q).bytes@)==len(old(q).bytes@)+1
+                && old(q).cells@[id as int].value().is_none()
                 && final(q).cells@[id as int].value()==Some(value)
                 && contents(final(q).bytes@)==contents(old(q).bytes@).push(if local {(id+128) as u8} else {id})
                 && (forall|i:int|0<=i<7 && i!=id ==> #[trigger] final(q).cells@[i].value()==old(q).cells@[i].value()),

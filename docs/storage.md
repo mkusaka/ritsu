@@ -3283,3 +3283,14 @@ successful producer contributes exactly one last item, including when
 pinned. Rejection returns the input separately and adds no ticket. Both
 paths recover all seven cells. This sequential composition assumes no
 in-flight private reservation at entry.
+
+### B266. Boxed oldest thief through deallocation
+
+The SC extraction client now also runs the oldest movable CAS.
+Both thief policies transfer the selected cell's raw pointer and
+exclusive receipt, restore its low mask bit, and can immediately
+reconstruct the payload and release the allocation in `thief_reclaim`.
+The remaining ownership map is exactly the old map minus the selected
+ID. A blocked thief leaves both the FIFO and receipts unchanged.
+Allocator correspondence and overlapping calls retain their existing
+separate obligations.

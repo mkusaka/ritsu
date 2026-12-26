@@ -452,7 +452,7 @@ fn same_word<T>(first:T,second:T,thief:bool,pinned:bool)->(out:(T,T,bool))
     assert(contents(seen)[0]==id);
     assert(seen[0]==id);
     assert(!blocked(seen));
-    let (old_id,prior,receipt)=extract(&q,Tracked(&mut r),false).unwrap();
+    let (old_id,prior,receipt)=extract(&q,Tracked(&mut r),false,false).unwrap();
     proof {
         assert(old_id==id);
         packed_roundtrip(id);
