@@ -1,7 +1,7 @@
 //! The only place that names the task and spawn error types of ritsu. Adjust
 //! it when those types change. The suites use the types below.
 
-use ritsu::blocking::{Pool, Rejected};
+use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::oneshot;
 use ritsu::runtime::{ExperimentalBackend as Backend, RemoteTask, SpawnErrorKind, Spawner};
 use ritsu::Runtime;
@@ -106,10 +106,10 @@ where
     }
 }
 
-fn rejected(error: Rejected) -> Refused {
-    match error {
-        Rejected::Full => Refused::Full,
-        Rejected::Closed => Refused::Closed,
+fn rejected<F>(error: Rejected<F>) -> Refused {
+    match error.kind() {
+        RejectedKind::Full => Refused::Full,
+        RejectedKind::Closed => Refused::Closed,
     }
 }
 

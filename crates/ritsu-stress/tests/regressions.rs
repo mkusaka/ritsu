@@ -1,6 +1,4 @@
-//! Issues from the usability backlog in docs/plan.md that no other suite
-//! covers. Each ignored test describes a known issue. Remove
-//! the attribute together with the backlog row.
+//! Fixed usability issues that no other suite covers.
 
 use ritsu::{
     channel, io,
@@ -28,21 +26,18 @@ fn yields(step: impl AsyncFn()) {
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Budget"]
 fn uncontended_lock_yields() {
     let lock = Mutex::new(());
     yields(async || drop(lock.lock().await));
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Budget"]
 fn uncontended_permit_yields() {
     let pool = Semaphore::new(1);
     yields(async || drop(pool.acquire().await));
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Budget"]
 fn stored_signal_yields() {
     let signal = Notify::new();
     yields(async || {
@@ -52,7 +47,6 @@ fn stored_signal_yields() {
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Budget"]
 fn ready_oneshot_yields() {
     yields(async || {
         let (tx, rx) = ritsu::oneshot::channel();
@@ -63,7 +57,6 @@ fn ready_oneshot_yields() {
 
 /// The waiting sender loses every race against new senders.
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Channels"]
 fn waiting_sender_is_not_starved() {
     let (tx, rx) = channel::bounded(1);
     tx.try_send(0).unwrap();
@@ -81,7 +74,6 @@ fn waiting_sender_is_not_starved() {
 }
 
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, Locks"]
 fn finished_lock_panics_when_polled_again() {
     let lock = Mutex::new(());
     let mut future = Box::pin(lock.lock());

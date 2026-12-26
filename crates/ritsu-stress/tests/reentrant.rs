@@ -105,7 +105,11 @@ fn subjects() -> Vec<Subject> {
         false,
         with!(tx, rx; move || { let _ = (tx.is_closed(), rx.is_closed()); }),
         with!(rx; move || with!(rx; async move { let _ = rx.recv().await; })),
-        with!(tx; move || { let _ = tx.try_send(0); }),
+        // An offer wakes a receiver as soon as it is made.
+        with!(tx; move || {
+            let mut offer = Box::pin(tx.send(0));
+            let _ = offer.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        }),
     ));
     let (tx, rx) = rendezvous::channel::<u8>();
     list.push(subject(
@@ -128,7 +132,9 @@ fn subjects() -> Vec<Subject> {
             // A waker cannot reach the receiver, so it sends.
             with!(tx; move || drop(tx.try_send(9))),
             with!(tx; move || with!(tx; async move { let _ = tx.send(1).await; })),
-            move || drop(lock(&rx).try_recv()),
+            move || {
+                let _ = lock(&rx).try_recv();
+            },
         ));
     }
     let (tx, rx) = broadcast::channel::<u8>(2);
@@ -145,7 +151,7 @@ fn subjects() -> Vec<Subject> {
         "watch changed",
         true,
         with!(tx; move || { let _ = (tx.receiver_count(), rx.latest()); }),
-        with!(tx; move || { let mut rx = tx.subscribe(); async move { rx.changed().await; } }),
+        with!(tx; move || { let mut rx = tx.subscribe(); async move { let _ = rx.changed().await; } }),
         with!(tx; move || { let _ = tx.send(0); }),
     ));
 

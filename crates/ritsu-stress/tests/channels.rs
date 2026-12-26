@@ -206,22 +206,16 @@ impl Queue for Mailbox {
         Some(tx.clone())
     }
     fn try_send(tx: &mut Self::Tx, _: u8, value: Token) -> Result<(), NoSend> {
-        tx.try_send(value).map_err(|e| match e {
-            ritsu::mailbox::TrySendError::Full(v) => NoSend::Full(v),
-            ritsu::mailbox::TrySendError::Closed(v) => NoSend::Closed(v),
-        })
+        tx.try_send(value).map_err(no_send)
     }
     fn try_recv(rx: &mut Self::Rx) -> Result<(u8, Token), NoRecv> {
-        rx.try_recv().map(|v| (0, v)).map_err(|e| match e {
-            ritsu::mailbox::RecvError::Empty => NoRecv::Empty,
-            ritsu::mailbox::RecvError::Closed => NoRecv::Closed,
-        })
+        rx.try_recv().map(|v| (0, v)).map_err(no_recv)
     }
     async fn send(tx: &mut Self::Tx, _: u8, value: Token) -> Result<(), Token> {
-        tx.send(value).await
+        tx.send(value).await.map_err(|e| e.0)
     }
     async fn recv(rx: &mut Self::Rx) -> Option<(u8, Token)> {
-        rx.recv().await.map(|v| (0, v))
+        rx.recv().await.ok().map(|v| (0, v))
     }
     fn close_rx(rx: &Self::Rx) -> bool {
         rx.close()
@@ -362,6 +356,7 @@ impl<Q: Queue> World<'static> for QueueWorld<Q> {
                     Err(NoSend::Full(v)) => {
                         assert_eq!(v.id, id);
                         assert!(!self.closed, "Full after closing");
+                        // Free capacity can be set aside for an overtaken send.
                         assert!(self.full() || self.sends > 0, "Full with free capacity");
                     }
                     Err(NoSend::Closed(v)) => {
@@ -542,20 +537,27 @@ fn actor_model() {
     queue::<Actor>("actor_model");
 }
 
-/// A channel without a buffer. The model tracks which values changed hands.
+/// A channel without a buffer. A value belongs to its sender until a receive
+/// returns it, so a send succeeds only afterwards.
 struct Meeting {
     ledger: Ledger,
     txs: Vec<Slot<rendezvous::Sender<Token>>>,
     rxs: Vec<Slot<rendezvous::Receiver<Token>>>,
-    /// Values that senders believe were delivered.
     sent: BTreeSet<usize>,
     received: BTreeSet<usize>,
-    /// Sends that were dropped after a match.
+    /// Sends dropped after their value was taken.
     unsure: BTreeSet<usize>,
+    /// Offered values that nobody took yet.
+    offered: BTreeSet<usize>,
     closed: bool,
     recvs: usize,
-    /// Also drop receives that were already matched. This loses values.
-    drop_matched: bool,
+}
+impl Meeting {
+    fn take(&mut self, id: usize) {
+        assert!(!self.closed, "#{id} was taken after closing");
+        assert!(self.offered.remove(&id), "#{id} was not on offer");
+        assert!(self.received.insert(id));
+    }
 }
 
 impl World<'static> for Meeting {
@@ -584,31 +586,18 @@ impl World<'static> for Meeting {
                     Done::Got(rx.recv().await.ok().map(|v| (0, v)))
                 });
             }
-            60..=69 => {
-                let Some(tx) = tx else { return };
-                let value = self.ledger.token();
-                let id = value.id;
-                let Some(result) = tx.with(|tx| tx.try_send(value)) else {
-                    return;
-                };
-                note(|| format!("try_send #{id}: {result:?}"));
-                match result {
-                    Ok(()) => {
-                        assert!(!self.closed && self.recvs > 0, "sent to nobody");
-                        self.sent.insert(id);
-                    }
-                    Err(TrySendError::Full(_)) => assert!(!self.closed),
-                    Err(TrySendError::Closed(_)) => assert!(self.closed),
-                }
-            }
-            70..=79 => {
+            60..=79 => {
                 let Some(result) = rx.and_then(|rx| rx.with(|rx| rx.try_recv())) else {
                     return;
                 };
                 note(|| format!("try_recv: {result:?}"));
                 match result {
-                    Ok(value) => assert!(self.received.insert(value.id)),
-                    Err(TryRecvError::Empty) => assert!(!self.closed),
+                    Ok(value) => self.take(value.id),
+                    Err(TryRecvError::Empty) => {
+                        assert!(!self.closed);
+                        // An offer can be set aside for an overtaken receive.
+                        assert!(self.offered.is_empty() || self.recvs > 0);
+                    }
                     Err(TryRecvError::Closed) => assert!(self.closed),
                 }
             }
@@ -651,31 +640,50 @@ impl World<'static> for Meeting {
     }
     fn ready(&mut self, op: Op, done: Done) {
         match (op, done) {
-            (Op::Send(_, id), Done::Sent(Ok(()))) => assert!(self.sent.insert(id)),
-            (Op::Send(..), Done::Sent(Err(value))) => {
+            (Op::Send(_, id), Done::Sent(Ok(()))) => {
+                assert!(self.received.contains(&id), "#{id} was sent to nobody");
+                assert!(self.sent.insert(id));
+            }
+            (Op::Send(_, id), Done::Sent(Err(value))) => {
+                assert_eq!(value.id, id);
                 assert!(self.closed, "send failed while open");
-                assert!(!self.received.contains(&value.id));
+                assert!(!self.received.contains(&id));
+                self.offered.remove(&id);
             }
             (Op::Recv, Done::Got(result)) => {
                 self.recvs -= 1;
                 match result {
-                    Some((_, value)) => assert!(self.received.insert(value.id)),
+                    Some((_, value)) => self.take(value.id),
                     None => assert!(self.closed, "recv failed while open"),
                 }
             }
             pair => panic!("mismatched {pair:?}"),
         }
     }
-    fn may_cancel(&self, op: &Op, woken: bool) -> bool {
-        self.drop_matched || !(woken && matches!(op, Op::Recv))
+    fn pending(&mut self, op: &Op) {
+        if let Op::Send(_, id) = op {
+            assert!(
+                !self.received.contains(id),
+                "#{id} waits after it was taken"
+            );
+            self.offered.insert(*id);
+        }
     }
-    fn cancelled(&mut self, op: Op, _: bool, woken: bool) {
+    fn cancelled(&mut self, op: Op, _: bool, _: bool) {
         match op {
             Op::Recv => self.recvs -= 1,
-            Op::Send(_, id) if woken => {
+            Op::Send(_, id) if self.received.contains(&id) => {
                 self.unsure.insert(id);
             }
-            Op::Send(..) => {}
+            Op::Send(_, id) => {
+                self.offered.remove(&id);
+                assert!(self.ledger.dropped(id), "a cancelled send kept #{id}");
+            }
+        }
+    }
+    fn check(&mut self, _: &Probes<'static, Op, Done>) {
+        for &id in &self.offered {
+            assert!(!self.ledger.dropped(id), "offered #{id} was dropped");
         }
     }
     fn idle(&mut self, probes: &Probes<'static, Op, Done>) {
@@ -691,18 +699,13 @@ impl World<'static> for Meeting {
             probes.is_empty() || !self.closed,
             "an operation sleeps on a closed channel"
         );
-        let lost: Vec<_> = self.sent.difference(&self.received).collect();
-        assert!(
-            lost.is_empty(),
-            "accepted values {lost:?} were never received"
-        );
         for id in self.received.difference(&self.sent) {
             assert!(self.unsure.contains(id), "#{id} arrived but was not sent");
         }
     }
 }
 
-fn meeting(rng: &mut Rng, steps: usize, drop_matched: bool) {
+fn meeting(rng: &mut Rng, steps: usize) {
     let (tx, rx) = rendezvous::channel();
     let mut world = Meeting {
         ledger: Ledger::new(),
@@ -711,9 +714,9 @@ fn meeting(rng: &mut Rng, steps: usize, drop_matched: bool) {
         sent: BTreeSet::new(),
         received: BTreeSet::new(),
         unsure: BTreeSet::new(),
+        offered: BTreeSet::new(),
         closed: false,
         recvs: 0,
-        drop_matched,
     };
     explore(&mut world, rng, steps);
     let ledger = world.ledger.clone();
@@ -723,21 +726,7 @@ fn meeting(rng: &mut Rng, steps: usize, drop_matched: bool) {
 
 #[test]
 fn rendezvous_model() {
-    model("rendezvous_model", 120, |rng, steps| {
-        meeting(rng, steps, false)
-    });
-}
-
-/// Usability backlog, row "Rendezvous". Remove the attribute once a matched
-/// receive can be dropped without losing its value.
-#[test]
-#[ignore = "known: docs/plan.md, usability backlog, Rendezvous"]
-fn rendezvous_model_with_dropped_matches() {
-    model(
-        "rendezvous_model_with_dropped_matches",
-        120,
-        |rng, steps| meeting(rng, steps, true),
-    );
+    model("rendezvous_model", 120, meeting);
 }
 
 /// Broadcast and watch keep one revision number per receiver.
@@ -805,7 +794,15 @@ impl World<'static> for Cast {
                 };
                 note(|| format!("try_recv: {result:?}"));
                 let expected = seen.with(|seen| world.next(seen)).unwrap();
-                assert_eq!(result.map(|r| r.map(|v| v.id)), expected);
+                let result = match result {
+                    Ok(value) => Some(Ok(value.id)),
+                    Err(broadcast::TryRecvError::Empty) => None,
+                    Err(broadcast::TryRecvError::Lagged(n)) => {
+                        Some(Err(broadcast::RecvError::Lagged(n)))
+                    }
+                    Err(broadcast::TryRecvError::Closed) => Some(Err(broadcast::RecvError::Closed)),
+                };
+                assert_eq!(result, expected);
             }
             80..=84 => {
                 let Some((rx, seen)) = rx.filter(|_| receivers < 6) else {
@@ -885,11 +882,9 @@ fn broadcast_model() {
     });
 }
 
-type WatchDone = (Slot<usize>, Option<Arc<Token>>);
+type WatchDone = (Slot<usize>, Result<Arc<Token>, watch::RecvError>);
 struct Watch {
     world: Fanout<watch::Sender<Token>, watch::Receiver<Token>>,
-    /// Also send while nobody receives.
-    unobserved: bool,
 }
 impl World<'static> for Watch {
     type Tag = usize;
@@ -907,20 +902,33 @@ impl World<'static> for Watch {
                 probes.start(0, async move { (seen, rx.changed().await) });
             }
             40..=69 => {
-                if receivers == 0 && !self.unobserved {
-                    return;
-                }
                 let Some(tx) = world.txs.first() else { return };
                 let value = world.ledger.token();
                 let id = value.id;
-                let accepted = tx.send(value).is_ok();
-                note(|| format!("send #{id}: {accepted}"));
-                if world.closed {
-                    assert!(!accepted);
+                if rng.chance(50) {
+                    // Rejected without receivers, which keeps the old value.
+                    let result = tx.send(value).map_err(|e| e.0.id);
+                    note(|| format!("send #{id}: {result:?}"));
+                    if world.closed || receivers == 0 {
+                        assert_eq!(result, Err(id));
+                    } else {
+                        assert_eq!(result, Ok(receivers));
+                        world.values.push(id);
+                    }
                 } else {
-                    assert!(accepted || receivers == 0);
-                    world.values.push(id);
+                    // Stored in any case, for later subscribers.
+                    let result = tx.send_replace(value);
+                    note(|| format!("send_replace #{id}: {result:?}"));
+                    match result {
+                        Ok(old) => {
+                            assert!(!world.closed);
+                            assert_eq!(Some(&old.id), world.values.last());
+                            world.values.push(id);
+                        }
+                        Err(error) => assert!(world.closed && error.0.id == id),
+                    }
                 }
+                assert_eq!(Some(&tx.latest().id), world.values.last());
             }
             70..=79 => {
                 let latest = rx.and_then(|(rx, _)| rx.with(|rx| rx.latest()));
@@ -965,11 +973,11 @@ impl World<'static> for Watch {
         let newest = self.world.values.len();
         let seen = seen.with(|seen| std::mem::replace(seen, newest)).unwrap();
         match value {
-            Some(value) => {
+            Ok(value) => {
                 assert!(seen < newest, "reported an old value as new");
                 assert_eq!(Some(&value.id), self.world.values.last());
             }
-            None => assert!(self.world.closed && seen == newest, "ended too early"),
+            Err(_) => assert!(self.world.closed && seen == newest, "ended too early"),
         }
     }
     fn idle(&mut self, probes: &Probes<'static, usize, WatchDone>) {
@@ -977,7 +985,7 @@ impl World<'static> for Watch {
     }
 }
 
-fn watching(rng: &mut Rng, steps: usize, unobserved: bool) {
+fn watching(rng: &mut Rng, steps: usize) {
     let ledger = Ledger::new();
     let first = ledger.token();
     let values = vec![first.id];
@@ -991,7 +999,6 @@ fn watching(rng: &mut Rng, steps: usize, unobserved: bool) {
             capacity: 1,
             closed: false,
         },
-        unobserved,
     };
     explore(&mut world, rng, steps);
     drop(world);
@@ -1000,17 +1007,7 @@ fn watching(rng: &mut Rng, steps: usize, unobserved: bool) {
 
 #[test]
 fn watch_model() {
-    model("watch_model", 120, |rng, steps| watching(rng, steps, false));
-}
-
-/// Usability backlog, row "Watch". Remove the attribute once an update without
-/// receivers is retained for later subscribers.
-#[test]
-#[ignore = "known: docs/plan.md, usability backlog, Watch"]
-fn watch_model_without_receivers() {
-    model("watch_model_without_receivers", 120, |rng, steps| {
-        watching(rng, steps, true)
-    });
+    model("watch_model", 120, watching);
 }
 
 #[derive(Default)]

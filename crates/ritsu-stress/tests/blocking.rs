@@ -5,6 +5,7 @@ use ritsu::{
     blocking::Pool,
     files::{Backend, Driver, Policy},
     fs::{AsyncSeek, FileSystem},
+    io::AsyncRead,
 };
 use ritsu_stress::adapter::{submit, submit_wait, Refused};
 use ritsu_stress::chaos::{block_on, cut, maybe, until};
@@ -14,9 +15,10 @@ use std::{
     fs::File,
     future::Future,
     io::{ErrorKind, SeekFrom},
+    panic::AssertUnwindSafe,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -130,7 +132,7 @@ fn pool_storm() {
 fn cursor_writes_keep_their_order() {
     stress("cursor_writes_keep_their_order", |rng| {
         let temp = Temp::new();
-        let fs = FileSystem::new(rng.range(1, 3), 64).unwrap();
+        let fs = FileSystem::new(rng.range(1, 3), rng.range(1, 4)).unwrap();
         let path = temp.0.join("log");
         let mut acknowledged = Vec::new();
         let count = rng.range(1, 40) as u64;
@@ -165,6 +167,71 @@ fn cursor_writes_keep_their_order() {
             assert_eq!(fs.read(&path).await.unwrap().len(), records.len() * 8);
             fs.remove_file(&path).await.unwrap();
         });
+        fs.shutdown();
+    });
+}
+
+/// A dropped read gives its bytes to the next one, whether it waited for its
+/// turn, for room in the queue, for a worker or for its result. Positional
+/// reads of the same file do not move the cursor.
+#[test]
+fn dropped_reads_keep_the_cursor() {
+    stress("dropped_reads_keep_the_cursor", |rng| {
+        let temp = Temp::new();
+        let fs = FileSystem::new(rng.range(1, 3), rng.range(1, 3)).unwrap();
+        let driver = Driver::new(Policy::Blocking, 4).unwrap();
+        let path = temp.0.join("data");
+        let expected: Vec<u8> = (0..rng.range(1, 2000)).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &expected).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Keep the queue full from time to time.
+            let (fs, path, done) = (&fs, &path, &done);
+            for _ in 0..rng.below(4) {
+                scope.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        block_on(fs.metadata(path)).unwrap();
+                    }
+                });
+            }
+            let seen = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                block_on(async {
+                    let mut file = fs.open(path).await.unwrap();
+                    let mut seen = Vec::new();
+                    loop {
+                        let mut buffer = [0; 40];
+                        let size = rng.range(1, 40);
+                        let other = rng
+                            .chance(30)
+                            .then(|| file.read_at(&driver, vec![0; 8], 0).ok())
+                            .flatten();
+                        let read = AsyncRead::read(&mut file, &mut buffer[..size]);
+                        let count = maybe(rng, read).await.map(|count| count.unwrap());
+                        if let Some(other) = other.filter(|_| rng.chance(50)) {
+                            other.await.unwrap().result.unwrap();
+                        }
+                        match count {
+                            None => {
+                                let position = file.seek(SeekFrom::Current(0));
+                                if let Some(position) = maybe(rng, position).await {
+                                    assert_eq!(position.unwrap(), seen.len() as u64);
+                                }
+                            }
+                            Some(0) => break,
+                            Some(count) => seen.extend_from_slice(&buffer[..count]),
+                        }
+                    }
+                    file.close().await.unwrap();
+                    seen
+                })
+            }));
+            done.store(true, Ordering::Relaxed);
+            match seen {
+                Ok(seen) => assert_eq!(seen, expected),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        });
+        driver.shutdown().unwrap();
         fs.shutdown();
     });
 }
@@ -276,10 +343,8 @@ fn positional_driver_storm() {
     });
 }
 
-/// Usability backlog, row "File system". Remove the attribute once a busy pool
-/// makes operations wait.
+/// A busy pool makes operations wait.
 #[test]
-#[ignore = "known: docs/plan.md, usability backlog, File system"]
 fn file_operations_wait_for_the_pool() {
     let temp = Temp::new();
     let path = temp.0.join("file");

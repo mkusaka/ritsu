@@ -462,10 +462,6 @@ impl<'a> World<'a> for Conditions<'a> {
             }
             6 => {
                 note(|| "notify_all".into());
-                // The implementation also ends the forwarding by waiters that
-                // notify_one selected earlier. See the ignored test below.
-                let selected = self.waits.iter_mut().filter(|(_, wait)| *wait == Wait::One);
-                selected.for_each(|(_, wait)| *wait = Wait::All);
                 let asleep = self
                     .waits
                     .iter_mut()
@@ -534,12 +530,9 @@ fn condvar_model() {
     });
 }
 
-/// `Condvar::wait` documents that a dropped waiter passes on a notification
-/// from notify_one. It does not if notify_all ran after the selection. A
-/// predicate guarded by the mutex hides this, because the next waiter started
-/// after both calls. Either the text or the code should change.
+/// A waiter selected by notify_one passes its notification on when it is
+/// dropped, even if notify_all ran after the selection.
 #[test]
-#[ignore = "documentation mismatch: notify_all ends the forwarding of notify_one"]
 fn condvar_forwards_after_notify_all() {
     let lock = Mutex::new(());
     let condition = Condvar::new();

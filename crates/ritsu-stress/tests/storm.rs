@@ -8,7 +8,7 @@ use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, Outcome, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, pause};
 use ritsu_stress::harness::lock;
-use ritsu_stress::{note, stress, Rng};
+use ritsu_stress::{note, stress, Probe, Rng};
 use std::{
     collections::{BTreeSet, VecDeque},
     future::Future,
@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
         Arc, Mutex as Cell,
     },
+    task::Poll,
 };
 
 /// More task slots per worker than any case uses.
@@ -102,7 +103,7 @@ impl Rx {
             Self::Priority(rx) => rx.recv().await.ok().map(|(_, item)| item),
             Self::Meeting(rx) => rx.recv().await.ok(),
             #[cfg(target_has_atomic = "64")]
-            Self::Mailbox(rx) => rx.recv().await,
+            Self::Mailbox(rx) => rx.recv().await.ok(),
         }
     }
     /// Receive on a thread of its own, if this kind can.
@@ -171,8 +172,8 @@ fn channel_storm() {
         let runtime = runtime(rng);
         let (tx, rx) = open(rng);
         let ordered = !matches!(tx, Tx::Priority(_));
-        // Backlog row "Rendezvous": dropping a matched receive loses a value.
-        let lossy = matches!(tx, Tx::Meeting(_));
+        // A receiver can take a value before a dropped send learns about it.
+        let direct = matches!(tx, Tx::Meeting(_));
         // Some consumers stop early, so accepted values may stay behind.
         let early = rng.chance(20);
         let mut producers = Vec::new();
@@ -218,12 +219,7 @@ fn channel_storm() {
                 let mut items = Vec::new();
                 let limit = if early { rng.below(30) } else { usize::MAX };
                 while items.len() < limit {
-                    let result = if lossy {
-                        Some(rx.recv().await)
-                    } else {
-                        maybe(&mut rng, rx.recv()).await
-                    };
-                    match result {
+                    match maybe(&mut rng, rx.recv()).await {
                         Some(Some(item)) => items.push(item),
                         Some(None) => break,
                         None => {}
@@ -257,7 +253,7 @@ fn channel_storm() {
         }
         for item in received.difference(&accepted) {
             assert!(
-                lossy && unsure.contains(item),
+                direct && unsure.contains(item),
                 "{item:?} was never accepted"
             );
         }
@@ -274,6 +270,110 @@ impl Rx {
             self.drain_blocking(batch).ok().expect("checked above")
         }))
     }
+}
+
+/// Threads that never wait compete with a single waiting operation. Whatever
+/// they do, a poll after a wake finds nothing at most once.
+#[test]
+fn a_waiter_is_overtaken_at_most_once() {
+    fn served<T>(probe: &mut Probe<'_, T>) -> T {
+        let mut misses = 0;
+        loop {
+            if !probe.woken() {
+                std::hint::spin_loop();
+                continue;
+            }
+            let first = !probe.polled();
+            match probe.poll(false) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => misses += usize::from(!first),
+            }
+            assert!(misses <= 1, "overtaken {misses} times");
+        }
+    }
+    stress("a_waiter_is_overtaken_at_most_once", |rng| {
+        let done = Arc::new(AtomicBool::new(false));
+        let rounds = rng.range(1, 100);
+        let rivals = rng.range(1, 4);
+        let capacity = rng.range(1, 4);
+        let kind = rng.below(3);
+        note(|| format!("kind {kind}, {rivals} rivals, capacity {capacity}"));
+        std::thread::scope(|scope| {
+            // Stop the rivals even if an assertion fails.
+            struct Stop(Arc<AtomicBool>);
+            impl Drop for Stop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _stop = Stop(done.clone());
+            let running = |done: &Arc<AtomicBool>| {
+                std::thread::yield_now();
+                !done.load(Ordering::Relaxed)
+            };
+            match kind {
+                // One waiting sender against try_send.
+                0 => {
+                    let (tx, rx) = channel::bounded(capacity);
+                    for _ in 0..rivals {
+                        let (tx, done) = (tx.clone(), done.clone());
+                        scope.spawn(move || {
+                            while running(&done) {
+                                let _ = tx.try_send(());
+                            }
+                        });
+                    }
+                    let done = done.clone();
+                    scope.spawn(move || {
+                        while running(&done) {
+                            let _ = rx.try_recv();
+                        }
+                    });
+                    for _ in 0..rounds {
+                        served(&mut Probe::new(tx.send(()))).unwrap();
+                    }
+                }
+                // One waiting receiver against try_recv.
+                1 => {
+                    let (tx, rx) = channel::bounded(capacity);
+                    for _ in 0..rivals {
+                        let (rx, done) = (rx.clone(), done.clone());
+                        scope.spawn(move || {
+                            while running(&done) {
+                                let _ = rx.try_recv();
+                            }
+                        });
+                    }
+                    let done = done.clone();
+                    scope.spawn(move || {
+                        while running(&done) {
+                            let _ = tx.try_send(());
+                        }
+                    });
+                    for _ in 0..rounds {
+                        served(&mut Probe::new(rx.recv())).unwrap();
+                    }
+                }
+                // The same without a buffer. Offers are never withdrawn.
+                _ => {
+                    let (tx, rx) = rendezvous::channel();
+                    for _ in 0..rivals {
+                        let (rx, done) = (rx.clone(), done.clone());
+                        scope.spawn(move || {
+                            while running(&done) {
+                                let _ = rx.try_recv();
+                            }
+                        });
+                    }
+                    scope.spawn(move || while block_on(tx.send(())).is_ok() {});
+                    for _ in 0..rounds {
+                        served(&mut Probe::new(rx.recv())).unwrap();
+                    }
+                    rx.close();
+                }
+            }
+        });
+    });
 }
 
 #[test]
@@ -308,11 +408,11 @@ fn fanout_storm() {
                 loop {
                     match maybe(&mut dice, rx.changed()).await {
                         None => {}
-                        Some(Some(value)) => {
+                        Some(Ok(value)) => {
                             assert!(*value > last, "watch went back");
                             last = *value;
                         }
-                        Some(None) => break,
+                        Some(Err(_)) => break,
                     }
                 }
                 assert_eq!(last, count, "the last update was missed");

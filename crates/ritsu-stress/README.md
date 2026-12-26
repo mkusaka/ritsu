@@ -46,7 +46,7 @@ on the schedule as well, so repeat their seeds. They may still not fail again.
 | `streams.rs` | Pipes, TCP, Unix sockets, timers, idle connections, driver restarts |
 | `blocking.rs` | Blocking pools, cursor files, positional file drivers |
 | `reentrant.rs` | Wakers that use the object that wakes them, or panic |
-| `known.rs` | Known issues, all ignored |
+| `regressions.rs` | Fixed usability issues that no other suite covers |
 | `harness.rs` | The harness itself, with faulty objects |
 
 ## Finding missed wakes
@@ -60,13 +60,9 @@ future. Some polls run with an exhausted cooperative budget.
 
 ## Known issues
 
-Ignored tests name a row of the usability backlog in
-[docs/plan.md](../../docs/plan.md) or explain a mismatch with the documentation.
-They fail today. Remove the attribute together with the fix.
-
-```sh
-cargo +stable test -p ritsu-stress --test known -- --ignored
-```
+There are none at the moment. Mark a new one as ignored, and name its row of the
+usability backlog in [docs/plan.md](../../docs/plan.md) or explain the mismatch
+with the documentation. Remove the attribute together with the fix.
 
 The two ignored fixtures in `harness.rs` fail on purpose and stay ignored.
 
