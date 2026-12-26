@@ -1,0 +1,87 @@
+#![forbid(unsafe_code)]
+
+use loom::sync;
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use loom::sync::Arc;
+use loom::thread;
+
+// Compile the same slot code against Loom synchronization primitives.
+#[path = "../../src/slot.rs"]
+mod slot;
+use slot::{oneshot, TryTakeError};
+
+fn message_passing(publish: Ordering, observe: Ordering) {
+    loom::model(move || {
+        let pair = Arc::new((AtomicUsize::new(0), AtomicBool::new(false)));
+        let writer = Arc::clone(&pair);
+        let sender = thread::spawn(move || {
+            writer.0.store(42, Ordering::Relaxed);
+            writer.1.store(true, publish);
+        });
+        // Joining before observing would introduce another synchronization edge.
+        if pair.1.load(observe) {
+            assert_eq!(pair.0.load(Ordering::Relaxed), 42, "stale payload");
+        }
+        sender.join().unwrap();
+    });
+}
+
+#[test]
+fn release_acquire_publishes_payload() {
+    message_passing(Ordering::Release, Ordering::Acquire);
+}
+
+#[test]
+#[should_panic(expected = "stale payload")]
+fn relaxed_control_exposes_stale_read() {
+    message_passing(Ordering::Release, Ordering::Relaxed);
+}
+
+#[test]
+fn racing_take_preserves_committed_payload() {
+    loom::model(|| {
+        let (tx, rx) = oneshot();
+        let sender = thread::spawn(move || tx.publish(42));
+        let first = rx.try_take();
+        sender.join().unwrap().unwrap();
+        match first {
+            Err(TryTakeError::Empty) => assert_eq!(rx.try_take(), Ok(42)),
+            result => assert_eq!(result, Ok(42)),
+        }
+        assert_eq!(rx.try_take(), Err(TryTakeError::Closed));
+    });
+}
+
+#[test]
+fn competing_receivers_cannot_duplicate_a_value() {
+    loom::model(|| {
+        let (tx, rx) = oneshot();
+        tx.publish(42).unwrap();
+        let first = Arc::new(rx);
+        let second = Arc::clone(&first);
+        let other = thread::spawn(move || second.try_take());
+        let outcomes = [first.try_take(), other.join().unwrap()];
+        assert!(outcomes.contains(&Ok(42)));
+        assert!(outcomes.contains(&Err(TryTakeError::Closed)));
+    });
+}
+
+#[test]
+fn concurrent_close_drops_payload_once() {
+    struct Payload(Arc<AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    loom::model(|| {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let payload = Payload(Arc::clone(&drops));
+        let (tx, rx) = oneshot();
+        let sender = thread::spawn(move || drop(tx.publish(payload)));
+        drop(rx);
+        sender.join().unwrap();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    });
+}

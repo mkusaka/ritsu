@@ -30,3 +30,6 @@ No refinement proof connects these events to Rust yet. The model does not
 verify Arc, Mutex, destructor execution, liveness, or relaxed atomics.
 The next implementation should preserve this contract and justify each
 publication and acquisition against the selected memory model.
+
+See [memory experiments](../../docs/memory.md) for Loom checks on this slot
+and the separate iRC11 message-passing lemma.

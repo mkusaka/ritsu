@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR="${RITSU_MEMORY_TARGET_DIR:-$PWD/.tools/memory-target}"
+manifest=crates/verus-memory/loom/Cargo.toml
+cargo +stable fmt --manifest-path "$manifest" -- --check
+cargo +stable clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+cargo +stable nextest run --manifest-path "$manifest" --locked
+
+if [[ -z "${IRC11_VERUS:-}" ]]; then
+    echo "Skipping iRC11. Set IRC11_VERUS as described in docs/memory.md."
+    exit 0
+fi
+
+model=crates/verus-memory/irc11/message_passing.rs
+"$IRC11_VERUS" "$model"
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1; then
+    echo "The relaxed control unexpectedly verified" >&2
+    exit 1
+fi
+if ! grep -Fq 'postcondition not satisfied' "$log" || ! grep -Fq 'value == 42' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 relaxed control failed the expected visibility postcondition."
