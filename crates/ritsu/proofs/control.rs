@@ -108,3 +108,59 @@ impl Control {
     }
 }
 }
+
+verus! {
+// The optional relay is shared even by repeated compact splits. Only
+// the observer and successful upgrades own a strong relay reference.
+// All other relay holders survive destruction of the full control cell.
+pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upgrade:bool)
+    -> (out:u64)
+    requires control.live(id,direct),compact<usize::MAX,
+    ensures out==id,
+{
+    if compact==0 {
+        return control.retire(id,direct,upgrade);
+    }
+    let (p,Tracked(mut slot))=PPtr::new(Some(control));
+    let (owners,Tracked(mut strong))=PAtomicUsize::new(1);
+    let (refs,Tracked(mut weak))=PAtomicUsize::new(compact+1);
+    let observed=owners.load(Tracked(&strong));
+    let next=retained(observed).unwrap();
+    if upgrade {
+        let acquired=owners.compare_exchange(Tracked(&mut strong),observed,next);
+        let previous=owners.fetch_sub(Tracked(&mut strong),1);
+        let final_owner=owns_allocation(previous);
+        assert(acquired.is_ok() && !final_owner);
+        let target=p.borrow(Tracked(&slot)).as_ref().unwrap();
+        let name=target.identity(Ghost(id),direct);
+        assert(name==id);
+    }
+    let previous=owners.fetch_sub(Tracked(&mut strong),1);
+    let release=owns_allocation(previous);
+    assert(release && strong.value()==0);
+    let target=p.borrow_mut(Tracked(&mut slot)).take().unwrap();
+    let identity=target.retire(id,direct,upgrade);
+    assert(weak.value()==compact+1 && slot.value().is_none());
+    let implicit=refs.fetch_sub(Tracked(&mut weak),1);
+    let early=owns_allocation(implicit);
+    assert(!early);
+    let late=owners.compare_exchange(Tracked(&mut strong),observed,next);
+    assert(late==Err::<usize,usize>(0));
+    let mut n=compact;
+    while n>1
+        invariant n==weak.value(), n>0, refs.id()==weak.id(),
+        decreases n,
+    {
+        let old=refs.fetch_sub(Tracked(&mut weak),1);
+        let result=owns_allocation(old);
+        assert(!result);
+        n-=1;
+    }
+    let old=refs.fetch_sub(Tracked(&mut weak),1);
+    let final_weak=owns_allocation(old);
+    assert(final_weak && weak.value()==0 && strong.value()==0);
+    let empty=p.into_inner(Tracked(slot));
+    assert(empty.is_none());
+    identity
+}
+}

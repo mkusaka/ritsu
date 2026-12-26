@@ -408,3 +408,20 @@ output remained live. For large captures and long-lived cancellation
 handles, storing the capture separately can reduce retained bytes.
 The [lifetime witness](e2e.md#allocation-retirement-after-a-steal) models
 the strong and weak rights at serialized release boundaries.
+
+Use `RemoteTask::compact_abort_handle(&mut self)` or
+`JoinSet::compact_abort_handle(&mut self, key)` when the cancellation
+right may survive a large future. The first compact split allocates one
+small relay. Repeated splits and clones reuse it. The observer owns the
+strong relay, which forwards requests to the original control state. A
+successful concurrent upgrade can temporarily keep both alive. An issued
+direct weak handle still points at its original allocation. Choose compact
+on the first split to bound retained storage.
+
+The same weak_release benchmark found 8,192 bytes reserved by 256 final
+compact cancellation handles, or 32 bytes per task in all three layouts
+and both capture sizes on this machine. Default spawn and direct splits
+do not allocate this relay. The [SC control witness](../crates/ritsu/proofs/control.rs)
+checks the relay's last successful upgrade, rejection of a stale CAS and
+release of the original control before the compact weak rights drain.
+The standard Arc implementation and trait-object forwarding are trusted.

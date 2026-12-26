@@ -28,9 +28,9 @@ macro_rules! checked_handoff {
 handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
-    lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, upgrade:bool)
+    lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
-    requires 0 < destination < 128, external<usize::MAX,
+    requires 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
@@ -108,7 +108,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             worker::discard_unstarted(identity,payload,&target,Tracked(&mut available),index)
         }
     };
-    let reclaimed=control.retire(retired,external,upgrade);
+    let reclaimed=control::retire_observer(control,retired,external,compact,upgrade);
     assert(reclaimed==name);
     (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
 }

@@ -187,3 +187,34 @@ fn already_completed_ordered_group_yields_before_next_child() {
         assert!(group.join_next().await.is_none());
     });
 }
+
+#[test]
+fn compact_abort_handles_cancel_only_their_original_generation() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let key = set.spawn(pending::<usize>()).unwrap();
+        let compact = set.compact_abort_handle(key).unwrap();
+        let mut next = Box::pin(set.join_next());
+        assert!(next
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        drop(next);
+        set.compact_abort_handle(key).unwrap().abort();
+        assert_eq!(ex.run_until(set.join_next()), Some((key, Err(Cancelled))));
+        assert!(set.compact_abort_handle(key).is_none());
+        let current = set.spawn(async { 42 }).unwrap();
+        compact.abort();
+        assert_eq!(ex.run_until(set.join_next()), Some((current, Ok(42))));
+
+        let mut job = rt.spawn(pending::<()>()).unwrap();
+        let direct = job.abort_handle();
+        let relay = job.compact_abort_handle();
+        direct.abort();
+        assert_eq!(ex.run_until(&mut job), Err(Cancelled));
+        job.compact_abort_handle().abort();
+        relay.abort();
+        rt.shutdown();
+    }
+}

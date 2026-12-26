@@ -17,13 +17,17 @@ fn main() {
 }
 
 fn trial<const SIZE: usize>(clones: usize) {
-    for (layout, start) in [
+    for (layout, start, compact) in [
         (
             "separate",
             Runtime::with_ticket_stealing as fn(usize, usize) -> std::io::Result<Runtime>,
+            false,
         ),
-        ("inline", Runtime::with_inline_tasks),
-        ("atomic", Runtime::with_atomic_stealing),
+        ("inline", Runtime::with_inline_tasks, false),
+        ("atomic", Runtime::with_atomic_stealing, false),
+        ("separate-relay", Runtime::with_ticket_stealing, true),
+        ("inline-relay", Runtime::with_inline_tasks, true),
+        ("atomic-relay", Runtime::with_atomic_stealing, true),
     ] {
         let rt = start(1, N).unwrap();
         let local = LocalExecutor::new();
@@ -32,15 +36,23 @@ fn trial<const SIZE: usize>(clones: usize) {
         let mut extra = Vec::<AbortHandle>::with_capacity(N * (clones - 1));
         for id in 0..N {
             let payload = [id as u8; SIZE];
-            let task = rt
+            let mut task = rt
                 .spawn(async move {
                     black_box(&payload);
                     id
                 })
                 .unwrap();
-            let handle = task.abort_handle();
+            let handle = if compact {
+                task.compact_abort_handle()
+            } else {
+                task.abort_handle()
+            };
             for _ in 1..clones {
-                extra.push(handle.clone());
+                extra.push(if compact {
+                    task.compact_abort_handle()
+                } else {
+                    handle.clone()
+                });
             }
             last.push(handle);
             tasks.push(task);

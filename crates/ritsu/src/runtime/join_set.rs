@@ -99,6 +99,12 @@ impl<T: Send + 'static> JoinSet<T> {
     pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
         self.tasks.get(key).map(reply::Handle::abort_handle)
     }
+    /// See RemoteTask::compact_abort_handle. Unknown or retired keys return None.
+    pub fn compact_abort_handle(&mut self, key: Key) -> Option<AbortHandle> {
+        self.tasks
+            .get_mut(key)
+            .map(reply::Handle::compact_abort_handle)
+    }
     pub fn abort_all(&self) {
         for task in self.tasks.values() {
             task.abort();

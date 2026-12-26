@@ -203,14 +203,22 @@ fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
 #[test]
 fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
     use std::sync::Barrier;
-    for start in [Runtime::with_inline_tasks, Runtime::with_atomic_stealing] {
+    for (start, compact) in [
+        (
+            Runtime::with_inline_tasks as fn(usize, usize) -> std::io::Result<Runtime>,
+            false,
+        ),
+        (Runtime::with_atomic_stealing, false),
+        (Runtime::with_inline_tasks, true),
+        (Runtime::with_atomic_stealing, true),
+    ] {
         let rt = start(1, 1).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let result = Probe(count.clone());
         let sync = Arc::new(Barrier::new(4));
         let gate = sync.clone();
         let (send, ready) = mpsc::channel();
-        let task = rt
+        let mut task = rt
             .spawn(async move {
                 send.send(()).unwrap();
                 gate.wait();
@@ -218,7 +226,11 @@ fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
             })
             .unwrap();
         ready.recv_timeout(LIMIT).unwrap();
-        let right = task.abort_handle();
+        let right = if compact {
+            task.compact_abort_handle()
+        } else {
+            task.abort_handle()
+        };
         let ex = LocalExecutor::new();
         thread::scope(|scope| {
             for _ in 0..2 {

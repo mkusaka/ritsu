@@ -22,7 +22,29 @@ struct Pair<T, O> {
 type Shared<T, O> = Arc<Mutex<Pair<T, O>>>;
 trait Receipt<T, O>: Cancel + Send + Sync {
     fn state(&self) -> &Mutex<Pair<T, O>>;
+    fn relayed(&self) -> bool {
+        false
+    }
 }
+
+// Only the observer holds a lasting strong reference to the relay.
+// Its weak cancellation handles retain a fixed-size cell even if the
+// original allocation contained a large future or output.
+struct Relay<T, O>(Arc<dyn Receipt<T, O>>);
+impl<T, O> Cancel for Relay<T, O> {
+    fn request(&self) {
+        self.0.request()
+    }
+}
+impl<T, O> Receipt<T, O> for Relay<T, O> {
+    fn state(&self) -> &Mutex<Pair<T, O>> {
+        self.0.state()
+    }
+    fn relayed(&self) -> bool {
+        true
+    }
+}
+
 impl<T: Send, O: Send> Receipt<T, O> for Mutex<Pair<T, O>> {
     fn state(&self) -> &Mutex<Pair<T, O>> {
         self
@@ -143,6 +165,23 @@ impl<T, O> Handle<T, O> {
         let weak = Arc::downgrade(handle);
         AbortHandle(Some(weak))
     }
+    /// Split a cancellation right backed by a small shared allocation.
+    ///
+    /// The first call on an unconsumed task allocates one relay. This and
+    /// later splits may outlive the task without keeping its original
+    /// allocation reserved. Previously issued direct handles are unchanged.
+    pub fn compact_abort_handle(&mut self) -> AbortHandle
+    where
+        T: Send + 'static,
+        O: 'static,
+    {
+        if self.0.as_ref().is_some_and(|handle| !handle.relayed()) {
+            let original = self.0.take().unwrap();
+            self.0 = Some(Arc::new(Relay(original)));
+        }
+        self.abort_handle()
+    }
+
     /// Request cancellation on the owner. A running poll may still complete.
     pub fn abort(&self) {
         if let Some(handle) = self.0.as_ref() {
