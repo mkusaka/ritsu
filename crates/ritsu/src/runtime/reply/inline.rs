@@ -15,6 +15,7 @@ use std::task::Wake;
 include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 inline_steps!(items);
+reclaim_steps!(items);
 include!("poll_steps.rs");
 include!("exit_steps.rs");
 poll_steps!(items);
@@ -214,9 +215,9 @@ where
         // The first poll arms the worker registration before it pins the
         // future, and every other exit closes it. An open, empty one proves
         // that no pinned reference to this future ever existed.
-        let unpinned = matches!(self.control.lock().unwrap().worker, Some(None));
+        let unpinned = never_started(&self.control.lock().unwrap().worker);
         assert!(unpinned, "reclaimed a started task");
-        let future = self.body.try_lock().expect("unique worker").take();
+        let future = reclaim_body(unpinned, &mut *self.body.try_lock().expect("unique worker"));
         *into.downcast_mut::<Option<F>>().expect("submitted type") = future;
     }
 

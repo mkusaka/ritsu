@@ -228,3 +228,47 @@ fn replace_route(previous:u64,next:u64,same:bool,early:bool)->(out:Option<u64>)
     target
 }
 }
+
+macro_rules! check_reclaim {
+    (fn never_started<W>($w:ident:&Option<Option<W>>)->bool $check:block
+     fn reclaim_body<T>($fresh:ident:bool,$body:ident:&mut Option<T>)->Option<T> $take:block) => {
+        verus! {
+            fn never_started<W>($w:&Option<Option<W>>)->(out:bool)
+                ensures out==(*$w==Some(None)),
+            $check
+            fn reclaim_body<T>($fresh:bool,$body:&mut Option<T>)->(out:Option<T>)
+                ensures if $fresh {out==*old($body) && final($body).is_none()}
+                    else {out.is_none() && *final($body)==*old($body)},
+            $take
+        }
+    };
+}
+reclaim_steps!(check_reclaim);
+
+verus! {
+// Exclusive Runner ownership excludes a racing first poll. Closing the
+// observer can only remove an existing registration, never reopen it.
+fn rejected_body<T>(value:T,attempts:usize,closed:bool,late_cancel:bool)
+    -> (out:(Option<T>,Option<T>))
+    ensures if attempts==0 && !closed {out==(Some(value),None)}
+        else {out==(None,Some(value))},
+{
+    let mut worker=Some(None::<u8>);
+    let mut count=0usize;
+    let mut body=Some(value);
+    while count<attempts
+        invariant count<=attempts,
+            worker==if count==0 {Some(None)} else {Some(Some(7u8))},
+        decreases attempts-count,
+    {
+        let started=prepare(&mut worker,7);
+        assert(started);
+        count+=1;
+    }
+    if closed {let _=disarm(&mut worker);}
+    let fresh=never_started(&worker);
+    if late_cancel {let _=disarm(&mut worker);}
+    let returned=reclaim_body(fresh,&mut body);
+    (returned,body)
+}
+}

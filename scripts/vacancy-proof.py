@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Check admission wait edits, fence placement and payload transfer."""
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CRATE = ROOT / 'crates/ritsu'
+RUNTIME = CRATE / 'src/runtime'
+QUEUE = (RUNTIME / 'vacancy.rs').read_text()
+ERROR = (RUNTIME / 'spawn_error.rs').read_text()
+SPAWN = RUNTIME.with_suffix('.rs').read_text()
+TEMPLATE = (CRATE / 'proofs/vacancy.rs').read_text()
+
+
+def split(text, marker):
+    if text.count(marker) != 1:
+        raise ValueError(f'expected exactly one {marker}')
+    return text.split(marker)
+
+
+def change(text, before, after):
+    return after.join(split(text, before))
+
+
+def body(text, start, end):
+    return split(text, start)[1].split(end, 1)[0]
+
+
+def check(text, *snippets):
+    compact = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', text))
+    for snippet in snippets:
+        split(compact, re.sub(r'\s+', '', snippet))
+
+
+def project():
+    check(QUEUE,
+          'let result=change(&mut queue); self.waiting.store(queue.parked.len(),Ordering::Relaxed); result',
+          'fn released(&self) {fence(Ordering::SeqCst); if self.waiting.load(Ordering::Relaxed)!=0'
+          '{self.wake_oldest();}}',
+          'if let Some((_,waker))=self.update(|queue| queue.parked.pop_first())'
+          '{let _=isolated(|| waker.wake());}',
+          'for (_,waker) in self.update(|queue| std::mem::take(&mut queue.parked))'
+          '{let _=isolated(|| waker.wake());}',
+          'queue.parked.insert(id,waker) }); fence(Ordering::SeqCst);')
+    check((RUNTIME / 'seat.rs').read_text(),
+          'self.lanes[lane].free.fetch_or(bit,LEASE_RELEASE);debug_assert_eq!(old & bit,0);'
+          'released(&self.lanes);')
+    check((RUNTIME / 'lease_steps.rs').read_text(), '$emit!(Relaxed,Acquire,Relaxed,Release);')
+    check((RUNTIME / 'atomic_pool.rs').read_text(), 'fn released(lanes:&Lanes){lanes.vacancy.released();}')
+
+    # Expand Option::get_or_insert_with, preserving its lazy branch.
+    reg = body(QUEUE, 'let displaced = self.vacancy.update(|queue| {', '\n        });')
+    init = body(reg, 'let id = *self.id.get_or_insert_with(|| {', '});')
+    reg = change(reg, 'let id = *self.id.get_or_insert_with(|| {' + init + '});',
+                 'let id=match *ticket {Some(id)=>id,None=>{let new={' + init +
+                 '}; *ticket=Some(new); new}};')
+    cancel = body(QUEUE, 'fn drop(&mut self) {', '\n    }')
+    cancel = change(cancel, 'self.id else { return }', 'ticket else { return (None,false) }')
+    cancel = change(cancel, 'self.vacancy.update(|queue| queue.parked.remove(&id))',
+                    'queue.parked.remove(&id)')
+    cancel = change(cancel, 'let _ = isolated(|| drop(waker));', '(Some(waker),false)')
+    cancel = change(cancel, 'self.vacancy.wake_oldest()', '(None,true)')
+
+    check(SPAWN,
+          'for inbox in pool.iter(){inbox.close();}} for shard in self.spawner.shards.iter()'
+          '{close(shard);} self.spawner.vacancy.closed();')
+    admission = split(SPAWN, 'async fn spawn_observed_wait<')[1]
+    retry = body(admission.split('\n    }', 1)[0], 'poll_fn(|cx| {', '\n        })')
+    if not retry.strip().startswith('ticket.register(cx.waker().clone());'):
+        raise ValueError('attempt without prior registration')
+    retry = change(retry, 'ticket.register(cx.waker().clone());', '')
+    retry = change(retry, 'self.spawn_observed(next)', 'submit(next,kind)')
+    retry = change(retry, 'future = Some(', '*future = Some(')
+
+    code = TEMPLATE
+    for key, text in [('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
+                      ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
+                      ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
+        code = change(code, '// ' + key, text)
+    return code
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(dir=ROOT / '.tools') as temp:
+        path = Path(temp) / 'vacancy.rs'
+        code = project()
+        path.write_text(code)
+        verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
+        subprocess.run([verus, path], check=True)
+        controls = [
+            ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
+            ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
+            (None, None, 'no_double_miss', 'postcondition not satisfied'),
+        ]
+        for old, new, target, expected in controls:
+            args = [] if old else ['--cfg', 'missing_register_fence_control']
+            path.write_text(change(code, old, new) if old else code)
+            run = subprocess.run([verus, path, '--verify-root', '--verify-function', target, *args],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if not run.returncode or expected not in run.stdout:
+                raise RuntimeError(f'unexpected mutation result for {target}\n{run.stdout}')
+            print(f'Rejected vacancy mutation in {target}')

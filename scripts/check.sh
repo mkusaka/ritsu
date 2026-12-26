@@ -94,7 +94,12 @@ case "${1:-all}" in
   proofs)
     for model in crates/*/proofs/*.rs; do
       echo "Checking $model"
-      "${VERUS:-.tools/verus-x86-linux/verus}" "$model"
+      # These templates receive their executable bodies from Rust source.
+      case "$model" in
+        crates/ritsu/proofs/process.rs) python3 scripts/process-proof.py ;;
+        crates/ritsu/proofs/vacancy.rs) python3 scripts/vacancy-proof.py ;;
+        *) "${VERUS:-.tools/verus-x86-linux/verus}" "$model" ;;
+      esac
     done
     ;;
   all)

@@ -220,3 +220,26 @@ fn transfer_racing_both_shards_returns_the_moved_credit_only_to_destination() {
         assert_eq!((src, dst), (0, 0));
     });
 }
+
+reclaim_steps!(items);
+
+#[test]
+fn rejected_future_is_never_moved_after_registration() {
+    for started in [false, true] {
+        loom::model(move || {
+            let control = Arc::new(Mutex::new(Some(None)));
+            let mut body = Some(Box::new(13));
+            if started {
+                assert!(arm(&mut control.lock().unwrap(), 9u8).0);
+            }
+            let observer = control.clone();
+            let cancellation = thread::spawn(move || disarm(&mut observer.lock().unwrap()));
+            let fresh = never_started(&control.lock().unwrap());
+            let returned = reclaim_body(fresh, &mut body);
+            assert_eq!(cancellation.join().unwrap().is_some(), started);
+            assert!(!started || returned.is_none());
+            assert_ne!(returned.is_some(), body.is_some());
+            assert_eq!(*returned.or(body).unwrap(), 13);
+        });
+    }
+}

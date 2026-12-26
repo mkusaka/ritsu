@@ -165,3 +165,22 @@ echo 'Rejected delivering a stolen job after observing destination shutdown.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py
+VERUS="$verus" python3 scripts/vacancy-proof.py
+
+# Mutate the production guard rather than the proof's attempt counter.
+(
+    fixture="$tmp/reclaim"
+    mkdir -p "$fixture/crates"
+    mkdir -p "$fixture/crates/ritsu"
+    cp -r crates/ritsu/{src,proofs} "$fixture/crates/ritsu"
+    ln -s "$PWD/crates/verus-async" "$fixture/crates/verus-async"
+    ln -s "$PWD/crates/verus-memory" "$fixture/crates/verus-memory"
+    sed -i 's/if unstarted { body.take()/if true { body.take()/' "$fixture/crates/ritsu/src/runtime/reply/inline_steps.rs"
+    if "$verus" "$fixture/crates/ritsu/proofs/inline.rs" --verify-root --verify-function reclaim_body >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq 'final($body)' "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo 'Rejected moving a body after its first registration.'
+)
