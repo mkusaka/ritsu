@@ -1923,3 +1923,15 @@ failures followed by a payload destructor panic, and checks that the
 payload failure remains observable. Multiple independent payload
 destructors panicking during unwind are still subject to Rust's abort
 semantics.
+
+[The close dispatcher](../crates/verus-async/temporal/close_dispatch.rs)
+carries both physical map views from the lock cut through the endpoint
+proof. Given matching linear observer permissions, each turn serves the
+smallest reader ticket before any writers, skipping vacant slots. The
+return step uses the shared first-failure routine. Guarded shutdown
+disposes of every callback failure. Verus rejected a writer-first
+control. Under fair iteration and callback return or caught unwind,
+Verus-TLA proves that the detached batch drains with no observer rights
+or calls in flight. This models consuming ordered iteration with repeated
+minimum extraction. Iterator internals, matching the permissions at
+registration, callback execution and panic isolation remain boundaries.

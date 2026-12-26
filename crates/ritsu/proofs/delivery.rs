@@ -109,7 +109,7 @@ fn seal_and_detach<T,W>(fifo:&mut VecDeque<T>,closed:&mut bool,discard:bool,
         covers(final(writers)@,wl,wn,final(fifo)@.len() as int,limit,*final(closed),true),
         *final(closed),out.0.is_some()==!*old(closed),
         if let Some((r,w))=out.0 {
-            r@==old(readers)@ && w@==old(writers)@
+            btree_map_wf(&r) && btree_map_wf(&w) && r@==old(readers)@ && w@==old(writers)@
         } else {old(readers)@.is_empty() && old(writers)@.is_empty()},
         if discard {out.1.is_some() && out.1.unwrap()@==old(fifo)@ && final(fifo)@.len()==0}
             else {out.1.is_none() && final(fifo)@==old(fifo)@},

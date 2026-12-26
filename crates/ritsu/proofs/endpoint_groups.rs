@@ -145,7 +145,8 @@ impl<T,W> Pair<T,W> {
 
     fn close(&mut self,kind:CloseKind)->(out:(Batch<W>,Option<Vec<T>>,bool))
         requires old(self).valid(),
-        ensures final(self).valid(),final(self).channel.closed,
+        ensures detached_maps(old(self).channel.readers@,old(self).channel.writers@,out.0),
+            final(self).valid(),final(self).channel.closed,
             final(self).groups@==old(self).groups@,
             final(self).session@.reads==old(self).session@.reads,
             final(self).session@.writes==old(self).session@.writes,
@@ -164,7 +165,8 @@ impl<T,W> Pair<T,W> {
 
     fn finish<const SEND:bool>(&mut self,Tracked(h):Tracked<Last>)->(out:(Batch<W>,Option<Vec<T>>))
         requires old(self).valid(),old(self).groups@.id()==h.id(),h.key()==SEND,
-        ensures final(self).valid(),final(self).channel.closed,
+        ensures detached_maps(old(self).channel.readers@,old(self).channel.writers@,out.0),
+            final(self).valid(),final(self).channel.closed,
             final(self).groups@.id()==h.id(),old(self).groups@@.contains_key(SEND),
             final(self).groups@@==old(self).groups@@.remove(SEND),
             final(self).session@.reads==old(self).session@.reads,

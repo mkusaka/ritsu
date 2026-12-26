@@ -327,7 +327,8 @@ fn withdraw_reader<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Sessio
 fn close_session<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,discard:bool)
     ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<Vec<T>>))
     requires coupled(old(q),old(s)),
-    ensures coupled(final(q),final(s)),final(q).closed,
+    ensures detached_maps(old(q).readers@,old(q).writers@,out.0),
+        coupled(final(q),final(s)),final(q).closed,
         final(s).reads==old(s).reads,final(s).writes==old(s).writes,
         final(s).rights.private==old(s).rights.private,
         !discard ==> final(s).rights.fifo==old(s).rights.fifo && out.1.is_none(),

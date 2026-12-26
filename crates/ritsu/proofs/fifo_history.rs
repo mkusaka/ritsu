@@ -4,6 +4,14 @@
 include!("suspension.rs");
 
 verus! {
+spec fn detached_maps<W>(r:Map<u128,W>,w:Map<u128,W>,
+    batch:Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>)->bool {
+    match batch {
+        Some((a,b))=>btree_map_wf(&a) && btree_map_wf(&b) && a@==r && b@==w,
+        None=>r.is_empty() && w.is_empty(),
+    }
+}
+
 struct Channel<T,W> {
     fifo:VecDeque<T>,
     limit:usize,
@@ -274,7 +282,8 @@ impl<T,W> Channel<T,W> {
     fn seal_turn(&mut self,discard:bool)
         ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
         requires old(self).inv(),
-        ensures final(self).inv(),final(self).closed,out.0.is_some()==!old(self).closed,
+        ensures detached_maps(old(self).readers@,old(self).writers@,out.0),
+            final(self).inv(),final(self).closed,out.0.is_some()==!old(self).closed,
             final(self).log@.accepted==old(self).log@.accepted,
             final(self).log@.delivered==old(self).log@.delivered,
             final(self).log@.rl==old(self).log@.rl,final(self).log@.wl==old(self).log@.wl,

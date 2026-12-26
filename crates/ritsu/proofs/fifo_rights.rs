@@ -216,7 +216,8 @@ fn take_batch<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>)
 fn seal<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,discard:bool)
     ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<Vec<T>>))
     requires safe(old(q),old(r)),
-    ensures final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
+    ensures detached_maps(old(q).readers@,old(q).writers@,out.0),
+        final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
         final(q).log@.private==old(q).log@.private,
         safe(final(q),final(r)),final(q).closed,final(r).private==old(r).private,
         if discard {
