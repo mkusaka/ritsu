@@ -42,6 +42,7 @@ def project(code, poll=False):
         code = once(code, "Poll::Ready(result)", "result")
         code = once(code, "self.source.polls.subscribe()", "self.source.futures.listen()")
         code = code.replace("ready!(poll_budget(slot, cx));", "coop::checkpoint().await;")
+    code = once(code, "let mut listener = None;", "let mut listener = None::<usize>;")
     # Keep branches, listener moves and loop control. The trace supplies
     # operation outcomes and the failure observed at each retry check.
     loop = LOOP
@@ -90,7 +91,7 @@ def project(code, poll=False):
                         f"{key},index,attempt.edits,{retiring});")
             if code.count(fallback) != (3 if retiring == "true" else 1):
                 raise ValueError("review direct listener cuts")
-            code = code.replace(fallback, f"""let origin=trace[{key}];
+            code = code.replace(fallback, f"""let origin:Attempt<'_>=trace[{key}];
                 if origin.inline && embedded::direct(origin.generation,origin.occupied) {{
                     embedded::settle(origin.generation,attempt.after_poll,{key},index,
                         attempt.direct_edits,{retiring});
