@@ -450,3 +450,89 @@ fn local_fifo_services_busy_timer_external_and_socket_peers() {
     );
     remote.join().unwrap().wake();
 }
+
+fn loaded_exchange(
+    ex: &LocalExecutor,
+    socket: Stream,
+    client: bool,
+    count: usize,
+    peers: usize,
+) -> impl Future<Output = Vec<u64>> {
+    let done = Rc::new(Cell::new(false));
+    let mut tasks = Vec::new();
+    for _ in 0..peers {
+        let stop = done.clone();
+        tasks.push(ex.spawn_local(async move {
+            while !stop.get() {
+                crate::coop::yield_now().await;
+            }
+        }));
+    }
+    let job = ex.spawn_local(exchange(socket, client, count));
+    async move {
+        let times = job.await.unwrap();
+        done.set(true);
+        for task in tasks {
+            task.await.unwrap();
+        }
+        times
+    }
+}
+
+fn loaded_endpoint(
+    fd: TcpStream,
+    client: bool,
+    private: bool,
+    count: usize,
+    peers: usize,
+) -> Vec<u64> {
+    fd.set_nonblocking(true).unwrap();
+    fd.set_nodelay(true).unwrap();
+    if private {
+        let prepared = prepare(interrupt_fd);
+        assert!(prepared.is_ok());
+        run_endpoint(prepared, |driver| {
+            let socket = Stream(Async::register(fd, driver).unwrap());
+            local_tasks(move |ex| loaded_exchange(ex, socket, client, count, peers))
+        })
+        .unwrap()
+    } else {
+        let socket = Stream(Async::register(fd, Reactor::get().unwrap()).unwrap());
+        let ex = LocalExecutor::new();
+        ex.run_until(loaded_exchange(&ex, socket, client, count, peers))
+    }
+}
+
+#[test]
+fn loaded_epoll_placement() {
+    let measure = std::env::var_os("RITSU_EPOLL_SAMPLE").is_some();
+    let count = if measure { 4096 } else { 64 };
+    let mut cases = [
+        (false, 1, 1),
+        (true, 1, 1),
+        (false, 8, 0),
+        (true, 8, 0),
+        (false, 0, 8),
+        (true, 0, 8),
+    ];
+    for round in 0..if measure { cases.len() } else { 1 } {
+        for (private, tx, rx) in cases {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let server = listener.accept().unwrap().0;
+            let peer = thread::spawn(move || loaded_endpoint(server, false, private, count, rx));
+            let mut times = loaded_endpoint(client, true, private, count, tx);
+            assert!(peer.join().unwrap().is_empty());
+            assert_eq!(times.len(), count);
+            times.sort_unstable();
+            let mode = if private { "Local" } else { "Shared" };
+            println!(
+                "epoll_load,{mode},{tx},{rx},{round},{count},{},{},{}",
+                times[count / 2],
+                times[count * 99 / 100],
+                times[count * 999 / 1000]
+            );
+        }
+        cases.rotate_left(1);
+    }
+}

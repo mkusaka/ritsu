@@ -884,3 +884,14 @@ bytes read before the next cursor operation runs. Adapters for futures-io and
 Tokio rely on the rule in those traits that a pending poll transfers nothing.
 Helpers such as read_exact and write_all call these operations repeatedly. Use
 Transfer or CopyState to resume them after cancellation.
+
+### Loaded epoll placement
+
+Run `python3 scripts/worker-tcp.py --loaded` on Linux. Compare the shared
+reactor with the interruptible private driver, both serving local tasks.
+The client and server run 1/1, 8/0 or 0/8 continuously yielding peers.
+Each case occupies each position once across six rotations. Each row
+measures 4,096 eight-byte round trips after 256 warmups. The script
+checks row order and percentile ordering before reporting the median of
+each per-run percentile in nanoseconds. Treat noisy hosts as exploratory.
+This compares executor and driver placement together.

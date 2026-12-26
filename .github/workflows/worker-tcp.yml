@@ -21,3 +21,4 @@ jobs:
       - run: cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
       - run: python3 scripts/worker-tcp.py perf/target/release/worker_tcp
       - run: python3 scripts/worker-tcp.py --parked
+      - run: python3 scripts/worker-tcp.py --loaded

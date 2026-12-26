@@ -73,8 +73,25 @@ def parked(rows):
               *(statistics.median(int(r[k]) for r in group) for k in range(4, 7)), sep=",")
 
 
+def loaded(rows):
+    samples = [line.split(",") for line in rows.splitlines() if line.startswith("epoll_load,")]
+    cases = [(mode, tx, rx) for tx, rx in [(1, 1), (8, 0), (0, 8)] for mode in ("Shared", "Local")]
+    n = len(cases)
+    if len(samples) != n * n:
+        raise ValueError("incomplete loaded sample")
+    for i, (_, mode, tx, rx, number, count, median, tail, high) in enumerate(samples):
+        if int(number) != i // n or (mode, int(tx), int(rx)) != cases[(i + i // n) % n]:
+            raise ValueError("unbalanced loaded sample")
+        if int(count) != 4096 or not 0 < int(median) <= int(tail) <= int(high):
+            raise ValueError("invalid loaded percentile")
+    for mode, tx, rx in cases:
+        group = [r for r in samples if r[1:4] == [mode, str(tx), str(rx)]]
+        print("epoll_load_median", mode, tx, rx,
+              *(statistics.median(int(r[k]) for r in group) for k in range(6, 9)), sep=",")
+
+
 def main(binary):
-    is_parked = binary == "--parked"
+    is_parked = binary in ("--parked", "--loaded")
     command = [binary]
     if is_parked:
         output = subprocess.check_output([
@@ -84,7 +101,8 @@ def main(binary):
         programs = [obj["executable"] for obj in map(json.loads, output.splitlines())
                     if obj.get("executable") and obj["target"]["name"] == "ritsu"]
         program, = programs
-        command = [program, "io::linux::parked::worker_epoll_placement", "--exact", "--nocapture"]
+        case = "loaded" if binary == "--loaded" else "worker"
+        command = [program, f"io::driver::parked::{case}_epoll_placement", "--exact", "--nocapture"]
     print("allowed_cpus", sorted(os.sched_getaffinity(0)))
     for _ in range(5):
         before = ticks()
@@ -103,7 +121,7 @@ def main(binary):
     print(f"max_steal_during={steal:.4f} min_idle_after={after:.4f}")
     print("low_noise_sample", min(idle, after) >= 0.95 and steal <= 0.01)
     print(result.stdout, end="")
-    (parked if is_parked else report)(result.stdout)
+    {"--parked": parked, "--loaded": loaded}.get(binary, report)(result.stdout)
 
 
 if __name__ == "__main__":
