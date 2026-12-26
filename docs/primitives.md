@@ -1309,7 +1309,7 @@ preserve capacity. A draining client releases all owners, then cancels all
 remaining futures including those that already hold grants. Each iteration
 removes a handle. At exit the pending map is empty and free equals capacity.
 A linear resource witness recovers the original pool handle after release.
-The client verifies 49 items with imports.
+The client verifies 50 items with imports.
 
 The proof assumes non-reused active owner keys and accurate correspondence
 between witness slots and Rust handles, including invocation of destructors.
@@ -1362,7 +1362,7 @@ return body as Mutex. Cleanup consumes the final base reference and
 the linear permission for the protected value. Prematurely returning
 the gate while a registered writer waits violates the loop invariant.
 
-The 77 checked items include the imported semaphore and drain witnesses.
+The 79 checked items include the imported semaphore and drain witnesses.
 The physical count is a shadow atomic. The client assumes faithful Arc
 lifetime events, representable counts and serialized critical sections.
 It checks safety through the gate. The independent FIFO and drain
@@ -1387,8 +1387,54 @@ reader retirement. Physical releases and delayed reports each decrease
 the rank. Selection, registration of the draining observer and its final
 recheck use the same observer and reserve bodies as the runtime.
 
-The combined drain client verifies 67 items with imports. Progress
+The combined drain client verifies 68 items with imports. Progress
 requires a noncancelled target, fair service of the current phase,
 eventual repoll after selection, reader retirement and completed callbacks.
 A leaked read guard or a stalled holder of the gate violates these
 assumptions. The proof does not impose an elapsed time bound.
+
+## Reader fast path and contention tails
+
+A free read turn permits the semaphore mutex to cover both the gate
+check and the internal reader clone and reference increment. The lock
+order is gate then data. Guard return releases data before the gate
+permit drops. No user callback runs in this interval. At capacity one
+the [turnstile proof](../crates/ritsu/proofs/turnstile.rs) establishes
+that an available gate implies no queued, reserved or owned permit.
+Taking and returning a permit here leaves both maps and counters unchanged
+and produces no wake. An always-open check fails verification. Loom
+races immediate reader admission with a selected and active writer.
+
+The [benchmark](../perf/src/bin/lock_contention.rs) starts four threads,
+each with an independent LocalExecutor and 2,048 timed acquisitions.
+Mutex updates a common counter. RwLock uses three readers and one writer.
+Semaphore uses one owned credit and checks exclusive access with an
+atomic counter. Each acquisition latency includes suspension and repoll.
+Timing includes the synchronization barriers and excludes thread startup,
+sample allocation, sorting and teardown. The [raw runs](../perf/lock-contention.csv)
+include p50 through p99.9, maxima, worst thread p99 and allocation traffic.
+
+The table reports medians over 24 samples per cell on a shared AMD EPYC
+9V74 with Rust 1.101.0 release. Each of three paired runs rotates engines
+and drops warmup round zero. The middle run reverses binary order. Affinity
+limits all threads to CPUs 0 through 3 or to CPU 0 alone. Single-CPU samples
+often finish within one time slice and have little actual contention.
+
+| Case | Four CPUs ms | Acquisition p99 µs | Allocations | One CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Mutex Ritsu | 65.763 | 59.635 | 1 | 0.509 |
+| Mutex Tokio | 65.297 | 63.130 | 0 | 0.660 |
+| Mutex async-lock | 1.630 | 2.859 | 517 | 0.522 |
+| RwLock Ritsu before | 68.642 | 69.119 | 1 | 0.627 |
+| RwLock Ritsu free turn | 67.740 | 67.587 | 1 | 0.564 |
+| RwLock Tokio | 26.154 | 20.927 | 0 | 0.646 |
+| RwLock async-lock | 1.510 | 0.721 | 2196.5 | 0.620 |
+| Semaphore Ritsu | 66.022 | 64.677 | 1 | 0.573 |
+| Semaphore Tokio | 64.740 | 59.249 | 0 | 0.724 |
+| Semaphore async-lock | 2.248 | 13.475 | 567.5 | 0.587 |
+
+Keep the free-turn path for the single-CPU and low-contention benefit.
+The four-CPU change is small relative to host noise. Serialized FIFO
+handoffs remain expensive on this short critical section. The reference
+locks have different admission policies. Evaluate group admission for
+adjacent readers while preserving the first queued writer's position.

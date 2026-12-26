@@ -223,12 +223,18 @@ impl<T> RwLock<T> {
         }
     }
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
-        self.reader(self.gate.acquire().await)
+        if let Some(reader) = self.try_read() {
+            return reader;
+        }
+        let _turn = self.gate.acquire().await;
+        self.reader()
     }
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        Some(self.reader(self.gate.try_acquire()?))
+        self.gate.with_free_turn(|| self.reader())
     }
-    fn reader(&self, _turn: OwnedPermit) -> RwLockReadGuard<'_, T> {
+    // The free-turn fast path nests gate then data. Returning a write
+    // guard releases the data mutex before dropping its gate permit.
+    fn reader(&self) -> RwLockReadGuard<'_, T> {
         let mut state = self.data.lock().unwrap();
         let shared = state.value.as_ref().unwrap().clone();
         add_reader(&mut state.references);

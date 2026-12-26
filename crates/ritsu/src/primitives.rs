@@ -303,6 +303,19 @@ impl Semaphore {
         self.0.lock().unwrap().free
     }
 
+    // RwLock read admission is wholly internal and cannot suspend or
+    // call back into a user. Serializing it here is equivalent to taking
+    // and immediately returning a free turn while no peer can enqueue.
+    pub(crate) fn with_free_turn<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
+        let state = self.0.lock().unwrap();
+        if !free_turn(state.free) {
+            return None;
+        }
+        let result = admit();
+        drop(state);
+        Some(result)
+    }
+
     pub fn try_acquire_arc(&self) -> Option<OwnedPermit> {
         self.try_acquire()
     }

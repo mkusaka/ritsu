@@ -4,9 +4,11 @@
 include!("credit.rs");
 include!("../src/primitives/lease_steps.rs");
 macro_rules! checked_lease {
-    (fn stage_lease<P>($s:ident:&mut Option<P>,$r:ident:bool)->Option<P> $stage:block
+    (fn free_turn($f:ident:usize)->bool $available:block
+     fn stage_lease<P>($s:ident:&mut Option<P>,$r:ident:bool)->Option<P> $stage:block
      fn commit_lease<P>($d:ident:&mut Option<P>)->P $commit:block) => {
         verus! {
+            fn free_turn($f:usize)->(ok:bool) ensures ok==($f>0), $available
             fn stage_lease<P>($s:&mut Option<P>,$r:bool)->(out:Option<P>)
                 requires old($s).is_some(),
                 ensures if $r {out==*old($s) && final($s).is_none()}

@@ -193,3 +193,32 @@ fn staged_rollback_and_cancellation_forward_to_the_last_live_ticket() {
         assert_eq!(state.free, 1);
     });
 }
+
+#[test]
+fn direct_reader_cannot_cross_a_reserved_or_active_writer() {
+    loom::model(|| {
+        let mut state = State::default();
+        let mut writer_ticket = None;
+        assert!(!state.poll(&mut writer_ticket, 1));
+        let shared = Arc::new((Mutex::new(state), Mutex::new(Some(42usize))));
+        let peer = shared.clone();
+        let writer = thread::spawn(move || {
+            let mut gate = peer.0.lock().unwrap();
+            assert_eq!(gate.release(false), Some((0, 1)));
+            drop(gate);
+            assert!(peer.0.lock().unwrap().poll(&mut writer_ticket, 2));
+            let value = peer.1.lock().unwrap().take().unwrap();
+            thread::yield_now();
+            *peer.1.lock().unwrap() = Some(value + 1);
+            assert!(peer.0.lock().unwrap().release(false).is_none());
+        });
+        let gate = shared.0.lock().unwrap();
+        if free_turn(gate.free) {
+            assert_eq!(*shared.1.lock().unwrap(), Some(43));
+        }
+        drop(gate);
+        writer.join().unwrap();
+        assert!(free_turn(shared.0.lock().unwrap().free));
+        assert_eq!(*shared.1.lock().unwrap(), Some(43));
+    });
+}

@@ -102,6 +102,7 @@ impl<P,W> Holders<P,W> {
     fn release(&mut self,owner:u128)->(out:(P,Option<(u128,W)>))
         requires old(self).valid(),old(self).owned@.contains_key(owner),
         ensures final(self).valid(),final(self).cap==old(self).cap,
+            final(self).next==old(self).next,
             final(self).owned@==old(self).owned@.remove(owner),
             !final(self).owned@.contains_key(owner),out.0==old(self).owned@[owner],
             final(self).futures@==old(self).futures@,
@@ -129,6 +130,8 @@ impl<P,W> Holders<P,W> {
         requires old(self).valid(),old(source).is_some(),!old(self).owned@.contains_key(owner),
         ensures final(self).valid(),final(self).cap==old(self).cap,
             final(self).pending@==old(self).pending@,final(self).futures@==old(self).futures@,
+            final(self).next==old(self).next,
+            final(self).free+(if ok {1int}else{0int})==old(self).free,
             ok==(old(self).free>0),
             if ok {final(source).is_none() && final(self).owned@==old(self).owned@.insert(owner,old(source).unwrap())}
             else {*final(source)==*old(source) && final(self).owned@==old(self).owned@},

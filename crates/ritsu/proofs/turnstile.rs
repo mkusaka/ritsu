@@ -74,6 +74,28 @@ impl Gate {
         ok
     }
 
+    // Under the gate mutex a free turn is equivalent to taking and
+    // returning the permit around reader admission. No queue change
+    // and no callback are observable, so the runtime elides both moves.
+    pub fn direct_read(&mut self)->(ok:bool)
+        requires old(self).ok(),
+        ensures final(self).ok(),final(self).owner()==old(self).owner(),
+            ok ==> old(self).owner().is_none(),
+    {
+        if !free_turn(self.0.free) {return false;}
+        assert(self.0.pending@.dom() =~= Set::<u128>::empty());
+        assert(self.0.owned@.is_empty() && self.0.futures@.is_empty());
+        let mut token=Some(Turn::Read);
+        let took=self.0.try_acquire(0,&mut token);
+        assert(took && self.0.owned@[0]==Turn::Read);
+        let (_,wake)=self.0.release(0);
+        assert(wake.is_none());
+        assert(self.0.owned@ =~= old(self).0.owned@);
+        assert(self.0.futures@==old(self).0.futures@ && self.0.pending@==old(self).0.pending@);
+        assert(self.0.next==old(self).0.next && self.0.free==old(self).0.free);
+        true
+    }
+
     pub fn cancel(&mut self,id:u128)
         requires old(self).ok(),
         ensures final(self).ok(),final(self).owner()==old(self).owner(),
@@ -113,6 +135,7 @@ enum Event<T> {
     Poll(Result<Turn,u128>,u128),
     Try(Turn),
     Cancel(u128),
+    DirectRead,
     AdmitReader,
     ReleaseArc,
     Report,
@@ -166,6 +189,14 @@ fn run<T>(initial:T,mut events:Vec<Event<T>>)->(out:(Vec<T>,T))
                         if writer.is_none() {gate.release();}
                         else {assert(physical.value()==1);}
                     }
+                }
+            }
+            Event::DirectRead=>{
+                if reports<usize::MAX && gate.direct_read() {
+                    assert(writer.is_none() && slot==Some(pointer) && observer.is_none());
+                    let _=count.fetch_add(Tracked(&mut physical),1);
+                    strong+=1;
+                    add_reader(&mut reports);
                 }
             }
             Event::AdmitReader=>{
