@@ -208,3 +208,53 @@ fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
         assert_eq!(ex.run_until(peer), Err(Cancelled));
     }
 }
+
+#[test]
+fn movable_publication_skips_a_saturated_thief() {
+    use std::{sync::mpsc, time::Duration};
+    let rt = Runtime::with_atomic_stealing(3, 2).unwrap();
+    let pool = rt.spawner();
+    let ex = LocalExecutor::new();
+    let (started, ready) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    let blocked = started.clone();
+    let home = pool
+        .spawn_on(0, async move {
+            blocked.send(thread::current().id()).unwrap();
+            gate.recv_timeout(timeout).unwrap();
+        })
+        .unwrap();
+    let first = ready.recv_timeout(timeout).unwrap();
+    let mut saturated = Vec::new();
+    for _ in 0..2 {
+        let hello = started.clone();
+        saturated.push(
+            pool.spawn_on(1, async move {
+                hello.send(thread::current().id()).unwrap();
+                pending::<()>().await;
+            })
+            .unwrap(),
+        );
+    }
+    let full = ready.recv_timeout(timeout).unwrap();
+    assert_eq!(full, ready.recv_timeout(timeout).unwrap());
+    for _ in 0..if cfg!(miri) { 3 } else { 32 } {
+        let hello = started.clone();
+        let job = pool
+            .spawn_preferred(0, async move {
+                hello.send(thread::current().id()).unwrap();
+            })
+            .unwrap();
+        let thief = ready.recv_timeout(timeout).unwrap();
+        assert_ne!(first, thief);
+        assert_ne!(full, thief);
+        ex.run_until(job).unwrap();
+    }
+    release.send(()).unwrap();
+    ex.run_until(home).unwrap();
+    rt.shutdown();
+    for task in saturated {
+        assert_eq!(ex.run_until(task), Err(Cancelled));
+    }
+}

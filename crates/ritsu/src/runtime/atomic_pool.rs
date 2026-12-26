@@ -5,7 +5,7 @@ use crate::ticket_executor::TicketExecutor;
 use std::{
     future::Future,
     sync::{
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{fence, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     thread::{self, Thread},
@@ -13,6 +13,7 @@ use std::{
 use verus_memory::IndexQueue;
 
 include!("seat.rs");
+include!("idle.rs");
 include!("handoff_steps.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
 handoff_steps!(items);
@@ -65,6 +66,7 @@ pub(super) struct Inbox {
     lanes: Box<[Lane]>,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
+    idle: Idle,
 }
 impl Inbox {
     pub(super) fn new(capacity: usize) -> Self {
@@ -76,21 +78,27 @@ impl Inbox {
                 .collect(),
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
+            idle: Idle::default(),
         }
     }
     pub(super) fn bind(&self, thread: Thread) {
         self.owner.set(thread).expect("one owner per inbox");
     }
-    fn signal(&self) {
-        if let Some(owner) = self.owner.get() {
-            owner.unpark();
+    fn signal(&self, thief: bool) -> bool {
+        if self.idle.should_signal(thief) {
+            if let Some(owner) = self.owner.get() {
+                owner.unpark();
+                return true;
+            }
         }
+        false
     }
     pub(super) fn close(&self) {
         for lane in &self.lanes {
             lane.ready.close();
         }
-        self.signal();
+        Idle::published();
+        self.signal(false);
     }
     fn claim(&self) -> Option<(&Lane, Lease)> {
         // A hint can race with any claim or release. Always wrap the full
@@ -144,11 +152,12 @@ where
         let id = lease.index();
         let (task, join) = Inline::atomic(future, lease);
         lane.publish(id, task, movable)?;
-        inbox.signal();
+        Idle::published();
+        inbox.signal(false);
         if movable {
             for (peer, other) in pool.iter().enumerate() {
-                if peer != target {
-                    other.signal();
+                if peer != target && other.signal(true) {
+                    break;
                 }
             }
         }
@@ -175,7 +184,8 @@ fn steal(pool: &[Inbox], id: usize, next: &mut usize) -> Option<Inline> {
                 task.transfer(lease);
                 // The source might have fallen asleep at capacity while
                 // we owned the stolen lease but had not returned it yet.
-                source.signal();
+                Idle::published();
+                source.signal(false);
                 return Some(task);
             }
         }
@@ -198,27 +208,60 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
     let mut executor = TicketExecutor::with_capacity(capacity);
     let mut lane = 0;
     let mut victim = (id + 1) % pool.len();
+    let mut armed = false;
+    let mut turns = 0u8;
     while !owner.0.closed() {
         if executor.available() > 0 {
-            let job = owner
-                .0
-                .pop(&mut lane)
-                .or_else(|| steal(pool, id, &mut victim));
-            // Destination closure can race a successful source CAS. A
-            // claimed runner already owns the new lease, so abandon it
-            // here without installing it or consuming a park notification.
+            let local = owner.0.pop(&mut lane);
+            // Avoid a complete peer scan on every hot task poll. An idle
+            // worker always does a full scan, as does every 32nd busy tick.
+            let job = if local.is_none() && scan_peers(armed, turns) {
+                steal(pool, id, &mut victim)
+            } else {
+                local
+            };
             let Ok(job) = accept_claim(job, owner.0.closed()) else {
                 break;
             };
             if let Some(job) = job {
+                if armed {
+                    owner.0.idle.leave();
+                    armed = false;
+                }
                 assert!(executor.try_spawn_inline(job));
             }
         }
-        // Poll at most one runnable per admission. Always rescan after
-        // user code or stale ticket drain before relying on a park token.
-        if !executor.try_tick() {
+        if armed {
+            // No user code intervenes between the failed tick and this
+            // final scan. A racing ready ticket leaves its own park token.
             thread::park();
+            owner.0.idle.leave();
+            armed = false;
+            turns = 0;
+            continue;
         }
+        if executor.try_tick() {
+            turns = next_turn(turns);
+            continue;
+        }
+        let physical = executor.available() > 0;
+        let can_steal = || {
+            physical
+                && owner
+                    .0
+                    .lanes
+                    .iter()
+                    .any(|lane| lane.free.load(Ordering::Acquire) != 0)
+        };
+        let available = can_steal();
+        owner.0.idle.arm(available);
+        // If a thief returned the final source credit before seeing
+        // our full marker, re-register as an eligible destination.
+        if refresh_capacity(available, !available && can_steal()) {
+            owner.0.idle.leave();
+            continue;
+        }
+        armed = true;
     }
 }
 

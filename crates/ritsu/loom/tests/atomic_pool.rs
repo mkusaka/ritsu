@@ -123,3 +123,75 @@ mod protocol {
         });
     }
 }
+
+mod wakeup {
+    use super::queue::IndexQueue;
+    use loom::{
+        sync::{
+            atomic::{fence, AtomicU8, Ordering},
+            Arc,
+        },
+        thread,
+    };
+    include!("../../src/runtime/idle.rs");
+
+    #[test]
+    fn park_registration_or_last_scan_sees_movable_work() {
+        loom::model(|| {
+            let source = Arc::new(IndexQueue::new());
+            let idle = Arc::new(Idle::default());
+            let target = idle.clone();
+            let queue = source.clone();
+            let publisher = thread::spawn(move || {
+                queue.try_push(0).unwrap();
+                Idle::published();
+                target.should_signal(true)
+            });
+            idle.arm(true);
+            let found = source.has_movable();
+            let unpark = publisher.join().unwrap();
+            assert!(found || unpark);
+            idle.leave();
+        });
+    }
+
+    #[test]
+    fn full_worker_cannot_lose_closure_when_skipped_as_thief() {
+        loom::model(|| {
+            let source = Arc::new(IndexQueue::new());
+            let idle = Arc::new(Idle::default());
+            let target = idle.clone();
+            let queue = source.clone();
+            let publisher = thread::spawn(move || {
+                queue.close();
+                Idle::published();
+                assert!(!target.should_signal(true));
+                target.should_signal(false)
+            });
+            idle.arm(false);
+            let closed = source.is_closed();
+            let unpark = publisher.join().unwrap();
+            assert!(closed || unpark);
+        });
+    }
+
+    #[test]
+    fn credit_return_before_full_registration_requires_rescan_or_notification() {
+        loom::model(|| {
+            let seats = Arc::new(AtomicU8::new(0));
+            let idle = Arc::new(Idle::default());
+            let target = idle.clone();
+            let returned = seats.clone();
+            let thief = thread::spawn(move || {
+                returned.fetch_or(1, Ordering::Release);
+                Idle::published();
+                target.should_signal(false)
+            });
+            let available = seats.load(Ordering::Acquire) != 0;
+            idle.arm(available);
+            let retry = !available && seats.load(Ordering::Acquire) != 0;
+            let unpark = thief.join().unwrap();
+            assert!(available || retry || unpark);
+        });
+    }
+}

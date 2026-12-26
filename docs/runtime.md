@@ -254,9 +254,11 @@ closure. A closed worker cancels the claimed runner and returns its
 destination credit without polling. The source is notified after credit return. A losing
 thief returns its temporary reservation. Full includes in-flight
 reservations. This backend makes no global FIFO promise across lanes.
-A worker rescans after each tick, including stale wake drainage, before
-parking. Movable submission notifies all peers. Large pools still need
-measurements of wake amplification and scan costs.
+A worker checks local admission after each tick, including stale wake
+drainage. When capacity and local demand allow, it scans peers every 32
+busy ticks and before parking. Movable submission can notify the owner
+and at most one waiting thief. A saturated worker remains eligible for
+owner notifications. Large pools still need measurements of scan costs.
 
 The lease and lane operations use CAS loops. A stalled producer holds one
 seat and cannot block consumers of other published seats. Allocation,
@@ -269,3 +271,41 @@ constructors measured median 64.88 ns per separate submission, 64.22 ns
 per inline submission and 72.32 ns per atomic submission. The atomic path
 kept the one-allocation, 104-byte result. This single-producer sample
 exercises uncontended admission. It gives no reason to switch defaults.
+
+### Idle registration and worker scaling
+
+The [idle marker](../crates/ritsu/src/runtime/idle.rs) distinguishes active
+workers, idle workers with room and idle workers at capacity. A worker
+announces its state after a failed tick, fences and scans again before
+parking. A producer publishes the job, fences, then tests the marker.
+A source credit returned by a thief can arrive just before registration
+at capacity. A recheck detects that case and retries registration.
+A ticket wake arriving after the failed tick has its own park token.
+No user poll runs between the failed tick and park.
+
+The [SC proof](../crates/ritsu/proofs/idle.rs) checks the executable
+eligibility, refresh and scheduling decisions and gives a conditional
+bound of 31 intervening busy ticks until the next peer scan. The
+[bounded Loom cases](../crates/ritsu/loom/tests/atomic_pool.rs) exercise
+the actual fences and atomics against peer publication, closure and
+credit return. Correct OS token semantics and eventual resumption of
+the publishing thread remain assumptions.
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin atomic_workers`.
+The benchmark submits and validates 64 batches of 128 ready tasks per
+round. A hot run targets worker zero and permits stealing. Each process
+alternates backend order. The table gives median ns per joined task,
+excluding round zero, from the [earlier run](../perf/atomic-workers-before.csv)
+and the [selective wake run](../perf/atomic-workers.csv).
+
+| Workers and placement | Earlier atomic | Selective atomic | Inline with inbox locks in the second run |
+| --- | ---: | ---: | ---: |
+| 1 rotating | 531 | 513 | 574 |
+| 2 rotating | 911 | 549 | 1,088 |
+| 2 hot | 2,815 | 638 | 1,495 |
+| 4 rotating | 6,998 | 5,327 | 8,164 |
+| 4 hot | 8,842 | 3,524 | 6,483 |
+
+The shared host exhibited large variation between rounds and the locked
+baseline also changed. These samples support continued testing with
+isolated CPU placement. They do not establish a scaling guarantee.
