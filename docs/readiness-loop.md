@@ -42,7 +42,7 @@ ticket survives, a final notification is supplied. Reuse and the stale
 repoll are checked after either kind of removal. Cancellation is a safety
 case and cannot itself establish an external wake. Successive completed waits and terminal withdrawals share a physical
 queue. Linking callbacks to scheduler dispatch remains outside this check.
-The optional inline-readiness implementation, actual callback delivery,
+Actual callback delivery,
 checkpoint scheduling, cancellation during suspension and mutex
 acquisition remain outside this projection.
 
@@ -98,3 +98,13 @@ One peer, one listener, one key per edit and a fresh occupant for the
 stale-poll check cost at most 2^64 + 2 keys per history. Attempt zero
 cannot resolve an older ticket. Charging one history per later attempt
 fits in a 128-bit counter even for a maximal 64-bit trace.
+
+### Optional embedded registration
+
+The async projection uses the counter and occupancy from the original
+would-block attempt. The shared enrollment body chooses a direct ticket
+only when the slot is empty and its generation has room. Both notification
+and terminal withdrawal check the resulting direct history. Occupied or
+exhausted slots use the carried overflow registry. Hand polling always
+uses that registry. Snapshots for separate direct lifetimes remain inputs,
+so the proof does not yet derive a single global generation history.

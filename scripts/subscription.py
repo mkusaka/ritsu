@@ -83,6 +83,18 @@ def project(code, poll=False):
     for kind in ("Failed", "Done"):
         result = f"return End::{kind}(index)"
         code = code.replace(result, "{" + terminal + result + "}")
+    if not poll:
+        # Placement belongs to the subscribing syscall.
+        for key, retiring in (("wait", "false"), ("ticket", "true")):
+            fallback = (f"queue=physical::settle(queue,attempt.after_poll,attempt.peer,"
+                        f"{key},index,attempt.edits,{retiring});")
+            if code.count(fallback) != (3 if retiring == "true" else 1):
+                raise ValueError("review direct listener cuts")
+            code = code.replace(fallback, f"""let origin=trace[{key}];
+                if origin.inline && embedded::direct(origin.generation,origin.occupied) {{
+                    embedded::settle(origin.generation,attempt.after_poll,{key},index,
+                        attempt.direct_edits,{retiring});
+                }} else {{{fallback}}}""")
     return code[:-1] + "End::Prefix(listener) }"
 
 
@@ -92,7 +104,9 @@ verus! {
 #[derive(Copy,Clone)]
 enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
-struct Attempt<'a> { edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
+struct Attempt<'a> {
+    inline:bool, generation:u64, occupied:bool, direct_edits:&'a Vec<embedded::EdgeEdit>,
+    edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
 fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
@@ -182,6 +196,7 @@ def verify():
         # Expand the nested includes relative to the original proof root.
         header = HEADER.replace('"readiness.rs"', '"' + str(RITSU / "proofs/readiness.rs") + '"')
         header = 'mod physical { include!("' + str(RITSU / "proofs/native_subscription.rs") + '"); }\n' + header
+        header = 'mod embedded { include!("' + str(RITSU / "proofs/edge.rs") + '"); }\n' + header
         path.write_text(header + project(code) + "\n}")
         subprocess.run([VERUS, path], check=True)
         path.write_text(header + poll + "\n}")

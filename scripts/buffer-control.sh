@@ -206,3 +206,5 @@ if "$verus" "$model" --cfg lost_retirement_control --verify-root --verify-functi
     exit 1
 fi
 echo 'Rejected dropping the terminal registration without assigning retirement ownership.'
+
+bash scripts/edge-control.sh

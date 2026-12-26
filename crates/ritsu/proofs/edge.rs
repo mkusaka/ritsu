@@ -118,3 +118,111 @@ fn reentrant_refresh<W>(a:W,b:W,c:W,d:W)->(out:(W,W,W,W))
     (old,selected.into_inner(Tracked(pb)),current.into_inner(Tracked(pc)),unused.unwrap().into_inner(Tracked(pd)))
 }
 }
+
+// Feasible cut: after a successful direct enrollment, the edge mutex
+// serializes slot edits and generations do not wrap. Overflow listeners
+// use the separate event history. A final edge for a completed wait is
+// supplied by the environment. Callback execution is outside this cut.
+verus! {
+#[derive(Copy,Clone)]
+pub enum EdgeEdit {
+    Enroll,
+    Poll(u64),
+    Cancel(u64),
+    Notify,
+}
+
+// Track one listener across arbitrary refreshes and peer operations.
+// A captured Some(None) means selection before the very first poll.
+pub fn settle(start:u64,after_poll:bool,subscribed:usize,rechecked:usize,
+    edits:&Vec<EdgeEdit>,retiring:bool)
+    requires start<u64::MAX,subscribed<rechecked,
+{
+    let mut high=start;
+    let mut slot=None::<(u64,Option<usize>)>;
+    let key=enroll(&mut high,&mut slot).unwrap();
+    let mut latest=None;
+    if after_poll {
+        let installed=refresh_edge(&mut slot,key,subscribed);
+        assert(installed.0 && installed.1.is_none());
+        latest=Some(subscribed);
+    }
+    let mut captured=None;
+    let mut i=0;
+    while i<edits.len()
+        invariant i<=edits.len(),key<=high,
+            slot.is_some() ==> slot.unwrap().0==high,
+            if captured.is_none() {
+                high==key && slot==Some((key,latest))
+            } else {
+                captured==Some(latest) && (slot.is_some() ==> high>key)
+            },
+        decreases edits.len()-i,
+    {
+        match edits[i] {
+            EdgeEdit::Enroll=>{
+                let _=enroll(&mut high,&mut slot);
+            }
+            EdgeEdit::Poll(id)=>{
+                let (pending,retired)=refresh_edge(&mut slot,id,i);
+                if id==key {
+                    if captured.is_none() {
+                        assert(pending && retired==latest);
+                        latest=Some(i);
+                    } else {
+                        assert(!pending && retired==Some(i));
+                    }
+                }
+            }
+            EdgeEdit::Cancel(id)=>{
+                if id!=key {
+                    let _=detach_edge(&mut slot,id);
+                }
+            }
+            EdgeEdit::Notify=>{
+                let held=detach_edge(&mut slot,high);
+                if captured.is_none() {
+                    captured=Some(held);
+                    if cfg!(lose_edge_capture) {captured=None;}
+                }
+            }
+        }
+        i+=1;
+    }
+    let mut withdrawn=None;
+    if retiring {
+        let observer=detach_edge(&mut slot,key);
+        if captured.is_none() {
+            assert(observer==latest);
+            withdrawn=Some(observer);
+        } else {
+            assert(observer.is_none());
+        }
+    } else if captured.is_none() {
+        captured=Some(detach_edge(&mut slot,high));
+    }
+    assert(captured.is_some()!=withdrawn.is_some());
+    assert(if captured.is_some() {captured==Some(latest)} else {retiring && withdrawn==Some(latest)});
+    assert(slot.is_some() ==> slot.unwrap().0>key);
+    // Even after reuse or permanent exhaustion, a stale poll or drop
+    // cannot replace the owner or recover its stored callback.
+    let _=enroll(&mut high,&mut slot);
+    let ghost successor=slot;
+    let (pending,unused)=refresh_edge(&mut slot,key,rechecked);
+    assert(!pending && unused==Some(rechecked));
+    let target=if cfg!(cancel_edge_successor) {high} else {key};
+    let removed=detach_edge(&mut slot,target);
+    assert(slot==successor);
+    assert(removed.is_none());
+}
+}
+
+verus! {
+pub fn direct(start:u64,occupied:bool)->(out:bool)
+    ensures out==(!occupied && start<u64::MAX),
+{
+    let mut high=start;
+    let mut slot=if occupied {Some((start,None::<usize>))} else {None};
+    enroll(&mut high,&mut slot).is_some()
+}
+}
