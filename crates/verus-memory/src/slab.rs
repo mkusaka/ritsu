@@ -1,8 +1,8 @@
 use super::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc, Mutex,
+    Mutex,
 };
-use super::{Arena, Key};
+use super::{Arena, Key, Strong};
 include!("count_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
@@ -37,10 +37,10 @@ impl<T> Node<T> {
     }
 }
 struct Entry<T> {
-    node: Arc<Node<T>>,
+    node: Strong<Node<T>>,
     retired: bool,
 }
-type Shared<T> = Arc<Mutex<Arena<Entry<T>>>>;
+type Shared<T> = Strong<Mutex<Arena<Entry<T>>>>;
 
 /// Shared storage. Retirement forbids new lookups. The last lease
 /// releases the retired index. Existing leases can still clone safely.
@@ -52,10 +52,10 @@ impl<T> Default for ConcurrentSlab<T> {
 }
 impl<T> ConcurrentSlab<T> {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(Arena::new())))
+        Self(Strong::new(Mutex::new(Arena::new())))
     }
     pub fn insert(&self, value: T) -> Key {
-        let node = Arc::new(Node {
+        let node = Strong::new(Node {
             count: AtomicUsize::new(1),
             value,
         });
@@ -67,7 +67,7 @@ impl<T> ConcurrentSlab<T> {
     /// Each independent acquisition owns one logical credit. All its
     /// clones share the credit until the last member of the group drops.
     pub fn acquire(&self, key: Key) -> Option<Lease<T>> {
-        self.claim(key).map(|group| Lease(Arc::new(group)))
+        self.claim(key).map(|group| Lease(Strong::new(group)))
     }
     /// Hold a scoped credit without a separate group allocation. The
     /// callback may retire or reacquire the same entry without deadlock.
@@ -111,12 +111,12 @@ impl<T> ConcurrentSlab<T> {
 }
 
 /// Immutable access to one specific allocation. Holds the slab alive.
-pub struct Lease<T>(Arc<Claim<T>>);
+pub struct Lease<T>(Strong<Claim<T>>);
 
 struct Claim<T> {
     key: Key,
     arena: Shared<T>,
-    node: Arc<Node<T>>,
+    node: Strong<Node<T>>,
 }
 impl<T> Clone for Lease<T> {
     fn clone(&self) -> Self {

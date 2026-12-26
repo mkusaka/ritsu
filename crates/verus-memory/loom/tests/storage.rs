@@ -4,6 +4,10 @@ mod storage {
     include!("../../src/storage.rs");
 }
 use storage::{Arena, Key};
+mod strong {
+    include!("../../src/strong.rs");
+}
+use strong::Strong;
 mod slab {
     include!("../../src/slab.rs");
 }
@@ -40,4 +44,61 @@ fn arena_reuse() {
     let key = arena.insert(9);
     assert_eq!(arena.remove(key), Some(9));
     assert_eq!(storage::physical(1, 1, 2), 0);
+}
+
+#[test]
+fn final_owner_observes_released_writes() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    struct Probe {
+        published: AtomicUsize,
+        destroyed: Arc<AtomicUsize>,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            // The final RMW must acquire an earlier owner's release.
+            assert_eq!(self.published.load(Ordering::Relaxed), 19);
+            assert_eq!(self.destroyed.fetch_add(1, Ordering::Relaxed), 0);
+        }
+    }
+    loom::model(|| {
+        let destroyed = Arc::new(AtomicUsize::new(0));
+        let value = Strong::new(Probe {
+            published: AtomicUsize::new(0),
+            destroyed: destroyed.clone(),
+        });
+        let peer = value.clone();
+        let writer = thread::spawn(move || {
+            peer.published.store(19, Ordering::Relaxed);
+            drop(peer);
+        });
+        let copy = value.clone();
+        drop(value);
+        drop(copy);
+        writer.join().unwrap();
+        assert_eq!(destroyed.load(Ordering::Relaxed), 1);
+    });
+}
+
+// Use no raw storage in this control. Weakening a real allocator would
+// invalidate its safety contract before stale visibility could be tested.
+#[test]
+#[should_panic(expected = "missing last-owner acquire")]
+fn relaxed_last_owner_can_miss_a_write() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    loom::model(|| {
+        let state = Arc::new((AtomicUsize::new(2), AtomicUsize::new(0)));
+        let writer = state.clone();
+        let thread = thread::spawn(move || {
+            writer.1.store(19, Ordering::Relaxed);
+            writer.0.fetch_sub(1, Ordering::AcqRel);
+        });
+        if state.0.fetch_sub(1, Ordering::Relaxed) == 1 {
+            assert_eq!(
+                state.1.load(Ordering::Relaxed),
+                19,
+                "missing last-owner acquire"
+            );
+        }
+        thread.join().unwrap();
+    });
 }

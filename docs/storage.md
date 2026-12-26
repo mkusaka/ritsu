@@ -11,14 +11,14 @@ for immediate use in Ritsu workers. No normal library dependency was added.
 | StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | Stealing from the middle costs linear time. The specialized worker implementation below avoids this scan. The queue and reservation must transfer under paired locks. Neither locking nor scheduling fairness follows from the ring proof. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | The shared successor decision and its projection onto the movable subsequence are verified. The full link invariant and paired locking are still trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | Shared advance and comparison bodies verified. Tests cover foreign keys, stale removal and max generation. The free-list invariant and memory allocation remain trusted. |
-| [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Standard Arc protects allocation lifetime. This is not a drop-in replacement for Arc. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
+| [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
 
 ### Reference counts
 
 An admission holds one reference. Each successful acquisition acquires a
 group reference under the arena lock with a checked Relaxed CAS loop.
-Lease clones share a group through Arc. Each group drop and retirement
+Lease clones share a group through Strong. Each group drop and retirement
 performs a checked AcqRel decrement. A scoped `with` callback owns a
 single stack claim, releases the lock before user code, and skips group
 allocation. Returning or unwinding releases the scoped claim. Only the
@@ -28,6 +28,49 @@ values as well. Payload destructors execute outside the mutex. Keeping
 one lease may retain unrelated storage. This policy trades retention for
 a simple lifetime argument. There is no bound on how long a user keeps a
 lease.
+
+### Physical release and unsafe contract
+
+[Strong](../crates/verus-memory/src/strong.rs) coallocates one atomic
+counter and an initialized sized value in a Box. The slab uses Strong
+at all three ownership layers. A logical count authorizes index recycling,
+while the physical counts protect the bodies until their last use. Other
+runtime structures may independently use std Arc.
+
+- The only raw pointer originates at Box::into_raw. No raw constructor,
+  weak reference, raw conversion or mutable access is exposed. Borrowing
+  a live owner covers every reference returned by dereference. Send and
+  Sync both require the payload to support Send and Sync because another
+  thread can receive the last owner or borrow the shared value.
+- A checked Relaxed CAS mints a credit while the borrowed handle still
+  exists. A stale count retries. Zero and overflow fail before mutation.
+  The caller supplies synchronization when transferring a handle.
+- Every drop releases exactly one credit with an AcqRel fetch_sub and
+  makes no further shared access. Only the owner reading one reclaims
+  via Box::from_raw. Intervening RMWs preserve the release sequence, so
+  earlier uses happen before final destruction. The pointer retains its
+  provenance through every handle. Forgotten owners and cycles can leak.
+- [Verus](../crates/verus-memory/proofs/strong.rs) checks both production
+  decisions, a stale CAS retry and a finite sequence of retain and release
+  cuts over an allocated pair of PAtomicUsize and typed payload. The
+  allocator's tracked PointsTo is borrowed during service and consumed on
+  final deallocation. This witness serializes the RMWs and enforces an
+  external owner count. It assumes that events represent real owned
+  handles. It does not verify the NonNull wrapper, Rust drop glue or the
+  mapping from weak orderings to vstd's SC atomics.
+- The memory controls reject a premature deallocator. Loom compiles the
+  actual wrapper and tests final visibility and concurrent slab retirement.
+  A relaxed final observer on a separate safe harness misses publication.
+  Miri runs the production allocation path including remote last drop,
+  borrowed payloads, over-alignment, zero-size payloads and unwind.
+
+Run the storage tests under default Miri and additionally with
+`MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`. The
+[Strong rerun](../perf/storage-strong.csv) uses the same release benchmark
+as the earlier Arc-backed table below. The medians for 32,768 operations
+were 140 microseconds versus Arc 124 for group clone/drop, 2,062 versus
+1,592 for unique acquisitions and 1,890 versus 1,613 for scoped accesses.
+The checked CAS incurs cost. Keep slab adoption opt-in.
 
 ### Box ownership and progress
 

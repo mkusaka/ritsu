@@ -35,7 +35,7 @@ clients need a stable interface and its dependency direction is clear.
 | Phase | Scope and current state | Exit evidence |
 | --- | --- | --- |
 | 1 Foundation | Local FIFO, bounded workers, optional stealing, partial executable proofs and conditional progress exist | Maintain the [design](design.md), [worker checks](runtime.md) and [proof boundaries](temporal.md) as the reference |
-| 2 Concurrency primitives | Highest priority. One-shot and cancellation exist. Most locks and channels still use adapters | Independent wait, permit and message contracts, cancellation tests, and the first complete path below |
+| 2 Concurrency primitives | Native waiters, locks and channels are integrated. Interfering histories remain open | Independent wait, permit and message contracts, cancellation tests, and the first complete path below |
 | 3 Runtime performance | Parallel with phase 2. [Targeted wakes](fanout.md) and [metadata reuse](recycler.md) exist | Cold-path measurements, safe reclamation evidence and a documented keep or reject decision on each queue or storage candidate |
 | 4 Native I/O | Independent primary track. [Readiness](io.md), blocking pool, [simulation](completion.md) and optional [Linux ring](uring.md) exist | A common operation contract, native and fallback conformance, verified ownership through teardown |
 | 5 Runtime completeness | Owned task groups and basic timeouts exist | Cancellation-safe composition, timers, scopes, process and signal handling, diagnostics and clean shutdown under load |
@@ -161,7 +161,7 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
    task, excluding executor setup and user allocations. Report exceptions
    and retained memory. Verify address stability for pinned non-Send futures,
    owner-thread destruction and last-waker release on another thread.
-3. Keep task storage safe. Only the documented BoxQueue and Linux SQ boundaries permit unsafe code. A combined allocation that
+3. Keep task storage safe. Only the documented Strong, BoxQueue and Linux SQ boundaries permit unsafe code. A combined allocation that
    needs unsafe code requires a separate design decision, ownership and
    aliasing argument, Miri coverage and an explicit trusted boundary.
    Never trade a stale-waker bug or unbounded retention for the target.

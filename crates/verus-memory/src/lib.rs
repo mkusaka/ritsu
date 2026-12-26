@@ -20,6 +20,8 @@ mod deque;
 mod storage;
 pub use deque::{AdmissionDeque, Ring, StealDeque};
 pub use storage::{Arena, Key};
+mod strong;
+pub use strong::Strong;
 mod slab;
 pub use slab::{ConcurrentSlab, Lease};
 

@@ -37,3 +37,14 @@ if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'out == if 
     exit 1
 fi
 echo 'Negative control passed: early final-release right rejected.'
+
+cp crates/verus-memory/src/strong_steps.rs "$tmp/src/"
+sed -i 's/previous == 1/previous == 2/' "$tmp/src/strong_steps.rs"
+"$verus" crates/verus-memory/proofs/strong.rs
+if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out == ($m == 1)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: early physical deallocation rejected.'

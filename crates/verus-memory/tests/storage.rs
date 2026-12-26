@@ -144,3 +144,36 @@ fn independent_groups_and_scoped_panic_release_once() {
     assert_eq!(slab.occupied(), 0);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn strong_release_drops_once_after_last_remote_read() {
+    use verus_memory::Strong;
+    let drops = Arc::new(AtomicUsize::new(0));
+    let value = Strong::new(Probe(drops.clone()));
+    let retained = value.clone();
+    let addr = std::ptr::from_ref(&*value);
+    drop(value);
+    assert_eq!(addr, std::ptr::from_ref(&*retained));
+    let other = retained.clone();
+    std::thread::spawn(move || {
+        assert_eq!(other.0.load(Ordering::Relaxed), 0);
+        drop(other);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    std::thread::spawn(move || drop(retained)).join().unwrap();
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn strong_box_handles_borrowed_and_overaligned_values() {
+    use verus_memory::Strong;
+    #[repr(align(128))]
+    struct Aligned<'a>(&'a str);
+    let name = String::from("allocation");
+    let value = Strong::new(Aligned(&name));
+    assert_eq!(value.clone().0, "allocation");
+    assert_eq!(std::ptr::from_ref(&*value).align_offset(128), 0);
+    drop(Strong::new(()).clone());
+}

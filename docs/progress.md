@@ -374,3 +374,16 @@ passes 19 tests including the real observed slot. Additional nightly Miri
 runs with Tree Borrows and strict provenance passed all four one-shot,
 twelve compact, six cooperative and eight selected synchronization tests.
 The two long contention cases run under stable and Ohm separately.
+
+## 2026-12-26 — Slab allocation ownership
+
+[Strong](storage.md) now owns the slab, entries and acquisition groups.
+The checked retain and final-release decisions are shared with Verus.
+The SC harness uses an atomic permission and a linear pointer permission
+for the same allocation. It does not derive the physical NonNull invariant
+or relaxed Rust CAS ordering from the SC trace. The slab is still opt-in.
+Seven storage tests passed on stable, Ohm and Miri, including Tree Borrows
+with strict provenance. Memory Loom passed 21 tests with a negative
+ordering control. The premature final release mutation was rejected.
+The measured clone/drop median was 140 microseconds against 124 for Arc.
+Do not substitute this type throughout the runtime.
