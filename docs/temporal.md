@@ -276,3 +276,21 @@ rank. EOF, invalid counts and other terminal errors end the call.
 No progress is required for a retained suffix past the target. The
 argument assumes repeated service, honest endpoint counts and no
 unreported side effects across cancelled calls.
+
+### From a stalled scan into frozen recovery
+
+The [stall client](../crates/verus-async/temporal/stall.rs) adds one
+unit per live slot to the bounded active-scan rank. An invalid CQE
+or expired deadline removes the active part of the rank, preserving
+the remaining slot count after all earlier successful debits. Thus a
+failed scan cannot by itself establish retirement. An unentered tail,
+a matching data receipt or a witnessed drain removes ownership from
+the same array. The frozen step is monotone and strictly decreases
+the rank whenever the array changes.
+
+The existing weak-fairness descent theorem applies to this projection
+when time advances during empty active scans and some terminal witness
+is eventually serviced for remaining frozen work. A permanently missing
+completion with a queued data suffix can violate the second assumption.
+Repeated empty scans alone cannot prove release. Publishing zero and
+waking the observer still require the separate delivery argument.

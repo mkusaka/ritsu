@@ -267,3 +267,11 @@ if "$verus" "${tla_args[@]}" --cfg count_invalid_control --verify-root --verify-
     exit 1
 fi
 echo 'Rejected counting an invalid CQE as batch progress.'
+
+if "$verus" "${tla_args[@]}" --cfg erase_frozen_control --verify-root --verify-function through_freeze "$root/temporal/stall.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'after==0 <==> *final(active)==0' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected discarding outstanding ownership at timeout.'
