@@ -26,7 +26,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
                     _=>false,
                 }
             },
-            Ok(None)=>*final(p)==*old(p) && *final(b)==*old(b),
+            Ok(None)=>packed::idle(before,peer) && *final(p)==*old(p) && *final(b)==*old(b),
             Err(actual)=>actual!=spec_u64_from_le_bytes(before@)
                 && *final(p)==*old(p) && *final(b)==*old(b),
         },

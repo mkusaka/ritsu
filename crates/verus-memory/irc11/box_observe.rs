@@ -7,6 +7,7 @@ fn observe<T>(a:&PAtomicWeakU64,Tracked(s):Tracked<&Machine<T>>,Tracked(vs):Trac
     requires live(s),a.loc()==s.b.layout.fifo,
     ensures packed::snapshot(out.0),out.0[7]>=8 ==> s.word[7]>=8,
         s.fifo.base<=out.1@<=s.fifo.last,
+        s.fifo.p.get_timestamp(old(vs)@).is_some() ==> s.fifo.p.get_timestamp(old(vs)@).unwrap()<=out.1@,
         s.fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
         final(vs)@.contains(s.fifo.p.hist().get(out.1@).unwrap().1),
         out.1@==s.fifo.last ==> out.0==s.word,

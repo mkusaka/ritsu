@@ -59,7 +59,8 @@ fn receive_slot<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,
                     _=>false,
                 }
             },
-            _=>*final(s)==*old(s),
+            Ok(None)=>packed::idle(before,peer) && *final(s)==*old(s),
+            Err(actual)=>actual!=spec_u64_from_le_bytes(before@) && *final(s)==*old(s),
         },
 {
     proof {same_word(before,s.word);}

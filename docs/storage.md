@@ -1678,3 +1678,30 @@ An observed empty or sealed mask returns without changing ownership.
 A successful CAS repairs the connection to the current mask even after
 an older observation. A sealed observation implies a current seal.
 Removing the historical open-mask property breaks this last proof.
+
+### B118. Avoiding repeated verification in the control suite
+
+The control suite checks the exact include chain from the admission
+client through the raw pointer client. One 220-obligation positive run
+covers the 22 entries on that chain. Independent branches retain their
+own positive runs. All targeted mutations still run independently.
+Disconnecting a proof now fails the include guard before verification.
+
+### B119. Weak FIFO observation through owner and thief decisions
+
+The [poll client](../crates/verus-memory/irc11/box_poll.rs)
+connects the actual Acquire observation to the candidate and winning
+CAS. A no-work result means that the observed word was empty for the
+owner, or blocked for that thief. It says nothing about a concurrent
+later enqueue. Strengthening the assertion to the current word fails.
+Successful claims still require the current board and return its lease.
+
+### B120. Excluding stale full observations
+
+[The capacity client](../crates/verus-memory/irc11/box_vacant.rs)
+checks the historical condition needed for a producer to observe
+a writable or closed FIFO. The current projection excludes a full
+word whenever any tracked slot is absent. The claim RMW creates
+a lower bound on observable timestamps, and later views carry the
+bound across unrelated history updates. Removing the historical
+condition permits a stale full observation and fails verification.

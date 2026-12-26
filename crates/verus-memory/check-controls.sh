@@ -868,7 +868,18 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_raw.rs
+    # All positive clients on this include chain are checked by its root.
+    # Fail closed if refactoring ever disconnects a previously covered file.
+    client=vacant
+    for child in poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+        reserve word hold split packed board initial ledger route raw; do
+        if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
+            echo "Missing BoxQueue proof include from $client to $child" >&2
+            exit 1
+        fi
+        client=$child
+    done
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_vacant.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -894,7 +905,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_route.rs
     sed -i 's/a.after.hist().is_max_timestamp(a.op.load_timestamp+1)/true/' "$tmp/irc11/box_route.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_route.rs" --verify-root --verify-function next_pointer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -907,7 +917,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_ledger.rs
     sed -i '/advance(l,\&mut lease,Phase::Claimed,Phase::Returned);/d' "$tmp/irc11/box_ledger.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_ledger.rs" --verify-root --verify-function return_cell >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -920,7 +929,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_initial.rs
     sed -i 's/if p.addr()==0/if p.addr()!=0/' "$tmp/irc11/box_initial.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_initial.rs" --verify-root --verify-function dispose >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1002,7 +1010,6 @@ echo 'Negative control passed: prefix removal must advance the head.'
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_board.rs
     sed -i '/let tracked c=b.cells.tracked_remove(id);/a\    let tracked other=b.cells.tracked_remove(id);' "$tmp/irc11/box_board.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_board.rs" --verify-root --verify-function receive >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1040,7 +1047,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_packed.rs
     sed -i '/if attempt.is_err()/d' "$tmp/irc11/box_packed.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_packed.rs" --verify-root --verify-function advertise >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1065,7 +1071,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_split.rs
     sed -i 's/checkout(l,id,Phase::Claimed)/checkout(l,id,Phase::Reserved)/' "$tmp/irc11/box_split.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_split.rs" --verify-root --verify-function claim_published >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1078,7 +1083,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_hold.rs
     sed -i '/raw.body.is_disjoint/d' "$tmp/irc11/box_hold.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_hold.rs" --verify-root --verify-function consume_after_reuse >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1091,7 +1095,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_reserve.rs
     sed -i '/next_pointer(prior.last,put);/d' "$tmp/irc11/box_reserve.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_reserve.rs" --verify-root --verify-function initialize_slot >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1104,7 +1107,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_reject.rs
     sed -i 's/b.edges=b.edges.insert(id,Edge::Aborting);/b.edges=b.edges.insert(id,Edge::Private);/' "$tmp/irc11/box_reject.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_reject.rs" --verify-root --verify-function reject >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1140,7 +1142,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_progress.rs
     sed -i 's/a\[k\]!=Phase::Free \&\& b\[k\]!=Phase::Published/b[k]!=Phase::Published/' "$tmp/irc11/box_board.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_progress.rs" --verify-root --verify-function completed >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1153,7 +1154,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_word.rs
     sed -i 's/a.fetch_or(bits,RECLAIM/a.fetch_or(bits,READ/' "$tmp/irc11/box_word.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_word.rs" --verify-root --verify-function set_bits >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1166,7 +1166,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_issue.rs
     sed -i 's/a.compare_exchange(bits,left,RESERVE,READ/a.compare_exchange(bits,left,READ,READ/' "$tmp/irc11/box_issue.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_issue.rs" --verify-root --verify-function issue >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1179,7 +1178,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_fifo.rs
     sed -i 's/a.compare_exchange(current,next,WIN,LOSS/a.compare_exchange(current,next,LOSS,LOSS/' "$tmp/irc11/box_fifo.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_fifo.rs" --verify-root --verify-function attempt >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1192,7 +1190,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_take.rs
     sed -i 's/checkout(\&mut b.ledger,id,Phase::Claimed)/checkout(\&mut b.ledger,id,Phase::Reserved)/' "$tmp/irc11/box_take.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_take.rs" --verify-root --verify-function take >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -1205,7 +1202,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_machine.rs
     sed -i '/s.mask.last=s.mask.last+1;/d' "$tmp/irc11/box_machine.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_machine.rs" --verify-root --verify-function reserve_slot >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1218,7 +1214,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_dispatch.rs
     sed -i '/s.fifo.last=s.fifo.last+1;/d' "$tmp/irc11/box_dispatch.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_dispatch.rs" --verify-root --verify-function receive_slot >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1231,7 +1226,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_cycle.rs
     sed -i '/s.bits=s.bits|(1u8<<id);/d' "$tmp/irc11/box_cycle.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_cycle.rs" --verify-root --verify-function release_slot >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1244,7 +1238,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_close.rs
     sed -i 's/set_bits(a,seal,/set_bits(a,0,/' "$tmp/irc11/box_close.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_close.rs" --verify-root --verify-function seal_mask >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1269,7 +1262,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_observe.rs
     sed -i 's/ready(\&m.b) \&\& archive(\&m.fifo,m.word\[7\]>=8)/ready(\&m.b)/' "$tmp/irc11/box_machine.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_observe.rs" --verify-root --verify-function observe >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1282,7 +1274,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_shutdown.rs
     sed -i 's/let _ = \$seal;/if first { let _ = $seal; }/' "$tmp/src/transport_close.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_shutdown.rs" --verify-root --verify-function close_once >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1295,7 +1286,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_admit.rs
     sed -i '/m.bits<128 ==> open_mask/d' "$tmp/irc11/box_machine.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_admit.rs" --verify-root --verify-function admit >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1304,4 +1294,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a sealed mask observation needs a persistent history.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/assert(packed::idle(before,peer))/assert(packed::idle(old(s).word,peer))/' "$tmp/irc11/box_poll.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_poll.rs" --verify-root --verify-function poll_once >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(packed::idle(old(s).word' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: empty is justified at the observed word only.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,room(\&s.fifo,Some(old(vs)@)),/,/' "$tmp/irc11/box_vacant.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_vacant.rs" --verify-root --verify-function submit_snapshot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.fifo.p.hist().get(t).unwrap().0>>56!=7)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: rejecting stale full images requires the reservation view.'
 fi

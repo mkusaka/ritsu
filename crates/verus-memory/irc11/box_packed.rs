@@ -241,6 +241,33 @@ pub(super) fn decode(w:u64)->(out:[u8;8])
     b
 }
 
+pub(super) proof fn spare(bits:u8,b:[u8;8],s:Map<u8,Stage>,id:u8)
+    requires repr(bits,b,s),id<7,s[id]!=Stage::Published,
+    ensures spec_u64_from_le_bytes(b@)>>56!=7,
+{
+    let all=set![0u8,1u8,2u8,3u8,4u8,5u8,6u8];
+    let existing=ids(b).to_set();
+    assert(phases(s)[id]!=Phase::Published);
+    assert(all.len()==7);
+    assert forall|x:u8| existing.insert(id).contains(x) implies #[trigger] all.contains(x) by {
+        assert(x<7);
+    }
+    vstd::set_lib::lemma_len_subset(existing.insert(id),all);
+    ids(b).unique_seq_to_set();
+    assert(existing.insert(id).len()==existing.len()+1);
+    projection(b);
+    word_roundtrip(encoded(b),b);
+    header(encoded(b));
+}
+
+pub(super) proof fn open_room(b:[u8;8])
+    requires snapshot(b),b[7]<8,spec_u64_from_le_bytes(b@)>>56!=7,
+    ensures writable(b),b[7]<7,
+{
+    word_roundtrip(encoded(b),b);
+    header(encoded(b));
+}
+
 pub(super) proof fn shape(bits:u8,b:[u8;8],s:Map<u8,Stage>)
     requires repr(bits,b,s),
     ensures snapshot(b),
@@ -251,9 +278,14 @@ pub(super) closed spec fn removal(b:[u8;8],after:[u8;8],id:u8)->bool {
         && contents(after)==#[trigger] contents(b).remove(i)
 }
 
+pub(super) closed spec fn idle(b:[u8;8],peer:bool)->bool {
+    if peer {blocked(b)} else {len(b)==0}
+}
+
 pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u64))
     requires snapshot(b),
-    ensures (out.0[7]>=8)==(b[7]>=8),out.2==spec_u64_from_le_bytes(out.0@),out.1.is_none() ==> out.0==b,
+    ensures (out.0[7]>=8)==(b[7]>=8),out.2==spec_u64_from_le_bytes(out.0@),
+        out.1.is_none() ==> out.0==b && idle(b,peer),
         out.1.is_some() ==> removal(b,out.0,out.1.unwrap()) && out.2!=spec_u64_from_le_bytes(b@)
             && (peer ==> movable(b,oldest,out.1.unwrap())),
 {
