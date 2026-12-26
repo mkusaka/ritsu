@@ -19,6 +19,7 @@ macro_rules! grant_poll {
                     old(ticket).is_none() ==> out.0.is_some()==(old(s).free>0),
                     out.0.is_none() ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(old(s).next)},
                     final(s).live@@.dom()==advance(old(s).live@@.dom(),*old(ticket),*final(ticket)),
+                    final(s).next==old(s).next+if old(ticket).is_none() && out.0.is_none() {1int}else{0int},
                     final(s).$charged@@.dom().len()==old(s).$charged@@.dom().len()
                         +if out.0.is_some() {1nat}else{0nat},
                     if let Some(d)=out.0 {

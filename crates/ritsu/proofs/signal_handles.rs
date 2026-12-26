@@ -79,6 +79,7 @@ impl<P,W> Signals<P,W> {
             final(self).published@==old(self).published@,final(self).consumed@==old(self).consumed@,
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
             final(self).live@@.dom()==advance(old(self).live@@.dom(),*old(ticket),*final(ticket)),
+            final(self).next==old(self).next+if old(ticket).is_none() && out.0.is_none() {1int}else{0int},
             final(self).staged@@.dom().len()==old(self).staged@@.dom().len()+if out.0.is_some() {1nat}else{0nat},
             old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),

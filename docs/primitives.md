@@ -2603,3 +2603,13 @@ coalesces with the returned credit on rollback. Rust tests hold a refreshed
 callback open on another thread while acquiring and releasing the permit
 or merging later signals. Standard-library lock serialization, scheduler
 service and external callback behavior are still trusted.
+
+A borrowing proof for each acquisition API keeps a target waiter right
+live while another client enrolls, refreshes or claims. Disjoint rights
+also justify removing a peer or forwarding its selected grant. The
+forwarding witness detaches a first notification, replaces the second
+waiter's observer, cancels the first waiter and consumes the forwarded
+signal. It recovers the original detached callback, the retired observer,
+the refreshed callback and the unused poll observer separately. A native
+test performs this replacement and cancellation from the first callback
+itself and checks that the stale observer never runs.

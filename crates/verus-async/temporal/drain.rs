@@ -99,3 +99,4 @@ include!("writer.rs");
 include!("reader_tokens.rs");
 include!("writer_gate.rs");
 include!("writer_inputs.rs");
+include!("writer_physical.rs");

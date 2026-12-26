@@ -48,6 +48,7 @@ fn wait_signal<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128
     requires btree_map_wf(old(q)),accounted(old(q)@,live,*old(next),*old(free),p,c,m),
         *old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
+        *final(next)==*old(next)+if old(ticket).is_none() && !out.0 {1int}else{0int},
         accounted(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),*final(free),
             p,if out.0 {c+1} else {c},m),
         old(ticket).is_none() ==> out.0==(*old(free)>0),

@@ -283,3 +283,4 @@ include!("registered_credit.rs");
 include!("inventory.rs");
 include!("credit_history.rs");
 include!("credit_calls.rs");
+include!("credit_peers.rs");

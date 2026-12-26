@@ -1243,3 +1243,52 @@ fn signal_repoll_can_claim_while_refreshed_callback_runs() {
     assert!(once(std::pin::pin!(signal.notified())).is_ready());
     assert!(once(std::pin::pin!(signal.notified())).is_pending());
 }
+
+#[test]
+fn cancelling_inside_a_notify_callback_targets_the_new_observer() {
+    use ritsu::primitives::{Notified, Notify};
+    use std::sync::Mutex as Cell;
+
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct Forward {
+        first: Cell<Option<Notified>>,
+        second: Cell<Notified>,
+        fresh: Waker,
+    }
+    impl Wake for Forward {
+        fn wake(self: Arc<Self>) {
+            let mut second = self.second.lock().unwrap();
+            assert!(Pin::new(&mut *second)
+                .poll(&mut Context::from_waker(&self.fresh))
+                .is_pending());
+            drop(second);
+            let abandoned = self.first.lock().unwrap().take().unwrap();
+            drop(abandoned);
+        }
+    }
+    let notify = Notify::new();
+    let stale = Arc::new(Counter(AtomicUsize::new(0)));
+    let fresh = Arc::new(Counter(AtomicUsize::new(0)));
+    let dispatch = Arc::new(Forward {
+        first: Cell::new(Some(notify.notified())),
+        second: Cell::new(notify.notified()),
+        fresh: Waker::from(fresh.clone()),
+    });
+    let head = Waker::from(dispatch.clone());
+    assert!(Pin::new(dispatch.first.lock().unwrap().as_mut().unwrap())
+        .poll(&mut Context::from_waker(&head))
+        .is_pending());
+    assert!(Pin::new(&mut *dispatch.second.lock().unwrap())
+        .poll(&mut Context::from_waker(&Waker::from(stale.clone())))
+        .is_pending());
+    notify.notify_one();
+    assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+    assert_eq!(fresh.0.load(Ordering::Relaxed), 1);
+    assert!(once(Pin::new(&mut *dispatch.second.lock().unwrap())).is_ready());
+    assert!(once(std::pin::pin!(notify.notified())).is_pending());
+}
