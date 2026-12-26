@@ -335,3 +335,40 @@ for this private signal. `alias_reset_control` attempts to reset
 without exclusivity. Loom races recycling against the last escaped
 notification. Miri checks both pointer reuse after cancellation and
 the distinct allocation with a retained abort handle.
+
+### Admission ownership and timing
+
+Private installation drops the transient abort handle. Public installation
+returns it to the caller. The SC counter in `ticket_reuse::export_signal`
+checks the clone, route selection, publication and final release under
+the Arc contract. A Miri test checks the actual counts and same-slot reuse.
+
+Keep this sequence for now. Returning a borrowed route and cloning only
+for public spawns saved about 4% of CPU time in private installation,
+but two-worker inline round-robin wall time regressed in 22 of 32
+paired runs (median ratio 1.38). A const-generic variant cost 15% in
+the focused two-worker atomic hot-source test. Skipping initial self
+notification gave little standalone benefit. These are shared-host
+measurements. Repeat on dedicated cores before revisiting the change.
+
+- [Installation samples](../perf/worker-install.csv) use release builds
+  on CPU 3. Each case rotates all six orders of three binaries four times.
+  Values include process CPU startup amortized over 11 × 32,768 tasks.
+  The private harness substitutes pinned worker admission for public spawn
+  in the ticket reuse benchmark in a temporary build.
+- [Admission samples](../perf/worker-admission.csv) use elapsed ns per
+  task from `atomic_workers` with alternating process order. Each pair
+  compares medians of nine warm rounds on the same CPU set. Focused
+  reruns use four warm rounds. The full matrix has 16 pairs per CPU set
+  for borrowed routes and eight for const specialization. Hot work goes
+  to worker zero, otherwise submissions rotate.
+
+### Pending scan
+
+`ticket_route::reach_pending` proves that a fixed owner snapshot covering
+every live and quarantined slot reaches a pending word if preceding probes
+miss. This includes the singleton hint, wraparound and empty-region skips.
+`worker_scan::pending_scan` connects that word to the shared receive
+candidate after an Acquire observation synchronized with publication.
+Every such observation proposes a real dequeue, possibly of a predecessor.
+OS notification, snapshot validity and eventual CAS success remain premises.

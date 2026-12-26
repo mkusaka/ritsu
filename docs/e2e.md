@@ -1089,3 +1089,23 @@ with cleanup, resolution and observation. It starts at rank 15 and
 ends at zero. Exactly those intervening queue operations that do not
 remove a byte preserve the rank. The unbounded-Pending mutation fails
 both the temporal decrease and the worker trace check.
+
+`worker_scan::scan_win` joins the scan and the physical pop when the
+target probe commits. A stale predecessor releases a free-list entry
+and a live predecessor selects a poll. In either case the target stays
+pending and its service rank decreases by exactly one. Popping the
+target itself reaches Claimed.
+
+`abort_pending` now binds the original payload pointer to distinct
+worker and join keys before the first receive. A weak registration
+attempt can add a separate observer key. After cleanup, the same
+pointer and its empty storage permission reach
+`worker_upgrade::observer_lifetime`. A successful upgrade racing
+the last strong release delays that release. A stale positive sample
+after the last release cannot resurrect the job. The implicit weak
+survives through the final strong fence, and any issued observer key
+is consumed before reclaiming the empty pointer. This witness uses
+one registration attempt, a single observer and eventual release.
+The counters project Arc ownership independently of the worker's
+synchronization history. The allocator layout, OS and std Arc remain
+trusted.

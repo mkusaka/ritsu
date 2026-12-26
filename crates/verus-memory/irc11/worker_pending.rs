@@ -155,13 +155,13 @@ include!("worker_trace.rs");
 verus! {
 // Other jobs can run between these two matching receives. The roster
 // arguments describe the final owner cut, not a frozen global pool.
-fn abort_pending<F,H,T>(job:&mut Option<Payload<F>>,credit:&mut Option<usize>,handle:H,
+fn abort_pending<F,H,T>(early_upgrade:bool,job:&mut Option<Payload<F>>,credit:&mut Option<usize>,handle:H,
         mut worker:Option<Option<u8>>,parent:Option<usize>,id:usize,capacity:usize,
         lane:usize,old_mask:u8,old_head:u64,old_take:Result<u64,u64>,prior:u8,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
         free:&mut Vec<usize>,live:&mut usize,count:&mut usize,
         Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Resume>,Ghost(a):Ghost<Admission>)
-        ->(out:(Payload<F>,H,Option<T>,Option<usize>,u8))
+        ->(out:(bool,H,Option<T>,Option<usize>,u8))
     requires old(job).is_some(),old(job).unwrap().live(),worker.is_some(),
         old(credit).is_some(),old(credit).unwrap()==lane as int*7+a.trace.index,
         reuse_after(a.trace,a.next),old_mask==a.trace.mask[a.trace.release].previous,
@@ -177,7 +177,7 @@ fn abort_pending<F,H,T>(job:&mut Option<Payload<F>>,credit:&mut Option<usize>,ha
     ensures final(job).is_none(),final(credit).is_none(),
         task_rank(point(r,r.put-3))==15,task_rank(point(r,r.take+3))==0,
         forall|k:int|r.put-3<k<=r.take+3 ==> #[trigger] service_step(r,k),
-        out.0.owns(),out.0.body==old(job).unwrap().body,out.0.perm@.value().is_none(),
+        out.0 ==> early_upgrade,
         out.1==handle,out.2.is_none(),out.3==parent,
         old_mask|out.4==a.trace.mask[a.trace.release].next,
         a.trace.mask[a.next].end.contains(a.cleaned),
@@ -189,6 +189,7 @@ fn abort_pending<F,H,T>(job:&mut Option<Payload<F>>,credit:&mut Option<usize>,ha
         consumed(r.f,r.put,r.take)<=7,
         r.finish.start.contains(r.f.wakes[r.put].gate[r.f.wakes[r.put].claim].start),
 {
+    let registry=counter::bind(job.as_ref().unwrap());
     let (shard,byte)=routes::locate(id);
     let selected=take_owner(old_head,old_take,Ghost(r.f),Ghost(r.old)).unwrap();
     assert(selected==byte);
@@ -217,6 +218,8 @@ fn abort_pending<F,H,T>(job:&mut Option<Payload<F>>,credit:&mut Option<usize>,ha
         Ghost(r.active),Ghost(r.retired),Ghost(r.finish),Ghost(false));
     assert(!debt);
     proof {cancellation_trace(r);}
-    (empty,owner,seen,waker,bit)
+    proof {counter::same_storage(registry,old(job).unwrap(),empty);}
+    let upgraded=counter::observer_lifetime(registry,empty,early_upgrade);
+    (upgraded,owner,seen,waker,bit)
 }
 }

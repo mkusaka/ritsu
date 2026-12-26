@@ -277,6 +277,8 @@ impl TicketExecutor {
         true
     }
 
+    // Install the slot's own strong reference and borrow it for the
+    // caller. Only public spawns need a separate abort handle.
     fn install_body(&mut self, id: usize, future: Job) -> AbortHandle {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
@@ -424,6 +426,23 @@ impl Drop for TicketExecutor {
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn only_public_install_exports_an_abort_handle() {
+        let mut executor = TicketExecutor::with_capacity(1);
+        let id = 0;
+        assert!(executor.try_spawn_pinned(Box::pin(async {})));
+        let cached = executor.slots[id].routed.as_ref().unwrap();
+        let ptr = Arc::as_ptr(cached);
+        assert_eq!(Arc::strong_count(cached), 1);
+        assert!(executor.try_tick());
+        let public = executor.try_spawn(async {}).ok().unwrap();
+        assert_eq!(ptr, Arc::as_ptr(&public.0));
+        assert_eq!(Arc::strong_count(&public.0), 2);
+        public.abort();
+        assert!(executor.try_tick());
+        assert_eq!(executor.available(), 1);
+    }
 
     #[test]
     fn exclusive_signal_resets_but_an_escaped_abort_allocates_a_fresh_route() {

@@ -69,3 +69,44 @@ fn after_retirement(old:u8,mut aborted:bool,escaped:usize,exclusive:bool)->(out:
     (reuse,posted)
 }
 }
+
+verus! {
+// The slot receives a clone before publication. Private admission
+// immediately discards the returned abort handle.
+fn copied_signal(counter:&PAtomicUsize,Tracked(c):Tracked<&mut vstd::atomic::PermissionUsize>,
+        signal:PPtr<u8>)->(out:PPtr<u8>)
+    requires old(c).id()==counter.id(),old(c).value()==1,
+    ensures final(c).id()==counter.id(),final(c).value()==2,out==signal,
+{
+    let previous=counter.fetch_add(Tracked(&mut *c),1);
+    assert(previous==1);
+    signal
+}
+fn export_signal(public:bool)->(owners:usize)
+    ensures owners==if public {2int} else {1int},
+{
+    let (gate,Tracked(right))=PPtr::new(IDLE);
+    let (counter,Tracked(mut count))=PAtomicUsize::new(1);
+    let mut cache=None;
+    let copy=copied_signal(&counter,Tracked(&mut count),gate);
+    let embedded=install_route(&mut cache,Some(copy));
+    let active=*selected_route(&cache,embedded).unwrap();
+    let posted=publish_wake(*active.borrow(Tracked(&right)));
+    assert(posted);
+    let handle=if public {Some(gate)} else {
+        let n=counter.fetch_sub(Tracked(&mut count),1);
+        assert(n==2);
+        None
+    };
+    let owners=counter.load(Tracked(&count));
+    if let Some(extra)=handle {
+        assert(extra==active);
+        let n=counter.fetch_sub(Tracked(&mut count),1);
+        assert(n==2);
+    }
+    let n=counter.fetch_sub(Tracked(&mut count),1);
+    assert(n==1 && count.value()==0);
+    let _=active.into_inner(Tracked(right));
+    owners
+}
+}

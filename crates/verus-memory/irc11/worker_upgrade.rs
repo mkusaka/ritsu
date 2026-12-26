@@ -100,3 +100,98 @@ fn after_last(cell:&PAtomicWeakUsize,Tracked(s):Tracked<&mut Owners>,Tracked(las
     assert(retry.is_none());
 }
 }
+
+verus! {
+// The worker and join hold different keys for the same body. A
+// registration attempt may fail spuriously and issue no weak grant.
+pub(super) struct Registry<F> {
+    body:vstd::simple_pptr::PPtr<Option<F>>,
+    cell:PAtomicWeakUsize,
+    strong:Tracked<Owners>,
+    first:Tracked<Handle>,
+    worker:Tracked<Handle>,
+    owner:Tracked<ViewSeen>,
+    weak:PAtomicWeakUsize,
+    weak_count:Tracked<Owners>,
+    implicit:Tracked<Handle>,
+    observer:Tracked<ViewSeen>,
+    observer_ref:Option<Tracked<WeakGrant>>,
+}
+impl<F> Registry<F> {
+    pub(super) closed spec fn valid(self,p:super::Payload<F>)->bool {
+        &&& self.body==p.body
+        &&& self.strong@.valid(&self.cell) && self.strong@.size()==2
+        &&& self.first@.id()==self.strong@.auth.id()
+        &&& self.worker@.id()==self.strong@.auth.id() && self.worker@.key()!=self.first@.key()
+        &&& self.weak_count@.valid(&self.weak)
+        &&& self.implicit@.id()==self.weak_count@.auth.id()
+        &&& match self.observer_ref {
+            Some(g)=>self.weak_count@.size()==2 && g@.strong==self.strong@.auth.id()
+                && g@.token.id()==self.weak_count@.auth.id() && g@.token.key()!=self.implicit@.key(),
+            None=>self.weak_count@.size()==1,
+        }
+    }
+}
+pub(super) fn bind<F>(p:&super::Payload<F>)->(r:Registry<F>)
+    requires p.live(),
+    ensures r.valid(*p),
+{
+    let (cell,Tracked(mut strong),first,Tracked(mut owner))=create_ref();
+    let (weak,Tracked(mut weak_count),implicit,observer)=create_ref();
+    let tracked rel=ReleaseViewSeen::new();
+    let worker=clone_ref(&cell,Tracked(&mut strong),Tracked(first.borrow()),Tracked(&mut owner),Tracked(rel));
+    let observer_ref=downgrade_once(&weak,Tracked(&strong),Tracked(first.borrow()),
+        Tracked(&mut weak_count),Tracked(implicit.borrow()),Tracked(&mut owner),Tracked(rel),1);
+    Registry{body:p.body,cell,strong:Tracked(strong),first,worker,owner:Tracked(owner),weak,
+        weak_count:Tracked(weak_count),implicit,observer,observer_ref}
+}
+
+pub(super) proof fn same_storage<F>(r:Registry<F>,before:super::Payload<F>,after:super::Payload<F>)
+    requires r.valid(before),before.body==after.body,
+    ensures r.valid(after),
+{}
+
+// After retirement the last join release can race an abort observer.
+// The implicit weak stays live until the last strong releases.
+pub(super) fn observer_lifetime<F>(r:Registry<F>,payload:super::Payload<F>,early:bool)->(upgraded:bool)
+    requires r.valid(payload),payload.owns(),payload.perm@.value().is_none(),
+    ensures upgraded ==> early,
+{
+    let Registry{body:_,cell,strong:Tracked(mut strong),first,worker,owner:Tracked(mut owner),
+        weak,weak_count:Tracked(mut weak_count),implicit,observer:Tracked(mut observer),observer_ref}=r;
+    let tracked rel=ReleaseViewSeen::new();
+    let completed=drop_ref(&cell,Tracked(&mut strong),worker,Tracked(&mut owner),Tracked(rel));
+    assert(completed.is_none() && strong.size()==1);
+    let mut won=false;
+    if let Some(grant)=observer_ref {
+        let active=if early {
+            upgrade_once(&cell,Tracked(&mut strong),Tracked(grant.borrow()),
+                Tracked(&mut observer),Tracked(rel),1)
+        } else {None};
+        let released=drop_ref(&cell,Tracked(&mut strong),first,Tracked(&mut owner),Tracked(rel));
+        let last=if let Some(extra)=active {
+            won=true;
+            assert(released.is_none());
+            drop_ref(&cell,Tracked(&mut strong),extra,Tracked(&mut observer),Tracked(rel))
+        } else {released};
+        assert(last.is_some() && strong.size()==0);
+        let Tracked(mut fence)=last.unwrap();
+        let anchor=drop_ref(&weak,Tracked(&mut weak_count),implicit,Tracked(&mut fence),Tracked(rel));
+        assert(anchor.is_none() && weak_count.size()==1);
+        let stale=upgrade_once(&cell,Tracked(&mut strong),Tracked(grant.borrow()),
+            Tracked(&mut observer),Tracked(rel),1);
+        assert(stale.is_none());
+        let Tracked(h)=grant;
+        let done=drop_ref(&weak,Tracked(&mut weak_count),Tracked(h.token),Tracked(&mut observer),Tracked(rel));
+        assert(done.is_some());
+    } else {
+        let last=drop_ref(&cell,Tracked(&mut strong),first,Tracked(&mut owner),Tracked(rel));
+        let Tracked(mut fence)=last.unwrap();
+        let done=drop_ref(&weak,Tracked(&mut weak_count),implicit,Tracked(&mut fence),Tracked(rel));
+        assert(done.is_some());
+    }
+    assert(strong.size()==0 && weak_count.size()==0);
+    payload.reclaim();
+    won
+}
+}
