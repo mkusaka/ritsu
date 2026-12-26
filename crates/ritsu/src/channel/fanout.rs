@@ -91,6 +91,11 @@ impl<T> Publisher<T> {
             return Err(SendError(value));
         }
         let count = state.receivers;
+        // A single-entry history never needs the allocator's default
+        // four-element growth. Keep empty broadcasts allocation-lazy.
+        if self.0.limit == 1 && state.history.capacity() == 0 {
+            state.history.reserve_exact(1);
+        }
         let evicted = append(&mut state.history, self.0.limit, (Arc::new(value), 0));
         if let Some((_, waiting)) = &evicted {
             // Cursors that missed the evicted value and those that just

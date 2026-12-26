@@ -830,9 +830,19 @@ of variability. The MPSC CPU increase needs a larger controlled sample.
 
 `channel::broadcast::channel(capacity)` maintains a bounded, ordered
 history of Arc snapshots. A slow receiver gets `Lagged(n)` for the
-exact skipped prefix and resumes at the oldest retained item. Retention
-is bounded by capacity even after fast receivers advance. Dropping the
-last receiver clears the broadcast history outside the lock.
+exact skipped prefix and resumes at the oldest retained item. The last
+read transfers the history's Arc directly to the caller. A dropped
+receiver releases any prefix that no surviving receiver needs. Payload
+destructors run after unlocking. Snapshots held by callers remain live.
+
+A counter at each boundary counts receivers whose next read starts there.
+Lagging cursors share the first counter but keep their exact revision.
+Appending a value creates a new trailing counter. Eviction merges the
+oldest two counters, preserving the number of delayed readers. A clone
+increments its source counter. A new subscriber starts at the end. Reads,
+clones and subscriptions update a constant number of counters. Leaving
+can release several entries, with work proportional to the released prefix.
+Publication still uses a growable deque and may wake multiple listeners.
 
 `channel::watch::channel(initial)` retains only the latest immutable
 snapshot. `latest` does not advance the change cursor and `changed`
@@ -848,15 +858,42 @@ the last representable revision seals publication. Receivers drain
 available data before closure. Dropping a pending receive leaves the
 cursor intact. Public APIs are also reexported from `sync`.
 
-The [proof](../crates/ritsu/proofs/fanout.rs) verifies executable cursor
-arithmetic, bounded suffix replacement, exact lag, publication rejection,
-closure and linear replacement of an owned payload (11 items with imports).
-Reporting zero lag for an overwritten item fails the contract.
-[Loom](../crates/ritsu/loom/tests/fanout.rs) races two publishers with
-close. [Public tests](../crates/ritsu/tests/fanout.rs) check independent
-cursors, snapshot identity, reentry from eviction and producer ordering
-under Miri. The proof assumes correct endpoint counts, standard Arc
-ownership, serialized publication and event delivery.
+The [proof](../crates/ritsu/proofs/fanout.rs) checks the shared cursor,
+publication, counter and release bodies. A ghost sequence of live cursors
+justifies the count at each boundary across admission, cancellation,
+eviction and reading. A zero first count implies every cursor has passed
+the retired value. A linear pointer witness releases ownership exactly
+once after two readers finish or one withdraws. The proof assumes that
+the runtime indexes the correct counters and serializes operations, plus
+standard Arc ownership and event delivery. It does not verify Rust's
+destructor loop. The [negative control](../scripts/sync-control.sh) rejects
+early retirement with one reader outstanding. [Loom](../crates/ritsu/loom/tests/fanout.rs)
+races a read, withdrawal and eviction as well as publication and close.
+[Tests](../crates/ritsu/tests/fanout.rs) check weak-reference retention
+after 4,096 mixed operations at each of three capacities, exact lag and
+destructor reentry. Miri runs a shorter mixed trace.
+
+### Releasing broadcast values after the last read
+
+The [paired samples](../perf/broadcast-retention.csv) compare the same
+release `fanout` harness before and after the counter change. Four paired
+runs on Linux CPU 7 alternated build order. Each cell is the median time
+in nanoseconds across 48 rounds of 16,384 transactions, excluding round
+zero. The Tokio column uses the after-build samples.
+
+| Transaction | Before | After | Tokio |
+| --- | ---: | ---: | ---: |
+| Broadcast to two receivers | 36.48 | 30.42 | 44.84 |
+| Cold broadcast, capacity one | 99.64 | 101.97 | 89.57 |
+| Watch update | 77.01 | 75.68 | 144.19 |
+| Cold watch | 110.67 | 112.71 | 227.23 |
+
+Cold broadcast requested 184 bytes in four allocations, down from 192
+by reserving one entry on the first send at capacity one. Cold watch
+rose from 192 to 208 bytes in five allocations due to shared metadata.
+Larger broadcast histories use an additional machine word per slot.
+These are instrumented same-thread samples on a shared host. They do not
+measure contended delivery or establish significance for small changes.
 
 ## Initialization and fan-out comparisons
 
@@ -2613,3 +2650,13 @@ signal. It recovers the original detached callback, the retired observer,
 the refreshed callback and the unused poll observer separately. A native
 test performs this replacement and cancellation from the first callback
 itself and checks that the stale observer never runs.
+
+### RwLock service after gate admission
+
+**Proof scope.** Verus and verus-tla can establish conditional progress
+from admission to exclusive reservation over the existing reader ledger.
+The proof can distinguish physical release, delayed reporting, callback
+settlement, drain polling and reservation after a successful poll. A reader
+or a callback that never returns is outside this claim. The implementation
+of standard Arc, the external scheduler and the mapping of mutex scopes
+to individual replay frames remain assumptions.

@@ -126,3 +126,98 @@ proof fn drain_descent<T,W>(s:DrainState<T,W>,t:DrainState<T,W>)
     }
 }
 }
+
+mod reader_service { include!("role_progress.rs"); }
+
+verus! {
+spec fn drain_duties<T,W>()->reader_service::Duties<DrainState<T,W>,Task>{
+    reader_service::Duties {
+        next:drain_step(),
+        service:scheduled(),
+        role:|s:DrainState<T,W>|responsible(s),
+        rank:|s:DrainState<T,W>|outstanding(s),
+    }
+}
+
+// These are labels of scheduled inputs. Only drain_step constrains the
+// outcome of an input. Fairness never requires a successful poll.
+proof fn drain_obligations<T,W>()
+    ensures drain_duties::<T,W>().valid(),
+{
+    assert forall|s:DrainState<T,W>| #[trigger] enabled(scheduled())(s) by {
+        let last=match responsible(s) {
+            Task::Probe=>Operation::Probe,
+            Task::Release(id)=>Operation::Release(id),
+            Task::Report(id)=>Operation::Report(id,None),
+            Task::Poll=>Operation::Poll(arbitrary(),None),
+            Task::Reserve=>Operation::Reserve,
+            Task::Wake=>Operation::Wake(arbitrary()),
+            Task::Done=>Operation::Other,
+        };
+        assert(scheduled()(s,DrainState{last,..s}));
+    }
+    assert forall|s:DrainState<T,W>,t:DrainState<T,W>| #[trigger] drain_step()(s,t) implies {
+        &&& outstanding(t)<=outstanding(s)
+        &&& scheduled()(s,t) && outstanding(s)>0 ==> outstanding(t)<outstanding(s)
+        &&& outstanding(s)==outstanding(t) ==> responsible(t)==responsible(s)
+    } by {drain_descent(s,t);}
+}
+
+spec fn writer_settled<T,W>()->StatePred<DrainState<T,W>> {
+    |s:DrainState<T,W>| {
+        &&& s.stage==Stage::Reserved && s.lock.writer==Some(s.lock.data@.pptr())
+        &&& s.lock.readers@@.is_empty() && s.lock.strong@.value()==1 && s.lock.refs==1
+        &&& s.lock.observer.is_none() && s.callback.is_none()
+    }
+}
+
+proof fn settled<T,W>(s:DrainState<T,W>)
+    requires draining(s),
+    ensures (outstanding(s)==0)==writer_settled()(s),
+{
+    if s.stage==Stage::Reserved {
+        assert(s.lock.refs==1);
+        assert(s.lock.readers@@.dom().len()==0);
+        assert(s.lock.readers@@.is_empty());
+    }
+}
+
+proof fn physical_exclusivity<T,W>(model:TempPred<DrainState<T,W>>)
+    requires model.entails(always(lift_action(drain_step()))),
+        forall|r:Task| #[trigger] model.entails(weak_fairness(drain_duties().duty(r))),
+    ensures model.entails(lift_state(|s:DrainState<T,W>|s.stage==Stage::Probe)
+        .leads_to(always(lift_state(writer_settled())))),
+{
+    let d=drain_duties::<T,W>();
+    drain_obligations::<T,W>();
+    let p=|n:nat|lift_state(d.below(n));
+    assert forall|n:nat| #![trigger p(n)] n>0 implies model.entails(p(n).leads_to(p((n-1) as nat))) by {
+        d.serve_current(model,n);
+    }
+    leads_to_rank_step_one(model,p);
+    let live=lift_state(|s:DrainState<T,W>|s.stage==Stage::Probe);
+    let done=lift_state(writer_settled::<T,W>());
+    let step=lift_action(drain_step::<T,W>());
+    assert forall|e:Execution<DrainState<T,W>>| #[trigger] step.satisfied_by(e) implies
+        p(0).implies(done).satisfied_by(e) by {settled(e.head());}
+    always_weaken(model,step,p(0).implies(done));
+    always_implies_to_leads_to(model,p(0),done);
+    assert forall|n:nat| #[trigger] model.entails(p(n).leads_to(done)) by {
+        assert(model.entails(p(n).leads_to(p(0))));
+        leads_to_trans(model,p(n),p(0),done);
+    }
+    leads_to_exists_intro(model,p,done);
+    assert forall|e:Execution<DrainState<T,W>>| #[trigger] live.satisfied_by(e) implies
+        tla_exists(p).satisfied_by(e) by {assert(p(outstanding(e.head())).satisfied_by(e));}
+    entails_implies_leads_to(model,live,tla_exists(p));
+    leads_to_trans(model,live,tla_exists(p),done);
+    assert forall|e:Execution<DrainState<T,W>>| #[trigger] step.satisfied_by(e) implies
+        done.and(step).implies(later(done)).satisfied_by(e) by {
+        settled(e.head());
+        settled(e.head_next());
+        drain_descent(e.head(),e.head_next());
+    }
+    always_weaken(model,step,done.and(step).implies(later(done)));
+    leads_to_stable(model,step,live,done);
+}
+}

@@ -186,3 +186,48 @@ fn reclaimed_broadcast_prefix_runs_destructors_outside_the_history_lock() {
     drop(lagging);
     assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
+
+#[test]
+fn receiver_boundaries_match_the_live_cursor_set_after_mixed_operations() {
+    for capacity in [1, 2, 5] {
+        let (tx, first) = broadcast::channel(capacity);
+        let mut readers = vec![(first, 0usize)];
+        let mut published = Vec::new();
+        let mut seed = 73usize;
+        for _ in 0..if cfg!(miri) { 24 } else { 4096 } {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let end = published.len();
+            let index = (seed >> 8) % readers.len().max(1);
+            match seed % 9 {
+                _ if readers.is_empty() => readers.push((tx.subscribe(), end)),
+                0..=2 => {
+                    let value = Arc::new(end);
+                    published.push(Arc::downgrade(&value));
+                    assert_eq!(tx.send(value).unwrap(), readers.len());
+                }
+                3 if readers.len() < 6 => readers.push((tx.subscribe(), end)),
+                4 if readers.len() < 6 => readers.push(readers[index].clone()),
+                5 => drop(readers.swap_remove(index)),
+                _ => {
+                    let (receiver, seen) = &mut readers[index];
+                    let start = end.saturating_sub(capacity);
+                    if *seen < start {
+                        let skipped = (start - *seen) as u64;
+                        assert_eq!(receiver.try_recv(), Some(Err(RecvError::Lagged(skipped))));
+                        *seen = start;
+                    } else if *seen < end {
+                        assert_eq!(**receiver.try_recv().unwrap().unwrap(), *seen);
+                        *seen += 1;
+                    } else {
+                        assert!(receiver.try_recv().is_none());
+                    }
+                }
+            }
+            let oldest = readers.iter().map(|r| r.1).min().unwrap_or(published.len());
+            let retained = oldest.max(published.len().saturating_sub(capacity));
+            for (i, item) in published.iter().enumerate().rev().take(capacity + 1) {
+                assert_eq!(item.strong_count(), usize::from(i >= retained));
+            }
+        }
+    }
+}

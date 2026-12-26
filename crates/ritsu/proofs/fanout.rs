@@ -199,3 +199,141 @@ fn last_reader<T>(value:T,second_reads:bool)->(out:T)
     retired.into_inner(Tracked(permission))
 }
 }
+
+// A sequence is a ghost enumeration of the live endpoints. Its order
+// is irrelevant. A caller may expose the cursor being used at the end.
+verus! {
+spec fn valid_cursors(revision:u64,cursors:Seq<u64>)->bool {
+    forall|i:int| 0<=i<cursors.len() ==> #[trigger] cursors[i]<=revision
+}
+spec fn units(test:bool)->nat { if test {1nat} else {0nat} }
+spec fn readers_at(revision:u64,size:usize,cursors:Seq<u64>,index:int)->nat
+    decreases cursors.len(),
+{
+    if cursors.len()==0 {0nat}
+    else {
+        readers_at(revision,size,cursors.drop_last(),index)
+        + units(bucket(revision,size,cursors.last())==index)
+    }
+}
+
+proof fn add_cursor(r:u64,n:usize,c:Seq<u64>,seen:u64,i:int)
+    ensures readers_at(r,n,c.push(seen),i)==readers_at(r,n,c,i)+units(bucket(r,n,seen)==i),
+{
+    assert(c.push(seen).drop_last() =~= c);
+    assert(c.push(seen).last()==seen);
+}
+
+proof fn split_cursor(r:u64,n:usize,c:Seq<u64>)
+    requires c.len()>0,valid_cursors(r,c),
+    ensures valid_cursors(r,c.drop_last()), c.last()<=r,
+{
+    assert forall|i:int|0<=i<c.drop_last().len() implies c.drop_last()[i]<=r by {
+        assert(c.drop_last()[i]==c[i]);
+    }
+    assert(c.last()==c[c.len()-1]);
+}
+
+proof fn reader_bounds(r:u64,n:usize,c:Seq<u64>,i:int)
+    requires n<=r,valid_cursors(r,c),
+    ensures readers_at(r,n,c,i)<=c.len(),
+        i>n ==> readers_at(r,n,c,i)==0,
+    decreases c.len(),
+{
+    if c.len()>0 {
+        split_cursor(r,n,c);
+        reader_bounds(r,n,c.drop_last(),i);
+    }
+}
+
+// No receiver scan on send. The outgoing count folds into the front
+// only on eviction. Every later boundary stays attached to its value.
+proof fn publish_counts(r:u64,n:usize,limit:usize,c:Seq<u64>,i:int)
+    requires n<=r<u64::MAX,0<limit,n<=limit,valid_cursors(r,c),i>=0,
+    ensures readers_at((r+1) as u64,if n==limit {n}else{(n+1) as usize},c,i)==
+        if n<limit {readers_at(r,n,c,i)}
+        else if i==0 {readers_at(r,n,c,0)+readers_at(r,n,c,1)}
+        else {readers_at(r,n,c,i+1)},
+    decreases c.len(),
+{
+    if c.len()>0 {
+        split_cursor(r,n,c);
+        publication_boundary(r,n,limit,c.last());
+        publish_counts(r,n,limit,c.drop_last(),i);
+    }
+}
+
+// Reclaiming the front only changes the coordinate system. This lemma
+// applies once per entry drained after withdrawal of a slow reader.
+proof fn retire_counts(r:u64,n:usize,c:Seq<u64>,i:int)
+    requires 0<n<=r,valid_cursors(r,c),readers_at(r,n,c,0)==0,i>=0,
+    ensures readers_at(r,(n-1) as usize,c,i)==readers_at(r,n,c,i+1),
+        forall|j:int|0<=j<c.len() ==> #[trigger] c[j]>=r-(n-1),
+    decreases c.len(),
+{
+    if c.len()>0 {
+        split_cursor(r,n,c);
+        shift_after_release(r,n,c.last());
+        retire_counts(r,n,c.drop_last(),i);
+        assert forall|j:int|0<=j<c.len() implies c[j]>=r-(n-1) by {
+            if j==c.len()-1 {assert(c[j]==c.last());}
+            else {assert(c[j]==c.drop_last()[j]);}
+        }
+    }
+}
+}
+
+verus! {
+// At any given boundary, registration increments the count precisely
+// when the cloned cursor or new subscriber is assigned to that boundary.
+// Cancellation is its inverse, including a lagged clone at bucket zero.
+fn change_membership(count:&mut usize,revision:u64,size:usize,seen:u64,index:usize,
+    joining:bool,Ghost(peers):Ghost<Seq<u64>>)
+    requires size<=revision,seen<=revision,valid_cursors(revision,peers),peers.len()<usize::MAX,
+        *old(count)==readers_at(revision,size,if joining {peers}else{peers.push(seen)},index as int),
+    ensures *final(count)==readers_at(revision,size,if joining {peers.push(seen)}else{peers},index as int),
+{
+    proof {
+        reader_bounds(revision,size,peers,index as int);
+        add_cursor(revision,size,peers,seen,index as int);
+    }
+    if frontier(revision,size,seen)==index {
+        if joining {add_readers(count,1);}else{leave(count);}
+    }
+}
+
+// Check the move of a successful reader at every boundary, including
+// the final read which makes the first bucket empty.
+fn cross_boundary(count:&mut usize,revision:u64,size:usize,seen:&mut u64,index:usize,
+    closed:bool,Ghost(peers):Ghost<Seq<u64>>)
+    requires size<=revision,*old(seen)<=revision,valid_cursors(revision,peers),peers.len()<usize::MAX,
+        *old(count)==readers_at(revision,size,peers.push(*old(seen)),index as int),
+    ensures *final(count)==readers_at(revision,size,peers.push(*final(seen)),index as int),
+        *final(seen)<=revision,
+{
+    let before=*seen;
+    let pos=locate(revision,size,closed,seen);
+    proof {
+        reader_bounds(revision,size,peers,index as int);
+        add_cursor(revision,size,peers,before,index as int);
+        add_cursor(revision,size,peers,*seen,index as int);
+    }
+    if let Position::Index(i)=pos {
+        if i==index {leave(count);}
+        if i+1==index {add_readers(count,1);}
+    }
+}
+
+fn fold_evicted(first:&mut usize,trailing:usize,revision:u64,size:usize,Ghost(c):Ghost<Seq<u64>>)
+    requires 0<size<=revision<u64::MAX,valid_cursors(revision,c),c.len()<=usize::MAX,
+        *old(first)==readers_at(revision,size,c,0),trailing==readers_at(revision,size,c,1),
+    ensures *final(first)==readers_at((revision+1) as u64,size,c,0),
+{
+    proof {
+        publish_counts(revision,size,size,c,0);
+        assert(valid_cursors((revision+1) as u64,c));
+        reader_bounds((revision+1) as u64,size,c,0);
+    }
+    add_readers(first,trailing);
+}
+}

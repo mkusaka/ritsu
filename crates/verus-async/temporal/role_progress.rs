@@ -1,6 +1,6 @@
 // Progress via independently fair actions. Only one role is responsible
-// for the current service. Other operations may reduce the rank, but
-// cannot change the role while its action still needs to run.
+// for the current service. Other operations can change responsibility
+// only by consuming some work. The rank cannot increase.
 use vstd::prelude::*;
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
@@ -20,7 +20,7 @@ impl<S,R> Duties<S,R> {
         &&& forall|s:S,t:S| #[trigger] (self.next)(s,t) ==> {
             &&& (self.rank)(t)<=(self.rank)(s)
             &&& (self.service)(s,t) && (self.rank)(s)>0 ==> (self.rank)(t)<(self.rank)(s)
-            &&& !(self.service)(s,t) ==> (self.role)(t)==(self.role)(s)
+            &&& !(self.service)(s,t) && (self.rank)(t)==(self.rank)(s) ==> (self.role)(t)==(self.role)(s)
         }
     }
     pub open spec fn duty(self,r:R)->ActionPred<S>{
