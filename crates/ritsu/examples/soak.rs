@@ -158,7 +158,17 @@ fn main() -> io::Result<()> {
         Policy::Auto
     };
     let driver = Driver::new(policy, WIDTH)?;
-    let rt = Runtime::with_work_stealing(4, WIDTH)?;
+    let rt = if std::env::var_os("RITSU_TICKET_STEALING").is_some() {
+        #[cfg(target_has_atomic = "64")]
+        {
+            println!("scheduler=ticket-stealing");
+            Runtime::with_ticket_stealing(4, WIDTH)?
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        return Err(io::ErrorKind::Unsupported.into());
+    } else {
+        Runtime::with_work_stealing(4, WIDTH)?
+    };
     let backend = driver.backend();
     let mut peak = 0;
     let mut rss_peak = None;

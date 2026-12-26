@@ -131,3 +131,9 @@ the handle joinable.
 
 See the [reservation model](stealing.md) and [bounded race checks](../crates/ritsu/loom/README.md)
 for the exact coverage of transfer and shutdown.
+
+## Ticket workers
+
+[Ticket workers with work stealing](ticket-pool.md) combine the existing
+bounded inbox transfer with private, sharded ticket queues. Use
+`Runtime::with_ticket_stealing` on targets with 64-bit atomics.

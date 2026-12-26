@@ -6,7 +6,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 - [Implementation plan and parallel work packages](docs/plan.md)
 - [Engineering log and evidence](docs/progress.md)
 - [End-to-end witnesses](docs/e2e.md), [worker cleanup](docs/worker-cleanup.md) and [native waiters](docs/primitives.md)
-- [Ticket executor](docs/ticket-executor.md), [bounded mailbox](docs/mailbox.md) and [compact task trade-offs](docs/compact.md)
+- [Ticket executor](docs/ticket-executor.md), [ticket workers](docs/ticket-pool.md), [bounded mailbox](docs/mailbox.md) and [compact task trade-offs](docs/compact.md)
 - [Owned file operations](docs/files.md) and [service soak](docs/soak.md)
 - [Workers, work stealing and cancellation groups](docs/runtime.md), [targeted wakeups](docs/fanout.md) and [join refinement](docs/join.md)
 - [TCP, UDP, Unix IPC, synchronization and simulation](docs/io.md) and [Linux io_uring](docs/uring.md)
@@ -41,7 +41,7 @@ bash scripts/check.sh extended
 
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local iteration only. Set `WITH_OHM=0` to skip its installation and omit the fast command. The default check runs official stable formatting, Clippy, nextest, doctests, the example and standalone Verus checks. Use `stable` or `proofs` to run one suite. Override `VERUS` with an absolute executable path for a separate installation. Cargo alone does not run proofs.
 
-The extended command adds the two standalone Loom suites, verus-tla, wake and slot mutation controls comparison harness linting and compact allocation checks. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses seven independent suites on Linux. The separate strict ring suite requires kernel support and runs with the optional feature enabled. Ohm, iRC11 and timing measurements run separately.
+The extended command adds the two standalone Loom suites, verus-tla, wake and slot and buffer mutation controls, comparison harness linting and compact allocation checks. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses seven independent suites on Linux. The separate strict ring suite requires kernel support and runs with the optional feature enabled. Ohm, iRC11 and timing measurements run separately.
 
 
 ## Linux file operations

@@ -1,7 +1,9 @@
 // Shared with Loom. The enclosing module supplies AtomicU8 and Ordering.
-const IDLE: u8 = 0;
-const QUEUED: u8 = 1;
-const RETIRED: u8 = 2;
+include!("ticket_owner.rs");
+macro_rules! gate_items {
+    ($($i:item)*) => { $($i)* };
+}
+gate_steps!(gate_items);
 
 struct Gate(AtomicU8);
 impl Gate {
@@ -11,7 +13,7 @@ impl Gate {
 
     // Even a coalesced wake releases prior writes to the owner's swap.
     fn claim(&self) -> bool {
-        self.0.fetch_or(QUEUED, Ordering::AcqRel) == IDLE
+        publish_wake(self.0.fetch_or(QUEUED, Ordering::AcqRel))
     }
 
     // Owner only, after dequeue and before polling a live job.
@@ -22,6 +24,6 @@ impl Gate {
 
     // Sticky retirement. A preexisting claim must drain before reuse.
     fn retire(&self) -> bool {
-        self.0.swap(RETIRED, Ordering::AcqRel) == QUEUED
+        quarantine(self.0.swap(RETIRED, Ordering::AcqRel))
     }
 }

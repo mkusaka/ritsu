@@ -9,7 +9,9 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/e2e.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/crates/ritsu/proofs"
-ln -s "$PWD/crates/ritsu/proofs/permits.rs" "$tmp/crates/ritsu/proofs/permits.rs"
+for proof in permits.rs ticket_handoff.rs ticket_route.rs; do
+    ln -s "$PWD/crates/ritsu/proofs/$proof" "$tmp/crates/ritsu/proofs/$proof"
+done
 for dir in crates/ritsu/src crates/verus-async crates/verus-memory; do
     ln -s "$PWD/$dir" "$tmp/$dir"
 done
@@ -38,3 +40,16 @@ if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn finish_p
     exit 1
 fi
 echo 'Negative control passed: omitting slot restoration loses a pending job.'
+
+# Releasing a quarantined slot permits reuse before a delayed wake arrives.
+sed 's/if !waiting {/if true {/' crates/ritsu/src/ticket_owner.rs >"$tmp/crates/ritsu/proofs/broken_owner.rs"
+sed 's|../src/ticket_owner.rs|broken_owner.rs|' crates/ritsu/proofs/ticket_handoff.rs >"$tmp/crates/ritsu/proofs/broken_handoff.rs"
+if "$verus" "$tmp/crates/ritsu/proofs/broken_handoff.rs" >"$tmp/log" 2>&1; then
+    echo "Early slot reuse was accepted" >&2
+    exit 1
+fi
+if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn finish_slot(' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: an outstanding ticket prevents immediate slot reuse.'

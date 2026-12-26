@@ -373,47 +373,81 @@ impl Spawner {
     }
 }
 
+#[cfg(target_has_atomic = "64")]
+mod ticket_pool;
+
+enum Dispatch {
+    Stop,
+    Wait,
+    Admit(Entry, bool),
+}
+
+// Both backends use the same admission and reservation transfer. A ticket
+// worker may temporarily lack a physical slot while retired wakes drain.
+fn dispatch(
+    owner: &Owner,
+    id: usize,
+    pool: Option<&Spawner>,
+    waiter: &Waker,
+    available: bool,
+) -> Dispatch {
+    let mut inbox = owner.0.lock().unwrap();
+    if inbox.closed {
+        return Dispatch::Stop;
+    }
+    inbox.waiter = Some(waiter.clone());
+    if !available {
+        return Dispatch::Wait;
+    }
+    let job = inbox.queue.pop_front();
+    let more = !inbox.queue.is_empty();
+    let mut scan = false;
+    if let Some(pool) = pool {
+        let dir = pool.directory.as_ref().unwrap();
+        if job.as_ref().is_some_and(|e| e.movable) {
+            inbox.movable -= 1;
+            if inbox.movable == 0 {
+                dir.work.clear(id);
+            }
+        }
+        if job.is_none() && inbox.live < pool.capacity {
+            dir.idle.set(id);
+            scan = true;
+        }
+    }
+    drop(inbox);
+    let job = if scan { pool.unwrap().steal(id) } else { job };
+    match job {
+        Some(entry) => Dispatch::Admit(entry, more || pool.is_some()),
+        None => Dispatch::Wait,
+    }
+}
+
 fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
     let executor = LocalExecutor::new();
     executor.run_until(poll_fn(|cx| {
-        let mut inbox = owner.0.lock().unwrap();
-        if inbox.closed {
-            return Poll::Ready(());
-        }
-        let job = inbox.queue.pop_front();
-        let more = !inbox.queue.is_empty();
-        inbox.waiter = Some(cx.waker().clone());
-        let mut scan = false;
-        if let Some(pool) = &pool {
-            let dir = pool.directory.as_ref().unwrap();
-            if job.as_ref().is_some_and(|e| e.movable) {
-                inbox.movable -= 1;
-                if inbox.movable == 0 {
-                    dir.work.clear(id);
+        match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {
+            Dispatch::Stop => return Poll::Ready(()),
+            Dispatch::Wait => {}
+            Dispatch::Admit(entry, rescan) => {
+                let future: Pin<Box<dyn Job>> = Box::into_pin(entry.job);
+                executor.admit(future);
+                // One admission per root poll leaves one tick for local jobs.
+                if rescan {
+                    cx.waker().wake_by_ref();
                 }
             }
-            if job.is_none() && inbox.live < pool.capacity {
-                dir.idle.set(id);
-                scan = true;
-            }
-        }
-        drop(inbox);
-        let job = if scan {
-            pool.as_ref().unwrap().steal(id)
-        } else {
-            job
-        };
-        let rescan = pool.is_some() && job.is_some();
-        if let Some(entry) = job {
-            let future: Pin<Box<dyn Job>> = Box::into_pin(entry.job);
-            executor.admit(future);
-        }
-        // One admission per root poll leaves one tick for runnable local jobs.
-        if more || rescan {
-            cx.waker().wake_by_ref();
         }
         Poll::Pending
     }));
+}
+
+#[derive(Clone, Copy)]
+enum Backend {
+    Fixed,
+    Stealing,
+    #[cfg(target_has_atomic = "64")]
+    TicketStealing,
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
@@ -425,15 +459,24 @@ pub struct Runtime {
 impl Runtime {
     /// Start workers with a positive per-worker limit on outstanding tasks.
     pub fn new(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, false)
+        Self::start(workers, capacity_per_worker, Backend::Fixed)
     }
 
     /// Enable stealing of unstarted jobs except those pinned by Spawner::spawn_on.
     pub fn with_work_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, true)
+        Self::start(workers, capacity_per_worker, Backend::Stealing)
     }
 
-    fn start(workers: usize, capacity_per_worker: usize, stealing: bool) -> io::Result<Self> {
+    /// Steal unstarted jobs, then drive each claimed job on its owner with
+    /// lock-free ticket queues. Admission, steals and results still use locks.
+    /// Preallocates capacity_per_worker task slots on each worker.
+    #[cfg(target_has_atomic = "64")]
+    pub fn with_ticket_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
+        Self::start(workers, capacity_per_worker, Backend::TicketStealing)
+    }
+
+    fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
+        let stealing = !matches!(backend, Backend::Fixed);
         if workers == 0 || capacity_per_worker == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -459,7 +502,11 @@ impl Runtime {
             let pool = stealing.then(|| runtime.spawner.clone());
             let worker = thread::Builder::new()
                 .name(format!("ritsu-{id}"))
-                .spawn(move || drive(owner, id, pool))?;
+                .spawn(move || match backend {
+                    Backend::Fixed | Backend::Stealing => drive(owner, id, pool),
+                    #[cfg(target_has_atomic = "64")]
+                    Backend::TicketStealing => ticket_pool::drive(owner, id, pool.unwrap()),
+                })?;
             runtime.threads.push(worker);
         }
         Ok(runtime)

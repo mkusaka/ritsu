@@ -20,6 +20,7 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 ticket_route!(rust_items);
+owner_steps!(rust_items);
 const _: () = assert!(CAPACITY == 7);
 
 struct Signal {
@@ -83,10 +84,7 @@ impl Drop for PollGuard<'_> {
         }
         if let Some(job) = self.slot.job.take() {
             self.slot.draining = job.signal.gate.retire();
-            *self.live -= 1;
-            if !self.slot.draining {
-                self.free.push(self.id);
-            }
+            finish_slot(self.id, self.slot.draining, self.live, self.free);
         }
     }
 }
@@ -149,10 +147,10 @@ impl TicketExecutor {
         &mut self,
         future: F,
     ) -> Result<AbortHandle, F> {
-        let Some(id) = self.free.pop() else {
+        let Some(id) = admit(&mut self.free) else {
             return Err(future);
         };
-        Ok(self.install(id, future))
+        Ok(self.install(id, Box::pin(future)))
     }
 
     /// Publish a typed result through a one-shot. Dropping the receiver
@@ -161,17 +159,30 @@ impl TicketExecutor {
         &mut self,
         future: F,
     ) -> Result<(AbortHandle, oneshot::Receiver<F::Output>), F> {
-        let Some(id) = self.free.pop() else {
+        let Some(id) = admit(&mut self.free) else {
             return Err(future);
         };
         let (tx, rx) = oneshot::channel();
-        let handle = self.install(id, async move {
-            let _ = tx.send(future.await);
-        });
+        let handle = self.install(
+            id,
+            Box::pin(async move {
+                let _ = tx.send(future.await);
+            }),
+        );
         Ok((handle, rx))
     }
 
-    fn install(&mut self, id: usize, future: impl Future<Output = ()> + 'static) -> AbortHandle {
+    // The worker already pinned this task before admission. Only the owner
+    // may install it, immediately after checking the available slot count.
+    pub(crate) fn try_spawn_pinned(&mut self, future: Pin<Box<dyn Future<Output = ()>>>) -> bool {
+        let Some(id) = admit(&mut self.free) else {
+            return false;
+        };
+        self.install(id, future);
+        true
+    }
+
+    fn install(&mut self, id: usize, future: Pin<Box<dyn Future<Output = ()>>>) -> AbortHandle {
         let (shard, slot) = locate(id);
         let signal = Arc::new(Signal {
             slot,
@@ -183,7 +194,7 @@ impl TicketExecutor {
         self.live += 1;
         self.slots[id].job = Some(Job {
             signal: signal.clone(),
-            future: Box::pin(future),
+            future,
         });
         signal.wake_by_ref();
         AbortHandle(signal)
@@ -208,8 +219,7 @@ impl TicketExecutor {
             return false;
         };
         let slot = &mut self.slots[id];
-        if std::mem::take(&mut slot.draining) {
-            self.free.push(id);
+        if discard_stale(id, &mut slot.draining, &mut self.free) {
             return true;
         }
         let mut guard = PollGuard {

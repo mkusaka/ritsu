@@ -33,16 +33,31 @@ fn batch(rt: &Runtime, ex: &LocalExecutor) -> (u128, usize) {
 }
 
 fn main() {
-    let fixed = Runtime::new(2, WIDTH).unwrap();
-    let movable = Runtime::with_work_stealing(2, WIDTH).unwrap();
+    #[cfg(target_has_atomic = "64")]
+    if std::env::args().any(|arg| arg == "--tickets") {
+        compare(
+            Runtime::with_work_stealing(2, WIDTH).unwrap(),
+            Runtime::with_ticket_stealing(2, WIDTH).unwrap(),
+            "sample,stealing_ns,tickets_ns",
+        );
+        return;
+    }
+    compare(
+        Runtime::new(2, WIDTH).unwrap(),
+        Runtime::with_work_stealing(2, WIDTH).unwrap(),
+        "sample,fixed_ns,stealing_ns",
+    );
+}
+
+fn compare(reference: Runtime, candidate: Runtime, header: &str) {
     let ex = LocalExecutor::new();
-    println!("sample,fixed_ns,stealing_ns");
+    println!("{header}");
     for sample in 0..=10 {
         let (a, b) = if sample % 2 == 0 {
-            (batch(&fixed, &ex), batch(&movable, &ex))
+            (batch(&reference, &ex), batch(&candidate, &ex))
         } else {
-            let b = batch(&movable, &ex);
-            (batch(&fixed, &ex), b)
+            let b = batch(&candidate, &ex);
+            (batch(&reference, &ex), b)
         };
         assert_eq!(a.1, b.1);
         if sample > 0 {

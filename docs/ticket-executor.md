@@ -92,6 +92,6 @@ same split, restore and cursor bodies used in Rust. It proves identity
 round trips, shard bounds and decreasing cyclic distance to any chosen
 shard. It assumes all received bytes came from a valid slot and that the
 allocated shards cover capacity. The Verus FIFO proof covers each queue's
-transitions. Composing these facts with the gate, free list and parking
+transitions. The [E2E witness](e2e.md) now composes gate and free list for one generation. Unrestricted composition with parking
 remains open. The inbox benchmark measures queue delivery
 only and cannot establish a speedup for this executor.

@@ -1,0 +1,23 @@
+name: Native endurance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-soak.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo +stable build --release --locked -p ritsu --features uring --example soak
+      - name: Exercise native I/O and ticket stealing for two hours
+        env:
+          RITSU_REQUIRE_URING: "1"
+          RITSU_TICKET_STEALING: "1"
+          RITSU_SOAK_SECONDS: "7200"
+        run: timeout 7500s target/release/examples/soak

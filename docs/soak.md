@@ -77,3 +77,12 @@ Descriptors remained at eight. RSS rose from 1,620 to 2,116 KiB. Across
 146 post-warmup samples, first and last RSS were both 2,116 KiB and the
 fitted slope was +2.03 KiB/hour. This short-window estimate cannot predict
 multi-hour behavior. Strict local setup still failed with EPERM.
+
+## Integrated ticket workers
+
+Set `RITSU_TICKET_STEALING=1` to use the [ticket worker pool](ticket-pool.md).
+The regular Linux CI job requires both tickets and the native ring for
+160 seconds. The [endurance workflow](../.github/workflows/native-soak.yml)
+runs a two-hour strict release workload on manual dispatch or when this
+workflow itself changes on main. Read the final backend, elapsed time,
+counts and RSS fit from the job log. A running job is not a passing result.

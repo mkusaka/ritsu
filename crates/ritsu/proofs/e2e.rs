@@ -355,7 +355,7 @@ fn withdrawal<T>(stop: Stop) -> (out:Result<Option<T>,()>)
 }
 }
 mod fifo {
-    include!("../../verus-memory/proofs/tickets.rs");
+    include!("ticket_handoff.rs");
     verus! {
         pub fn roundtrip(id: u8) -> (out: u8)
             ensures out == id,
@@ -394,6 +394,35 @@ mod credits {
 }
 
 verus! {
+// TicketExecutor::try_spawn_result resolves a one-shot on success and
+// closes it on withdrawal. Retirement may race a previously claimed wake.
+fn ticket_delivery<T>(value: Option<T>, id: usize, peers: [u8; 8], schedule: u8)
+    -> (out: Option<T>)
+    requires fifo::valid_peers(peers, id), schedule <= 2,
+    ensures out == value,
+{
+    let ghost expected = value;
+    let mut response = channel::Cell::new();
+    let pending = response.register_check();
+    assert(pending);
+    let mut free = Vec::new();
+    free.push(id);
+    let dispatched = fifo::start_ticket(&mut free, peers);
+    assert(dispatched == id && free@.len() == 0);
+    let mut live = 1usize;
+    let closed = match value {
+        Some(v) => { response.resolve(Some(v)); false },
+        None => true,
+    };
+    let retired = fifo::finish_ticket(dispatched, schedule, &mut live, &mut free);
+    assert(live == 0 && free@ =~= seq![id]);
+    // On cancellation, observe channel close only after owner cleanup.
+    if closed { response.resolve(None); }
+    let replacement = fifo::reuse_ticket(&mut free, retired);
+    assert(replacement == id && free@.len() == 0);
+    response.consume(Ghost(expected))
+}
+
 fn admitted_delivery(id: u8, timing: Timing, cancel_first: bool) -> (out: Result<Option<u8>,()>)
     ensures out == Ok(Some(id)),
 {

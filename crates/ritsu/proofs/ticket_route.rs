@@ -1,4 +1,4 @@
-//! Identity and cyclic traversal for the physical ticket queues.
+// Identity and cyclic traversal for the physical ticket queues.
 use vstd::prelude::*;
 include!("../src/ticket_route.rs");
 
@@ -7,11 +7,11 @@ macro_rules! checked {
      fn restore($i:ident: usize, $b:ident: u8) -> usize $join:block
      fn advance($s:ident: usize, $n:ident: usize) -> usize $inc:block) => {
         verus! {
-            fn locate($id: usize) -> (out: (usize, u8))
+            pub fn locate($id: usize) -> (out: (usize, u8))
                 ensures out.0 as int * 7 + out.1 == $id, out.1 < 7,
             $split
 
-            fn restore($i: usize, $b: u8) -> (out: usize)
+            pub fn restore($i: usize, $b: u8) -> (out: usize)
                 requires $i as int * 7 + $b <= usize::MAX,
                 ensures out == $i as int * 7 + $b,
             $join

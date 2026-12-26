@@ -223,3 +223,17 @@ checks 23 items including imports. A reversed bound failed verification.
 The [160-second local soak](soak.md) ran 1,109,976 operations on blocking
 workers with allocation identity intact and eight descriptors before and
 after. CI requires native execution. Kernel behavior is still trusted.
+
+## 2026-12-26 — Ticket handoff and work stealing
+
+The [E2E client](e2e.md) now composes publication, shard routing, retirement,
+late delivery, free-list restoration and typed result observation across
+slot reuse. Verus checked 100 items including imports. Three negative
+controls reject missing registration, missing restoration and early reuse.
+Assumptions include peer uniqueness, atomic linearization and fresh signals.
+
+[Ticket workers](ticket-pool.md) now steal movable admissions before first
+poll. The claiming worker owns all later polls. Stable ran 20 integration
+tests, Ohm ran four new tests and Loom checked the rescan latch. The skew
+batch measured 2.195 ms versus 2.114 ms for existing stealing. Keep opt-in.
+The shared admission and steal operations still acquire inbox locks.

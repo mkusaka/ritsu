@@ -82,3 +82,41 @@ the ticket indexes a separate array. The slot correspondence, mutex
 serialization, ticket removal in the waiter map and waker invocation
 remain assumptions. The composition covers one serialized delivery,
 not arbitrary interleavings, weak memory or total correctness.
+
+## Ticket dispatch, retirement and replacement
+
+The executable `ticket_delivery<T>` witness connects a typed one-shot
+response to the [ticket handoff](../crates/ritsu/proofs/ticket_handoff.rs).
+It checks a single generation of an arbitrary slot. The surrounding
+[executor](../crates/ritsu/src/ticket_executor.rs) and Verus expand
+the same [gate decisions and owner operations](../crates/ritsu/src/ticket_owner.rs),
+routing, FIFO mutation and channel bodies.
+
+1. Admission pops the free-list tail. Given an open shard whose committed
+   entries are distinct local bytes in 0 through 6 excluding this slot,
+   cardinality proves there is room for the claimed wake. The trace
+   coalesces a second wake, services the preceding entries without new
+   appends, and recovers the exact slot identity.
+2. After begin, the poll returns a value or the sender is withdrawn.
+   Three schedules cover no intervening wake, a committed wake, or a wake
+   claimed before retirement but published afterward. A live count drops by
+   one. The slot remains unavailable while a ticket is outstanding. The
+   final dequeue discards the stale ticket and returns the index once.
+3. Replacement reuses the index with a fresh gate. A retained old signal
+   cannot claim a new publication. The observer still consumes precisely
+   the original result or closure after reuse.
+
+The third negative control releases a quarantined slot early. It must
+fail the production `finish_slot` postcondition. The other two controls
+exercise the reference executor.
+
+The witness assumes linearizable fetch-or, swap and CAS, a distinct Arc
+per generation, exclusive owner access and correct invocation of guards.
+It models the previous byte at the atomic operation and checks its
+publication and quarantine decisions. It assumes the distinct-peer
+invariant at publication and projects away unrelated work and peer
+callbacks. It does not prove preservation across unrestricted concurrent
+histories, memory visibility, allocation reclamation, eventual publication
+or service. Cancellation models the terminal channel state after cleanup
+and does not specify callback order relative to draining. Work stealing
+before local admission is a separate boundary.
