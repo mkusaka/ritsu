@@ -111,7 +111,7 @@ impl Timer {
             // Cancellation can only postpone the next deadline. A driver
             // still sleeping until this deadline will recheck early.
             let old = remove_timer(&mut driver.state.lock().unwrap().queue, key);
-            drop(old);
+            crate::primitives::retire_observer(old);
         }
     }
     pub fn set_at(&mut self, d: Instant) {

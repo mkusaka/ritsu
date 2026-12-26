@@ -450,3 +450,25 @@ replacement registration. Idle shutdown joins outside both locks.
 The scan is linear in pending registrations. Socket creation and setting
 close-on-exec are separate syscalls on this path. Coordinate with concurrent
 fork/exec if inheriting a new connection would be unacceptable.
+
+[Apple CI](https://github.com/mkusaka/ritsu/actions/runs/51987435719/job/160737648852)
+on ec1ea7cb passed the dependency audit, Clippy, socket tests and
+[loopback comparison](../perf/macos-poll.csv). Medians across eight
+4,096-trip rounds, in microseconds per round trip, were as follows.
+
+| Protocol | Client | p50 | p99 | Allocations per trip |
+|---|---|---:|---:|---:|
+| TCP | Ritsu | 42.54 | 149.52 | 7.00 |
+| TCP | smol | 39.85 | 155.29 | 2.00 |
+| UDP | Ritsu | 47.46 | 160.56 | 6.99 |
+| UDP | smol | 31.94 | 144.60 | 1.99 |
+
+This is one hosted runner. The first version allocated snapshot, poll and
+delivery vectors per cycle. The revised worker reuses ownership vectors
+and keeps zero or one pending descriptor on the stack. The high-water
+vector capacity persists until worker shutdown. The fault test closes the
+control stream while 32 registrations are live, races one cancellation,
+requires BrokenPipe on all 31 remaining receivers and starts a new worker.
+Verus checks the shared batch handoff. Loom checks enrollment and
+cancellation around the terminal transition. The socket contract, fair
+worker service and delivery outside the map remain assumptions.

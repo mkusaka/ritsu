@@ -80,7 +80,7 @@ impl Drop for Registration<'_> {
     fn drop(&mut self) {
         if let Self::Direct(edge, id) = self {
             let old = detach_edge(&mut edge.state.lock().unwrap().slot, *id);
-            drop(old);
+            crate::primitives::retire_observer(old);
         }
     }
 }
@@ -130,6 +130,34 @@ mod tests {
         assert!(Pin::new(&mut current).poll(&mut cx).is_ready());
         assert_eq!(first.0.load(Ordering::Relaxed), 0);
         assert_eq!(second.0.load(Ordering::Relaxed), 3);
+    }
+    #[test]
+    fn cancel_during_unwind() {
+        let edge = Edge::default();
+        struct Hostile;
+        impl std::task::Wake for Hostile {
+            fn wake(self: Arc<Self>) {
+                drop(self)
+            }
+        }
+        impl Drop for Hostile {
+            fn drop(&mut self) {
+                panic!("observer retired")
+            }
+        }
+        let primary = std::panic::catch_unwind(|| {
+            let waker = Waker::from(Arc::new(Hostile));
+            let mut pending = std::pin::pin!(edge.listen());
+            assert!(pending
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            drop(waker);
+            panic!("primary")
+        })
+        .unwrap_err();
+        assert_eq!(primary.downcast_ref::<&str>(), Some(&"primary"));
+        assert!(matches!(edge.listen(), Registration::Direct(..)));
     }
     #[test]
     fn exhausted_generation_never_wraps() {

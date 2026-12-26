@@ -984,3 +984,15 @@ Loom cases and the real worker race under strict Miri passed.
   Verus checks key arithmetic and retirement decisions. Loom explores
   competing removals. Neither establishes OS progress or descriptor lifetime
   refinement. Apple execution and performance require the macOS workflow.
+
+## 2026-12-26 — Failure boundaries and measured contention
+
+- A compares revision, Notify and barrier handoffs across two executors
+  and two CPU placements. The raw samples live in perf/notification-handoff.csv.
+- B checks claim acquisition and retirement on physical slab shares.
+  C links region occupancy to stale receipts and retirement. The iRC11
+  controls require the expected postcondition failures.
+- D passed the first Apple CI run. Its allocation and UDP gaps motivated
+  snapshot reuse. Linux passed 100 real control-stream fault iterations,
+  two Loom tests and four Verus checks. Timer and inline edge cancellation
+  preserved the primary panic under strict Miri.

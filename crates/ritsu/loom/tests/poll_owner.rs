@@ -22,3 +22,32 @@ fn cancelled_snapshot_never_selects_a_later_wait() {
         assert_eq!(retire(&mut live.lock().unwrap(), next), Some(9));
     });
 }
+
+#[test]
+fn failure_vs_cancel_and_registration() {
+    loom::model(|| {
+        let state = Arc::new(Mutex::new((false, BTreeMap::from([(1u64, 7u8)]))));
+        let peer = state.clone();
+        let failure = thread::spawn(move || {
+            let mut guard = peer.lock().unwrap();
+            let (stopped, live) = &mut *guard;
+            fail_poll(stopped, live)
+        });
+        let accepted = {
+            let mut guard = state.lock().unwrap();
+            if guard.0 {
+                false
+            } else {
+                guard.1.insert(2, 9);
+                true
+            }
+        };
+        let cancelled = retire(&mut state.lock().unwrap().1, 1);
+        let mut batch = failure.join().unwrap();
+        let failed = retire(&mut batch, 1);
+        assert_ne!(cancelled.is_some(), failed.is_some());
+        assert_eq!(retire(&mut batch, 2), accepted.then_some(9));
+        let guard = state.lock().unwrap();
+        assert!(guard.0 && guard.1.is_empty() && batch.is_empty());
+    });
+}

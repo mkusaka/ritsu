@@ -23,6 +23,31 @@ fn shutdown_and_concurrent_restart() {
         assert!(!shutdown_idle_timer().unwrap());
     }
     assert!(shutdown_idle_timer().unwrap());
+
+    struct Hostile;
+    impl std::task::Wake for Hostile {
+        fn wake(self: Arc<Self>) {
+            drop(self)
+        }
+    }
+    impl Drop for Hostile {
+        fn drop(&mut self) {
+            panic!("observer retired")
+        }
+    }
+    let primary = std::panic::catch_unwind(|| {
+        let waker = Waker::from(Arc::new(Hostile));
+        let mut pending = std::pin::pin!(Timer::after(Duration::from_secs(3600)));
+        assert!(pending
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        panic!("primary")
+    })
+    .unwrap_err();
+    assert_eq!(primary.downcast_ref::<&str>(), Some(&"primary"));
+    assert!(shutdown_idle_timer().unwrap());
     struct Check(std::sync::mpsc::Sender<bool>);
     impl std::task::Wake for Check {
         fn wake(self: Arc<Self>) {

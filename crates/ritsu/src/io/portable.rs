@@ -74,8 +74,8 @@ impl Driver {
                 if let Err(error) = owner.run(input) {
                     let pending = {
                         let mut table = owner.table.lock().unwrap();
-                        table.stopped = true;
-                        std::mem::take(&mut table.live)
+                        let Table { stopped, live, .. } = &mut *table;
+                        fail_poll(stopped, live)
                     };
                     for entry in pending.into_values() {
                         let _ =
@@ -86,45 +86,66 @@ impl Driver {
         Ok(Running { driver, worker })
     }
     fn run(&self, mut input: UnixStream) -> Result<(), Errno> {
+        // Keep the ownership vectors across polls. PollFd borrows the
+        // snapshot, so only its small, common case uses stack storage.
+        let mut snapshot = Vec::new();
+        let mut ready = Vec::new();
         loop {
-            let snapshot = {
+            {
                 let table = self.table.lock().unwrap();
                 if table.stopped {
                     return Ok(());
                 }
-                table
-                    .live
-                    .iter()
-                    .map(|(&id, e)| (id, e.fd.clone(), e.flags))
-                    .collect::<Vec<_>>()
-            };
-            let mut fds = Vec::with_capacity(snapshot.len() + 1);
-            fds.push(PollFd::new(&input, PollFlags::IN));
-            fds.extend(
-                snapshot
-                    .iter()
-                    .map(|(_, fd, flags)| PollFd::new(&**fd, *flags)),
-            );
-            match poll(&mut fds, None) {
-                Err(Errno::INTR) => continue,
-                Err(e) => return Err(e),
-                Ok(_) => {}
+                snapshot.extend(
+                    table
+                        .live
+                        .iter()
+                        .map(|(&id, e)| (id, e.fd.clone(), e.flags)),
+                );
             }
-            let control = !fds[0].revents().is_empty();
-            let mut ready = Vec::new();
-            {
-                let mut table = self.table.lock().unwrap();
-                for ((id, _, _), p) in snapshot.iter().zip(&fds[1..]) {
-                    if !p.revents().is_empty() {
-                        if let Some(entry) = retire(&mut table.live, *id) {
-                            ready.push(entry);
+            let control = {
+                let mut signal = PollFd::new(&input, PollFlags::IN);
+                let mut single;
+                let mut many;
+                let fds: &mut [_] = match snapshot.as_slice() {
+                    [] => std::slice::from_mut(&mut signal),
+                    [(_, fd, flags)] => {
+                        single = [signal, PollFd::new(&**fd, *flags)];
+                        &mut single
+                    }
+                    _ => {
+                        many = Vec::with_capacity(snapshot.len() + 1);
+                        many.push(signal);
+                        many.extend(
+                            snapshot
+                                .iter()
+                                .map(|(_, fd, flags)| PollFd::new(&**fd, *flags)),
+                        );
+                        &mut many
+                    }
+                };
+                match poll(fds, None) {
+                    Err(Errno::INTR) => {
+                        snapshot.clear();
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                    Ok(_) => {}
+                }
+                if !snapshot.is_empty() {
+                    let mut table = self.table.lock().unwrap();
+                    for ((id, _, _), p) in snapshot.iter().zip(&fds[1..]) {
+                        if !p.revents().is_empty() {
+                            if let Some(entry) = retire(&mut table.live, *id) {
+                                ready.push(entry);
+                            }
                         }
                     }
                 }
-            }
-            drop(fds);
-            drop(snapshot);
-            for entry in ready {
+                !fds[0].revents().is_empty()
+            };
+            snapshot.clear();
+            for entry in ready.drain(..) {
                 deliver(entry);
             }
             if control {
@@ -331,6 +352,23 @@ mod tests {
         assert_eq!(count.0.load(Ordering::Relaxed), 0);
         assert!(shutdown_idle_reactor()?);
         let ex = crate::LocalExecutor::new();
+        // Stop the real control stream with live clients. All surviving
+        // replies must observe EPIPE even if a neighbor is cancelled.
+        let mut clients = (0..32)
+            .map(|_| Wait::new(a.get_ref(), PollFlags::IN))
+            .collect::<io::Result<Vec<_>>>()?;
+        let driver = clients[0]._registration.driver.clone();
+        driver.signal.shutdown(std::net::Shutdown::Write)?;
+        ex.run_until(crate::io::timeout(Duration::from_secs(10), async {
+            drop(clients.pop());
+            for mut client in clients {
+                let failure = (&mut client.reply).await.unwrap().unwrap_err();
+                assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
+            }
+        }))
+        .unwrap();
+        assert!(driver.table.lock().unwrap().live.is_empty());
+        // Re-enrollment replaces the failed worker without explicit shutdown.
         ex.run_until(crate::io::timeout(Duration::from_secs(10), async {
             let mut pending = std::pin::pin!(a.readable());
             assert!(pending

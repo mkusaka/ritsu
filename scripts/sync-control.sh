@@ -223,3 +223,14 @@ if "$verus" "$tmp/proofs/delivery.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected cancellation that strands a selected channel retry'
+
+mkdir -p "$tmp/src/io"
+cp crates/ritsu/proofs/poll_owner.rs "$tmp/proofs/"
+sed 's/Some(high+1)/Some(high)/' crates/ritsu/src/io/poll_steps.rs >"$tmp/src/io/poll_steps.rs"
+if "$verus" "$tmp/proofs/poll_owner.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.unwrap()==$h+1' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected reuse of a stale poll snapshot key'
