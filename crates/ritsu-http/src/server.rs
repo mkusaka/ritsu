@@ -18,7 +18,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Limits for one server connection. Durations too long to represent as a
@@ -31,9 +31,16 @@ pub struct ServerConfig {
     pub idle_timeout: Duration,
     /// Longest time from the first byte of a request to the end of its head.
     pub header_timeout: Duration,
-    /// Longest wait for each piece of a request body. This does not bound
-    /// a slow but steady body. Wrap the handler to bound the whole request.
+    /// Longest wait for each piece of a request body.
     pub body_timeout: Duration,
+    /// Longest total time spent waiting for one request body. Time between
+    /// reads belongs to the handler and does not count. The default sets no
+    /// limit.
+    pub body_total_timeout: Duration,
+    /// Slowest acceptable request body, against clients that send just
+    /// enough to avoid the other timeouts. None by default. Do not set it
+    /// for bodies that legitimately pause, such as interactive streams.
+    pub min_body_rate: Option<BodyRate>,
     /// Longest wait for each partial write to make progress.
     pub write_timeout: Duration,
     /// Unread request body bytes discarded to keep a connection usable.
@@ -43,6 +50,24 @@ pub struct ServerConfig {
     /// or closing. Closing with unread input could destroy the response.
     pub drain_timeout: Duration,
 }
+/// A lower bound on the speed of a request body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyRate {
+    /// Average body bytes required for each second of waiting. Zero requires
+    /// nothing.
+    pub bytes_per_second: u64,
+    /// Waiting time allowed in addition, for round trips and slow starts.
+    pub grace: Duration,
+}
+impl BodyRate {
+    fn allowance(self, received: u64) -> Duration {
+        let seconds = received as f64 / self.bytes_per_second as f64;
+        Duration::try_from_secs_f64(seconds)
+            .unwrap_or(Duration::MAX)
+            .saturating_add(self.grace)
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -50,6 +75,8 @@ impl Default for ServerConfig {
             idle_timeout: Duration::from_secs(60),
             header_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(30),
+            body_total_timeout: Duration::MAX,
+            min_body_rate: None,
             write_timeout: Duration::from_secs(30),
             max_drain_bytes: 64 * 1024,
             drain_timeout: Duration::from_secs(1),
@@ -117,6 +144,9 @@ struct Core<S> {
     config: ServerConfig,
     shutdown: CancellationToken,
     body: BodyDecoder,
+    /// Body bytes delivered, and time spent waiting for them.
+    received: u64,
+    waited: Duration,
     version: Version,
     head_only: bool,
     keep_alive: bool,
@@ -140,6 +170,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
             shutdown,
+            received: 0,
+            waited: Duration::ZERO,
             version: Version::Http11,
             head_only: false,
             keep_alive: false,
@@ -189,6 +221,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// Reset per-request state for this head.
     fn prepare(&mut self, head: &RequestHead) {
         self.body = BodyDecoder::new(head.framing, self.config.limits);
+        self.received = 0;
+        self.waited = Duration::ZERO;
         self.version = head.version;
         self.head_only = head.method == Method::Head;
         self.keep_alive = head.wants_keep_alive();
@@ -219,8 +253,12 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if self.sending == Sending::NotStarted {
             self.io.resume(self.config.write_timeout).await?;
         }
-        let limit = self.config.body_timeout;
-        let result = self.io.read_body(&mut self.body, dst, limit).await;
+        let limit = self.body_limit();
+        let result = {
+            let _clock = Stopwatch::start(&mut self.waited);
+            self.io.read_body(&mut self.body, dst, limit).await
+        };
+        self.received += *result.as_ref().unwrap_or(&0) as u64;
         if let Err(error) = &result {
             match error {
                 Error::Parse(error) => self.reject(error.status()),
@@ -230,6 +268,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             self.keep_alive = false;
         }
         result
+    }
+
+    /// Longest wait for the next piece under every configured limit.
+    fn body_limit(&self) -> Duration {
+        let config = &self.config;
+        let rate = match config.min_body_rate {
+            Some(rate) => rate.allowance(self.received),
+            None => Duration::MAX,
+        };
+        config
+            .body_total_timeout
+            .min(rate)
+            .saturating_sub(self.waited)
+            .min(config.body_timeout)
     }
 
     /// Choose the response in case the handler gives up on this request.
@@ -444,6 +496,23 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             }
         })
         .await;
+    }
+}
+
+/// Adds the time until it is dropped, also when a read is cancelled.
+struct Stopwatch<'a> {
+    total: &'a mut Duration,
+    start: Instant,
+}
+impl<'a> Stopwatch<'a> {
+    fn start(total: &'a mut Duration) -> Self {
+        let start = Instant::now();
+        Self { total, start }
+    }
+}
+impl Drop for Stopwatch<'_> {
+    fn drop(&mut self) {
+        *self.total = self.total.saturating_add(self.start.elapsed());
     }
 }
 

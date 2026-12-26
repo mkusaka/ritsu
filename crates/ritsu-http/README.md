@@ -63,8 +63,10 @@ connection. Requests on one connection are handled strictly in order.
 | CONNECT | 501, then close |
 
 Timeouts cover the wait for a request, the whole head, each body read and
-each write. A client that sends its body slowly but steadily is bounded only
-by a timeout around the handler.
+each write. `body_total_timeout` and `min_body_rate` additionally bound a body
+that arrives slowly but steadily. Both count only time spent waiting for the
+client and are off by default. Set at least one on a server exposed to
+untrusted clients.
 
 ## Upgrades
 

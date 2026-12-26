@@ -4,7 +4,7 @@ use common::{within, Output, Script, Step};
 use ritsu::sync::CancellationToken;
 use ritsu_http::{
     proto::{Headers, ParseError, Status},
-    Error, Exchange, Response, ServerConfig, ServerConnection,
+    BodyRate, Error, Exchange, Response, ServerConfig, ServerConnection,
 };
 use std::{
     future::{pending, Future},
@@ -572,4 +572,68 @@ fn a_dropped_read_keeps_the_pending_permission_intact() {
             .run_until(ritsu::io::timeout(Duration::from_secs(30), client))
             .expect("test timed out");
     }
+}
+
+#[test]
+fn slow_but_steady_bodies_hit_the_total_and_rate_limits() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 200\r\n\r\n";
+    let drip = || {
+        Script::new([
+            Step::Data(head.into()),
+            Step::Drip(Duration::from_millis(5), vec![b'x'; 200]),
+        ])
+    };
+    let total = ServerConfig {
+        body_total_timeout: Duration::from_millis(100),
+        ..config()
+    };
+    let rate = ServerConfig {
+        // The client manages at most 200 bytes per second.
+        min_body_rate: Some(BodyRate {
+            bytes_per_second: 10_000,
+            grace: Duration::from_millis(100),
+        }),
+        ..config()
+    };
+    for limited in [total, rate] {
+        let (text, result) = run(drip(), limited.clone(), echo);
+        assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+        assert!(matches!(result, Err(Error::Timeout(_))));
+        // Reads that a handler keeps cancelling do not reset the clock.
+        let (text, _) = run(drip(), limited, |mut exchange| async move {
+            loop {
+                let mut piece = [0; 8];
+                let read = exchange.read(&mut piece);
+                let short = Duration::from_millis(1);
+                match ritsu::io::timeout(short, read).await {
+                    Ok(Ok(0)) => panic!("the body arrived"),
+                    Ok(result) => drop(result?),
+                    Err(_) => (),
+                }
+            }
+        });
+        assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+    }
+}
+
+#[test]
+fn time_spent_by_the_handler_is_not_charged_to_the_client() {
+    let limited = ServerConfig {
+        body_total_timeout: Duration::from_secs(1),
+        min_body_rate: Some(BodyRate {
+            bytes_per_second: 1,
+            grace: Duration::from_secs(1),
+        }),
+        ..config()
+    };
+    let input = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab";
+    let (text, result) = run(Script::text(input), limited, |mut exchange| async move {
+        let mut byte = [0];
+        assert_eq!(exchange.read(&mut byte).await?, 1);
+        ritsu::io::sleep(Duration::from_millis(2100)).await;
+        exchange.read_to_end(9).await?;
+        exchange.respond(Response::new(Status::OK).body("ok")).await
+    });
+    result.unwrap();
+    assert_eq!(text, ok("ok"));
 }

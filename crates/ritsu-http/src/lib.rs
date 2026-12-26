@@ -25,7 +25,7 @@ pub use client::{ClientConnection, ConnectionConfig};
 pub use error::Error;
 pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};
 pub use serve::{serve, serve_with, ServeConfig, ServeReport};
-pub use server::{Exchange, Response, ServerConfig, ServerConnection};
+pub use server::{BodyRate, Exchange, Response, ServerConfig, ServerConnection};
 pub use upgrade::{Upgrade, Upgraded};
 pub use url::{InvalidUrl, Origin, Scheme, Url};
 
