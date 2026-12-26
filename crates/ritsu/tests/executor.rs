@@ -182,3 +182,29 @@ fn dropping_pending_future_can_wake_without_deadlock() {
     assert!(ex.tick());
     assert!(!ex.tick());
 }
+
+#[test]
+fn old_wakers_cannot_schedule_recycled_slots() {
+    let ex = ritsu::LocalExecutor::new();
+    let old = ex.spawn_local(std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(cx.waker().clone())
+    }));
+    let stale = ex.run_until(old).unwrap();
+    let pending = ex.spawn_local(std::future::pending::<()>());
+    assert!(ex.tick());
+    stale.wake();
+    assert!(!ex.tick());
+    pending.abort();
+    assert!(ex.run_until(pending).is_err());
+}
+
+#[test]
+fn nested_spawn_reserves_the_current_slot() {
+    let ex = std::rc::Rc::new(ritsu::LocalExecutor::new());
+    let inner = ex.clone();
+    let parent = ex.spawn_local(async move {
+        let child = inner.spawn_local(async { 42 });
+        child.await.unwrap()
+    });
+    assert_eq!(ex.run_until(parent), Ok(42));
+}

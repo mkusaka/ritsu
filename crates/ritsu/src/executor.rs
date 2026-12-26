@@ -2,7 +2,7 @@
 
 use crate::state::{step, Effect, Event, State};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -177,12 +177,31 @@ impl<T> Future for Task<T> {
     }
 }
 
+#[derive(Default)]
+struct Registry {
+    slots: Vec<Option<Job>>,
+    free: Vec<usize>,
+}
+
+// Keep the slot reserved across a reentrant spawn or tick. Return it on unwind.
+struct Lease<'a> {
+    registry: &'a RefCell<Registry>,
+    index: usize,
+}
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut registry = self.registry.borrow_mut();
+        if registry.slots[self.index].is_none() {
+            registry.free.push(self.index);
+        }
+    }
+}
+
 /// A single-owner executor accepting wakeups from any thread.
 #[derive(Default)]
 pub struct LocalExecutor {
     queue: Arc<Queue>,
-    jobs: RefCell<HashMap<usize, Job>>,
-    next: Cell<usize>,
+    jobs: RefCell<Registry>,
     driving: Cell<bool>,
 }
 
@@ -192,10 +211,13 @@ impl LocalExecutor {
         Self::default()
     }
 
-    /// Queue a future without polling it. Task IDs are never reused.
+    /// Queue a future without polling it. Each task has a unique signal even when storage is reused.
     pub fn spawn_local<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
-        let id = self.next.get();
-        self.next.set(id.checked_add(1).expect("task ID exhausted"));
+        let mut registry = self.jobs.borrow_mut();
+        let id = registry.free.pop().unwrap_or_else(|| {
+            registry.slots.push(None);
+            registry.slots.len() - 1
+        });
         let signal = Arc::new(Signal {
             id,
             state: Mutex::new(State::Queued),
@@ -210,7 +232,8 @@ impl LocalExecutor {
                 sender.finish(Ok(value));
             }),
         };
-        self.jobs.borrow_mut().insert(id, job);
+        registry.slots[id] = Some(job);
+        drop(registry);
         self.queue.enqueue(signal.clone());
         Task {
             join,
@@ -226,9 +249,20 @@ impl LocalExecutor {
         let Some(signal) = next else {
             return false;
         };
-        let job = self.jobs.borrow_mut().remove(&signal.id);
-        let Some(mut job) = job else {
-            return true;
+        let mut job = {
+            let mut registry = self.jobs.borrow_mut();
+            let slot = &mut registry.slots[signal.id];
+            if !slot
+                .as_ref()
+                .is_some_and(|job| Arc::ptr_eq(&job.signal, &signal))
+            {
+                return true;
+            }
+            slot.take().unwrap()
+        };
+        let _lease = Lease {
+            registry: &self.jobs,
+            index: signal.id,
         };
         if signal.apply(Event::Begin) == Effect::Poll {
             let waker = Waker::from(signal.clone());
@@ -239,7 +273,7 @@ impl LocalExecutor {
                 }
                 Poll::Pending => {
                     if signal.apply(Event::Pending) != Effect::Drop {
-                        self.jobs.borrow_mut().insert(signal.id, job);
+                        self.jobs.borrow_mut().slots[signal.id] = Some(job);
                     }
                 }
             }
