@@ -2,12 +2,13 @@
 mod common;
 use common::{run, Rng};
 use ritsu::{
-    io::{Listener, Stream},
+    future::try_join,
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
     Runtime,
 };
 use ritsu_ws::{
-    accept, connect, handshake::ClientRequest, handshake::ServerOptions, CloseCode, CloseFrame,
-    Config, Error, Message, WebSocket,
+    accept, connect, frame::Role, handshake::ClientRequest, handshake::ServerOptions, CloseCode,
+    CloseFrame, Config, Error, Message, WebSocket,
 };
 use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
 
@@ -99,6 +100,64 @@ fn many_concurrent_connections() {
     });
     assert_eq!(clean, CONNECTIONS - CONNECTIONS.div_ceil(4));
     rt.shutdown();
+}
+
+/// Both sides send far more than the socket buffers hold before they receive
+/// everything, on different workers.
+fn exchange<S, R, W>(client: S, server: S, split: fn(S) -> (R, W))
+where
+    S: AsyncRead + AsyncWrite + 'static,
+    R: AsyncRead + 'static,
+    W: AsyncWrite + 'static,
+{
+    let rt = Runtime::new(2, 8).unwrap();
+    let mut sides = rt.group();
+    for (stream, role, own, other) in [(client, Role::Client, 1, 2), (server, Role::Server, 2, 1)] {
+        let socket = WebSocket::new(stream, role, Config::default(), vec![]).unwrap();
+        let (mut receiver, mut sender) = socket.into_split(split);
+        let side = async move {
+            let send = async {
+                for index in 0..20 {
+                    sender.send(&vec![own; 100_000 + index][..]).await?;
+                }
+                Ok(())
+            };
+            let receive = async {
+                for index in 0..20 {
+                    let expected = Message::Binary(vec![other; 100_000 + index]);
+                    assert!(receiver.recv().await? == Some(expected));
+                }
+                Ok::<_, Error>(())
+            };
+            try_join(send, receive).await.unwrap();
+            // A close refuses later messages of the peer, so it comes last.
+            receiver
+                .close(CloseFrame::from(CloseCode::NORMAL))
+                .await
+                .unwrap();
+        };
+        assert!(sides.spawn(side).is_ok());
+    }
+    run(async {
+        for side in sides.join_all().await {
+            side.unwrap();
+        }
+    });
+    rt.shutdown();
+}
+
+#[test]
+fn divided_sockets_exchange_in_both_directions() {
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, (server, _)) = run(try_join(Stream::connect(address), listener.accept())).unwrap();
+    exchange(client, server, Stream::into_split);
+    #[cfg(unix)]
+    {
+        use ritsu::io::UnixStream;
+        let (client, server) = UnixStream::pair().unwrap();
+        exchange(client, server, UnixStream::into_split);
+    }
 }
 
 #[test]

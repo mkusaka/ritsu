@@ -57,9 +57,28 @@ only while a receive is pending. `send` waits for the peer to read. While it is
 blocked, it stores received messages for the next `recv`, up to `read_ahead` plus
 one message. So two peers may each send one large message at the same time. If
 both keep sending without ever calling `recv`, they block each other. To send and
-receive at the same time, divide the connection with
-`socket.into_split(|stream| ...)`, where the closure returns a reader and a
-writer.
+receive at the same time, divide the connection. Any function that turns the
+stream into a reader and a writer will do:
+
+```rust
+use ritsu::{future::try_join, io::Stream};
+use ritsu_ws::{Error, WebSocket};
+
+async fn exchange(socket: WebSocket<Stream>) -> Result<(), Error> {
+    let (mut receiver, mut sender) = socket.into_split(Stream::into_split);
+    let send = async { sender.send("one way").await };
+    let receive = async {
+        while let Some(message) = receiver.recv().await? {
+            println!("{message:?}");
+        }
+        Ok(())
+    };
+    try_join(send, receive).await?;
+    Ok(())
+}
+```
+
+Dropping the `Receiver` ends the connection, since only it notices the peer.
 
 TLS streams cannot be divided, and their reads wait for unsent output. Over TLS,
 large messages in both directions at the same time can block each other. Set

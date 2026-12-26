@@ -358,9 +358,9 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         self.protocol.as_deref()
     }
 
-    /// Divide a stream that has independent directions. `split` turns it into
-    /// a reader and a writer, for example with its `into_split` method. State,
-    /// including unsent frames, is preserved.
+    /// Divide a stream that has independent directions, for example with
+    /// `socket.into_split(Stream::into_split)`. State, including unsent frames, is
+    /// preserved.
     pub fn into_split<R: AsyncRead, W: AsyncWrite>(
         self,
         split: impl FnOnce(S) -> (R, W),

@@ -1,6 +1,7 @@
 //! Send each argument as a text message and print the answers. See the
 //! `echo_server` example.
 use ritsu::{
+    future::try_join,
     io::{timeout, Stream},
     LocalExecutor,
 };
@@ -10,16 +11,27 @@ use std::{error::Error, net::SocketAddr, time::Duration};
 async fn talk(address: SocketAddr, messages: Vec<String>) -> Result<(), Box<dyn Error>> {
     let stream = Stream::connect(address).await?;
     let request = ClientRequest::new(address.to_string(), "/");
-    let mut socket = connect(stream, &request, Config::default()).await?;
-    for text in &messages {
-        socket.send(text.as_str()).await?;
-        match socket.recv().await? {
-            Some(Message::Text(answer)) => println!("{answer}"),
-            Some(Message::Binary(bytes)) => println!("{} bytes", bytes.len()),
-            None => return Err("server closed early".into()),
+    let socket = connect(stream, &request, Config::default()).await?;
+    // Send without waiting for the answers.
+    let (mut receiver, mut sender) = socket.into_split(Stream::into_split);
+    let send = async {
+        for text in &messages {
+            sender.send(text.as_str()).await?;
         }
-    }
-    socket.close(CloseFrame::from(CloseCode::NORMAL)).await?;
+        Ok(())
+    };
+    let receive = async {
+        for _ in &messages {
+            match receiver.recv().await? {
+                Some(Message::Text(answer)) => println!("{answer}"),
+                Some(Message::Binary(bytes)) => println!("{} bytes", bytes.len()),
+                None => return Err("server closed early".into()),
+            }
+        }
+        Ok::<_, Box<dyn Error>>(())
+    };
+    try_join(send, receive).await?;
+    receiver.close(CloseFrame::from(CloseCode::NORMAL)).await?;
     Ok(())
 }
 
