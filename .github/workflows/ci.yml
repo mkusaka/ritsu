@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [stable, proofs]
+        suite: [stable, proofs, models, temporal, comparison]
     steps:
       - uses: actions/checkout@v6
         with:
