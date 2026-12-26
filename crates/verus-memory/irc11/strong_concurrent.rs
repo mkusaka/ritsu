@@ -59,6 +59,10 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
         verus_exec_expr!({
             proof {checked=vs@;}
             unlock::<T>(lock,Tracked(&mut *g),Tracked(entry),Tracked(&mut *vs));
+        }),
+        last=>verus_exec_expr!({
+            assert(g.stored.is_some());
+            last
         }));
     assert(removed.is_none());
     proof {

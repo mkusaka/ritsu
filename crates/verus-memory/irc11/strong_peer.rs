@@ -20,17 +20,17 @@ fn drop_peer<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<
         final(vs)@.contains(old(vs)@),published(final(g)).contains(published(old(g))),
 {
     let tracked mut live=payload;
-    let active=match try_shared_release(p,Tracked(&mut live),Tracked(peer),Tracked(&mut *vs)) {
-        Ok(())=>{
-            proof {ThreadView::contains_refl(published(g));}
-            return Tracked(live);
-        },
-        Err(owner)=>owner,
-    };
-    let ghost attempted=vs@;
-    let rest=settle_peer(a,lock,Tracked(g),Tracked(roots),Tracked(root),p,Tracked(live),active,Tracked(&mut *vs));
-    proof {ThreadView::contains_trans(vs@,attempted,old(vs)@);}
-    rest
+    let candidate=try_shared_release(p,Tracked(&mut live),Tracked(peer),Tracked(&mut *vs));
+    release_or_lock!(candidate,verus_exec_expr!({
+        assert(live.n==2);
+        proof {ThreadView::contains_refl(published(g));}
+        Tracked(live)
+    }),active=>verus_exec_expr!({
+        let ghost attempted=vs@;
+        let rest=settle_peer(a,lock,Tracked(g),Tracked(roots),Tracked(root),p,Tracked(live),active,Tracked(&mut *vs));
+        proof {ThreadView::contains_trans(vs@,attempted,old(vs)@);}
+        rest
+    }))
 }
 
 // The locked path consumes exactly the share returned by a failed
@@ -60,6 +60,10 @@ fn settle_peer<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracke
         verus_exec_expr!({
             proof {checked=vs@;}
             unlock::<T>(lock,Tracked(&mut *g),Tracked(entry),Tracked(&mut *vs));
+        }),
+        last=>verus_exec_expr!({
+            assert(g.stored.is_some());
+            last
         }));
     assert(removed.is_none());
     proof {

@@ -54,15 +54,15 @@ def check(child, relay, weak):
             "if self.is_empty() {return Poll::Ready(None);}",
             "self.queue.register(cx.waker()); let mut quota=self.len();",
             "while let Some(child)=self.queue.pop(){",
-            "if !self.children.contains_key(&child.key){continue;}",
+            "if !registry_live(&self.children,child.key.0){continue;}",
             "if quota==0 {self.queue.unpop(child);cx.waker().wake_by_ref();return Poll::Pending;}",
             "let mut probe=Probe{queue:&self.queue,child:Some(child),};",
             "if crate::coop::poll_checkpoint(cx).is_pending(){return Poll::Pending;}",
             "let child=probe.child.take().unwrap();",
             f"quota-=1;child.queued.swap({claim[0]});",
-            "let mut entry=self.children.remove(&child.key).unwrap();",
+            "let mut entry=registry_pull(&mut self.children,child.key.0).unwrap();",
             "entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)",
-            "Poll::Pending=>{self.children.insert(child.key,entry);}",
+            "Poll::Pending=>{registry_put(&mut self.children,child.key.0,entry);}",
             "Poll::Ready(output)=>{let ready=Member(Some(output));"
             "drop(entry.future.release());return Poll::Ready(Some((child.key,ready.release())));}")
     if body(child, "impl Drop for Probe<'_>") != compact("""
@@ -74,8 +74,8 @@ def check(child, relay, weak):
     ordered(body(child, "fn pop("), "self.0.lock().unwrap().children.pop_front()")
     ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
     ordered(body(child, "fn push("),
-            "self.next=self.next.checked_add(1)", "queued:AtomicBool::new(true)",
-            "self.children.insert(key,entry);",
+            "let key=Key(registry_next(&mut self.next).expect(", "queued:AtomicBool::new(true)",
+            "registry_put(&mut self.children,key.0,entry);",
             "self.queue.0.lock().unwrap().children.push_back(child);")
     ordered(body(relay, "fn wake_by_ref("),
             "self.0.lock().unwrap().notified=true;self.wake_all();")
@@ -86,7 +86,7 @@ def check(child, relay, weak):
     ordered(body(relay, "fn register("),
             "self.0.lock().unwrap().waiting.insert(id,next)")
     ordered(body(child, "fn remove("),
-            "self.children.remove(&key).map(|entry|entry.future.release())")
+            "registry_pull(&mut self.children,key.0).map(|entry|entry.future.release())")
     ordered(body(relay, "fn wake_all("),
             "let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);",
             "wake_batch(batch.into_values());")
@@ -118,7 +118,7 @@ if __name__ == "__main__":
     check(child, relay, weak)
     for changed, other in [
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), relay),
-        (child.replace("!self.children.contains_key", "self.children.contains_key"), relay),
+        (child.replace("!registry_live", "registry_live"), relay),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), relay),
         (child.replace("children.pop_front()", "children.pop_back()"), relay),
         (child.replace("letchild=probe.child.take().unwrap();", ""), relay),

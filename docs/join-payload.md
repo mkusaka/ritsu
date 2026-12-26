@@ -135,3 +135,22 @@ The supervisor keeps its existing child destructor failure precedence
 and retires the displaced error separately. A failed restart attempt's
 payload is isolated on replacement or cancellation. Successful handoff
 leaves the caller responsible for the final report or vector.
+
+**Registry feasibility.** For joins that privately own the set, key
+generation, entry insertion, stale-key testing and removal can use the
+standard library's verified map interface with the inner integer key.
+The goal is to derive distinctness by tracking live entries as the exact
+complement of completed indices. Pending reinserts the claimed entry.
+The join does not expose explicit removal, so on success an empty
+registry implies every admitted index has been completed.
+
+The [registry operations](../crates/ritsu/src/future/registry_steps.rs)
+now run with the same integer keys and map calls in Rust and Verus.
+The registry induction starts empty, rejects rollover, extends the
+live domain on admission, ignores stale wakes and restores a pending
+identity. A successful poll removes a live key and extends the history
+with a distinct in-range completion. On this private join path the
+indexed client derives coverage from an empty live map. Cancellation
+requires no coverage. External removal and an interrupted child poll
+end that successful history. Future internals, allocator failure and
+recovery from unwinding a public set remain outside the induction.

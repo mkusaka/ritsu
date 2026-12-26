@@ -12,7 +12,7 @@ fn last_probe<T>(owner:*mut Allocation<T>,Tracked(payload):Tracked<&mut Pool<T>>
 {
     let candidate=try_shared_release(owner,Tracked(payload),Tracked(active),Tracked(vs));
     assert(candidate.is_err());
-    candidate.unwrap_err()
+    release_or_lock!(candidate,verus_exec_expr!({assert(false);unreachable!()}),returned=>returned)
 }
 
 fn clear<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,
@@ -45,10 +45,13 @@ fn clear<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsiz
         verus_exec_expr!({
             proof {observed=vs@;}
             unlock::<T>(lock,Tracked(&mut *g),Tracked(entry),Tracked(&mut *vs));
+        }),
+        last=>verus_exec_expr!({
+            assert(g.stored.is_some());
+            last
         }));
     assert(result.is_some());
     let (p,t)=result.unwrap();
-    assert(g.stored.is_some());
     proof {
         ThreadView::contains_trans(observed,debited,acquired);
         handoff(g,old(vs)@,published(old(g)),acquired,observed,vs@);

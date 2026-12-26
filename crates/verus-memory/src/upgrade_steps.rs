@@ -16,10 +16,21 @@ macro_rules! upgrade_pair {
 // Preserve the detached credit through the unlock. Its destructor may
 // re-enter the same anchor via a Weak handle.
 macro_rules! detach_then_unlock {
-    ($count:expr, $slot:expr, $unlock:expr) => {{
+    ($count:expr, $slot:expr, $unlock:expr, $last:ident => $finish:expr $(,)?) => {{
         let remaining = $count;
-        let detached = detach_last($slot, remaining);
+        let $last = detach_last($slot, remaining);
         $unlock;
-        detached
+        $finish
+    }};
+}
+
+// A fast debit is terminal. Only its returned, still-live credit can
+// enter the locked path, including if a weak upgrade won in between.
+macro_rules! release_or_lock {
+    ($probe:expr, $done:expr, $active:ident => $locked:expr $(,)?) => {{
+        match $probe {
+            Ok(()) => $done,
+            Err($active) => $locked,
+        }
     }};
 }

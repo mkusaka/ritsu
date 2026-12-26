@@ -2942,3 +2942,14 @@ without losing the current handle. The 54-obligation root passed and
 discarding a predecessor view fails. A native regression checks eight
 successive remote releases. Format, Clippy, Ohm, 20 native tests, nine
 tests per strict Miri mode and 14 Loom tests passed.
+
+### B231–B232. Dispatch and reentrant destruction
+
+Rust and the weak projection now share the choice between a completed
+fast release and a returned handle that still needs the lock. The shared
+detachment body also executes the terminal operation after unlock. Rust
+drops the detached option there. The proof checks the returned gate
+permission before handing the exact credit to the reentrant callback.
+The 97-obligation cycle passed with six controls, including a premature
+destructor and an abandoned slow release. Format, Clippy, Ohm, 20 native
+tests, nine tests per strict Miri mode and 14 Loom tests passed.

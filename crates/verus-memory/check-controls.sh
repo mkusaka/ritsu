@@ -2581,3 +2581,27 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a successor must preserve each predecessor release.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/Err($active) => $locked,/Err($active) => $done,/' "$tmp/src/upgrade_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_peer.rs" --verify-root --verify-function drop_peer >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(live.n==2)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a lost fast release must settle the returned handle.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/^        \$unlock;$/        let early = $finish; $unlock;/; s/^        \$finish$/        early/' "$tmp/src/upgrade_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function clear >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(g.stored.is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the detached destructor must not run before unlock.'
+fi

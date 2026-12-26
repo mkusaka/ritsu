@@ -411,15 +411,18 @@ spec fn filled<T>(slots:Seq<Option<T>>,jobs:Seq<(usize,T)>,done:int)->bool {
         exists|i:int| 0<=i<done && #[trigger] jobs[i].0==k
 }
 
+spec fn covered<T>(slots:Seq<Option<T>>,jobs:Seq<(usize,T)>)->bool {
+    forall|k:u64| k<slots.len() ==> #[trigger] seen(jobs,k)
+}
+
 fn indexed<T,D:Fn(Option<T>)>(mut slots:Vec<Option<T>>, mut jobs:VecDeque<(usize,T)>,
     limit:usize,complete:bool,dispose:D)
     ->(out:(Option<Vec<Option<T>>>,Ghost<Seq<Option<T>>>))
     requires
         forall|v:Option<T>| #[trigger] dispose.requires((v,)),
         forall|i:int| 0<=i<slots@.len() ==> (#[trigger] slots@[i]).is_none(),
-        distinct_slots(jobs@,slots@.len()),limit<=jobs@.len(),
-        complete ==> limit==jobs@.len() && forall|k:int| #![trigger slots@[k]] 0<=k<slots@.len() ==>
-            exists|i:int| 0<=i<limit && #[trigger] jobs@[i].0==k,
+        slots@.len()<=u64::MAX,distinct_slots(jobs@,slots@.len()),limit<=jobs@.len(),
+        complete ==> limit==jobs@.len() && covered(slots@,jobs@),
     ensures
         complete ==> out.0.is_some() && out.1@.len()==0 &&
             out.0.unwrap()@.len()==slots@.len() && filled(out.0.unwrap()@,jobs@,limit as int) &&
@@ -430,7 +433,6 @@ fn indexed<T,D:Fn(Option<T>)>(mut slots:Vec<Option<T>>, mut jobs:VecDeque<(usize
 {
     let ghost all=jobs@;
     let ghost n=slots@.len();
-    let ghost original_slots=slots@;
     let mut done=0usize;
     while done<limit
         invariant
@@ -458,11 +460,149 @@ fn indexed<T,D:Fn(Option<T>)>(mut slots:Vec<Option<T>>, mut jobs:VecDeque<(usize
     }
     if complete {
         assert forall|k:int| 0<=k<n implies slots@[k].is_some() by {
-            assert(original_slots[k].is_none());
-            let i=choose|i:int| 0<=i<limit && #[trigger] all[i].0==k;
+            assert(seen(all,k as u64));
+            let i=choose|i:int| 0<=i<all.len() && #[trigger] all[i].0==(k as u64);
             assert(slots@[all[i].0 as int]==Some(all[i].1));
         }
     }
     leave_group(slots,complete,dispose)
+}
+}
+
+use std::collections::BTreeMap;
+use vstd::std_specs::btree::*;
+include!("../src/future/registry_steps.rs");
+macro_rules! checked_registry {
+    (fn registry_next($n:ident:&mut u64)->Option<u64> $next:block
+     fn registry_put<E>($a:ident:&mut BTreeMap<u64,E>,$k:ident:u64,$e:ident:E) $put:block
+     fn registry_live<E>($b:ident:&BTreeMap<u64,E>,$l:ident:u64)->bool $live:block
+     fn registry_pull<E>($c:ident:&mut BTreeMap<u64,E>,$m:ident:u64)->Option<E> $pull:block) => {
+        verus! {
+            fn registry_next($n:&mut u64)->(out:Option<u64>)
+                ensures if *old($n)<u64::MAX {
+                        out==Some(*old($n)) && *final($n)==*old($n)+1
+                    } else {out.is_none() && *final($n)==*old($n)},
+            $next
+            fn registry_put<E>($a:&mut BTreeMap<u64,E>,$k:u64,$e:E)
+                requires btree_map_wf(old($a)),!old($a)@.contains_key($k),
+                ensures btree_map_wf(final($a)),final($a)@==old($a)@.insert($k,$e),
+            $put
+            fn registry_live<E>($b:&BTreeMap<u64,E>,$l:u64)->(out:bool)
+                requires btree_map_wf($b),
+                ensures out==$b@.contains_key($l),
+            $live
+            fn registry_pull<E>($c:&mut BTreeMap<u64,E>,$m:u64)->(out:Option<E>)
+                requires btree_map_wf(old($c)),
+                ensures btree_map_wf(final($c)),final($c)@==old($c)@.remove($m),
+                    out==if old($c)@.contains_key($m){Some(old($c)@[$m])}else{None},
+            $pull
+        }
+    }
+}
+future_registry_steps!(checked_registry);
+
+verus! {
+spec fn seen<T>(jobs:Seq<(usize,T)>,k:u64)->bool {
+    exists|i:int| 0<=i<jobs.len() && #[trigger] jobs[i].0==k
+}
+
+spec fn admitted<E,T>(q:Map<u64,E>,n:u64,jobs:Seq<(usize,T)>)->bool {
+    &&& n<=usize::MAX
+    &&& distinct_slots(jobs,n as nat)
+    &&& forall|k:u64| #[trigger] q.contains_key(k) == (k<n && !seen(jobs,k))
+}
+
+proof fn registry_start<E,T>()
+    ensures admitted(Map::<u64,E>::empty(),0,Seq::<(usize,T)>::empty()),
+{}
+
+fn registry_admit<E,T>(q:&mut BTreeMap<u64,E>,n:&mut u64,e:E,Ghost(jobs):Ghost<Seq<(usize,T)>>)
+    ->(out:u64)
+    requires btree_map_wf(old(q)),admitted(old(q)@,*old(n),jobs),
+        *old(n)<usize::MAX,*old(n)<u64::MAX,
+    ensures btree_map_wf(final(q)),admitted(final(q)@,*final(n),jobs),
+        out==*old(n),*final(n)==out+1,final(q)@==old(q)@.insert(out,e),
+{
+    let k=registry_next(n).unwrap();
+    registry_put(q,k,e);
+    assert(!seen(jobs,k));
+    k
+}
+}
+
+verus! {
+// Poll outcomes are inputs. A stale queue entry never calls the poller.
+// A pending poll returns the same child identity to the map. Its private
+// future state is abstracted away.
+fn registry_poll<E,T>(q:&mut BTreeMap<u64,E>,n:u64,k:u64,value:Option<T>,
+    Ghost(jobs):Ghost<Seq<(usize,T)>>)->(out:Option<(usize,T)>)
+    requires btree_map_wf(old(q)),admitted(old(q)@,n,jobs),
+        value.is_some() ==> old(q)@.contains_key(k),
+    ensures btree_map_wf(final(q)),
+        match value {
+            None=>out.is_none() && final(q)@==old(q)@,
+            Some(t)=>out==Some((k as usize,t)) && k<n &&
+                final(q)@==old(q)@.remove(k) &&
+                admitted(final(q)@,n,jobs.push((k as usize,t))),
+        },
+{
+    if !registry_live(q,k) {return None;}
+    let entry=registry_pull(q,k).unwrap();
+    match value {
+        None=>{
+            registry_put(q,k,entry);
+            assert(q@ =~= old(q)@);
+            None
+        }
+        Some(t)=>{
+            let ghost more=jobs.push((k as usize,t));
+            assert(!seen(jobs,k));
+            assert forall|i:int| 0<=i<more.len() implies #[trigger] more[i].0<n by {
+                if i<jobs.len() {assert(more[i]==jobs[i]);}
+            }
+            assert forall|i:int,j:int| 0<=i<j<more.len() implies
+                #[trigger] more[i].0!=#[trigger] more[j].0 by {
+                assert(more[i]==jobs[i]);
+                if j<jobs.len() {assert(more[j]==jobs[j]);}
+            }
+            assert forall|id:u64| #[trigger] q@.contains_key(id) == (id<n && !seen(more,id)) by {
+                assert(old(q)@.contains_key(id)==(id<n && !seen(jobs,id)));
+                if id==k {assert(more[jobs.len() as int].0==id);}
+                else if seen(jobs,id) {
+                    let i=choose|i:int| 0<=i<jobs.len() && #[trigger] jobs[i].0==id;
+                    assert(more[i].0==id);
+                } else {
+                    assert forall|i:int| 0<=i<more.len() implies #[trigger] more[i].0!=id by {
+                        if i<jobs.len(){assert(more[i]==jobs[i]);}
+                    }
+                }
+            }
+            Some((k as usize,t))
+        }
+    }
+}
+
+fn registry_exit<E,T,D:Fn(Option<T>)>(q:&BTreeMap<u64,E>,n:u64,
+    slots:Vec<Option<T>>,jobs:VecDeque<(usize,T)>,complete:bool,dispose:D)
+    ->(out:(Option<Vec<Option<T>>>,Ghost<Seq<Option<T>>>))
+    requires admitted(q@,n,jobs@),slots@.len()==n,
+        complete ==> q@.dom().is_empty(),
+        forall|v:Option<T>| #[trigger] dispose.requires((v,)),
+        forall|i:int| 0<=i<slots@.len() ==> (#[trigger] slots@[i]).is_none(),
+    ensures
+        complete ==> out.0.is_some() && out.1@.len()==0 &&
+            out.0.unwrap()@.len()==n && filled(out.0.unwrap()@,jobs@,jobs@.len() as int) &&
+            forall|k:int| 0<=k<n ==> #[trigger] out.0.unwrap()@[k].is_some(),
+        !complete ==> out.0.is_none() && out.1@.len()==n &&
+            filled(out.1@,jobs@,jobs@.len() as int),
+        forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() ==> dispose.ensures((out.1@[i],),()),
+{
+    let len=jobs.len();
+    if complete {
+        assert forall|k:u64| k<slots@.len() implies #[trigger] seen(jobs@,k) by {
+            assert(!q@.contains_key(k));
+        }
+    }
+    indexed(slots,jobs,len,complete,dispose)
 }
 }

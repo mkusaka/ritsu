@@ -71,10 +71,11 @@ impl<T> Deref for StrongWithWeak<T> {
 impl<T> Drop for StrongWithWeak<T> {
     fn drop(&mut self) {
         let owner = self.owner.take().expect("active owner");
-        let Err(owner) = owner.release_if_shared() else {
-            return;
-        };
-        release_locked(&self.anchor, owner, Strong::strong_count);
+        release_or_lock!(
+            owner.release_if_shared(),
+            (),
+            active => release_locked(&self.anchor, active, Strong::strong_count),
+        )
     }
 }
 
@@ -90,14 +91,13 @@ fn release_locked<T>(
     // fast releases leave at least two credits. Only the locked path
     // can reach one, at which point no clone source remains.
     drop(owner);
-    let last = detach_then_unlock!(
+    detach_then_unlock!(
         observe(slot.as_ref().expect("active anchor")),
         &mut slot,
-        drop(slot)
+        drop(slot),
+        // A reentrant destructor must see an unlocked, closed anchor.
+        last => drop(last),
     );
-    // A destructor can upgrade a weak handle to this allocation.
-    // It must see a closed anchor rather than deadlock.
-    drop(last);
 }
 
 impl<T> Weak<T> {
