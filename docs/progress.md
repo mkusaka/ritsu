@@ -2017,3 +2017,20 @@ cross-platform checks are separate gates.
 - Passed 901 stable, 786 Ohm, 50 memory Loom and 171 runtime Loom tests
   with Clippy and rustdoc. The two local filters and twelve upstream
   ignores remain separate from the pass counts.
+
+### Sealed drain, stale callbacks and loaded epoll
+
+- The parker expiry proof and source checks now cover a signal racing
+  the timeout. The queue client follows both seal operations through
+  ordered extraction of stored payloads. The worker client follows
+  cancellation and stale callbacks after ticket replacement. Full
+  verification of the reconstructed sources and new drain client is
+  pending on CI after a workspace disconnect.
+- Hand polling now refreshes a live registration when the budget yields
+  before an operation or following an interruption. The original
+  regression woke the previous caller. The repaired paths passed both
+  local readiness configurations before reconstruction. The source
+  check and physical ticket client cover different obligations.
+- Linux worker TCP at `c0197d29` passed all three harnesses. See
+  [the 36 loaded epoll samples](io.md#loaded-epoll-placement). CPU idle
+  missed the noise threshold. No default driver change.

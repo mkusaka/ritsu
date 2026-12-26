@@ -895,3 +895,21 @@ measures 4,096 eight-byte round trips after 256 warmups. The script
 checks row order and percentile ordering before reporting the median of
 each per-run percentile in nanoseconds. Treat noisy hosts as exploratory.
 This compares executor and driver placement together.
+
+[Linux run](https://github.com/mkusaka/ritsu/actions/runs/52020959004/job/160844974582)
+at `c0197d29` produced [36 rows](../perf/loaded-epoll-ci.csv).
+Medians across six runs in nanoseconds follow.
+
+| Client/server peers | Driver | p50 | p99 | p99.9 |
+| --- | --- | ---: | ---: | ---: |
+| 1/1 | Shared | 27170.5 | 37105.5 | 43340 |
+| 1/1 | Local | 13024.5 | 19128.5 | 26374.5 |
+| 8/0 | Shared | 33024.5 | 46274 | 52944.5 |
+| 8/0 | Local | 18928 | 26680.5 | 33445 |
+| 0/8 | Shared | 33195 | 45738.5 | 52088.5 |
+| 0/8 | Local | 18808.5 | 26059 | 33340 |
+
+All three comparisons favored Local on this host. Minimum idle after
+the loaded run was 74%, below the 95% threshold, with zero observed
+steal. Keep this result exploratory and rerun on isolated cores before
+changing the default. A yielding peer does no application work.
