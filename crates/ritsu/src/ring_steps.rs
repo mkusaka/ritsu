@@ -86,3 +86,19 @@ macro_rules! marker_steps {
         }
     };
 }
+
+// Only requests that survive preparation occupy a completion slot.
+#[allow(unused_macros)]
+macro_rules! stage_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn stage_one<T,F:FnOnce(u64)->Option<T>>(batch:&mut Vec<Option<T>>,epoch:u64,prepare:F)->bool {
+                let Some(tag)=data_tag(epoch,batch.len()) else {return false;};
+                if let Some(flight)=prepare(tag) {
+                    batch.push(Some(flight));
+                }
+                true
+            }
+        }
+    };
+}

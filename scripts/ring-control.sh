@@ -217,3 +217,12 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
     exit 1
 fi
 echo 'Rejected completing a live slot without spending its outstanding credit'
+
+sed 's/data_tag(epoch,batch.len())/data_tag(epoch,0)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function stage_one >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ok <==>' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected reusing slot zero during batch preparation.'

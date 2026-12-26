@@ -410,7 +410,7 @@ impl Driver {
                 if started.try_send(()).is_err() {
                     return Ok(());
                 }
-                owner::drive(ring, rx, capacity, reporter, stall_ns)
+                owner::drive(ring, rx, reporter, stall_ns)
             })?;
         if ready.recv_blocking().is_err() {
             worker

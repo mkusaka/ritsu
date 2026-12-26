@@ -16,6 +16,7 @@ batch_claim_steps!(rust_items);
 debit_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
+stage_steps!(rust_items);
 count_steps!(rust_items);
 include!("../freeze_steps.rs");
 freeze_steps!(rust_items);
@@ -487,27 +488,37 @@ where
     }
 }
 
+fn stage(
+    batch: &mut Vec<Option<Flight>>,
+    incoming: &mut std::collections::VecDeque<Request>,
+    epoch: u64,
+) -> io::Result<()> {
+    // The previous batch reached terminal completion. Grow before taking
+    // any new ownership and never move the array while the kernel is active.
+    debug_assert!(batch.iter().all(Option::is_none));
+    batch.clear();
+    batch.reserve(incoming.len());
+    for request in incoming.drain(..) {
+        if !stage_one(batch, epoch, |tag| request.prepare(tag)) {
+            return Err(io::Error::other("ring token space exhausted"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn drive(
     mut ring: IoUring,
     inbox: Inbox<Request>,
-    capacity: usize,
     recovery: Recovery,
     stall_ns: Option<u64>,
 ) -> io::Result<()> {
-    let mut batch = Vec::with_capacity(capacity);
+    let mut batch = Vec::new();
     let mut epoch = 0u64;
-    let mut incoming = std::collections::VecDeque::with_capacity(capacity);
+    let mut incoming = std::collections::VecDeque::new();
     while inbox.recv_batch_blocking(&mut incoming).is_ok() {
-        batch.clear();
         let mut entered = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for request in incoming.drain(..) {
-                let tag = data_tag(epoch, batch.len())
-                    .ok_or_else(|| io::Error::other("ring token space exhausted"))?;
-                if let Some(flight) = request.prepare(tag) {
-                    batch.push(Some(flight));
-                }
-            }
+            stage(&mut batch, &mut incoming, epoch)?;
             run_batch(&mut ring, &mut batch, &mut entered, stall_ns)
         }))
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
@@ -588,6 +599,60 @@ mod tests {
             assert!(plan(p, i32::MAX as usize + 1, 0, 77, write).is_none());
             assert!(plan(p, 5, i64::MAX as u64 + 1, 77, write).is_none());
             assert!(plan(p, 5, 0, u64::MAX, write).is_none());
+        }
+    }
+
+    #[test]
+    fn staging_reuses_peak_storage_and_compacts_cancellations() {
+        let (handle, rx) = Handle::pair(256);
+        let mut incoming = std::collections::VecDeque::new();
+        let mut batch = Vec::new();
+        let ex = LocalExecutor::new();
+        let mut peak = 0;
+        for (epoch, width) in [1, 17, 2, 17].into_iter().enumerate() {
+            let mut ops = Vec::new();
+            for n in 0..width {
+                let op = handle
+                    .read_at(File::open("/dev/null").unwrap(), vec![n; 4], 0)
+                    .unwrap();
+                if n % 3 == 1 {
+                    assert!(op.cancel());
+                }
+                ops.push(op);
+            }
+            rx.recv_batch_blocking(&mut incoming).unwrap();
+            stage(&mut batch, &mut incoming, epoch as u64).unwrap();
+            if epoch == 0 {
+                assert!(batch.capacity() < 256);
+            }
+            if epoch == 1 {
+                peak = batch.capacity();
+            }
+            if epoch > 1 {
+                assert_eq!(batch.capacity(), peak);
+            }
+            assert!(incoming.is_empty());
+            let mut remaining = batch.len();
+            for slot in (0..batch.len()).rev() {
+                complete_active(
+                    &mut batch,
+                    data_tag(epoch as u64, slot).unwrap(),
+                    0,
+                    &mut remaining,
+                )
+                .unwrap();
+            }
+            assert_eq!(remaining, 0);
+            for (n, op) in ops.into_iter().enumerate() {
+                let out = ex.run_until(op).unwrap();
+                assert_eq!(out.buffer, vec![n as u8; 4]);
+                if n % 3 == 1 {
+                    assert_eq!(out.result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+                } else {
+                    assert_eq!(out.result.unwrap(), 0);
+                }
+            }
+            assert_eq!(handle.permits.available_permits(), 256);
         }
     }
 
@@ -1060,12 +1125,6 @@ mod tests {
         if seconds > 0 {
             assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
         }
-        fn resources() -> io::Result<(usize, usize)> {
-            Ok((
-                std::fs::read_dir("/proc/self/fd")?.count(),
-                std::fs::read_dir("/proc/self/task")?.count(),
-            ))
-        }
         let before = if seconds > 0 {
             Some(resources()?)
         } else {
@@ -1160,6 +1219,14 @@ mod tests {
     }
 
     #[cfg(not(miri))]
+    fn resources() -> io::Result<(usize, usize)> {
+        Ok((
+            std::fs::read_dir("/proc/self/fd")?.count(),
+            std::fs::read_dir("/proc/self/task")?.count(),
+        ))
+    }
+
+    #[cfg(not(miri))]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Fault {
         Missing,
@@ -1184,6 +1251,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout).contains("descriptor pressure checked"),
                 "{output:?}"
             );
+            print!("{}", String::from_utf8_lossy(&output.stdout));
             return Ok(());
         }
         let held = fill_descriptors()?;
@@ -1193,8 +1261,42 @@ mod tests {
         );
         drop(held);
         File::open("/dev/null")?;
-        stalled_write(11, true, Fault::Exhausted)?;
-        println!("descriptor pressure checked");
+        use std::time::{Duration, Instant};
+        let seconds = std::env::var("RITSU_FD_SECONDS").map_or(0, |s| s.parse::<u64>().unwrap());
+        if seconds > 0 {
+            assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
+        }
+        let before = resources()?;
+        let start = Instant::now();
+        let mut count = 0u64;
+        let mut worst = Duration::ZERO;
+        let mut peak_fd = before.0;
+        loop {
+            let round = Instant::now();
+            stalled_write(11, true, Fault::Exhausted)?;
+            worst = worst.max(round.elapsed());
+            count += 1;
+            let fd = resources()?.0;
+            peak_fd = peak_fd.max(fd);
+            assert!(fd <= before.0, "descriptor survived pressure round {count}");
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                break;
+            }
+        }
+        crate::io::shutdown_idle_timer()?;
+        let end = Instant::now();
+        loop {
+            let after = resources()?;
+            if after.0 <= before.0 && after.1 <= before.1 {
+                println!("descriptor pressure checked requests={count} elapsed_ms={} worst_ms={} peak_idle_fd={peak_fd} before={before:?} after={after:?}",start.elapsed().as_millis(),worst.as_millis());
+                break;
+            }
+            assert!(
+                end.elapsed() < Duration::from_secs(5),
+                "pressure leak {before:?} to {after:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         Ok(())
     }
 

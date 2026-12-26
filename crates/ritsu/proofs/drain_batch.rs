@@ -275,3 +275,38 @@ fn active_cqe<T>(slots:&mut [Option<Entry<T>>],token:u64,left:&mut usize)->(out:
     debit(item,left)
 }
 }
+
+verus! {
+// Last preparation before a fatal submit. Cancellation and empty transfers
+// consume no slot. The callback must bind a submitted owner to its input tag.
+fn stage_and_freeze<T,P:FnOnce(u64)->Option<Entry<T>>,F:Fn(Entry<T>),G:Fn(Entry<T>)>(
+    slots:&mut Vec<Option<Entry<T>>>, epoch:u64, prepare:P, Ghost(owner):Ghost<Option<T>>,
+    entered:bool,pending:usize,early:&[u64],late:&[u64],marker:bool,tail:F,dispose:G)
+    requires
+        old(slots).len()<256,epoch<u64::MAX/256,
+        forall|tag:u64| #[trigger] prepare.requires((tag,)),
+        forall|tag:u64,val:Option<Entry<T>>| #[trigger] prepare.ensures((tag,),val)
+            ==> val==if owner.is_some() {Some(Entry{token:tag,payload:owner.unwrap()})} else {None},
+        forall|x:Entry<T>| #[trigger] tail.requires((x,)),
+        forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+    ensures
+        final(slots).len()==old(slots).len()+if owner.is_some() {1int} else {0int},
+        forall|j:int|0<=j<final(slots).len() ==> {
+            let original=if j<old(slots).len() {old(slots)@[j]}
+                else {Some(Entry{token:(epoch*256+j) as u64,payload:owner.unwrap()})};
+            #[trigger] final(slots)@[j]==
+                if !entered || j>=consumed_prefix_spec(final(slots).len(),pending)
+                    || received(original,j,early@,early.len() as int)
+                    || received(original,j,late@,late.len() as int)
+                    || (marker && pending==0) {None} else {original}
+        },
+{
+    let ok=stage_one(slots,epoch,prepare);
+    assert(ok);
+    let ghost n=old(slots).len() as int;
+    let ghost tag=(epoch*256+n) as u64;
+    assert(owner.is_some() ==> slots@[n]==Some(Entry{token:tag,payload:owner.unwrap()}));
+    assert forall|i:int| 0<=i<n implies #[trigger] slots@[i]==old(slots)@[i] by {}
+    frozen_batch(slots.as_mut_slice(),entered,pending,early,late,marker,tail,dispose);
+}
+}
