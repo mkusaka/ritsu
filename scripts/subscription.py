@@ -116,7 +116,7 @@ fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
         End::Failed(i)=>i<trace@.len() && trace@[i as int].failure.is_some()
             && trace@[i as int].kind!=Kind::Done,
         End::Prefix(_)=>forall|j:int| 0<=j<trace@.len() ==>
-            #[trigger] trace@[j].failure.is_none() && trace@[j].kind!=Kind::Done,
+            (#[trigger] trace@[j]).failure.is_none() && trace@[j].kind!=Kind::Done,
     },
 {
 '''
@@ -127,7 +127,7 @@ LOOP = '''
     let ghost mut owed=None::<usize>;
     while cursor<trace.len()
         invariant cursor<=trace@.len(),queue.fits(cursor),listener==expected,owed.is_none(),
-            forall|j:int| 0<=j<cursor ==> #[trigger] trace@[j].failure.is_none() && trace@[j].kind!=Kind::Done,
+            forall|j:int| 0<=j<cursor ==> (#[trigger] trace@[j]).failure.is_none() && trace@[j].kind!=Kind::Done,
             match expected { Some(k)=>k<cursor && trace@[k as int].kind==Kind::Blocked,None=>true },
         decreases trace@.len()-cursor,
     {
@@ -137,6 +137,13 @@ LOOP = '''
         cursor+=1;
         let ghost previous=expected;
         proof {
+            assert(attempt==trace@[index as int]);
+            if attempt.kind!=Kind::Done && attempt.failure.is_none() {
+                assert forall|j:int| 0<=j<cursor implies
+                    (#[trigger] trace@[j]).failure.is_none() && trace@[j].kind!=Kind::Done by {
+                    if j>=index { assert(j==index); }
+                }
+            }
             if attempt.kind==Kind::Blocked {
                 owed=expected;
                 expected=if expected.is_none() {Some(index)} else {None};
