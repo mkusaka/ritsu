@@ -15,11 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [stable, proofs, models, temporal, comparison, compact, uring]
+        suite: [stable, proofs, models, temporal, comparison, compact, uring, miri]
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
+      - if: matrix.suite == 'miri'
+        run: rustup toolchain install nightly --profile minimal --component miri
       - run: bash scripts/check.sh ${{ matrix.suite }}

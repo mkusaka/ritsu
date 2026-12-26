@@ -9,7 +9,7 @@ macro_rules! rust_items {
 }
 count_steps!(rust_items);
 
-// One admission reference plus one per lease. No user callbacks in the
+// One admission reference plus one per acquisition group. No user callbacks in the
 // critical section. The final decrement owns removal from the arena.
 struct Node<T> {
     count: AtomicUsize,
@@ -32,8 +32,8 @@ impl<T> Node<T> {
     fn retain(&self) {
         self.update(increment, Ordering::Relaxed);
     }
-    fn release(&self) -> bool {
-        self.update(decrement, Ordering::AcqRel) == 1
+    fn release(&self, key: Key) -> Option<Key> {
+        release_right(self.update(decrement, Ordering::AcqRel), key)
     }
 }
 struct Entry<T> {
@@ -64,14 +64,25 @@ impl<T> ConcurrentSlab<T> {
             retired: false,
         })
     }
+    /// Each independent acquisition owns one logical credit. All its
+    /// clones share the credit until the last member of the group drops.
     pub fn acquire(&self, key: Key) -> Option<Lease<T>> {
+        self.claim(key).map(|group| Lease(Arc::new(group)))
+    }
+    /// Hold a scoped credit without a separate group allocation. The
+    /// callback may retire or reacquire the same entry without deadlock.
+    pub fn with<R>(&self, key: Key, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let claim = self.claim(key)?;
+        Some(f(&claim.node.value))
+    }
+    fn claim(&self, key: Key) -> Option<Claim<T>> {
         let arena = self.0.lock().unwrap();
         let entry = arena.get(key)?;
         if entry.retired {
             return None;
         }
         entry.node.retain();
-        Some(Lease {
+        Some(Claim {
             key,
             node: entry.node.clone(),
             arena: self.0.clone(),
@@ -86,7 +97,7 @@ impl<T> ConcurrentSlab<T> {
             return false;
         }
         entry.retired = true;
-        if entry.node.release() {
+        if let Some(key) = entry.node.release(key) {
             let removed = arena.remove(key);
             drop(arena);
             drop(removed);
@@ -100,31 +111,28 @@ impl<T> ConcurrentSlab<T> {
 }
 
 /// Immutable access to one specific allocation. Holds the slab alive.
-pub struct Lease<T> {
+pub struct Lease<T>(Arc<Claim<T>>);
+
+struct Claim<T> {
     key: Key,
     arena: Shared<T>,
     node: Arc<Node<T>>,
 }
 impl<T> Clone for Lease<T> {
     fn clone(&self) -> Self {
-        self.node.retain();
-        Self {
-            key: self.key,
-            arena: self.arena.clone(),
-            node: self.node.clone(),
-        }
+        Self(self.0.clone())
     }
 }
 impl<T> std::ops::Deref for Lease<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.node.value
+        &self.0.node.value
     }
 }
-impl<T> Drop for Lease<T> {
+impl<T> Drop for Claim<T> {
     fn drop(&mut self) {
-        if self.node.release() {
-            let removed = self.arena.lock().unwrap().remove(self.key);
+        if let Some(key) = self.node.release(self.key) {
+            let removed = self.arena.lock().unwrap().remove(key);
             debug_assert!(removed.is_some());
             drop(removed);
         }

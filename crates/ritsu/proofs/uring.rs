@@ -79,3 +79,38 @@ proof fn owner_lost(h: History)
 {}
 }
 fn main() {}
+
+include!("../src/ring_steps.rs");
+macro_rules! checked_claim {
+    (fn claim_completion<T>($s:ident: &mut Option<T>, $e:ident: u64, $r:ident: u64) -> Option<T> $body:block) => {
+        verus! {
+            fn claim_completion<T>($s: &mut Option<T>, $e: u64, $r: u64) -> (out: Option<T>)
+                ensures
+                    $e == $r ==> out == *old($s) && final($s).is_none(),
+                    $e != $r ==> out.is_none() && *final($s) == *old($s),
+            $body
+        }
+    }
+}
+ring_steps!(checked_claim);
+verus! {
+// The kernel returns exactly one final CQE per unlinked, single-shot SQE.
+// A cancellation racing a started request cannot release its bytes.
+fn owned_cqe<T>(value: T, tag: u64, wrong: u64) -> (out: Option<T>)
+    requires tag != wrong,
+    ensures out == Some(value),
+{
+    let mut flight = Some(value);
+    let phase = transition(0, Action::Start).unwrap();
+    let cancelled = transition(phase, Action::Cancel);
+    assert(cancelled.is_none());
+    let rejected = claim_completion(&mut flight, tag, wrong);
+    assert(rejected.is_none());
+    let result = claim_completion(&mut flight, tag, tag);
+    let duplicate = claim_completion(&mut flight, tag, tag);
+    assert(duplicate.is_none() && flight.is_none());
+    let done = transition(phase, Action::Finish);
+    assert(done == Some(3u8));
+    result
+}
+}

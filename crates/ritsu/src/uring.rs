@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll},
     thread,
 };
-use tokio_uring::buf::BoundedBuf;
+mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Reply, Transfer};
 use crate::uring_state::Gate;
@@ -73,43 +73,6 @@ struct Request {
     offset: u64,
     buffer: Vec<u8>,
     reply: Reply<Completion>,
-}
-
-impl Request {
-    async fn execute(self) {
-        let Self {
-            kind,
-            file,
-            offset,
-            buffer,
-            reply,
-        } = self;
-        let (buffer, result) =
-            match route_buffer(reply.start(), matches!(kind, Kind::Write), buffer) {
-                Transfer::Cancelled(buffer) => {
-                    drop(file);
-                    (buffer, Err(io::ErrorKind::Interrupted.into()))
-                }
-                Transfer::Empty(buffer) => {
-                    drop(file);
-                    (buffer, Ok(0))
-                }
-                Transfer::Read(buffer, len) => {
-                    let file = tokio_uring::fs::File::from_std(file);
-                    let (result, slice) = file.read_at(buffer.slice(..len), offset).await;
-                    let closed = file.close().await;
-                    (slice.into_inner(), result.and_then(|n| closed.map(|()| n)))
-                }
-                Transfer::Write(buffer) => {
-                    let file = tokio_uring::fs::File::from_std(file);
-                    let (result, buffer) = file.write_at(buffer, offset).submit().await;
-                    let closed = file.close().await;
-                    (buffer, result.and_then(|n| closed.map(|()| n)))
-                }
-            };
-        let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
-        reply.complete(Completion { result, buffer });
-    }
 }
 
 /// Cloneable submission endpoint. Closing the driver invalidates all handles.
@@ -217,34 +180,11 @@ impl Driver {
             .name("ritsu-uring".into())
             .spawn(move || {
                 let depth = capacity.max(8).next_power_of_two() as u32;
-                // Probe before tokio-uring constructs its reactor. Restricted hosts
-                // can reject setup, and 0.5.0 leaks the reactor on this error path.
-                drop(tokio_uring::uring_builder().build(depth)?);
-                let rt = tokio_uring::Runtime::new(tokio_uring::builder().entries(depth))?;
+                let ring = io_uring::IoUring::new(depth)?;
                 if started.send(()).is_err() {
                     return Ok(());
                 }
-                rt.block_on(async move {
-                    let mut workers = Vec::with_capacity(capacity);
-                    for _ in 0..capacity {
-                        let inbox = rx.clone();
-                        workers.push(tokio_uring::spawn(async move {
-                            while let Ok(request) = inbox.recv().await {
-                                request.execute().await;
-                            }
-                        }));
-                    }
-                    drop(rx);
-                    let mut failed = false;
-                    for worker in workers {
-                        failed |= worker.await.is_err();
-                    }
-                    if failed {
-                        Err(io::Error::other("io_uring task failed"))
-                    } else {
-                        Ok(())
-                    }
-                })
+                owner::drive(ring, rx, capacity)
             })?;
         if ready.recv().is_err() {
             worker
@@ -312,13 +252,13 @@ mod tests {
         assert_eq!(rejected.error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(rejected.buffer, [42]);
         let ex = LocalExecutor::new();
-        ex.run_until(request.execute());
+        assert!(request.prepare(0).is_none());
         let done = ex.run_until(operation).unwrap();
         assert_eq!(done.result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(done.buffer, [123]);
         let retry = handle.read_at(rejected.file, rejected.buffer, 0).unwrap();
         drop(retry);
-        ex.run_until(inbox.try_recv().unwrap().execute());
+        assert!(inbox.try_recv().unwrap().prepare(0).is_none());
         assert_eq!(handle.permits.available_permits(), 1);
     }
 

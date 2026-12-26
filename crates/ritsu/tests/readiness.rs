@@ -164,3 +164,34 @@ fn readiness_recheck_consumes_edge_before_subscription() {
     assert_eq!(result, b'e');
     assert_eq!(attempts, 2);
 }
+
+#[test]
+fn cancelling_or_resetting_timers_releases_every_registration() {
+    let ex = LocalExecutor::new();
+    let mut timers = Vec::new();
+    let mut refs = Vec::new();
+    struct AssertGone;
+    impl Wake for AssertGone {
+        fn wake(self: Arc<Self>) {
+            panic!("cancelled timer fired")
+        }
+    }
+    for _ in 0..256 {
+        let counter = Arc::new(AssertGone);
+        let waker = Waker::from(counter.clone());
+        let mut timer = Timer::after(Duration::from_secs(3600));
+        assert!(Pin::new(&mut timer)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        timers.push(timer);
+        refs.push(Arc::downgrade(&counter));
+    }
+    for mut timer in timers.drain(..128) {
+        timer.set_at(Instant::now());
+        ex.run_until(timer);
+    }
+    drop(timers);
+    assert!(refs.into_iter().all(|r| r.upgrade().is_none()));
+    // No stale earliest entry may prevent the next short deadline.
+    ex.run_until(Timer::after(Duration::from_millis(2)));
+}

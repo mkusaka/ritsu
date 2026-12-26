@@ -147,6 +147,38 @@ fn main() {
             })
         },
     );
+    compare(
+        "scoped",
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    keys.push(slab.insert(black_box(seed + n)));
+                }
+                for key in keys.drain(..) {
+                    slab.with(key, |v| {
+                        assert!(slab.retire(key));
+                        black_box(*v);
+                    })
+                    .unwrap();
+                }
+            })
+        },
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    table
+                        .lock()
+                        .unwrap()
+                        .insert(seed + n, Arc::new(black_box(seed + n)));
+                }
+                for n in 0..WIDTH {
+                    let v = table.lock().unwrap()[&(seed + n)].clone();
+                    assert!(table.lock().unwrap().remove(&(seed + n)).is_some());
+                    black_box(*v);
+                }
+            })
+        },
+    );
     let key = slab.insert(5);
     let lease = slab.acquire(key).unwrap();
     let arc = Arc::new(5);

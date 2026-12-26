@@ -19,6 +19,14 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 permit_steps!(rust_items);
+include!("primitives/wait_steps.rs");
+macro_rules! wait_items {
+    (fn $name:ident $args:tt -> $ty:ty $body:block fn $other:ident $p:tt -> $out:ty $transfer:block) => {
+        fn $name $args -> $ty $body
+        pub(crate) fn $other $p -> $out $transfer
+    };
+}
+wait_steps!(wait_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -33,7 +41,7 @@ pub(crate) struct Tickets {
 impl Tickets {
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         let ticket = self.next;
-        self.next = ticket.checked_add(1).expect("waiter identity exhausted");
+        self.next = next_ticket(ticket).expect("waiter identity exhausted");
         self.pending.insert(ticket, waker);
         ticket
     }
@@ -244,7 +252,7 @@ impl Drop for Acquire {
     fn drop(&mut self) {
         if let (Some(pool), Some(ticket)) = (&self.pool, self.ticket) {
             let removed = pool.lock().unwrap().queue.pending.remove(&ticket);
-            if removed.is_none() {
+            if forward(removed.is_some()) {
                 release(pool);
             }
         }

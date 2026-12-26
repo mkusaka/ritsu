@@ -119,3 +119,28 @@ fn admission_matches_oldest_local_and_newest_movable_across_recycling() {
     }
     assert!(pool.steal().is_none());
 }
+
+#[test]
+fn independent_groups_and_scoped_panic_release_once() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let drops = Arc::new(AtomicUsize::new(0));
+    let slab = ConcurrentSlab::new();
+    let key = slab.insert(Probe(drops.clone()));
+    let a = slab.acquire(key).unwrap();
+    let b = slab.acquire(key).unwrap();
+    let clone = a.clone();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        slab.with(key, |_| {
+            assert!(slab.retire(key));
+            assert!(slab.acquire(key).is_none());
+            panic!("release a scoped claim");
+        })
+    }));
+    assert!(result.is_err());
+    drop(a);
+    drop(b);
+    assert_eq!(slab.occupied(), 1);
+    drop(clone);
+    assert_eq!(slab.occupied(), 0);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

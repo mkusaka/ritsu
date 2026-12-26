@@ -7,6 +7,9 @@ use std::{
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
+include!("timer_steps.rs");
+macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
+timer_steps!(rust_items);
 type Key = (Instant, u64);
 #[derive(Default)]
 struct Deadlines {
@@ -74,7 +77,7 @@ impl Timer {
         }
     }
     fn remove(&mut self) {
-        if let Some(key) = self.key.take() {
+        if let Some(key) = unregister(&mut self.key) {
             let driver = clock();
             let old = driver.state.lock().unwrap().queue.remove(&key);
             driver.changed.notify_one();
@@ -110,7 +113,7 @@ impl Future for Timer {
         let driver = clock();
         let mut state = driver.state.lock().unwrap();
         let key = *self.key.get_or_insert_with(|| {
-            state.high = state.high.checked_add(1).expect("timer identity exhausted");
+            state.high = new_stamp(state.high).expect("timer identity exhausted");
             (due, state.high)
         });
         let old = state.queue.insert(key, next);

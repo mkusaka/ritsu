@@ -1,0 +1,98 @@
+use ritsu::{
+    files::{Driver, Policy},
+    fs::{AsyncSeek, FileSystem},
+    io::{AsyncRead, AsyncWrite},
+    LocalExecutor,
+};
+use std::{
+    io::{self, SeekFrom},
+    path::PathBuf,
+};
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("ritsu-fs-{tag}-{}", std::process::id())))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn tree_round_trip_and_missing_path() -> io::Result<()> {
+    let root = Scratch::new("paths");
+    let fs = FileSystem::new(2, 4)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let a = root.0.join("a");
+        let b = root.0.join("b");
+        let c = root.0.join("c");
+        assert_eq!(
+            fs.read(&a).await.unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs.write(&a, b"abc".to_vec()).await?;
+        assert_eq!(fs.metadata(&a).await?.len(), 3);
+        assert_eq!(fs.copy(&a, &b).await?, 3);
+        fs.rename(&a, &c).await?;
+        assert_eq!(fs.read(&c).await?, b"abc");
+        assert_eq!(fs.read_dir(&root.0).await?.len(), 2);
+        fs.remove_file(b).await?;
+        fs.remove_file(c).await?;
+        fs.remove_dir(&root.0).await?;
+        let peers = fs.resolve("localhost", 8080).await?;
+        assert!(!peers.is_empty() && peers.iter().all(|p| p.port() == 8080));
+        Ok(())
+    });
+    fs.shutdown();
+    result
+}
+
+#[test]
+fn vectored_and_positioned_io_preserve_cursor() -> io::Result<()> {
+    let root = Scratch::new("cursor");
+    let fs = FileSystem::new(2, 4)?;
+    let mut driver = Driver::new(Policy::Manual, 1)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let path = root.0.join("data");
+        let mut file = fs.create(&path).await?;
+        let n = file
+            .write_vectored(vec![b"ab".to_vec(), b"cd".to_vec()])
+            .await?;
+        file.write_all(b"abcd"[n..].to_vec()).await?;
+        assert_eq!(file.write(b"e").await?, 1);
+        file.flush().await?;
+        file.sync_data().await?;
+        assert_eq!(file.seek(SeekFrom::Start(1)).await?, 1);
+        let write = file.write_at(&driver.handle(), b"XY".to_vec(), 2).unwrap();
+        let err = file
+            .read_at(&driver.handle(), vec![42; 3], 0)
+            .err()
+            .unwrap();
+        assert_eq!(err.error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(err.buffer, [42; 3]);
+        assert!(driver.step()?);
+        assert_eq!(write.await?.result?, 2);
+        assert_eq!(file.seek(SeekFrom::Current(0)).await?, 1);
+        let (n, parts) = file.read_vectored(vec![vec![0; 1], vec![0; 3]]).await?;
+        assert!(n > 0);
+        assert_eq!(parts.concat()[..n], b"bXYe"[..n]);
+        file.set_len(4).await?;
+        file.sync_all().await?;
+        assert_eq!(file.metadata().await?.len(), 4);
+        file.close().await?;
+        let mut reopened = fs.open(&path).await?;
+        let mut buf = [0; 4];
+        assert_eq!(reopened.read(&mut buf).await?, 4);
+        assert_eq!(buf, *b"abXY");
+        assert_eq!(reopened.read(&mut buf).await?, 0);
+        assert!(reopened.write(b"x").await.is_err());
+        reopened.close().await
+    });
+    driver.shutdown()?;
+    fs.shutdown();
+    result
+}

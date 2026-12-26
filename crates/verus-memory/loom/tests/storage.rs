@@ -14,6 +14,7 @@ fn retain_racing_retirement() {
     loom::model(|| {
         let slab = Arc::new(ConcurrentSlab::new());
         let key = slab.insert(Arc::new(7));
+        assert_eq!(slab.with(key, |v| **v), Some(7));
         let owner = slab.clone();
         let observing = thread::spawn(move || {
             if let Some(lease) = owner.acquire(key) {

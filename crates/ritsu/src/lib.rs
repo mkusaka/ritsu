@@ -1,5 +1,6 @@
 //! Cooperative execution for thread-local futures with thread-safe notification.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use verus_async as state;
 
@@ -23,6 +24,7 @@ mod uring_state;
 use std::sync::atomic;
 pub mod channel;
 pub mod coop;
+pub mod fs;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
 pub mod primitives;

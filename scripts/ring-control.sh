@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .tools
+tmp=$(mktemp -d .tools/ring.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/src" "$tmp/proofs"
+cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
+cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
+sed 's/expected == received/expected != received/' crates/ritsu/src/ring_steps.rs > "$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Mismatched completion control rejected"

@@ -67,3 +67,23 @@ fn running_can_finish_or_be_lost_but_never_both() {
         assert!(!gate.start());
     });
 }
+
+include!("../../src/ring_steps.rs");
+macro_rules! items { ($($i:item)*) => { $($i)* }; }
+ring_steps!(items);
+#[test]
+fn completion_exclusively_reclaims_started_buffer() {
+    loom::model(|| {
+        let gate = Arc::new(Gate::new());
+        assert!(gate.start());
+        let observer = gate.clone();
+        let cancel = thread::spawn(move || observer.cancel());
+        let mut flight = Some(Box::new(17u8));
+        assert!(claim_completion(&mut flight, 1, 2).is_none());
+        let owned = claim_completion(&mut flight, 1, 1).unwrap();
+        assert!(gate.finish());
+        assert!(!cancel.join().unwrap());
+        assert!(claim_completion(&mut flight, 1, 1).is_none());
+        assert_eq!(*owned, 17);
+    });
+}

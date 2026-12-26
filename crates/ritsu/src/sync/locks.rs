@@ -25,7 +25,7 @@ struct State<T> {
     reserved: bool,
 }
 impl<T> State<T> {
-    #[inline]
+    #[inline(always)]
     fn select(&mut self) -> Option<Waker> {
         if self.queue.pending.is_empty() {
             self.reserved = false;
@@ -46,12 +46,14 @@ impl<T> Mutex<T> {
             reserved: false,
         }))
     }
+    #[inline(always)]
     pub fn lock(&self) -> Lock<'_, T> {
         Lock {
             lock: self,
             ticket: None,
         }
     }
+    #[inline(always)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let mut state = self.0.lock().unwrap();
         if state.reserved {
@@ -81,7 +83,7 @@ pub struct Lock<'a, T> {
 }
 impl<'a, T> Future for Lock<'a, T> {
     type Output = MutexGuard<'a, T>;
-    #[inline]
+    #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if this.ticket.is_none() {
@@ -123,12 +125,12 @@ impl<'a, T> Lock<'a, T> {
     }
 }
 impl<T> Drop for Lock<'_, T> {
-    #[inline]
+    #[inline(always)]
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let mut state = self.lock.0.lock().unwrap();
             let removed = state.queue.pending.remove(&id);
-            let wake = if removed.is_none() {
+            let wake = if crate::primitives::forward(removed.is_some()) {
                 state.select()
             } else {
                 None
@@ -158,10 +160,13 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     }
 }
 impl<T> Drop for MutexGuard<'_, T> {
-    #[inline]
+    #[inline(always)]
     fn drop(&mut self) {
         let mut state = self.lock.0.lock().unwrap();
         restore(&mut state.data, self.value.take().unwrap());
+        if state.queue.pending.is_empty() {
+            return;
+        }
         let wake = state.select();
         drop(state);
         if let Some(waker) = wake {
@@ -256,7 +261,7 @@ impl<T> Deref for RwLockReadGuard<'_, T> {
     }
 }
 impl<T> Drop for RwLockReadGuard<'_, T> {
-    #[inline]
+    #[inline(always)]
     fn drop(&mut self) {
         drop(self.value.take());
         self.lock.drained.notify_all();
@@ -280,7 +285,7 @@ impl<T> DerefMut for RwLockWriteGuard<'_, T> {
     }
 }
 impl<T> Drop for RwLockWriteGuard<'_, T> {
-    #[inline]
+    #[inline(always)]
     fn drop(&mut self) {
         restore(
             &mut *self.lock.data.lock().unwrap(),
@@ -309,7 +314,7 @@ impl BarrierWaitResult {
 }
 struct Arrival<'a>(&'a Barrier, u128);
 impl Drop for Arrival<'_> {
-    #[inline]
+    #[inline(always)]
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         if state.generation == self.1 {

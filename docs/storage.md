@@ -16,9 +16,12 @@ for immediate use in Ritsu workers. No normal library dependency was added.
 
 ### Reference counts
 
-An admission holds one reference. Acquire and clone run a checked Relaxed
-CAS loop. An existing reference or the arena lock protects acquisition.
-Every drop and retirement performs a checked AcqRel decrement. Only the
+An admission holds one reference. Each successful acquisition acquires a
+group reference under the arena lock with a checked Relaxed CAS loop.
+Lease clones share a group through Arc. Each group drop and retirement
+performs a checked AcqRel decrement. A scoped `with` callback owns a
+single stack claim, releases the lock before user code, and skips group
+allocation. Returning or unwinding releases the scoped claim. Only the
 thread observing one previous reference can recycle the index. A lease
 keeps its arena alive. Dropping the final arena releases non-retired
 values as well. Payload destructors execute outside the mutex. Keeping
@@ -59,8 +62,8 @@ ordering of the complete CAS loop is proved by Verus.
 
 ## Reproduction
 
-Run from the repository root. The two controls remove a claim or reuse
-a generation. CI must see the specific postconditions fail.
+Run from the repository root. The controls remove a claim, reuse a
+generation or issue reclamation rights on a nonfinal release. CI must see the specific postconditions fail.
 
 ```sh
 bash crates/verus-memory/check-controls.sh
@@ -72,7 +75,7 @@ cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin queue
 cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin storage
 ```
 
-The storage harness verified nine items and the queue harness seventeen
+The storage harness verified eleven items and the queue harness seventeen
 including imported FIFO items. Counts are not additive. Tests cover full
 returns, undelivered shutdown, cross-thread Send-only values, ZSTs,
 concurrent recycling, stale arena keys and delayed destruction. None of
@@ -107,11 +110,12 @@ do not give identical generation and retirement guarantees.
 
 | Operation | Ritsu | Standard control |
 | --- | ---: | ---: |
-| Ring enqueue and drain vs VecDeque | 82 (82–109) | 80 (80–83) |
-| Newest eligible steals and owner drain vs VecDeque | 180 (180–197) | 207 (205–244) |
-| Arena insert/remove vs HashMap | 378 (348–543) | 693 (663–2,403) |
-| Slab insert/acquire/retire vs Mutex<HashMap> with Arc | 1,737 (1,722–2,521) | 1,659 (1,649–1,799) |
-| Lease clone/drop vs Arc | 451 (433–472) | 136 (118–221) |
+| Ring enqueue and drain vs VecDeque | 82 (82–100) | 80 (79–80) |
+| Newest eligible steals and owner drain vs VecDeque | 181 (181–195) | 207 (205–276) |
+| Arena insert/remove vs HashMap | 353 (349–393) | 687 (669–738) |
+| Slab insert/acquire/retire vs Mutex<HashMap> with Arc | 2,092 (2,066–2,357) | 1,578 (1,526–1,771) |
+| Slab insert/with/retire vs same control | 1,840 (1,824–1,912) | 1,539 (1,524–1,555) |
+| Lease clone/drop vs Arc | 125 (123–137) | 124 (115–137) |
 
 The [original predicate-based scan](../perf/storage-before.csv) measured
 506 microseconds vs 227 for VecDeque at one movable job in four. The
@@ -122,5 +126,13 @@ to a reused index. [after_removal](../crates/verus-memory/proofs/admission.rs)
 ignores that link when the movable count reaches zero. There are no
 sequence numbers to wrap. Extra link fields increase bytes per entry.
 These figures exclude the worker mutex, executor dispatch and wake costs.
-The slab stays opt-in given the extra logical counts and arena ownership
-in the lease clone path.
+[Before grouping](../perf/storage-before-group.csv), lease clone/drop cost
+451 microseconds versus 136 for Arc. Sharing the group moved this cost
+to individual acquisitions. The all-unique acquisition case rose from
+1,737 to 2,092 microseconds. Use scoped claims for one-off reads and
+keep the slab opt-in. The [count verification](../crates/verus-memory/proofs/storage.rs)
+checks the production decision mapping the previous CAS count to an
+optional reclamation key. The composed witness covers retirement before
+or after the final group. It assumes the returned CAS count is correct,
+that each group executes its destructor once and that an authorized
+removal names the intended cell. It does not verify allocator internals.

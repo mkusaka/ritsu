@@ -42,3 +42,5 @@ tar -xzf "$archive" --strip-components=1 -C "$tmp/upstream"
     --export "$tmp/tla.vir" --compile --out-dir "$tmp" "$tmp/upstream/src/lib.rs"
 "$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
     --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/fifo.rs"
+"$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
+    --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/permit.rs"

@@ -15,10 +15,15 @@ case "${1:-all}" in
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
     ;;
+  miri)
+    cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
+    # Only the synthetic descriptor fixture needs access to /dev/null.
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
+    ;;
   compact)
     graph=$(cargo +stable tree --workspace --locked --all-features --edges normal --prefix none)
-    if grep -q '^async-task ' <<<"$graph"; then
-      echo 'Unexpected async-task runtime dependency' >&2
+    if [[ $(uname -s) == Linux ]] && grep -E '^(async-task|async-executor|async-channel|async-lock|async-io|concurrent-queue|event-listener|smol|tokio|tokio-uring) ' <<<"$graph"; then
+      echo 'Unexpected Linux runtime dependency' >&2
       exit 1
     fi
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
@@ -29,7 +34,7 @@ case "${1:-all}" in
     ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
-    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files
+    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
     cargo +stable test --locked -p ritsu --example soak
     cargo +stable build --locked -p ritsu --features uring --example soak
     RITSU_TICKET_STEALING=1 RITSU_SOAK_SECONDS=160 RITSU_REQUIRE_URING=1 timeout 250s target/debug/examples/soak
@@ -51,6 +56,9 @@ case "${1:-all}" in
     bash scripts/slot-control.sh
     bash scripts/e2e.sh
     bash scripts/buffer-control.sh
+    bash scripts/ring-control.sh
+    bash scripts/sync-control.sh
+    bash crates/verus-memory/check-controls.sh
     ;;
   proofs)
     for model in crates/*/proofs/*.rs; do
@@ -65,5 +73,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [fast|stable|compact|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [miri|fast|stable|compact|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
 esac

@@ -31,7 +31,8 @@ macro_rules! checked {
         }
     };
     (fn increment($n:ident:usize) -> Option<usize> $plus:block
-     fn decrement($m:ident:usize) -> Option<usize> $minus:block) => {
+     fn decrement($m:ident:usize) -> Option<usize> $minus:block
+     fn release_right<T>($prev:ident:usize,$key:ident:T) -> Option<T> $last:block) => {
         verus! {
             fn increment($n:usize) -> (out:Option<usize>)
                 ensures out.is_some() <==> 0 < $n < usize::MAX,
@@ -41,6 +42,9 @@ macro_rules! checked {
                 ensures out.is_some() <==> $m > 0,
                     out.is_some() ==> out.unwrap() + 1 == $m,
             $minus
+            fn release_right<T>($prev:usize,$key:T) -> (out:Option<T>)
+                ensures out == if $prev == 1 { Some($key) } else { None },
+            $last
         }
     };
 }
@@ -65,7 +69,8 @@ fn final_release<T>(count:usize, generation:u64, slot:&mut Option<T>) -> (out:Op
         count > 1 ==> out.is_none() && *final(slot) == *old(slot),
 {
     let n = decrement(count).unwrap();
-    if n == 0 {
+    if let Some(id) = release_right(count,generation) {
+        assert(n == 0 && id == generation);
         let invalid = increment(n);
         assert(invalid.is_none());
         let value = remove(slot);
@@ -75,6 +80,22 @@ fn final_release<T>(count:usize, generation:u64, slot:&mut Option<T>) -> (out:Op
         }
         value
     } else { None }
+}
+
+// A retirement races the final observer group. Exactly one release
+// transfers the original value, either before or after retirement.
+fn retire_with_observer<T>(value:T, generation:u64, observer_first:bool) -> (out:(Option<T>,Option<T>))
+    ensures
+        observer_first ==> out == (None::<T>, Some(value)),
+        !observer_first ==> out == (Some(value), None::<T>),
+{
+    let mut slot = Some(value);
+    let active = increment(1).unwrap();
+    let first = final_release(active,generation,&mut slot);
+    let remaining = decrement(active).unwrap();
+    let last = final_release(remaining,generation,&mut slot);
+    assert(slot.is_none());
+    if observer_first { (first,last) } else { (last,first) }
 }
 }
 fn main() {}

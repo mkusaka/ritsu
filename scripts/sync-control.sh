@@ -6,13 +6,15 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 mkdir -p .tools
 tmp=$(mktemp -d .tools/sync.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/src/sync" "$tmp/proofs"
-cp crates/ritsu/proofs/{channel,locks}.rs "$tmp/proofs/"
+mkdir -p "$tmp/src/sync" "$tmp/src/primitives" "$tmp/proofs"
+cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
 sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
-for name in channel locks; do
+sed 's/!removed/removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
+for name in channel locks wait_queue; do
     case "$name" in
       channel) condition='final($q)@.len() <= $n' ;;
+      wait_queue) condition='out == !$removed' ;;
       locks) condition='out <==> $r == 1' ;;
     esac
     if "$verus" "$tmp/proofs/$name.rs" >"$tmp/log" 2>&1; then

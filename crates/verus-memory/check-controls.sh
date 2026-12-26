@@ -24,3 +24,16 @@ for model in box_queue storage; do
     fi
     echo "Negative control passed for $model: $expected"
 done
+
+# Isolate the count mutation so an earlier generation failure cannot mask it.
+cp crates/verus-memory/src/storage_steps.rs "$tmp/src/"
+sed -i 's/previous == 1/previous == 2/' "$tmp/src/count_steps.rs"
+if "$verus" "$tmp/proofs/storage.rs" >"$tmp/log" 2>&1; then
+    echo 'Early reclamation was accepted' >&2
+    exit 1
+fi
+if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'out == if $prev == 1' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: early final-release right rejected.'

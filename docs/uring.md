@@ -2,7 +2,7 @@
 
 Enable `ritsu`'s optional `uring` feature on Linux. The default TCP and
 datagram reactor remains independent. Ritsu schedules the application and
-routes owned requests to one dedicated tokio-uring 0.5 driver thread.
+routes owned requests to one dedicated io-uring driver thread.
 The calling thread needs no Tokio runtime. There is no implicit blocking
 fallback. An application can use `blocking::Pool` if setup is unavailable.
 
@@ -23,8 +23,7 @@ fn read_prefix(file: File) -> io::Result<Vec<u8>> {
 
 ## Admission and ownership
 
-- Configure 1 through 256 slots. A short-lived setup probe checks kernel
-  permission before constructing the reactor. The running thread owns one
+- Configure 1 through 256 slots. Setup returns kernel errors directly. The running thread owns one
   ring. A cloned `Handle` can submit from any application thread.
 - A permit covers both queued and executing requests. Admission never waits
   for a free slot. Rejection returns the original file and buffer with
@@ -41,9 +40,9 @@ fn read_prefix(file: File) -> io::Result<Vec<u8>> {
   and return Interrupted with the unchanged vector. A failed cancel means
   the request was previously cancelled, started, finished or lost. Dropping an
   Operation makes the same attempt and abandons the reply. No operation
-  requests kernel cancellation. The worker awaits completion and close even
+  requests kernel cancellation. The worker drains the completion even
   if the receiver disappears. In particular a write can still take effect.
-- The inner result reports the byte count or the operation or close error.
+- The inner result reports the byte count or operation error. File drop does not report close errors.
   A read may leave bytes beyond its returned count unchanged. The outer
   error reports driver loss, in which case ownership of the buffer cannot
   be recovered. Driver shutdown closes admission for all handles, drains
@@ -69,8 +68,7 @@ dispatch, admission limits, returned resources, invalid arguments and loss
 of the completion sender without needing kernel support.
 
 The gate tracks dispatch, cancellation, completion and loss of the reply owner.
-File descriptors, channel internals, the semaphore, tokio-uring, its buffer
-contracts, the kernel and eventual completion remain trust boundaries.
+File descriptors, channel internals, the semaphore, the io-uring crate, the kernel and eventual completion remain trust boundaries.
 
 ## Gate and concurrent file test
 
@@ -96,3 +94,22 @@ on alternating requests. It joins the driver before observing any response.
 It checks vector identity, cancellation outcomes, resulting bytes, and
 admission rejection through a surviving producer. The test accepts either
 race winner for each attempted cancellation.
+
+## Kernel ownership boundary
+
+The sole unsafe SQ push in owner.rs publishes one initialized Vec range per
+file operation. No SQPOLL, linked operations, multishot or skipped completions
+are enabled. The thread retains each descriptor and allocation in ManuallyDrop
+until a matching final CQE. It reuses indices only after draining the batch.
+An interrupted enter preserves the outstanding set. On fatal loss or unwind
+the driver deliberately leaks unresolved descriptors and bytes (up to the
+batch capacity per failed driver, with no aggregate byte limit). This avoids
+reusing memory that may still be visible to the kernel. Do not retry an
+ambiguous write automatically. One slow operation can delay the next batch.
+
+Verus checks the shared slot take and composes dispatch, rejected cancellation,
+wrong token, successful take and duplicate rejection. The mutation test
+inverts token matching. Loom covers cancellation races. Miri exercises
+synthetic reordered completions, not kernel submission. The raw pointer
+contract, kernel completion guarantee, batch loop and eventual delivery
+remain outside the proof.
