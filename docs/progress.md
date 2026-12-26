@@ -106,3 +106,13 @@ See [follow-ups](follow-ups.md) for open work.
 The verified predicates do not certify the kernel, tokio-uring, synchronization
 primitives or eventual executor service. [Open work](follow-ups.md) includes
 bounded scheduling latency and proving the remaining refinement steps.
+
+## 2026-12-26 — Roadmap revision
+
+The [seven-phase roadmap](plan.md) supersedes the original implementation
+sequence. The first acceptance path links one-shot publication to a remote
+wake, local poll, join and cleanup on the existing executor. Primitives,
+memory, runtime and native I/O have independent work tracks. Lock-free
+adoption and a single-allocation cold path are experiments with explicit
+acceptance criteria. The existing [storage measurements](performance.md)
+include batch and executor costs. This revision changes planning only.
