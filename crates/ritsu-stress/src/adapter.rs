@@ -3,9 +3,12 @@
 
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::oneshot;
-use ritsu::runtime::{ExperimentalBackend as Backend, RemoteTask, SpawnErrorKind, Spawner};
+use ritsu::runtime::{
+    ExperimentalBackend as Backend, JoinError, RemoteTask, RuntimeBuilder, SpawnError,
+    SpawnErrorKind, Spawner,
+};
 use ritsu::{io::IoDriver, LocalExecutor, Runtime};
-use std::{future::Future, io};
+use std::{any::Any, future::Future, io};
 
 /// A constructor of [`Runtime`] with a name for reports.
 pub type Constructor = (&'static str, fn(usize, usize) -> io::Result<Runtime>);
@@ -27,42 +30,62 @@ pub fn local_executor() -> LocalExecutor {
     executor
 }
 
-fn mutex(workers: usize, capacity: usize, stealing: bool) -> io::Result<Runtime> {
-    Runtime::builder()
+/// Start workers with one option changed. A new option needs one more entry
+/// in [`CONSTRUCTORS`]. The driver applies to all of them.
+fn start(
+    workers: usize,
+    capacity: usize,
+    option: impl FnOnce(RuntimeBuilder) -> RuntimeBuilder,
+) -> io::Result<Runtime> {
+    let builder = Runtime::builder()
         .workers(workers)
         .capacity(capacity)
-        .work_stealing(stealing)
-        .io_driver(driver())
-        .build()
-}
-
-fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
-    let runtime = Runtime::builder()
-        .workers(workers)
-        .capacity(capacity)
-        .work_stealing(true)
-        .experimental_backend(backend)
-        .max_embedded_size(limit)
-        .io_driver(driver())
-        .build()?;
+        .io_driver(driver());
+    let runtime = option(builder).build()?;
     let polling = driver() == IoDriver::Worker;
     assert_eq!(runtime.polling_workers() == workers, polling);
     Ok(runtime)
 }
 
+fn embedded(builder: RuntimeBuilder, limit: usize) -> RuntimeBuilder {
+    builder
+        .work_stealing(true)
+        .experimental_backend(Backend::Embedded)
+        .max_embedded_size(limit)
+}
+
 /// Every worker backend. The embedded one appears with a limit that embeds
 /// nothing, some and all of the tasks in these suites.
 pub const CONSTRUCTORS: &[Constructor] = &[
-    ("new", |w, c| mutex(w, c, false)),
-    ("work_stealing", |w, c| mutex(w, c, true)),
-    ("ticket", |w, c| start(w, c, Backend::Ticket, 0)),
-    ("inline", |w, c| start(w, c, Backend::Inline, 0)),
-    ("atomic", |w, c| start(w, c, Backend::Atomic, 0)),
-    ("atomic_slots", |w, c| start(w, c, Backend::AtomicSlots, 0)),
-    ("embedded(0)", |w, c| start(w, c, Backend::Embedded, 0)),
-    ("embedded(256)", |w, c| start(w, c, Backend::Embedded, 256)),
+    ("new", |w, c| start(w, c, |b| b)),
+    ("work_stealing", |w, c| {
+        start(w, c, |b| b.work_stealing(true))
+    }),
+    ("ticket", |w, c| {
+        start(w, c, |b| {
+            b.work_stealing(true).experimental_backend(Backend::Ticket)
+        })
+    }),
+    ("inline", |w, c| {
+        start(w, c, |b| {
+            b.work_stealing(true).experimental_backend(Backend::Inline)
+        })
+    }),
+    ("atomic", |w, c| {
+        start(w, c, |b| {
+            b.work_stealing(true).experimental_backend(Backend::Atomic)
+        })
+    }),
+    ("atomic_slots", |w, c| {
+        start(w, c, |b| {
+            b.work_stealing(true)
+                .experimental_backend(Backend::AtomicSlots)
+        })
+    }),
+    ("embedded(0)", |w, c| start(w, c, |b| embedded(b, 0))),
+    ("embedded(256)", |w, c| start(w, c, |b| embedded(b, 256))),
     ("embedded(max)", |w, c| {
-        start(w, c, Backend::Embedded, usize::MAX)
+        start(w, c, |b| embedded(b, usize::MAX))
     }),
 ];
 
@@ -76,11 +99,22 @@ pub enum Refused {
     InvalidWorker,
 }
 
-/// How a task ended. Panics and cancellation are not distinguished yet.
-#[derive(Debug, PartialEq, Eq)]
+/// How a task ended.
+#[derive(Debug)]
 pub enum Outcome<T> {
     Done(T),
-    Stopped,
+    Cancelled,
+    Panicked(Box<dyn Any + Send>),
+}
+impl<T> Outcome<T> {
+    /// The value of a task that has no reason to fail.
+    pub fn expect(self, message: &str) -> T {
+        match self {
+            Self::Done(value) => value,
+            Self::Cancelled => panic!("{message}: the task was cancelled"),
+            Self::Panicked(payload) => std::panic::resume_unwind(payload),
+        }
+    }
 }
 
 /// Where to place a task.
@@ -96,12 +130,30 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    try_spawn(spawner, place, future).map_err(|(reason, _)| reason)
+}
+
+/// Like [`spawn`], but a refusal returns the future.
+pub fn try_spawn<F>(
+    spawner: &Spawner,
+    place: Place,
+    future: F,
+) -> Result<Handle<F::Output>, (Refused, F)>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
     let result = match place {
         Place::Any => spawner.spawn(future),
         Place::On(worker) => spawner.spawn_on(worker, future),
         Place::Prefer(worker) => spawner.spawn_preferred(worker, future),
     };
-    result.map_err(|error| refused(error.kind()))
+    result.map_err(rejected_future)
+}
+
+/// Split a spawn error of any endpoint.
+pub fn rejected_future<F>(error: SpawnError<F>) -> (Refused, F) {
+    (refused(error.kind()), error.into_inner())
 }
 
 pub fn refused(kind: SpawnErrorKind) -> Refused {
@@ -112,16 +164,32 @@ pub fn refused(kind: SpawnErrorKind) -> Refused {
     }
 }
 
-pub fn outcome<T, E>(result: Result<T, E>) -> Outcome<T> {
-    result.map_or(Outcome::Stopped, Outcome::Done)
+pub fn outcome<T>(result: Result<T, JoinError>) -> Outcome<T> {
+    match result {
+        Ok(value) => Outcome::Done(value),
+        Err(error) => {
+            assert_ne!(error.is_panic(), error.is_cancelled());
+            let panicked = error.is_panic();
+            match error.try_into_panic() {
+                Ok(payload) => {
+                    assert!(panicked);
+                    Outcome::Panicked(payload)
+                }
+                Err(error) => {
+                    assert!(!panicked && error.is_cancelled());
+                    Outcome::Cancelled
+                }
+            }
+        }
+    }
 }
 
 pub async fn join<T: Send + 'static>(handle: Handle<T>) -> Outcome<T> {
     outcome(handle.await)
 }
 
-/// Spawn and retry while the workers are full. The future is built again for
-/// each attempt, because a refused spawn drops it.
+/// Spawn and retry while the workers are full, without `spawn_wait`. The
+/// future is built again for each attempt.
 pub async fn admit<F>(spawner: &Spawner, mut make: impl FnMut() -> F) -> Handle<F::Output>
 where
     F: Future + Send + 'static,

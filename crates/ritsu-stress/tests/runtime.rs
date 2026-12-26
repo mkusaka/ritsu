@@ -4,13 +4,14 @@
 use ritsu::runtime::{AbortHandle, Spawner};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{
-    admit, join, outcome, spawn, Handle, Outcome, Place, Refused, CONSTRUCTORS,
+    admit, join, outcome, rejected_future, spawn, try_spawn, Handle, Outcome, Place, Refused,
+    CONSTRUCTORS,
 };
 use ritsu_stress::chaos::{block_on, cut, maybe, pause, until};
-use ritsu_stress::harness::{inject, lock, Injected, Tracer};
+use ritsu_stress::harness::{inject, inject_token, lock, Injected, Tracer};
 use ritsu_stress::{note, stress, Ledger, Rng, Token};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::{poll_fn, Future},
     panic::{catch_unwind, AssertUnwindSafe},
     pin::Pin,
@@ -83,19 +84,28 @@ struct Site {
     ledger: Ledger,
     wakers: Arc<Mutex<Vec<Waker>>>,
     outside: std::sync::mpsc::Sender<ritsu::oneshot::Sender<()>>,
+    /// Results of jobs that were polled, and of those that got to the end.
+    begun: Arc<Mutex<BTreeSet<usize>>>,
+    ended: Arc<Mutex<BTreeSet<usize>>>,
+    /// Detached jobs that nobody stops.
+    detached: Arc<Mutex<Vec<Expect>>>,
 }
 
 type Job = Pin<Box<dyn Future<Output = Cargo> + Send>>;
 
-fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo) -> Job {
+/// `boom` is the payload of a planned panic.
+fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo, boom: Option<Token>) -> Job {
     Box::pin(async move {
+        let id = result.token.id;
+        lock(&site.begun).insert(id);
         match plan {
             Plan::Return => {}
             Plan::Yield(times) => pause(times).await,
             Plan::Forever => std::future::pending().await,
             Plan::Panic(times) => {
                 pause(times).await;
-                inject();
+                lock(&site.ended).insert(id);
+                inject_token(boom.expect("a planned panic has a payload"));
             }
             Plan::Nested(depth) => {
                 let cargo = Cargo::new(&site.ledger, false);
@@ -106,12 +116,13 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo) -> Job {
                 };
                 let answer = Cargo::new(&site.ledger, false);
                 let id = answer.token.id;
-                let child = job(site.clone(), inner, cargo, answer);
+                let child = job(site.clone(), inner, cargo, answer, None);
                 if let Ok(child) = spawn(&site.spawner, Place::Any, child) {
                     match join(child).await {
                         Outcome::Done(answer) => assert_eq!(answer.token.id, id),
                         // Only a shutdown stops this child.
-                        Outcome::Stopped => std::future::pending().await,
+                        Outcome::Cancelled => std::future::pending().await,
+                        Outcome::Panicked(payload) => std::panic::resume_unwind(payload),
                     }
                 }
             }
@@ -138,79 +149,119 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo) -> Job {
         }
         // If the destructor of a local panics after the result was moved into
         // the return slot, rustc leaks the result. Drop the cargo first.
+        lock(&site.ended).insert(id);
         drop(cargo);
         result
     })
 }
 
-/// An accepted task and what the test knows about it.
-struct Started {
-    handle: Handle<Cargo>,
+/// What the test knows about a job.
+#[derive(Clone, Copy, Debug)]
+struct Expect {
     plan: Plan,
     hostile: bool,
+    hostile_result: bool,
     cargo: usize,
     result: usize,
+    boom: Option<usize>,
     aborted: bool,
 }
-impl Started {
-    /// Check the outcome. `closing` is true if a shutdown may have stopped it.
-    fn finish(self, closing: bool) {
-        let must_stop = self.hostile || !self.plan.ends() || matches!(self.plan, Plan::Panic(_));
-        match block_on(join(self.handle)) {
+impl Expect {
+    /// Build a job together with its description.
+    fn job(site: &Site, plan: Plan, hostile: bool, hostile_result: bool) -> (Self, Job) {
+        let cargo = Cargo::new(&site.ledger, hostile);
+        let result = Cargo::new(&site.ledger, hostile_result);
+        let boom = matches!(plan, Plan::Panic(_)).then(|| site.ledger.token());
+        let expect = Self {
+            plan,
+            hostile,
+            hostile_result,
+            cargo: cargo.token.id,
+            result: result.token.id,
+            boom: boom.as_ref().map(|token| token.id),
+            aborted: false,
+        };
+        (expect, job(site.clone(), plan, cargo, result, boom))
+    }
+    /// Check an outcome. `closing` is true if a shutdown may have stopped it.
+    fn judge(&self, outcome: Outcome<Cargo>, closing: bool) {
+        let stopped = self.aborted || closing;
+        match outcome {
             Outcome::Done(value) => {
                 assert_eq!(value.token.id, self.result, "a result of another task");
                 value.discard();
-                assert!(!must_stop, "{:?} cannot succeed", self.plan);
+                let may_succeed = !self.hostile && self.boom.is_none() && self.plan.ends();
+                assert!(may_succeed, "{self:?} cannot succeed");
             }
-            Outcome::Stopped => {
-                assert!(
-                    must_stop || self.aborted || closing,
-                    "the result of {:?} was lost",
-                    self.plan
-                );
+            Outcome::Cancelled => {
+                assert!(stopped, "{self:?} was cancelled by nobody");
+                let quiet = !self.hostile && !self.hostile_result;
+                assert!(quiet, "a panicking destructor of {self:?} was not reported");
             }
+            Outcome::Panicked(payload) => match payload.downcast::<Injected>() {
+                // An assertion inside the job.
+                Err(payload) => std::panic::resume_unwind(payload),
+                Ok(injected) => match injected.0 {
+                    Some(token) => assert_eq!(Some(token.id), self.boom, "another payload"),
+                    None => {
+                        let thrown = self.hostile || self.hostile_result && stopped;
+                        assert!(thrown, "{self:?} has no panicking destructor");
+                    }
+                },
+            },
         }
     }
 }
 
+struct Started {
+    handle: Handle<Cargo>,
+    expect: Expect,
+    compact: bool,
+}
+impl Started {
+    fn finish(self, closing: bool) {
+        self.expect.judge(block_on(join(self.handle)), closing);
+    }
+    fn abort(&mut self) {
+        self.handle.abort();
+        self.expect.aborted = true;
+    }
+}
+
+fn address(job: &Job) -> *const () {
+    std::ptr::from_ref(&**job).cast()
+}
+
+/// A refused job comes back unchanged and was never polled.
+fn check_refusal(site: &Site, expect: &Expect, before: *const (), job: Job) {
+    assert_eq!(address(&job), before, "another future came back");
+    assert!(!lock(&site.begun).contains(&expect.result), "polled");
+    assert!(!site.ledger.dropped(expect.cargo) && !site.ledger.dropped(expect.result));
+    let quiet = catch_unwind(AssertUnwindSafe(|| drop(job))).is_ok();
+    assert_eq!(quiet, !expect.hostile && !expect.hostile_result);
+    assert!(site.ledger.dropped(expect.cargo) && site.ledger.dropped(expect.result));
+}
+
 /// None if the task was refused.
 fn launch(site: &Site, rng: &mut Rng, workers: usize, closing: bool) -> Option<Started> {
-    let plan = Plan::random(rng);
-    let hostile = rng.chance(10);
     // An abandoned result that panics must not disturb anyone.
-    let cargo = Cargo::new(&site.ledger, hostile);
-    let result = Cargo::new(&site.ledger, rng.chance(10));
-    let ids = (cargo.token.id, result.token.id);
-    let hostile_result = result.hostile;
+    let (expect, job) = Expect::job(site, Plan::random(rng), rng.chance(10), rng.chance(10));
     let place = match rng.below(4) {
         0 => Place::On(rng.below(workers)),
         1 => Place::Prefer(rng.below(workers)),
         _ => Place::Any,
     };
-    let future = job(site.clone(), plan, cargo, result);
-    note(|| {
-        format!("spawn {plan:?} at {place:?}, hostile {hostile} {hostile_result}, tokens {ids:?}")
-    });
-    // A refused hostile future panics here, on the caller.
-    let result = catch_unwind(AssertUnwindSafe(|| spawn(&site.spawner, place, future)));
-    match result {
-        Ok(Ok(handle)) => Some(Started {
+    note(|| format!("spawn at {place:?}: {expect:?}"));
+    let before = address(&job);
+    match try_spawn(&site.spawner, place, job) {
+        Ok(handle) => Some(Started {
             handle,
-            plan,
-            hostile,
-            cargo: ids.0,
-            result: ids.1,
-            aborted: false,
+            expect,
+            compact: false,
         }),
-        Ok(Err(refused)) => {
+        Err((refused, job)) => {
             assert!(refused == Refused::Full || closing && refused == Refused::Closed);
-            assert!(site.ledger.dropped(ids.0) && site.ledger.dropped(ids.1));
-            None
-        }
-        Err(payload) => {
-            assert!(hostile || hostile_result, "spawn panicked");
-            assert!(payload.is::<Injected>(), "spawn panicked");
-            assert!(site.ledger.dropped(ids.0) && site.ledger.dropped(ids.1));
+            check_refusal(site, &expect, before, job);
             None
         }
     }
@@ -219,7 +270,7 @@ fn launch(site: &Site, rng: &mut Rng, workers: usize, closing: bool) -> Option<S
 /// Spawn, abort, join and forget tasks at random. Return the unfinished ones.
 fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool) -> Vec<Started> {
     let mut tasks: Vec<Started> = Vec::new();
-    let mut rights: Vec<AbortHandle> = Vec::new();
+    let mut rights: Vec<(usize, AbortHandle)> = Vec::new();
     for _ in 0..steps {
         if rng.chance(55) || tasks.is_empty() {
             tasks.extend(launch(site, rng, workers, closing));
@@ -228,51 +279,63 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
         let index = rng.below(tasks.len());
         match rng.below(9) {
             0 | 1 => {
-                note(|| format!("abort {}", tasks[index].result));
-                tasks[index].handle.abort();
-                tasks[index].aborted = true;
+                note(|| format!("abort {}", tasks[index].expect.result));
+                tasks[index].abort();
             }
-            2 => rights.push(tasks[index].handle.abort_handle()),
-            3 => rights.push(tasks[index].handle.compact_abort_handle()),
+            2 | 3 => {
+                let task = &mut tasks[index];
+                let right = if rng.chance(50) {
+                    task.handle.abort_handle()
+                } else {
+                    task.compact = true;
+                    task.handle.compact_abort_handle()
+                };
+                rights.push((task.expect.result, right));
+            }
             4 if !rights.is_empty() => {
-                // The rights are not tracked by task, so all may be stopped.
-                note(|| "use a separate abort right".into());
-                rights.swap_remove(rng.below(rights.len())).abort();
-                tasks.iter_mut().for_each(|task| task.aborted = true);
+                let (id, right) = rights.swap_remove(rng.below(rights.len()));
+                note(|| format!("use a separate abort right of {id}"));
+                lock(&site.detached).retain(|expect| expect.result != id);
+                let mut task = tasks.iter_mut().find(|task| task.expect.result == id);
+                if let Some(task) = &mut task {
+                    task.expect.aborted = true;
+                }
+                right.abort();
             }
             5 => {
-                note(|| format!("drop handle {}", tasks[index].result));
-                drop(tasks.swap_remove(index));
+                let task = tasks.swap_remove(index);
+                // See `compact_abort_handle_survives_detach` for the exception.
+                let stoppable = task.expect.plan.ends() || !task.compact;
+                let detach = stoppable && rng.chance(60);
+                note(|| format!("release {}, detach {detach}", task.expect.result));
+                if !detach {
+                    drop(task);
+                } else if task.expect.plan.ends() {
+                    if !task.expect.aborted {
+                        lock(&site.detached).push(task.expect);
+                    }
+                    task.handle.detach();
+                } else {
+                    // Only this right can stop it now.
+                    let right = task.handle.abort_handle();
+                    task.handle.detach();
+                    right.abort();
+                }
             }
             6 => {
                 // Give up waiting, then use the same handle again later.
-                let handle = &mut tasks[index].handle;
                 let polls = rng.below(3);
-                if let Some(result) = block_on(cut(handle, polls)) {
+                if let Some(result) = block_on(cut(&mut tasks[index].handle, polls)) {
                     let task = tasks.swap_remove(index);
-                    let result = outcome(result);
-                    let stopped = matches!(result, Outcome::Stopped);
-                    if let Outcome::Done(value) = result {
-                        value.discard();
-                    }
-                    assert!(
-                        !stopped
-                            || task.aborted
-                            || task.hostile
-                            || closing
-                            || matches!(task.plan, Plan::Panic(_)),
-                        "the result of {:?} was lost",
-                        task.plan
-                    );
+                    task.expect.judge(outcome(result), closing);
                 }
             }
             _ => {
                 let mut task = tasks.swap_remove(index);
-                if !task.plan.ends() {
-                    task.handle.abort();
-                    task.aborted = true;
+                if !task.expect.plan.ends() {
+                    task.abort();
                 }
-                note(|| format!("join {}", task.result));
+                note(|| format!("join {}", task.expect.result));
                 task.finish(closing);
             }
         }
@@ -309,7 +372,7 @@ fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
     assert_eq!(invalid.err(), Some(Refused::InvalidWorker));
     gate.set();
     for task in tasks {
-        assert_eq!(block_on(join(task)), Outcome::Done(()));
+        block_on(join(task)).expect("a probe failed");
     }
 }
 
@@ -332,6 +395,9 @@ fn each_backend(rng: &mut Rng, case: impl Fn(&mut Rng, Runtime, &Site, usize, us
             ledger: Ledger::new(),
             wakers: Arc::default(),
             outside,
+            begun: Arc::default(),
+            ended: Arc::default(),
+            detached: Arc::default(),
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             case(&mut rng, runtime, &site, workers, capacity)
@@ -361,16 +427,24 @@ fn churn_returns_capacity() {
                     scope.spawn(move || {
                         tracer.enter();
                         for mut task in churn(site, &mut rng, workers, steps, false) {
-                            if !task.plan.ends() {
-                                task.handle.abort();
-                                task.aborted = true;
+                            if !task.expect.plan.ends() {
+                                task.abort();
                             }
                             task.finish(false);
                         }
                     });
                 }
             });
+            note(|| "check the capacity".into());
             check_capacity(&site.spawner, workers, capacity);
+            // All slots were free, so every detached job has ended.
+            for expect in lock(&site.detached).drain(..) {
+                let ended = lock(&site.ended).contains(&expect.result);
+                assert!(ended, "detached {expect:?} did not run to its end");
+                note(|| format!("wait for the output of {}", expect.result));
+                until(|| site.ledger.dropped(expect.result));
+                until(|| expect.boom.is_none_or(|id| site.ledger.dropped(id)));
+            }
             runtime.shutdown();
         });
     });
@@ -407,9 +481,9 @@ fn shutdown_with_live_tasks() {
             assert_eq!(refused.err(), Some(Refused::Closed));
             for task in &tasks {
                 assert!(
-                    site.ledger.dropped(task.cargo),
+                    site.ledger.dropped(task.expect.cargo),
                     "{:?} survived the shutdown",
-                    task.plan
+                    task.expect
                 );
             }
             for task in tasks {
@@ -467,58 +541,46 @@ fn collections_keep_every_result() {
                     Plan::Forever => Plan::Yield(3),
                     plan => plan,
                 };
-                let panics = matches!(plan, Plan::Panic(_));
-                let result = Cargo::new(&site.ledger, rng.chance(10));
-                let id = result.token.id;
-                let cargo = Cargo::new(&site.ledger, false);
-                let mut future = Some(job(site.clone(), plan, cargo, result));
-                if action > 4 {
-                    // Not spawned in this round.
-                    guarded(|| future = None);
-                }
                 match action {
-                    0..=2 => {
-                        // A refused future comes back. Drop it inside the guard.
-                        if let Some(Some(key)) = guarded(|| set.spawn(future.take().unwrap()).ok())
-                        {
-                            let abort = rng.chance(20);
-                            if abort {
-                                set.abort_handle(key).unwrap().abort();
+                    0..=4 => {
+                        let (mut expect, job) =
+                            Expect::job(site, plan, rng.chance(10), rng.chance(10));
+                        let before = address(&job);
+                        let refused = if action < 3 {
+                            match set.spawn(job) {
+                                Ok(key) => {
+                                    if rng.chance(20) {
+                                        set.abort_handle(key).unwrap().abort();
+                                        expect.aborted = true;
+                                    }
+                                    expected.insert(key, expect);
+                                    continue;
+                                }
+                                Err(error) => rejected_future(error),
                             }
-                            expected.insert(key, (id, panics || abort));
-                        }
-                    }
-                    3 | 4 => {
-                        if let Some(Some(())) = guarded(|| group.spawn(future.take().unwrap()).ok())
-                        {
-                            order.push_back((id, panics));
-                        }
+                        } else {
+                            match group.spawn(job) {
+                                Ok(()) => {
+                                    order.push_back(expect);
+                                    continue;
+                                }
+                                Err(error) => rejected_future(error),
+                            }
+                        };
+                        assert_eq!(refused.0, Refused::Full);
+                        check_refusal(site, &expect, before, refused.1);
                     }
                     5 | 6 => {
-                        let Some(Some((key, result))) = block_on(maybe(rng, set.join_next()))
-                        else {
-                            continue;
-                        };
-                        let (id, may_stop) = expected.remove(&key).expect("an unknown key");
-                        match outcome(result) {
-                            Outcome::Done(value) => {
-                                assert_eq!(value.token.id, id);
-                                value.discard();
-                            }
-                            Outcome::Stopped => assert!(may_stop, "a set result was lost"),
+                        let next = block_on(maybe(rng, set.join_next()));
+                        if let Some(Some((key, result))) = next {
+                            let expect = expected.remove(&key).expect("an unknown key");
+                            expect.judge(outcome(result), false);
                         }
                     }
                     _ => {
-                        let Some(Some(result)) = block_on(maybe(rng, group.join_next())) else {
-                            continue;
-                        };
-                        let (id, may_stop) = order.pop_front().expect("an unknown child");
-                        match outcome(result) {
-                            Outcome::Done(value) => {
-                                assert_eq!(value.token.id, id, "group order");
-                                value.discard();
-                            }
-                            Outcome::Stopped => assert!(may_stop, "a group result was lost"),
+                        if let Some(Some(result)) = block_on(maybe(rng, group.join_next())) {
+                            let expect = order.pop_front().expect("an unknown child");
+                            expect.judge(outcome(result), false);
                         }
                     }
                 }
@@ -526,19 +588,14 @@ fn collections_keep_every_result() {
             }
             if rng.chance(50) {
                 while let Some((key, result)) = block_on(set.join_next()) {
-                    let (_, may_stop) = expected.remove(&key).expect("an unknown key");
-                    match outcome(result) {
-                        Outcome::Done(value) => value.discard(),
-                        Outcome::Stopped => assert!(may_stop, "a set result was lost"),
-                    }
+                    let expect = expected.remove(&key).expect("an unknown key");
+                    expect.judge(outcome(result), false);
                 }
                 assert!(expected.is_empty(), "the set forgot tasks");
                 let results = block_on(group.join_all());
                 assert_eq!(results.len(), order.len());
-                for result in results {
-                    if let Outcome::Done(value) = outcome(result) {
-                        value.discard();
-                    }
+                for (expect, result) in order.iter().zip(results) {
+                    expect.judge(outcome(result), false);
                 }
             } else {
                 drop((set, group));
@@ -589,14 +646,11 @@ fn busy_workers_serve_everyone() {
                     task.is_some()
                 });
                 let _ = tx.send(());
-                match block_on(join(task.unwrap())) {
-                    Outcome::Done(_) => {}
-                    Outcome::Stopped => panic!("a task was lost"),
-                }
+                block_on(join(task.unwrap())).expect("a task was lost");
                 if rng.chance(30) && !spinners.is_empty() {
                     let spinner = spinners.swap_remove(rng.below(spinners.len()));
                     spinner.abort();
-                    assert_eq!(block_on(join(spinner)), Outcome::Stopped);
+                    assert!(matches!(block_on(join(spinner)), Outcome::Cancelled));
                 }
             }
             if rng.chance(50) {
@@ -606,15 +660,6 @@ fn busy_workers_serve_everyone() {
             runtime.shutdown();
         });
     });
-}
-
-/// Run a spawn that may drop a refused hostile future, which panics here.
-fn guarded<T>(spawn: impl FnOnce() -> T) -> Option<T> {
-    match catch_unwind(AssertUnwindSafe(spawn)) {
-        Ok(value) => Some(value),
-        Err(payload) if payload.is::<Injected>() => None,
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
 }
 
 /// Producers and consumers of tasks on different runtimes keep waking each
@@ -639,10 +684,8 @@ fn cross_runtime_ping_pong() {
                         async move {
                             let mut sum = 0;
                             for value in 0..rounds {
-                                match join(admit(&b, move || async move { value }).await).await {
-                                    Outcome::Done(value) => sum += value,
-                                    Outcome::Stopped => panic!("a child was lost"),
-                                }
+                                let child = admit(&b, move || async move { value }).await;
+                                sum += join(child).await.expect("a child was lost");
                             }
                             sum
                         }
@@ -653,10 +696,7 @@ fn cross_runtime_ping_pong() {
             let mut total = 0;
             let count = tasks.len();
             for task in tasks {
-                match join(task).await {
-                    Outcome::Done(sum) => total += sum,
-                    Outcome::Stopped => panic!("a parent was lost"),
-                }
+                total += join(task).await.expect("a parent was lost");
             }
             total / count
         });
@@ -664,4 +704,34 @@ fn cross_runtime_ping_pong() {
         left.shutdown();
         right.shutdown();
     });
+}
+
+/// `RemoteTask::detach` documents that an existing abort handle can still
+/// cancel the task. One from `compact_abort_handle` cannot.
+#[test]
+#[ignore = "bug: detach disconnects compact abort handles"]
+fn compact_abort_handle_survives_detach() {
+    for &(name, make) in CONSTRUCTORS {
+        let runtime = make(1, 1).unwrap();
+        let ledger = Ledger::new();
+        let token = ledger.token();
+        let mut task = runtime
+            .spawn(async move {
+                let _token = token;
+                std::future::pending::<()>().await;
+            })
+            .unwrap();
+        let right = task.compact_abort_handle();
+        task.detach();
+        right.abort();
+        for _ in 0..2000 {
+            if ledger.dropped(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stopped = ledger.dropped(0);
+        runtime.shutdown();
+        assert!(stopped, "the abort had no effect on Runtime::{name}");
+    }
 }

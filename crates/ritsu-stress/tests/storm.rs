@@ -5,7 +5,7 @@ use ritsu::channel::{self, broadcast, priority, rendezvous, spsc, watch};
 use ritsu::primitives::{Notify, Semaphore};
 use ritsu::sync::{Barrier, CancellationToken, Condvar, Mutex, OnceCell, Phaser, RwLock};
 use ritsu::Runtime;
-use ritsu_stress::adapter::{admit, join, Handle, Outcome, CONSTRUCTORS};
+use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, pause};
 use ritsu_stress::harness::lock;
 use ritsu_stress::{note, stress, Probe, Rng};
@@ -40,10 +40,7 @@ where
 }
 
 fn finish<T: Send + 'static>(handle: Handle<T>) -> T {
-    match block_on(join(handle)) {
-        Outcome::Done(value) => value,
-        Outcome::Stopped => panic!("a task failed"),
-    }
+    block_on(join(handle)).expect("a task failed")
 }
 
 /// Producer and sequence number.

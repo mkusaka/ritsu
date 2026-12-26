@@ -1,6 +1,6 @@
 //! Seeds, time budgets, failure reports and the hang watchdog.
 
-use crate::Rng;
+use crate::{Rng, Token};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
@@ -12,12 +12,17 @@ use std::{
 };
 
 /// Panic payload of faults that a test injects on purpose. The panic hook
-/// does not print them.
-pub struct Injected;
+/// does not print them. A token identifies the payload.
+pub struct Injected(pub Option<Token>);
 
 /// Panic on purpose.
 pub fn inject() -> ! {
-    std::panic::panic_any(Injected)
+    std::panic::panic_any(Injected(None))
+}
+
+/// Panic on purpose with a payload that is accounted for.
+pub fn inject_token(token: Token) -> ! {
+    std::panic::panic_any(Injected(Some(token)))
 }
 
 /// Lock even if a failed case poisoned the mutex.

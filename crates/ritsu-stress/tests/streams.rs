@@ -7,7 +7,7 @@ use ritsu::io::{
     self, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, Stream, Timer,
     Transfer, UnixStream,
 };
-use ritsu_stress::adapter::{admit, join, Handle, Outcome, CONSTRUCTORS};
+use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, until};
 use ritsu_stress::harness::Tracer;
 use ritsu_stress::{explore, model, note, stress, Probe, Probes, Rng, Slot, World};
@@ -192,10 +192,7 @@ impl Duplex for UnixStream {
 }
 
 fn finish<T: Send + 'static>(handle: Handle<T>) -> T {
-    match block_on(join(handle)) {
-        Outcome::Done(value) => value,
-        Outcome::Stopped => panic!("a task failed"),
-    }
+    block_on(join(handle)).expect("a task failed")
 }
 
 /// One side sends and closes its half. Then the other side answers.
