@@ -189,3 +189,15 @@ if "$verus" "$tmp/proofs/slab.rs" --verify-root --verify-function retire_entry >
     exit 1
 fi
 echo 'Negative control passed: outstanding lease groups prevent reclamation.'
+
+# Retrying forever with the same stale count need not make progress.
+cp crates/verus-memory/proofs/slab.rs "$tmp/proofs/"
+sed -i 's/\&\& (r.attempt)(j).unwrap().1==count(r,i),/,/' "$tmp/proofs/slab_progress.rs"
+"$verus" crates/verus-memory/proofs/slab_progress.rs
+if "$verus" "$tmp/proofs/slab_progress.rs" --verify-root --verify-function complete >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'count(r,retry+1)<count(r,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: group retries must refresh the observed count.'

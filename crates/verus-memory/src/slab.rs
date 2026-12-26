@@ -8,6 +8,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 count_steps!(rust_items);
+include!("group_steps.rs");
+group_steps!(rust_items);
 
 // One admission reference plus one per acquisition group. No user callbacks in the
 // critical section. The final decrement owns removal from the arena.
@@ -19,11 +21,14 @@ impl<T> Node<T> {
     fn update(&self, f: fn(usize) -> Option<usize>, order: Ordering) -> usize {
         let mut n = self.count.load(Ordering::Relaxed);
         loop {
-            let next = f(n).expect("invalid reference count");
-            match self
-                .count
-                .compare_exchange(n, next, order, Ordering::Relaxed)
-            {
+            let attempt = group_update!(
+                n,
+                f,
+                next,
+                self.count
+                    .compare_exchange(n, next, order, Ordering::Relaxed)
+            );
+            match attempt.expect("invalid reference count") {
                 Ok(previous) => return previous,
                 Err(actual) => n = actual,
             }
@@ -93,10 +98,9 @@ impl<T> ConcurrentSlab<T> {
         let Some(entry) = arena.get_mut(key) else {
             return false;
         };
-        if entry.retired {
+        if !retire_once(&mut entry.retired) {
             return false;
         }
-        entry.retired = true;
         if let Some(key) = entry.node.release(key) {
             let removed = arena.remove(key);
             drop(arena);

@@ -1,6 +1,17 @@
 // One logical reference per independent claim group, including the
 // admission at key zero. Clones of a lease share the group's reference.
 include!("arena_key.rs");
+include!("../src/group_steps.rs");
+macro_rules! group_checked {
+    (fn retire_once($r:ident:&mut bool)->bool $body:block) => {
+        verus! {
+            fn retire_once($r:&mut bool)->(out:bool)
+                ensures *final($r),out==!*old($r),
+            $body
+        }
+    };
+}
+group_steps!(group_checked);
 use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
 verus! {
 type Identity=(usize,usize,u64);
@@ -52,8 +63,10 @@ fn claim_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usize)
                 && final(g).auth@==old(g).auth@.insert(t@.key(),old(g).key),
         },
 {
-    let next=match increment(seen) { Some(n)=>n,None=>return Ok(None) };
-    match counter.compare_exchange(Tracked(&mut g.count),seen,next) {
+    let permission=Tracked(&mut g.count);
+    let attempt=group_update!(seen,increment,next,counter.compare_exchange(permission,seen,next));
+    let result=match attempt {Some(v)=>v,None=>return Ok(None)};
+    match result {
         Err(actual)=>Err(actual),
         Ok(_)=>{
             let ghost n=g.fresh;
@@ -84,7 +97,7 @@ fn release_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usiz
         match out {
             Err((actual,right))=>actual==old(g).count.value() && actual!=seen && actual>0
                 && final(g).auth@==old(g).auth@ && right@==t,
-            Ok(result)=>final(g).auth@==old(g).auth@.remove(t.key())
+            Ok(result)=>seen==old(g).count.value() && final(g).auth@==old(g).auth@.remove(t.key())
                 && final(g).count.value()+1==old(g).count.value()
                 && (admitted(final(g))==(admitted(old(g)) && t.key()!=0))
                 && result==if final(g).count.value()==0 {Some(key)} else {None},
@@ -95,8 +108,9 @@ fn release_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usiz
         assert(g.auth@.dom().contains(t.key()));
         assert(g.auth@.dom().len()>0);
     }
-    let next=decrement(seen).unwrap();
-    match counter.compare_exchange(Tracked(&mut g.count),seen,next) {
+    let permission=Tracked(&mut g.count);
+    let attempt=group_update!(seen,decrement,next,counter.compare_exchange(permission,seen,next));
+    match attempt.unwrap() {
         Err(actual)=>Err((actual,Tracked(t))),
         Ok(previous)=>{
             proof {
@@ -197,7 +211,10 @@ fn retire_entry<T>(arena:usize,slots:&mut Vec<Cell<T>>,free:&mut Option<usize>,
     let (counter,Tracked(mut groups),Tracked(admission))=new_groups(Ghost(key));
     let first=counter.load(Tracked(&groups.count));
     let lease=claim_group(&counter,Tracked(&mut groups),first).unwrap().unwrap();
+    let mut retired_flag=false;
     let last=if early {
+        let first=retire_once(&mut retired_flag);
+        assert(first);
         let seen=counter.load(Tracked(&groups.count));
         let retired=release_group(&counter,Tracked(&mut groups),seen,Tracked(admission),key).unwrap();
         assert(retired.is_none() && !admitted(&groups));
@@ -205,10 +222,14 @@ fn retire_entry<T>(arena:usize,slots:&mut Vec<Cell<T>>,free:&mut Option<usize>,
     } else {
         let result=lease_group(&counter,Tracked(&mut groups),lease,key,trace);
         assert(result.is_none() && admitted(&groups));
+        let first=retire_once(&mut retired_flag);
+        assert(first);
         let seen=counter.load(Tracked(&groups.count));
         release_group(&counter,Tracked(&mut groups),seen,Tracked(admission),key).unwrap()
     };
     assert(last==Some(key));
+    let again=retire_once(&mut retired_flag);
+    assert(!again);
     let ghost live_ids=active.insert(id);
     let ghost after=recycle(tail(chain),id,generation);
     let result=reclaim(&counter,Tracked(groups),slots,free,arena,last.unwrap(),

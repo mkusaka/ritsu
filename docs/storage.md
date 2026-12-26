@@ -440,3 +440,14 @@ precondition. Loom also races two groups with retirement while a cloned
 member remains. The proof assumes serialization of admission and
 retirement, and does not yet refine the concrete mutex, nested allocator
 objects or unwinding behavior.
+
+[The post-retirement progress proof](../crates/verus-memory/proofs/slab_progress.rs)
+uses the checked group CAS path to derive the effect of a successful or
+failed decrement. Once admission has been removed, group count never
+increases. Assume every outstanding group's finalizer eventually attempts
+its release, and that a losing CAS eventually retries with the refreshed
+count. Either that retry succeeds or some other group has already
+released. Induction on the finite remaining count proves eventual zero
+and a unique final decrement when the suffix starts nonempty. The caller
+still has to service that cleanup right. A forgotten lease, an endless
+stream of group clones or starvation can violate the assumptions.
