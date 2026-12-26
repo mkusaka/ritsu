@@ -63,15 +63,26 @@ def project(code, poll=False):
         assert(wait < index);
         assert(trace@[wait as int].kind == Kind::Blocked);
         assert(owed == Some(wait));
-        physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);
+        physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);
         proof { owed = None; }""")
     if code.count("coop::checkpoint().await;") != 3 or not code.endswith("} }"):
         raise ValueError("review suspension boundaries")
     code = code.replace("coop::checkpoint().await;", "")
     if poll:
         # An unresolved registration has no delivery witness yet.
-        code = once(code, "physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);",
-                    "if !attempt.pending {physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);}")
+        code = once(code, "physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);",
+                    "if !attempt.pending {physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);}")
+    # The retry helper leaves a retained listener in place on failure.
+    # Drop it on either terminal path. Pending keeps the slot instead.
+    terminal = """if let Some(ticket)=listener {
+        assert(ticket<index);
+        physical::settle(attempt.after_poll,attempt.peer,ticket,index,attempt.edits,true);
+    }"""
+    if code.count("End::Failed(index)") != 2:
+        raise ValueError("review failure exits")
+    for kind in ("Failed", "Done"):
+        result = f"return End::{kind}(index)"
+        code = code.replace(result, "{" + terminal + result + "}")
     return code[:-1] + "End::Prefix(listener) }"
 
 
@@ -127,9 +138,28 @@ def check_budget(source):
         raise ValueError("review deferred refresh")
 
 
+def check_release(source):
+    _, rest = source.split("    fn poll<R>(")
+    method, _ = rest.split("    fn poll_retry<R>(")
+    _, code = method.split(") -> Poll<io::Result<R>> {")
+    body = " ".join(re.sub(r"//[^\n]*", "", code).split())
+    if body != ("let result = ready!(self.poll_retry(slot, cx, op)); "
+                "*slot = None; Poll::Ready(result) }"):
+        raise ValueError("review terminal listener release")
+
+
 def verify():
     source = (RITSU / "src/io/readiness.rs").read_text()
     check_budget(source)
+    check_release(source)
+    try:
+        check_release(once(source, "*slot = None;", ""))
+    except ValueError as error:
+        if str(error) != "review terminal listener release":
+            raise
+        print("Rejected missing terminal release")
+    else:
+        raise RuntimeError("accepted a retained listener")
     try:
         check_budget(once(source, "let _ = Pin::new(wait).poll(cx);", ""))
     except ValueError as error:

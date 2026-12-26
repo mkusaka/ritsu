@@ -4,7 +4,7 @@
 include!("inline_event.rs");
 
 verus! {
-pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&Vec<Edit>)
+pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&Vec<Edit>,retiring:bool)
     requires subscribed<rechecked,
 {
     let mut head=None;
@@ -13,7 +13,7 @@ pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&
     if peer {
         let _=subscribe_event(&mut head,&mut tail,&mut next,None);
     }
-    let _=history(head,tail,next,edits,after_poll,subscribed,rechecked);
+    let _=history(head,tail,next,edits,after_poll,subscribed,rechecked,retiring);
 
 }
 }
@@ -31,7 +31,7 @@ pub enum Edit {
 }
 
 fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u128,
-    edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize)->(out:(Option<Option<usize>>,Option<usize>))
+    edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize,retiring:bool)->(out:(Option<Option<usize>>,Option<usize>))
     requires btree_map_wf(&tail), fifo(head,tail@), fresh(members(head,tail@),next),
         next+edits.len()+2<=u128::MAX,subscribed<rechecked,
     ensures out.0.is_some() ==> out.0.unwrap()==out.1,
@@ -75,8 +75,10 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
                 }
             }
             Edit::Cancel(id)=>{
-                let prior=cancel_event(&mut head,&mut tail,id);
-                if id==key && prior.is_some() {captured=prior;}
+                // Only the owning operation may cancel this ticket.
+                if id!=key {
+                    let _=cancel_event(&mut head,&mut tail,id);
+                }
             }
             Edit::Notify=>{
                 if let Some((id,value))=select_event(&mut head,&mut tail) {
@@ -93,15 +95,25 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
         }
         i+=1;
     }
-    // Supply the terminal edge if the arbitrary prefix left the listener
-    // active. Retain the original stale-repoll check after key reuse.
-    if captured.is_none() {
+    // A terminal operation drops its listener even after a racing
+    // notification. A completed wait needs notification, not cancellation.
+    if retiring {
+        let removed=cancel_event(&mut head,&mut tail,key);
+        if captured.is_none() {
+            assert(removed==Some(latest));
+            captured=removed;
+        } else {
+            assert(removed.is_none());
+        }
+        assert(!members(head,tail@).contains_key(key));
+    } else if captured.is_none() {
         let skip=empty_event(&head,&tail);
         assert(!skip);
         let (batch,rest)=detach_event(&mut head,&mut tail);
         captured=visit_history(batch,rest,key);
         assert(captured==Some(latest));
     }
+    assert(captured==Some(latest));
     let fresh_id=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut ticket=key;
     let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(rechecked));

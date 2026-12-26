@@ -76,3 +76,14 @@ the self-wake. A source check rejects removing the refresh. The separate
 `deferred_refresh` client checks that a live ticket yields the new label
 on detach and a stale ticket preserves the live map. This does not recall
 a wake already detached by a concurrent notifier or prove task fairness.
+
+### Terminal exit ownership
+
+Both projections check the ticket still held on success or either failure
+exit. A pending return leaves it in the poll state. A terminal return
+invokes the retirement history for that ticket. The owner removes the
+latest callback once or observes that notification already detached it.
+Peer cancellation cannot remove this ticket. The completed wait case
+requires selection or broadcast, with a final edge supplied if needed.
+A separate source mutation checks the poll wrapper clears the slot only
+after a ready result. Async frame destruction remains a Rust assumption.
