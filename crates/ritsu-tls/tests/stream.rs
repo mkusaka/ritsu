@@ -1,0 +1,170 @@
+mod common;
+use common::*;
+use ritsu::{future::try_join, io::Transfer};
+use ritsu_tls::{Acceptor, Connector, TlsStream};
+use std::{io, sync::Arc};
+
+async fn pair(left: Script, right: Script) -> io::Result<(TlsStream<Pipe>, TlsStream<Pipe>)> {
+    let ca = Authority::new();
+    let (a, b) = pipe(4096, left, right);
+    let connector = Connector::new(Arc::new(ca.client()));
+    let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
+    try_join(connector.connect(name("localhost"), a), acceptor.accept(b)).await
+}
+
+#[test]
+fn single_byte_progress_completes_handshake_transfer_and_shutdown() {
+    run(async {
+        let (mut client, mut server) = pair(HOSTILE, HOSTILE).await.unwrap();
+        let sent = pattern(20_000);
+        let mut received = vec![0; sent.len()];
+        let send = async {
+            client.write_all(&sent).await?;
+            client.shutdown().await
+        };
+        let receive = async {
+            server.read_exact(&mut received).await?;
+            assert_eq!(server.read(&mut [0; 8]).await?, 0);
+            assert_eq!(server.read(&mut [0; 8]).await?, 0);
+            Ok(())
+        };
+        try_join(send, receive).await.unwrap();
+        assert!(received == sent);
+    });
+}
+
+#[test]
+fn write_returns_before_a_blocked_peer_and_flush_drains() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().unwrap().outgoing();
+        let sent = pattern(1 << 20);
+        // More than the pipe holds, yet accepted without a reader. Memory
+        // stays bounded because only a batch is accepted.
+        let first = client.write(&sent).await.unwrap();
+        assert!(first > 4096 && first <= 64 * 1024, "{first}");
+        assert!(client.get_ref().is_none());
+        assert_eq!(tap.buffered(), 4096);
+        // No second batch may start before the first is sent.
+        let blocked = ritsu::io::timeout(
+            std::time::Duration::from_millis(1),
+            client.write(&sent[first..]),
+        );
+        assert!(blocked.await.is_err());
+
+        let mut received = vec![0; first];
+        try_join(client.flush(), server.read_exact(&mut received))
+            .await
+            .unwrap();
+        assert!(client.get_ref().is_some());
+        assert!(received == sent[..first]);
+    });
+}
+
+#[test]
+fn a_read_sends_the_rest_of_an_unflushed_request() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let request = pattern(50_000);
+        let mut answer = [0; 2];
+        let ask = async {
+            client.write_all(&request).await?;
+            client.read_exact(&mut answer).await
+        };
+        let mut received = vec![0; request.len()];
+        let reply = async {
+            server.read_exact(&mut received).await?;
+            server.write_all(b"ok").await
+        };
+        try_join(ask, reply).await.unwrap();
+        assert_eq!(&answer, b"ok");
+        assert!(received == request);
+    });
+}
+
+#[test]
+fn eof_without_close_notify_is_an_error_after_the_plaintext() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        client.write_all(b"half").await.unwrap();
+        client.flush().await.unwrap();
+        drop(client);
+        let mut received = [0; 8];
+        let mut transfer = Transfer::new(&mut received[..]);
+        let error = transfer.read_exact(&mut server).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(transfer.position(), 4);
+        // It never turns into a clean end.
+        let error = server.read(&mut [0; 8]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    });
+}
+
+#[test]
+fn a_failed_send_is_permanent_but_received_data_stays_readable() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        server.write_all(b"last words").await.unwrap();
+        server.flush().await.unwrap();
+        client.get_ref().unwrap().outgoing().sever();
+        assert_eq!(client.write(b"x").await.unwrap(), 1);
+        let mut received = [0; 10];
+        client.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"last words");
+        for _ in 0..2 {
+            let error = client.write(b"y").await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            let error = client.flush().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        }
+    });
+}
+
+#[test]
+fn a_corrupt_record_fails_both_peers() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        client.write_all(b"good").await.unwrap();
+        client.flush().await.unwrap();
+        client.write_all(b"bad").await.unwrap();
+        client.flush().await.unwrap();
+        client.get_ref().unwrap().outgoing().corrupt();
+        let mut good = [0; 4];
+        server.read_exact(&mut good).await.unwrap();
+        assert_eq!(&good, b"good");
+        for _ in 0..2 {
+            let error = server.read(&mut good).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.get_ref().unwrap().is::<rustls::Error>());
+        }
+        assert!(server.write(b"x").await.is_err());
+        // The alert reached the other side.
+        let error = client.read(&mut good).await.unwrap_err();
+        assert!(error.to_string().contains("BadRecordMac"), "{error}");
+    });
+}
+
+#[test]
+fn shutdown_ends_only_one_direction() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        client.shutdown().await.unwrap();
+        client.shutdown().await.unwrap();
+        let error = client.write(b"x").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(server.read(&mut [0; 8]).await.unwrap(), 0);
+        let sent = pattern(100_000);
+        let mut received = vec![0; sent.len()];
+        let send = async {
+            server.write_all(&sent).await?;
+            server.shutdown().await
+        };
+        let receive = async {
+            client.read_exact(&mut received).await?;
+            assert_eq!(client.read(&mut [0; 8]).await?, 0);
+            Ok(())
+        };
+        try_join(send, receive).await.unwrap();
+        assert!(received == sent);
+    });
+}

@@ -1,0 +1,21 @@
+[package]
+name = "ritsu-tls"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["aws-lc-rs", "tls12"]
+# The rustls default. Offers post-quantum key exchange first.
+aws-lc-rs = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
+# About a third of the build time of AWS-LC, without post-quantum support.
+# rustls has deprecated its default provider for that reason.
+ring = ["rustls/ring"]
+tls12 = ["rustls/tls12"]
+
+[dependencies]
+ritsu = { path = "../ritsu" }
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
