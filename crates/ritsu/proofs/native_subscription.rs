@@ -173,7 +173,8 @@ pub fn deferred_refresh(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>
     let ghost prior=members(head,tail@);
     let mut ticket=key;
     let out=refresh_event(&mut head,&mut tail,&mut ticket,Some(stamp));
-    if prior.contains_key(key) {
+    if out.is_ok() {
+        assert(prior.contains_key(key));
         assert(ticket==key);
         assert(out==Ok::<Option<usize>,Option<usize>>(prior[key]));
         let (batch,rest)=detach_event(&mut head,&mut tail);
