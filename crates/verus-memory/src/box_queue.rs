@@ -215,12 +215,11 @@ impl<C: Transfer> Transport<C> {
     fn reserve(&self) -> Option<usize> {
         let mut bits = self.free.load(MASK_READ);
         while let Some((index, remaining)) = IndexQueue::reserve_mask(bits) {
-            match self
+            let attempt = self
                 .free
-                .compare_exchange(bits, remaining, RESERVE, MASK_READ)
-            {
-                Ok(_) => return Some(index as usize),
-                Err(actual) => bits = actual,
+                .compare_exchange(bits, remaining, RESERVE, MASK_READ);
+            if refresh_word!(bits, attempt).is_some() {
+                return Some(index as usize);
             }
         }
         None

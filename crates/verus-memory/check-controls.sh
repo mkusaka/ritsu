@@ -930,3 +930,40 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: teardown must distinguish a live box from null.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_mask.rs
+    sed -i 's/reserve_mask(fresh)/reserve_mask(bits)/' "$tmp/irc11/box_mask.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_mask.rs" --verify-root --verify-function stop >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out.is_none()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reservation stops after a post-seal observation.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/mask_progress.rs
+    sed -i 's/seal.op.load_timestamp+1-a.op.load_timestamp/seal.op.load_timestamp-a.op.load_timestamp/' "$tmp/irc11/mask_progress.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/mask_progress.rs" --verify-root --verify-function progress >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'budget(b,seal)<budget(a,seal)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the last open timestamp still allows one retry.'
+fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+"$verus" crates/verus-memory/proofs/steal.rs
+sed -i 's/if eligible(slots/if !eligible(slots/' "$tmp/src/steal_steps.rs"
+if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function newest_slot >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures chooses(q,accept,out)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the thief must choose an eligible job.'

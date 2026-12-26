@@ -1311,3 +1311,39 @@ all seven slot keys in its authority domain. This also rules out
 unconstrained lookup of an absent slot in the empty teardown branch.
 The SC index and inline overlap and progress clients passed again with
 the stronger invariant.
+
+### B86. Reservation CAS and post-close retries
+
+The Rust transport now uses the same retry branch as tickets. Both
+proof clients share the executable seven-bit selection logic. The
+[mask history](../crates/verus-memory/irc11/box_mask.rs) proves that
+a successful reservation removes the selected bit. A failed CAS that
+reads the seal or any subsequent credit return must stop before another
+attempt, including a stale read of an earlier post-seal word. Reusing
+the failed open snapshot instead of the winner fails the control.
+Earlier pre-seal observations still depend on interference and freshness.
+The two queue suites passed 11 Loom models and nine strict Miri tests.
+
+### B87. No unbounded failed reservation chain after seal
+
+The [retry rank](../crates/verus-memory/irc11/mask_progress.rs)
+counts the open timestamps still reachable from an unsuccessful
+reservation. A retry observing another open value must advance its
+timestamp. The last pre-seal observation permits one final retry.
+Subsequent returned-credit writes only expose closed words, even when
+the mask history keeps growing. Every finite retry chain obeys the
+bound and an infinite chain of these failures is impossible. The proof
+requires preserved observations in the same sealed history and the
+production winner-to-expected update. It does not schedule suspended
+producers or guarantee success before close.
+
+### B88. Executable victim selection and wrapped stealing
+
+The production reverse scan now has a [shared proof](../crates/verus-memory/proofs/steal.rs).
+For a total predicate with stable answers it terminates after at most
+the initial length in probes, selects the newest eligible value and
+preserves survivor order through either a front pop or gap closure.
+An unsuccessful scan leaves the ring unchanged. Inverting the predicate
+fails the control. Rust still accepts stateful predicates. A new strict
+Miri test checks descending callback order and an intact wrapped deque
+when a callback unwinds. The predicate's own termination is a premise.

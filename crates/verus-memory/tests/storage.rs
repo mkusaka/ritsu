@@ -317,3 +317,35 @@ fn strong_borrow_keeps_allocation_live_after_remote_releases() {
     drop(owner);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn wrapped_steal_keeps_stateful_predicate_order_and_unwind_safety() {
+    let mut queue = StealDeque::with_capacity(4);
+    for x in 0..4 {
+        queue.push_back(x);
+    }
+    assert_eq!(queue.pop_front(), Some(0));
+    queue.push_back(4);
+    let mut seen = Vec::new();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        queue.steal_matching(|&value| {
+            seen.push(value);
+            assert_ne!(value, 2);
+            false
+        })
+    }));
+    assert!(panic.is_err());
+    assert_eq!(seen, [4, 3, 2]);
+    assert_eq!(queue.len(), 4);
+    seen.clear();
+    let found = queue.steal_matching(|&value| {
+        seen.push(value);
+        seen.len() == 3
+    });
+    assert_eq!(seen, [4, 3, 2]);
+    assert_eq!(found, Some(2));
+    assert_eq!(queue.pop_front(), Some(1));
+    assert_eq!(queue.pop_front(), Some(3));
+    assert_eq!(queue.pop_front(), Some(4));
+    assert!(queue.is_empty());
+}

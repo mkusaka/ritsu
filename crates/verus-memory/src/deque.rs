@@ -5,6 +5,8 @@ macro_rules! ring_rust {
     ($($i:item)*) => { $($i)* };
 }
 ring_steps!(ring_rust);
+include!("steal_steps.rs");
+steal_steps!(ring_rust);
 include!("erase_steps.rs");
 erase_steps!(ring_rust);
 include!("grow_steps.rs");
@@ -37,9 +39,6 @@ impl<T> Ring<T> {
         self.len == 0
     }
 
-    fn index(&self, offset: usize) -> usize {
-        physical(self.head, offset, self.capacity())
-    }
     pub fn try_push(&mut self, item: T) -> Result<(), T> {
         push_slot(&mut self.slots, self.head, &mut self.len, item)
     }
@@ -84,9 +83,7 @@ impl<T> StealDeque<T> {
     /// mutating anything. Preserve relative order on either side.
     pub fn steal_matching(&mut self, mut eligible: impl FnMut(&T) -> bool) -> Option<T> {
         let ring = &mut self.0;
-        let selected = (0..ring.len)
-            .rev()
-            .find(|&i| eligible(ring.slots[ring.index(i)].as_ref().unwrap()))?;
+        let selected = newest_slot(&ring.slots, ring.head, ring.len, &mut eligible)?;
         if selected == 0 {
             return ring.pop();
         }
