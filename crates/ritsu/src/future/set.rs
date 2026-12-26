@@ -106,6 +106,22 @@ impl Drop for Probe<'_> {
     }
 }
 
+// A poll owns an entry outside the registry. If it unwinds, retire
+// before the entry's destructor or an escaped waker can notify a later
+// parent. A wake which already won the flag follows normal stale cleanup.
+struct InPoll<'a, F> {
+    owner: &'a mut FutureSet<F>,
+    child: Option<&'a Child>,
+}
+
+impl<F> Drop for InPoll<'_, F> {
+    fn drop(&mut self) {
+        if let Some(child) = self.child {
+            self.owner.retire(child);
+        }
+    }
+}
+
 // Own one abandoned value at a time. A panic in a sibling destructor
 // cannot interrupt the rest of the set or replace a child's poll panic.
 pub(crate) struct Member<T>(pub(crate) Option<T>);
@@ -266,10 +282,16 @@ impl<F: Future> FutureSet<F> {
             child.queued.swap(false, Ordering::AcqRel);
             // Own the entry during the poll. Unwinding then drops the child.
             let mut entry = registry_pull(&mut self.children, child.key.0).unwrap();
+            let mut guard = InPoll {
+                owner: self,
+                child: Some(&child),
+            };
             let polled = {
                 let mut cx = Context::from_waker(&entry.waker);
                 entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)
             };
+            guard.child = None;
+            drop(guard);
             match polled {
                 Poll::Pending => {
                     registry_put(&mut self.children, child.key.0, entry);

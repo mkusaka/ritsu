@@ -989,3 +989,31 @@ fn a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic() {
         }
     }
 }
+
+#[test]
+fn a_panicked_child_cannot_take_the_next_parent_registration() {
+    type Child = Pin<Box<dyn Future<Output = ()>>>;
+    let mut set = FutureSet::<Child>::new();
+    let old = Rc::new(RefCell::new(None));
+    let saved = old.clone();
+    set.push(Box::pin(poll_fn(move |cx| {
+        *saved.borrow_mut() = Some(cx.waker().clone());
+        panic!("child");
+    })));
+    let live = Rc::new(RefCell::new(None));
+    let saved = live.clone();
+    set.push(Box::pin(poll_fn(move |cx| {
+        *saved.borrow_mut() = Some(cx.waker().clone());
+        Poll::Pending
+    })));
+
+    let mut initial = Context::from_waker(Waker::noop());
+    assert!(catch_unwind(AssertUnwindSafe(|| set.poll_next(&mut initial))).is_err());
+    let (calls, parent) = counted();
+    let mut cx = Context::from_waker(&parent);
+    assert!(set.poll_next(&mut cx).is_pending());
+    old.borrow_mut().take().unwrap().wake();
+    assert_eq!(calls.get(), 0);
+    live.borrow_mut().take().unwrap().wake();
+    assert_eq!(calls.get(), 1);
+}

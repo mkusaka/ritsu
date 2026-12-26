@@ -66,7 +66,9 @@ def check(child, shared, weak):
             "let child=probe.child.take().unwrap();",
             f"quota-=1;child.queued.swap({claim[0]});",
             "let mut entry=registry_pull(&mut self.children,child.key.0).unwrap();",
+            "let mut guard=InPoll{owner:self,child:Some(&child),};",
             "entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)",
+            "guard.child=None;drop(guard);",
             "Poll::Pending=>{registry_put(&mut self.children,child.key.0,entry);}",
             "Poll::Ready(output)=>{let ready=Member(Some(output));self.retire(&child);"
             "drop(entry.future.release());return Poll::Ready(Some((child.key,ready.release())));}")
@@ -76,6 +78,12 @@ def check(child, shared, weak):
         }
     """):
         raise ValueError("the budget guard must restore an unclaimed child")
+    if body(child, "impl<F> Drop for InPoll<'_, F>") != compact("""
+        fn drop(&mut self) {
+            if let Some(child)=self.child {self.owner.retire(child);}
+        }
+    """):
+        raise ValueError("unwind must retire before the removed entry is dropped")
     ordered(body(child, "fn pop("), "self.0.lock().unwrap().children.pop_front()")
     ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
     ordered(body(child, "fn push("),
@@ -108,6 +116,8 @@ if __name__ == "__main__":
     shared = body(shared, "fn poll(")
     check(child, shared, weak)
     controls = [
+        (child.replace("self.owner.retire(child);", ""), shared),
+        (child.replace("guard.child=None;", ""), shared),
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), shared),
         (child.replace("if!registry_live", "ifregistry_live"), shared),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), shared),

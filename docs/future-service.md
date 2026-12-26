@@ -116,3 +116,18 @@ panic reaches the polling clone, that each destructor runs once, and
 that another clone observes the poisoned state. Two source mutations
 remove these guards. Rust unwinding, arbitrary user code and panic hooks
 remain outside the formal model.
+
+## Retirement on unwind
+
+The registry removes a child before polling it. A panic previously
+bypassed retirement, so a saved waker could enqueue that removed key
+and take a later parent's registration. The per-poll guard now retires
+the child on unwind before the entry destructor runs. Normal return
+disarms it, leaving the ordinary Pending and Ready paths unchanged.
+A wake already in publication can still arrive late. Membership
+checking excludes that stale entry from polling.
+
+The production test `a_panicked_child_cannot_take_the_next_parent_registration`
+checks separate old and live wake deliveries. Two source controls remove
+retirement or disarming. These constrain the projection. Rust unwinding
+and the timing of destructors remain assumptions.
