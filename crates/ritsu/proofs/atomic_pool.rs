@@ -26,13 +26,13 @@ macro_rules! checked_handoff {
 }
 handoff_steps!(checked_handoff);
 verus! {
-fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool)
+fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires 0 < destination < 128,
     ensures
         out.0 == 127, out.1 == destination,
-        out.2 == (if closed_worker || cancelled || abandoned {None} else {Some(value)}),
-        out.3 == (if !closed_worker && !cancelled && abandoned {Some(value)} else {None}),
+        out.2 == (if closed_worker || cancelled || abandoned || !clean {None} else {Some(value)}),
+        out.3 == (if !closed_worker && !cancelled && (abandoned || !clean) {Some(value)} else {None}),
 {
     let empty = [0u8;8];
     let ghost initial = Map::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8], |i:u8|Phase::Free);
@@ -94,7 +94,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let (retired,observed,discarded)=match accept_claim(Some(task),closed_worker) {
         Ok(job) => {
             let (identity,payload)=job.unwrap();
-            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,
+            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,
                 &target,Tracked(&mut available),index)
         }
         Err(rejected) => {

@@ -106,3 +106,138 @@ fn caught_panic_releases_destination_before_observation() {
 fn withdrawn_result_is_destroyed_on_destination() {
     stolen_poll(Finish::Withdraw);
 }
+
+mod isolation {
+    use super::*;
+    use std::{
+        future::Future,
+        marker::PhantomPinned,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    fn backends(capacity: usize, test: impl Fn(&Runtime)) {
+        for start in [
+            Runtime::new,
+            Runtime::with_work_stealing,
+            #[cfg(target_has_atomic = "64")]
+            Runtime::with_ticket_stealing,
+            #[cfg(target_has_atomic = "64")]
+            Runtime::with_inline_tasks,
+            #[cfg(target_has_atomic = "64")]
+            Runtime::with_atomic_stealing,
+        ] {
+            let rt = start(1, capacity).unwrap();
+            test(&rt);
+            // With a single worker this can only succeed if the original
+            // worker survived, drained cleanup and returned its credit.
+            let (send, received) = mpsc::channel();
+            let next = rt.spawn(async move { send.send(()).unwrap() }).unwrap();
+            received.recv_timeout(LIMIT).unwrap();
+            LocalExecutor::new().run_until(next).unwrap();
+            rt.shutdown();
+        }
+    }
+
+    struct Bomb(mpsc::Sender<&'static str>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            self.0.send("output").unwrap();
+            panic!("faulty output destructor");
+        }
+    }
+
+    struct Payload(mpsc::Sender<&'static str>, PhantomPinned);
+    impl Future for Payload {
+        type Output = Bomb;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Bomb> {
+            Poll::Ready(Bomb(self.0.clone()))
+        }
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.send("payload").unwrap();
+            panic!("faulty pinned destructor");
+        }
+    }
+
+    #[test]
+    fn payload_then_displaced_output_can_unwind_separately() {
+        backends(1, |rt| {
+            let (send, received) = mpsc::channel();
+            let task = rt.spawn(Payload(send, PhantomPinned)).unwrap();
+            assert_eq!(received.recv_timeout(LIMIT).unwrap(), "payload");
+            assert_eq!(received.recv_timeout(LIMIT).unwrap(), "output");
+            assert!(matches!(
+                LocalExecutor::new().run_until(task),
+                Err(Cancelled)
+            ));
+            assert!(received.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn unpolled_cancellation_destroys_once_and_keeps_worker() {
+        backends(2, |rt| {
+            let (send, received) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let hold = rt
+                .spawn(async move { gate.recv_timeout(LIMIT).unwrap() })
+                .unwrap();
+            let task = rt.spawn(Payload(send, PhantomPinned)).unwrap();
+            task.abort();
+            release.send(()).unwrap();
+            let ex = LocalExecutor::new();
+            ex.run_until(hold).unwrap();
+            assert_eq!(received.recv_timeout(LIMIT).unwrap(), "payload");
+            assert!(matches!(ex.run_until(task), Err(Cancelled)));
+            assert!(received.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn withdrawn_output_can_unwind() {
+        backends(1, |rt| {
+            let (send, received) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let task = rt
+                .spawn(async move {
+                    send.send("started").unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                    Bomb(send)
+                })
+                .unwrap();
+            assert_eq!(received.recv_timeout(LIMIT).unwrap(), "started");
+            drop(task);
+            release.send(()).unwrap();
+            assert_eq!(received.recv_timeout(LIMIT).unwrap(), "output");
+        });
+    }
+
+    struct Faulty(mpsc::Sender<()>);
+    impl Wake for Faulty {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            panic!("faulty parent wake");
+        }
+    }
+
+    #[test]
+    fn parent_wake_can_unwind_after_publication() {
+        backends(1, |rt| {
+            let (send, received) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let mut task = rt
+                .spawn(async move { gate.recv_timeout(LIMIT).unwrap() })
+                .unwrap();
+            let waker = Waker::from(Arc::new(Faulty(send)));
+            assert!(Pin::new(&mut task)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            release.send(42).unwrap();
+            received.recv_timeout(LIMIT).unwrap();
+            assert_eq!(LocalExecutor::new().run_until(task), Ok(42));
+        });
+    }
+}

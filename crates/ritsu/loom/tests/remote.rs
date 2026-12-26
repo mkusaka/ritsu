@@ -145,3 +145,26 @@ fn pending_then_terminal_consumes_body_and_credit_once() {
         assert!(allocation.0.lock().unwrap().is_none());
     });
 }
+
+include!("../../src/runtime/cleanup_steps.rs");
+cleanup_steps!(items);
+
+#[test]
+fn failed_cleanup_displaces_the_output_even_if_observer_withdraws() {
+    loom::model(|| {
+        let slot = Arc::new(Mutex::new(Slot::<Result<u8, ()>, u8>::Waiting(Some(1))));
+        let producer = slot.clone();
+        let owner = thread::spawn(move || {
+            let (result, rejected) = after_cleanup(Ok(42), Err(()), false);
+            let outcome = finish(&mut producer.lock().unwrap(), result);
+            assert_eq!(rejected, Some(Ok(42)));
+            outcome
+        });
+        let taken = withdraw(&mut slot.lock().unwrap());
+        match (taken, owner.join().unwrap()) {
+            (Slot::Waiting(Some(1)), Err(Err(()))) | (Slot::Finished(Err(())), Ok(Some(1))) => {}
+            _ => panic!("invalid cancellation or duplicate publication"),
+        }
+        assert!(matches!(*slot.lock().unwrap(), Slot::Taken));
+    })
+}

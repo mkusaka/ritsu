@@ -56,6 +56,18 @@ include!("runtime/return_steps.rs");
 macro_rules! runtime_items { ($($i:item)*) => { $($i)* }; }
 return_steps!(runtime_items);
 include!("runtime/returns.rs");
+include!("runtime/cleanup_steps.rs");
+cleanup_steps!(runtime_items);
+
+// Pin::set installs None even when dropping the old value unwinds. This
+// prevents the subsequent field drop from attempting a second destruction.
+fn destroy<F>(mut payload: Pin<&mut Option<F>>) -> bool {
+    catch_unwind(AssertUnwindSafe(|| payload.set(None))).is_ok()
+}
+
+fn discard<T>(value: T) {
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
+}
 
 #[derive(Default)]
 struct SharedInbox {
@@ -96,6 +108,14 @@ struct Submitted<F: Future,O:Observer> {
     result: reply::Completion<F::Output,O>,
 }
 
+impl<F: Future, O: Observer> PinnedDrop for Submitted<F, O> {
+    fn drop(this: Pin<&mut Self>) {
+        let payload = this.project().payload;
+        if payload.is_some() {
+            destroy(payload);
+        }
+    }
+}
 }
 impl<F: Future + Send, O: Observer> Job for Submitted<F, O>
 where
@@ -119,9 +139,11 @@ impl<F: Future, O: Observer> Future for Submitted<F, O> {
             Ok(Poll::Pending) => Poll::Pending,
             Err(_) => Poll::Ready(()),
             Ok(Poll::Ready(value)) => {
-                this.payload.set(None);
+                let clean = destroy(this.payload);
                 drop(this.reservation.take());
-                this.result.resolve(Ok(value));
+                let (result, rejected) = after_cleanup(Ok(value), Err(Cancelled), clean);
+                this.result.resolve(result);
+                discard(rejected);
                 Poll::Ready(())
             }
         }

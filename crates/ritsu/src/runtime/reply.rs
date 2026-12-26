@@ -45,8 +45,14 @@ fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Result<T, Cancelle
     let outcome = finish(&mut pair.result, value);
     drop(pair);
     drop(old);
-    if let Ok(Some(waiter)) = outcome {
-        waiter.signal();
+    // Publish first. A faulty parent waker or abandoned output must
+    // not unwind through the worker and strand unrelated submissions.
+    match outcome {
+        Ok(Some(waiter)) => {
+            let _ = catch_unwind(AssertUnwindSafe(|| waiter.signal()));
+        }
+        Ok(None) => {}
+        Err(value) => discard(value),
     }
 }
 #[cfg(target_has_atomic = "64")]

@@ -143,17 +143,12 @@ where
         let Some((credit, result)) = settle_inline(reservation, result) else {
             return Poll::Pending;
         };
-        let discarded = catch_unwind(AssertUnwindSafe(|| pinned.set(None)));
+        let clean = destroy(pinned);
         drop(body);
         drop(credit);
-        resolve(
-            &self.control,
-            if discarded.is_ok() {
-                result
-            } else {
-                Err(Cancelled)
-            },
-        );
+        let (result, rejected) = after_cleanup(result, Err(Cancelled), clean);
+        resolve(&self.control, result);
+        discard(rejected);
         Poll::Ready(())
     }
 }

@@ -96,8 +96,20 @@ sample,fixed_ns,stealing_ns
 
 Dropping RemoteTask or calling abort disarms the worker registration. A poll
 already underway may complete. With unwinding enabled, a panic in a submitted
-future's poll resolves the join as Cancelled. Panics in destructors or external
-wakers may still terminate a worker. Its owner guard closes that shard.
+future's poll or pinned destructor resolves the join as Cancelled. The
+separate allocation path uses PinnedDrop for unpolled jobs. Both layouts
+use Pin::set to replace the payload with None even if destruction unwinds.
+Capacity is returned before publication. The worker isolates the parent
+notification and any displaced or withdrawn output drop, each outside
+scheduler and result locks. A throwing parent waker can still leave the
+parent asleep. Its result remains observable by polling the handle again.
+
+These guards cover separate unwinds in worker-owned operations. Caller-side
+drops, panicking panic payloads, process abort, overlapping panics during
+unwinding and blocking destructors remain outside the guarantee. The
+atomic transfer proof checks the shared result selection for either outcome
+of destruction through cancellation and withdrawal. It assumes Rust's
+unwind and replacement semantics and does not verify arbitrary destructors.
 
 TaskGroup owns children with a common result type. Dropping it requests
 cancellation. Use abort_all followed by join_all to wait for cleanup in

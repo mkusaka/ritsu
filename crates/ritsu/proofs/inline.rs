@@ -36,6 +36,17 @@ macro_rules! checked_inline {
     }
 }
 inline_steps!(checked_inline);
+include!("../src/runtime/cleanup_steps.rs");
+macro_rules! checked_cleanup {
+    (fn after_cleanup<T>($r:ident:T, $f:ident:T, $c:ident:bool) -> (T,Option<T>) $b:block) => {
+        verus! {
+            fn after_cleanup<T>($r:T, $f:T, $c:bool) -> (out:(T,Option<T>))
+                ensures out == (if $c { ($r,None) } else { ($f,Some($r)) }),
+            $b
+        }
+    }
+}
+cleanup_steps!(checked_cleanup);
 verus! {
 pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
@@ -57,15 +68,15 @@ pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):T
     (retired,None,None)
 }
 
-pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool,
+pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool,
     target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
     requires index < 7, old(lease).id()==target.id(),
     ensures final(lease).id()==target.id(),
         final(lease).value()==old(lease).value() | (1u8 << index),
         out.0 == id,
-        out.1 == (if cancelled || abandoned {None} else {Some(value)}),
-        out.2 == (if !cancelled && abandoned {Some(value)} else {None}),
+        out.1 == (if cancelled || abandoned || !clean {None} else {Some(value)}),
+        out.2 == (if !cancelled && (abandoned || !clean) {Some(value)} else {None}),
 {
     let (p, Tracked(perm)) = PPtr::new(id);
     let mut credit = Some(p);
@@ -109,17 +120,19 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let retired = retiring.into_inner(Tracked(perm));
     let _=target.fetch_or(Tracked(lease),released(index));
     let _ = disarm(&mut worker);
+    let (result,rejected)=after_cleanup(result,None,clean);
     let published=finish(&mut slot,result);
     let mut free=Vec::new();
     let _=dispatch::retire(&gate,Tracked(&mut signal),q,debt,&mut free);
     assert(signal.value()==3 && free@==seq![0usize]);
+    let discarded=if clean {None} else {rejected.unwrap()};
     if abandoned {
         assert(slot == Slot::<Option<T>,u8>::Taken);
-        (retired,None,published.unwrap_err())
+        (retired,None,if clean {published.unwrap_err()} else {discarded})
     } else {
         assert(published.is_ok());
         match withdraw(&mut slot) {
-            Slot::Finished(v) => (retired,v,None),
+            Slot::Finished(v) => (retired,v,discarded),
             _ => {assert(false); (retired,None,None)}
         }
     }
