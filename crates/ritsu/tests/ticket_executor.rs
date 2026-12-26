@@ -527,3 +527,93 @@ fn sparse_regions_preserve_order_and_drain_after_unwind() {
     ex.run();
     assert_eq!(ex.available(), N);
 }
+
+#[test]
+fn delayed_result_callbacks_cannot_poll_a_reused_tail_slot() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Wake},
+    };
+
+    // Split callback selection from delivery to the original worker.
+    struct Relay(Waker, mpsc::Sender<Waker>);
+    impl Wake for Relay {
+        fn wake(self: Arc<Self>) {
+            self.1.send(self.0.clone()).unwrap();
+        }
+    }
+
+    // Pin every other slot, including the same byte in eight earlier
+    // shards. The next admission must reuse the partial tail.
+    const N: usize = 8 * CAPACITY + 1;
+    let mut ex = TicketExecutor::with_capacity(N);
+    let mut peers = Vec::new();
+    for _ in 1..N {
+        peers.push(ex.try_spawn(pending()).ok().unwrap());
+        assert!(ex.try_tick());
+    }
+
+    let (tx, delayed) = mpsc::channel();
+    let mut callbacks = Vec::new();
+    for generation in 0..2 * CAPACITY {
+        let (producer, mut result) = ritsu::oneshot::channel();
+        let relay = tx.clone();
+        let observer = ex
+            .try_spawn(poll_fn(move |cx| {
+                let waker = Waker::from(Arc::new(Relay(cx.waker().clone(), relay.clone())));
+                let mut other = Context::from_waker(&waker);
+                assert!(Pin::new(&mut result).poll(&mut other).is_pending());
+                Poll::Pending
+            }))
+            .ok()
+            .unwrap();
+        assert!(ex.try_tick());
+        if generation % 2 == 0 {
+            producer.send(generation).unwrap();
+        } else {
+            drop(producer);
+        }
+        callbacks.push(delayed.try_recv().unwrap());
+        observer.abort();
+        assert!(ex.try_tick());
+        assert_eq!(ex.available(), 1);
+        assert!(!ex.try_tick());
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let mut first = true;
+    assert!(ex
+        .try_spawn(poll_fn(move |cx| {
+            if std::mem::take(&mut first) {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }))
+        .is_ok());
+    assert!(ex.try_tick());
+    let live = rx.try_recv().unwrap();
+    thread::spawn(move || {
+        for expired in callbacks {
+            expired.wake();
+        }
+    })
+    .join()
+    .unwrap();
+    assert!(!ex.try_tick());
+    assert_eq!(ex.available(), 0);
+
+    live.wake();
+    assert!(ex.try_tick());
+    assert_eq!(ex.available(), 1);
+    for peer in peers {
+        peer.abort();
+    }
+    for _ in 1..N {
+        assert!(ex.try_tick());
+    }
+    assert!(!ex.try_tick());
+    assert_eq!(ex.available(), N);
+}

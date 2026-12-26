@@ -17,14 +17,17 @@ proof fn spent_suffix(g:Gap,s:Seat,t:Seat,n:int,m:int,resident:bool)
 {
     if m>n {
         spent_suffix(g,s,t,n,m-1,resident);
+        bridge(g,s,t,m-1,resident);
         let a=g.states[m-1];
         let b=g.states[m];
         let e=g.events[m-1];
         assert(between(a,b,e));
         match e {
             Event::Notify(_)=>{
-                let old=a.gate;
-                assert((old|1u8)>=2) by(bit_vector) requires old>=2;
+                if spent(a) {
+                    let old=a.gate;
+                    assert((old|1u8)>=2) by(bit_vector) requires old>=2;
+                }
             },
             _=>{},
         }
