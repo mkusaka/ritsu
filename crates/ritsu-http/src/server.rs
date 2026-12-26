@@ -486,6 +486,10 @@ impl<S> Desk<S> {
 /// and writes may alternate freely, so a handler can stream a response
 /// while it consumes the request.
 ///
+/// An exchange moved to another task stays open after the handler returns.
+/// The connection waits for it, but neither the grace period of a server nor
+/// dropping the connection future can end it. Bound such a task yourself.
+///
 /// Dropping a pending read keeps the exchange usable. Dropping a pending
 /// write leaves an unknown prefix on the wire, so later writes fail and the
 /// connection closes.

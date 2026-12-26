@@ -239,3 +239,27 @@ fn streamed_requests_reuse_a_pooled_connection() {
         assert_eq!(report.unwrap().unwrap().accepted, 1);
     });
 }
+
+#[test]
+fn a_stalled_upload_looks_for_an_early_response_before_failing() {
+    use ritsu::coop::{checkpoint, yield_now, DEFAULT_BUDGET};
+    let config = ConnectionConfig {
+        write_timeout: Duration::ZERO,
+        ..ConnectionConfig::default()
+    };
+    within(async {
+        for spent in 0..=DEFAULT_BUDGET {
+            let (mut script, _) = Script::text(OK);
+            script.write_size = 0;
+            let mut c = ClientConnection::new(script, config.clone());
+            yield_now().await;
+            for _ in 0..spent {
+                checkpoint().await;
+            }
+            let head = c.send(&Method::Post, "/", &host(), vec![0; 99]).await;
+            assert_eq!(head.unwrap().status, Status::OK, "{spent}");
+            assert_eq!(c.read_to_end(9).await.unwrap(), b"ok");
+            assert!(!c.is_reusable());
+        }
+    });
+}

@@ -10,10 +10,7 @@ use crate::{
     upgrade::{Upgrade, Upgraded},
     Error,
 };
-use ritsu::{
-    coop::unconstrained,
-    io::{AsyncRead, AsyncWrite},
-};
+use ritsu::io::{AsyncRead, AsyncWrite};
 use std::{
     io,
     time::{Duration, Instant},
@@ -403,10 +400,10 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     /// Check an idle connection without waiting. Any input is a close, an
-    /// error or data that belongs to no request. A spent poll budget must not
+    /// error or data that belongs to no request. A spent poll budget does not
     /// pass for silence.
     pub(crate) async fn is_stale(&mut self) -> bool {
-        now(unconstrained(self.io.fill())).await.is_some()
+        now(self.io.fill()).await.is_some()
     }
 }
 

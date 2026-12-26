@@ -4,7 +4,7 @@ use crate::{
     Error,
 };
 use ritsu::{
-    coop::checkpoint,
+    coop::{checkpoint, unconstrained},
     io::{timeout, AsyncRead, AsyncWrite},
 };
 use std::{
@@ -207,9 +207,10 @@ pub(crate) enum Either<A, B> {
     Right(B),
 }
 
-/// Poll a future once and drop it.
+/// Poll a future once and drop it. None means that it cannot proceed, not
+/// that the poll budget is spent.
 pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
-    let mut future = pin!(future);
+    let mut future = pin!(unconstrained(future));
     poll_fn(|cx| {
         Poll::Ready(match future.as_mut().poll(cx) {
             Poll::Ready(output) => Some(output),
