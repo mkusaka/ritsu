@@ -463,3 +463,18 @@ Separate four-lane single-loss measurements over 32 samples each recorded
 106,062 and 106,423 µs under spawn denial. These timings do not measure
 double loss. The two native workloads completed 1,070,064 and 203,664 file
 operations with descriptor counts of seven before and after each run.
+
+### Repeated failure under load
+
+The [native recovery workflow](../.github/workflows/recovery-soak.yml)
+selects one test in an isolated process for 1,800 seconds. Each wave
+hides four successful data completions and suppresses the first successful
+drain notification on each ring in the real reaper loop. Two lanes inject
+thread creation denial. Each request verifies the overwrite survived,
+the pool returned the original address, the observer disconnected and the
+retirement report classified one drained payload. Descriptor and thread
+counts must settle to at most their starting values within five seconds
+after idle timer shutdown. An outer timeout covers a blocked owner.
+The suppression switch exists only in test builds. This exercises a lost
+notification after actual completion, not a kernel that cannot make
+progress. The workflow runs on manual dispatch and changes to its definition.

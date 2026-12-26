@@ -1,0 +1,32 @@
+name: Native recovery endurance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recovery-soak.yml']
+permissions:
+  contents: read
+jobs:
+  double_loss:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exercise both recovery owners and check resource counts
+        shell: bash
+        env:
+          RITSU_REQUIRE_URING: "1"
+          RITSU_FAULT_SECONDS: "1800"
+        run: |
+          set -euo pipefail
+          timeout 2200s cargo +stable test --release --locked -p ritsu --lib --features uring \
+            uring::owner::tests::native_double_loss_endurance -- --exact --nocapture |& tee recovery.log
+          grep -Eq 'double_loss waves=[1-9][0-9]* requests=[1-9][0-9]* .* after=' recovery.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: double-loss-${{ github.sha }}
+          path: recovery.log
+          retention-days: 14

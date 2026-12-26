@@ -325,10 +325,19 @@ fn reap_visible(
     batch: &mut [Option<Flight>],
     consumed: usize,
     armed: bool,
+    #[cfg(test)] monitor: &Recovery,
 ) -> usize {
     let mut confirmed = false;
     for cqe in ring.completion() {
         if witnessed(armed, cqe.user_data(), cqe.result()) {
+            #[cfg(test)]
+            if monitor
+                .0
+                .hide_first_drain
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                continue;
+            }
             confirmed = true;
         } else {
             let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
@@ -412,6 +421,8 @@ fn defer(
                     &mut batch,
                     consumed,
                     matches!(marker, Marker::Armed),
+                    #[cfg(test)]
+                    &recovery,
                 );
                 if pending_prefix(&batch, consumed) {
                     backup.advance(&mut ring, batch.len(), consumed, marker);
@@ -923,7 +934,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn native_stalled_completion_enters_recovery() -> io::Result<()> {
-        stalled_write(0, false)
+        stalled_write(0, false, false)
     }
 
     #[cfg(not(miri))]
@@ -939,7 +950,7 @@ mod tests {
                         let mut samples = Vec::new();
                         for _ in 0..8 {
                             let start = std::time::Instant::now();
-                            stalled_write(lane, denied)?;
+                            stalled_write(lane, denied, false)?;
                             samples.push(start.elapsed().as_micros());
                         }
                         Ok::<_, io::Error>(samples)
@@ -961,8 +972,76 @@ mod tests {
         Ok(())
     }
 
+    // The long test runs alone so process-wide descriptor and thread
+    // counts are meaningful. Ordinary strict CI runs one four-lane wave.
     #[cfg(not(miri))]
-    fn stalled_write(lane: usize, denied: bool) -> io::Result<()> {
+    #[test]
+    fn native_double_loss_endurance() -> io::Result<()> {
+        use std::time::{Duration, Instant};
+        let seconds = std::env::var("RITSU_FAULT_SECONDS").map_or(0, |s| s.parse::<u64>().unwrap());
+        if seconds > 0 {
+            assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
+        }
+        fn resources() -> io::Result<(usize, usize)> {
+            Ok((
+                std::fs::read_dir("/proc/self/fd")?.count(),
+                std::fs::read_dir("/proc/self/task")?.count(),
+            ))
+        }
+        let before = if seconds > 0 {
+            Some(resources()?)
+        } else {
+            None
+        };
+        let start = Instant::now();
+        let mut waves = 0u64;
+        let mut worst = Duration::ZERO;
+        loop {
+            let round = Instant::now();
+            thread::scope(|scope| -> io::Result<()> {
+                let mut workers = Vec::new();
+                for lane in 5..=8 {
+                    workers.push(scope.spawn(move || stalled_write(lane, lane % 2 == 0, true)));
+                }
+                for worker in workers {
+                    worker.join().unwrap()?;
+                }
+                Ok(())
+            })?;
+            worst = worst.max(round.elapsed());
+            waves += 1;
+            if waves.is_multiple_of(256) {
+                eprintln!(
+                    "double_loss waves={waves} worst_ms={} resources={:?}",
+                    worst.as_millis(),
+                    resources()?
+                );
+            }
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                break;
+            }
+        }
+        if let Some(expected) = before {
+            crate::io::shutdown_idle_timer()?;
+            let end = Instant::now();
+            loop {
+                let observed = resources()?;
+                if observed.0 <= expected.0 && observed.1 <= expected.1 {
+                    eprintln!("double_loss waves={waves} requests={} worst_ms={} elapsed_ms={} before={expected:?} after={observed:?}",waves*4,worst.as_millis(),start.elapsed().as_millis());
+                    break;
+                }
+                assert!(
+                    end.elapsed() < Duration::from_secs(5),
+                    "resource growth {expected:?} to {observed:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    fn stalled_write(lane: usize, denied: bool, double_loss: bool) -> io::Result<()> {
         use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
@@ -1004,6 +1083,10 @@ mod tests {
         }
         assert!(pool.try_acquire().is_none());
         let monitor = Recovery::default();
+        monitor
+            .0
+            .hide_first_drain
+            .store(double_loss, std::sync::atomic::Ordering::SeqCst);
         if denied {
             let mut attempted = false;
             recover_with(ring, vec![Some(job)], true, monitor.clone(), |_| {
@@ -1026,6 +1109,10 @@ mod tests {
             .unwrap();
         assert_eq!((final_state.consumed, final_state.unresolved), (1, 0));
         assert!(final_state.deferred && final_state.drain_armed);
+        assert!(!monitor
+            .0
+            .hide_first_drain
+            .load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(
             final_state.retirement(),
             Some(Retirement {
@@ -1111,7 +1198,7 @@ mod tests {
         let armed = matches!(marker, Marker::Armed);
         let start = std::time::Instant::now();
         while pending_prefix(&batch, 1) && start.elapsed() < std::time::Duration::from_secs(3) {
-            reap_visible(&mut ring, &mut batch, 1, armed);
+            reap_visible(&mut ring, &mut batch, 1, armed, &Recovery::default());
             thread::yield_now();
         }
         assert!(!pending_prefix(&batch, 1));

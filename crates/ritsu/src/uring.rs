@@ -221,6 +221,8 @@ pub struct Recovery(Arc<Report>);
 
 #[derive(Default)]
 struct Report {
+    #[cfg(test)]
+    hide_first_drain: std::sync::atomic::AtomicBool,
     status: std::sync::Mutex<Option<RecoveryStatus>>,
     // Successful drivers need no event allocation.
     retired: std::sync::OnceLock<crate::primitives::Event>,
