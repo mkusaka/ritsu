@@ -643,3 +643,57 @@ fn writer_cancellation_then_unwind_preserves_gate_and_payload() {
     drop(last);
     assert_eq!(*lock.try_write().unwrap(), "before and after");
 }
+
+#[test]
+fn suspended_channel_messages_need_no_unpin_bound_or_duplicate_storage() {
+    use std::{marker::PhantomPinned, mem::size_of_val};
+    struct Message {
+        drops: Arc<AtomicUsize>,
+        value: [u8; 1024],
+        _pin: PhantomPinned,
+    }
+    impl Drop for Message {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let drops = Arc::new(AtomicUsize::new(0));
+    let make = |byte| Message {
+        drops: drops.clone(),
+        value: [byte; 1024],
+        _pin: PhantomPinned,
+    };
+    let (tx, rx) = channel::bounded(1);
+    assert!(tx.try_send(make(1)).is_ok());
+    {
+        let cancelled = tx.send(make(2));
+        assert!(size_of_val(&cancelled) < 2048);
+        let mut cancelled = std::pin::pin!(cancelled);
+        assert!(once(cancelled.as_mut()).is_pending());
+        assert!(once(cancelled.as_mut()).is_pending());
+    }
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    let mut transfer = std::pin::pin!(tx.send(make(3)));
+    assert!(once(transfer.as_mut()).is_pending());
+    assert_eq!(rx.try_recv().unwrap().value[0], 1);
+    assert!(matches!(once(transfer.as_mut()), Poll::Ready(Ok(()))));
+    let receive = rx.recv();
+    assert!(size_of_val(&receive) < 1024);
+    assert_eq!(LocalExecutor::new().run_until(receive).unwrap().value[0], 3);
+    assert_eq!(drops.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn budget_exhaustion_leaves_send_payload_outside_fifo() {
+    use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
+    let (tx, rx) = channel::bounded(1);
+    LocalExecutor::new().run_until(async {
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        let mut send = std::pin::pin!(tx.send(7));
+        assert!(once(send.as_mut()).is_pending());
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    });
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+}

@@ -7,7 +7,6 @@ pub mod priority;
 pub mod rendezvous;
 use crate::primitives::{wake_batch, Tickets};
 pub use fanout::{broadcast, watch};
-use std::task::{Poll, Waker};
 use std::{
     collections::VecDeque,
     fmt,
@@ -15,6 +14,11 @@ use std::{
         atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, Condvar, Mutex,
     },
+};
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll, Waker},
 };
 
 include!("channel_hint.rs");
@@ -38,6 +42,8 @@ include!("channel/drop_retry.rs");
 retry_steps!(rust_items);
 include!("channel/retry_role.rs");
 retry_role!(rust_items);
+include!("channel/suspension.rs");
+suspension!(rust_items);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
@@ -235,11 +241,15 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 // Each successful transfer wakes at most one asynchronous peer. A ticket
 // removed by the peer carries a retry opportunity, never ownership of data.
 // Cancelling it must forward the wake while the condition still holds.
-struct Subscription<'a, T, const SEND: bool> {
+struct Subscription<'a, T, P, const SEND: bool> {
     shared: &'a Shared<T>,
-    role: RetryRole<SEND>,
+    pending: Suspended<P, SEND>,
 }
-impl<T, const SEND: bool> Subscription<'_, T, SEND> {
+// The payload is never structurally pinned. No pinned reference to it
+// escapes and the commit consumes it by value, even for a !Unpin message.
+impl<T, P, const SEND: bool> Unpin for Subscription<'_, T, P, SEND> {}
+
+impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
     fn queue(state: &mut State<T>) -> &mut Tickets {
         route::<_, SEND>(&mut state.readers, &mut state.writers)
     }
@@ -248,41 +258,112 @@ impl<T, const SEND: bool> Subscription<'_, T, SEND> {
     }
     // The operation is an internal queue mutation. Consuming a selected
     // retry and committing the payload share one critical section.
-    async fn retry<R>(&mut self, operation: impl FnOnce(&mut State<T>) -> R) -> R {
-        let mut operation = Some(operation);
-        std::future::poll_fn(|cx| {
-            let wake = cx.waker().clone();
-            if self.role.ticket.is_none() && self.shared.limit == 1 {
-                self.shared.hint.probe(SEND);
-            }
-            // A stale hint cannot skip registration or claim readiness.
-            let mut state = self.shared.state.lock().unwrap();
-            let ready = self.ready(&state);
-            let (result, old) = retry_cut!(
-                Self::queue(&mut state).poll_retry(&mut self.role.ticket, wake, ready),
-                operation.take().unwrap()(&mut state)
+    #[inline(always)]
+    fn retry<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        operation: impl FnOnce(&Shared<T>, &mut State<T>, P, bool) -> R,
+    ) -> Poll<R> {
+        if self.pending.role.ticket.is_none() {
+            assert!(
+                self.pending.payload.is_some(),
+                "channel future polled after completion"
             );
-            drop(state);
-            drop(old);
-            match result {
-                Some(result) => Poll::Ready(result),
-                None => Poll::Pending,
+            std::task::ready!(crate::coop::poll_checkpoint(cx));
+            let mut state = self.shared.state.lock().unwrap();
+            if self.ready(&state) {
+                return Poll::Ready(operation(
+                    self.shared,
+                    &mut state,
+                    consume_pending(&mut self.pending),
+                    false,
+                ));
             }
-        })
-        .await
+            drop(state);
+        }
+        self.queued(cx, operation)
+    }
+
+    #[inline(never)]
+    fn queued<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        operation: impl FnOnce(&Shared<T>, &mut State<T>, P, bool) -> R,
+    ) -> Poll<R> {
+        let wake = cx.waker().clone();
+        if self.pending.role.ticket.is_none() && self.shared.limit == 1 {
+            self.shared.hint.probe(SEND);
+        }
+        // A stale hint cannot skip registration or claim readiness.
+        let mut state = self.shared.state.lock().unwrap();
+        let ready = self.ready(&state);
+        let (result, old) = retry_cut!(
+            Self::queue(&mut state).poll_retry(&mut self.pending.role.ticket, wake, ready),
+            operation(
+                self.shared,
+                &mut state,
+                consume_pending(&mut self.pending),
+                true
+            )
+        );
+        drop(state);
+        drop(old);
+        match result {
+            Some(result) => Poll::Ready(result),
+            None => Poll::Pending,
+        }
     }
 }
+
+impl<T> Future for Subscription<'_, T, T, true> {
+    type Output = Result<(), SendError<T>>;
+    #[inline(always)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let result = std::task::ready!(this.retry(cx, Shared::push));
+        match result {
+            Ok(wake) => {
+                wake.deliver(&this.shared.available);
+                Poll::Ready(Ok(()))
+            }
+            Err(TrySendError::Closed(value)) => Poll::Ready(Err(SendError(value))),
+            Err(TrySendError::Full(_)) => unreachable!("writer rechecked under the same lock"),
+        }
+    }
+}
+
+impl<T> Future for Subscription<'_, T, (), false> {
+    type Output = Result<T, RecvError>;
+    #[inline(always)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let result = std::task::ready!(self
+            .get_mut()
+            .retry(cx, |shared, state, (), _| shared.pop(state)));
+        match result {
+            Ok((value, writer)) => {
+                if let Some(wake) = writer {
+                    wake.wake();
+                }
+                Poll::Ready(Ok(value))
+            }
+            Err(TryRecvError::Closed) => Poll::Ready(Err(RecvError)),
+            Err(TryRecvError::Empty) => unreachable!("reader rechecked under the same lock"),
+        }
+    }
+}
+
 fn select(queue: &mut Tickets) -> Option<Waker> {
     queue.select().and_then(|(_, wake)| wake)
 }
-impl<T, const SEND: bool> Drop for Subscription<'_, T, SEND> {
+impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
+    #[inline]
     fn drop(&mut self) {
-        if self.role.ticket.is_none() {
+        if self.pending.role.ticket.is_none() {
             return;
         }
         let mut state = self.shared.state.lock().unwrap();
         let (old, forward) = cancel_retry!(
-            Self::queue(&mut state).abandon(&mut self.role.ticket),
+            Self::queue(&mut state).abandon(&mut self.pending.role.ticket),
             self.ready(&state),
             select(Self::queue(&mut state))
         );
@@ -364,26 +445,11 @@ impl<T> Producers<T> {
     }
 
     /// Cancelling a pending send discards its uncommitted value.
-    async fn send(&self, value: T) -> Result<(), SendError<T>> {
-        crate::coop::checkpoint().await;
-        let value = match self.try_send(value) {
-            Ok(()) => return Ok(()),
-            Err(TrySendError::Closed(value)) => return Err(SendError(value)),
-            Err(TrySendError::Full(value)) => value,
-        };
-        let shared = &self.shared;
-        let wake = Subscription {
-            shared,
-            role: new_role::<true>(),
+    fn send(&self, value: T) -> Subscription<'_, T, T, true> {
+        Subscription {
+            shared: &self.shared,
+            pending: suspend(value),
         }
-        .retry(|state| shared.push(state, value, true))
-        .await
-        .map_err(|err| match err {
-            TrySendError::Closed(value) => SendError(value),
-            TrySendError::Full(_) => unreachable!("writer rechecked under the same lock"),
-        })?;
-        wake.deliver(&shared.available);
-        Ok(())
     }
 }
 impl<T> Consumers<T> {
@@ -396,28 +462,11 @@ impl<T> Consumers<T> {
         Ok(value)
     }
     /// Cancelling a receive before Ready consumes nothing.
-    async fn recv(&self) -> Result<T, RecvError> {
-        crate::coop::checkpoint().await;
-        match self.try_recv() {
-            Ok(value) => return Ok(value),
-            Err(TryRecvError::Closed) => return Err(RecvError),
-            Err(TryRecvError::Empty) => {}
+    fn recv(&self) -> Subscription<'_, T, (), false> {
+        Subscription {
+            shared: &self.shared,
+            pending: suspend(()),
         }
-        let shared = &self.shared;
-        let (value, writer) = Subscription {
-            shared,
-            role: new_role::<false>(),
-        }
-        .retry(|state| shared.pop(state))
-        .await
-        .map_err(|err| match err {
-            TryRecvError::Closed => RecvError,
-            TryRecvError::Empty => unreachable!("reader rechecked under the same lock"),
-        })?;
-        if let Some(wake) = writer {
-            wake.wake();
-        }
-        Ok(value)
     }
     /// For dedicated blocking workers. Never call from a cooperative poll.
     fn recv_blocking(&self) -> Result<T, RecvError> {

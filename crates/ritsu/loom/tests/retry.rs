@@ -470,3 +470,68 @@ fn identical_ticket_numbers_cannot_cross_retry_directions() {
         assert!(state.0.is_empty() && state.1.is_empty());
     });
 }
+
+include!("../../src/channel/suspension.rs");
+suspension!(run);
+
+#[test]
+fn concrete_future_owns_one_payload_after_selected_retry_races_a_newcomer() {
+    loom::model(|| {
+        let mut pending = suspend::<_, true>(7);
+        let mut readers = BTreeMap::new();
+        let mut writers = BTreeMap::new();
+        let mut next = 0;
+        let result = retry_cut!(
+            poll_retry(
+                route::<_, true>(&mut readers, &mut writers),
+                &mut next,
+                &mut pending.role.ticket,
+                1,
+                false
+            ),
+            consume_pending(&mut pending)
+        );
+        assert_eq!(result, (None, None));
+        assert_eq!(extract(&mut writers), Some((0, 1)));
+        let values = Arc::new(Mutex::new(VecDeque::new()));
+        let other = values.clone();
+        let newcomer = thread::spawn(move || commit(&mut other.lock().unwrap(), false, 1, 8));
+        let result = {
+            let mut fifo = values.lock().unwrap();
+            let ready = retry_ready(true, false, fifo.len(), 1);
+            retry_cut!(
+                poll_retry(
+                    route::<_, true>(&mut readers, &mut writers),
+                    &mut next,
+                    &mut pending.role.ticket,
+                    2,
+                    ready
+                ),
+                commit(&mut fifo, false, 1, consume_pending(&mut pending))
+            )
+        };
+        let competing = newcomer.join().unwrap();
+        let mut fifo = values.lock().unwrap();
+        match result {
+            (Some(Ok(())), Some(2)) => {
+                assert_eq!(competing, Err(TrySendError::Full(8)));
+                assert!(pending.role.ticket.is_none() && pending.payload.is_none());
+                assert_eq!(consume(&mut fifo, false), Ok(7));
+            }
+            (None, None) => {
+                assert_eq!(competing, Ok(()));
+                assert_eq!(pending.role.ticket, Some(1));
+                assert_eq!(pending.payload, Some(7));
+                let cancelled = cancel_retry!(
+                    abandon(&mut writers, &mut pending.role.ticket),
+                    retry_ready(true, false, fifo.len(), 1),
+                    extract(&mut writers)
+                );
+                assert_eq!(cancelled, (Some(2), None));
+                assert_eq!(consume(&mut fifo, false), Ok(8));
+            }
+            _ => panic!("selected sender lost its payload"),
+        }
+        assert!(readers.is_empty() && writers.is_empty() && fifo.is_empty());
+    });
+}

@@ -1584,8 +1584,9 @@ replaces a selected ticket with a fresh one. Completing or dropping
 a subscription removes its right. The proof preserves the exact ticket
 of every other associated future. The [Loom suite](../crates/ritsu/loom/tests/retry.rs)
 also races equal ticket numbers in different directions. Fresh lifetime
-naming, the mapping from the compiler-generated async state machine to
-these fields, lock boundaries and eventual Drop remain assumptions.
+naming, initial channel association, lock boundaries and eventual Drop
+remain assumptions. The concrete future below now stores these fields
+directly.
 
 Nine measured capacity-one runs after warmup alternated release binaries
 with 16,384 messages using `channels`. Single-core median elapsed time
@@ -1599,3 +1600,59 @@ same cancellation branch as the delivery proof and Loom. Removing a
 registration returns its observer. Losing to selection can transfer one
 eligible retry under the same lock. Removing this second selection from
 the executable branch breaks the physical retry coverage postcondition.
+
+## Concrete send and receive futures
+
+SPSC, MPSC and MPMC now poll one private subscription containing the
+[actual suspended fields](../crates/ritsu/src/channel/suspension.rs).
+A send retains its message and a receive retains a unit token. An
+unregistered operation first charges the cooperative budget. Exhaustion
+returns pending before locking, consuming or registering. A ready first
+attempt needs no waker. A failed first check unlocks before cloning the
+waker, then rechecks under the registration lock. A subsequent poll with
+a live ticket spends no additional checkpoint. An unrelated wake cannot
+cause an unselected waiter to take the fast path.
+
+The [Verus client](../crates/ritsu/proofs/suspension.rs) checks payload
+initialization and transfer, the typed queue route and the retry cut.
+A linear allocation follows an unsuccessful first attempt, selection,
+loss to a competing sender, fresh registration and selection, then
+either commitment or cancellation. The proof checks the internal
+transaction and leaves Rust's pinning, callback vtables, Drop scheduling
+and lock semantics trusted. No pinned projection of the message escapes.
+The [native test](../crates/ritsu/tests/native_sync.rs) exercises a
+1 KiB message containing PhantomPinned, cancellation, repeated pending
+polls and one destruction per message. [Loom](../crates/ritsu/loom/tests/retry.rs)
+races a selected send with a newcomer using the same state transitions.
+
+Measured with `size_of_val` on Linux x86-64, the public send future for
+a byte shrank from 144 to 64 bytes, for usize from 160 to 64 bytes and
+for `[u128; 16]` from 928 to 320 bytes. Receive shrank from 128 to 64
+bytes for all three. These are compiler-dependent measurements.
+
+The [channels harness](../perf/src/bin/channels.rs) accepts an optional
+`RITSU_CHANNEL_CPUS=2,3,4,5,6,7,8,1` on Linux. Workers use procfs and
+taskset before the start barriers. Producers take the first CPUs, then
+consumers, wrapping when the list is shorter than the worker count.
+A process mask alone allows peers to migrate onto the same CPU.
+
+For the concrete future comparison, both release binaries ran with
+identical worker pinning and capacity one, 16,384 messages, alternating
+order and 27 measured pairs after warmup. Elapsed time excludes setup.
+Process CPU includes setup, pinning and teardown. The single-core column
+uses a separate nine-pair trial with the whole process on CPU 2.
+
+| Topology | Single CPU ms before → after | Pinned workers ms before → after | Pinned process CPU ms before → after |
+| --- | ---: | ---: | ---: |
+| SPSC | 31.034 → 29.877 | 1.712 → 1.711 | 6.470 → 6.127 |
+| MPSC | 42.665 → 41.466 | 95.475 → 85.318 | 176.400 → 172.351 |
+| MPMC | 53.109 → 52.889 | 65.601 → 69.836 | 130.949 → 137.065 |
+
+The pinned MPMC case remains a follow-up. Its median p99 rose from
+83.5 to 94.6 microseconds and the new code won 12 of 27 elapsed pairs.
+Suppressing probes when older waiters were present caused large
+multi-producer regressions and was discarded. Doubling the probe limit
+increased MPSC tail latency and was also discarded. Keeping the first
+attempt inline and the queued path out of line left the immediate
+100,000-pair comparison at 1.794 ms against 1.698 ms previously and
+3.428 ms for async-channel. Treat these as single-host samples.
