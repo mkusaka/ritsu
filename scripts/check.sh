@@ -89,16 +89,30 @@ case "${1:-all}" in
     fi
     ;;
   temporal)
+    for suite in liveness runtime-controls io-controls storage-controls; do bash "$0" "$suite"; done
+    ;;
+  liveness)
     bash scripts/temporal.sh
+    ;;
+  runtime-controls)
     bash scripts/slot-control.sh
     bash scripts/e2e.sh
+    ;;
+  io-controls)
     bash scripts/buffer-control.sh
     bash scripts/ring-control.sh
     bash scripts/sync-control.sh
+    ;;
+  storage-controls)
     bash crates/verus-memory/check-controls.sh
     ;;
-  proofs)
+  proofs|runtime-proofs|library-proofs)
     for model in crates/*/proofs/*.rs; do
+      case "$1:$model" in
+        library-proofs:crates/ritsu/proofs/*) continue ;;
+        runtime-proofs:crates/ritsu/proofs/*) ;;
+        runtime-proofs:*) continue ;;
+      esac
       echo "Checking $model"
       # These templates receive their executable bodies from Rust source.
       case "$model" in
@@ -115,5 +129,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [miri|fast|stable|compact|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [miri|fast|stable|compact|uring|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
 esac

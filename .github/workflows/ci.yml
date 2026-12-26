@@ -17,7 +17,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [stable, proofs, models, temporal, comparison, compact, uring, miri]
+        suite:
+          - stable
+          - runtime-proofs
+          - library-proofs
+          - models
+          - liveness
+          - runtime-controls
+          - io-controls
+          - storage-controls
+          - comparison
+          - compact
+          - uring
+          - miri
     steps:
       - uses: actions/checkout@v6
         with:
