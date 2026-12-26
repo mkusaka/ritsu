@@ -422,7 +422,7 @@ impl Home {
         at.queue.remove(fd, at.key);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn key(&self) -> Key {
         self.at.lock().unwrap().key
     }
