@@ -84,6 +84,7 @@ fn reserve_slot(free:&mut Vec<usize>,live:&mut usize,count:&mut usize,
             None=>final(free)@==old(free)@ && *final(count)==*old(count) && *final(live)==*old(live),
             Some((id,s,b))=>s==shard && b<7 && s as int*7+b==id && id<capacity
                 && !final(free)@.contains(id) && id==old(free)@.last()
+                && final(free)@==old(free)@.drop_last()
                 && roster(set.insert(id),shard,capacity,final(free)@)
                 && set.insert(id).len()==*final(count) && *final(live)==*old(live)+1,
         },
@@ -149,6 +150,7 @@ fn install_first(free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:
         first(a,current,byte),cas==Ok(current),
     ensures out.is_ok(),rows(a.put.next)==seq![byte],a.put.end.contains(a.gate.end),
         final(free)@.no_duplicates(),!final(free)@.contains(old(free)@.last()),
+        final(free)@==old(free)@.drop_last(),
         *final(live)==*old(live)+1,*final(count)==*old(count)+1,
         roster(set.insert(old(free)@.last()),shard,capacity,final(free)@),
 {

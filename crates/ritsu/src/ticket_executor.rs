@@ -15,6 +15,7 @@ pub use tickets::CAPACITY;
 use verus_memory::tickets::{self, SendError};
 
 include!("ticket_gate.rs");
+include!("ticket_owned.rs");
 include!("ticket_abort.rs");
 include!("ticket_words.rs");
 include!("ticket_route.rs");
@@ -25,6 +26,7 @@ macro_rules! rust_items {
 }
 ticket_route!(rust_items);
 owner_steps!(rust_items);
+owned_steps!(rust_items);
 abort_steps!(rust_items);
 extent_steps!(rust_items);
 region_steps!(rust_items);
@@ -135,11 +137,8 @@ struct PollGuard<'a> {
 }
 impl Drop for PollGuard<'_> {
     fn drop(&mut self) {
-        if self.pending {
-            return;
-        }
         let slot = &mut self.owner.slots[self.id];
-        if let Some(job) = slot.job.take() {
+        if let Some(job) = take_job(&mut slot.job, self.pending) {
             slot.draining = job.signal().gate.retire();
             finish_slot(
                 self.id,

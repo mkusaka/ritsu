@@ -248,3 +248,64 @@ fn notified_owner_drains_through_racing_append_and_close() {
         assert_eq!(word.try_recv(), Err(tickets::RecvError::Closed));
     });
 }
+
+include!("../../src/region_steps.rs");
+include!("../../src/ticket_owned.rs");
+region_steps!(word_items);
+owner_steps!(word_items);
+owned_steps!(word_items);
+
+#[test]
+fn delayed_publisher_retains_region_until_stale_pop_then_allows_reuse() {
+    loom::model(|| {
+        let mut words = Words::new(9);
+        let mut free = vec![56];
+        let id = admit(&mut free).unwrap();
+        let mut live = 1;
+        let mut job = Some(id);
+        claim_region(words.occupied(id));
+        let gate = Arc::new(Gate::new());
+        let (block, offset) = words.route(8);
+        let sender = gate.clone();
+        let (claimed, ready) = sync::mpsc::channel();
+        let (resume, retired) = sync::mpsc::channel();
+        let publisher = thread::spawn(move || {
+            assert!(sender.claim());
+            claimed.send(()).unwrap();
+            retired.recv().unwrap();
+            block[offset as usize].try_send(0).unwrap();
+            // This wake may race owner reuse and must stay retired.
+            assert!(!sender.claim());
+        });
+        ready.recv().unwrap();
+        assert_eq!(take_job(&mut job, false), Some(id));
+        let mut waiting = gate.retire();
+        finish_slot(id, waiting, &mut live, &mut free);
+        assert!(waiting && live == 0 && admit(&mut free).is_none());
+        assert!(!words.empty_region(8));
+        assert_eq!(words.get(8).try_recv(), Err(tickets::RecvError::Empty));
+        resume.send(()).unwrap();
+        // Send completion is acknowledged by the FIFO itself. Bound the
+        // probe so a delayed publisher never requires a spin assumption.
+        let early = words.get(8).try_recv().ok();
+        if early.is_none() {
+            publisher.join().unwrap();
+            assert_eq!(words.get(8).try_recv(), Ok(0));
+        } else {
+            assert_eq!(early, Some(0));
+        }
+        assert!(discard_stale(id, &mut waiting, &mut free));
+        release_region(words.occupied(id));
+        assert!(words.empty_region(8));
+        assert_eq!(admit(&mut free), Some(id));
+        let fresh = Gate::new();
+        claim_region(words.occupied(id));
+        assert!(fresh.claim());
+        words.get(8).try_send(0).unwrap();
+        assert_eq!(words.get(8).try_recv(), Ok(0));
+        fresh.begin();
+        assert!(!fresh.retire());
+        release_region(words.occupied(id));
+        assert!(words.empty_region(8));
+    });
+}

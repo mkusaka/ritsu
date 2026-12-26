@@ -47,6 +47,7 @@ fn guard_finish(previous:u8,id:usize,capacity:usize,shard:usize,
     ensures *final(live)+1==*old(live),final(free)@.no_duplicates(),
         out==t.draining,out==(s.owed || resident),
         final(free)@.contains(id)==!out,
+        final(free)@==if out {old(free)@} else {old(free)@.push(id)},
         ({
             let after=if out {set} else {set.remove(id)};
             &&& after.len()==*final(count) && roster(after,shard,capacity,final(free)@)

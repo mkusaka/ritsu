@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_install.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_late.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -212,3 +212,21 @@ if "$IRC11_VERUS" --cfg ignored_claim_control --verify-root --verify-function cl
     exit 1
 fi
 echo "iRC11 rejected omitting a block claim."
+
+model=crates/verus-memory/irc11/worker_round.rs
+if "$IRC11_VERUS" --cfg round_slot_control --verify-root --verify-function round_trip "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.0==old(free)@.last()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a round with the wrong owner slot."
+
+model=crates/verus-memory/irc11/worker_round.rs
+if "$IRC11_VERUS" --cfg orphan_job_control --verify-root --verify-function take_job "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq '!$p ==> out==*old($j)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected orphaning a terminal job."

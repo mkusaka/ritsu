@@ -643,3 +643,57 @@ claim and a winning compare. It derives the observed zero word, then
 the exact singleton byte and owner gate view using the shared offer
 path. A zero-length free vector rejects without touching either count.
 `--cfg ignored_claim_control` breaks the admission count postcondition.
+
+### First owner round
+
+[The owner round](../crates/verus-memory/irc11/worker_round.rs)
+composes admission, the first packed send, the matching winning receive,
+a live gate begin and terminal cleanup. It returns the same physical id
+and restores the entire free vector in its original order, the regional
+count and the live count. The retirement sees the initial gate view.
+Uniqueness of the source follows from the intervening FIFO history,
+including competing appends, and the first matching pop.
+
+This is a finite terminal branch with no new wake between begin and
+retirement. The trace provides the atomic operations, frame transitions,
+and the begin and retire events for the selected gate under its
+protocol. No intervening owner operation changes the bookkeeping in this
+client. Rust poll internals and allocation destruction remain separate.
+`--cfg round_slot_control` swaps the returned slot's low bit.
+
+### Cancellation and typed ownership
+
+[The cancellation client](../crates/verus-memory/irc11/worker_cancel.rs)
+follows a sticky abort store coalesced into the initial notification.
+The post-begin flag observation is ordered before retirement. The
+production negation suppresses polling, and the owner uses the same
+`take_job` branch on exit as the Rust guard. The returned handle is
+the original typed owner and the slot is empty. The negative control
+`--cfg orphan_job_control` discards the obligation to take the job.
+
+A linear PPtr permission witnesses storage for the owning handle from
+installation through extraction and deallocation. The witness models
+a movable owner such as a pinned box handle. Rust stores that handle
+directly in the slot. There is no additional runtime allocation. This
+case covers the ticket AbortHandle, a matching coalesced wake and no
+new post-begin notification. It does not verify the destructor, Arc
+internals or the separate cancellation path for remote receipts.
+
+### Late publication after retirement
+
+[The late-wake client](../crates/verus-memory/irc11/worker_late.rs)
+checks the complementary terminal branch. A claimant has acquired the
+gate and still owes a send when the owner retires the job. The typed
+owner leaves the slot once. The free stack and block count stay unchanged.
+The delayed append and the first subsequent pop of its byte match the
+same generation, even through other notifications, unrelated FIFO
+updates and peer closure. Only that stale pop frees the physical id,
+decrements occupancy and clears quarantine. It never selects a poll.
+
+This finite trace requires a successful append and subsequent pop.
+It does not assume a publication deadline or cover shutdown that
+prevents either event. The bookkeeping projection excludes intervening
+owner edits to its free vector. The existing lost-drain, premature-reuse
+and region-count controls exercise its component contracts. Loom forces
+the gap between claim and publication, then races an old wake against
+reuse of the first slot in a partial block.
