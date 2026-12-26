@@ -113,3 +113,23 @@ join an already published cancellation. Withdrawal, a completing
 in-flight poll and shutdown are covered separately in the
 [finite path checks](e2e.md). Replacing predecessor removal with a
 stutter fails both the rank theorem and dequeue refinement.
+
+## JoinSet service with continuing arrivals
+
+The [JoinSet client](../crates/verus-async/temporal/join_set.rs)
+tracks one retained generation. Every accepted key gets an initial
+probe. A finished result retires the handle at that probe. Otherwise
+the probe installs one completion callback. The callback can enqueue
+the second key behind an arbitrary finite prefix of older arrivals.
+Later arrivals do not increase either rank. The second probe consumes
+the result without registering again. Replacing a predecessor removal
+with a stutter breaks both the rank and queue transition checks.
+
+Weak fairness is required for parent probes, resolution of the selected
+pending child and publication by the detached callback. The parent must
+keep calling `join_next` through intervening returns and budget yields.
+A permanently pending child need not complete. The executable witnesses
+use the shared Rust FIFO, join slot and receipt operations. Generation
+uniqueness, lock serialization, callback execution and preservation of
+the set across polls remain assumptions. The physical result permission
+is checked separately by `completed_member` in the included queue proof.

@@ -415,3 +415,22 @@ It assumes correct Arc and OnceLock behavior. Loom checks a self-reference
 racing cancellation and gate retirement. Strict Miri tests cover a pinned
 Send-only stolen payload, slot reuse with stale wakers and the last strong
 release after normal return, abort, withdrawal and shutdown.
+
+## Worker registration across pending polls
+
+An owner with a matching stored worker waker now keeps it without
+cloning on every poll. A closed worker skips the poll without cloning.
+Only private Arc-backed scheduler wakers pass through this check.
+Cloning an arbitrary parent waker still takes place outside the lock.
+The [inline proof](../crates/ritsu/proofs/inline.rs) uses the same
+registration decision through an arbitrary finite pending prefix.
+The replacement witness permits false negatives from `will_wake`.
+The abort temporal client and Loom ticket race both exercise the
+closed-worker branch.
+
+With release `sparse_ticks`, the [eight alternating process pairs](../perf/worker-reuse-pairs.csv)
+on CPU 6 measured 44.11 to 40.25 ns per worker poll at capacity 7
+and 90.67 to 77.62 ns at 4,096. Each process discarded one warmup and
+took the median of eight rounds. The local control ranged from 24.05
+to 25.24 ns. This workload reuses a worker registration repeatedly.
+It does not measure isolated ready jobs or contention.

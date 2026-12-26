@@ -81,6 +81,17 @@ pub fn discard_unstarted<T>(id:u64, value:T, abandoned:bool, target:&PAtomicU8, 
     (released,None,None)
 }
 
+fn prepare(worker:&mut Option<Option<u8>>,byte:u8)->(run:bool)
+    ensures run==old(worker).is_some(),
+        *final(worker)==if run {Some(Some(byte))} else {None},
+{
+    let same=matches!(*worker,Some(Some(w)) if w==byte);
+    match worker_plan(worker,same) {
+        Some(active)=>active,
+        None=>arm(worker,byte).0,
+    }
+}
+
 pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool, prior:bool,
     lane:usize, byte:u8, shards:usize, mut cursor:usize,
     target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
@@ -115,7 +126,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         decreases polls-i,
     {
         q=dispatch::service(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,false);
-        let (run, _) = arm(&mut worker, byte);
+        let run = prepare(&mut worker, byte);
         assert(run);
         let marker = p.borrow(Tracked(&perm));
         assert(*marker == id);
@@ -145,7 +156,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         assert(again.is_none());
     }
     q=dispatch::service(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,armed);
-    let (run, _) = arm(&mut worker, byte);
+    let run = prepare(&mut worker, byte);
     let mut receipt=Some(id);
     let mut returned=None;
     if abandoned {
@@ -215,5 +226,33 @@ fn local_output<T,S>(value:T, sender:S, clean:bool) -> (out:(T,S,bool))
     };
     assert(pending.is_none());
     (payload.into_inner(Tracked(v)),route.into_inner(Tracked(w)),sent)
+}
+}
+
+verus! {
+// will_wake need only be sound on positive answers. A false negative
+// replaces the registration and returns the previous owned reference.
+fn replace_route(previous:u64,next:u64,same:bool,early:bool)->(out:Option<u64>)
+    requires same ==> previous==next,
+    ensures out==if early {None} else {Some(next)},
+{
+    let mut worker=Some(Some(previous));
+    if early {
+        let captured=disarm(&mut worker);
+        assert(captured==Some(previous));
+    }
+    let run=match worker_plan(&worker,same) {
+        Some(active)=>active,
+        None=>{
+            let (active,retired)=arm(&mut worker,next);
+            assert(retired==Some(previous));
+            active
+        }
+    };
+    assert(run==!early);
+    let target=disarm(&mut worker);
+    let repeated=disarm(&mut worker);
+    assert(repeated.is_none());
+    target
 }
 }

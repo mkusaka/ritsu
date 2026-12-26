@@ -2,7 +2,7 @@
 use super::*;
 use verus_async::{
     join::{finish, observe, Slot},
-    receipt::{registration_plan, release_receipt},
+    receipt::{registration_plan, release_receipt, worker_plan},
     remote::{arm, disarm, withdraw},
 };
 
@@ -57,8 +57,15 @@ fn empty<T, O>() -> Mutex<Pair<T, O>> {
     })
 }
 fn begin<T, O>(pair: &Mutex<Pair<T, O>>, cx: &Context<'_>) -> bool {
-    let next = cx.waker().clone();
-    let (poll, old) = arm(&mut pair.lock().unwrap().worker, next);
+    let mut pair = pair.lock().unwrap();
+    let same = matches!(&pair.worker, Some(Some(old)) if old.will_wake(cx.waker()));
+    if let Some(run) = worker_plan(&pair.worker, same) {
+        return run;
+    }
+    // Only the private owner polls this wrapper. Its waker is backed
+    // by an internal Arc, so cloning cannot run a user callback.
+    let (poll, old) = arm(&mut pair.worker, cx.waker().clone());
+    drop(pair);
     drop(old);
     poll
 }
@@ -271,6 +278,34 @@ impl<T> Handle<T, Waker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_reuses_then_replaces_and_retires_its_route() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Route(AtomicUsize);
+        impl std::task::Wake for Route {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let (worker, handle) = pair::<(), Waker>();
+        let old = Arc::new(Route(AtomicUsize::new(0)));
+        let new = Arc::new(Route(AtomicUsize::new(0)));
+        let old_wake = Waker::from(old.clone());
+        let new_wake = Waker::from(new.clone());
+        for _ in 0..3 {
+            assert!(worker.begin(&Context::from_waker(&old_wake)));
+            assert_eq!(Arc::strong_count(&old), 3);
+        }
+        assert!(worker.begin(&Context::from_waker(&new_wake)));
+        assert_eq!(Arc::strong_count(&old), 2);
+        handle.abort();
+        assert!(!worker.begin(&Context::from_waker(&old_wake)));
+        handle.abort();
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(new.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&new), 2);
+    }
+
     #[test]
     fn consuming_a_result_retires_the_receipt_without_dropping_the_handle() {
         let (mut worker, mut handle) = pair::<_, Waker>();

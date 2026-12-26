@@ -176,14 +176,12 @@ fn capture(worker:&mut Option<Option<u8>>,gate:&PAtomicU8,Tracked(perm):Tracked<
     assert(selected==byte);
     packet::notify(gate,Tracked(perm))
 }
-fn skip_poll(worker:&mut Option<Option<u8>>,byte:u8)->(run:bool)
+fn skip_poll(worker:&mut Option<Option<u8>>)->(run:bool)
     requires old(worker).is_none(),
     ensures final(worker).is_none(),!run,owner_service()(Abort::Claimed,
         if run {Abort::Claimed} else {Abort::Cleaning}),
 {
-    let (run,retired)=arm(worker,byte);
-    assert(retired==Some(byte));
-    run
+    worker_plan(worker,false).unwrap()
 }
 fn release<W>(worker:&mut Option<Option<u8>>,slot:&mut Slot<Option<u64>,W>,
         marker:PPtr<u64>,Tracked(right):Tracked<PointsTo<u64>>,mask:&PAtomicU8,

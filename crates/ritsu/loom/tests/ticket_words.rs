@@ -61,9 +61,11 @@ fn retained_signal_crossing_block_boundary_cannot_publish_after_close() {
 mod receipt {
     include!("../../../verus-async/src/join.rs");
     include!("../../../verus-async/src/remote.rs");
+    include!("../../../verus-async/src/receipt.rs");
     macro_rules! items { ($($i:item)*) => { $($i)* }; }
     join_transitions!(items);
     remote_steps!(items);
+    receipt_steps!(items);
 }
 
 #[test]
@@ -89,14 +91,20 @@ fn abort_racing_an_existing_wake_either_cancels_or_requeues_cleanup() {
         });
         assert_eq!(word.try_recv(), Ok(6));
         gate.begin();
-        let (run, _) = receipt::arm(&mut worker.lock().unwrap(), 6);
+        let run = {
+            let worker = worker.lock().unwrap();
+            receipt::worker_plan(&worker, *worker == Some(Some(6))).unwrap()
+        };
         if run {
             // Cancellation arrived after rearming. Simulate another
             // Pending poll. The abort must provide the next ticket.
             assert!(abort.join().unwrap());
             assert_eq!(word.try_recv(), Ok(6));
             gate.begin();
-            assert!(!receipt::arm(&mut worker.lock().unwrap(), 6).0);
+            assert_eq!(
+                receipt::worker_plan(&worker.lock().unwrap(), false),
+                Some(false)
+            );
             assert!(!gate.retire());
         } else {
             // A delayed publication may arrive after retirement.

@@ -3,6 +3,16 @@
 macro_rules! receipt_steps {
     ($wrapper:ident) => {
         $wrapper! {
+            // Some(true) keeps the active route. Some(false) skips the
+            // poll after cancellation. None requires a new worker waker.
+            pub fn worker_plan<W>(worker:&Option<Option<W>>, same:bool) -> Option<bool> {
+                match worker {
+                    None => Some(false),
+                    Some(Some(_)) if same => Some(true),
+                    _ => None,
+                }
+            }
+
             // Return (keep registration, clone and recheck).
             pub fn registration_plan<R,W>(slot:&Slot<R,W>, same:bool) -> (bool,bool) {
                 match slot {
