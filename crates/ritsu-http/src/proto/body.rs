@@ -108,10 +108,11 @@ impl ChunkedDecoder {
                 let error = ParseError::ChunkExtensionTooLong;
                 if self.line.push(byte, limit, error)? {
                     let (size, extension) = chunk_size(&self.line.bytes)?;
-                    self.extensions += extension;
-                    if self.extensions > self.limits.chunk_extension_bytes {
-                        return Err(error);
-                    }
+                    self.extensions = self
+                        .extensions
+                        .checked_add(extension)
+                        .filter(|&n| n <= self.limits.chunk_extension_bytes)
+                        .ok_or(error)?;
                     self.line.bytes.clear();
                     self.state = match size {
                         0 => Chunk::Trailers,
@@ -291,5 +292,27 @@ impl BodyDecoder {
             Kind::Chunked(decoder) if decoder.is_done() => Some(decoder.trailers()),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_extensions_cannot_wrap() {
+        let mut decoder = ChunkedDecoder::new(Limits {
+            chunk_extension_bytes: usize::MAX,
+            ..Limits::default()
+        });
+        decoder.extensions = usize::MAX - 1;
+        assert_eq!(
+            decoder.decode(b"1;a\r\n", 1).unwrap_err(),
+            ParseError::ChunkExtensionTooLong
+        );
+        assert_eq!(
+            decoder.decode(b"x", 1).unwrap_err(),
+            ParseError::ChunkExtensionTooLong
+        );
     }
 }

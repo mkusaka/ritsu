@@ -568,3 +568,34 @@ fn dates_cover_leap_years() {
         assert_eq!(http_date(UNIX_EPOCH + Duration::from_secs(seconds)), text);
     }
 }
+
+#[test]
+fn connection_value_must_be_valid_before_any_output() {
+    let mut headers = Headers::new();
+    headers.append("Host", "localhost").unwrap();
+    let mut out = b"existing".to_vec();
+    for invalid in ["close\r", "close\n", "\0", "\x7f"] {
+        assert_eq!(
+            encode_request(
+                &mut out,
+                &Method::Get,
+                "/",
+                &headers,
+                BodyLength::None,
+                Some(invalid)
+            ),
+            Err(InvalidHeader::Value)
+        );
+        assert_eq!(
+            encode_response(
+                &mut out,
+                Status::OK,
+                &headers,
+                BodyLength::Fixed(0),
+                Some(invalid)
+            ),
+            Err(InvalidHeader::Value)
+        );
+        assert_eq!(out, b"existing");
+    }
+}

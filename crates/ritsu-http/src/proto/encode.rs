@@ -70,6 +70,9 @@ fn finish_head(
     if headers.iter().any(|(name, _)| is_managed(name)) {
         return Err(InvalidHeader::Name);
     }
+    if connection.is_some_and(|value| !value.bytes().all(super::headers::is_text)) {
+        return Err(InvalidHeader::Value);
+    }
     out.extend_from_slice(start.as_bytes());
     fields(out, headers);
     if let Some(value) = connection {
