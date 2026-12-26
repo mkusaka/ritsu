@@ -328,6 +328,80 @@ mod tests {
     use crate::{Cancelled, LocalExecutor};
 
     #[test]
+    fn captured_withdrawal_cannot_repoll_a_reused_seat() {
+        use std::{
+            future::poll_fn,
+            sync::mpsc,
+            task::{Poll, Waker},
+        };
+        for limit in [0, usize::MAX] {
+            let pool = [Inbox::new(1, true, limit), Inbox::new(1, true, limit)];
+            let mut ex = TicketExecutor::with_capacity(1);
+            let (tx, rx) = mpsc::channel::<Handle<Arc<()>, Waker>>();
+            let (signal, waiter) = mpsc::channel();
+            let token = Arc::new(());
+            let result = token.clone();
+            let handle = submit::<_, Waker>(
+                &pool,
+                std::iter::once(0),
+                async move {
+                    let join = rx.try_recv().unwrap();
+                    let (worker, old) = join.take_withdrawal().unwrap();
+                    assert!(matches!(old, verus_async::join::Slot::Waiting(None)));
+                    signal.send(worker.unwrap()).unwrap();
+                    result
+                },
+                true,
+            )
+            .unwrap();
+            let job = steal(&pool, 1, &mut (0, 0)).unwrap();
+            assert!(pool[0].claim().is_some());
+            assert!(pool[1].claim().is_none());
+            tx.send(handle).unwrap();
+            if job.embedded() {
+                assert!(ex.try_spawn_embedded(job));
+            } else {
+                assert!(ex.try_spawn_inline(job));
+            }
+            assert!(ex.try_tick());
+            assert_eq!(ex.available(), 1);
+            assert_eq!(Arc::strong_count(&token), 1);
+            let late = waiter.try_recv().unwrap();
+            let (send, events) = mpsc::channel();
+            let join = submit::<_, Waker>(
+                &pool,
+                std::iter::once(1),
+                poll_fn(move |cx| {
+                    send.send(cx.waker().clone()).unwrap();
+                    Poll::<()>::Pending
+                }),
+                false,
+            )
+            .unwrap();
+            let replacement = pool[1].pop(&mut 0).unwrap();
+            if replacement.embedded() {
+                assert!(ex.try_spawn_embedded(replacement));
+            } else {
+                assert!(ex.try_spawn_inline(replacement));
+            }
+            assert!(ex.try_tick());
+            let fresh = events.try_recv().unwrap();
+            assert!(!late.will_wake(&fresh));
+            late.wake_by_ref();
+            assert!(!ex.try_tick());
+            fresh.wake();
+            assert!(ex.try_tick());
+            assert!(events.try_recv().is_ok());
+            drop(join);
+            assert!(ex.try_tick());
+            assert_eq!(ex.available(), 1);
+            drop(ex);
+            late.wake();
+            assert!(pool[1].claim().is_some());
+        }
+    }
+
+    #[test]
     fn hot_lanes_cannot_starve_an_older_movable_ticket() {
         for atomic in [false, true] {
             let pool = [

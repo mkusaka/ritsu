@@ -8,7 +8,7 @@ include!("../../verus-async/src/remote.rs");
 macro_rules! check_worker {
     (pub fn arm<W>($w:ident:&mut Option<Option<W>>, $x:ident:W)->(bool,Option<W>) $register:block
      pub fn disarm<W>($a:ident:&mut Option<Option<W>>)->Option<W> $take:block
-     $withdraw:item $move:item $release:item) => {
+     $withdraw:item $close:item $publish:item $move:item $release:item) => {
         verus! {
             fn arm<W>($w:&mut Option<Option<W>>,$x:W)->(out:(bool,Option<W>))
                 requires old($w).is_some(),

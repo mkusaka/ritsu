@@ -27,6 +27,21 @@ macro_rules! remote_steps {
                 previous
             }
 
+            /// Withdraw the join and capture the worker signal under the same lock.
+            pub fn withdraw_pair<B,R,W>(worker:&mut Option<Option<B>>,slot:&mut Slot<R,W>)
+                -> (Option<B>,Slot<R,W>)
+            {
+                (disarm(worker),withdraw(slot))
+            }
+
+            /// Retire the worker signal before publishing. Return callbacks
+            /// or rejected values for processing after releasing the lock.
+            pub fn resolve_pair<B,R,W>(worker:&mut Option<Option<B>>,slot:&mut Slot<R,W>,value:R)
+                -> (Option<B>,Result<Option<W>,R>)
+            {
+                (disarm(worker),finish(slot,value))
+            }
+
             pub fn transfer_live(source: &mut usize, destination: &mut usize) {
                 *source -= 1;
                 *destination += 1;

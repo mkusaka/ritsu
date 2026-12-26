@@ -965,3 +965,27 @@ probe. Retrying a sealed word leaves it unchanged. The
 `missed_seal_control` mutation retries the old candidate rather than
 the failure's actual word. Loom races priority theft and two close
 calls before the final owner drain, including a pinned head.
+
+### Withdrawal after the retirement cut
+
+`worker_reopen.rs` covers a withdrawal that took the worker signal
+during the poll and calls it only after the worker retired. The
+stolen task returns both leases, routes its abandoned result to
+disposal and restores the ticket slot with no outstanding byte. A
+replacement can reserve that exact slot and post on the same open
+FIFO. For an adjacent successful publication, the preceding pop
+establishes room, the append preserves uniqueness, and the new
+publication carries the retirement view. This case assumes a distinct
+new gate while the old waker survives. Allowing the old signal to post
+again breaks `post_again`. The Loom withdrawal race now permits the
+fresh publication before the withdrawing thread joins.
+
+The lock-held worker and observer transitions are shared executable
+bodies in `verus_async::remote::{resolve_pair, withdraw_pair}`.
+`resolve` and `Handle::take_withdrawal` call them under the same
+control lock. The iRC11 composition invokes the same operations in
+both withdrawal orders, including publication to a previously taken
+slot. The operations return callbacks and rejected values to their
+caller. The lock implementation and invocation of those callbacks
+remain outside this refinement. Loom runs the shared pair operations
+with the real receipt and gate decisions.

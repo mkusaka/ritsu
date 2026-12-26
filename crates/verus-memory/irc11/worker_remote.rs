@@ -52,9 +52,8 @@ mod reply {
             let (unused,owner,removed,due)=withdraw_before(&mut slot,receipt,&mut worker,deliver);
             return (owner,None,if clean {unused} else {reject.unwrap()},None,removed,due);
         }
-        let old=disarm(&mut worker);
+        let (finished,owner,wake,observed,old)=consume(&mut slot,receipt,deliver,abandoned,&mut worker);
         assert(old==if run {Some(byte)} else {None});
-        let (finished,owner,wake,observed)=consume(&mut slot,receipt,deliver,abandoned);
         let discarded=if clean {None} else {reject.unwrap()};
         if observed {
             (owner,finished,discarded,wake,None,None)

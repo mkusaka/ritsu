@@ -1,19 +1,21 @@
 // Called after the worker has released its admission credit. Ownership
 // of a completed output moves to the observing handle or its destructor.
 verus! {
-fn consume<R,H,W>(result:&mut Slot<R,W>,receipt:&mut Option<H>,value:R,abandon:bool)
-        ->(out:(R,H,Option<W>,bool))
+fn consume<R,H,W,B>(result:&mut Slot<R,W>,receipt:&mut Option<H>,value:R,abandon:bool,worker:&mut Option<Option<B>>)
+        ->(out:(R,H,Option<W>,bool,Option<B>))
     requires *old(result) is Waiting,old(receipt).is_some(),
     ensures *final(result)==Slot::<R,W>::Taken,final(receipt).is_none(),
         out.0==value,out.1==old(receipt).unwrap(),out.3==!abandon,
+        final(worker).is_none(),out.4==match *old(worker) {Some(w)=>w,None=>None},
         match *old(result) { Slot::Waiting(w)=>out.2==w,_=>false },
 {
-    let wake=match finish(result,value) {
+    let (old,reply)=resolve_pair(worker,result,value);
+    let wake=match reply {
         Ok(w)=>w,
-        Err(unused)=>{assert(false);return (unused,receipt.take().unwrap(),None,false);}
+        Err(unused)=>{assert(false);return (unused,receipt.take().unwrap(),None,false,old);}
     };
     let previous=if abandon {
-        withdraw(result)
+        withdraw_pair(worker,result).1
     } else {
         observe(result,None).0
     };
@@ -23,7 +25,7 @@ fn consume<R,H,W>(result:&mut Slot<R,W>,receipt:&mut Option<H>,value:R,abandon:b
         release_receipt(receipt,&previous).unwrap()
     };
     match previous {
-        Slot::Finished(v)=>(v,owner,wake,!abandon && !cfg!(discard_observed_control)),
+        Slot::Finished(v)=>(v,owner,wake,!abandon && !cfg!(discard_observed_control),old),
         _=>{assert(false);unreachable!()}
     }
 }
@@ -41,16 +43,15 @@ fn withdraw_before<R,H,W,B>(result:&mut Slot<R,W>,receipt:&mut Option<H>,
         *old(result)==Slot::<R,W>::Waiting(out.2),
         out.3==match *old(worker) {Some(w)=>w,None=>None},
 {
-    let due=disarm(worker);
-    let previous=withdraw(result);
+    let (due,previous)=withdraw_pair(worker,result);
     let owner=receipt.take().unwrap();
     let removed=match previous {
         Slot::Waiting(w)=>w,
         _=>{assert(false);unreachable!()}
     };
-    let repeated=disarm(worker);
+    let (repeated,resolution)=resolve_pair(worker,result,value);
     assert(repeated.is_none());
-    let rejected=finish(result,value).err().unwrap();
+    let rejected=resolution.err().unwrap();
     (rejected,owner,removed,if cfg!(miss_worker_control) {None} else {due})
 }
 }

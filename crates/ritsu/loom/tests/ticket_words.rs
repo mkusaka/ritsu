@@ -312,7 +312,7 @@ fn delayed_publisher_retains_region_until_stale_pop_then_allows_reuse() {
 
 #[test]
 fn withdrawal_races_result_publication_and_gate_retirement() {
-    use receipt::{disarm, finish, withdraw, Slot};
+    use receipt::{resolve_pair, withdraw_pair, Slot};
     loom::model(|| {
         let pair = Arc::new(sync::Mutex::new((
             Some(Some(5u8)),
@@ -325,8 +325,8 @@ fn withdrawal_races_result_publication_and_gate_retirement() {
         let target = word.clone();
         let observer = thread::spawn(move || {
             let (due, previous) = {
-                let mut p = join.lock().unwrap();
-                (disarm(&mut p.0), withdraw(&mut p.1))
+                let (worker, slot) = &mut *join.lock().unwrap();
+                withdraw_pair(worker, slot)
             };
             let mut posted = false;
             if let Some(byte) = due {
@@ -338,10 +338,17 @@ fn withdrawal_races_result_publication_and_gate_retirement() {
             (previous, due, posted)
         });
         let (retired, result) = {
-            let mut p = pair.lock().unwrap();
-            (disarm(&mut p.0), finish(&mut p.1, 37))
+            let (worker, slot) = &mut *pair.lock().unwrap();
+            resolve_pair(worker, slot, 37)
         };
         let debt = gate.retire();
+        // Without a debt the slot may be recycled immediately, even
+        // before a withdrawing observer uses its captured old signal.
+        let next = Gate::new();
+        if !debt {
+            assert!(next.claim());
+            word.try_send(5).unwrap();
+        }
         let (previous, due, posted) = observer.join().unwrap();
         match previous {
             Slot::Waiting(Some(2)) => assert_eq!((due, retired, result), (Some(5), None, Err(37))),
@@ -352,7 +359,11 @@ fn withdrawal_races_result_publication_and_gate_retirement() {
             _ => panic!("withdrawal lost the result or its observer"),
         }
         assert_eq!(debt, posted);
-        assert_eq!(word.try_recv().ok(), debt.then_some(5));
+        assert_eq!(word.try_recv(), Ok(5));
+        if !debt {
+            next.begin();
+            assert!(!next.retire());
+        }
         assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
         assert!(!gate.claim());
     });

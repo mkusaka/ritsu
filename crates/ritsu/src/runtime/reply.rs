@@ -1,9 +1,9 @@
 //! Shared control and join state. The observer can only reach the pair.
 use super::*;
 use verus_async::{
-    join::{finish, observe, Slot},
+    join::{observe, Slot},
     receipt::{registration_plan, release_receipt, worker_plan},
-    remote::{arm, disarm, withdraw},
+    remote::{arm, disarm, resolve_pair, withdraw_pair},
 };
 
 pub(super) trait Observer: Send + 'static {
@@ -71,8 +71,8 @@ fn begin<T, O>(pair: &Mutex<Pair<T, O>>, cx: &Context<'_>) -> bool {
 }
 fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Result<T, Cancelled>) {
     let mut pair = shared.lock().unwrap();
-    let old = disarm(&mut pair.worker);
-    let outcome = finish(&mut pair.result, value);
+    let Pair { worker, result } = &mut *pair;
+    let (old, outcome) = resolve_pair(worker, result, value);
     drop(pair);
     drop(old);
     // Publish first. A faulty parent waker or abandoned output must
@@ -197,15 +197,23 @@ impl<T, O> Handle<T, O> {
     }
 }
 
+type Withdrawal<T, O> = (Option<Waker>, Slot<Result<T, Cancelled>, O>);
+
+impl<T, O> Handle<T, O> {
+    // Keep the withdrawal cut separate from callbacks. A captured
+    // signal may be delivered long after this slot has been reused.
+    pub(super) fn take_withdrawal(&self) -> Option<Withdrawal<T, O>> {
+        let mut pair = self.0.as_ref()?.state().lock().unwrap();
+        let Pair { worker, result } = &mut *pair;
+        Some(withdraw_pair(worker, result))
+    }
+}
+
 impl<T, O> Drop for Handle<T, O> {
     fn drop(&mut self) {
-        let Some(handle) = self.0.as_ref() else {
+        let Some((waiter, previous)) = self.take_withdrawal() else {
             return;
         };
-        let mut pair = handle.state().lock().unwrap();
-        let waiter = disarm(&mut pair.worker);
-        let previous = withdraw(&mut pair.result);
-        drop(pair);
         if let Some(waker) = waiter {
             waker.wake();
         }

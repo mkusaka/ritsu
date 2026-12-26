@@ -633,3 +633,14 @@ double-panics entirely within a single callback or aborts the process.
 using the same `after_cleanup` and `settle_inline` bodies as the adapter and
 remote jobs. Rust pin projection, replacement on unwind, and panic disposal
 are exercised under Miri in `tests/poll_cleanup.rs`.
+
+### Delayed cancellation on a replacement seat
+
+The withdrawal cut takes both the worker waker and the old observer
+under one lock. `captured_withdrawal_cannot_repoll_a_reused_seat`
+pauses immediately after this cut inside the poll of a stolen job.
+It forces the abandoned result to be destroyed, reuses a one-seat
+executor, and compares the delayed wake with the replacement's own
+wake. Only the latter can cause another poll. The check covers both
+separate and embedded signals and repeats the stale wake after worker
+shutdown. It runs under Miri with strict provenance and Tree Borrows.

@@ -6,6 +6,10 @@ macro_rules! checked_remote {
     (pub fn arm<W>($worker:ident: &mut Option<Option<W>>, $w:ident: W) -> (bool, Option<W>) $a:block
      pub fn disarm<W>($waiter:ident: &mut Option<Option<W>>) -> Option<W> $d:block
      pub fn withdraw<R, W>($slot:ident: &mut Slot<R, W>) -> Slot<R, W> $x:block
+     $(#[$wc:meta])* pub fn withdraw_pair<B,R,W>($b:ident:&mut Option<Option<B>>,$p:ident:&mut Slot<R,W>)
+        ->(Option<B>,Slot<R,W>) $cut:block
+     $(#[$rc:meta])* pub fn resolve_pair<B,R,W>($q:ident:&mut Option<Option<B>>,$l:ident:&mut Slot<R,W>,$v:ident:R)
+        ->(Option<B>,Result<Option<W>,R>) $resolve:block
      pub fn transfer_live($s:ident: &mut usize, $t:ident: &mut usize) $m:block
      pub fn release_live($n:ident: &mut usize, $cap:ident: Option<usize>) -> bool $r:block) => {
         verus! {
@@ -22,6 +26,18 @@ macro_rules! checked_remote {
             fn withdraw<R,W>($slot: &mut Slot<R,W>) -> (out:Slot<R,W>)
                 ensures out == *old($slot), *final($slot) == Slot::<R,W>::Taken,
             $x
+            fn withdraw_pair<B,R,W>($b:&mut Option<Option<B>>,$p:&mut Slot<R,W>)
+                    ->(out:(Option<B>,Slot<R,W>))
+                ensures final($b).is_none(),*final($p)==Slot::<R,W>::Taken,
+                    out.0==match *old($b) {Some(w)=>w,None=>None},
+                    out.1==*old($p),
+            $cut
+            fn resolve_pair<B,R,W>($q:&mut Option<Option<B>>,$l:&mut Slot<R,W>,$v:R)
+                    ->(out:(Option<B>,Result<Option<W>,R>))
+                ensures final($q).is_none(),
+                    out.0==match *old($q) {Some(w)=>w,None=>None},
+                    finished(*old($l),$v,*final($l),out.1),
+            $resolve
             fn transfer_live($s: &mut usize, $t: &mut usize)
                 requires *old($s) > 0, *old($t) < usize::MAX,
                 ensures *final($s) + 1 == *old($s), *final($t) == *old($t) + 1,

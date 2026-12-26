@@ -36,14 +36,12 @@ fn completion_and_withdrawal_destroy_exactly_one_result() {
         )));
         let owner = pair.clone();
         let child = thread::spawn(move || {
-            let mut state = owner.lock().unwrap();
-            let retired = disarm(&mut state.0);
-            let published = finish(&mut state.1, 42);
-            (retired, published)
+            let (worker, slot) = &mut *owner.lock().unwrap();
+            resolve_pair(worker, slot, 42)
         });
         let (wake, removed) = {
-            let mut state = pair.lock().unwrap();
-            (disarm(&mut state.0), withdraw(&mut state.1))
+            let (worker, slot) = &mut *pair.lock().unwrap();
+            withdraw_pair(worker, slot)
         };
         let (retired, published) = child.join().unwrap();
         match removed {
@@ -128,14 +126,12 @@ fn pending_then_terminal_consumes_body_and_credit_once() {
             let ((), result) = settle_inline(&mut credit, Some(poll.then_some(42))).unwrap();
             assert!(credit.is_none());
             drop(owner.0.lock().unwrap().take());
-            let mut pair = owner.1.lock().unwrap();
-            disarm(&mut pair.0);
-            finish(&mut pair.1, result)
+            let (worker, slot) = &mut *owner.1.lock().unwrap();
+            resolve_pair(worker, slot, result).1
         });
         let removed = {
-            let mut pair = allocation.1.lock().unwrap();
-            disarm(&mut pair.0);
-            withdraw(&mut pair.1)
+            let (worker, slot) = &mut *allocation.1.lock().unwrap();
+            withdraw_pair(worker, slot).1
         };
         match (removed, child.join().unwrap()) {
             (Slot::Finished(Some(42)), Ok(None)) | (Slot::Waiting(None), Err(None | Some(42))) => {}
