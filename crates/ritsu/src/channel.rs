@@ -5,7 +5,7 @@ mod fanout;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
-use crate::primitives::{retire_committed, wake_batch, wake_committed, Tickets};
+use crate::primitives::{retire_committed, wake_batch, wake_committed, RegisteredTickets};
 pub use fanout::{broadcast, watch};
 use std::{
     collections::VecDeque,
@@ -95,8 +95,8 @@ struct State<T> {
     queue: VecDeque<T>,
     closed: bool,
     sleepers: usize,
-    readers: Tickets,
-    writers: Tickets,
+    readers: RegisteredTickets,
+    writers: RegisteredTickets,
 }
 struct Shared<T> {
     state: Mutex<State<T>>,
@@ -135,10 +135,7 @@ impl<T> Shared<T> {
         let changed = batch.is_some();
         if let Some((readers, writers)) = batch {
             self.available.notify_all();
-            close_observers(
-                readers.into_values().chain(writers.into_values()).flatten(),
-                guarded,
-            );
+            close_observers(readers.into_values().chain(writers.into_values()), guarded);
         }
         drop(discarded);
         changed
@@ -214,8 +211,8 @@ fn sides<T>(limit: usize) -> (Producers<T>, Consumers<T>) {
             queue: VecDeque::new(),
             closed: false,
             sleepers: 0,
-            readers: Tickets::default(),
-            writers: Tickets::default(),
+            readers: RegisteredTickets::default(),
+            writers: RegisteredTickets::default(),
         }),
         limit,
         available: Condvar::new(),
@@ -260,7 +257,7 @@ struct Subscription<'a, T, P, const SEND: bool> {
 impl<T, P, const SEND: bool> Unpin for Subscription<'_, T, P, SEND> {}
 
 impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
-    fn queue(state: &mut State<T>) -> &mut Tickets {
+    fn queue(state: &mut State<T>) -> &mut RegisteredTickets {
         route::<_, SEND>(&mut state.readers, &mut state.writers)
     }
     fn ready(&self, state: &State<T>) -> bool {
@@ -319,7 +316,7 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
         drop(state);
         match result {
             Some(result) => {
-                retire_committed(old.flatten());
+                retire_committed(old);
                 Poll::Ready(result)
             }
             None => {
@@ -367,8 +364,8 @@ impl<T> Future for Subscription<'_, T, (), false> {
     }
 }
 
-fn select(queue: &mut Tickets) -> Option<Waker> {
-    queue.select().and_then(|(_, wake)| wake)
+fn select(queue: &mut RegisteredTickets) -> Option<Waker> {
+    queue.select().map(|(_, wake)| wake)
 }
 impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
     #[inline]
@@ -383,7 +380,7 @@ impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
             select(Self::queue(&mut state))
         );
         drop(state);
-        crate::primitives::retire_observer(old.flatten());
+        crate::primitives::retire_observer(old);
         if let Some(wake) = forward {
             crate::primitives::wake_selected(wake)
         }

@@ -44,10 +44,13 @@ fn return_loan<W>(entries:&mut Vec<Vec<u8>>,bytes:Vec<u8>,q:&mut BTreeMap<u128,W
 fn poll_loan<W>(entries:&mut Vec<Vec<u8>>,q:&mut BTreeMap<u128,W>,next:&mut u128,
     ticket:&mut Option<u128>,free:&mut usize,wake:W,Ghost(live):Ghost<Set<u128>>,
     Ghost(held):Ghost<nat>,cap:usize,target:u128)->(out:(Option<Vec<u8>>,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,live.contains(target),
+    requires btree_map_wf(old(q)),live.contains(target),
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(entries)@.len()+held==cap,*old(ticket)==Some(target),
     ensures out.0.is_some()==!old(q)@.contains_key(target),
+        btree_map_wf(final(q)),*final(next)==*old(next),
+        out.0.is_some() ==> final(ticket).is_none() && out.1==Some(wake) && final(q)@==old(q)@
+            && balanced(final(q)@,live.remove(target),*final(next),*final(free),held+1,cap),
         out.0.is_some() ==> old(entries)@.len()>0 && out.0==Some(old(entries)@.last())
             && final(entries)@==old(entries)@.drop_last()
             && super::observe()(position(old(q)@.dom(),target),
@@ -66,5 +69,39 @@ fn poll_loan<W>(entries:&mut Vec<Vec<u8>>,q:&mut BTreeMap<u128,W>,next:&mut u128
         }
         (Some(storage::take(entries)),displaced)
     } else {(None,displaced)}
+}
+}
+
+verus! {
+// A returned buffer goes to the second waiter when the first cancels
+// after selection. Both notices and the unused poll observer are
+// independent resources. No new ticket is needed, even at saturation.
+fn redirect_loan<W>(entries:&mut Vec<Vec<u8>>,bytes:Vec<u8>,q:&mut BTreeMap<u128,W>,
+    free:&mut usize,next:u128,cap:usize,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,wake:W)
+    ->(out:((u128,W),(u128,W),Vec<u8>,W))
+    requires btree_map_wf(old(q)),balanced(old(q)@,live,next,*old(free),held,cap),
+        held>0,old(entries)@.len()+held==cap,old(q)@.dom().len()>=2,
+    ensures final(entries)@==old(entries)@,out.2.len()==bytes.len(),
+        forall|i:int|0<=i<bytes.len() ==> #[trigger] out.2[i]==0,
+        out.0.0<out.1.0,old(q)@.contains_pair(out.0.0,out.0.1),
+        old(q)@.contains_pair(out.1.0,out.1.1),out.3==wake,
+        final(q)@==old(q)@.remove(out.0.0).remove(out.1.0),*final(free)==0,
+        balanced(final(q)@,live.remove(out.0.0).remove(out.1.0),next,*final(free),held,cap),
+        forall|k:u128| #[trigger] final(q)@.contains_key(k) ==> out.1.0<k,
+{
+    storage::put(entries,bytes);
+    let first=release_owned(q,free,next,cap,Ghost(live),Ghost(held)).unwrap();
+    assert(q@.dom() =~= old(q)@.dom().remove(first.0));
+    assert(q@.dom().len()>=1);
+    let mut id=Some(first.0);
+    let remaining=Ghost((held-1) as nat);
+    let (retired,forward)=drop_credit(q,&mut id,free,next,cap,Ghost(live),remaining);
+    assert(retired.is_none());
+    let second=forward.unwrap();
+    let mut selected=Some(second.0);
+    let mut counter=next;
+    let (buffer,unused)=poll_loan(entries,q,&mut counter,&mut selected,free,wake,
+        Ghost(live.remove(first.0)),remaining,cap,second.0);
+    (first,second,buffer.unwrap(),unused.unwrap())
 }
 }

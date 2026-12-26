@@ -2,7 +2,7 @@ verus! {
 // Executable cuts return the ticket of the selected callback. Reconstruct
 // its permission using this ticket only, independently of the other map.
 proof fn forward_right<W>(before:Slots<W>,after:Slots<W>,tracked r:&mut WakeRights<W>,
-    selected:Option<(u128,Option<PPtr<W>>)>)->(tracked out:Observer<W>)
+    selected:Option<(u128,PPtr<W>)>)->(tracked out:Observer<W>)
     requires witnesses(before,*old(r)),removal(before,after,selected),
     ensures witnesses(after,*final(r)),backed_observer(selected_slot(selected),out),
         match selected {
@@ -17,8 +17,8 @@ proof fn forward_right<W>(before:Slots<W>,after:Slots<W>,tracked r:&mut WakeRigh
 }
 
 proof fn exchange_right<W>(before:Slots<W>,after:Slots<W>,tracked r:&mut WakeRights<W>,
-    key:Option<u128>,incoming:Option<Option<PPtr<W>>>,tracked gift:Observer<W>,
-    retired:Option<Option<PPtr<W>>>,selected:Option<(u128,Option<PPtr<W>>)>)
+    key:Option<u128>,incoming:Option<PPtr<W>>,tracked gift:Observer<W>,
+    retired:Option<PPtr<W>>,selected:Option<(u128,PPtr<W>)>)
     ->(tracked out:(Observer<W>,Observer<W>))
     requires witnesses(before,*old(r)),watch_change(before,after,key,incoming,retired,selected),
         backed_observer(incoming,gift),
@@ -53,14 +53,14 @@ proof fn exchange_right<W>(before:Slots<W>,after:Slots<W>,tracked r:&mut WakeRig
     (gift,forward_right(before,after,r,selected))
 }
 
-spec fn changed_key<W>(before:Slots<W>,key:Option<u128>,incoming:Option<Option<PPtr<W>>>)->bool {
+spec fn changed_key<W>(before:Slots<W>,key:Option<u128>,incoming:Option<PPtr<W>>)->bool {
     key.is_some() && (before.contains_key(key.unwrap()) || incoming.is_some())
 }
 
 fn apply_change<W>(Ghost(before):Ghost<Slots<W>>,Ghost(after):Ghost<Slots<W>>,
     Tracked(rights):Tracked<&mut WakeRights<W>>,Ghost(key):Ghost<Option<u128>>,
-    Ghost(incoming):Ghost<Option<Option<PPtr<W>>>>,Tracked(gift):Tracked<Observer<W>>,
-    retired:Option<Option<PPtr<W>>>,wake:Option<(u128,Option<PPtr<W>>)>)
+    Ghost(incoming):Ghost<Option<PPtr<W>>>,Tracked(gift):Tracked<Observer<W>>,
+    retired:Option<PPtr<W>>,wake:Option<(u128,PPtr<W>)>)
     ->(out:(Option<W>,Option<W>))
     requires witnesses(before,*old(rights)),watch_change(before,after,key,incoming,retired,wake),
         backed_observer(incoming,gift),
@@ -91,19 +91,19 @@ tracked struct Book<W> {
     tracked writers:WakeRights<W>,
 }
 
-spec fn recorded<T,W>(q:&Channel<PPtr<T>,Option<PPtr<W>>>,s:&Session<T>,b:&Book<W>)->bool {
+spec fn recorded<T,W>(q:&Channel<PPtr<T>,PPtr<W>>,s:&Session<T>,b:&Book<W>)->bool {
     coupled(q,s) && witnesses(q.readers@,b.readers) && witnesses(q.writers@,b.writers)
 }
-proof fn new_book<T,W>(q:&Channel<PPtr<T>,Option<PPtr<W>>>,s:&Session<T>)->(tracked b:Book<W>)
+proof fn new_book<T,W>(q:&Channel<PPtr<T>,PPtr<W>>,s:&Session<T>)->(tracked b:Book<W>)
     requires coupled(q,s),q.readers@.is_empty(),q.writers@.is_empty(),
     ensures recorded(q,s,&b),b.readers.is_empty(),b.writers.is_empty(),
 {
-    assert(q.readers@.dom().filter(|k:u128|q.readers@[k].is_some()) =~= Set::empty());
-    assert(q.writers@.dom().filter(|k:u128|q.writers@[k].is_some()) =~= Set::empty());
+    assert(q.readers@.dom() =~= Set::empty());
+    assert(q.writers@.dom() =~= Set::empty());
     Book{readers:Map::tracked_empty(),writers:Map::tracked_empty()}
 }
 
-fn observed_write<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked<&mut Session<T>>,
+fn observed_write<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Session<T>>,
     Tracked(b):Tracked<&mut Book<W>>,state:&mut Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>,
     waker:W)
     ->(out:(Option<Result<(),T>>,Tracked<Option<Token<PPtr<T>>>>,Option<W>,Option<W>,Option<W>))
@@ -122,15 +122,15 @@ fn observed_write<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracke
         }),
 {
     let (p,Tracked(owner))=PPtr::new(waker);
-    let (reply,token,retired,reader,writer)=write_poll(q,Tracked(&mut *s),state,Tracked(h),Some(p),true);
+    let (reply,token,retired,reader,writer)=write_poll(q,Tracked(&mut *s),state,Tracked(h),p,true);
     let (unused,selected)=apply_change(Ghost(old(q).writers@),Ghost(q.writers@),Tracked(&mut b.writers),
-        Ghost(state.role.ticket),Ghost(Some(Some(p))),Tracked(Some(owner)),retired,writer);
+        Ghost(state.role.ticket),Ghost(Some(p)),Tracked(Some(owner)),retired,writer);
     let (_,other)=apply_change(Ghost(old(q).readers@),Ghost(q.readers@),Tracked(&mut b.readers),
         Ghost(None),Ghost(None),Tracked(None),None,reader);
     (reply,token,unused,other,selected)
 }
 
-fn observed_read<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked<&mut Session<T>>,
+fn observed_read<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Session<T>>,
     Tracked(b):Tracked<&mut Book<W>>,state:&mut Suspended<(),false>,Tracked(h):Tracked<Token<()>>,
     waker:W)
     ->(out:(Option<Option<T>>,Tracked<Option<Token<()>>>,Option<W>,Option<W>))
@@ -149,9 +149,9 @@ fn observed_read<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked
         }),
 {
     let (p,Tracked(owner))=PPtr::new(waker);
-    let (reply,token,retired,writer)=read_poll(q,Tracked(&mut *s),state,Tracked(h),Some(p));
+    let (reply,token,retired,writer)=read_poll(q,Tracked(&mut *s),state,Tracked(h),p);
     let (unused,_)=apply_change(Ghost(old(q).readers@),Ghost(q.readers@),Tracked(&mut b.readers),
-        Ghost(state.role.ticket),Ghost(Some(Some(p))),Tracked(Some(owner)),retired,None);
+        Ghost(state.role.ticket),Ghost(Some(p)),Tracked(Some(owner)),retired,None);
     let (_,other)=apply_change(Ghost(old(q).writers@),Ghost(q.writers@),Tracked(&mut b.writers),
         Ghost(None),Ghost(None),Tracked(None),None,writer);
     (reply,token,unused,other)
@@ -163,7 +163,7 @@ spec fn withdrawn<W>(rights:WakeRights<W>,ticket:Option<u128>)->Option<W> {
     match ticket {Some(k)=>value_of(right_at(rights,k)),None=>None}
 }
 
-fn observed_drop_write<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked<&mut Session<T>>,
+fn observed_drop_write<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Session<T>>,
     Tracked(b):Tracked<&mut Book<W>>,state:Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>)
     ->(out:(T,Option<W>,Option<W>))
     requires recorded(old(q),old(s),old(b)),bound_token(&old(s).writes,&h,&state),
@@ -181,7 +181,7 @@ fn observed_drop_write<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):T
     (value,retired,forward)
 }
 
-fn observed_drop_read<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked<&mut Session<T>>,
+fn observed_drop_read<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Session<T>>,
     Tracked(b):Tracked<&mut Book<W>>,state:Suspended<(),false>,Tracked(h):Tracked<Token<()>>)
     ->(out:(Option<W>,Option<W>))
     requires recorded(old(q),old(s),old(b)),bound_token(&old(s).reads,&h,&state),
@@ -199,7 +199,7 @@ fn observed_drop_read<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tr
     out
 }
 
-fn observed_drain<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracked<&mut Session<T>>,
+fn observed_drain<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Session<T>>,
     Tracked(b):Tracked<&mut Book<W>>)->(out:(Vec<T>,Option<W>))
     requires recorded(old(q),old(s),old(b)),
     ensures recorded(final(q),final(s),final(b)),out.0@==view_values(old(s).rights.fifo),
@@ -214,7 +214,7 @@ fn observed_drain<T,W>(q:&mut Channel<PPtr<T>,Option<PPtr<W>>>,Tracked(s):Tracke
 // After sealing, the channel's new empty ownership book is independent
 // of the dispatcher. Even a concurrent cancellation of every future
 // cannot take an observer from that detached book.
-fn observed_close<T,W>(pair:&mut Pair<T,Option<PPtr<W>>>,Tracked(b):Tracked<Book<W>>,kind:CloseKind)
+fn observed_close<T,W>(pair:&mut Pair<T,PPtr<W>>,Tracked(b):Tracked<Book<W>>,kind:CloseKind)
     ->(out:(Callbacks<W>,Callbacks<W>,Option<Vec<T>>,bool,Tracked<Book<W>>,Tracked<Book<W>>))
     requires old(pair).valid(),recorded(&old(pair).channel,&old(pair).session@,&b),
     ensures final(pair).valid(),final(pair).channel.closed,

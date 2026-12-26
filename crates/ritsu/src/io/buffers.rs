@@ -1,5 +1,5 @@
 //! Fixed-size initialized buffers. One lock covers the free list and FIFO grants.
-use crate::primitives::{retire_observer, wake_selected, Ticket, Tickets};
+use crate::primitives::{retire_observer, wake_selected, RegisteredTickets, Ticket};
 use std::{
     future::poll_fn,
     io,
@@ -19,7 +19,7 @@ window_steps!(rust_items);
 struct Inventory {
     entries: Vec<Vec<u8>>,
     free: usize,
-    queue: Tickets,
+    queue: RegisteredTickets,
 }
 struct Storage {
     state: Mutex<Inventory>,
@@ -59,7 +59,7 @@ impl BufferPool {
                 state: Mutex::new(Inventory {
                     entries,
                     free: count,
-                    queue: Tickets::default(),
+                    queue: RegisteredTickets::default(),
                 }),
                 size,
             }),
@@ -77,7 +77,7 @@ impl BufferPool {
     }
     pub fn try_acquire(&self) -> Option<OwnedBuffer> {
         let mut state = self.cache.state.lock().unwrap();
-        Tickets::take_credit(&mut state.free).then(|| self.checkout(&mut state))
+        RegisteredTickets::take_credit(&mut state.free).then(|| self.checkout(&mut state))
     }
     pub async fn acquire(&self) -> OwnedBuffer {
         crate::coop::checkpoint().await;

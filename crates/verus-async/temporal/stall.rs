@@ -1,5 +1,5 @@
-// The projected batch ends at completion or entry to frozen recovery.
-// Time must advance on repeated empty scans. No fairness of data CQEs.
+// Active scans spend deadline budget. Frozen recovery retains one unit
+// per occupied slot and needs terminal observations for progress.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 include!("../../ritsu/proofs/stall.rs");
@@ -94,5 +94,79 @@ fn active_turn<T>(slots:&mut [Option<Entry<T>>],tokens:&[u64],active:&mut usize,
     }
     proof {no_hidden(slots@,slots@.len());}
     Ok(project(before,*active,limit,a,b))
+}
+}
+
+verus! {
+// Reserve one unit for each still-owned slot. Expiry transfers this
+// debt intact. A bad token may freeze even before any successful CQE.
+spec fn live_debt(n:usize,limit:u64,left:u64)->nat {
+    rank(n,limit,left)+if cfg!(erase_frozen_control) {0nat} else {n as nat}
+}
+
+fn through_freeze<T>(slots:&mut [Option<Entry<T>>],tokens:&[u64],active:&mut usize,
+    limit:u64,a:u64,b:u64)->(left:u64)
+    requires 0<*old(active)==remaining(old(slots)@,old(slots)@.len()),a<limit,a<=b,
+    ensures *final(active)==remaining(final(slots)@,final(slots)@.len()),
+        ({
+            let before=live_debt(*old(active),limit,(limit-a) as u64);
+            let after=live_debt(*final(active),limit,left);
+            &&& scan()(before,after)
+            &&& (tokens.len()>0 || a<b || left==0) ==> step()(before,after)
+            &&& left==0 ==> after==remaining(final(slots)@,final(slots)@.len())
+            &&& after==0 <==> *final(active)==0
+        }),
+{
+    let n=*active;
+    assert((n-1)*limit>=0) by(nonlinear_arith)
+        requires n>0;
+    match active_turn(slots,tokens,active,limit,a,b) {
+        Err(_)=>0,
+        Ok(t)=>t,
+    }
+}
+
+proof fn smaller_inventory<T>(x:Seq<Option<T>>,y:Seq<Option<T>>,n:nat)
+    requires n<=x.len()==y.len(),
+        forall|i:int|0<=i<n ==> (#[trigger] y[i]).is_none() || y[i]==x[i],
+    ensures remaining(y,n)<=remaining(x,n),
+        remaining(y,n)==remaining(x,n) ==> forall|i:int|0<=i<n ==> #[trigger] y[i]==x[i],
+    decreases n,
+{
+    if n>0 {
+        smaller_inventory(x,y,(n-1) as nat);
+        assert(y[n-1].is_none() || y[n-1]==x[n-1]);
+        if remaining(y,n)==remaining(x,n) {
+            assert forall|i:int|0<=i<n implies #[trigger] y[i]==x[i] by {
+                if i==n-1 {}
+            }
+        }
+    }
+}
+
+// The frozen suffix, both scans and a consumed drain all spend from
+// the same inventory. Empty scans can stutter indefinitely without
+// the additional assumption that a terminal witness arrives.
+fn frozen_turn<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
+    pending:usize,early:&[u64],late:&[u64],marker:bool,tail:F,dispose:G)
+    requires forall|x:Entry<T>| #[trigger] tail.requires((x,)),
+        forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+    ensures
+        ({
+            let before=remaining(old(slots)@,old(slots)@.len());
+            let after=remaining(final(slots)@,final(slots)@.len());
+            &&& scan()(before,after)
+            &&& final(slots)@!=old(slots)@ ==> step()(before,after)
+            &&& after==0 <==> forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()
+        }),
+{
+    frozen_batch(slots,true,pending,early,late,marker,tail,dispose);
+    proof {
+        smaller_inventory(old(slots)@,slots@,slots@.len());
+        if remaining(old(slots)@,old(slots)@.len())==remaining(slots@,slots@.len()) {
+            assert(slots@ =~= old(slots)@);
+        }
+        no_hidden(slots@,slots@.len());
+    }
 }
 }

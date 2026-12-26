@@ -1,4 +1,4 @@
-use crate::primitives::{wake_batch, Ticket, Tickets};
+use crate::primitives::{wake_batch, RegisteredTickets, Ticket};
 use std::{
     future::Future,
     pin::Pin,
@@ -16,7 +16,7 @@ group_steps!(run);
 /// withdraws it from the current round. A target of zero acts like one.
 pub struct Barrier {
     target: usize,
-    queue: Mutex<Tickets>,
+    queue: Mutex<RegisteredTickets>,
 }
 #[derive(Debug)]
 pub struct BarrierWaitResult(bool);
@@ -30,7 +30,7 @@ impl Barrier {
     pub fn new(target: usize) -> Self {
         Self {
             target: target.max(1),
-            queue: Mutex::new(Tickets::default()),
+            queue: Mutex::new(RegisteredTickets::default()),
         }
     }
 
@@ -58,7 +58,7 @@ impl Future for Arrival<'_> {
         if arrives_last(queue.len(), this.barrier.target, this.ticket.is_some()) {
             let batch = queue.batch();
             drop(queue);
-            wake_batch(batch.into_values().flatten());
+            wake_batch(batch.into_values());
             return Poll::Ready(BarrierWaitResult(true));
         }
         let registered = this.ticket.is_some();
@@ -76,7 +76,7 @@ impl Drop for Arrival<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let old = self.barrier.queue.lock().unwrap().remove(id);
-            crate::primitives::retire_observer(old.flatten());
+            crate::primitives::retire_observer(old);
         }
     }
 }
@@ -84,7 +84,7 @@ impl Drop for Arrival<'_> {
 #[derive(Default)]
 struct Work {
     remaining: usize,
-    queue: Tickets,
+    queue: RegisteredTickets,
 }
 type Shared = Arc<Mutex<Work>>;
 
@@ -95,7 +95,7 @@ fn finish(shared: &Shared) -> bool {
     }
     let batch = state.queue.batch();
     drop(state);
-    wake_batch(batch.into_values().flatten());
+    wake_batch(batch.into_values());
     true
 }
 
@@ -124,7 +124,7 @@ impl Drop for Completion<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let old = self.shared.lock().unwrap().queue.remove(id);
-            crate::primitives::retire_observer(old.flatten());
+            crate::primitives::retire_observer(old);
         }
     }
 }

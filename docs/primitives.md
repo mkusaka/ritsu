@@ -1927,7 +1927,7 @@ semantics.
 [The close dispatcher](../crates/verus-async/temporal/close_dispatch.rs)
 carries both physical map views from the lock cut through the endpoint
 proof. Given matching linear observer permissions, each turn serves the
-smallest reader ticket before any writers, skipping vacant slots. The
+smallest reader ticket before any writers. Each slot owns a callback. The
 return step uses the shared first-failure routine. Guarded shutdown
 disposes of every callback failure. Verus rejected a writer-first
 control. Under fair iteration and callback return or caught unwind,
@@ -2049,9 +2049,9 @@ Treating all failed deliveries as stutters failed verification.
 ### Listener and observer ownership
 
 [The live listener client](../crates/verus-async/temporal/listener_handles.rs)
-issues an affine ticket for each subscription and uses the same
+issues an affine ticket for each subscription. Its
 [observer permission map](../crates/verus-async/temporal/observer_map.rs)
-as the channel client. Its physical membership combines the inline
+covers the subset of tickets with registered wakers. Its physical membership combines the inline
 head and overflow tree. A selected listener retains its ticket until
 poll or cancellation. The detached batch owns its callbacks independently
 of later queue reuse. An unpolled listener has a ticket but no observer.
@@ -2376,3 +2376,28 @@ waiters it proves that the oldest two receive distinct grants with
 their original observers, there is no merge, and the rest of the queue
 is unchanged. Loom also lets the later recipient run first, then
 cancels the earlier recipient and checks forwarding to the suffix.
+
+### Required callbacks for grants
+
+The mutex, semaphore, notification and buffer inventory queues now
+store Waker directly. The type for early enrollment still accepts
+an empty slot. This matches the observer type in the grant proofs
+and removes the optional callback filter at selection. Both queues
+use the same BTreeMap and ticket counter.
+
+The buffer loan proof now composes clearing, credit return, cancellation
+of the selected request, the next grant and checkout with an arbitrary
+remaining suffix. It preserves both notices and the unused observer.
+This path needs no new ticket, even at the counter limit. Loom covers
+the final three ticket values and the native Miri regression checks
+the refreshed callback, zeroed buffer and allocation address. Verus
+tracks contents and ownership, leaving allocator identity to Rust.
+
+Channels, Barrier, CountdownLatch, WaitGroup and CancellationToken also
+require a callback for every physical ticket. The channel
+[permission map](../crates/verus-async/temporal/registered_observers.rs)
+has exactly the same domain as its physical queue. Closing a channel
+moves both maps to the dispatcher. Each iteration consumes one
+permission and returns one observer. Condvar still enrolls before
+unlocking the associated mutex and can receive a notification before
+its first observer is installed. It retains the optional callback type.

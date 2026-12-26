@@ -63,13 +63,26 @@ pub(crate) fn try_lock_slot<T>(slot: &mut Option<T>, reserved: bool) -> Option<T
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
 pub(crate) type Ticket = u128;
 
-#[derive(Default)]
-pub(crate) struct Tickets {
+// Pre-enrollment can leave a slot without a callback. Credit and
+// mutex queues enroll on poll, so every selection owns a Waker.
+pub(crate) type Tickets = TicketQueue<Option<Waker>>;
+pub(crate) type RegisteredTickets = TicketQueue<Waker>;
+
+pub(crate) struct TicketQueue<W> {
     next: Ticket,
-    pending: BTreeMap<Ticket, Option<Waker>>,
+    pending: BTreeMap<Ticket, W>,
 }
 
-impl Tickets {
+impl<W> Default for TicketQueue<W> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            pending: BTreeMap::new(),
+        }
+    }
+}
+
+impl<W> TicketQueue<W> {
     pub(crate) fn watermark(&self) -> Ticket {
         self.next
     }
@@ -80,68 +93,41 @@ impl Tickets {
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
+}
 
+impl Tickets {
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         book(&mut self.pending, &mut self.next, waker)
     }
+}
 
-    pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Option<Waker>>, bool) {
+impl<W> TicketQueue<W> {
+    pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<W>, bool) {
         abandon(&mut self.pending, ticket)
-    }
-
-    pub(crate) fn select_lock(&mut self, reserved: &mut bool) -> Option<Waker> {
-        select_lock(&mut self.pending, reserved).and_then(|(_, w)| w)
-    }
-
-    pub(crate) fn poll_lock<T>(
-        &mut self,
-        slot: &mut Option<T>,
-        reserved: &mut bool,
-        ticket: &mut Option<Ticket>,
-        wake: Waker,
-    ) -> (Option<T>, Option<Waker>) {
-        let (value, old) = poll_lock(
-            slot,
-            reserved,
-            &mut self.pending,
-            &mut self.next,
-            ticket,
-            Some(wake),
-        );
-        (value, old.flatten())
-    }
-
-    pub(crate) fn cancel_lock(
-        &mut self,
-        reserved: &mut bool,
-        ticket: &mut Option<Ticket>,
-    ) -> (Option<Waker>, Option<Waker>) {
-        let (removed, next) = cancel_lock(&mut self.pending, reserved, ticket);
-        (removed.flatten(), next.and_then(|(_, w)| w))
     }
 
     pub(crate) fn poll_retry(
         &mut self,
         ticket: &mut Option<Ticket>,
-        next: Waker,
+        next: W,
         ready: bool,
-    ) -> (bool, Option<Option<Waker>>) {
-        poll_retry(&mut self.pending, &mut self.next, ticket, Some(next), ready)
+    ) -> (bool, Option<W>) {
+        poll_retry(&mut self.pending, &mut self.next, ticket, next, ready)
     }
 
-    pub(crate) fn remove(&mut self, ticket: Ticket) -> Option<Option<Waker>> {
+    pub(crate) fn remove(&mut self, ticket: Ticket) -> Option<W> {
         withdraw(&mut self.pending, ticket)
     }
 
     #[inline]
-    pub(crate) fn select(&mut self) -> Option<(Ticket, Option<Waker>)> {
+    pub(crate) fn select(&mut self) -> Option<(Ticket, W)> {
         if self.is_empty() {
             return None;
         }
         extract(&mut self.pending)
     }
 
-    pub(crate) fn batch(&mut self) -> BTreeMap<Ticket, Option<Waker>> {
+    pub(crate) fn batch(&mut self) -> BTreeMap<Ticket, W> {
         detach(&mut self.pending)
     }
 }
@@ -402,7 +388,7 @@ impl<Q: std::ops::Deref<Target = Mutex<EventQueue>>> Drop for Enrollment<Q> {
 struct Pool {
     coalesce: bool,
     free: usize,
-    queue: Tickets,
+    queue: RegisteredTickets,
 }
 
 type Shared = Arc<Mutex<Pool>>;
@@ -417,7 +403,7 @@ fn release(pool: &Shared) {
     } = &mut *state;
     let wake = give(&mut queue.pending, free, *coalesce);
     drop(state);
-    if let Some((_, Some(w))) = wake {
+    if let Some((_, w)) = wake {
         wake_selected(w);
     }
 }
@@ -443,7 +429,7 @@ impl Semaphore {
         Self(Arc::new(Mutex::new(Pool {
             coalesce: false,
             free: permits,
-            queue: Tickets::default(),
+            queue: RegisteredTickets::default(),
         })))
     }
 
@@ -550,7 +536,7 @@ impl Acquire {
             &mut queue.next,
             &mut this.ticket,
             free,
-            Some(next),
+            next,
         );
         drop(state);
         let mut delivery = Delivery(stage_lease(&mut this.pool, ready));
@@ -574,8 +560,8 @@ impl Drop for Acquire {
             } = &mut *state;
             let (old, wake) = cancel_credit(&mut queue.pending, &mut self.ticket, free, *coalesce);
             drop(state);
-            retire_observer(old.flatten());
-            if let Some((_, Some(w))) = wake {
+            retire_observer(old);
+            if let Some((_, w)) = wake {
                 wake_selected(w);
             }
         }
@@ -584,7 +570,37 @@ impl Drop for Acquire {
 
 // Reuse the same FIFO credit protocol when the protected resource
 // and permit state must be updated under the same mutex.
-impl Tickets {
+impl RegisteredTickets {
+    pub(crate) fn select_lock(&mut self, reserved: &mut bool) -> Option<Waker> {
+        select_lock(&mut self.pending, reserved).map(|(_, w)| w)
+    }
+
+    pub(crate) fn poll_lock<T>(
+        &mut self,
+        slot: &mut Option<T>,
+        reserved: &mut bool,
+        ticket: &mut Option<Ticket>,
+        wake: Waker,
+    ) -> (Option<T>, Option<Waker>) {
+        poll_lock(
+            slot,
+            reserved,
+            &mut self.pending,
+            &mut self.next,
+            ticket,
+            wake,
+        )
+    }
+
+    pub(crate) fn cancel_lock(
+        &mut self,
+        reserved: &mut bool,
+        ticket: &mut Option<Ticket>,
+    ) -> (Option<Waker>, Option<Waker>) {
+        let (removed, next) = cancel_lock(&mut self.pending, reserved, ticket);
+        (removed, next.map(|(_, w)| w))
+    }
+
     pub(crate) fn take_credit(free: &mut usize) -> bool {
         take_signal(free)
     }
@@ -594,12 +610,10 @@ impl Tickets {
         free: &mut usize,
         waker: Waker,
     ) -> (bool, Option<Waker>) {
-        let (ready, displaced) =
-            poll_credit(&mut self.pending, &mut self.next, ticket, free, Some(waker));
-        (ready, displaced.flatten())
+        poll_credit(&mut self.pending, &mut self.next, ticket, free, waker)
     }
     pub(crate) fn return_credit(&mut self, free: &mut usize) -> Option<Waker> {
-        give(&mut self.pending, free, false).and_then(|(_, w)| w)
+        give(&mut self.pending, free, false).map(|(_, w)| w)
     }
     pub(crate) fn abandon_credit(
         &mut self,
@@ -607,7 +621,7 @@ impl Tickets {
         free: &mut usize,
     ) -> (Option<Waker>, Option<Waker>) {
         let (old, wake) = cancel_credit(&mut self.pending, ticket, free, false);
-        (old.flatten(), wake.and_then(|(_, w)| w))
+        (old, wake.map(|(_, w)| w))
     }
 }
 
@@ -634,7 +648,7 @@ mod lease_tests {
                 &mut queue.next,
                 &mut waiter.ticket,
                 free,
-                Some(Waker::noop().clone()),
+                Waker::noop().clone(),
             );
             drop(state);
             let _delivery = Delivery(stage_lease(&mut waiter.pool, ready));

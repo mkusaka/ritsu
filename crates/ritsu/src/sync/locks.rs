@@ -18,7 +18,7 @@ use verus_async::waiter::{claim, register};
 include!("drain_steps.rs");
 drain_steps!(rust_items);
 
-use crate::primitives::{Ticket, Tickets};
+use crate::primitives::{RegisteredTickets, Ticket};
 use std::{
     future::Future,
     pin::Pin,
@@ -27,7 +27,7 @@ use std::{
 
 struct State<T> {
     data: Option<T>,
-    queue: Tickets,
+    queue: RegisteredTickets,
     reserved: bool,
 }
 pub struct Mutex<T>(Cell<State<T>>);
@@ -35,7 +35,7 @@ impl<T> Mutex<T> {
     pub fn new(value: T) -> Self {
         Self(Cell::new(State {
             data: Some(value),
-            queue: Tickets::default(),
+            queue: RegisteredTickets::default(),
             reserved: false,
         }))
     }

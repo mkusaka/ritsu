@@ -16,7 +16,7 @@ pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
 mod locks;
 pub use locks::{Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::primitives::{wake_batch, Ticket, Tickets};
+use crate::primitives::{wake_batch, RegisteredTickets, Ticket};
 use std::{
     future::Future,
     pin::Pin,
@@ -34,7 +34,7 @@ token_steps!(token_items);
 #[derive(Default)]
 struct Flag {
     cancelled: AtomicBool,
-    waiting: Cell<Tickets>,
+    waiting: Cell<RegisteredTickets>,
 }
 
 /// A sticky, shareable signal. Cancellation never interrupts a running poll.
@@ -52,7 +52,7 @@ impl CancellationToken {
         let Some(batch) = batch else {
             return false;
         };
-        wake_batch(batch.into_values().flatten());
+        wake_batch(batch.into_values());
         true
     }
 
@@ -88,7 +88,7 @@ impl Future for WaitCancelled<'_> {
         let (ready, retired) = {
             let mut queue = this.flag.waiting.lock().unwrap();
             sticky_broadcast!(listen read_token(&this.flag.cancelled),
-                Some(observer), queue.poll_retry(&mut this.ticket,observer,false))
+                observer, queue.poll_retry(&mut this.ticket,observer,false))
         };
         drop(retired);
         if ready {
@@ -102,7 +102,7 @@ impl Drop for WaitCancelled<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket {
             let old = self.flag.waiting.lock().unwrap().remove(ticket);
-            crate::primitives::retire_observer(old.flatten());
+            crate::primitives::retire_observer(old);
         }
     }
 }

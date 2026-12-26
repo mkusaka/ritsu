@@ -353,3 +353,40 @@ fn inline_cancellation_keeps_older_overflow_subscriptions_first() {
     assert!(poll(&mut fourth, Waker::noop()).is_ready());
     assert!(queue.is_empty());
 }
+
+#[test]
+fn redirected_buffer_keeps_the_latest_observer_and_cleared_allocation() {
+    let pool = ritsu::io::BufferPool::new(1, 4).unwrap();
+    let mut buffer = pool.try_acquire().unwrap();
+    buffer.fill(42);
+    let address = buffer.as_ptr();
+    let mut second = std::pin::pin!(pool.acquire());
+    let mut last = std::pin::pin!(pool.acquire());
+    let [head, stale, fresh, tail] = std::array::from_fn(|_| Arc::new(Count::default()));
+    {
+        let mut first = std::pin::pin!(pool.acquire());
+        assert!(poll(&mut first, &head.clone().into()).is_pending());
+        assert!(poll(&mut second, &stale.clone().into()).is_pending());
+        assert!(poll(&mut second, &fresh.clone().into()).is_pending());
+        assert!(poll(&mut last, &tail.clone().into()).is_pending());
+        drop(buffer);
+        assert_eq!(head.0.load(Ordering::Relaxed), 1);
+        assert_eq!(fresh.0.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+    assert_eq!(fresh.0.load(Ordering::Relaxed), 1);
+    assert_eq!(tail.0.load(Ordering::Relaxed), 0);
+    assert!(pool.try_acquire().is_none());
+    let Poll::Ready(buffer) = poll(&mut second, Waker::noop()) else {
+        panic!("the second waiter lost the forwarded buffer")
+    };
+    assert_eq!(buffer.as_ptr(), address);
+    assert_eq!(&*buffer, &[0; 4]);
+    drop(buffer);
+    assert_eq!(tail.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(buffer) = poll(&mut last, Waker::noop()) else {
+        panic!("the remaining waiter did not receive its buffer")
+    };
+    drop(buffer);
+    assert_eq!(pool.available(), 1);
+}

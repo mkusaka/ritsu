@@ -1,5 +1,5 @@
 //! Coalescing asynchronous notifications and single-consumer thread parking.
-use super::{release, take_signal, Acquire, Pool, Shared, Tickets};
+use super::{release, take_signal, Acquire, Pool, RegisteredTickets, Shared};
 use std::{
     future::Future,
     pin::Pin,
@@ -27,7 +27,7 @@ impl Notify {
         Self(Arc::new(Mutex::new(Pool {
             coalesce: true,
             free: usize::from(raised),
-            queue: Tickets::default(),
+            queue: RegisteredTickets::default(),
         })))
     }
 
@@ -166,7 +166,7 @@ mod tests {
                     &mut queue.next,
                     &mut first.0.ticket,
                     free,
-                    Some(Waker::noop().clone()),
+                    Waker::noop().clone(),
                 );
                 drop(state);
                 let _delivery = Delivery(stage_lease(&mut first.0.pool, ready));

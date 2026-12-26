@@ -172,7 +172,7 @@ impl Condvar {
                     .lock()
                     .unwrap()
                     .waits
-                    .poll_retry(&mut registration, observer, true);
+                    .poll_retry(&mut registration, Some(observer), true);
             drop(retired);
             if ready {
                 Poll::Ready(())
