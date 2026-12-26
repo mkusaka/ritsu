@@ -95,7 +95,14 @@ echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
-"$verus" "${tla_args[@]}" "$root/temporal/abort.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/runnable.rs"
+if "$verus" "${tla_args[@]}" --cfg unbounded_pending_control --verify-root --verify-function pending_reduces "$root/temporal/runnable.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures task_rank(t)<task_rank(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a Pending return that preserves its entire bound'
 "$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
 
 mkdir -p "$tmp/clock/src/io" "$tmp/clock/proofs"

@@ -14,6 +14,8 @@ use std::task::Wake;
 include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 inline_steps!(items);
+include!("transfer_steps.rs");
+transfer_steps!(items);
 
 struct Allocation<F: Future, O> {
     // The hidden lock supplies Sync for a Send-only future and rejects any
@@ -172,7 +174,7 @@ impl Inline {
         let Some(Credit::Atomic(lease) | Credit::Embedded(lease)) = &mut self.reservation else {
             unreachable!("atomic inbox")
         };
-        *lease = replacement;
+        drop(transfer_credit(lease, replacement));
     }
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.runner.step(Some(cx), &mut self.reservation)

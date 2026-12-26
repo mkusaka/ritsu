@@ -68,28 +68,24 @@ spec fn staged(stage:Stage,x:Theft)->bool {
         Probe::Success(c)=>x.full.before==c.after && x.full.start.contains(c.end),
     }
 }
-proof fn linked_cell(stage:Stage,x:Theft,a:Admission,r:Round)
-    requires crossing(x,a,r),staged(stage,x),
+proof fn linked_cell(stage:Stage,x:Theft,d:LeaseTrace)
+    requires shipped(x,d),staged(stage,x),
     ensures exchanged(stage.old,stage.write,x.full,true),exchanged(x.full,x.read,x.empty,false),
-        paired(a,r),source(x.ready,ticket(x.origin.index),x.put,x.steal),
-        x.origin.mask[x.reuse].end.contains(x.empty.end),
-        x.origin.mask[x.reuse].end.contains(x.initialized),
+        landed(x,d),source(x.ready,ticket(x.origin.index),x.put,x.steal),
 {
     must_win(stage.write,stage.old,true,x.origin.mask[x.origin.claim].end);
-    stolen(x,a,r);
+    stolen(x,d);
 }
 
 fn handoff<T>(storage:&PCell<Option<T>>,Tracked(token):Tracked<&mut PointsTo<Option<T>>>,
-        task:T,Ghost(stage):Ghost<Stage>,Ghost(x):Ghost<Theft>,Ghost(a):Ghost<Admission>,Ghost(r):Ghost<Round>)
+        task:T,Ghost(stage):Ghost<Stage>,Ghost(x):Ghost<Theft>,Ghost(d):Ghost<LeaseTrace>)
         ->(out:T)
     requires storage.id()==old(token).id(),old(token).value().is_none(),
-        crossing(x,a,r),staged(stage,x),
+        shipped(x,d),staged(stage,x),
     ensures final(token).id()==storage.id(),final(token).value().is_none(),
-        out==task,paired(a,r),source(x.ready,ticket(x.origin.index),x.put,x.steal),
-        x.origin.mask[x.reuse].end.contains(x.empty.end),
-        x.origin.mask[x.reuse].end.contains(x.initialized),
+        out==task,landed(x,d),source(x.ready,ticket(x.origin.index),x.put,x.steal),
 {
-    proof {linked_cell(stage,x,a,r);}
+    proof {linked_cell(stage,x,d);}
     let previous=replace_owned(storage,Tracked(&mut *token),Some(task),Ghost(stage.old),
         Ghost(stage.write),Ghost(x.full));
     assert(previous.is_none());

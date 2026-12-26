@@ -764,3 +764,39 @@ the acquired views and exclusive tag history. The same typed value
 reaches the owner and the source cell returns to empty. This takes
 the matching exclusive permission and history projection as input.
 The unsafe raw replacement remains a representation boundary.
+
+### Stolen task to remote receipt
+
+[The combined result client](../crates/verus-memory/irc11/worker_result.rs)
+checks one accepted transfer all the way through a first terminal
+poll. The typed packet uses the same lease exchange as `Inline::transfer`.
+The displaced source credit returns after the source cell is cleared.
+The replacement destination credit persists through settlement and
+returns before result publication. The free stack, live count and
+destination block count recover, with the result assigned to observation
+or disposal. The two inbox masks must be distinct. Equal numeric lease
+positions are allowed.
+
+The typed value is a witness for the future's terminal outcome, supplied
+as input. The proof assumes a valid eligible steal and corresponding
+atomic histories. It does not model arbitrary user code or prove that
+a running task terminates. Loom checks the real exchange with equal
+positions. `--cfg keep_source_control` retains the source lease and loses
+the transfer postcondition.
+
+### Closing the destination after transfer
+
+[The rejected transfer](../crates/verus-memory/irc11/worker_reject.rs)
+follows the alternative where the destination's close probe sees the
+closed bit after taking a stolen task. It requires neither a live
+worker dispatch nor a subsequent reservation. The shared acceptance
+branch rejects the typed task. Settlement removes the destination
+credit, returns its mask bit and publishes cancellation without a poll.
+The unstarted payload remains accounted for at the destruction boundary.
+Ignoring closure fails `--cfg reopen_worker_control`.
+
+An integration test fills a destination lane, forces a transfer to a
+partial second lane, immediately reuses the old source position, and
+closes before installation. At notification it checks both masks.
+The replacement still completes with the expected result. Strict Miri
+checks the case with both embedded and separate wake storage.

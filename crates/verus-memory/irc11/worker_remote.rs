@@ -27,16 +27,23 @@ mod reply {
         (released,result,worker,run)
     }
 
+    pub fn unstarted<C,T>(credit:&mut Option<C>)->(out:(C,Option<T>))
+        requires old(credit).is_some(),
+        ensures final(credit).is_none(),out==(old(credit).unwrap(),None::<T>),
+    {
+        settle_inline(credit,Some(None::<T>)).unwrap()
+    }
+
     pub fn publish<T,H>(receipt:&mut Option<H>,mut worker:Option<Option<u8>>,byte:u8,
             result:Option<T>,abandoned:bool,clean:bool,parent:Option<usize>)
             ->(out:(H,Option<T>,Option<T>,Option<usize>))
-        requires old(receipt).is_some(),worker.is_none() || worker==Some(Some(byte)),
+        requires old(receipt).is_some(),worker.is_none() || worker==Some(None) || worker==Some(Some(byte)),
         ensures final(receipt).is_none(),out.0==old(receipt).unwrap(),
             out.1==if !abandoned && clean {result} else {None},
             out.2==if abandoned || !clean {result} else {None},out.3==parent,
     {
         let mut slot=Slot::<Option<T>,usize>::Waiting(parent);
-        let run=worker.is_some();
+        let run=matches!(worker,Some(Some(_)));
         let (deliver,reject)=after_cleanup(result,None,clean);
         let old=disarm(&mut worker);
         assert(old==if run {Some(byte)} else {None});

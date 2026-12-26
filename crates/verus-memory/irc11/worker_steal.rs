@@ -37,15 +37,26 @@ spec fn moved_slot(x:Theft)->bool {
     &&& probe(x.read,x.full,false,q[j].end)
     &&& emptied(x.read,x.empty)
 }
+spec fn shipped(x:Theft,d:LeaseTrace)->bool {
+    let s=x.origin;
+    &&& moved_slot(x)
+    &&& holds(s) && holds(d)
+    &&& s.mask[s.claim].before.loc()!=d.mask[d.claim].before.loc()
+    &&& x.ready[x.steal].start.contains(d.mask[d.claim].end)
+    &&& s.mask[s.release].start.contains(x.empty.end)
+}
+spec fn landed(x:Theft,d:LeaseTrace)->bool {
+    let released=x.origin.mask[x.origin.release].end;
+    &&& released.contains(x.empty.end) && released.contains(d.mask[d.claim].end)
+    &&& released.contains(x.initialized) && x.empty.end.contains(x.initialized)
+}
+
 spec fn crossing(x:Theft,a:Admission,r:Round)->bool {
     let s=x.origin;
     let d=a.trace;
     let w=r.f.wakes[0];
-    &&& moved_slot(x)
+    &&& shipped(x,d)
     &&& reuse_after(s,x.reuse) && reuse_after(d,a.next)
-    &&& s.mask[s.claim].before.loc()!=d.mask[d.claim].before.loc()
-    &&& x.ready[x.steal].start.contains(d.mask[d.claim].end)
-    &&& s.mask[s.release].start.contains(x.empty.end)
     &&& r.initial.gate.start.contains(s.mask[s.release].end)
     &&& a.cleaned.contains(w.gate[w.begin].end)
     &&& d.mask[d.release].start.contains(a.cleaned)
@@ -61,20 +72,16 @@ proof fn retained<T>(c:Rmw<T>)
     ThreadView::contains_trans(c.end,c.op.intermediate_thread_view,c.start);
 }
 
-proof fn stolen(x:Theft,a:Admission,r:Round)
-    requires crossing(x,a,r),
+proof fn stolen(x:Theft,d:LeaseTrace)
+    requires shipped(x,d),
     ensures source(x.ready,ticket(x.origin.index),x.put,x.steal),
-        accepted(x.read,x.full,false),paired(a,r),
-        x.origin.mask[x.reuse].end.contains(x.empty.end),
-        x.origin.mask[x.reuse].end.contains(x.initialized),
-        r.initial.gate.start.contains(x.initialized),
+        accepted(x.read,x.full,false),landed(x,d),
 {
     reveal(linked);
     let q=x.ready;
     let i=x.put;
     let j=x.steal;
     let s=x.origin;
-    let d=a.trace;
     let reserved=d.mask[d.claim].end;
     latest_grant(q,ticket(s.index),0,i,j);
     consume(x.full,x.read,q,i,j);
@@ -95,9 +102,22 @@ proof fn stolen(x:Theft,a:Admission,r:Round)
     let release=s.mask[s.release];
     retained(release);
     ThreadView::contains_trans(release.end,release.start,empty.end);
-    ThreadView::contains_trans(r.initial.gate.start,release.end,empty.end);
-    ThreadView::contains_trans(r.initial.gate.start,empty.end,reserved);
-    ThreadView::contains_trans(r.initial.gate.start,empty.end,x.initialized);
+    ThreadView::contains_trans(release.end,empty.end,reserved);
+    ThreadView::contains_trans(release.end,empty.end,x.initialized);
+}
+
+proof fn start_stolen(x:Theft,a:Admission,r:Round)
+    requires crossing(x,a,r),landed(x,a.trace),
+    ensures paired(a,r),r.initial.gate.start.contains(x.initialized),
+        x.origin.mask[x.reuse].end.contains(x.empty.end),
+        x.origin.mask[x.reuse].end.contains(x.initialized),
+{
+    let s=x.origin;
+    let d=a.trace;
+    let release=s.mask[s.release];
+    let empty=x.empty;
+    ThreadView::contains_trans(r.initial.gate.start,release.end,d.mask[d.claim].end);
+    ThreadView::contains_trans(r.initial.gate.start,release.end,x.initialized);
     sees_cleanup(s,x.reuse,empty.end);
     ThreadView::contains_trans(s.mask[x.reuse].end,empty.end,x.initialized);
 }

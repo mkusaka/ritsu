@@ -478,6 +478,73 @@ mod tests {
     }
 
     #[test]
+    fn rejected_steal_frees_destination_before_reply_while_source_is_reused() {
+        use std::{
+            pin::Pin,
+            task::{Context, Wake, Waker},
+        };
+        struct Watch {
+            destination: Arc<Vec<Lane>>,
+            source: Arc<Vec<Lane>>,
+            observed: AtomicU8,
+        }
+        impl Wake for Watch {
+            fn wake(self: Arc<Self>) {
+                // Record the exact masks. Assertions here could be caught
+                // by the runtime's user callback isolation.
+                let dst = self.destination[1].free.load(Ordering::Acquire);
+                let src = self.source[0].free.load(Ordering::Acquire);
+                self.observed.store(dst | (src << 1), Ordering::Release);
+            }
+        }
+        for limit in [0, usize::MAX] {
+            let pool = [Inbox::new(8, true, limit), Inbox::new(8, true, limit)];
+            let held: Vec<_> = (0..7).map(|_| pool[1].claim().unwrap()).collect();
+            let watch = Arc::new(Watch {
+                destination: pool[1].lanes.clone(),
+                source: pool[0].lanes.clone(),
+                observed: AtomicU8::new(0),
+            });
+            let waker = Waker::from(watch.clone());
+            let mut join = submit::<_, Waker>(
+                &pool,
+                [0].into_iter(),
+                async { panic!("rejected task ran") },
+                true,
+            )
+            .unwrap();
+            assert!(Pin::new(&mut join)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            let job = steal(&pool, 1, &mut (0, 0)).unwrap();
+            assert_eq!(pool[1].lanes[1].free.load(Ordering::Acquire), 0);
+            let replacement =
+                submit::<_, Waker>(&pool, [0].into_iter(), async { 42 }, false).unwrap();
+            pool[1].close();
+            let Err(discarded) = accept_claim(Some(job), pool[1].closed()) else {
+                panic!("admitted after closure")
+            };
+            drop(discarded);
+            // The first destination lane is still full and the original
+            // source position belongs to the replacement.
+            assert_eq!(watch.observed.load(Ordering::Acquire), 1 | (126 << 1));
+            assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 0);
+            assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+            let mut executor = TicketExecutor::new();
+            let current = pool[0].pop(&mut 0).unwrap();
+            if current.embedded() {
+                assert!(executor.try_spawn_embedded(current));
+            } else {
+                assert!(executor.try_spawn_inline(current));
+            }
+            executor.run();
+            assert_eq!(LocalExecutor::new().run_until(replacement), Ok(42));
+            assert_eq!(pool[0].lanes[0].free.load(Ordering::Acquire), 127);
+            drop(held);
+        }
+    }
+
+    #[test]
     fn a_missing_hint_under_continuous_ticks_cannot_hide_admission() {
         use std::{future::poll_fn, sync::mpsc, task::Poll, time::Duration};
         let rt = crate::Runtime::with_atomic_slots(1, 1024).unwrap();

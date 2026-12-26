@@ -21,6 +21,8 @@ mod protocol {
     include!("../../src/runtime/handoff_steps.rs");
     macro_rules! items { ($($i:item)*) => { $($i)* }; }
     handoff_steps!(items);
+    include!("../../src/runtime/reply/transfer_steps.rs");
+    transfer_steps!(items);
 
     #[test]
     fn destination_close_before_or_after_stolen_install() {
@@ -58,10 +60,12 @@ mod protocol {
             let thief = thread::spawn(move || {
                 let dst = Lease::claim(&credit, 0).unwrap();
                 if let Some(ticket) = remote.try_steal() {
-                    let task = take_slot(&other);
+                    let mut task = take_slot(&other);
                     assert_eq!(locate(task.position).1, ticket);
+                    drop(transfer_credit(&mut task, dst));
+                    assert!(Arc::ptr_eq(&task.lanes, &credit));
+                    assert_eq!(credit[0].free.load(Ordering::Acquire), 0);
                     drop(task);
-                    drop(dst);
                     true
                 } else {
                     false

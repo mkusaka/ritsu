@@ -163,3 +163,26 @@ even through later swaps. A reader without that view can still see false.
 The mutex or wake handoff establishing the view and the mapping to one
 contiguous per-token RMW history are premises. Reading true alone does
 not certify that callbacks have run.
+
+## From a runnable task to an observed result
+
+[The runnable client](../crates/verus-async/temporal/runnable.rs)
+lifts the packed service proof through an arbitrary finite number of
+Pending returns. It allows the next wake to be outstanding, claimed or
+already queued. Each Pending spends one unit of a ghost bound. Each
+unit covers the entire 12-step ticket rank, so rejoining the back of a
+full word still decreases the combined rank. Earlier completion,
+cancellation and a failed cleanup can all resolve the retained join.
+
+The executable checks use the worker registration decision, poll guard
+take, credit settlement, result selection after cleanup, a physical SC
+lease bit, publication, observation and receipt release. The proof
+imports the single-turn packed FIFO and coalescing checks. A mutation
+that lets Pending retain the full budget fails the rank decrease.
+
+The theorem assumes weak fairness of wake delivery and posting, owner
+service including returning polls and cleanup, and parent repoll. A
+future that never receives another wake, never returns from a poll, or
+returns Pending forever is outside this completion theorem. The ghost
+bound is independent of the runtime's per-poll cooperative budget.
+Shutdown and abandonment can end the observation obligation instead.

@@ -44,7 +44,7 @@ proof fn carry_worker(a:Admission,r:Round,current:u64)
     ThreadView::contains_trans(t.mask[a.next].end,a.cleaned,claim);
 }
 
-fn atomic_round<H,T>(lane:usize,snapshot:u8,prior:u8,handle:H,value:Option<T>,
+fn atomic_round<H,T>(lane:usize,position:usize,prior:u8,handle:H,value:Option<T>,
         parent:Option<usize>,early:bool,abandoned:bool,clean:bool,
         free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
@@ -53,8 +53,7 @@ fn atomic_round<H,T>(lane:usize,snapshot:u8,prior:u8,handle:H,value:Option<T>,
     requires admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
         head==r.f.q[r.last].previous,take==Ok(head),previous==r.finish.previous,
         early ==> value.is_none(),paired(a,r),
-        snapshot==a.trace.mask[a.trace.claim].previous,prior==a.trace.mask[a.trace.release].previous,
-        lane as int*7+a.trace.index<=usize::MAX,
+        prior==a.trace.mask[a.trace.release].previous,position==lane as int*7+a.trace.index,
     ensures final(free)@==old(free)@,*final(live)==*old(live),*final(count)==*old(count),
         r.f.frames[0].post[r.byte as int].generation==r.retired.generation,
         out.0==lane,out.1==1u8<<a.trace.index,prior&out.1==0,
@@ -67,7 +66,6 @@ fn atomic_round<H,T>(lane:usize,snapshot:u8,prior:u8,handle:H,value:Option<T>,
         out.5==if abandoned || !clean {value} else {None},out.6==parent,
 {
     let ghost id=old(free)@.last();
-    let position=lane_claim(snapshot,lane,Ghost(a.trace));
     let mut job=Some(*free.last().unwrap());
     let mut credit=Some(position);
     let mut receipt=Some(handle);
