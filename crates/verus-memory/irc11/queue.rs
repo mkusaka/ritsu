@@ -180,3 +180,125 @@ proof fn reused_cell<T>(
 }
 }
 fn main() {}
+
+verus! {
+proof fn after_retirement(destination:Seq<Rmw<u8>>,retire:int,next:int,finished:ThreadView)
+    requires chain(destination,retire,next), retire<next,
+        destination[retire].order==Ordering::Release,
+        destination[next].order==(if cfg!(lease_relaxed_control) {
+            Ordering::Relaxed
+        } else { Ordering::Acquire }),
+        destination[retire].start.contains(finished),
+    ensures destination[next].end.contains(finished),
+{
+    if receives(destination[next]) {
+        visible(destination,retire,next);
+        ThreadView::contains_trans(destination[next].end,destination[retire].start,finished);
+    }
+}
+
+// A successful steal has two leases. Destination reservation precedes
+// the steal. Moving the lease returns the source credit after clearing
+// its payload. Destination credit remains held until task retirement,
+// including abandonment if closure wins before installation.
+proof fn lease_transfer(
+    tickets:Seq<Rmw<u64>>, append:int, steal:int,
+    source:Seq<Rmw<u8>>, give_back:int, reuse:int,
+    destination:Seq<Rmw<u8>>, prior:int, reserve:int, retire:int, next:int,
+    initialized:ThreadView, cleared:ThreadView, finished:ThreadView,
+)
+    requires
+        chain(tickets,append,steal), append<steal,
+        tickets[append].order==Ordering::AcqRel,
+        tickets[steal].order==Ordering::AcqRel,
+        tickets[append].start.contains(initialized),
+        chain(source,give_back,reuse), give_back<reuse,
+        source[give_back].order==Ordering::Release,
+        source[reuse].order==Ordering::Acquire,
+        cleared.contains(tickets[steal].end),
+        source[give_back].start.contains(cleared),
+        chain(destination,prior,next), prior<reserve<retire<next,
+        destination[prior].order==Ordering::Release,
+        destination[reserve].order==Ordering::Acquire,
+        destination[retire].order==Ordering::Release,
+        destination[next].order==(if cfg!(lease_relaxed_control) {
+            Ordering::Relaxed
+        } else { Ordering::Acquire }),
+        tickets[steal].start.contains(destination[reserve].end),
+        finished.contains(source[give_back].end),
+        destination[retire].start.contains(finished),
+    ensures
+        source[reuse].end.contains(cleared),
+        source[reuse].end.contains(initialized),
+        finished.contains(destination[prior].start),
+        finished.contains(initialized),
+        destination[next].end.contains(finished),
+        destination[next].end.contains(initialized),
+{
+    reveal(linked);
+    published(tickets,append,steal,initialized);
+    ThreadView::contains_trans(cleared,tickets[steal].end,initialized);
+    let release=source[give_back];
+    ThreadView::contains_trans(release.start,cleared,initialized);
+    visible(source,give_back,reuse);
+    ThreadView::contains_trans(source[reuse].end,release.start,cleared);
+    ThreadView::contains_trans(source[reuse].end,release.start,initialized);
+    visible(destination,prior,reserve);
+    let earlier=destination[prior].start;
+    let acquire=tickets[steal];
+    ThreadView::contains_trans(acquire.start,destination[reserve].end,earlier);
+    let mid=acquire.op.intermediate_thread_view;
+    ThreadView::contains_strict_contains(acquire.end,mid);
+    ThreadView::contains_trans(acquire.end,mid,acquire.start);
+    ThreadView::contains_trans(acquire.end,acquire.start,earlier);
+    ThreadView::contains_trans(cleared,acquire.end,earlier);
+    ThreadView::contains_trans(release.start,cleared,earlier);
+    let during=release.op.intermediate_thread_view;
+    ThreadView::contains_strict_contains(release.end,during);
+    ThreadView::contains_trans(release.end,during,release.start);
+    ThreadView::contains_trans(finished,release.end,release.start);
+    ThreadView::contains_trans(finished,release.start,earlier);
+    ThreadView::contains_trans(finished,release.start,initialized);
+    after_retirement(destination,retire,next,finished);
+    ThreadView::contains_trans(destination[next].end,finished,initialized);
+}
+}
+
+verus! {
+// A producer can discover closure on the failed CAS itself. Acquire
+// observes the close view through any following owner drains. No RMW
+// from this producer is inserted into the ticket modification order.
+proof fn closed_retry<T>(
+    tickets:Seq<Rmw<u64>>, close:int, observed:int,
+    before:ThreadView, after:ThreadView, acquire:ThreadView,
+    actual:u64, op:UpdateData, post:AtomicPointsTo<u64>,
+    put:Rmw<*mut T>, undo:Rmw<*mut T>,
+    initialized:ThreadView,
+)
+    requires
+        chain(tickets,close,observed), tickets[close].order==Ordering::AcqRel,
+        op.load_timestamp==tickets[observed].op.load_timestamp+1,
+        update_fail(tickets[observed].after,post,before,after,acquire,
+            actual,Ordering::Acquire,op),
+        valid(put),valid(undo),adjacent(put,undo),
+        put.order==Ordering::AcqRel,undo.order==Ordering::AcqRel,
+        put.start.contains(initialized),
+        before.contains(put.end),undo.start.contains(after),
+    ensures
+        post==tickets[observed].after,actual==tickets[observed].next,
+        undo.start.contains(tickets[close].start),
+        undo.start.contains(put.end),
+        undo.previous==put.next,undo.end.contains(initialized),
+{
+    reveal(linked);
+    let last=tickets[observed];
+    carries(tickets,close,observed);
+    assert(last.after.hist().get(op.load_timestamp)==Some((last.next,last.op.store_message_view)));
+    assert(last.after.hist().get(op.load_timestamp)==Some((actual,op.load_message_view)));
+    ThreadView::contains_trans(after,last.op.store_message_view,tickets[close].start);
+    ThreadView::contains_trans(undo.start,after,tickets[close].start);
+    ThreadView::contains_trans(undo.start,after,before);
+    ThreadView::contains_trans(undo.start,before,put.end);
+    pointer(put,undo,initialized);
+}
+}

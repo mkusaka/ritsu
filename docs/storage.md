@@ -355,3 +355,29 @@ These contracts compose over arbitrary finite sequences of operations.
 They assume exclusive use of the pool permissions for each full operation.
 Overlapping operations, Rust Box allocator contracts, panic unwinding and
 AcqRel refinement require additional evidence.
+
+### Lease visibility on steal and close
+
+[The iRC11 queue proof](../crates/verus-memory/irc11/queue.rs) composes
+the source ticket RMW sequence and two separate mask histories. After
+a successful steal, the next source reservation sees the emptied slot.
+The worker sees the destination's prior release. Its eventual retirement
+carries both task initialization and retirement to the next destination
+reservation. This assumes the runtime's per-thread ordering between
+claim, clearing, source release and retirement. A separate lemma checks a
+producer that discovers close via failed Acquire CAS. Owner drains may
+intervene. Adjacent slot exchanges still recover the producer's pointer.
+
+[Lease Loom checks](../crates/verus-memory/loom/tests/lease_visibility.rs)
+include the actual runtime lease and queue. The observer samples relaxed
+payload and completion flags before either join. A relaxed reservation
+mutation exposes a stale retirement. With the weak-memory verifier from
+[memory.md](memory.md), the matching negative control is
+
+```bash
+"$IRC11_VERUS" --cfg lease_relaxed_control crates/verus-memory/irc11/queue.rs
+```
+
+Expect the destination's post-retirement visibility assertion to fail.
+The checks assume valid per-location histories and program-order edges.
+Establishing those premises for every Rust execution remains open.

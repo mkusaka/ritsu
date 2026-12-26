@@ -45,3 +45,11 @@ if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||
     exit 1
 fi
 echo "iRC11 rejected slot reuse without credit acquisition."
+
+if "$IRC11_VERUS" --cfg lease_relaxed_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'destination[next].end.contains(finished)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected reusing a stolen destination without acquiring retirement."
