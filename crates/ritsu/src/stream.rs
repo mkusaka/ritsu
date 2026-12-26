@@ -91,7 +91,7 @@ pub trait Stream {
     {
         Chunks {
             stream: self,
-            items: Vec::new(),
+            items: crate::runtime::Collected(Vec::new()),
             size,
             ended: false,
         }
@@ -175,7 +175,7 @@ pub trait Stream {
     {
         Collect {
             stream: self,
-            items: Vec::new(),
+            items: crate::runtime::Collected(Vec::new()),
         }
     }
 }
@@ -201,7 +201,7 @@ pin_project! {
     pub struct Collect<S: Stream> {
         #[pin]
         stream: S,
-        items: Vec<S::Item>,
+        items: crate::runtime::Collected<S::Item>,
     }
 }
 impl<S: Stream> Future for Collect<S> {
@@ -211,8 +211,8 @@ impl<S: Stream> Future for Collect<S> {
         loop {
             ready!(poll_checkpoint(cx));
             match ready!(this.stream.as_mut().poll_next(cx)) {
-                Some(item) => this.items.push(item),
-                None => return Poll::Ready(std::mem::take(this.items)),
+                Some(item) => this.items.0.push(item),
+                None => return Poll::Ready(std::mem::take(&mut this.items.0)),
             }
         }
     }
@@ -356,7 +356,7 @@ pin_project! {
     pub struct Chunks<S: Stream> {
         #[pin]
         stream: S,
-        items: Vec<S::Item>,
+        items: crate::runtime::Collected<S::Item>,
         size: NonZeroUsize,
         ended: bool,
     }
@@ -365,14 +365,14 @@ impl<S: Stream> Stream for Chunks<S> {
     type Item = Vec<S::Item>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Vec<S::Item>>> {
         let mut this = self.project();
-        while !*this.ended && this.items.len() < this.size.get() {
+        while !*this.ended && this.items.0.len() < this.size.get() {
             ready!(poll_checkpoint(cx));
             match ready!(this.stream.as_mut().poll_next(cx)) {
-                Some(item) => this.items.push(item),
+                Some(item) => this.items.0.push(item),
                 None => *this.ended = true,
             }
         }
-        let items = std::mem::take(this.items);
+        let items = std::mem::take(&mut this.items.0);
         Poll::Ready((!items.is_empty()).then_some(items))
     }
 }

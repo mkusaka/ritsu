@@ -9,7 +9,7 @@
 //! return after it is cancelled. The supervisor waits for them without a
 //! limit. Give a child its own timeout if it may ignore the token.
 use crate::{
-    future::{either, Either, FutureSet, Key},
+    future::{either, Either, FutureSet, Key, Member},
     sync::CancellationToken,
     time::{Backoff, Clock},
 };
@@ -110,17 +110,24 @@ async fn contained<E, F>(start: impl FnOnce() -> F) -> Result<(), Failure<E>>
 where
     F: Future<Output = Result<(), E>>,
 {
-    let mut child = catch_unwind(AssertUnwindSafe(|| Box::pin(start()))).map_err(Failure::Panic)?;
-    let result = poll_fn(
-        |cx| match catch_unwind(AssertUnwindSafe(|| child.as_mut().poll(cx))) {
+    let child = catch_unwind(AssertUnwindSafe(|| Box::pin(start()))).map_err(Failure::Panic)?;
+    let mut child = Member(Some(child));
+    let result = poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            child.0.as_mut().unwrap().as_mut().poll(cx)
+        })) {
             Ok(polled) => polled.map_err(Failure::Error),
             Err(payload) => Poll::Ready(Err(Failure::Panic(payload))),
-        },
-    )
+        }
+    })
     .await;
-    match catch_unwind(AssertUnwindSafe(|| drop(child))) {
+    match catch_unwind(AssertUnwindSafe(|| drop(child.release()))) {
         Ok(()) => result,
-        Err(payload) => Err(Failure::Panic(payload)),
+        Err(payload) => {
+            // The destructor failure wins. Retire the displaced result separately.
+            drop(Member(Some(result)));
+            Err(Failure::Panic(payload))
+        }
     }
 }
 
@@ -150,13 +157,14 @@ where
         restarts: 0,
         last: None,
     };
+    let mut last = Member(None);
     let mut recent = VecDeque::new();
     let mut streak = 0u32;
     while !shutdown.is_cancelled() {
         let started = clock.now();
         let result = contained(|| start(shutdown.clone())).await;
         let failed = result.is_err();
-        report.last = Some(result);
+        drop(Member(last.0.replace(result)));
         if shutdown.is_cancelled() {
             break;
         }
@@ -200,6 +208,7 @@ where
             report.restarts += 1;
         }
     }
+    report.last = last.0.take();
     report
 }
 
@@ -248,7 +257,7 @@ impl<E, F: Future<Output = Report<E>>> Supervisor<F> {
     /// A panic in a child future outside [supervise] reaches the caller and
     /// drops the other children.
     pub async fn run(mut self) -> Vec<(Key, Report<E>)> {
-        let mut reports = Vec::with_capacity(self.children.len());
+        let mut reports = crate::runtime::Collected(Vec::with_capacity(self.children.len()));
         loop {
             let ended = if self.token.is_cancelled() {
                 self.children.next_with_key().await
@@ -262,12 +271,13 @@ impl<E, F: Future<Output = Report<E>>> Supervisor<F> {
                 }
             };
             let Some((key, report)) = ended else {
-                return reports;
+                return reports.into_vec();
             };
-            if matches!(report.reason, Reason::Failed | Reason::Exhausted) {
+            let failed = matches!(report.reason, Reason::Failed | Reason::Exhausted);
+            reports.0.push((key, report));
+            if failed {
                 self.token.cancel();
             }
-            reports.push((key, report));
         }
     }
 }

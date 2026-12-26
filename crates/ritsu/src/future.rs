@@ -10,6 +10,7 @@ use std::{
 
 mod set;
 mod shared;
+pub(crate) use set::Member;
 pub use set::{FutureSet, Key, OrderedSet};
 pub use shared::{shared, Shared};
 
@@ -30,20 +31,20 @@ pub async fn try_join<A, B, E>(
     right: impl Future<Output = Result<B, E>>,
 ) -> Result<(A, B), E> {
     let (mut left, mut right) = (pin!(left), pin!(right));
-    let (mut a, mut b) = (None, None);
+    let (mut a, mut b) = (Member(None), Member(None));
     poll_fn(|cx| {
-        if a.is_none() {
+        if a.0.is_none() {
             if let Poll::Ready(out) = left.as_mut().poll(cx) {
-                a = Some(out?);
+                a.0 = Some(out?);
             }
         }
-        if b.is_none() {
+        if b.0.is_none() {
             if let Poll::Ready(out) = right.as_mut().poll(cx) {
-                b = Some(out?);
+                b.0 = Some(out?);
             }
         }
-        if a.is_some() && b.is_some() {
-            Poll::Ready(Ok((a.take().unwrap(), b.take().unwrap())))
+        if a.0.is_some() && b.0.is_some() {
+            Poll::Ready(Ok((a.0.take().unwrap(), b.0.take().unwrap())))
         } else {
             Poll::Pending
         }
@@ -75,20 +76,20 @@ where
 {
     let mut rest = input.into_iter().fuse();
     let mut active = FutureSet::new();
-    let mut results = Vec::new();
+    let mut results = crate::runtime::Collected(Vec::new());
     loop {
         while active.len() < limit.get() {
             let Some(next) = rest.next() else { break };
             let key = active.push(next);
-            debug_assert_eq!(key.0, results.len() as u64);
-            results.push(None);
+            debug_assert_eq!(key.0, results.0.len() as u64);
+            results.0.push(None);
         }
         let Some((key, value)) = active.next_with_key().await else {
             break;
         };
-        assert!(store_result(&mut results[key.0 as usize], value));
+        assert!(store_result(&mut results.0[key.0 as usize], value));
     }
-    results.into_iter().map(Option::unwrap).collect()
+    results.into_vec().into_iter().map(Option::unwrap).collect()
 }
 
 /// One of two values.
