@@ -15,11 +15,8 @@ pub struct Key {
     generation: u64,
 }
 
-struct Cell<T> {
-    generation: u64,
-    value: Option<T>,
-    next: Option<usize>,
-}
+include!("arena_steps.rs");
+arena_steps!(rust_items);
 
 /// Owner-local storage. Exhausted generations permanently retire their index.
 pub struct Arena<T> {
@@ -61,27 +58,12 @@ impl<T> Arena<T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }
     pub fn insert(&mut self, value: T) -> Key {
-        let index = match self.free {
-            Some(index) => {
-                self.free = self.slots[index].next.take();
-                index
-            }
-            None => {
-                self.slots.push(Cell {
-                    generation: 0,
-                    value: None,
-                    next: None,
-                });
-                self.slots.len() - 1
-            }
-        };
-        let cell = &mut self.slots[index];
-        place(&mut cell.value, value);
+        let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
         self.len += 1;
         Key {
             arena: self.id,
             index,
-            generation: cell.generation,
+            generation,
         }
     }
     pub fn get(&self, key: Key) -> Option<&T> {
@@ -106,12 +88,7 @@ impl<T> Arena<T> {
     }
     pub fn remove(&mut self, key: Key) -> Option<T> {
         self.get(key)?;
-        let cell = &mut self.slots[key.index];
-        let old = remove(&mut cell.value);
-        if let Some(next) = advance(cell.generation) {
-            cell.generation = next;
-            cell.next = self.free.replace(key.index);
-        }
+        let old = retire_cell(&mut self.slots[key.index], key.index, &mut self.free);
         self.len -= 1;
         old
     }
@@ -126,4 +103,31 @@ fn exhausted_cells_are_never_reissued() {
     key.generation = u64::MAX;
     assert_eq!(arena.remove(key), Some(1));
     assert_ne!(arena.insert(2).index, key.index);
+}
+
+#[cfg(test)]
+#[test]
+fn last_generation_is_reused_once_then_skipped() {
+    let mut arena = Arena::new();
+    let first = arena.insert(10);
+    let mut last = arena.insert(20);
+    let keep = arena.insert(30);
+    last.generation = u64::MAX - 1;
+    arena.slots[last.index].generation = last.generation;
+    assert_eq!(arena.remove(first), Some(10));
+    assert_eq!(arena.remove(last), Some(20));
+    let max = arena.insert(40);
+    assert_eq!(max.index, last.index);
+    assert_eq!(max.generation, u64::MAX);
+    assert_eq!(arena.remove(last), None);
+    assert_eq!(arena.remove(max), Some(40));
+    let next = arena.insert(50);
+    assert_eq!(next.index, first.index);
+    let fresh = arena.insert(60);
+    assert_ne!(fresh.index, max.index);
+    assert_eq!(arena.get(max), None);
+    assert_eq!(arena.get(first), None);
+    assert_eq!(arena.get(keep), Some(&30));
+    assert!(arena.values().copied().eq([50, 30, 60]));
+    assert_eq!(arena.len(), 3);
 }

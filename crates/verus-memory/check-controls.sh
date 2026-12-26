@@ -156,3 +156,14 @@ if "$verus" "$tmp/proofs/erase.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: the movable gap must follow the shifted job.'
+
+# Forgetting the successor silently strands all later free cells.
+sed -i 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
+"$verus" crates/verus-memory/proofs/arena.rs
+if "$verus" "$tmp/proofs/arena.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'allocate_cell' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: reuse must preserve the free-list tail.'
