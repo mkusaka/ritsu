@@ -99,3 +99,45 @@ fn racing_abandonment_never_produces_a_payload() {
         assert_eq!(rx.try_take(), Err(TryTakeError::Closed));
     });
 }
+
+#[test]
+fn shared_observer_never_signals_before_resolution() {
+    struct Flag(AtomicBool);
+    impl slot::Observer for Flag {
+        fn notify(&self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    for abandon in [false, true] {
+        loom::model(move || {
+            let (tx, rx) = slot::observed(Flag(AtomicBool::new(false)));
+            let t = thread::spawn(move || {
+                if abandon {
+                    drop(tx)
+                } else {
+                    tx.publish(42).unwrap()
+                }
+            });
+            let notified = rx.observer().0.load(Ordering::Relaxed);
+            let first = rx.try_take();
+            if notified {
+                assert_ne!(first, Err(TryTakeError::Empty));
+            }
+            t.join().unwrap();
+            assert!(rx.observer().0.load(Ordering::Relaxed));
+            let value = if first == Err(TryTakeError::Empty) {
+                rx.try_take()
+            } else {
+                first
+            };
+            assert_eq!(
+                value,
+                if abandon {
+                    Err(TryTakeError::Closed)
+                } else {
+                    Ok(42)
+                }
+            );
+        });
+    }
+}

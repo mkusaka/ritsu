@@ -3,21 +3,20 @@ use crate::primitives::AtomicWaker;
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll},
 };
 use verus_memory::{Publisher, TryTakeError};
 
-type Waiter = Arc<AtomicWaker>;
-
-pub struct Sender<T> {
-    slot: Option<Publisher<T>>,
-    waiter: Waiter,
+impl verus_memory::Observer for AtomicWaker {
+    fn notify(&self) {
+        self.wake();
+    }
 }
 
+pub struct Sender<T>(Publisher<T, AtomicWaker>);
+
 pub struct Receiver<T> {
-    slot: verus_memory::Receiver<T>,
-    waiter: Waiter,
+    slot: verus_memory::Receiver<T, AtomicWaker>,
 }
 
 /// The sender dropped without sending a value.
@@ -25,29 +24,14 @@ pub struct Receiver<T> {
 pub struct Closed;
 
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = verus_memory::oneshot();
-    let waiter = Arc::new(AtomicWaker::new());
-    (
-        Sender {
-            slot: Some(tx),
-            waiter: waiter.clone(),
-        },
-        Receiver { slot: rx, waiter },
-    )
+    let (tx, slot) = verus_memory::observed(AtomicWaker::new());
+    (Sender(tx), Receiver { slot })
 }
 
 impl<T> Sender<T> {
     /// Returns the value if the receiver has already closed.
-    pub fn send(mut self, value: T) -> Result<(), T> {
-        self.slot.take().unwrap().publish(value)
-    }
-}
-
-impl<T> Drop for Sender<T> {
-    fn drop(&mut self) {
-        // Publish or close before taking the waiter. Wake outside the lock.
-        drop(self.slot.take());
-        self.waiter.wake();
+    pub fn send(self, value: T) -> Result<(), T> {
+        self.0.publish(value)
     }
 }
 
@@ -55,7 +39,7 @@ impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Register before checking so a racing send is observed or wakes us.
-        self.waiter.register(cx.waker());
+        self.slot.observer().register(cx.waker());
         let result = match self.slot.try_take() {
             Err(TryTakeError::Empty) => return Poll::Pending,
             Err(TryTakeError::Closed) => Err(Closed),
@@ -68,7 +52,7 @@ impl<T> Future for Receiver<T> {
 
 impl<T> Receiver<T> {
     fn unregister(&self) {
-        drop(self.waiter.take());
+        drop(self.slot.observer().take());
     }
 }
 

@@ -360,3 +360,17 @@ queue. Check the separate Linux CI job for actual kernel completion.
 Open work includes independent replication of the writer workload, verifying
 an interfering generation during slot reuse, and proving bounded release
 or recovery after fatal submission loss. No production qualification.
+
+## 2026-12-26 — One allocation per reply channel
+
+The [shared observer](e2e.md) removes one allocation per Ritsu one-shot.
+An ordinary remote submission uses two channels, so this removes two
+allocation calls from its construction. A remote task still has distinct
+job, notification and result storage. The compact CI job checks the
+channel allocation count separately from task body allocation.
+
+The E2E harness verified 106 items including imports. Memory Loom now
+passes 19 tests including the real observed slot. Additional nightly Miri
+runs with Tree Borrows and strict provenance passed all four one-shot,
+twelve compact, six cooperative and eight selected synchronization tests.
+The two long contention cases run under stable and Ohm separately.

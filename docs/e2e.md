@@ -149,3 +149,26 @@ retains the task. A split abort handle retains only a weak reference.
 These paths have [runtime tests](../crates/ritsu/tests/cooperative.rs).
 The one-box local body guarantee belongs to compact. Remote submission
 still allocates separate scheduling and join state.
+
+## Shared publication storage
+
+The synchronous memory slot accepts an optional observer. Ritsu stores
+an AtomicWaker in the same Arc and removes its second allocation. The
+publisher releases the slot lock before calling the observer, including
+on abandonment. The receiver registers before checking and unregisters
+on terminal observation or drop.
+
+The observer_race client verifies typed payload and registration ownership
+for two orders after resolution. Either the publisher claims the new waker
+or receiver cleanup removes it. The old waker returns at replacement.
+Loom compiles the actual memory wrapper with its lock and races take against
+publication or abandonment. The Verus client assumes lock cuts and normal
+callbacks. It does not prove Arc internals or notification delivery.
+
+The release perf binary publication instruments the system allocator
+around channel construction, publication and receiver drop. With inline
+payloads of 0, 8 and 4,096 bytes the [original](../perf/publication-before.csv)
+two allocations took 64, 72 and 4,160 bytes respectively. The
+[combined](../perf/publication.csv) allocation took 48, 56 and 4,144.
+The CI check requires exactly one allocation and a matching free. Runtime
+setup, job storage, registration and payload-owned allocations are excluded.

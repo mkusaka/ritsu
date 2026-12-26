@@ -529,3 +529,37 @@ fn finite_service<T>(value: T, work: u32, quota: u32, cancel_at: u32)
     (done, reply.consume(Ghost(expected)))
 }
 }
+
+verus! {
+// The receiver registered a new waker on a spurious repoll. After the
+// publisher unlocks, notification can race observation and unregistration.
+// The returned boolean distinguishes a wake from receiver-side disposal.
+fn observer_race<T, W>(payload: Option<T>, old_waker: W, replacement: W,
+                       notify_first: bool) -> (out: (Option<T>, W, W, bool))
+    ensures out.0 == payload, out.1 == old_waker,
+        out.2 == replacement, out.3 == notify_first,
+{
+    let ghost expected = payload;
+    let mut cell = channel::Cell::new();
+    let mut waiter = None;
+    let empty = register(&mut waiter, old_waker);
+    assert(empty.is_none());
+    let pending = cell.register_check();
+    assert(pending);
+    let previous = register(&mut waiter, replacement).unwrap();
+    cell.resolve(payload);
+    if notify_first {
+        let wake = claim(&mut waiter).unwrap();
+        let value = cell.consume(Ghost(expected));
+        let removed = claim(&mut waiter);
+        assert(removed.is_none());
+        (value, previous, wake, true)
+    } else {
+        let value = cell.consume(Ghost(expected));
+        let removed = claim(&mut waiter).unwrap();
+        let wake = claim(&mut waiter);
+        assert(wake.is_none());
+        (value, previous, removed, false)
+    }
+}
+}

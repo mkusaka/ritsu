@@ -1,0 +1,4 @@
+payload_bytes,allocations,bytes,frees
+0,2,64,2
+8,2,72,2
+4096,2,4160,2
