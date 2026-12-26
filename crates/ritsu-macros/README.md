@@ -15,6 +15,8 @@ async fn finishes() {
 }
 ```
 
-Both run on a new `LocalExecutor` without starting workers. The crate uses no
+Both run on a new `LocalExecutor` without starting workers.
+`#[ritsu::main(workers = 4)]` starts a `Runtime` with four workers and passes the
+body to `Runtime::block_on`. The crate uses no
 parser dependency. It accepts async functions without generics or arguments.
 Refer to `ritsu` by that name: a renamed dependency is not supported.

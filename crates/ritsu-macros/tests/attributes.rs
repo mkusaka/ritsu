@@ -35,6 +35,25 @@ pub async fn entry() -> io::Result<u8> {
     Ok(7)
 }
 
+#[ritsu::main(workers = 2)]
+async fn parallel() -> usize {
+    // The root future may hold non-Send values.
+    let total = Rc::new(Cell::new(0));
+    let runtime = ritsu::runtime::Spawner::current().unwrap();
+    for worker in 0..2 {
+        let task = runtime.spawn_on(worker, async move { worker + 1 });
+        total.set(total.get() + task.unwrap().await.unwrap());
+    }
+    assert!(runtime.spawn_on(2, async {}).is_err());
+    total.get()
+}
+
+#[test]
+fn main_with_workers_runs_inside_a_runtime() {
+    assert_eq!(parallel(), 3);
+    assert!(ritsu::runtime::Spawner::current().is_err());
+}
+
 #[test]
 fn main_returns_the_output_and_can_run_again() {
     assert_eq!(entry().unwrap(), 7);

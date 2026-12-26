@@ -7,11 +7,18 @@
 
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
-/// Run an async function to completion on a new `LocalExecutor`.
+/// Run an async function to completion on the calling thread.
 ///
-/// The body runs on the calling thread and may hold non-Send values. When it
-/// returns, the executor drops unfinished local tasks. It starts no worker
-/// threads. Create a `ritsu::Runtime` inside the body for parallel work.
+/// The body may hold non-Send values. Without arguments it runs on a new
+/// `LocalExecutor` and starts no worker threads. Create a `ritsu::Runtime`
+/// inside the body for parallel work.
+///
+/// `workers` starts a `ritsu::Runtime` with that many worker threads and
+/// default options, then passes the body to `Runtime::block_on`. The body and
+/// its tasks submit work through `ritsu::runtime::Spawner::current`. When the
+/// body returns, the runtime cancels unfinished tasks and joins its workers.
+/// The function panics if a worker thread cannot start. Use
+/// `ritsu::Runtime::builder` for other options.
 ///
 /// ```
 /// #[ritsu::main]
@@ -20,13 +27,31 @@ use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenSt
 ///     Ok(())
 /// }
 /// ```
+///
+/// ```
+/// #[ritsu::main(workers = 2)]
+/// async fn main() {
+///     let runtime = ritsu::runtime::Spawner::current().unwrap();
+///     let task = runtime.spawn(async { 42 }).unwrap();
+///     assert_eq!(task.await, Ok(42));
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
-    if let Some(extra) = args.into_iter().next() {
-        return error(extra.span(), "ritsu::main takes no arguments");
+    match argument(args, "workers", "expected `workers = <positive integer>`") {
+        Ok(None) => expand(item, false, LOCAL, None),
+        Ok(Some(count)) => {
+            let runner = format!(
+                "::ritsu::Runtime::builder().workers({count}).build()\
+                 .expect(\"failed to start the runtime\").block_on"
+            );
+            expand(item, false, &runner, None)
+        }
+        Err((span, message)) => error(span, message),
     }
-    expand(item, false, None)
 }
+
+const LOCAL: &str = "::ritsu::LocalExecutor::new().run_until";
 
 /// Run an async function as a unit test on a new `LocalExecutor`.
 ///
@@ -43,47 +68,52 @@ pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_attribute]
 pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
-    match limit(args) {
-        Ok(limit) => expand(item, true, limit),
+    const USAGE: &str = "expected `timeout_ms = <positive integer>`";
+    match argument(args, "timeout_ms", USAGE) {
+        Ok(limit) => expand(item, true, LOCAL, limit.map(Literal::u64_suffixed)),
         Err((span, message)) => error(span, message),
     }
 }
 
 type Failure = (Span, &'static str);
 
-fn limit(args: TokenStream) -> Result<Option<Literal>, Failure> {
-    const USAGE: &str = "expected `timeout_ms = <positive integer>`";
+/// Parse nothing or `name = <positive integer>` with an optional comma.
+fn argument(
+    args: TokenStream,
+    expected: &str,
+    usage: &'static str,
+) -> Result<Option<u64>, Failure> {
     let mut args = args.into_iter();
     let Some(name) = args.next() else {
         return Ok(None);
     };
-    if name.to_string() != "timeout_ms" {
-        return Err((name.span(), USAGE));
+    if name.to_string() != expected {
+        return Err((name.span(), usage));
     }
     match (args.next(), args.next()) {
         (Some(TokenTree::Punct(equals)), Some(TokenTree::Literal(value)))
             if equals.as_char() == '=' =>
         {
             let digits = value.to_string().replace('_', "");
-            let Some(millis) = digits.parse::<u64>().ok().filter(|&n| n > 0) else {
-                return Err((value.span(), USAGE));
+            let Some(number) = digits.parse::<u64>().ok().filter(|&n| n > 0) else {
+                return Err((value.span(), usage));
             };
             match args.next() {
                 Some(TokenTree::Punct(comma)) if comma.as_char() == ',' => {}
-                Some(extra) => return Err((extra.span(), USAGE)),
+                Some(extra) => return Err((extra.span(), usage)),
                 None => {}
             }
             if let Some(extra) = args.next() {
-                return Err((extra.span(), USAGE));
+                return Err((extra.span(), usage));
             }
-            Ok(Some(Literal::u64_suffixed(millis)))
+            Ok(Some(number))
         }
-        _ => Err((name.span(), USAGE)),
+        _ => Err((name.span(), usage)),
     }
 }
 
 /// Split `attributes visibility async fn name() -> Output { body }`.
-fn expand(item: TokenStream, is_test: bool, limit: Option<Literal>) -> TokenStream {
+fn expand(item: TokenStream, is_test: bool, runner: &str, limit: Option<Literal>) -> TokenStream {
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let start = tokens.windows(2).position(|pair| {
         matches!(&pair[0], TokenTree::Ident(word) if word.to_string() == "async")
@@ -135,7 +165,7 @@ fn expand(item: TokenStream, is_test: bool, limit: Option<Literal>) -> TokenStre
         }
     };
     let mut outer: TokenStream = tokens[start..].iter().cloned().collect();
-    outer.extend(path("::ritsu::LocalExecutor::new().run_until"));
+    outer.extend(path(runner));
     outer.extend([group(Delimiter::Parenthesis, run)]);
 
     let mut result = TokenStream::new();
