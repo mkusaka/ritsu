@@ -8,3 +8,7 @@ publish = false
 verus-async = { path = "../verus-async" }
 
 verus-memory = { path = "../verus-memory" }
+
+[[bench]]
+name = "spawn_join"
+harness = false
