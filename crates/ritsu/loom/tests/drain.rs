@@ -1,0 +1,93 @@
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+include!("../../../verus-async/src/waiter.rs");
+include!("../../src/sync/lock_steps.rs");
+include!("../../src/sync/drain_steps.rs");
+macro_rules! run {
+    ($($i:item)*) => { $($i)* };
+}
+waiter_transitions!(run);
+lock_steps!(run);
+drain_steps!(run);
+
+#[test]
+fn releasing_arc_before_reporting_cannot_admit_writer_early() {
+    loom::model(|| {
+        let base = Arc::new(42);
+        let mut count = 1;
+        let first = base.clone();
+        add_reader(&mut count);
+        let second = base.clone();
+        add_reader(&mut count);
+        let shared = Arc::new(Mutex::new((Some(base), count, None)));
+        let workers = [first, second].map(|reader| {
+            let other = shared.clone();
+            thread::spawn(move || {
+                drop(reader);
+                let mut cell = other.lock().unwrap();
+                let (_, refs, slot) = &mut *cell;
+                finish_reader(refs, slot)
+            })
+        });
+        let ready = {
+            let mut cell = shared.lock().unwrap();
+            let (data, refs, slot) = &mut *cell;
+            let (ready, old) = wait_writer(*refs, slot, 7);
+            if ready {
+                assert_eq!(old, Some(7));
+                let owner = reserve(data, *refs).unwrap();
+                assert_eq!(Arc::strong_count(&owner), 1);
+                restore(data, owner);
+            } else {
+                assert!(old.is_none());
+                assert!(reserve(data, *refs).is_none());
+            }
+            ready
+        };
+        let delivered = workers
+            .into_iter()
+            .filter_map(|w| w.join().unwrap())
+            .collect::<Vec<_>>();
+        if ready {
+            assert!(delivered.is_empty());
+        } else {
+            assert_eq!(delivered, [7]);
+        }
+        let mut cell = shared.lock().unwrap();
+        let (data, refs, slot) = &mut *cell;
+        assert!(slot.is_none());
+        let owner = reserve(data, *refs).unwrap();
+        assert_eq!(Arc::strong_count(&owner), 1);
+        assert_eq!(*owner, 42);
+    });
+}
+
+#[test]
+fn cancellation_retires_only_the_previous_observer() {
+    loom::model(|| {
+        let shared = Arc::new(Mutex::new((2, Some(1))));
+        let other = shared.clone();
+        let reader = thread::spawn(move || {
+            let mut cell = other.lock().unwrap();
+            let (refs, slot) = &mut *cell;
+            finish_reader(refs, slot)
+        });
+        let cancelled = claim(&mut shared.lock().unwrap().1);
+        let (ready, unused) = {
+            let mut cell = shared.lock().unwrap();
+            let (refs, slot) = &mut *cell;
+            wait_writer(*refs, slot, 2)
+        };
+        let wake = reader.join().unwrap();
+        assert_eq!(ready, unused == Some(2));
+        let mut returned = [cancelled, wake, unused]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        returned.sort_unstable();
+        assert_eq!(returned, [1, 2]);
+        assert_eq!(*shared.lock().unwrap(), (1, None));
+    });
+}

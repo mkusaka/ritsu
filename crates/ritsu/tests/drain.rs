@@ -1,0 +1,74 @@
+use ritsu::sync::RwLock;
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Wake, Waker},
+};
+
+#[derive(Default)]
+struct Calls(AtomicUsize);
+impl Wake for Calls {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn only_last_reader_wakes_the_latest_writer_observer() {
+    let lock = RwLock::new(3);
+    let first = lock.try_read().unwrap();
+    let last = lock.try_read().unwrap();
+    let old = Arc::new(Calls::default());
+    let latest = Arc::new(Calls::default());
+    let mut writer = std::pin::pin!(lock.write());
+    for callback in [&old, &latest] {
+        let waker = Waker::from(callback.clone());
+        assert!(writer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+    }
+    drop(first);
+    assert_eq!(latest.0.load(Ordering::Relaxed), 0);
+    assert!(lock.try_read().is_none());
+    drop(last);
+    assert_eq!(old.0.load(Ordering::Relaxed), 0);
+    assert_eq!(latest.0.load(Ordering::Relaxed), 1);
+    let mut guard = ritsu::LocalExecutor::new().run_until(writer);
+    *guard += 1;
+    drop(guard);
+    assert_eq!(*lock.try_read().unwrap(), 4);
+}
+
+#[test]
+fn writer_cancellation_unregisters_before_handing_off_the_turn() {
+    let lock = RwLock::new(7);
+    let active = lock.try_read().unwrap();
+    let old = Arc::new(Calls::default());
+    let next = Arc::new(Calls::default());
+    let mut queued = std::pin::pin!(lock.write());
+    let waker = Waker::from(next.clone());
+    {
+        let mut draining = std::pin::pin!(lock.write());
+        assert!(draining
+            .as_mut()
+            .poll(&mut Context::from_waker(&Waker::from(old.clone())))
+            .is_pending());
+        assert!(queued
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+    }
+    assert_eq!(next.0.load(Ordering::Relaxed), 1);
+    assert!(queued
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(active);
+    assert_eq!(next.0.load(Ordering::Relaxed), 2);
+    assert_eq!(old.0.load(Ordering::Relaxed), 0);
+    assert_eq!(*ritsu::LocalExecutor::new().run_until(queued), 7);
+}

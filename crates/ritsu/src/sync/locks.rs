@@ -11,6 +11,9 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 lock_steps!(rust_items);
+use verus_async::waiter::{claim, register};
+include!("drain_steps.rs");
+drain_steps!(rust_items);
 
 use crate::primitives::{Ticket, Tickets};
 use std::{
@@ -173,17 +176,60 @@ impl<T> Drop for MutexGuard<'_, T> {
     }
 }
 
+struct Shared<T> {
+    value: Option<Arc<T>>,
+    references: usize,
+    writer: Option<Waker>,
+}
+
 pub struct RwLock<T> {
     gate: Semaphore,
-    data: Cell<Option<Arc<T>>>,
-    drained: Event,
+    data: Cell<Shared<T>>,
 }
+
+// The pending writer owns the turnstile until its observer has been
+// removed. No later writer can be registered when this future is dropped.
+struct Drain<'a, T> {
+    lock: &'a RwLock<T>,
+    permit: Option<OwnedPermit>,
+}
+
+impl<T> Future for Drain<'_, T> {
+    type Output = OwnedPermit;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let next = cx.waker().clone();
+        let mut data = this.lock.data.lock().unwrap();
+        let (ready, old) = wait_writer(data.references, &mut data.writer, next);
+        drop(data);
+        drop(old);
+        if ready {
+            Poll::Ready(this.permit.take().unwrap())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl<T> Drop for Drain<'_, T> {
+    fn drop(&mut self) {
+        if self.permit.is_some() {
+            let old = claim(&mut self.lock.data.lock().unwrap().writer);
+            drop(old);
+        }
+    }
+}
+
 impl<T> RwLock<T> {
     pub fn new(value: T) -> Self {
         Self {
             gate: Semaphore::new(1),
-            data: Cell::new(Some(Arc::new(value))),
-            drained: Event::new(),
+            data: Cell::new(Shared {
+                value: Some(Arc::new(value)),
+                references: 1,
+                writer: None,
+            }),
         }
     }
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
@@ -193,7 +239,10 @@ impl<T> RwLock<T> {
         Some(self.reader(self.gate.try_acquire()?))
     }
     fn reader(&self, _turn: OwnedPermit) -> RwLockReadGuard<'_, T> {
-        let shared = self.data.lock().unwrap().as_ref().unwrap().clone();
+        let mut state = self.data.lock().unwrap();
+        let shared = state.value.as_ref().unwrap().clone();
+        add_reader(&mut state.references);
+        drop(state);
         RwLockReadGuard {
             lock: self,
             value: Some(shared),
@@ -201,11 +250,8 @@ impl<T> RwLock<T> {
     }
     fn take_exclusive(&self) -> Option<Arc<T>> {
         let mut cell = self.data.lock().unwrap();
-        if exclusive(Arc::strong_count(cell.as_ref().unwrap())) {
-            withdraw(&mut *cell)
-        } else {
-            None
-        }
+        let count = cell.references;
+        reserve(&mut cell.value, count)
     }
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
         let permit = self.gate.try_acquire()?;
@@ -217,29 +263,31 @@ impl<T> RwLock<T> {
         })
     }
     pub async fn write(&self) -> RwLockWriteGuard<'_, T> {
-        let permit = self.gate.acquire().await;
-        // While the writer owns the turnstile, no new reader can enter.
-        let mut listener = None;
-        loop {
-            if let Some(value) = self.take_exclusive() {
-                return RwLockWriteGuard {
+        let mut permit = self.gate.acquire().await;
+        let value = match self.take_exclusive() {
+            Some(value) => value,
+            None => {
+                // The gate prevents new readers. The final reader either
+                // already left or will take the registered writer waker.
+                permit = Drain {
                     lock: self,
-                    value: Some(value),
-                    _permit: permit,
-                };
+                    permit: Some(permit),
+                }
+                .await;
+                self.take_exclusive().unwrap()
             }
-            if let Some(wait) = listener.take() {
-                wait.await;
-            } else {
-                listener = Some(self.drained.listen());
-            }
+        };
+        RwLockWriteGuard {
+            lock: self,
+            value: Some(value),
+            _permit: permit,
         }
     }
     pub fn get_mut(&mut self) -> &mut T {
-        Arc::get_mut(self.data.get_mut().unwrap().as_mut().unwrap()).unwrap()
+        Arc::get_mut(self.data.get_mut().unwrap().value.as_mut().unwrap()).unwrap()
     }
     pub fn into_inner(self) -> T {
-        Arc::into_inner(self.data.into_inner().unwrap().unwrap()).unwrap()
+        Arc::into_inner(self.data.into_inner().unwrap().value.unwrap()).unwrap()
     }
 }
 impl<T: Default> Default for RwLock<T> {
@@ -262,7 +310,16 @@ impl<T> Drop for RwLockReadGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
         drop(self.value.take());
-        self.lock.drained.notify_all();
+        let wake = {
+            let mut data = self.lock.data.lock().unwrap();
+            let Shared {
+                references, writer, ..
+            } = &mut *data;
+            finish_reader(references, writer)
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
     }
 }
 #[must_use]
@@ -286,7 +343,7 @@ impl<T> Drop for RwLockWriteGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
         restore(
-            &mut *self.lock.data.lock().unwrap(),
+            &mut self.lock.data.lock().unwrap().value,
             self.value.take().unwrap(),
         );
     }

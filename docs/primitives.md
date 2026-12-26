@@ -78,7 +78,7 @@ unselected waiter removes only its ticket.
 RwLock serializes admission using the native FIFO semaphore. Each reader
 owns a private Arc clone. A writer holds the turnstile while draining
 older readers. Later readers cannot bypass it. The writer takes the value
-only at reference count one and uses Arc::get_mut for mutation. Cancelling
+only at recorded count one and uses Arc::get_mut for mutation. Cancelling
 a waiting writer returns the turnstile. Recursive acquisition and upgrades
 are unsupported. Forgetting a guard can block progress. Both lock types
 require guard destruction and eventual service of selected callers.
@@ -123,7 +123,7 @@ by address space. There is no rendezvous mode.
 | WaitQueue, Notify | [Executable ordered map](../crates/ritsu/proofs/wait_queue.rs), minimum selection and redelivery | Future-to-ticket uniqueness, callback delivery and fairness remain open |
 | Event, Parker | Batch detachment witness, reentry, cancellation, wake buffering and timeout tests | No complete event or timed park refinement |
 | Mutex | [Withdraw, restore](../crates/ritsu/proofs/locks.rs), Loom interleavings and native FIFO cancellation tests | Queue dispatch, borrow lifetime, destructor ordering and starvation freedom remain open |
-| RwLock | Same transfer and shared count predicate, tests for reader drain and cancelled writer | Count-to-reader correspondence and turnstile service assumed |
+| RwLock | Linear payload, final observer, safe delayed reports, cancellation | Arc implementation, gate progress and callback service |
 | Semaphore | Credit model and executable handoff, Loom cancellation versus grant | Queue and eventual service assumptions above |
 | SPSC, MPSC, MPMC | [Push, pop, seal and typed capacity-two history](../crates/ritsu/proofs/channel.rs), thread and cancellation tests | Topology wrappers, retry forwarding, endpoint destruction and arbitrary histories remain open |
 | Barrier | Reuse and withdrawal tests | Generation progress and refinement open |
@@ -567,3 +567,36 @@ slot and observer bodies with two mutexes and a replacement concurrent
 with publication or abandonment. A [public regression](../crates/ritsu/tests/channel.rs)
 holds the old callback open while a new poll completes and the receiver
 drops. The tests also passed under Miri.
+
+## Writer admission and reader retirement
+
+The writer holding the FIFO turnstile is the sole possible drain
+listener. A pending writer stores one observer in the data mutex.
+Replacement, cancellation and the last reader each return an observer
+to the caller for disposal or wake after unlocking. The cancellation
+guard owns the turnstile permit until after unregistering. Thus a
+successor cannot lose its registration to an older writer's destructor.
+
+Readers acquire an Arc and a recorded reference under the same mutex.
+Drop releases the Arc before reporting departure. Recorded references
+can include a reader between these steps, so the count is conservative.
+After the writer acquires the gate it cannot race a new reader admission.
+Only the final report takes a writer observer. This removes the separate
+broadcast queue and the sampled strong-count test.
+
+[Verus](../crates/ritsu/proofs/drain.rs) checks the production count,
+observer and reservation bodies, including a linear allocation witness
+with arbitrary overlap of physical and recorded releases, and a
+cancellation handoff (14 items). Inverting the last-reader test fails
+the contract. This models physical release with an SC atomic permission
+and assumes the Rust Arc contract. [Loom](../crates/ritsu/loom/tests/drain.rs)
+interleaves two departing readers, a writer and a separate cancellation
+race. The [actual guard tests](../crates/ritsu/tests/drain.rs) also passed
+under Miri. Eventual service still assumes existing readers drop, their
+reports complete and a woken writer is polled.
+
+In the release `sync` harness 100,000 immediate write/read pairs measured
+7.347 ms [before](../perf/drain-before.csv) and 5.483 ms
+[after](../perf/drain.csv) versus 6.072 ms for async-lock in the retest.
+Each median includes seven rounds per engine after excluding warm-up
+round zero. Contended tail latency needs a separate comparison.
