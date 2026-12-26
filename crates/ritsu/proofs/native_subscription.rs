@@ -1,21 +1,47 @@
-// One native listener lifetime. The loop projection supplies the successful
-// enrollment and the later would-block attempt. The event queue also has
-// a peer, so both inline and overflow storage are possible.
+// Carry a physical event queue across successive listener lifetimes.
 include!("inline_event.rs");
 
 verus! {
-pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&Vec<Edit>,retiring:bool)
-    requires subscribed<rechecked,
+pub struct Registry {
+    head:Head<Option<usize>>,
+    tail:Tail<Option<usize>>,
+    next:u128,
+}
+
+impl Registry {
+    pub closed spec fn fits(&self,step:usize)->bool {
+        btree_map_wf(&self.tail) && fifo(self.head,self.tail@)
+            && fresh(members(self.head,self.tail@),self.next)
+            && self.next <= if step==0 {0int} else {(step-1)*18446744073709551618int}
+    }
+
+    pub proof fn advance(&self,step:usize)
+        requires self.fits(step),step<usize::MAX,
+        ensures self.fits((step+1) as usize),
+    {}
+}
+
+pub fn initial()->(out:Registry)
+    ensures out.fits(0),
 {
-    let mut head=None;
-    let mut tail=BTreeMap::<u128,Option<usize>>::new();
-    let mut next=0u128;
+    Registry{head:None,tail:BTreeMap::new(),next:0}
+}
+
+pub fn settle(queue:Registry,after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,
+    edits:&Vec<Edit>,retiring:bool)->(out:Registry)
+    requires subscribed<rechecked<usize::MAX,queue.fits(rechecked),
+    ensures out.fits((rechecked+1) as usize),
+{
+    let Registry{mut head,mut tail,mut next}=queue;
+    assert(next+edits.len()+3<=u128::MAX);
     if peer {
         let _=subscribe_event(&mut head,&mut tail,&mut next,None);
     }
-    let (selected,withdrawn,latest)=history(head,tail,next,edits,after_poll,subscribed,rechecked,retiring);
+    let (selected,withdrawn,latest,rest)=history(head,tail,next,edits,after_poll,subscribed,rechecked,retiring);
     assert(selected.is_some()!=withdrawn.is_some());
     if !retiring {assert(selected==Some(latest));}
+    assert(rest.next>queue.next);
+    rest
 }
 }
 
@@ -33,16 +59,20 @@ pub enum Edit {
 
 fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u128,
     edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize,retiring:bool)
-    ->(out:(Option<Option<usize>>,Option<Option<usize>>,Option<usize>))
+    ->(out:(Option<Option<usize>>,Option<Option<usize>>,Option<usize>,Registry))
     requires btree_map_wf(&tail), fifo(head,tail@), fresh(members(head,tail@),next),
         next+edits.len()+2<=u128::MAX,subscribed<rechecked,
     // An outer Some owns the registration. Its observer may still be empty.
-    ensures if out.0.is_some() {
+    ensures btree_map_wf(&out.3.tail),fifo(out.3.head,out.3.tail@),
+        fresh(members(out.3.head,out.3.tail@),out.3.next),
+        next<out.3.next<=next+edits.len()+2,
+        if out.0.is_some() {
         out.0==Some(out.2) && out.1.is_none()
     } else {
         retiring && out.1==Some(out.2)
     },
 {
+    let ghost base=next;
     let key=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut latest=None;
     if after_poll {
@@ -54,7 +84,7 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
     let mut captured=None;
     let mut i=0;
     while i<edits.len()
-        invariant i<=edits.len(), next+edits.len()-i<u128::MAX, key<next,
+        invariant i<=edits.len(),next<=base+i+1,base==key, next+edits.len()-i<u128::MAX, key<next,
             fifo(head,tail@),btree_map_wf(&tail),fresh(members(head,tail@),next),
             if captured.is_none() {
                 members(head,tail@).contains_key(key) && members(head,tail@)[key]==latest
@@ -127,7 +157,7 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
     let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(rechecked));
     assert(result==Err::<Option<usize>,Option<usize>>(Some(rechecked)));
     assert(members(head,tail@).contains_key(fresh_id));
-    (captured,withdrawn,latest)
+    (captured,withdrawn,latest,Registry{head,tail,next})
 }
 }
 

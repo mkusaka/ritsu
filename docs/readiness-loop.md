@@ -40,9 +40,8 @@ event history from its retry attempt. Interference may include earlier
 selection, callback replacement, cancellation and new peers. When the
 ticket survives, a final notification is supplied. Reuse and the stale
 repoll are checked after either kind of removal. Cancellation is a safety
-case and cannot itself establish an external wake. Each wait still has
-an independent witness. A single history spanning all syscalls and
-linking callbacks to scheduler dispatch is outside this check.
+case and cannot itself establish an external wake. Successive completed waits and terminal withdrawals share a physical
+queue. Linking callbacks to scheduler dispatch remains outside this check.
 The optional inline-readiness implementation, actual callback delivery,
 checkpoint scheduling, cancellation during suspension and mutex
 acquisition remain outside this projection.
@@ -87,3 +86,15 @@ Peer cancellation cannot remove this ticket. The completed wait case
 requires selection or broadcast, with a final edge supplied if needed.
 A separate source mutation checks the poll wrapper clears the slot only
 after a ready result. Async frame destruction remains a Rust assumption.
+
+### Carrying the registry across retries
+
+Both clients start one registry per operation. Each resolved wait or
+terminal withdrawal receives the previous inline head, overflow map and
+counter. An unresolved poll keeps its ticket label. Edits are supplied at
+resolution. Cross-operation pending histories still need a shared witness.
+
+One peer, one listener, one key per edit and a fresh occupant for the
+stale-poll check cost at most 2^64 + 2 keys per history. Attempt zero
+cannot resolve an older ticket. Charging one history per later attempt
+fits in a 128-bit counter even for a maximal 64-bit trace.

@@ -63,20 +63,20 @@ def project(code, poll=False):
         assert(wait < index);
         assert(trace@[wait as int].kind == Kind::Blocked);
         assert(owed == Some(wait));
-        physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);
+        queue=physical::settle(queue,attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);
         proof { owed = None; }""")
     if code.count("coop::checkpoint().await;") != 3 or not code.endswith("} }"):
         raise ValueError("review suspension boundaries")
     code = code.replace("coop::checkpoint().await;", "")
     if poll:
         # An unresolved registration has no delivery witness yet.
-        code = once(code, "physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);",
-                    "if !attempt.pending {physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);}")
+        code = once(code, "queue=physical::settle(queue,attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);",
+                    "if !attempt.pending {queue=physical::settle(queue,attempt.after_poll,attempt.peer,wait,index,attempt.edits,false);}")
     # The retry helper leaves a retained listener in place on failure.
     # Drop it on either terminal path. Pending keeps the slot instead.
     terminal = """if let Some(ticket)=listener {
         assert(ticket<index);
-        physical::settle(attempt.after_poll,attempt.peer,ticket,index,attempt.edits,true);
+        queue=physical::settle(queue,attempt.after_poll,attempt.peer,ticket,index,attempt.edits,true);
     }"""
     if code.count("End::Failed(index)") != 2:
         raise ValueError("review failure exits")
@@ -106,16 +106,18 @@ fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
 {
 '''
 LOOP = '''
+    let mut queue=physical::initial();
     let mut cursor=0usize;
     let ghost mut expected=None::<usize>;
     let ghost mut owed=None::<usize>;
     while cursor<trace.len()
-        invariant cursor<=trace@.len(),listener==expected,owed.is_none(),
+        invariant cursor<=trace@.len(),queue.fits(cursor),listener==expected,owed.is_none(),
             forall|j:int| 0<=j<cursor ==> #[trigger] trace@[j].failure.is_none() && trace@[j].kind!=Kind::Done,
             match expected { Some(k)=>k<cursor && trace@[k as int].kind==Kind::Blocked,None=>true },
         decreases trace@.len()-cursor,
     {
         let index=cursor;
+        proof { queue.advance(index); }
         let attempt=trace[index];
         cursor+=1;
         let ghost previous=expected;
