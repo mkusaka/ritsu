@@ -2135,3 +2135,57 @@ returns. In that case terminal cleanup still waits for the callback.
 An extra assumption that a failed wake receives independent polling or
 cancellation suffices to prove retirement after resolution
 under these service assumptions.
+
+### Exclusive endpoint calls
+
+[The exclusive call proof](../crates/ritsu/proofs/exclusive_endpoint.rs)
+moves the sole member right into the pending SPSC send or SPSC/MPSC
+receive. Each FIFO retry keeps the same live identity while pending.
+Completion and explicit withdrawal empty the registry for that
+direction and return membership. A second member right for the same
+single endpoint contradicts the atomic count and member map. The
+opposite direction can still make progress during the borrow.
+
+This projection assumes ordinary Rust borrow and destructor behavior.
+It releases the ghost right at the terminal cut, which is the earliest
+a caller may drop the completed future. It does not establish cleanup
+or progress if a caller forgets a future, leaks its allocation or holds
+an unpolled future indefinitely.
+
+The two-sided withdrawal proof starts with a selected receive and an
+outstanding offer. Cancelling the offer and dropping the sender preserve
+the FIFO. Withdrawing the selected receive then permits a fresh receive
+to take precisely the oldest value. Final receiver release returns the
+entire remaining suffix for destruction and settles both registries.
+The matching SPSC test checks payload identity and reference counts on
+both sides of each terminal cut, including under Miri.
+
+### Progress without competing callers
+
+[The exclusive progress client](../crates/verus-async/temporal/exclusive_progress.rs)
+uses the sole live call to show that a physically queued ticket cannot
+coexist with readiness on that side. The shared FIFO transitions prove
+that an opposing call, closure, or cancellation preserves readiness once
+established. A subsequent poll consumes the call or reports closure
+even at ticket exhaustion. Nonterminal stages have zero predecessors
+and zero losses to competing calls. Permitting a ready poll to stutter
+failed the temporal proof.
+
+For SPSC in either direction and the MPSC receiver, conditional progress
+requires a peer or closure to establish readiness, then fair polling.
+The finite barging premise remains for MPSC producers and both MPMC
+directions. These results assume that the target is retained, callbacks
+and scheduling provide the required polls, and no outstanding call
+is leaked. The proof starts at the queue cut after budget admission.
+
+### Deferred blocking notifications
+
+[Signal rights](../crates/verus-async/temporal/signal_rights.rs) attach
+one affine receipt to a committed FIFO send when a blocking receiver
+is enrolled. Only the first close issues a broadcast receipt. Both
+types of notification can run after intervening payload operations.
+Completing one receipt preserves the other outstanding notifications.
+The close operation projects directly to the existing shutdown service
+theorem. The new Loom race delays notify_one until after notify_all,
+an intervening receive and retirement of the last sleeper. Neither
+receipt confers ownership of the message.

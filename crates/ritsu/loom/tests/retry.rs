@@ -582,3 +582,45 @@ fn last_ticket_refresh_and_close_need_no_new_registration() {
         assert!(shared.lock().unwrap().0.is_empty());
     });
 }
+
+#[test]
+fn delayed_signal_can_outlive_close_and_an_empty_wait_set() {
+    use loom::sync::Condvar;
+    loom::model(|| {
+        let pair = Arc::new((Mutex::new((VecDeque::new(), false, 0usize)), Condvar::new()));
+        let receiver = pair.clone();
+        let reader = thread::spawn(move || {
+            let mut state = receiver.0.lock().unwrap();
+            loop {
+                let (fifo, closed, sleepers) = &mut *state;
+                if !enroll(sleepers, fifo.len(), *closed) {
+                    return consume(fifo, *closed);
+                }
+                state = receiver.1.wait(state).unwrap();
+                resume(&mut state.2);
+            }
+        });
+        let notify = {
+            let mut state = pair.0.lock().unwrap();
+            commit(&mut state.0, false, 1, 17).unwrap();
+            signal(state.2)
+        };
+        let stolen = {
+            let mut state = pair.0.lock().unwrap();
+            let value = consume(&mut state.0, false);
+            assert!(seal(&mut state.1));
+            value
+        };
+        pair.1.notify_all();
+        let received = reader.join().unwrap();
+        assert!(matches!(
+            (stolen, received),
+            (Ok(17), Err(TryRecvError::Closed)) | (Err(TryRecvError::Empty), Ok(17))
+        ));
+        if notify {
+            pair.1.notify_one();
+        }
+        let state = pair.0.lock().unwrap();
+        assert!(state.0.is_empty() && state.1 && state.2 == 0);
+    });
+}

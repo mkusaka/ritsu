@@ -877,3 +877,40 @@ fn oneshot_callback_can_finish_the_receiver_before_returning_or_panicking() {
         }
     }
 }
+
+#[test]
+fn exclusive_channel_withdrawal_preserves_the_committed_suffix() {
+    let (mut tx, mut rx) = channel::spsc::bounded(3);
+    let first = Arc::new(1);
+    let second = Arc::new(2);
+    let third = Arc::new(3);
+    let offer = Arc::new(4);
+    {
+        let mut selected = std::pin::pin!(rx.recv());
+        assert!(once(selected.as_mut()).is_pending());
+        for value in [&first, &second, &third] {
+            tx.try_send(value.clone()).unwrap();
+        }
+        {
+            let mut pending = std::pin::pin!(tx.send(offer.clone()));
+            assert!(once(pending.as_mut()).is_pending());
+            assert_eq!(Arc::strong_count(&offer), 2);
+        }
+        assert_eq!(Arc::strong_count(&offer), 1);
+        drop(tx);
+    }
+    assert!(rx.is_closed());
+    {
+        let mut fresh = std::pin::pin!(rx.recv());
+        let Poll::Ready(Ok(value)) = once(fresh.as_mut()) else {
+            panic!("selected retry consumed the first payload during withdrawal");
+        };
+        assert!(Arc::ptr_eq(&value, &first));
+    }
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 2);
+    assert_eq!(Arc::strong_count(&third), 2);
+    drop(rx);
+    assert_eq!(Arc::strong_count(&second), 1);
+    assert_eq!(Arc::strong_count(&third), 1);
+}

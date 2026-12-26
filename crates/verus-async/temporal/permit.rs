@@ -97,8 +97,9 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
 // the same verifier invocation. This does not add a Cargo dependency.
 mod projection {
 use super::{Wait,Retry,handoff,retry_step};
-include!("../../ritsu/proofs/endpoint_groups.rs");
+include!("../../ritsu/proofs/exclusive_endpoint.rs");
 include!("sleepers.rs");
+include!("signal_rights.rs");
 
 verus! {
 spec fn in_queue<W>(q:Map<u128,W>, target:u128, remaining:nat) -> Retry {
@@ -272,6 +273,7 @@ fn retry_reader<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeM
 }
 }
 include!("fifo_payload.rs");
+include!("exclusive_progress.rs");
 include!("closed_fifo.rs");
 include!("close_dispatch.rs");
 }

@@ -70,6 +70,12 @@ proof fn move_offer<T>(m:Owners,f:nat,prior:Option<u128>,next:Option<u128>,value
 }
 
 impl<T,W> Channel<T,W> {
+    // Only a call on the same endpoint direction can take away a
+    // retry opportunity. Opposite calls and closure preserve it.
+    spec fn accessible(self,send:bool)->bool {
+        self.closed || if send {self.fifo@.len()<self.limit} else {self.fifo@.len()>0}
+    }
+
     spec fn inv(self)->bool {
         &&& self.limit>0
         &&& unique(self.log@.rl) && unique(self.log@.wl)
@@ -127,6 +133,8 @@ impl<T,W> Channel<T,W> {
         requires old(self).inv(),!old(self).log@.private.contains_key(f),
             assigned(old(self).log@.wl,f,None),
         ensures old(self).readers@==final(self).readers@,old(self).writers@==final(self).writers@,
+            old(self).accessible(false) ==> final(self).accessible(false),
+            old(self).accessible(true) ==> final(self).accessible(true),
             final(self).closed==old(self).closed,
             final(self).inv(),final(self).owns(f,state),state.payload==Some(value),state.role.ticket.is_none(),
             final(self).log@==(Journal{private:old(self).log@.private.insert(f,value),
@@ -154,6 +162,7 @@ impl<T,W> Channel<T,W> {
             !waited ==> old(state).role.ticket.is_none() &&
                 (old(self).closed || old(self).fifo@.len()<old(self).limit),
         ensures watch_change(old(self).writers@,final(self).writers@,final(state).role.ticket,Some(wake),out.1,out.3),
+            old(self).accessible(false) ==> final(self).accessible(false),
             removal(old(self).readers@,final(self).readers@,out.2),out.0.is_none() ==> out.2.is_none(),
             final(self).inv(),final(self).log@.offered==old(self).log@.offered,
             final(self).closed==old(self).closed,final(self).log@.rl==old(self).log@.rl,
@@ -222,6 +231,7 @@ impl<T,W> Channel<T,W> {
             may_poll(old(self).readers@,old(state).role.ticket,old(self).rn,old(self).closed,old(self).fifo@.len(),old(self).limit,false),
             assigned(old(self).log@.rl,f,old(state).role.ticket),
         ensures watch_change(old(self).readers@,final(self).readers@,final(state).role.ticket,Some(wake),out.1,None),
+            old(self).accessible(true) ==> final(self).accessible(true),
             removal(old(self).writers@,final(self).writers@,out.2),out.0.is_none() ==> out.2.is_none(),
             final(self).inv(),final(self).log@.accepted==old(self).log@.accepted,
             final(self).closed==old(self).closed,final(self).log@.wl==old(self).log@.wl,
@@ -267,6 +277,7 @@ impl<T,W> Channel<T,W> {
     fn batch_turn(&mut self,buffer:&mut VecDeque<T>)->(out:(bool,Option<(u128,W)>))
         requires old(self).inv(),old(buffer)@.len()==0,
         ensures removal(old(self).writers@,final(self).writers@,out.1),old(self).readers@==final(self).readers@,
+            old(self).accessible(true) ==> final(self).accessible(true),
             final(self).closed==old(self).closed,
             final(self).inv(),final(self).fifo@.len()==0,old(self).fifo@==final(buffer)@,
             final(self).log@==(Journal{delivered:old(self).log@.delivered+final(buffer)@,..old(self).log@}),
@@ -289,6 +300,8 @@ impl<T,W> Channel<T,W> {
         ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
         requires old(self).inv(),
         ensures detached_maps(old(self).readers@,old(self).writers@,out.0),
+            old(self).accessible(false) ==> final(self).accessible(false),
+            old(self).accessible(true) ==> final(self).accessible(true),
             final(self).inv(),final(self).closed,out.0.is_some()==!old(self).closed,
             final(self).log@.accepted==old(self).log@.accepted,
             final(self).log@.delivered==old(self).log@.delivered,
@@ -318,6 +331,8 @@ impl<T,W> Channel<T,W> {
         ->(out:(T,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(f,state),
         ensures watch_change(old(self).writers@,final(self).writers@,state.role.ticket,None,out.1,out.2),
+            old(self).accessible(false) ==> final(self).accessible(false),
+            old(self).accessible(true) ==> final(self).accessible(true),
             old(self).readers@==final(self).readers@,
             final(self).closed==old(self).closed,
             final(self).inv(),Some(out.0)==state.payload,
@@ -358,6 +373,8 @@ impl<T,W> Channel<T,W> {
         ->(out:(Option<W>,Option<(u128,W)>))
         requires old(self).inv(),assigned(old(self).log@.rl,f,state.role.ticket),
         ensures watch_change(old(self).readers@,final(self).readers@,state.role.ticket,None,out.0,out.1),
+            old(self).accessible(false) ==> final(self).accessible(false),
+            old(self).accessible(true) ==> final(self).accessible(true),
             old(self).writers@==final(self).writers@,
             final(self).closed==old(self).closed,
             final(self).inv(),final(self).fifo@==old(self).fifo@,

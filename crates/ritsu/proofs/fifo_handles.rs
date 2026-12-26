@@ -153,6 +153,7 @@ fn begin_reader<T,W>(q:&Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
     ->(out:(Suspended<(),false>,Tracked<Token<()>>))
     requires coupled(q,old(s)),
     ensures out.1@.key()==old(s).reads.next,final(s).rights.fifo==old(s).rights.fifo,
+        out.0.role.ticket.is_none(),
         final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next+1,
         final(s).reads.live@.dom()==old(s).reads.live@.dom().insert(old(s).reads.next),
         coupled(q,final(s)),bound_token(&final(s).reads,&out.1@,&out.0),
@@ -167,6 +168,7 @@ fn begin_reader<T,W>(q:&Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
 fn launch<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Session<T>>))
     requires limit>0,
     ensures out.0.readers@.is_empty(),out.0.writers@.is_empty(),coupled(&out.0,&out.1@),
+        out.1@.reads.live@.is_empty(),out.1@.writes.live@.is_empty(),
 {
     let (q,Tracked(rights))=start(limit);
     let tracked s=Session{writes:fresh_registry(),reads:fresh_registry(),rights};
@@ -211,6 +213,7 @@ fn write_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next,
         old(s).writes.live@.contains_key(h.key()),
         out.0.is_some() ==> final(s).writes.live@.dom()==old(s).writes.live@.dom().remove(h.key()),
+        out.0.is_none() ==> final(s).writes.live@.dom()==old(s).writes.live@.dom(),
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).writers@,old(state).role.ticket)
             && (old(q).closed || old(q).fifo@.len()<old(q).limit)),
@@ -233,6 +236,9 @@ fn write_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>
     assert(q.log@.private[f]==h.value().1);
     let (reply,old_wake,reader,writer)=poll_offer(q,Tracked(&mut s.rights),state,wake,waited,Ghost(f));
     let tracked new=resolve(&mut s.writes,h,prior,state.role.ticket);
+    if reply.is_none() {
+        assert(s.writes.live@.dom() =~= old(s).writes.live@.dom());
+    }
     proof {
         if reply.is_some() {
             remove_offer(old(s).writes.live@,old(q).log@.private,f);
@@ -255,9 +261,11 @@ fn read_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
         final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next,
         old(s).reads.live@.contains_key(h.key()),
         out.0.is_some() ==> final(s).reads.live@.dom()==old(s).reads.live@.dom().remove(h.key()),
+        out.0.is_none() ==> final(s).reads.live@.dom()==old(s).reads.live@.dom(),
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).readers@,old(state).role.ticket)
             && (old(q).closed || old(q).fifo@.len()>0)),
+        out.0==Some(None::<T>) ==> final(s).rights.fifo==old(s).rights.fifo,
         out.0.is_some() && out.0.unwrap().is_some() ==> final(s).rights.fifo==old(s).rights.fifo.drop_first(),
         out.0.is_none() ==> queued(final(q).readers@,final(state).role.ticket),
         old(q).closed ==> out.0.is_some(),
@@ -276,6 +284,9 @@ fn read_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
     let ghost prior=q.log@.rl;
     let (reply,old_wake,writer)=poll_receive(q,Tracked(&mut s.rights),state,wake,Ghost(h.key()));
     let tracked new=resolve(&mut s.reads,h,prior,state.role.ticket);
+    if reply.is_none() {
+        assert(s.reads.live@.dom() =~= old(s).reads.live@.dom());
+    }
     assert(reply.is_none() ==> state.payload==Some(h.value().1));
     (reply,Tracked(new),old_wake,writer)
 }
@@ -337,6 +348,7 @@ fn close_session<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<
     ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<Vec<T>>))
     requires coupled(old(q),old(s)),
     ensures detached_maps(old(q).readers@,old(q).writers@,out.0),
+        out.0.is_some()==!old(q).closed,
         coupled(final(q),final(s)),final(q).closed,
         final(s).reads==old(s).reads,final(s).writes==old(s).writes,
         final(s).rights.private==old(s).rights.private,
