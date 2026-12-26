@@ -146,8 +146,7 @@ proofs. The Linux parked-worker experiment stays in the test harness.
 | Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
 | Poll-based readiness, split halves, socket options, ecosystem adapters | crates/ritsu/src/io.rs, src/io, crates/ritsu-compat |
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
-| HTTP/1.1 and TLS | crates/ritsu-http, crates/ritsu-tls |
-| WebSocket | crates/ritsu-ws |
+| HTTP/1.1, TLS and WebSocket review fixes and integration | crates/ritsu-http, crates/ritsu-tls, crates/ritsu-ws |
 | Randomized cross-backend stress tests | crates/ritsu-stress |
 | Proofs of the returns and rescan handshakes, HTTP length kernels | crates/ritsu/proofs, docs/proof-coverage.md, docs/p0.md wording |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
