@@ -1693,3 +1693,17 @@ cross-platform checks are separate gates.
   distinguished from default runtime behavior in the ledger.
 - The pre-Windows-update snapshot passed 576 stable, 513 Ohm, 49 memory
   Loom and 159 runtime Loom tests, plus Clippy and rustdoc.
+
+### Interruptible worker experiment and future service boundaries
+
+- A worker driving a single root now has a test-only interrupt path for
+  timers and external wakes. Escaped wakers hold weak references. The
+  existing placement timings exclude this mode.
+- Added HTTP head scanning checks and finite strong-owner pulse proofs.
+  The future service checks cover six temporal and fifteen iRC11 results,
+  with source-order guards. The guards do not establish refinement of the
+  full Rust future. Both models and the test-only interrupt are recorded
+  separately in the coverage gaps.
+- Before the parallel TLS and process update, passed 577 stable, 514 Ohm, 49 memory Loom and 162 runtime Loom tests,
+  Clippy, rustdoc, temporal and synchronization controls. The refreshed
+  coverage inventory checks 176 shared bodies and 372 proof roots.

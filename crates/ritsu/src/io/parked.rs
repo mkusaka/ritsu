@@ -116,3 +116,129 @@ fn worker_epoll_placement() {
         variants.rotate_left(1);
     }
 }
+
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll, Wake, Waker},
+    time::Duration,
+};
+#[path = "interrupt.rs"]
+mod interrupt;
+
+struct Root {
+    fd: Weak<OwnedFd>,
+    owner: thread::ThreadId,
+    ready: interrupt::Ready,
+}
+impl Wake for Root {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref()
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.ready.notify(self.owner == thread::current().id()) {
+            return;
+        }
+        if let Some(fd) = self.fd.upgrade() {
+            loop {
+                match rustix::io::write(&*fd, &1u64.to_ne_bytes()) {
+                    Ok(8) | Err(Errno::AGAIN) => return,
+                    Err(Errno::INTR) => continue,
+                    other => panic!("unexpected interrupt write {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+// A single root, with ownership of the interrupt descriptor independent
+// of escaped wakers. The stop token is private to this test reactor.
+fn drive<F: Future>(driver: &Reactor, future: F) -> F::Output {
+    use rustix::event::{eventfd, EventfdFlags};
+    let fd = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap());
+    epoll::add(&driver.epoll, &*fd, epoll::EventData::new_u64(0), Flags::IN).unwrap();
+    let root = Arc::new(Root {
+        fd: Arc::downgrade(&fd),
+        owner: thread::current().id(),
+        ready: interrupt::Ready::initial(),
+    });
+    let waker = Waker::from(root.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut task = std::pin::pin!(future);
+    let mut events = Vec::with_capacity(256);
+    let limit = Timespec {
+        tv_sec: 5,
+        tv_nsec: 0,
+    };
+    loop {
+        if root.ready.claim() {
+            if let Poll::Ready(out) = crate::coop::scoped(|| task.as_mut().poll(&mut cx)) {
+                epoll::delete(&driver.epoll, &*fd).unwrap();
+                return out;
+            }
+            continue;
+        }
+        match epoll::wait(&driver.epoll, spare_capacity(&mut events), Some(&limit)) {
+            Err(Errno::INTR) => continue,
+            result => {
+                result.unwrap();
+            }
+        }
+        assert!(!events.is_empty(), "missed interrupt");
+        // A control message must not discard data edges in the same batch.
+        events.retain(|event| {
+            if !is_stop(event.data.u64()) {
+                return true;
+            }
+            let mut bytes = [0; 8];
+            loop {
+                match rustix::io::read(&*fd, &mut bytes[..]) {
+                    Ok(8) | Err(Errno::AGAIN) => break,
+                    Err(Errno::INTR) => continue,
+                    other => panic!("unexpected interrupt read {other:?}"),
+                }
+            }
+            false
+        });
+        assert!(driver.dispatch(&mut events));
+    }
+}
+
+#[test]
+fn parked_root_handles_timer_socket_and_external_wakes() {
+    use std::io::Write;
+    let driver = Reactor::create().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let reader = listener.accept().unwrap().0;
+    reader.set_nonblocking(true).unwrap();
+    let mut stream = Stream(Async::register(reader, driver.clone()).unwrap());
+    let (tx, rx) = std::sync::mpsc::channel::<Waker>();
+    let peer = thread::spawn(move || {
+        let wake = rx.recv().unwrap();
+        sender.write_all(b"test").unwrap();
+        for _ in 0..16 {
+            wake.wake_by_ref();
+        }
+        wake
+    });
+    drive(&driver, async move {
+        crate::io::sleep(Duration::from_millis(2)).await;
+        let mut first = true;
+        std::future::poll_fn(|cx| {
+            if std::mem::take(&mut first) {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+        let mut buf = [0; 4];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"test");
+        crate::coop::yield_now().await;
+    });
+    let escaped = peer.join().unwrap();
+    thread::spawn(move || escaped.wake()).join().unwrap();
+}

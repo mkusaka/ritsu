@@ -156,3 +156,26 @@ fn stale_queue_entry_never_observes_the_successor() {
         assert_eq!(lookup(&locked, new), Some(&34));
     });
 }
+
+use loom::sync::atomic::{AtomicBool, Ordering};
+#[path = "../../src/io/interrupt.rs"]
+mod interrupt;
+
+#[test]
+fn remote_notification_is_claimed_or_has_an_interrupt() {
+    loom::model(|| {
+        let ready = Arc::new(interrupt::Ready::initial());
+        assert!(ready.claim());
+        let bit = ready.clone();
+        let remote = thread::spawn(move || bit.notify(false));
+        let before_wait = ready.claim();
+        let sent = remote.join().unwrap();
+        if !before_wait {
+            assert!(sent && ready.claim());
+        }
+        assert!(!ready.claim());
+        assert!(!ready.notify(true));
+        assert!(!ready.notify(false));
+        assert!(ready.claim());
+    });
+}

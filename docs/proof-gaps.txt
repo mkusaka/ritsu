@@ -19,6 +19,8 @@ direct  crates/ritsu/src/future/shared.rs poll
 direct  crates/ritsu/src/future/shared.rs publish
 direct  crates/ritsu/src/future/shared.rs register
 direct  crates/ritsu/src/future/shared.rs unregister
+direct  crates/ritsu/src/process.rs launch
+direct  crates/ritsu/src/process/orphan.rs adopt
 direct  crates/ritsu/src/runtime.rs clear
 direct  crates/ritsu/src/runtime.rs close
 direct  crates/ritsu/src/runtime.rs dispatch
@@ -36,6 +38,7 @@ direct  crates/ritsu/src/runtime/returns.rs publish
 direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
 direct  crates/ritsu/src/sim.rs register
+direct  crates/ritsu/src/stdio.rs read
 direct  crates/ritsu/src/sync.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
@@ -59,9 +62,12 @@ model-only  crates/verus-async/temporal/worker_resolution.rs
 model-only  crates/verus-async/temporal/worker_service.rs
 model-only  crates/verus-async/temporal/worker_stop.rs
 model-only  crates/verus-async/temporal/worker_turn.rs
+model-only  crates/verus-memory/irc11/future_gate.rs
 model-only  crates/verus-memory/irc11/queue.rs
+no-production  crates/ritsu/src/io/interrupt.rs
 no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
 no-proof  crates/ritsu/src/fs_steps.rs cursor_lease!
+no-proof  crates/ritsu/src/io/interrupt.rs
 no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
@@ -71,4 +77,5 @@ no-proof  crates/verus-memory/src/transport_api.rs transport_api!
 no-source  crates/verus-async/proofs/completion.rs
 no-source  crates/verus-async/proofs/recycler.rs
 no-source  crates/verus-async/temporal/fifo.rs
+no-source  crates/verus-async/temporal/future_service.rs
 no-source  crates/verus-memory/irc11/message_passing.rs
