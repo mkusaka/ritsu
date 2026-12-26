@@ -157,6 +157,7 @@ pub struct TicketExecutor {
     shards: Words,
     cursor: usize,
     extent: usize,
+    last: usize,
     free: Vec<usize>,
     live: usize,
 }
@@ -180,6 +181,7 @@ impl TicketExecutor {
             shards,
             cursor: 0,
             extent: 0,
+            last: 0,
             free: (0..capacity).rev().collect(),
             live: 0,
         }
@@ -294,11 +296,29 @@ impl TicketExecutor {
             self.cursor = 0;
             return None;
         }
+        // A drained burst may leave one active task anywhere below the
+        // high-water mark. Only the owner changes occupancy. Validate
+        // the hint against both live jobs and unpaid wake debt.
+        if count > 8 {
+            let last = &self.slots[self.last];
+            if sole_slot(
+                self.available(),
+                self.capacity(),
+                last.job.is_some(),
+                last.draining,
+            ) {
+                let shard = locate(self.last).0;
+                let byte = self.shards.get(shard).try_recv().ok()?;
+                self.cursor = advance(shard, count);
+                return Some(restore(shard, byte));
+            }
+        }
         for _ in 0..count {
             let shard = self.cursor;
             self.cursor = advance(shard, count);
             if let Ok(byte) = self.shards.get(shard).try_recv() {
-                return Some(restore(shard, byte));
+                self.last = restore(shard, byte);
+                return Some(self.last);
             }
         }
         None

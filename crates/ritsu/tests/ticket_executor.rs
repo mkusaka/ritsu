@@ -386,3 +386,49 @@ fn sparse_growth_and_idle_reset_retain_the_highest_quarantined_ticket() {
         assert!(!ex.try_tick());
     }
 }
+
+#[test]
+fn post_burst_singleton_rechecks_occupancy_and_quarantine() {
+    const N: usize = 513;
+    let mut ex = TicketExecutor::with_capacity(N);
+    let (tx, rx) = mpsc::channel();
+    let mut calls = 0;
+    let survivor = ex
+        .try_spawn(poll_fn(move |cx| {
+            calls += 1;
+            if calls == 1 {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            } else if calls == 2 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Ready(())
+            }
+        }))
+        .ok()
+        .unwrap();
+    for _ in 1..N {
+        assert!(ex.try_spawn(ready(())).is_ok());
+    }
+    while ex.try_tick() {}
+    assert_eq!(ex.available(), N - 1);
+    // Last selected peer is now free, so the low survivor needs a full scan.
+    let wake = rx.recv().unwrap();
+    wake.wake_by_ref();
+    assert!(ex.try_tick());
+    // It is now the sole owner. Its final self-wake must still drain.
+    assert!(ex.try_tick());
+    assert_eq!(ex.available(), N - 1);
+    assert!(ex.try_tick());
+    assert_eq!(ex.available(), N);
+    let next = ex.try_spawn(pending()).ok().unwrap();
+    assert!(ex.try_tick());
+    survivor.abort();
+    wake.wake();
+    assert!(!ex.try_tick());
+    next.abort();
+    ex.run();
+    assert_eq!(ex.available(), N);
+}

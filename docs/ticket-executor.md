@@ -143,7 +143,7 @@ an outstanding stale ticket. A growing scan range keeps the cursor in
 bounds. The [routing proof](../crates/ritsu/proofs/ticket_route.rs) uses
 the full reservation as a fixed upper bound on distance to the target
 even if the active range expands between ticks. Previously high occupancy
-can still force long scans until every slot becomes available.
+can still force long scans when multiple slots remain occupied.
 
 Atomic workers also avoid a full local admission scan after an empty
 pass, until they see a publication hint or a mandatory scan. They keep
@@ -169,3 +169,33 @@ and [updated](../perf/sparse-ticks.csv) raw samples are separate runs.
 The small reservation pays for additional state checks. These samples
 measure sparse self-wake costs and exclude worker setup, concurrent
 submissions and tail latency.
+
+### Last active slot after a burst
+
+When the scan covers more than eight shards, the owner checks whether
+the previous ticket identifies the sole occupied slot. Both live jobs
+and quarantined slots count as occupied. On a match, the owner probes
+only the corresponding FIFO. A stale hint pointing at a free slot goes
+through the regular sweep. Growth or reuse cannot invalidate the check
+during a probe because only this owner changes slot membership.
+
+The routing proof checks uniqueness given an exact free count and
+occupied set. `worker_history.rs::last_slot` checks a gate claim, packed
+FIFO publication and dequeue, slot reconstruction and either live begin
+or late retirement cleanup. An unpaid wake can still arrive after the
+owner observes an empty FIFO. Progress requires publication and unpark.
+
+The [benchmark](../perf/src/bin/post_burst.rs) fills the executor,
+drains every peer and times the remaining self-waking task at either
+end of the reservation. Entries are ns per poll, medians over eight
+alternating [process pairs](../perf/post-burst-pairs.csv) on CPU 6
+with one discarded and eight measured rounds per process.
+[Before](../perf/post-burst-before.csv) and [after](../perf/post-burst.csv)
+samples are separate runs and exclude admission and burst drain.
+
+| Capacity | Low before | Low after | High before | High after |
+| ---: | ---: | ---: | ---: | ---: |
+| 7 | 23.87 | 22.99 | 23.91 | 22.94 |
+| 64 | 35.67 | 23.46 | 35.83 | 23.46 |
+| 1,024 | 267.40 | 23.36 | 262.28 | 23.58 |
+| 4,096 | 1,006.21 | 23.20 | 1,002.22 | 23.24 |

@@ -233,3 +233,53 @@ fn history(initial:[u8;8], target:usize, byte:u8, shards:usize, mut cursor:usize
     q
 }
 }
+
+verus! {
+// Sparse dispatch after the last other slot has drained. A claimed wake
+// may publish only after the gate retires. In either order the owner
+// probes exactly one packed FIFO and consumes the same physical ID.
+fn last_slot(q:[u8;8],last:usize,capacity:usize,shards:usize,cursor:usize,late:bool)
+    ->(out:(usize,usize))
+    requires last<capacity,last<shards as int*7,shards>8,cursor<shards,q[7]==0,
+    ensures out.0==last,out.1<shards,
+{
+    let (gate,Tracked(mut perm))=PAtomicU8::new(IDLE);
+    let (fifo,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&q));
+    let first=notify(&gate,Tracked(&mut perm));
+    assert(first);
+    let (target,byte)=routes::locate(last);
+    let mut draining=false;
+    let mut free=Vec::new();
+    let mut live=1usize;
+    if late {
+        draining=quarantine(gate.swap(Tracked(&mut perm),RETIRED));
+        finish_slot(last,draining,&mut live,&mut free);
+        assert(draining && free@.len()==0 && live==0);
+    }
+    let ready=replace_word(&fifo,Tracked(&mut tickets),q,true,byte);
+    assert(contents(ready)[0]==byte);
+    assert(contents(ready)[0]==ready[0]);
+    assert(ready[0]==byte);
+    let ghost used=set![last];
+    assert(used.len()==1);
+    assert(routes::covers(used,shards));
+    let (probe,resume)=routes::singleton_route(capacity-1,capacity,last,live>0,draining,
+        shards,cursor,Ghost(used)).unwrap();
+    assert(used.contains(last));
+    assert(probe==target);
+    let selected=routes::restore(probe,ready[0]);
+    let empty=replace_word(&fifo,Tracked(&mut tickets),ready,false,0);
+    assert(empty[7]==0);
+    let stale=discard_stale(selected,&mut draining,&mut free);
+    if stale {
+        assert(late && free@==seq![last] && !draining);
+        let repeated=notify(&gate,Tracked(&mut perm));
+        assert(!repeated);
+    } else {
+        assert(!late && live==1 && free@.len()==0);
+        let old=gate.swap(Tracked(&mut perm),IDLE);
+        assert(old==QUEUED);
+    }
+    (selected,resume)
+}
+}

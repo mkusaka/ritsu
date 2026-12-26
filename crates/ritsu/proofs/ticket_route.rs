@@ -113,12 +113,16 @@ pub fn reach(mut cursor:usize,target:usize,count:usize)->(out:(usize,usize))
 include!("../src/extent_steps.rs");
 macro_rules! checked_extent {
     (fn extend($n:ident:usize,$s:ident:usize)->usize $inc:block
+     fn sole_slot($free:ident:usize,$cap:ident:usize,$live:ident:bool,$debt:ident:bool)->bool $solo:block
      fn scan_extent($h:ident:usize,$f:ident:usize,$c:ident:usize)->usize $scan:block) => {
         verus! {
             fn extend($n:usize,$s:usize)->(out:usize)
                 requires $s<usize::MAX,
                 ensures out>=$n,out>$s,out==$n || out==$s+1,
             $inc
+            fn sole_slot($free:usize,$cap:usize,$live:bool,$debt:bool)->(out:bool)
+                ensures out==($free+1==$cap && ($live || $debt)),
+            $solo
             fn scan_extent($h:usize,$f:usize,$c:usize)->(out:usize)
                 ensures out==if $f==$c {0usize} else {$h},
             $scan
@@ -129,7 +133,7 @@ extent_steps!(checked_extent);
 verus! {
 // Include every occupied slot, including a job whose last wake still
 // owes publication. A slot outside the bound must be completely free.
-spec fn covers(occupied:Set<usize>,extent:usize)->bool {
+pub open spec fn covers(occupied:Set<usize>,extent:usize)->bool {
     forall |id:usize| #[trigger] occupied.contains(id) ==> id<extent as int*7
 }
 fn install_extent(extent:usize,id:usize,count:usize,Ghost(before):Ghost<Set<usize>>)->(out:usize)
@@ -165,5 +169,33 @@ fn visit_with_growth(cursor:usize,target:usize,extent:usize,count:usize)->(out:u
         <distance(cursor as int,target as int,count as int),
 {
     advance(cursor,extent)
+}
+}
+
+verus! {
+// A prior selection is only a hint. Membership of the current occupant
+// must be checked again after reuse. Include unpaid publication debt.
+pub fn singleton_route(free:usize,capacity:usize,last:usize,live:bool,draining:bool,
+        count:usize,cursor:usize,Ghost(used):Ghost<Set<usize>>)->(out:Option<(usize,usize)>)
+    requires free+used.len()==capacity,
+        (live || draining)==used.contains(last),covers(used,count),cursor<count,
+    ensures out.is_some()==(free+1==capacity && (live || draining)), out.is_some() ==> {
+        &&& out.unwrap().0<count && out.unwrap().1<count
+        &&& forall |id:usize| #[trigger] used.contains(id) ==> id==last
+            && out.unwrap().0 as int*7<=id<out.unwrap().0 as int*7+7
+    },
+{
+    if sole_slot(free,capacity,live,draining) {
+        assert(used.contains(last));
+        assert(used.remove(last).len()==0);
+        assert(used.remove(last).is_empty());
+        assert forall |id:usize| #[trigger] used.contains(id) implies id==last by {
+            if id!=last {assert(used.remove(last).contains(id));}
+        }
+        let (shard,_)=locate(last);
+        Some((shard,advance(shard,count)))
+    } else {
+        None
+    }
 }
 }

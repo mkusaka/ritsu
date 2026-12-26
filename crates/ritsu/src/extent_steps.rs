@@ -6,6 +6,9 @@ macro_rules! extent_steps {
             fn extend(extent:usize,shard:usize)->usize {
                 if shard>=extent { shard+1 } else { extent }
             }
+            fn sole_slot(free:usize,capacity:usize,live:bool,draining:bool)->bool {
+                capacity>0 && free==capacity-1 && (live || draining)
+            }
             fn scan_extent(extent:usize,free:usize,capacity:usize)->usize {
                 if free==capacity {0} else {extent}
             }
