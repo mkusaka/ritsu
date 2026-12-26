@@ -15,7 +15,7 @@ crates/verus-memory/src/atomic_slot_impl.rs  unsafe impl<T: Send> Sync for Atomi
 crates/verus-memory/src/atomic_slot_impl.rs  #[allow(unsafe_code)]
 crates/verus-memory/src/atomic_slot_steps.rs  let prior=unsafe { replace_cell(&self.data,next) };
 crates/verus-memory/src/box_queue.rs  #[allow(unsafe_code)]
-crates/verus-memory/src/box_queue.rs  Some(unsafe { Box::from_raw(value) })
+crates/verus-memory/src/box_queue.rs  box_extract!(value, unsafe { Box::from_raw(value) })
 crates/verus-memory/src/lib.rs  #![deny(unsafe_code)]
 crates/verus-memory/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
 crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
