@@ -37,3 +37,12 @@ with the stolen poll through channels. They check source reuse during the
 poll, destination reuse after completion or failure, and the thread that
 destroys a withdrawn output. The existing runtime suite exercises pending
 cancellation, pinned work and shutdown. These are concrete schedules.
+
+## Group withdrawal
+
+The [group proof](../crates/verus-async/proofs/group.rs) uses induction
+on a finite set of live jobs distributed across two workers. Removing the
+selected reservations in any order preserves unrelated jobs, reduces
+live counts by the exact number removed and leaves no selected job.
+It assumes every selected terminal release runs. Requesting cancellation
+alone does not establish this premise.

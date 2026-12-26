@@ -15,9 +15,16 @@ case "${1:-all}" in
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
     ;;
+  compact)
+    cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
+    cargo +stable nextest run --locked -p ritsu --features compact --test compact
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
+    ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
     RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files
+    cargo +stable build --locked -p ritsu --features uring --example soak
+    RITSU_SOAK_SECONDS=5 RITSU_REQUIRE_URING=1 timeout 45s target/debug/examples/soak
     ;;
   models)
     bash scripts/memory.sh
@@ -47,7 +54,7 @@ case "${1:-all}" in
     bash "$0" proofs
     ;;
   extended)
-    for suite in all models temporal comparison; do bash scripts/check.sh "$suite"; done
+    for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [fast|stable|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [fast|stable|compact|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
 esac

@@ -24,3 +24,5 @@ use std::sync::atomic;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
 pub mod primitives;
+#[cfg(target_has_atomic = "64")]
+pub mod ticket_executor;

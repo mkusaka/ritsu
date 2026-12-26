@@ -157,3 +157,13 @@ checks FIFO close/drain, credit return after a cancelled grant and one-shot
 join. Verus reports 72 verified items including imports. The missing
 registration control fails as intended. The integration trace passes.
 The earlier strict Linux ring CI job 160637209040 passed at e1b10bf.
+
+## 2026-12-26 — M4 ticket scheduling and M5 service workload
+
+[TicketExecutor](ticket-executor.md) uses the seven-slot FIFO for real remote
+wakes. Native and Ohm tests passed 4/4, memory Loom passed 12/12 including
+the gate races. [Group cleanup](worker-cleanup.md) checks removal across two
+workers given terminal releases. [Soak](soak.md) ran for 150 seconds on the
+blocking backend with 1,023,528 accepted operations, 682,352 jobs and eight
+descriptors before and after. RSS rose from 1,504 to 1,968 KiB. Add a strict
+ring smoke workload to Linux CI. Longer runs remain open.
