@@ -90,20 +90,21 @@ fn finish<T>(p:*mut T,mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>
 verus! {
 // Distinct reservations, steals, rollbacks and returns can alter the
 // FIFO and mask while a consumer owns the claimed phase.
-proof fn delay<T>(states:Seq<Board<T>>,actions:Seq<u8>,id:u8,lease:Lease,j:int)
+proof fn delay<T>(states:Seq<Board<T>>,actions:Seq<u8>,id:u8,lease:Lease,phase:Phase,j:int)
     requires 0<=j<states.len(),j<=actions.len(),ready(&states[0]),
-        held(&states[0].ledger,&lease,id,Phase::Claimed),
-        states[0].cells.dom().contains(id),states[0].ledger.auth@[id]==Phase::Claimed,
+        held(&states[0].ledger,&lease,id,phase),
+        states[0].ledger.auth@[id]==phase,
         forall|k:int|0<=k<j ==> #[trigger] actions[k]!=id &&
             isolated(&states[k],&states[k+1],actions[k]) && ready(&states[k+1]),
-    ensures ready(&states[j]),held(&states[j].ledger,&lease,id,Phase::Claimed),
-        states[j].cells.dom().contains(id),states[j].cells[id]==states[0].cells[id],
-        states[j].edges[id]==states[0].edges[id],states[j].layout==states[0].layout,
-        states[j].ledger.auth@[id]==Phase::Claimed,
+    ensures ready(&states[j]),held(&states[j].ledger,&lease,id,phase),
+        states[j].cells.dom().contains(id)==states[0].cells.dom().contains(id),
+        states[0].cells.dom().contains(id) ==> states[j].cells[id]==states[0].cells[id],
+        states[0].cells.dom().contains(id) ==> states[j].edges[id]==states[0].edges[id],states[j].layout==states[0].layout,
+        states[j].ledger.auth@[id]==phase,
     decreases j,
 {
     if j>0 {
-        delay(states,actions,id,lease,j-1);
+        delay(states,actions,id,lease,phase,j-1);
         assert(actions[j-1]!=id);
         assert(stays(&states[j-1],&states[j],id));
     }

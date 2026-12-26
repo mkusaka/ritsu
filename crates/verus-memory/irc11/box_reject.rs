@@ -1,0 +1,47 @@
+// Rejection after placement retains the submitter's lease, with no
+// ticket available to consumers. The same removal and mask OR apply.
+include!("box_hold.rs");
+verus! {
+fn reject<T>(word:[u8;8],id:u8,local:bool,Tracked(b):Tracked<&mut Board<T>>,
+    Tracked(lease):Tracked<Lease>,Ghost(bits):Ghost<u8>)
+    ->(out:Tracked<Lease>)
+    requires ready(old(b)),old(b).cells.dom().contains(id),
+        held(&old(b).ledger,&lease,id,Phase::Initialized),
+        packed::repr(bits,word,old(b).ledger.auth@),word[7]>=8,
+    ensures ready(final(b)),isolated(old(b),final(b),id),final(b).layout==old(b).layout,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),final(b).cells==old(b).cells,
+        final(b).ledger.auth@[id]==Phase::Claimed,final(b).edges[id]==Edge::Aborting,
+        !ticket(id)(spec_u64_from_le_bytes(word@)),packed::repr(bits,word,final(b).ledger.auth@),
+        held(&final(b).ledger,&out@,id,Phase::Claimed),
+{
+    let rejected=advertise::<T>(Err(0),word,id,local,Tracked(b),Tracked(lease),Ghost(bits),Ghost(arbitrary()));
+    let Tracked(mut token)=rejected.unwrap_err();
+    proof {
+        token.agree(&b.ledger.auth);
+        assert(aligned(&b.ledger,b.cells,b.layout,id));
+        packed::abort(bits,word,id,b.ledger.auth@);
+        advance(&mut b.ledger,&mut token,Phase::Initialized,Phase::Claimed);
+        b.edges=b.edges.insert(id,Edge::Aborting);
+        frame(old(b),b,id);
+    }
+    Tracked(token)
+}
+
+fn cancel<T>(word:[u8;8],id:u8,local:bool,Tracked(b):Tracked<&mut Board<T>>,
+    Tracked(lease):Tracked<Lease>,Ghost(bits):Ghost<u8>,
+    Ghost(take):Ghost<Rmw<*mut T>>)->(out:Tracked<Detached<T>>)
+    requires ready(old(b)),old(b).cells.dom().contains(id),
+        held(&old(b).ledger,&lease,id,Phase::Initialized),
+        packed::repr(bits,word,old(b).ledger.auth@),word[7]>=8,
+        valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),
+        take.start.contains(old(b).cells[id].last.end),old(b).cells[id].last.after==take.before,
+    ensures ready(final(b)),final(b).layout==old(b).layout,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),detached(final(b),id,&out@),
+        !ticket(id)(spec_u64_from_le_bytes(word@)),packed::repr(bits,word,final(b).ledger.auth@),
+        out@.payload==old(b).cells[id].value.unwrap().payload,out@.take==take,
+{
+    let Tracked(token)=reject::<T>(word,id,local,Tracked(b),Tracked(lease),Ghost(bits));
+    let tracked d=extract(b,id,token,take,bits,word);
+    Tracked(d)
+}
+}

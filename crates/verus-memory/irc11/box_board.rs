@@ -19,6 +19,8 @@ enum Edge {
     Private,
     Visible(Rmw<u64>),
     Taking(Rmw<u64>),
+    Drained,
+    Aborting,
     Recycled(Rmw<u8>),
 }
 tracked struct Board<T> {
@@ -31,7 +33,7 @@ tracked struct Board<T> {
 spec fn aligned<T>(l:&Ledger,cells:Map<u8,Cell<T>>,a:Layout,i:u8)->bool {
     if cells.dom().contains(i) {
         coherent(l,&cells[i]) && cells[i].id==i && cells[i].last.after.loc()==a.slots[i]
-    } else {l.auth@[i]==Phase::Free}
+    } else {l.auth@[i]==Phase::Free || l.auth@[i]==Phase::Reserved}
 }
 spec fn corresponds<T>(b:&Board<T>,id:u8)->bool {
     &&& b.edges.dom().contains(id)==b.cells.dom().contains(id)
@@ -43,7 +45,9 @@ spec fn corresponds<T>(b:&Board<T>,id:u8)->bool {
         Edge::Taking(r)=> b.ledger.auth@[id]==Phase::Claimed &&
             valid(r) && r.order==commit() && r.after.loc()==b.layout.fifo &&
             removed(r,ticket(id)) && r.end.contains(b.cells[id].last.end),
-        Edge::Recycled(r)=> b.ledger.auth@[id]==Phase::Free &&
+        Edge::Drained=>b.ledger.auth@[id]==Phase::Returned,
+        Edge::Aborting=>b.ledger.auth@[id]==Phase::Claimed,
+        Edge::Recycled(r)=> (b.ledger.auth@[id]==Phase::Free || b.ledger.auth@[id]==Phase::Reserved) &&
             returned(b.layout,id,b.cells[id].last,r),
     }
 }
@@ -80,9 +84,9 @@ proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
     requires ready(old_board),id<7,sound(&b.ledger),old_board.layout==b.layout,
         b.ledger.auth.id()==old_board.ledger.auth.id(),
         b.ledger.auth@==old_board.ledger.auth@.insert(id,b.ledger.auth@[id]),
-        b.cells.dom().contains(id),aligned(&b.ledger,b.cells,b.layout,id),
-        b.cells==old_board.cells.insert(id,b.cells[id]),
-        b.edges==old_board.edges.insert(id,b.edges[id]),corresponds(b,id),
+        aligned(&b.ledger,b.cells,b.layout,id),
+        b.cells==old_board.cells || b.cells==old_board.cells.insert(id,b.cells[id]),
+        b.edges==old_board.edges || b.edges==old_board.edges.insert(id,b.edges[id]),corresponds(b,id),
     ensures ready(b),isolated(old_board,b,id),
 {
     assert forall|k:u8|k<7 && k!=id implies #[trigger] stays(old_board,b,k) by {}
@@ -97,7 +101,7 @@ proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
 proof fn install<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
     put:Rmw<*mut T>,reserve:Rmw<u8>,base:nat,msg:ThreadView,initialized:ThreadView)
     ->(tracked token:Lease)
-    requires ready(old(b)),id<7,!old(b).cells.dom().contains(id),
+    requires ready(old(b)),id<7,!old(b).cells.dom().contains(id),old(b).ledger.auth@[id]==Phase::Free,
         reserve.after.loc()==old(b).layout.mask,put.after.loc()==old(b).layout.slots[id],
         valid(reserve),reserve.order==reserve_order(),removed(reserve,bit(id)),
         put.start.contains(reserve.end),valid(put),put.order==exchange(),
@@ -183,7 +187,7 @@ proof fn replace<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
     put:Rmw<*mut T>,m:Seq<Rmw<u8>>,start:int,i:int,j:int,initialized:ThreadView)
     ->(tracked token:Lease)
     requires ready(old(b)),id<7,old(b).cells.dom().contains(id),
-        old(b).edges[id]==Edge::Recycled(m[i]),
+        old(b).edges[id]==Edge::Recycled(m[i]),old(b).ledger.auth@[id]==Phase::Free,
         start<=i,chain(m,start,j),!bit(id)(m[start].previous),removed(m[j],bit(id)),
         newest(m,bit(id),i,j),m[j].order==reserve_order(),m[j].after.loc()==old(b).layout.mask,
         put.start.contains(m[j].end),valid(put),put.order==exchange(),

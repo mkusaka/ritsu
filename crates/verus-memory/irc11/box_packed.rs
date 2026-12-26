@@ -75,6 +75,56 @@ pub(super) fn owner_claim(b:[u8;8],Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,S
     (after,id,next)
 }
 
+pub(super) closed spec fn choice(bits:u8)->(u8,u8) {choose_slot(bits)}
+
+pub(super) fn reserve(bits:u8,b:[u8;8],Ghost(s):Ghost<Map<u8,Stage>>)->(out:(u8,u8))
+    requires repr(bits,b,s),0<bits<128,
+    ensures out==choice(bits),out.0<7,s[out.0]==Stage::Free,
+        bit(out.0)(bits),!bit(out.0)(out.1),repr(out.1,b,s.insert(out.0,Stage::Reserved)),
+{
+    let (id,left)=reserve_cut(bits,Ghost(plain(b)),Ghost(phases(s)));
+    proof {
+        selection(bits);
+        assert(phases(s.insert(id,Stage::Reserved)) =~= phases(s).insert(id,Phase::Reserved));
+    }
+    (id,left)
+}
+
+pub(super) proof fn initialize(bits:u8,b:[u8;8],id:u8,s:Map<u8,Stage>)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Reserved,
+    ensures repr(bits,b,s.insert(id,Stage::Initialized)),
+{
+    route(bits,b,phases(s),id);
+    preserve(bits,plain(b),phases(s),bits,plain(b),id,Phase::Initialized);
+    assert(phases(s.insert(id,Stage::Initialized)) =~= phases(s).insert(id,Phase::Initialized));
+}
+
+pub(super) proof fn abort(bits:u8,b:[u8;8],id:u8,s:Map<u8,Stage>)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Initialized,
+    ensures repr(bits,b,s.insert(id,Stage::Claimed)),!ticket(id)(spec_u64_from_le_bytes(b@)),
+{
+    route(bits,b,phases(s),id);
+    preserve(bits,plain(b),phases(s),bits,plain(b),id,Phase::Claimed);
+    assert(phases(s.insert(id,Stage::Claimed)) =~= phases(s).insert(id,Phase::Claimed));
+}
+
+pub(super) proof fn clear(bits:u8,b:[u8;8],id:u8,s:Map<u8,Stage>)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Claimed,
+    ensures repr(bits,b,s.insert(id,Stage::Returned)),
+{
+    route(bits,b,phases(s),id);
+    preserve(bits,plain(b),phases(s),bits,plain(b),id,Phase::Returned);
+    assert(phases(s.insert(id,Stage::Returned)) =~= phases(s).insert(id,Phase::Returned));
+}
+
+pub(super) fn recycle(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Returned,
+    ensures out==bits | (1u8<<id),repr(out,b,s.insert(id,Stage::Free)),
+{
+    assert(phases(s.insert(id,Stage::Free)) =~= phases(s).insert(id,Phase::Free));
+    return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s)))
+}
+
 pub(super) fn return_bit(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
     requires repr(bits,b,s),id<7,s[id]==Stage::Claimed,
     ensures out==bits | (1u8<<id),repr(out,b,s.insert(id,Stage::Free)),

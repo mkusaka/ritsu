@@ -1494,3 +1494,35 @@ of unrelated board updates preserves the exact cell, winning event
 and lease. Resuming uses a fresh mask and FIFO snapshot. The pointer
 exchange and mask return still share that snapshot. Substituting a
 reservation lease for the claim fails verification.
+
+### B100. Holding a detached allocation across mask recycle
+
+The [detachment proof](../crates/verus-memory/irc11/box_hold.rs)
+splits the pointer swap from the mask OR. Between them an arbitrary
+number of unrelated updates preserve the drained slot and exclusive
+return lease. The OR publishes the empty slot while retaining the
+allocation in the caller. If a fresh occupant arrives before payload
+consumption, the original typed permission still authorizes deallocation.
+For nonzero-sized values the simultaneous live allocations have distinct
+addresses. Removing the disjointness argument breaks this result.
+The pinned iRC11 library still requires pointer RMW witnesses.
+
+### B101. Reservation to first or repeated placement
+
+The [reservation client](../crates/verus-memory/irc11/box_reserve.rs)
+uses the production bit selection and a matching mask CAS. A successful
+reservation owns the exact slot while leaving the pointer untouched.
+After unrelated updates, the caller places the allocation using a fresh
+projected partition. A virgin slot requires the initial null history.
+Reuse derives the immediate null predecessor through the latest mask
+return, even when the free mask has since been sealed. Bypassing this
+pointer predecessor proof fails verification.
+
+### B102. Closing between placement and publication
+
+The [rejection client](../crates/verus-memory/irc11/box_reject.rs)
+runs the same packed publication decision on a sealed FIFO. The
+submitter gets back the exclusive lease. There is no matching FIFO
+ticket. The rollback claim uses the shared detachment path, yielding
+the original allocation and a return lease for the delayed mask OR.
+Leaving the cell private after transitioning the ledger fails verification.

@@ -1075,3 +1075,42 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a FIFO claim cannot take a free reservation lease.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_hold.rs
+    sed -i '/raw.body.is_disjoint/d' "$tmp/irc11/box_hold.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_hold.rs" --verify-root --verify-function consume_after_reuse >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'p.addr()!=b.cells[id].last.next.addr()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: live allocations across reuse require disjointness.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_reserve.rs
+    sed -i '/next_pointer(prior.last,put);/d' "$tmp/irc11/box_reserve.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_reserve.rs" --verify-root --verify-function initialize_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'latest(prior.last,put)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: delayed reuse requires the preceding pointer exchange.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_reject.rs
+    sed -i 's/b.edges=b.edges.insert(id,Edge::Aborting);/b.edges=b.edges.insert(id,Edge::Private);/' "$tmp/irc11/box_reject.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_reject.rs" --verify-root --verify-function reject >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'frame(old(b),b,id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: rejection must move the private cell into rollback.'
+fi
