@@ -1109,3 +1109,12 @@ one registration attempt, a single observer and eventual release.
 The counters project Arc ownership independently of the worker's
 synchronization history. The allocator layout, OS and std Arc remain
 trusted.
+
+The lifetime check also allows either worker or join to release
+first. An optional third key represents one escaped embedded waker.
+The payload is already empty when the waker outlives both primary
+handles. A successful observer can hold the final strong credit
+across that wake's release. The runtime test retains this upgrade
+through shutdown and checks the Arc count before and after the wake.
+`leak_observer_control` skips the explicit weak release and fails
+the zero-count condition at reclamation.

@@ -382,7 +382,17 @@ mod tests {
             let storage = weak.0.as_ref().unwrap();
             assert_eq!(storage.strong_count(), 1);
             weak.abort();
-            wake.wake();
+            if action == 1 {
+                // Keep the observer's successful upgrade live across the
+                // last escaped wake. It now owns the final strong credit.
+                let observer = storage.upgrade().unwrap();
+                wake.wake();
+                assert_eq!(storage.strong_count(), 1);
+                observer.request();
+                drop(observer);
+            } else {
+                wake.wake();
+            }
             assert!(storage.upgrade().is_none());
         }
     }

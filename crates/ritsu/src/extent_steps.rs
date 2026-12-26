@@ -9,6 +9,9 @@ macro_rules! extent_steps {
             fn sole_slot(free:usize,capacity:usize,live:bool,draining:bool)->bool {
                 capacity>0 && free==capacity-1 && (live || draining)
             }
+            fn sparse_scan(count:usize,capacity:usize,free:usize)->bool {
+                count>32 && capacity-free<count
+            }
             fn scan_extent(extent:usize,free:usize,capacity:usize)->usize {
                 if free==capacity {0} else {extent}
             }

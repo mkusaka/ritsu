@@ -54,8 +54,12 @@ fn main() {}
 
 include!("../src/word_steps.rs");
 macro_rules! checked_word {
-    (fn word_location($s:ident:usize)->(usize,u8) $body:block) => {
+    (fn slot_region($id:ident:usize)->usize $index:block
+     fn word_location($s:ident:usize)->(usize,u8) $body:block) => {
         verus! {
+            pub fn slot_region($id:usize)->(out:usize)
+                ensures out==$id as int/56,
+            $index
             fn word_location($s:usize)->(out:(usize,u8))
                 ensures out.0 as int * 8 + out.1 == $s, out.1 < 8,
             $body
@@ -114,6 +118,7 @@ include!("../src/extent_steps.rs");
 macro_rules! checked_extent {
     (fn extend($n:ident:usize,$s:ident:usize)->usize $inc:block
      fn sole_slot($free:ident:usize,$cap:ident:usize,$live:ident:bool,$debt:ident:bool)->bool $solo:block
+     fn sparse_scan($length:ident:usize,$limit:ident:usize,$space:ident:usize)->bool $sparse:block
      fn scan_extent($h:ident:usize,$f:ident:usize,$c:ident:usize)->usize $scan:block) => {
         verus! {
             fn extend($n:usize,$s:usize)->(out:usize)
@@ -123,6 +128,10 @@ macro_rules! checked_extent {
             fn sole_slot($free:usize,$cap:usize,$live:bool,$debt:bool)->(out:bool)
                 ensures out==($free+1==$cap && ($live || $debt)),
             $solo
+            fn sparse_scan($length:usize,$limit:usize,$space:usize)->(out:bool)
+                requires $space<=$limit,
+                ensures out==($length>32 && $limit-$space<$length),
+            $sparse
             fn scan_extent($h:usize,$f:usize,$c:usize)->(out:usize)
                 ensures out==if $f==$c {0usize} else {$h},
             $scan
@@ -136,9 +145,10 @@ verus! {
 pub open spec fn covers(occupied:Set<usize>,extent:usize)->bool {
     forall |id:usize| #[trigger] occupied.contains(id) ==> id<extent as int*7
 }
-fn install_extent(extent:usize,id:usize,count:usize,Ghost(before):Ghost<Set<usize>>)->(out:usize)
+pub fn install_extent(extent:usize,id:usize,count:usize,Ghost(before):Ghost<Set<usize>>)->(out:usize)
     requires covers(before,extent),extent<=count,id<count as int*7,
     ensures covers(before.insert(id),out),out>=extent,out<=count,
+        id<extent as int*7 ==> out==extent,
 {
     let (shard,_)=locate(id);
     let next=extend(extent,shard);
@@ -345,7 +355,7 @@ pub fn reach_pending(extent:usize,free:usize,capacity:usize,last:usize,
             return shard;
         }
     }
-    let sparse=count>32 && capacity-free<count;
+    let sparse=sparse_scan(count,capacity,free);
     let target=locate(id).0;
     assert(target==id as int/7);
     let mut budget=count;
@@ -355,7 +365,9 @@ pub fn reach_pending(extent:usize,free:usize,capacity:usize,last:usize,
             distance(cursor as int,target as int,count as int)<budget<=count,
         decreases budget,
     {
-        let occupied=if cfg!(skip_busy_control) {0usize} else {regions[cursor/8]};
+        let block=word_location(cursor).0;
+        assert(block==cursor as int/8);
+        let occupied=if cfg!(skip_busy_control) {0usize} else {regions[block]};
         if sparse && occupied==0 {
             assert forall |x:usize| #[trigger] used.contains(x) implies x as int/56!=cursor as int/8 by {
                 assert(0 < regions@[x as int/56]);

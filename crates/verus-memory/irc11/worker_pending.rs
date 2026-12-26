@@ -155,7 +155,8 @@ include!("worker_trace.rs");
 verus! {
 // Other jobs can run between these two matching receives. The roster
 // arguments describe the final owner cut, not a frozen global pool.
-fn abort_pending<F,H,T>(early_upgrade:bool,job:&mut Option<Payload<F>>,credit:&mut Option<usize>,handle:H,
+fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
+        job:&mut Option<Payload<F>>,credit:&mut Option<usize>,handle:H,
         mut worker:Option<Option<u8>>,parent:Option<usize>,id:usize,capacity:usize,
         lane:usize,old_mask:u8,old_head:u64,old_take:Result<u64,u64>,prior:u8,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
@@ -189,7 +190,7 @@ fn abort_pending<F,H,T>(early_upgrade:bool,job:&mut Option<Payload<F>>,credit:&m
         consumed(r.f,r.put,r.take)<=7,
         r.finish.start.contains(r.f.wakes[r.put].gate[r.f.wakes[r.put].claim].start),
 {
-    let registry=counter::bind(job.as_ref().unwrap());
+    let registry=counter::bind(job.as_ref().unwrap(),embedded);
     let (shard,byte)=routes::locate(id);
     let selected=take_owner(old_head,old_take,Ghost(r.f),Ghost(r.old)).unwrap();
     assert(selected==byte);
@@ -219,7 +220,7 @@ fn abort_pending<F,H,T>(early_upgrade:bool,job:&mut Option<Payload<F>>,credit:&m
     assert(!debt);
     proof {cancellation_trace(r);}
     proof {counter::same_storage(registry,old(job).unwrap(),empty);}
-    let upgraded=counter::observer_lifetime(registry,empty,early_upgrade);
+    let upgraded=counter::observer_lifetime(registry,empty,early_upgrade,worker_first);
     (upgraded,owner,seen,waker,bit)
 }
 }

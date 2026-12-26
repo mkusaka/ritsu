@@ -67,6 +67,13 @@ impl Signal {
         if !self.gate.claim() {
             return;
         }
+        self.publish_claim();
+    }
+
+    // A successful claim can be delayed across the owner's retirement.
+    // The owner keeps this byte quarantined until the matching pop.
+    #[inline]
+    fn publish_claim(&self) {
         match self.block[self.offset as usize].try_send(self.slot) {
             Ok(()) => self.owner.unpark(),
             Err(SendError::Closed(_)) => {} // executor teardown
@@ -277,8 +284,8 @@ impl TicketExecutor {
         true
     }
 
-    // Install the slot's own strong reference and borrow it for the
-    // caller. Only public spawns need a separate abort handle.
+    // Cache a strong reference before publishing the first wake. The
+    // private worker immediately drops its temporary abort handle.
     fn install_body(&mut self, id: usize, future: Job) -> AbortHandle {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
@@ -335,7 +342,7 @@ impl TicketExecutor {
                 return Some(restore(shard, byte));
             }
         }
-        if count > 32 && self.capacity() - self.available() < count {
+        if sparse_scan(count, self.capacity(), self.available()) {
             return self.scan_sparse(count);
         }
         for _ in 0..count {
@@ -426,6 +433,65 @@ impl Drop for TicketExecutor {
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn paused_publication_survives_foreign_admission_and_sparse_drain() {
+        use std::{future::poll_fn, sync::mpsc, task::Poll};
+
+        const N: usize = 233;
+        let mut owner = TicketExecutor::with_capacity(N);
+        let (start, poll) = mpsc::channel();
+        let (held, claimed) = mpsc::channel();
+        let (resume, retired) = mpsc::channel();
+        let handle = owner
+            .try_spawn(async move {
+                start.send(()).unwrap();
+                claimed.recv().unwrap();
+            })
+            .ok()
+            .unwrap();
+        let old = handle.0.clone();
+        let publisher = thread::spawn(move || {
+            poll.recv().unwrap();
+            assert!(old.gate.claim());
+            held.send(()).unwrap();
+            retired.recv().unwrap();
+            old.publish_claim();
+        });
+        assert!(owner.try_tick());
+        assert!(!owner.try_tick());
+        assert!(owner.slots[0].draining);
+        for round in 0..2 {
+            for i in 1..N {
+                assert!(owner
+                    .try_spawn(poll_fn(move |cx| {
+                        if (i + round) % 3 == 0 {
+                            cx.waker().wake_by_ref();
+                        }
+                        Poll::Ready(())
+                    }))
+                    .is_ok());
+            }
+            assert_eq!(owner.available(), 0);
+            while owner.try_tick() {}
+            assert_eq!(owner.available(), N - 1);
+            assert_eq!(owner.live, 0);
+            assert!(owner.slots[0].draining);
+            assert_ne!(owner.last, 0);
+        }
+        resume.send(()).unwrap();
+        publisher.join().unwrap();
+        assert!(owner.try_tick());
+        assert_eq!(owner.available(), N);
+        assert_eq!(owner.free.last(), Some(&0));
+        let next = owner.try_spawn(std::future::pending()).ok().unwrap();
+        assert!(owner.try_tick());
+        handle.abort();
+        assert!(!owner.try_tick());
+        next.abort();
+        assert!(owner.try_tick());
+        assert_eq!(owner.available(), N);
+    }
 
     #[test]
     fn only_public_install_exports_an_abort_handle() {

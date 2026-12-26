@@ -26,10 +26,10 @@ impl Words {
         Self { blocks, count }
     }
     fn occupied(&mut self, id: usize) -> &mut usize {
-        &mut self.blocks[id / 56].occupied
+        &mut self.blocks[slot_region(id)].occupied
     }
     fn empty_region(&self, shard: usize) -> bool {
-        self.blocks[shard / 8].occupied == 0
+        self.blocks[word_location(shard).0].occupied == 0
     }
     fn route(&self, shard: usize) -> (Arc<Block>, u8) {
         debug_assert!(shard < self.count);

@@ -372,3 +372,37 @@ miss. This includes the singleton hint, wraparound and empty-region skips.
 candidate after an Acquire observation synchronized with publication.
 Every such observation proposes a real dequeue, possibly of a predecessor.
 OS notification, snapshot validity and eventual CAS success remain premises.
+
+### Preserving the owner snapshot
+
+The iRC11 owner proof starts from a reverse free vector and empty
+regions. Each region counts the complement of the free vector within
+its own 56-slot range, including any short final block. The cardinality
+equation rules out out-of-range identifiers on the free stack.
+`worker_grow` preserves the partition under admission and retirement.
+`worker_partition` derives the scan premise from those counts and
+updates the exact region when a stale predecessor is removed.
+
+`worker_drain_scan` follows a delayed publication through terminal
+retirement, a synchronized scan that wins the matching stale pop, and
+immediate installation of a replacement. It restores the prior live
+count, physical free vector, extent and all region counts. This slice
+assumes no intervening change to owner bookkeeping and a successful
+synchronized probe. Other publications can coexist in the FIFO history.
+
+`worker_interference::delayed_activity` removes the fixed bookkeeping
+assumption. It permits any finite sequence of admissions, retirements,
+and stale returns affecting other seats. These operations may grow
+the scan extent. The protected byte stays absent from the free vector
+and the live count cannot include that debt. The projection admits
+more foreign sequences than real workers can perform. It tracks
+occupancy, without deriving foreign poll results or their order from
+the FIFO history. Allowing a foreign release to return the protected
+seat fails `drain_protected_control`.
+
+The `paused_publication_survives_foreign_admission_and_sparse_drain`
+test suspends a publisher after the real gate claim. A 233-seat owner
+retires the task and fills then drains all 232 other seats twice,
+including self-wakes at retirement. The pending byte remains unavailable
+until the publisher continues. The next installation reuses its seat
+and ignores the old abort handle.

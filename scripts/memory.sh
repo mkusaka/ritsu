@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_scan.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_interference.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -501,3 +501,19 @@ if "$IRC11_VERUS" --cfg steal_credit_control --verify-root --verify-function ret
     exit 1
 fi
 echo "iRC11 rejected converting a selected pool grant to a free credit."
+
+if "$IRC11_VERUS" --cfg leak_observer_control --verify-only-module counter --verify-function observer_lifetime crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(strong.size()==0 && weak_count.size()==0)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'iRC11 rejected leaking an observer after final release.'
+
+if "$IRC11_VERUS" --cfg drain_protected_control --verify-root --verify-function activity crates/verus-memory/irc11/worker_interference.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(used.remove(id).contains(target))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'iRC11 rejected retiring the protected ticket during foreign activity.'
