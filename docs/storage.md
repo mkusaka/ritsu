@@ -2213,3 +2213,22 @@ exactly three units on the published ticket. [Exclusive extraction](../crates/ve
 uses that equality to rule out any hidden leases, consumes both words
 and the seven cells, and returns the original input without another CAS.
 The proof rejects dropping the total debt requirement.
+
+### B173. Complete interruption recovery
+
+[The repair client](../crates/verus-memory/irc11/inline_repair.rs)
+accepts every interrupted result of the fresh queue client. It consumes
+all storage and returns the exact input, or preserves a retryable
+private reservation or extraction lease with its views. An unfinished
+repair cannot increase outstanding work. This client exercises the
+verified operations under exclusive access. It does not prescribe the
+production retry policy.
+
+### B174. Budgeted recovery
+
+[A finite client](../crates/verus-memory/irc11/inline_budget.rs)
+composes creation, dispatch, disposal and interrupted repair. Its
+positive retry budget bounds continuations independently of service.
+Exhaustion can leave only a private reservation or extraction with
+the exact value and corresponding access rights. A control that stops
+debiting the retry budget fails the termination check.

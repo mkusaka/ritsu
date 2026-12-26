@@ -578,15 +578,15 @@ fi
 # A successful producer must move the slot from Reserved to Initialized.
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
-    client=reclaim
-    for child in single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
+    client=budget
+    for child in repair reclaim single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
         if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
             echo "Missing inline proof include from $client to $child" >&2
             exit 1
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/inline_reclaim.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_budget.rs
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1947,4 +1947,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a published ticket alone cannot rule out simultaneous private owners.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/proof {unstage/d' "$tmp/irc11/inline_repair.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_repair.rs" --verify-root --verify-function repair >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'finish_lease(q,k,Tracked(s),Tracked(t)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed offer must transfer the initialized lease before recovery.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/limit-=1/limit-=0/' "$tmp/irc11/inline_budget.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_budget.rs" --verify-root --verify-function bounded >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'decreases not satisfied' "$tmp/log" ||
+       ! grep -Fq 'loop' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: recovery must debit every continuation from its retry budget.'
 fi
