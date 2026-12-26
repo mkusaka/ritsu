@@ -143,13 +143,33 @@ The restart limit counts restarts within a sliding window. The backoff
 counts consecutive restarts and resets after a run of at least healthy_after.
 A window shorter than the capped delays never fills, so choose both together.
 
-A Supervisor runs several children as one scope. If one fails for good, its
-siblings are cancelled. There is no strategy that restarts siblings together.
-run returns after every child has ended. Children stop through a
-CancellationToken and are never dropped early by an orderly shutdown, so a
-child that ignores its token delays the end without a limit. Dropping run
-cancels the token and drops the children without waiting. Detached work
-started by a child is then outside the scope.
+A Supervisor runs several children as one scope. Children must be Send.
+
+| Strategy | Restarted with a failing child |
+| --- | --- |
+| OneForOne | nothing else |
+| OneForAll | all children |
+| RestForOne | children added after it |
+
+Siblings are cancelled in reverse order but stop concurrently. The group
+starts again in order, after the last member has stopped and the longest delay
+of the group has passed. Limits are kept per child, and a restart with a
+sibling does not count against them. A sibling with the policy Never is not
+restarted and ends as Stopped. If a child fails for good, all children are
+stopped.
+
+A SupervisorHandle adds children before and during the run. run ends when all
+children have ended and no handle is left, or after shutdown. It keeps every
+report, so use run_with for a long-lived supervisor.
+
+Children stop through a CancellationToken. ChildSpec::grace limits the time
+they may take. add_abortable and supervise_abortable take a hook for each run,
+for example the abort handle of a runtime task. The hook is called once after
+the grace period, and the supervisor then still waits for the run. A hook that
+does not end the run blocks shutdown. Without a hook the run is dropped, which
+ends inline work but not work it spawned. Without a grace period a child that
+ignores its token delays the end without a limit. Dropping run cancels the
+tokens and drops the children without waiting or calling hooks.
 
 The [supervised example](../crates/ritsu/examples/supervised.rs) restarts a
 crashing runtime task and drains it.

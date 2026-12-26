@@ -1,7 +1,8 @@
 use ritsu::{
     sim::Clock,
     supervisor::{
-        supervise, BoxChild, ChildSpec, Failure, Reason, Report, Restart, RestartLimit, Supervisor,
+        supervise, supervise_abortable, ChildId, ChildSpec, Failure, Reason, Report, Restart,
+        RestartLimit, Strategy, Supervisor, SupervisorClosed,
     },
     sync::CancellationToken,
     time::{Backoff, Monotonic},
@@ -14,7 +15,7 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     task::{Context, Poll, Waker},
     time::Duration,
@@ -43,6 +44,7 @@ fn spec(restart: Restart, limit: Option<(u32, u64)>, backoff: Backoff) -> ChildS
         }),
         backoff,
         healthy_after: ns(1000),
+        grace: None,
     }
 }
 const NO_DELAY: Backoff = Backoff::constant(Duration::ZERO);
@@ -220,46 +222,168 @@ fn shutdown_waits_for_the_child_and_skips_delays() {
     assert!(done(poll(&mut unused)).last.is_none());
 }
 
+type Run = Pin<Box<dyn Future<Output = Result<(), &'static str>> + Send>>;
+type Reports = Vec<(ChildId, Report<&'static str>)>;
+
+/// Children that log starts (+), stop requests (-) and ends (!). A channel
+/// per child makes the current run end with a given result.
+#[derive(Clone, Default)]
+struct Probe {
+    log: Arc<Mutex<Vec<String>>>,
+    may_stop: CancellationToken,
+}
+type Trigger = ritsu::channel::Sender<Result<(), &'static str>>;
+impl Probe {
+    fn child(
+        &self,
+        name: char,
+    ) -> (
+        Trigger,
+        impl FnMut(CancellationToken) -> Run + Send + 'static,
+    ) {
+        let (trigger, ended) = ritsu::channel::unbounded();
+        let probe = self.clone();
+        let start = move |stop: CancellationToken| -> Run {
+            let (probe, ended) = (probe.clone(), ended.clone());
+            probe.log('+', name);
+            Box::pin(async move {
+                let result = ritsu::select! {
+                    () = stop.cancelled() => {
+                        probe.log('-', name);
+                        probe.may_stop.cancelled().await;
+                        Ok(())
+                    }
+                    Ok(result) = ended.recv() => result,
+                };
+                probe.log('!', name);
+                result
+            })
+        };
+        (trigger, start)
+    }
+    fn log(&self, event: char, name: char) {
+        self.log.lock().unwrap().push(format!("{event}{name}"));
+    }
+    fn taken(&self) -> String {
+        std::mem::take(&mut *self.log.lock().unwrap()).join(" ")
+    }
+}
+/// Poll until nothing more can happen at the current virtual time.
+fn settle<F: Future>(future: &mut Pin<Box<F>>) -> Option<F::Output> {
+    (0..20).find_map(|_| match poll(future) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    })
+}
+fn reasons(reports: &Reports) -> Vec<Reason> {
+    reports.iter().map(|(_, report)| report.reason).collect()
+}
+
+#[test]
+fn strategies_restart_the_right_siblings_in_order() {
+    let cases = [
+        (Strategy::OneForOne, "!b", "+b"),
+        (Strategy::OneForAll, "!b -c -a !c !a", "+a +b +c"),
+        (Strategy::RestForOne, "!b -c !c", "+b +c"),
+    ];
+    for (strategy, stopped, started) in cases {
+        let (clock, probe, stop) = (Clock::default(), Probe::default(), CancellationToken::new());
+        probe.may_stop.cancel();
+        let group = Supervisor::with_clock(stop.clone(), clock.clone()).strategy(strategy);
+        let policy = spec(Restart::OnFailure, None, Backoff::constant(ns(10)));
+        let (_a, start) = probe.child('a');
+        group.add(policy, start);
+        let (b, start) = probe.child('b');
+        group.add(policy, start);
+        let (_c, start) = probe.child('c');
+        group.add(policy, start);
+        let mut run = Box::pin(group.run());
+        assert!(settle(&mut run).is_none());
+        assert_eq!(probe.taken(), "+a +b +c");
+        b.try_send(Err("down")).unwrap();
+        assert!(settle(&mut run).is_none());
+        let mut events: Vec<_> = probe.taken().split(' ').map(String::from).collect();
+        let mut expected: Vec<_> = stopped.split(' ').map(String::from).collect();
+        // Cancelled siblings run concurrently, so only the set is fixed.
+        events.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(events, expected, "{strategy:?}");
+        clock.advance(9);
+        assert!(settle(&mut run).is_none());
+        assert_eq!(probe.taken(), "");
+        clock.advance(1);
+        assert!(settle(&mut run).is_none());
+        assert_eq!(probe.taken(), started, "{strategy:?}");
+        stop.cancel();
+        let reports = settle(&mut run).unwrap();
+        assert_eq!(reasons(&reports), [Reason::Shutdown; 3]);
+        let restarts: u64 = reports.iter().map(|(_, report)| report.restarts).sum();
+        assert_eq!(restarts as usize, started.split(' ').count());
+    }
+}
+
+#[test]
+fn a_group_restart_waits_for_every_member() {
+    let (clock, probe, stop) = (Clock::default(), Probe::default(), CancellationToken::new());
+    let group = Supervisor::with_clock(stop, clock.clone()).strategy(Strategy::OneForAll);
+    let handle = group.handle();
+    let policy = spec(Restart::OnFailure, None, Backoff::constant(ns(10)));
+    let (a, start) = probe.child('a');
+    group.add(policy, start);
+    let (_b, start) = probe.child('b');
+    let never = spec(Restart::Never, None, NO_DELAY);
+    let b = group.add(never, start);
+    let mut run = Box::pin(group.run());
+    assert!(settle(&mut run).is_none());
+    a.try_send(Err("down")).unwrap();
+    assert!(settle(&mut run).is_none());
+    clock.advance(100);
+    assert!(settle(&mut run).is_none());
+    // A child added now joins the group.
+    let (_c, start) = probe.child('c');
+    handle.add(policy, start).unwrap();
+    assert!(settle(&mut run).is_none());
+    assert_eq!(probe.taken(), "+a +b !a -b", "b is still stopping");
+    probe.may_stop.cancel();
+    assert!(settle(&mut run).is_none());
+    assert_eq!(probe.taken(), "!b +a +c");
+    drop(handle);
+    a.try_send(Ok(())).unwrap();
+    assert!(settle(&mut run).is_none());
+    drop(a);
+    _c.try_send(Ok(())).unwrap();
+    let reports = settle(&mut run).unwrap();
+    assert_eq!(reports[0].0, b);
+    assert_eq!(
+        reasons(&reports),
+        [Reason::Stopped, Reason::Completed, Reason::Completed]
+    );
+}
+
 #[test]
 fn giving_up_stops_siblings_after_their_cleanup() {
-    let external = CancellationToken::new();
-    let mut group: Supervisor<Pin<Box<dyn Future<Output = Report<&str>>>>> =
-        Supervisor::new(external.clone());
-    let cleaned = Rc::new(Cell::new(false));
-    let flag = cleaned.clone();
-    let policy = ChildSpec::new(Restart::Always);
-    let survivor = group.add(Box::pin(supervise(
-        policy,
-        Monotonic::new(),
-        group.token(),
-        move |token| {
-            let flag = flag.clone();
-            async move {
-                token.cancelled().await;
-                ritsu::coop::yield_now().await;
-                flag.set(true);
-                Ok(())
-            }
-        },
-    )));
+    let (probe, external) = (Probe::default(), CancellationToken::new());
+    let group = Supervisor::new(external.clone());
+    let handle = group.handle();
+    let (_kept, start) = probe.child('a');
+    let survivor = group.add(ChildSpec::new(Restart::Always), start);
     let once = ChildSpec::new(Restart::Never);
-    let finished = group.add(Box::pin(supervise(
-        once,
-        Monotonic::new(),
-        group.token(),
-        |_| ready(Ok(())),
-    )));
-    let broken = group.add(Box::pin(supervise(
-        once,
-        Monotonic::new(),
-        group.token(),
-        |_| async {
-            ritsu::coop::yield_now().await;
-            Err("broken")
-        },
-    )));
-    let reports = LocalExecutor::new().run_until(group.run());
-    let order: Vec<_> = reports.iter().map(|(k, r)| (*k, r.reason)).collect();
+    let finished = group.add(once, |_| ready(Ok(())));
+    let (trigger, start) = probe.child('c');
+    let broken = group.add(once, start);
+    let mut run = Box::pin(group.run());
+    assert!(settle(&mut run).is_none());
+    trigger.try_send(Err("broken")).unwrap();
+    assert!(settle(&mut run).is_none(), "the survivor is cleaning up");
+    assert_eq!(probe.taken(), "+a +c !c -a");
+    assert_eq!(
+        handle.add(once, |_| ready(Ok(()))),
+        Err(SupervisorClosed),
+        "a closing supervisor accepts nothing"
+    );
+    probe.may_stop.cancel();
+    let reports = settle(&mut run).unwrap();
+    let order: Vec<_> = reports.iter().map(|(id, r)| (*id, r.reason)).collect();
     assert_eq!(
         order,
         [
@@ -268,40 +392,151 @@ fn giving_up_stops_siblings_after_their_cleanup() {
             (survivor, Reason::Shutdown)
         ]
     );
-    assert!(cleaned.get());
     assert!(!external.is_cancelled());
 }
 
 #[test]
+fn a_handle_adds_children_and_keeps_the_supervisor_alive() {
+    let stop = CancellationToken::new();
+    let group = Supervisor::<&str>::new(stop.clone());
+    let handle = group.handle();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut run = Box::pin(group.run_with(move |id, report| {
+        log.borrow_mut().push((id, report.reason));
+    }));
+    assert!(settle(&mut run).is_none(), "no children yet");
+    let once = ChildSpec::new(Restart::Never);
+    // A child can add siblings, through a clone that ends with the child.
+    let inner = handle.clone();
+    let parent = handle
+        .add(once, move |_| {
+            inner.add(once, |_| ready(Ok(()))).unwrap();
+            ready(Ok(()))
+        })
+        .unwrap();
+    assert!(settle(&mut run).is_none());
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(seen.borrow()[0], (parent, Reason::Completed));
+    drop(handle);
+    assert!(settle(&mut run).is_some());
+
+    // A child that is still queued at shutdown is reported, not started.
+    let group = Supervisor::<&str>::new(stop.clone());
+    group.add(once, |_| -> std::future::Ready<Result<(), &str>> {
+        unreachable!("started after shutdown")
+    });
+    stop.cancel();
+    let reports = settle(&mut Box::pin(group.run())).unwrap();
+    assert_eq!(reasons(&reports), [Reason::Shutdown]);
+    assert!(reports[0].1.last.is_none());
+}
+
+#[test]
+fn grace_periods_abort_stuck_children() {
+    let (clock, stop) = (Clock::default(), CancellationToken::new());
+    let policy = ChildSpec {
+        grace: Some(ns(10)),
+        ..spec(Restart::Always, None, NO_DELAY)
+    };
+    let group = Supervisor::with_clock(stop.clone(), clock.clone());
+    // Ends in time, needs its hook, has no hook, has a broken hook.
+    group.add(policy, |token| async move {
+        token.cancelled().await;
+        Ok(())
+    });
+    let hooks = Arc::new(AtomicUsize::new(0));
+    let count = hooks.clone();
+    group.add_abortable(policy, move |_| {
+        let (count, kill) = (count.clone(), CancellationToken::new());
+        let killed = kill.clone();
+        let child = async move {
+            killed.cancelled().await;
+            Err("killed")
+        };
+        (child, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            kill.cancel();
+        })
+    });
+    group.add(policy, |_| pending());
+    group.add_abortable(policy, |_| (pending(), || panic!("hook")));
+    let mut run = Box::pin(group.run());
+    assert!(settle(&mut run).is_none());
+    clock.advance(1000);
+    assert!(settle(&mut run).is_none());
+    stop.cancel();
+    assert!(settle(&mut run).is_none());
+    clock.advance(9);
+    assert!(settle(&mut run).is_none());
+    assert_eq!(hooks.load(Ordering::SeqCst), 0);
+    clock.advance(1);
+    let mut reports = settle(&mut run).unwrap();
+    reports.sort_by_key(|(id, _)| *id);
+    assert_eq!(hooks.load(Ordering::SeqCst), 1);
+    assert_eq!(reasons(&reports), [Reason::Shutdown; 4]);
+    let last: Vec<_> = reports.iter().map(|(_, r)| (r.aborted, &r.last)).collect();
+    assert!(matches!(last[0], (false, Some(Ok(())))));
+    assert!(matches!(
+        last[1],
+        (true, Some(Err(Failure::Error("killed"))))
+    ));
+    assert!(matches!(last[2], (true, Some(Err(Failure::Aborted)))));
+    assert!(matches!(last[3], (true, Some(Err(Failure::Panic(_))))));
+
+    // The single-child form follows the same rules.
+    let stop = CancellationToken::new();
+    let kill = CancellationToken::new();
+    let mut child = Box::pin(supervise_abortable(
+        policy,
+        clock.clone(),
+        stop.clone(),
+        |_| {
+            let killed = kill.clone();
+            let hook = kill.clone();
+            let child = async move {
+                killed.cancelled().await;
+                Err::<(), _>("killed")
+            };
+            (child, move || {
+                hook.cancel();
+            })
+        },
+    ));
+    assert!(poll(&mut child).is_pending());
+    stop.cancel();
+    assert!(poll(&mut child).is_pending());
+    clock.advance(10);
+    let report = done(poll(&mut child));
+    assert!(report.aborted);
+    assert!(matches!(report.last, Some(Err(Failure::Error("killed")))));
+}
+
+#[test]
 fn dropping_a_running_supervisor_cancels_and_drops() {
-    struct Note(Rc<RefCell<Vec<(usize, bool)>>>, usize, CancellationToken);
+    struct Note(Arc<Mutex<Vec<(usize, bool)>>>, usize, CancellationToken);
     impl Drop for Note {
         fn drop(&mut self) {
             let entry = (self.1, self.2.is_cancelled());
-            self.0.borrow_mut().push(entry);
+            self.0.lock().unwrap().push(entry);
         }
     }
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let mut group = Supervisor::new(CancellationToken::new());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let group = Supervisor::<()>::new(CancellationToken::new());
     for id in 0..2 {
-        let (log, token) = (log.clone(), group.token());
-        group.add(supervise(
-            ChildSpec::new(Restart::Always),
-            Clock::default(),
-            token,
-            move |token| {
-                let note = Note(log.clone(), id, token);
-                async move {
-                    let _note = note;
-                    pending::<Result<(), ()>>().await
-                }
-            },
-        ));
+        let log = log.clone();
+        group.add(ChildSpec::new(Restart::Always), move |token| {
+            let note = Note(log.clone(), id, token);
+            async move {
+                let _note = note;
+                pending().await
+            }
+        });
     }
     let mut run = Box::pin(group.run());
-    assert!(poll(&mut run).is_pending());
+    assert!(settle(&mut run).is_none());
     drop(run);
-    assert_eq!(*log.borrow(), [(0, true), (1, true)]);
+    assert_eq!(*log.lock().unwrap(), [(0, true), (1, true)]);
 }
 
 #[test]
@@ -311,41 +546,48 @@ fn runtime_children_restart_and_drain() {
     let stop = CancellationToken::new();
     let starts = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
-    let mut group: Supervisor<BoxChild<'static, &'static str>> = Supervisor::new(stop.clone());
+    let group: Supervisor<&'static str> = Supervisor::new(stop.clone());
     let policy = ChildSpec {
         backoff: NO_DELAY,
+        grace: Some(Duration::from_millis(1)),
         ..ChildSpec::new(Restart::OnFailure)
     };
-    for _ in 0..CHILDREN {
+    for child in 0..CHILDREN {
         let (spawner, starts, live) = (rt.spawner(), starts.clone(), live.clone());
         let mut run = 0;
-        group.add(Box::pin(supervise(
-            policy,
-            Monotonic::new(),
-            group.token(),
-            move |token| {
-                run += 1;
-                let (starts, live, run) = (starts.clone(), live.clone(), run);
-                let task = spawner.spawn(async move {
+        group.add_abortable(policy, move |token| {
+            run += 1;
+            let (starts, live, run) = (starts.clone(), live.clone(), run);
+            let task = spawner
+                .spawn(async move {
                     starts.fetch_add(1, Ordering::SeqCst);
                     if run < 3 {
                         return Err("crash");
                     }
                     live.fetch_add(1, Ordering::SeqCst);
+                    let _live = Live(live);
                     token.cancelled().await;
-                    live.fetch_sub(1, Ordering::SeqCst);
+                    if child == 0 {
+                        // Ignores shutdown. Only an abort ends it.
+                        pending::<()>().await;
+                    }
                     Ok(())
-                });
-                async move {
-                    let Ok(task) = task else {
-                        return Err("rejected");
-                    };
-                    task.await.unwrap_or(Err("lost"))
-                }
-            },
-        )));
+                })
+                .unwrap();
+            let abort = task.abort_handle();
+            let wait = async move { task.await.unwrap_or(Err("aborted")) };
+            (wait, move || {
+                abort.abort();
+            })
+        });
     }
     let manager = rt.spawn(group.run()).unwrap();
+    struct Live(Arc<AtomicUsize>);
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
     let watched = live.clone();
     let reports = LocalExecutor::new()
         .run_until(ritsu::io::timeout(Duration::from_secs(30), async move {
@@ -358,9 +600,13 @@ fn runtime_children_restart_and_drain() {
         .unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 0, "every child was awaited");
     assert_eq!(starts.load(Ordering::SeqCst), 3 * CHILDREN);
-    for (_, report) in reports {
+    for (_, report) in &reports {
         assert_eq!((report.reason, report.restarts), (Reason::Shutdown, 2));
     }
+    let stuck = |(_, report): &&(_, Report<&str>)| {
+        report.aborted && matches!(report.last, Some(Err(Failure::Error("aborted"))))
+    };
+    assert_eq!(reports.iter().filter(stuck).count(), 1);
     rt.shutdown();
     // Miri reports a timer thread that outlives the process.
     ritsu::io::shutdown_idle_timer().unwrap();

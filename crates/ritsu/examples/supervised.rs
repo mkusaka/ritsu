@@ -3,9 +3,9 @@
 use ritsu::{
     channel::mpmc,
     stream::{self, Stream},
-    supervisor::{supervise, ChildSpec, Reason, Restart, Supervisor},
+    supervisor::{ChildSpec, Reason, Restart, Supervisor},
     sync::CancellationToken,
-    time::{timeout, Backoff, Monotonic},
+    time::{timeout, Backoff},
     LocalExecutor, Runtime,
 };
 use std::{pin::pin, time::Duration};
@@ -21,37 +21,32 @@ fn main() -> std::io::Result<()> {
         backoff: Backoff::exponential(Duration::from_millis(1), Duration::from_millis(10)),
         ..ChildSpec::new(Restart::OnFailure)
     };
-    let mut group = Supervisor::new(stop.clone());
+    let group = Supervisor::new(stop.clone());
     let spawner = rt.spawner();
     let mut run = 0;
-    group.add(supervise(
-        policy,
-        Monotonic::new(),
-        group.token(),
-        move |token| {
-            run += 1;
-            let (queue, done, crash) = (queue.clone(), done.clone(), run < 3);
-            let task = spawner.spawn(async move {
-                if crash {
-                    return Err("crashed");
-                }
-                let mut jobs = pin!(stream::from_receiver(queue));
-                loop {
-                    ritsu::select! {
-                        () = token.cancelled() => return Ok(()),
-                        job = jobs.next() => match job {
-                            Some(job) => done.try_send(job).map_err(|_| "closed")?,
-                            None => return Ok(()),
-                        },
-                    }
-                }
-            });
-            async move {
-                let task = task.map_err(|_| "not admitted")?;
-                task.await.map_err(|_| "task lost")?
+    group.add(policy, move |token| {
+        run += 1;
+        let (queue, done, crash) = (queue.clone(), done.clone(), run < 3);
+        let task = spawner.spawn(async move {
+            if crash {
+                return Err("crashed");
             }
-        },
-    ));
+            let mut jobs = pin!(stream::from_receiver(queue));
+            loop {
+                ritsu::select! {
+                    () = token.cancelled() => return Ok(()),
+                    job = jobs.next() => match job {
+                        Some(job) => done.try_send(job).map_err(|_| "closed")?,
+                        None => return Ok(()),
+                    },
+                }
+            }
+        });
+        async move {
+            let task = task.map_err(|_| "not admitted")?;
+            task.await.map_err(|_| "task lost")?
+        }
+    });
     for job in 0..JOBS {
         jobs.try_send(job).unwrap();
     }

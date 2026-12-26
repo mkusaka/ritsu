@@ -3,7 +3,7 @@ use ritsu::{
     future::{buffered, try_join},
     sim::Clock,
     stream::{self, Stream},
-    supervisor::{supervise, ChildSpec, Failure, Reason, Report, Restart, Supervisor},
+    supervisor::{supervise, ChildSpec, Failure, Reason, Restart, Supervisor},
     sync::CancellationToken,
     time::Backoff,
     LocalExecutor,
@@ -124,6 +124,7 @@ fn policy() -> ChildSpec {
         limit: None,
         backoff: Backoff::constant(Duration::ZERO),
         healthy_after: Duration::ZERO,
+        grace: None,
     }
 }
 
@@ -188,17 +189,20 @@ fn destructor_failure_keeps_precedence_over_child_error() {
 #[test]
 fn cancel_supervisor_reports() {
     let log = Log::default();
-    let mut supervisor = Supervisor::new(CancellationToken::new());
+    let supervisor = Supervisor::new(CancellationToken::new());
+    let policy = ChildSpec {
+        restart: Restart::Never,
+        ..policy()
+    };
     for i in 0..=N {
         let log = log.clone();
-        supervisor.add(async move {
-            if i == N {
-                pending::<()>().await;
-            }
-            Report {
-                reason: Reason::Shutdown,
-                restarts: 0,
-                last: Some(Err(Failure::Error(Hostile(log, i)))),
+        supervisor.add(policy, move |_| {
+            let log = log.clone();
+            async move {
+                if i == N {
+                    pending::<()>().await;
+                }
+                Err(Hostile(log, i))
             }
         });
     }
