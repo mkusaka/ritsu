@@ -6,7 +6,7 @@ use crate::{
 use ritsu::{
     io::{sleep, timeout, AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
-    runtime::{RemoteTask, Spawner},
+    runtime::Spawner,
     sync::{CancellationToken, Semaphore, WaitGroup, Worker},
 };
 use std::{
@@ -14,7 +14,6 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
-    pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -187,7 +186,7 @@ where
     let mut backoff = config.min_backoff;
     let mut broken = 0;
 
-    let result = 'serving: loop {
+    let result = loop {
         let ended = std::mem::take(&mut *finished.lock().unwrap());
         for id in ended {
             tasks.remove(&id);
@@ -231,28 +230,20 @@ where
         };
         let serving = connect(stream, peer, closing.clone());
         let failed = failed.clone();
-        let mut connection = Box::pin(async move {
+        let connection = Box::pin(async move {
             let _seat = seat;
             if serving.await.is_err() {
                 failed.fetch_add(1, Ordering::Relaxed);
             }
         });
-        loop {
-            match spawn_connection(&spawner, connection) {
-                Ok(task) => {
-                    tasks.insert(id, task);
-                    break;
-                }
-                Err(Rejected { closed: true, .. }) => {
-                    break 'serving Err(io::Error::other("the runtime is closed"));
-                }
-                Err(rejected) => connection = rejected.connection,
+        // A full runtime delays the connection instead of losing it.
+        match race(shutdown.cancelled(), spawner.spawn_wait(connection)).await {
+            Either::Left(()) => break Ok(()),
+            Either::Right(Ok(task)) => {
+                tasks.insert(id, task);
             }
-            if !pause(&mut backoff, &config, &shutdown).await {
-                break 'serving Ok(());
-            }
+            Either::Right(Err(_)) => break Err(io::Error::other("the runtime is closed")),
         }
-        backoff = config.min_backoff;
     };
 
     // Refuse new clients before waiting for the present ones.
@@ -275,26 +266,6 @@ async fn pause(backoff: &mut Duration, config: &ServeConfig, stop: &Cancellation
         race(stop.cancelled(), sleep(delay)).await,
         Either::Right(())
     )
-}
-
-struct Rejected<F> {
-    connection: Pin<Box<F>>,
-    closed: bool,
-}
-
-/// The only use of the runtime's spawn interface. A rejection returns the
-/// connection, so an accepted client is not lost.
-fn spawn_connection<F>(
-    spawner: &Spawner,
-    connection: Pin<Box<F>>,
-) -> Result<RemoteTask<()>, Rejected<F>>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    spawner.spawn(connection).map_err(|error| Rejected {
-        closed: !error.is_full(),
-        connection: error.into_inner(),
-    })
 }
 
 /// Consecutive listener errors after which the server gives up.
