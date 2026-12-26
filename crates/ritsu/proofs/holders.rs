@@ -50,6 +50,12 @@ impl<P,W> Holders<P,W> {
                         && out.1==Some(wake),
                 }
             }),
+            final(self).next==old(self).next+if request.is_ok() && out.0.is_some() {1int}else{0int},
+            if let Some(id)=out.0 {
+                id==match request {Ok(_)=>old(self).next,Err(k)=>k}
+                    && final(self).pending@==old(self).pending@.insert(id,wake)
+                    && out.1==if request.is_err() {Some(old(self).pending@[id])} else {None}
+            } else {final(self).pending@==old(self).pending@},
             out.0.is_none()==match request {
                 Ok(_)=>old(self).free>0,Err(id)=>!old(self).pending@.contains_key(id)
             },
@@ -87,7 +93,10 @@ impl<P,W> Holders<P,W> {
             final(self).futures@==old(self).futures@.remove(id),
             !final(self).futures@.contains_key(id),out.0==old(self).futures@[id],
             out.1.is_some()==old(self).pending@.contains_key(id),
-            out.1.is_some() ==> out.2.is_none(),
+            if out.1.is_some() {
+                out.2.is_none() && out.1==Some(old(self).pending@[id])
+                    && final(self).pending@==old(self).pending@.remove(id)
+            } else {given(old(self).pending@,old(self).free,final(self).pending@,final(self).free,out.2,false)},
     {
         let mut ticket=Some(id);
         let (retired,wake)=drop_credit(&mut self.pending,&mut ticket,&mut self.free,self.next,self.cap,

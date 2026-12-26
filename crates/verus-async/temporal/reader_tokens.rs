@@ -65,6 +65,7 @@ impl<T,W> Turnstile<T,W> {
     fn admit(&mut self)->(out:Tracked<Reader<T>>)
         requires old(self).inv(),old(self).gate.owner()!=Some(Turn::Write),old(self).refs<usize::MAX,
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,true),out@.value().1==old(self).data@.value(),
+            final(self).data==old(self).data,
             out@.key()==old(self).next@,final(self).readers@.id()==old(self).readers@.id(),
             final(self).refs==old(self).refs+1,final(self).gate==old(self).gate,
     {
@@ -82,6 +83,8 @@ impl<T,W> Turnstile<T,W> {
     fn release(&mut self,Tracked(handle):Tracked<Reader<T>>)->(out:Tracked<Reader<T>>)
         requires old(self).inv(),old(self).issued(handle,true),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,false),out@.key()==handle.key(),
+            final(self).writer==old(self).writer,
+            final(self).data==old(self).data,
             out@.value().1==handle.value().1,final(self).readers@.id()==old(self).readers@.id(),
             old(self).data@.value()==handle.value().1,final(self).refs==old(self).refs,
             final(self).observer==old(self).observer,final(self).gate==old(self).gate,
@@ -107,6 +110,8 @@ impl<T,W> Turnstile<T,W> {
     fn finish(&mut self,Tracked(debt):Tracked<Reader<T>>)->(out:Option<W>)
         requires old(self).inv(),old(self).issued(debt,false),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@.id()==old(self).readers@.id(),
+            final(self).writer==old(self).writer,
+            final(self).data==old(self).data,
             final(self).readers@@==old(self).readers@@.remove(debt.key()),
             final(self).refs+1==old(self).refs,final(self).gate==old(self).gate,
             writer_service()(old(self).progress(),final(self).progress()),
@@ -194,6 +199,8 @@ impl<T,W> Turnstile<T,W> {
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),
             old(self).writer.is_none(),old(self).observer.is_none(),!old(self).returns@@.contains_key(()),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            final(self).refs==old(self).refs,
+            final(self).data==old(self).data,
             writer_service()(Writer::Gate(Wait::Observed),final(self).progress()),
             ready==final(self).writer.is_some(),ready==old(self).readers@@.is_empty(),
     {
@@ -205,6 +212,8 @@ impl<T,W> Turnstile<T,W> {
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),old(self).writer.is_none(),
             !old(self).returns@@.contains_key(()),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            final(self).refs==old(self).refs,
+            final(self).data==old(self).data,
             writer_next()(old(self).progress(),final(self).progress()),
             out.0==final(self).writer.is_some(),out.0==old(self).readers@@.is_empty(),
             if out.0 {out.1==Some(wake) && final(self).strong@.value()==1}

@@ -6,6 +6,7 @@ include!("shared/guard_restore.rs");
 
 mod gate {
 include!("holders.rs");
+include!("shared/writer_gate.rs");
 verus! {
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Turn {Read,Write}

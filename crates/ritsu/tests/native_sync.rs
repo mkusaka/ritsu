@@ -914,3 +914,66 @@ fn exclusive_channel_withdrawal_preserves_the_committed_suffix() {
     assert_eq!(Arc::strong_count(&second), 1);
     assert_eq!(Arc::strong_count(&third), 1);
 }
+
+#[test]
+fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wake() {
+    struct Probe {
+        lock: Arc<RwLock<usize>>,
+        calls: AtomicUsize,
+    }
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            assert!(self.lock.try_read().is_none());
+            assert!(self.lock.try_write().is_none());
+            self.calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let lock = Arc::new(RwLock::new(1));
+    let observer = || {
+        Arc::new(Probe {
+            lock: lock.clone(),
+            calls: AtomicUsize::new(0),
+        })
+    };
+    let stale = observer();
+    let gate = observer();
+    let drain = observer();
+    let initial = lock.try_write().unwrap();
+    let mut read = std::pin::pin!(lock.read());
+    assert!(once(read.as_mut()).is_pending());
+    let mut next = std::pin::pin!(lock.write());
+    let reader = {
+        let mut head = std::pin::pin!(lock.write());
+        assert!(once(head.as_mut()).is_pending());
+        for target in [&stale, &gate] {
+            let wake = Waker::from(target.clone());
+            assert!(next
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+        }
+        drop(initial);
+        let Poll::Ready(reader) = once(read.as_mut()) else {
+            panic!("reader failed to acquire its selected gate");
+        };
+        assert_eq!(*reader, 1);
+        reader
+    };
+    assert_eq!(stale.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(gate.calls.load(Ordering::Relaxed), 1);
+    let wake = Waker::from(drain.clone());
+    assert!(next
+        .as_mut()
+        .poll(&mut Context::from_waker(&wake))
+        .is_pending());
+    assert_eq!(drain.calls.load(Ordering::Relaxed), 0);
+    drop(reader);
+    assert_eq!(drain.calls.load(Ordering::Relaxed), 1);
+    let Poll::Ready(mut writer) = next.as_mut().poll(&mut Context::from_waker(&wake)) else {
+        panic!("selected writer failed to acquire after the last reader");
+    };
+    *writer = 7;
+    drop(writer);
+    assert_eq!(*lock.try_read().unwrap(), 7);
+}

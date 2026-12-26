@@ -191,6 +191,7 @@ fn drop_credit<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut usi
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         if out.0.is_some() {
             final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
+                && out.0==Some(old(q)@[old(ticket).unwrap()])
         } else {given(old(q)@,*old(free),final(q)@,*final(free),out.1,false)},
 {
     let id=ticket.unwrap();

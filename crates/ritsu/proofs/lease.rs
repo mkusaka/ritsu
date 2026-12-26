@@ -40,6 +40,8 @@ fn acquire_lease<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<
         *final(next)==*old(next)+(if old(ticket).is_none() && !out.0.is_some() {1int}else{0int}),
         !out.0.is_some() ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(*old(next))},
         out.0.is_some() ==> final(q)@==old(q)@ && out.1==Some(wake),
+        out.0.is_none() ==> final(q)@==old(q)@.insert(final(ticket).unwrap(),wake)
+            && out.1==if old(ticket).is_some() {Some(old(q)@[old(ticket).unwrap()])} else {None},
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0.is_some()==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0.is_some() {

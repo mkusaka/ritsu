@@ -2258,3 +2258,29 @@ without creating a new token. The executable recheck then observes
 WAITING in the absence of a second publication. The shared
 [transfer lemma](../crates/verus-memory/proofs/support/mutex_transfer.rs)
 does not verify the implementation of the standard mutex or Condvar.
+
+### Writer admission through reader retirement
+
+[Writer gate cuts](../crates/verus-async/temporal/writer_gate.rs) use
+the capacity-one holder registry inside the same turnstile as the
+reader permissions. Enqueuing a writer establishes its exact FIFO rank.
+Returning a reader's short permit or a writer's cleanup permit advances
+every queued target, and selection detaches the matching wake while
+preserving the future. Accepting that selected ticket establishes the
+precondition for the first drain probe. The snapshot and physical
+reader reports remain live across that handoff.
+
+Refreshing a queued writer now preserves all ranks and replaces exactly
+its own wake record. Cancelling a queued turn retires that observer.
+Cancelling a selected turn forwards the free permit to the oldest peer.
+The cancellation proof tracks all surviving writer ranks and the
+observer selected at each handoff.
+
+The composed witness starts with a reader holding the gate. Two
+writers queue, the second refreshes its observer and the selected
+head cancels. The successor takes the turn but cannot take the value
+until both reader release and delayed reporting finish. The proof
+then replaces the payload, returns the gate and extracts the new value.
+Keeping the stale gate observer failed the forwarding assertion.
+A public API regression reenters try_read and try_write from both
+wake callbacks and checks that neither can bypass the writer.
