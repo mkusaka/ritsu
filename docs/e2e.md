@@ -1118,3 +1118,57 @@ across that wake's release. The runtime test retains this upgrade
 through shutdown and checks the Arc count before and after the wake.
 `leak_observer_control` skips the explicit weak release and fails
 the zero-count condition at reclamation.
+
+### Worker attempts through join
+
+The [service proof](../crates/verus-async/temporal/worker_service.rs)
+couples the finite-Pending task phase with the
+[physical scan](ticket-executor.md#finite-service-under-racing-publishers).
+The number of predecessors agrees with the task's published position.
+One task rank unit outweighs the entire scan bound. An advance past a
+different shard or a failed CAS can therefore lower the combined rank
+while leaving the task phase unchanged. A successful predecessor pop
+or target claim reduces the coarse rank. Ignoring the scan component
+fails `ignore_visit_control`.
+
+The executable cancellation witness now lives in
+[worker_service.rs](../crates/verus-memory/irc11/worker_service.rs).
+It establishes the shared relation for each commit cut using the
+executor's allocated word count. The word-local projection uses zero
+distance at those cuts. A separate lift handles physical visits at any
+distance. The projection covers a finite history under the existing
+resume and ownership premises. The temporal theorem assumes fair
+service of the currently enabled stage, including capture, publication,
+worker attempts, cleanup, and observation. It does not establish OS
+fairness or require every future to terminate.
+
+### Recurrent polls and cancellation
+
+[Worker turns](../crates/verus-async/temporal/worker_turn.rs) count a
+new epoch only when Pending leads to another requested poll. For every
+natural number, a fair execution starting in the service relation
+eventually reaches that epoch or has already delivered its result.
+No bound on total Pending returns is needed. This excludes dormant
+futures with no wake request and non-returning polls. The
+[receipt projection](../crates/verus-memory/irc11/worker_turn.rs)
+erases the finite budget, retains physical scan progress, and advances
+the epoch exactly once on the witnessed cancellation after Pending.
+
+[Cancellation](../crates/verus-async/temporal/worker_stop.rs) assumes
+an epoch where the owner suppresses polling at claim. Prior epochs
+may rearm. That one restriction bounds the reachable epochs, so the
+recurrent theorem gives eventual observation on the retained join.
+Allowing a stale epoch or another poll at the suppression point breaks
+the respective control. This remains conditional on service fairness
+and the ownership and visibility hypotheses of each receipt.
+
+The [worker stop bridge](../crates/verus-memory/irc11/worker_stop.rs)
+checks the packed receive, observed abort flag and removal of the typed
+job for a direct cancellation. A separate proof checks the stop rule
+on every cut of the remote disarm trace. The Loom ticket-word test
+races the last self-wake against the abort store and drains any stale
+byte. The Miri executor test uses three full words and eight Pending
+turns before cancelling the tail during its poll, both before and
+after its final self-wake. Both orders must return the slot without a
+ninth poll while all six predecessors and both neighboring words
+continue to make progress.

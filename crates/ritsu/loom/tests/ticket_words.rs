@@ -459,3 +459,58 @@ fn foreign_reuse_in_the_same_word_can_pass_a_delayed_publisher() {
         assert_eq!(free, [0, 1]);
     });
 }
+
+include!("../../src/ticket_abort.rs");
+use sync::atomic::AtomicBool;
+abort_steps!(gate_items);
+
+#[test]
+fn sticky_abort_races_the_last_self_wake_and_drains_one_byte() {
+    loom::model(|| {
+        let gate = Arc::new(Gate::new());
+        let flag = Arc::new(AtomicBool::new(false));
+        let word = Arc::new(tickets::Word::new());
+        assert!(gate.claim());
+        word.try_send(6).unwrap();
+        let remote = gate.clone();
+        let target = word.clone();
+        let requested = flag.clone();
+        let abort = thread::spawn(move || {
+            request_abort(&requested);
+            if remote.claim() {
+                target.try_send(6).unwrap();
+            }
+        });
+        assert_eq!(word.try_recv(), Ok(6));
+        gate.begin();
+        let mut live = 1;
+        let mut free = Vec::new();
+        if can_poll(&flag) {
+            // One already-admitted poll returns Pending and self-wakes.
+            if gate.claim() {
+                word.try_send(6).unwrap();
+            }
+            abort.join().unwrap();
+            assert_eq!(word.try_recv(), Ok(6));
+            gate.begin();
+            assert!(!can_poll(&flag));
+            let debt = gate.retire();
+            assert!(!debt);
+            finish_slot(6, debt, &mut live, &mut free);
+        } else {
+            // The store can arrive before the aborting gate claim.
+            let mut debt = gate.retire();
+            finish_slot(6, debt, &mut live, &mut free);
+            abort.join().unwrap();
+            if debt {
+                assert!(free.is_empty());
+                assert_eq!(word.try_recv(), Ok(6));
+                assert!(discard_stale(6, &mut debt, &mut free));
+            }
+        }
+        assert_eq!(live, 0);
+        assert_eq!(free, [6]);
+        assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
+        assert!(!gate.claim());
+    });
+}

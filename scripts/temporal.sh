@@ -321,7 +321,7 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
-"$verus" "${tla_args[@]}" "$root/temporal/worker_service.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/worker_stop.rs"
 if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'ensures work_rank(t)<work_rank(s)' "$tmp/log"; then
@@ -352,3 +352,17 @@ if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg queued_repoll_cont
     exit 1
 fi
 echo 'Rejected treating a queued mutex repoll as release service.'
+if "$verus" "${tla_args[@]}" --cfg stale_cycle_control --verify-root --verify-function recurring_descent "$root/temporal/worker_turn.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'turn_rank(s,goal)>0 ==> turn_rank(t,goal)<turn_rank(s,goal),' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a worker cycle that loses an epoch.'
+if "$verus" "${tla_args[@]}" --cfg resume_after_stop_control --verify-root --verify-function epoch_ceiling "$root/temporal/worker_stop.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures valid_cycle(t),t.epoch<=cut,' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected resuming after terminal stop.'

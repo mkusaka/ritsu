@@ -542,6 +542,64 @@ mod tests {
     }
 
     #[test]
+    fn cancel_recurrent_tail_behind_six_hot_predecessors_across_three_words() {
+        use std::{future::poll_fn, task::Poll};
+
+        const N: usize = 3 * CAPACITY;
+        const TURNS: usize = 8;
+        for abort_first in [true, false] {
+            let mut owner = TicketExecutor::with_capacity(N);
+            let turns = Rc::new([const { Cell::new(0usize) }; N]);
+            let cancel = Rc::new(Cell::new(None::<AbortHandle>));
+            let mut jobs = Vec::new();
+            for id in 0..N {
+                let counted = turns.clone();
+                let request = cancel.clone();
+                jobs.push(
+                    owner
+                        .try_spawn(poll_fn(move |cx| {
+                            let n = counted[id].get() + 1;
+                            counted[id].set(n);
+                            if id == N - 1 && n == TURNS {
+                                if !abort_first {
+                                    cx.waker().wake_by_ref();
+                                }
+                                let handle = request.take().unwrap();
+                                thread::spawn(move || handle.abort()).join().unwrap();
+                            }
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
+                        }))
+                        .ok()
+                        .unwrap(),
+                );
+            }
+            cancel.set(Some(jobs[N - 1].clone()));
+            for n in 1..=TURNS {
+                for _ in 0..N {
+                    assert!(owner.try_tick());
+                }
+                assert!(turns.iter().all(|v| v.get() == n));
+            }
+            for _ in 0..N {
+                assert!(owner.try_tick());
+            }
+            assert_eq!(turns[N - 1].get(), TURNS);
+            assert!(turns[..N - 1].iter().all(|v| v.get() == TURNS + 1));
+            assert_eq!(owner.free, [N - 1]);
+            for job in jobs {
+                job.abort();
+            }
+            for _ in 1..N {
+                assert!(owner.try_tick());
+            }
+            assert_eq!(owner.available(), N);
+            assert!(!owner.try_tick());
+            assert_eq!(Rc::strong_count(&turns), 1);
+        }
+    }
+
+    #[test]
     fn only_public_install_exports_an_abort_handle() {
         let mut executor = TicketExecutor::with_capacity(1);
         let id = 0;
