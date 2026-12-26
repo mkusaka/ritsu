@@ -71,3 +71,50 @@ fn unwinding_payload_does_not_poison_surviving_weak_handle() {
     assert!(std::panic::catch_unwind(|| drop(a)).is_err());
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn racing_weak_owners_unwind_only_once_and_release_both_allocations() {
+    struct Field(Arc<AtomicUsize>);
+    impl Drop for Field {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    struct Payload {
+        callback: Mutex<Option<Weak<Payload>>>,
+        writes: [AtomicUsize; 2],
+        field: Field,
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            let handle = self.callback.get_mut().unwrap().take().unwrap();
+            assert!(handle.upgrade().is_none());
+            assert_eq!(self.writes[0].load(Ordering::Relaxed), 1);
+            assert_eq!(self.writes[1].load(Ordering::Relaxed), 2);
+            assert_eq!(self.field.0.load(Ordering::Relaxed), 0);
+            panic!("final payload");
+        }
+    }
+    let destroyed = Arc::new(AtomicUsize::new(0));
+    let owner = StrongWithWeak::new(Payload {
+        callback: Mutex::new(None),
+        writes: [AtomicUsize::new(0), AtomicUsize::new(0)],
+        field: Field(destroyed.clone()),
+    });
+    let weak = owner.downgrade();
+    *owner.callback.lock().unwrap() = Some(weak.clone());
+    let peer = weak.upgrade().unwrap();
+    let run = |owner: StrongWithWeak<Payload>, index: usize| {
+        owner.writes[index].store(index + 1, Ordering::Relaxed);
+        std::panic::catch_unwind(|| drop(owner)).err()
+    };
+    let worker = std::thread::spawn(move || run(peer, 0));
+    let local = run(owner, 1);
+    let remote = worker.join().unwrap();
+    assert_ne!(local.is_some(), remote.is_some());
+    let panic = local.or(remote).unwrap();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"final payload"));
+    assert_eq!(destroyed.load(Ordering::Relaxed), 1);
+    assert!(weak.upgrade().is_none());
+    drop(weak);
+}

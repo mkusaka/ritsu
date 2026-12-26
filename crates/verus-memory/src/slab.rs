@@ -14,32 +14,37 @@ group_steps!(rust_items);
 
 // One admission reference plus one per acquisition group. No user callbacks in the
 // critical section. The final decrement owns removal from the arena.
-struct Node<T> {
-    count: AtomicUsize,
-    value: T,
+include!("slab_header.rs");
+include!("commit.rs");
+macro_rules! header {
+    ($read:ident, $claim:ident, $release:ident, $item:item) => {
+        const READ: Ordering = Ordering::$read;
+        const CLAIM: Ordering = Ordering::$claim;
+        const DEBIT: Ordering = Ordering::$release;
+        $item
+    };
 }
+slab_header!(header);
 impl<T> Node<T> {
     fn update(&self, f: fn(usize) -> Option<usize>, order: Ordering) -> usize {
-        let mut n = self.count.load(Ordering::Relaxed);
+        let mut n = self.count.load(READ);
         loop {
             let attempt = group_update!(
                 n,
                 f,
                 next,
-                self.count
-                    .compare_exchange(n, next, order, Ordering::Relaxed)
+                self.count.compare_exchange(n, next, order, READ)
             );
-            match attempt.expect("invalid reference count") {
-                Ok(previous) => return previous,
-                Err(actual) => n = actual,
+            if let Some(previous) = refresh_word!(n, attempt.expect("invalid reference count")) {
+                return previous;
             }
         }
     }
     fn retain(&self) {
-        self.update(increment, Ordering::Relaxed);
+        self.update(increment, CLAIM);
     }
     fn release(&self, key: Key) -> Option<Key> {
-        release_right(self.update(decrement, Ordering::AcqRel), key)
+        release_right(self.update(decrement, DEBIT), key)
     }
 }
 struct Entry<T> {

@@ -750,3 +750,55 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: detachment must follow the local release observation.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_window.rs
+    sed -i 's/detach_last(slot,remaining)/detach_last(slot,2)/' "$tmp/irc11/strong_window.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_window.rs" --verify-root --verify-function interleaved >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 's.n>=2' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: retaining a detached payload would leak the last share.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_collect.rs
+    sed -i '/let ghost detached=view@;/a\    proof {view=ViewSeen::new();}' "$tmp/irc11/strong_collect.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_collect.rs" --verify-root --verify-function collect >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(roots.seen.contains(detached))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: physical anchor retirement must carry payload destruction.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab.rs
+    sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab.rs" --verify-module production >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out==a.actual' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: group release retry takes the actual winner.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab_node.rs
+    sed -i 's/Relaxed, Relaxed, AcqRel/Relaxed, Relaxed, Release/' "$tmp/src/slab_header.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_node.rs" --verify-root --verify-function debit >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'contiguous(c,g.base,g.last,g.n,release_order())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: logical node release must acquire prior views.'
+fi

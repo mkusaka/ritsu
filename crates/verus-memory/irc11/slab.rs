@@ -117,3 +117,47 @@ proof fn node_destruction(
     }
 }
 }
+
+include!("../src/commit.rs");
+include!("../src/slab_header.rs");
+#[allow(unused_macros)]
+mod production {
+use super::*;
+include!("../src/group_steps.rs");
+macro_rules! orders {
+    ($read:ident,$claim:ident,$release:ident,$node:item) => {
+        verus! {
+            spec fn read()->Ordering {Ordering::$read}
+            spec fn debit()->Ordering {Ordering::$release}
+        }
+    };
+}
+slab_header!(orders);
+verus! {
+fn refresh(mut seen:usize,actual:usize,Ghost(a):Ghost<retry::Attempt<usize>>)->(out:usize)
+    requires retry::missed(a),a.order==read(),seen==a.expected,actual==a.actual,
+        seen>0,a.points.hist().get(a.op.load_timestamp).unwrap().0>0,
+    ensures out==a.actual,out>0,out!=a.expected,a.points==a.post,
+{
+    let failed:Result<usize,usize>=Err(actual);
+    let result=group_update!(seen,decrement,_next,failed);
+    let done=refresh_word!(seen,result.unwrap());
+    assert(done.is_none());
+    seen
+}
+
+fn release<K>(mut seen:usize,key:K,Ghost(c):Ghost<Rmw<usize>>)->(out:Option<K>)
+    requires valid(c),c.previous==seen,c.previous==c.next+1,c.order==debit(),
+    ensures out==if c.next==0 {Some(key)} else {None},c.end.contains(c.start),
+{
+    let won:Result<usize,usize>=Ok(seen);
+    let result=group_update!(seen,decrement,_next,won);
+    let previous=refresh_word!(seen,result.unwrap()).unwrap();
+    proof {
+        ThreadView::contains_strict_contains(c.end,c.op.intermediate_thread_view);
+        ThreadView::contains_trans(c.end,c.op.intermediate_thread_view,c.start);
+    }
+    release_right(previous,key)
+}
+}
+}

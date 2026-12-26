@@ -1096,3 +1096,69 @@ local timestamp bound breaks the load proof.
 This client assumes exclusive access to the option and serializes the
 count operations. The mutex implementation and possible fast-path
 updates between the decrement and load need separate reasoning.
+
+### B69. Interleaved count load through physical destruction
+
+The [interleaved client](../crates/verus-memory/irc11/strong_window.rs)
+connects the existing iRC11 count-window theorem to the Acquire load
+on the allocated header, the production detach branch and physical
+release. The observed count may differ from the latest count after
+external clones or fast releases. They still agree on whether only the
+anchor remains. A detached payload reaches its callback with both the
+local debit view and all previously published views, then releases the
+storage. The other branch returns the identical pool and anchor share.
+
+This assumes the latest pool matches the end of the supplied successful
+RMW history, and the caller holds the anchor lock throughout the window.
+The witness does not derive exclusion from the Rust mutex implementation.
+
+### B70. Secondary allocation lifetime after payload detachment
+
+The [two-pool client](../crates/verus-memory/irc11/strong_collect.rs)
+instantiates the raw iRC11 proof for both payload and anchor. A PCell
+stores the anchor's payload share. The last active decrement and local
+count load transfer that share out of the cell. A callback through the
+still-live anchor observes the empty slot before payload storage is freed.
+The anchor's active share then publishes the payload destruction view.
+
+For any positive finite number of surviving weak shares and a service
+schedule covering them, the last releaser consumes the empty cell and
+deallocates the anchor. Its view includes prior payload releases, anchor
+releases and every weak holder's supplied view. Resetting the view
+between deallocations fails the control. This suffix starts with two
+live pools and a supplied exclusive cell permission. Rust mutex guard
+acquisition, leaked weak handles and unwinding remain separate concerns.
+
+### B71. Racing owner release with a panicking destructor
+
+The Rust weak suite now races an upgraded owner and the original owner.
+Both publish independent Relaxed writes. The destructor checks both,
+attempts reentrant upgrade, and deliberately unwinds. Exactly one thread
+must receive the expected panic. Field cleanup runs once and the surviving
+weak handle stays closed. All four weak tests passed strict-provenance
+Tree Borrows Miri. The non-panicking Loom counterpart covers the two
+publication edges and exactly-once finalization in the real implementation.
+All twelve storage models passed. These tests exercise Rust unwinding
+outside the normal-return proof.
+
+### B72. Production slab header and retry branch
+
+Node layout and ordering choices now come from a single header macro.
+The Rust logical counter also reuses the same retry branch as physical
+ownership. The [slab proof](../crates/verus-memory/irc11/slab.rs)
+executes the production debit decision for successful and failed CAS
+relations. Success returns the key exactly at zero. On failure the
+actual winner becomes the next expected value. Resetting it to zero
+fails the control. The earlier finite retry bound still requires a
+live group and a suffix after retirement.
+
+### B73. Physical node access and logical CAS
+
+The [weak-atomic node client](../crates/verus-memory/irc11/slab_node.rs)
+constructs a logical counter inside the physical Strong allocation.
+It accesses the Node through a borrowed fractional share. A successful
+group release consumes an authoritative per-key group token, publishes
+the releasing view and grants removal only at zero. A failed CAS returns
+the exact token and leaves the logical ledger unchanged. Weakening the
+production AcqRel debit to Release breaks the iRC11 proof. Initialization
+and this release cut still use separate input views for the two atomics.

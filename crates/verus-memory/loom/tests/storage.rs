@@ -231,3 +231,39 @@ fn retired_shard_is_independent_of_foreign_leases() {
         assert_eq!(pool.occupied(), 0);
     });
 }
+
+#[test]
+fn racing_weak_owners_publish_before_detach() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    struct Payload {
+        left: AtomicUsize,
+        right: AtomicUsize,
+        destroyed: Arc<AtomicUsize>,
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            assert_eq!(self.left.load(Ordering::Relaxed), 1);
+            assert_eq!(self.right.load(Ordering::Relaxed), 2);
+            assert_eq!(self.destroyed.fetch_add(1, Ordering::Relaxed), 0);
+        }
+    }
+    loom::model(|| {
+        let destroyed = Arc::new(AtomicUsize::new(0));
+        let owner = weak::StrongWithWeak::new(Payload {
+            left: AtomicUsize::new(0),
+            right: AtomicUsize::new(0),
+            destroyed: destroyed.clone(),
+        });
+        let handle = owner.downgrade();
+        let peer = handle.upgrade().unwrap();
+        let worker = thread::spawn(move || {
+            peer.left.store(1, Ordering::Relaxed);
+            drop(peer);
+        });
+        owner.right.store(2, Ordering::Relaxed);
+        drop(owner);
+        worker.join().unwrap();
+        assert!(handle.upgrade().is_none());
+        assert_eq!(destroyed.load(Ordering::Relaxed), 1);
+    });
+}
