@@ -1,6 +1,8 @@
 //! The only place that names the task and spawn error types of ritsu. Adjust
 //! it when those types change. The suites use the types below.
 
+use ritsu::blocking::{Pool, Rejected};
+use ritsu::oneshot;
 use ritsu::runtime::{RemoteTask, SpawnError, Spawner};
 use ritsu::Runtime;
 use std::{future::Future, io};
@@ -97,4 +99,26 @@ where
             Err(error) => panic!("spawn failed with {error:?}"),
         }
     }
+}
+
+fn rejected(error: Rejected) -> Refused {
+    match error {
+        Rejected::Full => Refused::Full,
+        Rejected::Closed => Refused::Closed,
+    }
+}
+
+/// Queue a job on a blocking pool. A refused job is dropped.
+pub fn submit<T: Send + 'static>(
+    pool: &Pool,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<oneshot::Receiver<T>, Refused> {
+    pool.submit(job).map_err(rejected)
+}
+
+pub async fn submit_wait<T: Send + 'static>(
+    pool: &Pool,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<oneshot::Receiver<T>, Refused> {
+    pool.submit_wait(job).await.map_err(rejected)
 }
