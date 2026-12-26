@@ -302,3 +302,26 @@ between requests. It excludes the deliberately exhausted interval.
 The report requires the requested duration and unchanged or lower
 endpoint counts. Set both RITSU_FD_SECONDS and RITSU_REQUIRE_URING for
 the timed child. The ordinary fixture executes one round.
+
+The [concurrent Linux run](https://github.com/mkusaka/ritsu/actions/runs/52001757334/job/160783414100)
+on 6a322907 passed the fault-report checks again on the extracted
+records. Both processes exercised the same host. Descriptor exhaustion
+was local to the child. It did not restrict the six-lane process or
+simulate system-wide exhaustion. The injected failures leave a real
+backup drain available. This does not bound retirement if the kernel
+never supplies any usable witness.
+
+### 8,711 six-lane waves over 1,800,134 ms
+
+P50 / p95 / p99 / max in ms were 206 / 206 / 206 / 209. 0 waves reached the ten-second bin.
+
+| Path | Requests | Reaper max (ms) | Spawn denied max (ms) |
+| --- | ---: | ---: | ---: |
+| Data and first drain missing | 34,844 | 209 | 209 |
+| Data delayed until first scan | 17,422 | 110 | 110 |
+
+FDs 6 to 6. Threads 2 to 2.
+
+### Descriptor exhaustion during the six-lane workload
+
+8,721 recoveries in 1,800,145 ms, maximum 222 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.

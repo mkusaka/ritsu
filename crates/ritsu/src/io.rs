@@ -96,27 +96,35 @@ impl Listener {
         Ok((Stream(stream), addr))
     }
 }
+async fn connect_ordered<T, F: Future<Output = io::Result<T>>>(
+    addresses: &[SocketAddr],
+    per_attempt: Duration,
+    mut open: impl FnMut(SocketAddr) -> F,
+) -> io::Result<T> {
+    if addresses.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut index = 0;
+    loop {
+        let address = addresses[index];
+        crate::coop::checkpoint().await;
+        let limit = attempt_deadline(per_attempt)?;
+        let attempt = timeout_at(limit, open(address))
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+        if let Some(result) = finish_attempt(&mut index, addresses.len(), attempt) {
+            return result;
+        }
+    }
+}
+
 impl Stream {
     /// Try addresses in order with a fresh timeout for each connection.
     /// Return the first success or the final error. The list must not be
     /// empty. Dropping this future closes the current socket and prevents
     /// later attempts, but a peer may already have observed a connection.
     pub async fn connect_any(addresses: &[SocketAddr], per_attempt: Duration) -> io::Result<Self> {
-        if addresses.is_empty() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let mut index = 0;
-        loop {
-            let address = addresses[index];
-            crate::coop::checkpoint().await;
-            let limit = attempt_deadline(per_attempt)?;
-            let attempt = timeout_at(limit, Self::connect(address))
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-            if let Some(result) = finish_attempt(&mut index, addresses.len(), attempt) {
-                return result;
-            }
-        }
+        connect_ordered(addresses, per_attempt, Self::connect).await
     }
 
     /// Resolve on the supplied blocking pool and try the returned addresses
@@ -316,5 +324,62 @@ impl Datagram {
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|s| s.recv(data)).await
+    }
+}
+
+#[cfg(test)]
+mod attempt_tests {
+    use super::*;
+    use std::{cell::Cell, future::pending, time::Instant};
+    struct Loan<'a>(&'a Cell<usize>);
+    impl Drop for Loan<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn never_start_a_successor_before_timeout_cleanup() {
+        let addresses = [SocketAddr::from(([127, 0, 0, 1], 7)); 3];
+        let attempts = Cell::new(0);
+        let retired = Cell::new(0);
+        let open = |_: SocketAddr| {
+            let n = attempts.get();
+            assert_eq!(retired.get(), n);
+            attempts.set(n + 1);
+            let loan = Loan(&retired);
+            async move {
+                let _hold = loan;
+                if n == 0 {
+                    pending::<()>().await;
+                }
+                Ok(n)
+            }
+        };
+        let ex = crate::LocalExecutor::new();
+        let value = ex
+            .run_until(connect_ordered(&addresses, Duration::from_millis(1), open))
+            .unwrap();
+        assert_eq!((value, attempts.get(), retired.get()), (1, 2, 2));
+        shutdown_idle_timer().unwrap();
+    }
+
+    #[test]
+    fn outer_timeout_retires_first_attempt_without_fallback() {
+        let addresses = [SocketAddr::from(([127, 0, 0, 1], 7)); 3];
+        let attempts = Cell::new(0);
+        let retired = Cell::new(0);
+        let operation = connect_ordered(&addresses, Duration::from_secs(30), |_| {
+            attempts.set(attempts.get() + 1);
+            let loan = Loan(&retired);
+            async move {
+                let _hold = loan;
+                pending::<io::Result<()>>().await
+            }
+        });
+        let result = crate::LocalExecutor::new().run_until(timeout_at(Instant::now(), operation));
+        assert!(result.is_err());
+        assert_eq!((attempts.get(), retired.get()), (1, 1));
+        shutdown_idle_timer().unwrap();
     }
 }

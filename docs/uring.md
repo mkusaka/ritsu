@@ -807,3 +807,9 @@ without a terminal witness. Timeout is never evidence for reusing
 storage. The [owner-exit client](../crates/ritsu/proofs/owner_exit.rs)
 checks enrollment, result stability and one event handoff. Mutex
 exclusion, callback execution and Rust unwind remain trusted.
+
+The [concurrent pressure run](soak.md#sustained-descriptor-exhaustion)
+covered 8,721 EMFILE recoveries alongside 52,266 lost or delayed
+completion requests. Both processes returned to baseline descriptors
+and threads. There is no guarantee for a permanently lost prefix with
+a nonempty submission queue.

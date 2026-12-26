@@ -1445,3 +1445,22 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   passed strict-provenance Tree Borrows Miri.
 - Local checks passed 431 stable, 380 Ohm, 46 memory and 153 runtime
   Loom tests, Clippy, rustdoc and the TCB check.
+
+## Ordered retirement and cyclic service
+
+- A113 shares the unwind decision for single observers. B173–174
+  preserve the value or private repair debt across interruptions and
+  bound retry consumption. C122–124 project physical probe outcomes to
+  the search rank and charge intervening words in the cursor tour.
+  The positive weak worker client passed 587 checks, the temporal
+  tour 11. These are conditional on the stated service assumptions.
+- D107 runs the production candidate loop with injected pending futures.
+  Both timeout cleanup before retry and outer cancellation passed Miri
+  with strict provenance and thread leak checks. The fixtures explicitly
+  shut down the idle timer after use.
+- Integrated checks passed 433 stable, 382 Ohm, 46 memory and 153
+  runtime Loom tests, Clippy, TCB and rustdoc.
+- The [30-minute pressure job](https://github.com/mkusaka/ritsu/actions/runs/52001757334/job/160783414100)
+  passed 8,711 mixed waves and 8,721 real EMFILE recoveries in a
+  concurrent child. Endpoint counts were six descriptors and two
+  threads in each process, unchanged. See [scope and maxima](soak.md#sustained-descriptor-exhaustion).
