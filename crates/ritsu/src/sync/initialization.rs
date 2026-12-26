@@ -235,7 +235,7 @@ impl Drop for WakeRight<'_> {
             None
         };
         drop(state);
-        drop(old);
+        crate::primitives::retire_observer(old.flatten());
         if let Some((_, Some(wake))) = wake {
             crate::primitives::wake_selected(wake);
         }

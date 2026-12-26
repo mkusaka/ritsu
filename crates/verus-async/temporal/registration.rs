@@ -153,6 +153,7 @@ proof fn callback_delivery(s:Handshake)
 }
 
 mod publication {
+use vstd::simple_pptr::PPtr;
 use super::{Handshake,Phase,transition,valid as handshake_valid,preservation,register,claim};
 include!("../../verus-memory/proofs/publication.rs");
 include!("../../ritsu/src/oneshot_steps.rs");
@@ -165,15 +166,18 @@ macro_rules! checked_once {
         verus! {
             fn complete<T,W>($s:&mut Slot<T>,$w:&mut Option<W>,$v:T)->(out:(Result<(),T>,Option<W>))
                 ensures published(*old($s),$v,*final($s),out.0),out.1==*old($w),final($w).is_none(),
+                    exclusive(*final($s),*final($w)),
             $publish
 
             fn retire<T,W>($a:&mut Slot<T>,$b:&mut Option<W>)->(out:(Slot<T>,Option<W>))
                 ensures out==(*old($a),*old($b)),*final($a)==Slot::<T>::Closed,final($b).is_none(),
+                    exclusive(*final($a),*final($b)),
             $retire
 
             fn poll_once<T,W>($m:&mut Slot<T>,$q:&mut Option<W>,$n:W)
                 ->(out:(Result<T,TryTakeError>,Option<W>,Option<W>))
                 ensures taken(*old($m),*final($m),out.0),out.1==*old($q),
+                    exclusive(*final($m),*final($q)),
                     if *old($m)==Slot::<T>::Empty {
                         *final($q)==Some($n) && out.2.is_none()
                     } else {
@@ -235,6 +239,50 @@ fn check<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,wake:W,Ghost(s):Ghost<Han
             registered:!s.resolved,..mid});
     }
     out
+}
+
+// After every fused public transition, a stored observer implies an
+// empty slot. Receiver Drop can retire a payload or an observer, never
+// both. The sender may still hold the detached observer after unlock.
+spec fn exclusive<T,W>(slot:Slot<T>,waiting:Option<W>)->bool {
+    waiting.is_some() ==> slot==Slot::<T>::Empty
+}
+fn receiver_drop<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>)->(out:(Slot<T>,Option<W>))
+    requires exclusive(*old(slot),*old(waiting)),
+    ensures *final(slot)==Slot::<T>::Closed,final(waiting).is_none(),
+        out==(*old(slot),*old(waiting)),out.0 is Full ==> out.1.is_none(),
+        out.1.is_some() ==> out.0==Slot::<T>::Empty,
+{
+    retire(slot,waiting)
+}
+
+fn drop_race<T,W>(value:T,observer:W,prior:W,early:bool)->(out:(T,W,W))
+    ensures out==(value,observer,prior),
+{
+    let (v,Tracked(pv))=PPtr::new(value);
+    let (w,Tracked(pw))=PPtr::new(observer);
+    let (old_w,Tracked(po))=PPtr::new(prior);
+    let mut slot=Slot::Empty;
+    let mut waiting=None;
+    let first=poll_once(&mut slot,&mut waiting,old_w);
+    assert(first.1.is_none() && first.2.is_none());
+    let next=poll_once(&mut slot,&mut waiting,w);
+    let prior=next.1.unwrap().into_inner(Tracked(po));
+    let (response,retired)=if early {
+        let (empty,held)=receiver_drop(&mut slot,&mut waiting);
+        assert(empty==Slot::Empty);
+        let (result,unused)=complete(&mut slot,&mut waiting,v);
+        assert(unused.is_none());
+        (result.unwrap_err(),held.unwrap())
+    } else {
+        let (result,held)=complete(&mut slot,&mut waiting,v);
+        assert(result.is_ok());
+        let (response,unused)=receiver_drop(&mut slot,&mut waiting);
+        assert(unused.is_none());
+        let value=match response { Slot::Full(v)=>v,_=>{assert(false);v} };
+        (value,held.unwrap())
+    };
+    (response.into_inner(Tracked(pv)),retired.into_inner(Tracked(pw)),prior)
 }
 
 // A disconnected sender must recover its own payload. Dropping a receiver

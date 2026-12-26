@@ -93,7 +93,7 @@ impl Drop for ManualWait {
     fn drop(&mut self) {
         if listening(self.ticket) {
             let old = self.gate.0.lock().unwrap().waiters.remove(self.ticket);
-            drop(old);
+            super::retire_observer(old.flatten());
         }
     }
 }

@@ -115,7 +115,8 @@ impl<T> Drop for Registration<'_, T> {
             )
         };
         drop(state);
-        drop(retired);
+        crate::primitives::retire_observer(retired.0);
+        drop(retired.1);
     }
 }
 

@@ -53,7 +53,7 @@ impl<const WRITE: bool> Drop for Half<WRITE> {
         if let Some(peer) = peer {
             crate::primitives::wake_selected(peer);
         }
-        drop(own);
+        crate::primitives::retire_observer(own);
     }
 }
 
@@ -65,7 +65,7 @@ impl<const WRITE: bool> Drop for Wait<'_, WRITE> {
     fn drop(&mut self) {
         if self.active {
             let old = claim(&mut self.half.0.lock().unwrap().observers[usize::from(WRITE)]);
-            drop(old);
+            crate::primitives::retire_observer(old);
         }
     }
 }

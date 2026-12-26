@@ -220,11 +220,23 @@ impl Event {
 
 // A guard can return a resource during unwinding. A second callback
 // panic must not replace the original panic or abort the process.
-pub(crate) fn wake_selected(waker: Waker) {
+fn finish_observer(waker: Waker, finish: impl FnOnce(Waker)) {
     if std::thread::panicking() {
-        let _ = crate::blocking::isolated(|| waker.wake());
+        let _ = crate::blocking::isolated(|| finish(waker));
     } else {
-        waker.wake();
+        finish(waker);
+    }
+}
+
+pub(crate) fn wake_selected(waker: Waker) {
+    finish_observer(waker, Waker::wake);
+}
+
+// A cancelled registration can own the final strong reference to a
+// user Wake object. Its destructor is a callback too. Caller unlocks first.
+pub(crate) fn retire_observer(waker: Option<Waker>) {
+    if let Some(waker) = waker {
+        finish_observer(waker, drop);
     }
 }
 
@@ -287,7 +299,7 @@ impl Drop for Listener {
                 let EventQueue { head, tail, .. } = &mut *queue;
                 cancel_event(head, tail, self.ticket)
             };
-            drop(old);
+            retire_observer(old.flatten());
         }
     }
 }
@@ -456,7 +468,7 @@ impl Drop for Acquire {
             } = &mut *state;
             let (old, wake) = cancel_credit(&mut queue.pending, &mut self.ticket, free, *coalesce);
             drop(state);
-            drop(old);
+            retire_observer(old.flatten());
             if let Some((_, Some(w))) = wake {
                 wake_selected(w);
             }

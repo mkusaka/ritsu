@@ -76,7 +76,7 @@ impl Drop for Arrival<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let old = self.barrier.queue.lock().unwrap().remove(id);
-            drop(old);
+            crate::primitives::retire_observer(old.flatten());
         }
     }
 }
@@ -124,7 +124,7 @@ impl Drop for Completion<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let old = self.shared.lock().unwrap().queue.remove(id);
-            drop(old);
+            crate::primitives::retire_observer(old.flatten());
         }
     }
 }

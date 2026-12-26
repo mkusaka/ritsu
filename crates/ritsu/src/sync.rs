@@ -99,7 +99,7 @@ impl Drop for WaitCancelled<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket {
             let old = self.flag.waiting.lock().unwrap().remove(ticket);
-            drop(old);
+            crate::primitives::retire_observer(old.flatten());
         }
     }
 }

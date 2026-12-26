@@ -1200,7 +1200,7 @@ destructors after only a prefix was consumed.
 The [temporal client](../crates/verus-async/temporal/permit.rs) now
 projects selected sends and receives, physical cancellation forwarding
 and dual-map closure directly from these cuts. The delivery and temporal
-clients verify 59 and 83 items respectively, with overlapping imports.
+clients verify 59 and 96 items respectively, with overlapping imports.
 The role projection below checks queue selection and preserves live
 identities. Rust wrappers still establish the initial association between
 a fresh future and a specific channel and serialize each operation. Conditional
@@ -1656,3 +1656,38 @@ increased MPSC tail latency and was also discarded. Keeping the first
 attempt inline and the queued path out of line left the immediate
 100,000-pair comparison at 1.794 ms against 1.698 ms previously and
 3.428 ms for async-channel. Treat these as single-host samples.
+
+The [temporal retry projection](../crates/verus-async/temporal/permit.rs)
+reads the suspended role, ticket and payload fields for selected send,
+selected receive, spurious repoll and peer cancellation. Successful
+rechecks consume both the ticket and the payload or unit token. A lost
+race preserves the payload while moving the role to a fresh identity.
+Cancelling a peer leaves its uncommitted payload for the destructor.
+The result still requires finite barging, eventual queue service and
+repoll of a selected operation. Doubling only the writer probe budget
+in a separate trial increased MPSC p99 from 120 to 203 microseconds.
+Doubling only the reader budget did not improve MPMC elapsed time.
+The production limit remains unchanged.
+
+## Unwinding cancellation and observer destructors
+
+A registration can own the last reference to a user-defined Wake
+implementation. Its destructor can panic even when cancellation never
+calls wake. On a build with unwinding, the cancellation paths for event
+subscriptions, locks, permits, cancellation tokens, groups, conditions,
+pipes and channels now remove the observer under lock and retire it
+outside. AtomicWaker takes its slot with exclusive access at destruction.
+Normal retirement propagates the destructor panic. During an existing
+unwind the shared helper isolates a second failure to preserve the first.
+User message destructors keep normal Rust drop semantics. A failing panic
+hook or aborting build cannot be recovered this way.
+
+For one-shot receivers the [publication proof](../crates/verus-async/temporal/registration.rs)
+establishes that a stored observer implies an empty slot after each
+fused operation. Closure returns an observer or a message, never both.
+A linear witness recovers the old observer, its replacement and the
+response in both orders of cancellation and publication. This is an
+ownership result. Rust unwind handling and actual destructor behavior
+remain trusted and are exercised by [native tests](../crates/ritsu/tests/native_sync.rs).
+The [Loom model](../crates/ritsu/loom/tests/registration.rs) checks both
+orders of closure and publication.

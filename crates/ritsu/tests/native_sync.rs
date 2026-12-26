@@ -697,3 +697,120 @@ fn budget_exhaustion_leaves_send_payload_outside_fifo() {
     });
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
 }
+
+#[derive(Debug)]
+struct PanicOnRetirement(Arc<AtomicUsize>);
+impl Wake for PanicOnRetirement {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+impl Drop for PanicOnRetirement {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        panic!("observer retired");
+    }
+}
+
+fn cancel_while_unwinding<F: Future>(future: F) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let observed = count.clone();
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut pending = std::pin::pin!(future);
+        let waker = Waker::from(Arc::new(PanicOnRetirement(observed)));
+        assert!(pending
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        panic!("outer cancellation");
+    }))
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<&'static str>(),
+        Some(&"outer cancellation")
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn unwinding_listener_retirement_keeps_the_first_panic_and_releases_locks() {
+    use ritsu::sync::{CancellationToken, Condvar, CountdownLatch, ManualResetEvent, Semaphore};
+    let queue = WaitQueue::new();
+    cancel_while_unwinding(queue.register());
+    assert!(queue.is_empty());
+    let manual = ManualResetEvent::new(false);
+    cancel_while_unwinding(manual.wait());
+    assert!(manual.set());
+    let token = CancellationToken::new();
+    cancel_while_unwinding(token.cancelled());
+    assert!(token.cancel());
+    cancel_while_unwinding(Barrier::new(2).wait());
+    cancel_while_unwinding(CountdownLatch::new(1).wait());
+
+    let semaphore = Semaphore::new(1);
+    let permit = semaphore.try_acquire().unwrap();
+    cancel_while_unwinding(semaphore.acquire());
+    drop(permit);
+    assert!(semaphore.try_acquire().is_some());
+
+    let lock = Mutex::new(0);
+    let guard = lock.try_lock().unwrap();
+    cancel_while_unwinding(lock.lock());
+    let condition = Condvar::new();
+    cancel_while_unwinding(condition.wait(guard));
+    assert!(!condition.notify_one());
+    assert!(lock.try_lock().is_some());
+    let rw = RwLock::new(0);
+    let read = rw.try_read().unwrap();
+    cancel_while_unwinding(rw.write());
+    drop(read);
+    assert!(rw.try_write().is_some());
+}
+
+#[test]
+fn unwinding_channel_retirement_keeps_messages_and_cancels_offers() {
+    let (tx, rx) = ritsu::oneshot::channel();
+    cancel_while_unwinding(rx);
+    assert_eq!(tx.send(7), Err(7));
+
+    let (tx, rx) = channel::bounded(1);
+    cancel_while_unwinding(rx.recv());
+    tx.try_send(1).unwrap();
+    cancel_while_unwinding(tx.send(2));
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert!(rx.is_empty());
+
+    let (tx, rx) = channel::rendezvous::channel();
+    cancel_while_unwinding(rx.recv());
+    cancel_while_unwinding(tx.send(1));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+
+    let (mut reader, mut writer) = channel::pipe::pipe(1);
+    cancel_while_unwinding(reader.read_exact(&mut [0]));
+    cancel_while_unwinding(writer.write_all(&[1, 2]));
+}
+
+#[test]
+fn ordinary_and_unwinding_atomic_waker_retirement_have_distinct_panic_behavior() {
+    for outer in [true, false] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        let error = std::panic::catch_unwind(move || {
+            let cell = AtomicWaker::new();
+            cell.register(&Waker::from(Arc::new(PanicOnRetirement(observed))));
+            if outer {
+                panic!("outer cancellation");
+            }
+            drop(cell);
+        })
+        .unwrap_err();
+        let expected = if outer {
+            "outer cancellation"
+        } else {
+            "observer retired"
+        };
+        assert_eq!(error.downcast_ref::<&'static str>(), Some(&expected));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+}

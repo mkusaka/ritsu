@@ -368,7 +368,7 @@ impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
             select(Self::queue(&mut state))
         );
         drop(state);
-        drop(old);
+        crate::primitives::retire_observer(old.flatten());
         if let Some(wake) = forward {
             crate::primitives::wake_selected(wake)
         }

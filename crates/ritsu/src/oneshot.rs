@@ -97,8 +97,9 @@ impl<T> Drop for Receiver<T> {
         let Some(shared) = self.0.take() else { return };
         let mut state = shared.lock().unwrap();
         let (slot, waiting) = &mut *state;
-        let retired = retire(slot, waiting);
+        let (response, observer) = retire(slot, waiting);
         drop(state);
-        drop(retired);
+        drop(response);
+        crate::primitives::retire_observer(observer);
     }
 }

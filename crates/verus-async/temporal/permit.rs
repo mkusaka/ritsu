@@ -97,7 +97,7 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
 // the same verifier invocation. This does not add a Cargo dependency.
 mod projection {
 use super::{Wait,Retry,handoff,retry_step};
-include!("../../ritsu/proofs/delivery.rs");
+include!("../../ritsu/proofs/suspension.rs");
 include!("sleepers.rs");
 
 verus! {
@@ -133,23 +133,28 @@ fn service_cut<W>(q:&mut BTreeMap<u128,W>, target:u128, Ghost(remaining):Ghost<n
 
 // Cancellation consumes a physical ticket and either withdraws the
 // pending observer or redirects a selected retry to the oldest peer.
-fn cancellation_cut<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,target:u128,
-    next:u128,used:usize,limit:usize,closed:bool,sending:bool,Ghost(live):Ghost<Set<u128>>,
+fn cancellation_cut<W,P,const SEND:bool>(q:&mut BTreeMap<u128,W>,state:&mut Suspended<P,SEND>,target:u128,
+    next:u128,used:usize,limit:usize,closed:bool,Ghost(m):Ghost<Owners>,Ghost(f):Ghost<nat>,
     Ghost(remaining):Ghost<nat>)->(out:(Option<W>,Option<(u128,W)>))
-    requires btree_map_wf(old(q)),covers(old(q)@,live,next,used as int,limit,closed,sending),
-        old(q)@.contains_key(target),old(ticket).is_some(),*old(ticket)!=Some(target),
-        live.contains(old(ticket).unwrap()),
-    ensures btree_map_wf(final(q)),final(ticket).is_none(),
-        covers(final(q)@,live.remove(old(ticket).unwrap()),next,used as int,limit,closed,sending),
+    requires btree_map_wf(old(q)),covers(old(q)@,m.dom(),next,used as int,limit,closed,SEND),
+        old(q)@.contains_key(target),old(state).role.ticket.is_some(),old(state).role.ticket!=Some(target),
+        assigned(m,f,old(state).role.ticket),
+    ensures btree_map_wf(final(q)),final(state).role.ticket.is_none(),
+        final(state).payload==old(state).payload,
+        advances(m,f,old(state).role.ticket,None),
+        covers(final(q)@,update(m,f,old(state).role.ticket,None).dom(),next,used as int,limit,closed,SEND),
         super::retry_next()(in_queue(old(q)@,target,remaining),
             if final(q)@.contains_key(target) {in_queue(final(q)@,target,remaining)}
             else {Retry::Selected(remaining)}),
         !final(q)@.contains_key(target) ==> out.1==Some((target,old(q)@[target])),
 {
     proof {physical_rank(q,target);}
-    let other=ticket.unwrap();
-    let out=cancel(q,ticket,next,used,limit,closed,sending,Ghost(live));
+    let other=state.role.ticket.unwrap();
+    assert(m.contains_key(other));
+    assert(!m.contains_key(next));
+    let out=cancel(q,&mut state.role.ticket,next,used,limit,closed,SEND,Ghost(m.dom()));
     proof {
+        advance(m,f,old(state).role.ticket,None,next);
         let key=if out.1.is_some() {out.1.unwrap().0} else {other};
         if key!=target {rank_after_removal(old(q)@,key,target);}
     }
@@ -180,15 +185,16 @@ fn close_cut<T,W>(fifo:&mut VecDeque<T>,closed:&mut bool,discard:bool,
 
 // A spurious poll refreshes only its observer. The guarded mutation
 // must not run even when an unrelated retry currently has capacity.
-fn spurious<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
-    value:W,ready:bool,Ghost(left):Ghost<nat>) -> (out:(Option<bool>,Option<W>))
+fn spurious<W,P,const SEND:bool>(q:&mut BTreeMap<u128,W>,next:&mut u128,state:&mut Suspended<P,SEND>,
+    observer:W,ready:bool,Ghost(left):Ghost<nat>) -> (out:(Option<P>,Option<W>))
     requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),*old(next)<u128::MAX,
-        queued(old(q)@,*old(ticket)),
-    ensures out.0.is_none(),*final(ticket)==*old(ticket),
-        in_queue(old(q)@,old(ticket).unwrap(),left)==in_queue(final(q)@,final(ticket).unwrap(),left),
+        queued(old(q)@,old(state).role.ticket),old(state).payload.is_some(),
+    ensures out.0.is_none(),*final(state)==*old(state),
+        in_queue(old(q)@,old(state).role.ticket.unwrap(),left)
+            ==in_queue(final(q)@,final(state).role.ticket.unwrap(),left),
 {
-    let id=ticket.unwrap();
-    let result=retry_cut!(poll_retry(q,next,ticket,value,ready),true);
+    let id=state.role.ticket.unwrap();
+    let result=retry_cut!(poll_retry(q,next,&mut state.role.ticket,observer,ready),consume_pending(state));
     assert(ahead(old(q)@,id) =~= ahead(q@,id));
     result
 }
@@ -203,51 +209,64 @@ spec fn outcome<W>(q:Map<u128,W>, ticket:Option<u128>,left:nat) -> Retry {
 }
 
 fn retry_sender<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
-    next:&mut u128,ticket:&mut Option<u128>,wake:W,value:&mut Option<T>,Ghost(left):Ghost<nat>,
-    readers:&mut BTreeMap<u128,W>,rn:u128,Ghost(rl):Ghost<Set<u128>>,Ghost(wl):Ghost<Set<u128>>)
+    next:&mut u128,state:&mut Suspended<T,true>,wake:W,Ghost(left):Ghost<nat>,
+    readers:&mut BTreeMap<u128,W>,rn:u128,Ghost(rl):Ghost<Owners>,Ghost(wl):Ghost<Owners>,Ghost(f):Ghost<nat>)
     -> (out:(Option<Result<(),T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
-    requires old(value).is_some(),btree_map_wf(old(q)),btree_map_wf(old(readers)),
-        covers(old(readers)@,rl,rn,old(fifo)@.len() as int,limit,closed,false),
-        covers(old(q)@,wl,*old(next),old(fifo)@.len() as int,limit,closed,true),
-        *old(next)<u128::MAX,old(ticket).is_some(),wl.contains(old(ticket).unwrap()),
-        !queued(old(q)@,*old(ticket)),
+    requires old(state).payload.is_some(),btree_map_wf(old(q)),btree_map_wf(old(readers)),
+        covers(old(readers)@,rl.dom(),rn,old(fifo)@.len() as int,limit,closed,false),
+        covers(old(q)@,wl.dom(),*old(next),old(fifo)@.len() as int,limit,closed,true),
+        *old(next)<u128::MAX,old(state).role.ticket.is_some(),assigned(wl,f,old(state).role.ticket),
+        !queued(old(q)@,old(state).role.ticket),
         !closed && old(fifo)@.len()==limit ==> left>0,
-    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,*final(ticket),left)),
-        covers(final(readers)@,rl,rn,final(fifo)@.len() as int,limit,closed,false),
-        covers(final(q)@,revised(wl,*old(ticket),*final(ticket)),*final(next),final(fifo)@.len() as int,limit,closed,true),
-        out.0.is_some()==final(ticket).is_none(),
-        out.0.is_none() ==> *final(value)==*old(value) && final(fifo)@==old(fifo)@,
-        out.0==Some(Ok::<(),T>(())) ==> final(fifo)@==old(fifo)@.push(old(value).unwrap()),
-        closed ==> out.0==Some(Err::<(),T>(old(value).unwrap())),
+    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,final(state).role.ticket,left)),
+        advances(wl,f,old(state).role.ticket,final(state).role.ticket),
+        covers(final(readers)@,rl.dom(),rn,final(fifo)@.len() as int,limit,closed,false),
+        covers(final(q)@,update(wl,f,old(state).role.ticket,final(state).role.ticket).dom(),*final(next),
+            final(fifo)@.len() as int,limit,closed,true),
+        out.0.is_some()==final(state).role.ticket.is_none(),out.0.is_some()==final(state).payload.is_none(),
+        out.0.is_none() ==> final(state).payload==old(state).payload && final(fifo)@==old(fifo)@,
+        out.0==Some(Ok::<(),T>(())) ==> final(fifo)@==old(fifo)@.push(old(state).payload.unwrap()),
+        closed ==> out.0==Some(Err::<(),T>(old(state).payload.unwrap())),
 {
-    let result=send(fifo,closed,limit,value,readers,q,rn,next,ticket,wake,true,Ghost(rl),Ghost(wl));
-    if !result.0.is_some() {
-        proof { physical_rank(q,ticket.unwrap()); }
+    assert(wl.contains_key(state.role.ticket.unwrap()));
+    assert(!wl.contains_key(*next));
+    let result=send(fifo,closed,limit,&mut state.payload,readers,q,rn,next,&mut state.role.ticket,
+        wake,true,Ghost(rl.dom()),Ghost(wl.dom()));
+    proof {advance(wl,f,old(state).role.ticket,state.role.ticket,*old(next));}
+    if result.0.is_none() {
+        proof { physical_rank(q,state.role.ticket.unwrap()); }
     }
     result
 }
 
 fn retry_reader<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
-    next:&mut u128,ticket:&mut Option<u128>,wake:W,Ghost(left):Ghost<nat>,
-    writers:&mut BTreeMap<u128,W>,wn:u128,Ghost(rl):Ghost<Set<u128>>,Ghost(wl):Ghost<Set<u128>>)
+    next:&mut u128,state:&mut Suspended<(),false>,wake:W,Ghost(left):Ghost<nat>,
+    writers:&mut BTreeMap<u128,W>,wn:u128,Ghost(rl):Ghost<Owners>,Ghost(wl):Ghost<Owners>,Ghost(f):Ghost<nat>)
     -> (out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
-    requires btree_map_wf(old(q)),btree_map_wf(old(writers)),
-        covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,closed,true),
-        covers(old(q)@,rl,*old(next),old(fifo)@.len() as int,limit,closed,false),
-        *old(next)<u128::MAX,old(ticket).is_some(),rl.contains(old(ticket).unwrap()),
-        !queued(old(q)@,*old(ticket)),
+    requires old(state).payload.is_some(),btree_map_wf(old(q)),btree_map_wf(old(writers)),
+        covers(old(writers)@,wl.dom(),wn,old(fifo)@.len() as int,limit,closed,true),
+        covers(old(q)@,rl.dom(),*old(next),old(fifo)@.len() as int,limit,closed,false),
+        *old(next)<u128::MAX,old(state).role.ticket.is_some(),assigned(rl,f,old(state).role.ticket),
+        !queued(old(q)@,old(state).role.ticket),
         !closed && old(fifo)@.len()==0 ==> left>0,
-    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,*final(ticket),left)),
-        covers(final(writers)@,wl,wn,final(fifo)@.len() as int,limit,closed,true),
-        covers(final(q)@,revised(rl,*old(ticket),*final(ticket)),*final(next),final(fifo)@.len() as int,limit,closed,false),
-        out.0.is_some()==final(ticket).is_none(),
+    ensures retry_step()(Retry::Selected(left),outcome(final(q)@,final(state).role.ticket,left)),
+        advances(rl,f,old(state).role.ticket,final(state).role.ticket),
+        covers(final(writers)@,wl.dom(),wn,final(fifo)@.len() as int,limit,closed,true),
+        covers(final(q)@,update(rl,f,old(state).role.ticket,final(state).role.ticket).dom(),*final(next),
+            final(fifo)@.len() as int,limit,closed,false),
+        out.0.is_some()==final(state).role.ticket.is_none(),out.0.is_some()==final(state).payload.is_none(),
         out.0.is_none() ==> final(fifo)@==old(fifo)@,
         old(fifo)@.len()>0 ==> out.0==Some(Some(old(fifo)@[0])),
         closed && old(fifo)@.len()==0 ==> out.0==Some(None::<T>),
 {
-    let result=receive(fifo,closed,limit,q,writers,next,wn,ticket,wake,Ghost(rl),Ghost(wl));
+    assert(rl.contains_key(state.role.ticket.unwrap()));
+    assert(!rl.contains_key(*next));
+    let result=receive(fifo,closed,limit,q,writers,next,wn,&mut state.role.ticket,wake,Ghost(rl.dom()),Ghost(wl.dom()));
+    proof {advance(rl,f,old(state).role.ticket,state.role.ticket,*old(next));}
     if result.0.is_none() {
-        proof { physical_rank(q,ticket.unwrap()); }
+        proof { physical_rank(q,state.role.ticket.unwrap()); }
+    } else {
+        consume_pending(state);
     }
     result
 }

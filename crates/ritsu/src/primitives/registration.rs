@@ -26,6 +26,16 @@ impl AtomicWaker {
     }
 }
 
+impl Drop for AtomicWaker {
+    fn drop(&mut self) {
+        let slot = self
+            .0
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::retire_observer(slot.take());
+    }
+}
+
 /// Explicit FIFO subscriptions. Each selection completes a listener even
 /// if it has not yet polled. These are edge notifications, not permits.
 /// Use Notify when cancelling a selected waiter must forward a credit.

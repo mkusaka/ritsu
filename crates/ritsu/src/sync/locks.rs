@@ -119,7 +119,7 @@ impl<T> Drop for Lock<'_, T> {
             } = &mut *state;
             let (removed, wake) = queue.cancel_lock(reserved, &mut self.ticket);
             drop(state);
-            drop(removed);
+            crate::primitives::retire_observer(removed);
             if let Some(waker) = wake {
                 crate::primitives::wake_selected(waker);
             }
@@ -206,7 +206,7 @@ impl<T> Drop for Drain<'_, T> {
     fn drop(&mut self) {
         if self.permit.is_some() {
             let old = claim(&mut self.lock.data.lock().unwrap().writer);
-            drop(old);
+            crate::primitives::retire_observer(old);
         }
     }
 }
