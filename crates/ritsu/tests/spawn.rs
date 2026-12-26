@@ -431,3 +431,57 @@ fn abort_handles_and_shutdown_still_cancel_a_detached_task() {
         }
     });
 }
+
+#[test]
+fn a_compact_abort_handle_outlives_detach() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 2).unwrap();
+            let ex = LocalExecutor::new();
+            let (dropped, cancelled) = mpsc::channel::<()>();
+            let mut task = rt
+                .spawn(async move {
+                    let _dropped = dropped;
+                    pending::<()>().await;
+                })
+                .unwrap();
+            let parent = Arc::<Parent>::default();
+            assert!(parent.poll(Pin::new(&mut task)).is_pending());
+            let abort = task.compact_abort_handle();
+            task.detach();
+            assert_eq!(Arc::strong_count(&parent), 1);
+            assert_eq!(cancelled.try_recv(), Err(mpsc::TryRecvError::Empty));
+            abort.abort();
+            assert_eq!(
+                cancelled.recv_timeout(Duration::from_secs(10)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            // A finishing task still discards its output on the worker.
+            for early in [false, true] {
+                let (send, received) = mpsc::channel();
+                let (release, gate) = mpsc::channel();
+                let mut task = rt
+                    .spawn(async move {
+                        gate.recv_timeout(LIMIT).unwrap();
+                        Bomb(send)
+                    })
+                    .unwrap();
+                let abort = task.compact_abort_handle();
+                if early {
+                    release.send(()).unwrap();
+                    let barrier = ex.run_until(rt.spawn_wait(async {})).unwrap();
+                    ex.run_until(barrier).unwrap();
+                }
+                task.detach();
+                if !early {
+                    release.send(()).unwrap();
+                }
+                let owner = received.recv_timeout(LIMIT).unwrap();
+                assert_eq!(owner == thread::current().id(), early);
+                abort.abort();
+                let next = ex.run_until(rt.spawn_wait(async { 3 })).unwrap();
+                assert_eq!(ex.run_until(next), Ok(3));
+            }
+        }
+    });
+}

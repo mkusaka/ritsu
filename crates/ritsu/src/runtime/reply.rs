@@ -230,7 +230,19 @@ impl<T, O> Handle<T, O> {
     }
 }
 
-impl<T> Handle<T, Waker> {
+// Takes the observer's place after detaching a task with compact abort
+// handles. Those reach the task only through the relay, which this keeps
+// alive until the result is published. The worker then runs this wake
+// outside the result lock, and dropping it ends the cycle.
+struct Detached<T>(Arc<dyn Receipt<T, Waker>>);
+impl<T: Send + 'static> std::task::Wake for Detached<T> {
+    fn wake(self: Arc<Self>) {
+        let result = withdraw(&mut self.0.state().lock().unwrap().result);
+        discard(result);
+    }
+}
+
+impl<T: Send + 'static> Handle<T, Waker> {
     /// Keep the task running without observing its result.
     ///
     /// Its output or panic payload is dropped as soon as it finishes, and a
@@ -240,8 +252,16 @@ impl<T> Handle<T, Waker> {
         // Leave the worker registration armed. Drop would request
         // cancellation, so take the receipt away from it.
         let Some(handle) = self.0.take() else { return };
-        let previous = withdraw(&mut handle.state().lock().unwrap().result);
-        discard(previous);
+        if handle.relayed() {
+            let keep = Waker::from(Arc::new(Detached(handle.clone())));
+            let (previous, unused) =
+                observe(&mut handle.state().lock().unwrap().result, Some(keep));
+            discard(previous);
+            discard(unused);
+        } else {
+            let previous = withdraw(&mut handle.state().lock().unwrap().result);
+            discard(previous);
+        }
     }
 }
 
