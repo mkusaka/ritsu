@@ -69,9 +69,11 @@ impl<T> Drop for StrongWithWeak<T> {
         // fast releases leave at least two credits. Only the locked path
         // can reach one, at which point no clone source remains.
         drop(owner);
-        let count = slot.as_ref().expect("active anchor").strong_count();
-        let last = detach_last(&mut slot, count);
-        drop(slot);
+        let last = detach_then_unlock!(
+            slot.as_ref().expect("active anchor").strong_count(),
+            &mut slot,
+            drop(slot)
+        );
         // A destructor can upgrade a weak handle to this allocation.
         // It must see a closed anchor rather than deadlock.
         drop(last);

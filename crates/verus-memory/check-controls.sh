@@ -775,7 +775,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     client=cycle
-    for child in churn excursion peer owner initialize retire reenter clear locked guard upgrade collect; do
+    for child in fanout observers churn excursion peer owner initialize retire reenter clear locked busy guard upgrade collect; do
         if ! grep -Fxq "include!(\"strong_${child}.rs\");" "crates/verus-memory/irc11/strong_${client}.rs"; then
             echo "Missing strong proof include from $client to $child" >&2
             exit 1
@@ -2130,7 +2130,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     sed -i 's/Ghost(0nat)/Ghost(1nat)/' "$tmp/irc11/strong_cycle.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_cycle.rs" --verify-root --verify-function cycle >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
-       ! grep -Fq 'retire(anchor,lock,Tracked(gate),Tracked(current)' "$tmp/log"; then
+       ! grep -Fq 'retire(owner,anchor,lock,Tracked(gate),Tracked(current)' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -2139,7 +2139,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/entry)),count)/entry)),1)/' "$tmp/irc11/strong_peer.rs"
+    sed -i 's/slot, remaining);/slot, 1);/' "$tmp/src/upgrade_steps.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_peer.rs" --verify-root --verify-function drop_peer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(removed.is_none())' "$tmp/log"; then
@@ -2183,4 +2183,52 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: upgrading a weak handle reserves the anchor before the payload.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/slot, remaining);/slot, 2);/' "$tmp/src/upgrade_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function clear >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(result.is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a final debit must detach before releasing the mutex.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/busy::<T>(lock,/d' "$tmp/irc11/strong_locked.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_locked.rs" --verify-root --verify-function locked_upgrade >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(g.last==old(g).last+1+contenders)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: finite acquisition losses are counted before the unlock.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/payload.n==2,/payload.n>=2,/' "$tmp/irc11/strong_clear.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function clear >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(candidate.is_err())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: only a final owner may rely on losing the unlocked release.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/rights.tracked_insert(i,h);/d' "$tmp/irc11/strong_fanout.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_fanout.rs" --verify-root --verify-function fanout >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rights.dom() =~= observers(i+1))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: every successful downgrade must supply its own retirement share.'
 fi

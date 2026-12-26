@@ -1,6 +1,6 @@
 // Compose acquisition, the physical upgrade path and unlock, including
 // provisional-credit rollback and detached observers.
-include!("strong_guard.rs");
+include!("strong_busy.rs");
 verus! {
 spec fn ready<T>(lock:&AtomicUsize,s:&Gate<T>,roots:&Pool<Slot<T>>)->bool {
     guarded(lock,s) && s.stored.is_some() && protects(roots,&s.snapshot)
@@ -19,7 +19,7 @@ proof fn handoff<T>(s:&Gate<T>,start:ThreadView,prior:ThreadView,
 
 fn locked_upgrade<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
-    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,contenders:usize)
     ->(out:(Tracked<Pool<Slot<T>>>,Option<Pair<T>>))
     requires linked(a,&roots),owns(&roots,weak),ready(lock,old(g),&roots),
         anchor_link(old(payload),&old(g).snapshot),
@@ -40,6 +40,8 @@ fn locked_upgrade<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tra
     let ghost acquired=vs@;
     let result=upgrade(a,Tracked(roots),Tracked(weak),Tracked(entry.borrow()),Tracked(payload),Tracked(&mut *vs));
     let ghost last=vs@;
+    busy::<T>(lock,Tracked(&mut *g),contenders);
+    assert(g.last==old(g).last+1+contenders);
     unlock::<T>(lock,Tracked(&mut *g),entry,Tracked(&mut *vs));
     assert(g.stored.is_some());
     proof {handoff(g,old(vs)@,published(old(g)),acquired,last,vs@);}

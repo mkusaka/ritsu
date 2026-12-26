@@ -10,7 +10,7 @@ proof fn compose<T>(a:&Pool<T>,b:&Pool<T>,c:&Pool<T>)
 }
 fn churn<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
-    Tracked(payload):Tracked<Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,limit:usize)
+    Tracked(payload):Tracked<Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,limit:usize,contenders:usize)
     ->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>,usize))
     requires linked(a,&roots),owns(&roots,weak),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),payload.n==2,roots.n==2,
@@ -39,7 +39,7 @@ fn churn<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut
         let ghost seen=vs@;
         let ghost previous=published(g);
         let (Tracked(after),Tracked(live),success)=excursion(a,lock,Tracked(&mut *g),Tracked(current),
-            Tracked(weak),Tracked(owners),Tracked(&mut *vs));
+            Tracked(weak),Tracked(owners),Tracked(&mut *vs),contenders);
         proof {
             compose(&roots,&prior,&after);
             compose(&payload,&before,&live);

@@ -2430,3 +2430,42 @@ first. A mutation that evaluates the payload retain first fails at
 the credit check. Rust Clippy, Ohm, all four weak tests under nextest
 and strict-provenance Tree Borrows Miri, and all twelve storage
 Loom tests passed.
+
+### B193. Detachment before unlock
+
+The slow destructor and both iRC11 clients now share the sequence
+that reads the count, conditionally detaches and releases the guard.
+The detached payload remains owned until after unlock, so reentrant
+destructors see a closed anchor. Substituting either constant count
+in the shared branch breaks a client, as does skipping unlock.
+All 73 cycle obligations, Clippy, Ohm, four weak nextest and strict
+Miri cases and twelve storage Loom cases passed. The gate still
+models the standard mutex contract.
+
+### B194. Contended upgrade handoff
+
+Each upgrade in the physical cycle can now encounter any finite
+number of competing acquisitions before unlock. The [busy path](../crates/verus-memory/irc11/strong_busy.rs)
+executes the gate witness on a fresh contender view for each loss,
+showing that no second permission escapes and every prior publication
+survives. The history length check rejects skipping contention.
+All 75 cycle obligations passed. Fair admission is still a premise.
+
+### B195. Final owner fast path
+
+The constructor now returns the physical owner pointer alongside
+the anchor. Both teardown paths use it to try the production unlocked
+decrement before taking the gate. With two credits even a stale higher
+snapshot cannot authorize a fast release. The losing credit supplies
+the locked debit. Allowing another owner breaks that guarantee.
+The 75 cycle obligations and the corresponding negative control passed.
+
+### B196. Observer creation through retirement
+
+Repeated downgrades now populate the actual retirement map in the
+physical cycle. Each successful CAS adds one share and its view.
+A finite service witness releases peers before the borrowed observer
+and permits arbitrary finite delays for its loan and final callback.
+Dropping a share from the map or selecting a missing callback share
+fails verification. The cycle passed 80 obligations. The witness
+does not establish scheduler fairness.

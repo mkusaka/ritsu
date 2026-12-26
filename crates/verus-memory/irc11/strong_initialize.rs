@@ -4,6 +4,7 @@
 include!("strong_retire.rs");
 verus! {
 struct Initial<T> {
+    owner:*mut Allocation<T>,
     anchor:*mut Allocation<Slot<T>>,
     lock:AtomicUsize,
     gate:Tracked<Gate<T>>,
@@ -17,6 +18,7 @@ spec fn initialized<T>(x:Initial<T>,value:T)->bool {
     &&& linked(x.anchor,&x.roots@) && owns(&x.roots@,&x.root@) && x.roots@.n==1
     &&& ready(&x.lock,&x.gate@,&x.roots@)
     &&& anchor_link(&x.payload@,&x.gate@.snapshot)
+    &&& x.gate@.snapshot.value().unwrap().0==x.owner
     &&& owns(&x.payload@,&x.active@) && x.payload@.n==2
     &&& x.payload@.credit.resource().value().value==value
     &&& x.view@@.contains(published(&x.gate@))
@@ -36,6 +38,6 @@ fn initialize<T>(value:T)->(out:Result<Initial<T>,T>)
     let tracked combined=view.join(other);
     let (lock,gate,view)=gate::<T>(permit,Tracked(combined));
     proof {ThreadView::contains_refl(view@@);}
-    Ok(Initial{anchor,lock,gate,roots,root,payload:Tracked(payload),active,view})
+    Ok(Initial{owner:p,anchor,lock,gate,roots,root,payload:Tracked(payload),active,view})
 }
 }

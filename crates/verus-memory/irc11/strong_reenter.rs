@@ -32,18 +32,19 @@ spec fn released<T>(x:(T,Tracked<Gate<T>>,Tracked<ViewSeen>,Ghost<ThreadView>),v
     &&& x.2@@.contains(x.3@) && x.2@@.contains(origin) && x.2@@.contains(prior)
     &&& forall|u:ThreadView| #[trigger] seen.contains(u) ==> x.2@@.contains(u)
 }
-fn reenter<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,
+fn reenter<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,
     Tracked(g):Tracked<Gate<T>>,Tracked(roots):Tracked<&Pool<Slot<T>>>,
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
     Tracked(payload):Tracked<Pool<T>>,Tracked(active):Tracked<Share<T>>,Tracked(caller):Tracked<ViewSeen>)
     ->(out:(T,Tracked<Gate<T>>,Tracked<ViewSeen>,Ghost<ThreadView>))
     requires linked(a,roots),owns(roots,root),owns(roots,weak),ready(lock,&g,roots),
         anchor_link(&payload,&g.snapshot),owns(&payload,&active),payload.n==2,
+        g.snapshot.value().unwrap().0==owner,
     ensures released(out,payload.credit.resource().value().value,lock,roots,published(&g),caller@,payload.seen),
 {
     let tracked mut state=g;
     let tracked mut view=caller;
-    let (p,rest,last)=clear(a,lock,Tracked(&mut state),Tracked(roots),Tracked(root),
+    let (p,rest,last)=clear(owner,a,lock,Tracked(&mut state),Tracked(roots),Tracked(root),
         Tracked(payload),Tracked(active),Tracked(&mut view));
     let ghost detached=view@;
     let ghost visible=published(&state);

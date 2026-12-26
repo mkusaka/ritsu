@@ -9,7 +9,7 @@ spec fn restored<T>(before:&Pool<T>,after:&Pool<T>)->bool {
 }
 fn excursion<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
-    Tracked(payload):Tracked<Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    Tracked(payload):Tracked<Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,contenders:usize)
     ->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>,bool))
     requires linked(a,&roots),owns(&roots,weak),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),payload.n==2,roots.n==2,
@@ -20,7 +20,7 @@ fn excursion<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<
 {
     let tracked mut live=payload;
     let (Tracked(current),pair)=locked_upgrade(a,lock,Tracked(&mut *g),Tracked(roots),
-        Tracked(weak),Tracked(&mut live),Tracked(&mut *vs));
+        Tracked(weak),Tracked(&mut live),Tracked(&mut *vs),contenders);
     let Some((root,p,owner))=pair else {return (Tracked(current),Tracked(live),false);};
     let ghost up=vs@;
     let ghost locked=published(g);

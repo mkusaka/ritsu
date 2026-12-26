@@ -35,11 +35,15 @@ fn drop_peer<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<
     let Tracked(rest)=release(p,Tracked(live),active,Tracked(&mut *vs),|_ignored:T| ()).unwrap_err();
     let ghost debited=vs@;
     let held=slot.borrow(Tracked(&entry)).as_ref().unwrap();
-    let count=locked_count(p,Tracked(&rest),Tracked(held.1.borrow()),Tracked(&mut *vs));
-    let removed=detach_last(slot.borrow_mut(Tracked(&mut entry)),count);
+    let ghost checked;
+    let removed=detach_then_unlock!(
+        verus_exec_expr!(locked_count(p,Tracked(&rest),Tracked(held.1.borrow()),Tracked(&mut *vs))),
+        verus_exec_expr!(slot.borrow_mut(Tracked(&mut entry))),
+        verus_exec_expr!({
+            proof {checked=vs@;}
+            unlock::<T>(lock,Tracked(&mut *g),Tracked(entry),Tracked(&mut *vs));
+        }));
     assert(removed.is_none());
-    let ghost checked=vs@;
-    unlock::<T>(lock,Tracked(&mut *g),Tracked(entry),Tracked(&mut *vs));
     proof {
         ThreadView::contains_trans(checked,debited,acquired);
         handoff(g,attempted,published(old(g)),acquired,checked,vs@);

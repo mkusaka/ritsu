@@ -33,6 +33,7 @@ fn acquire<T>(a:&AtomicUsize,Tracked(s):Tracked<&mut Gate<T>>,Tracked(vs):Tracke
     ->(out:Option<Tracked<Permit<T>>>)
     requires guarded(a,old(s)),
     ensures guarded(a,final(s)),final(s).stored.is_none(),final(s).snapshot==old(s).snapshot,
+        final(s).last==old(s).last+1,published(final(s)).contains(published(old(s))),
         final(vs)@.contains(old(vs)@),final(vs)@.contains(published(old(s))),
         match out {
             Some(entry)=>old(s).stored==Some(entry@),
@@ -62,6 +63,7 @@ fn unlock<T>(a:&AtomicUsize,Tracked(s):Tracked<&mut Gate<T>>,Tracked(cell):Track
     Tracked(vs):Tracked<&mut ViewSeen>)
     requires guarded(a,old(s)),old(s).stored.is_none(),old(s).snapshot.id()==cell.id(),
     ensures guarded(a,final(s)),final(s).stored==Some(cell),published(final(s)).contains(final(vs)@),
+        final(s).last==old(s).last+1,
         final(vs)@.contains(old(vs)@),
 {
     let tracked rel=ReleaseViewSeen::new();

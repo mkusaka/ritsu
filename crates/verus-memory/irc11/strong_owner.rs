@@ -6,10 +6,10 @@ fn finish_owner<T>(x:Initial<T>,Ghost(value):Ghost<T>)->(out:T)
     requires initialized(x,value),
     ensures out==value,
 {
-    let Initial{anchor,lock,gate,roots,root,payload,active,view}=x;
+    let Initial{owner,anchor,lock,gate,roots,root,payload,active,view}=x;
     let Tracked(mut gate)=gate;
     let Tracked(mut view)=view;
-    let (p,rest,last)=clear(anchor,&lock,Tracked(&mut gate),Tracked(roots.borrow()),Tracked(root.borrow()),
+    let (p,rest,last)=clear(owner,anchor,&lock,Tracked(&mut gate),Tracked(roots.borrow()),Tracked(root.borrow()),
         payload,active,Tracked(&mut view));
     let result=release(p,rest,last,Tracked(&mut view),|v:T|->(x:T) ensures x==v, {v}).unwrap();
     let ghost cell=roots@.credit.resource().value().value;

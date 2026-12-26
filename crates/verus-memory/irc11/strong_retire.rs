@@ -14,13 +14,14 @@ fn finish_gate<T>(lock:AtomicUsize,Tracked(g):Tracked<Gate<T>>)->(out:Tracked<Pe
     Tracked(g.stored.tracked_unwrap())
 }
 
-fn retire<T>(p:*mut Allocation<Slot<T>>,lock:AtomicUsize,Tracked(g):Tracked<Gate<T>>,
+fn retire<T>(owner:*mut Allocation<T>,p:*mut Allocation<Slot<T>>,lock:AtomicUsize,Tracked(g):Tracked<Gate<T>>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(root):Tracked<Share<Slot<T>>>,
     Tracked(payload):Tracked<Pool<T>>,Tracked(active):Tracked<Share<T>>,Tracked(caller):Tracked<ViewSeen>,
     Tracked(weak):Tracked<Map<nat,Share<Slot<T>>>>,Tracked(remote):Tracked<Map<nat,ViewSeen>>,
     count:usize,Ghost(schedule):Ghost<Suffix>,Ghost(i):Ghost<nat>)->(out:(T,Tracked<ViewSeen>,Ghost<ThreadView>))
     requires linked(p,&roots),owns(&roots,&root),ready(&lock,&g,&roots),
         anchor_link(&payload,&g.snapshot),owns(&payload,&active),payload.n==2,
+        g.snapshot.value().unwrap().0==owner,
         roots.n==count+1,count>0,weak.dom().contains(i),
         service(schedule),weak.dom()==(schedule.state)(0).live,weak.dom()==remote.dom(),
         weak.dom().len()==count,
@@ -31,7 +32,7 @@ fn retire<T>(p:*mut Allocation<Slot<T>>,lock:AtomicUsize,Tracked(g):Tracked<Gate
         forall|v:ThreadView| #[trigger] payload.seen.contains(v) ==> out.1@@.contains(v),
         forall|v:ThreadView| #[trigger] roots.seen.contains(v) ==> out.1@@.contains(v),
 {
-    let (result,closed,Tracked(mut view),callback)=reenter(p,&lock,Tracked(g),Tracked(&roots),Tracked(&root),
+    let (result,closed,Tracked(mut view),callback)=reenter(owner,p,&lock,Tracked(g),Tracked(&roots),Tracked(&root),
         Tracked(weak.tracked_borrow(i)),Tracked(payload),Tracked(active),Tracked(caller));
     let ghost detached=view@;
     let Tracked(rest)=release(p,Tracked(roots),Tracked(root),Tracked(&mut view),

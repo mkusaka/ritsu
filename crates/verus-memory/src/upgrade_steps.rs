@@ -12,3 +12,14 @@ macro_rules! upgrade_pair {
         }
     }};
 }
+
+// Preserve the detached credit through the unlock. Its destructor may
+// re-enter the same anchor via a Weak handle.
+macro_rules! detach_then_unlock {
+    ($count:expr, $slot:expr, $unlock:expr) => {{
+        let remaining = $count;
+        let detached = detach_last($slot, remaining);
+        $unlock;
+        detached
+    }};
+}
