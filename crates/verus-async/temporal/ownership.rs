@@ -119,6 +119,7 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,reserved:&mut bool,ticket:&mut Option<u128>
 }
 
 mod credits {
+include!("loans.rs");
 use super::{position,after_poll,removal,poll_step,next as step,handoff as service_action};
 include!("../../ritsu/proofs/notify.rs");
 

@@ -761,3 +761,18 @@ proving eventual reaper service remain open.
 - D. A queued drain marker survives interrupted submission. The strict
   test injects errors before and after entry. [Same-run comparisons](files.md)
   now include pooled native reads at depths eight and 32.
+
+### FIFO service and sparse execution
+
+- A. [Listener](../crates/verus-async/temporal/listener.rs) and
+  [Parker](../crates/verus-async/temporal/parker.rs) checks separate
+  notification from eventual repoll or timeout.
+- B. SC handle permissions now connect slab clone stacks to a physical
+  counter. The linear client covers stale counts and final release
+  by an owner distinct from the initial one.
+- C. [Sparse self-wake comparisons](../perf/sparse-pairs.csv) show lower
+  4096-slot scan costs. Capacity seven gets slightly slower. Forced
+  scans retain coverage when publication hints are stale.
+- D. Buffer return and actual wait-queue poll now refine FIFO service.
+  A missing pop fails the selected waiter's postcondition. Stable and
+  Ohm passed locally, along with 96 runtime Loom cases.

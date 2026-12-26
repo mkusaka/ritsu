@@ -34,3 +34,13 @@ if ! grep -Fq 'error: postcondition not satisfied' "$tmp/mutant.log" ||
     exit 1
 fi
 echo 'Verus rejected the missing Empty restoration at the take postcondition.'
+
+cp "$root/proofs/exclusive_slot.rs" "$tmp/proofs/"
+sed 's/{(EMPTY,FULL)}/{(FULL,FULL)}/' "$root/src/atomic_slot_steps.rs" >"$tmp/src/atomic_slot_steps.rs"
+if "$verus" "$tmp/proofs/exclusive_slot.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'final($this).wf()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a slot push that claims a full cell'

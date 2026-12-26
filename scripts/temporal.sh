@@ -74,3 +74,20 @@ echo "Rejected consuming a terminal data CQE without retiring the slot."
 "$verus" "${tla_args[@]}" "$root/temporal/drain.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/ownership.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/listener.rs"
+
+# Validate the same poll-to-pop edge with a missing allocation transfer.
+mkdir -p "$tmp/credits"
+cp "$root/temporal/"{service,ownership}.rs "$tmp/credits/"
+sed -i "s|../../ritsu/|$PWD/crates/ritsu/|g" "$tmp/credits/ownership.rs"
+sed -e "s|../../ritsu/|$PWD/crates/ritsu/|g" \
+    -e 's/(Some(storage::take(entries)),displaced)/(None,displaced)/' \
+    "$root/temporal/loans.rs" >"$tmp/credits/loans.rs"
+if "$verus" "${tla_args[@]}" "$tmp/credits/ownership.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.0.is_some()==!old(q)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a selected waiter that never receives the cached allocation'
+"$verus" "${tla_args[@]}" "$root/temporal/parker.rs"

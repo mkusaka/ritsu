@@ -245,3 +245,12 @@ The Tokio permit comparison in that run gave 50 / 51, 80 / 81 and
 The verified transfer cuts still apply. The reentrant wake test checks
 that no queued grant is available to a new caller. Contention, hardware
 variance and kernel latency require separate measurements.
+
+The [temporal loan client](../crates/verus-async/temporal/loans.rs)
+combines cleaning and FIFO release, then maps a selected waiter's actual
+poll to an entry pop. A live target eventually receives a buffer under
+continuing returns or forwarding and fair repoll. Removing the pop fails
+the selection postcondition. The theorem assumes serialized inventory
+updates, initialized storage, nonexhausted ticket IDs, cancellation of
+other waiters only, and a finite number of older tickets. A caller
+retaining the last buffer indefinitely can prevent progress.
