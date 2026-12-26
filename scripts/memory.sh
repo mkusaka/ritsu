@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_cut.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_admit.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -112,3 +112,21 @@ if "$IRC11_VERUS" --cfg early_reuse_control --verify-root --verify-function inte
     exit 1
 fi
 echo "iRC11 rejected reusing a worker with a pending ticket."
+
+model=crates/verus-memory/irc11/worker_capacity.rs
+if "$IRC11_VERUS" --cfg stale_full_control --verify-root --verify-function carry_reset "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'g[claim].end.contains(g[reset].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing the dequeue view on rearm."
+
+model=crates/verus-memory/irc11/worker_admit.rs
+if "$IRC11_VERUS" --cfg forgot_pop_control --verify-root --verify-function previous_clear "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(i>0 && b[i-1]==id)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected forgetting the previous ticket removal."

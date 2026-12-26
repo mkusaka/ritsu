@@ -492,3 +492,41 @@ reset under exclusive access and successful queue updates. It does not
 derive such a projection for arbitrary CPU executions. The negative
 control `--cfg early_reuse_control` allows reuse during quarantine and
 fails the gate invariant before the next queue operation.
+
+### Why a subsequent wake cannot see an obsolete full word
+
+Logical occupancy alone does not justify the unreachable Full branch.
+A notifier could read an older full word. The [capacity proof](../crates/verus-memory/irc11/worker_capacity.rs)
+checks the reverse synchronization edge. After popping the byte, the
+owner resets the gate with a release. The next successful wake acquires
+that reset. The initial FIFO load and subsequent failed CAS observations
+must then read a timestamp at least as recent as the dequeue.
+No later snapshot in the pre-append interval contains the selected
+byte. The remaining distinct byte values cannot fill all seven places.
+The shared send reply therefore permits success or closure.
+
+This result concerns rearming after a pop, assuming an initial latest
+FIFO entry, a reset following that pop, and no intervening append of
+this slot. The Loom test starts with seven occupied places and races
+the new claim against owner reset. A private mutation replacing
+`AcqRel` with `Release` on the gate claim reproduced `Full(0)`.
+The iRC11 control `--cfg stale_full_control` independently fails the
+reset visibility postcondition.
+
+### First publication and reused slots
+
+The [admission proof](../crates/verus-memory/irc11/worker_admit.rs)
+removes the explicit no-intervening-append premise. A slot owing an
+append cannot already be resident. Given any candidate read, the proof
+walks backwards through successful FIFO updates to its timestamp.
+Observing a removal of the same slot excludes preceding snapshots.
+Any other operation preserves absence in the backward direction.
+This handles fresh words, first use of a previously untouched slot,
+slot reuse, a remote wake and individual failed CAS observations.
+
+The initial empty word and the owner's program order after prior pops
+of that slot remain premises. For a remote notifier, the owner transfers
+that view through its gate reset. Ignoring an intervening pop in the
+backward proof fails the negative control `--cfg forgot_pop_control`.
+The runtime test keeps the word full, recycles every slot three times
+and invokes all earlier generations' wakers after each replacement.

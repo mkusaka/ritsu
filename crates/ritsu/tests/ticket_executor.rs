@@ -432,3 +432,38 @@ fn post_burst_singleton_rechecks_occupancy_and_quarantine() {
     ex.run();
     assert_eq!(ex.available(), N);
 }
+
+#[test]
+fn one_slot_can_recycle_at_a_full_word_behind_stale_signals() {
+    let mut ex = TicketExecutor::new();
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..CAPACITY {
+        let tx = tx.clone();
+        assert!(ex
+            .try_spawn(poll_fn(move |cx| {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Ready(())
+            }))
+            .is_ok());
+    }
+    let mut stale = Vec::new();
+    for _ in 0..CAPACITY * 3 {
+        assert!(ex.try_tick());
+        assert_eq!(ex.available(), 1);
+        stale.push(rx.recv().unwrap());
+        let tx = tx.clone();
+        assert!(ex
+            .try_spawn(poll_fn(move |cx| {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Ready(())
+            }))
+            .is_ok());
+        for w in &stale {
+            w.wake_by_ref();
+        }
+        assert_eq!(ex.available(), 0);
+    }
+    ex.run();
+    assert_eq!(rx.try_iter().count(), CAPACITY);
+    assert_eq!(ex.available(), CAPACITY);
+}

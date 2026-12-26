@@ -202,3 +202,27 @@ fn coalesced_wake_releases_writes_even_without_a_second_ticket() {
         assert!(!gate.retire());
     });
 }
+
+#[test]
+fn rearmed_wake_cannot_read_the_full_word_preceding_dequeue() {
+    loom::model(|| {
+        let fifo = Arc::new(tickets::Word::new());
+        let gate = Arc::new(Gate::new());
+        assert!(gate.claim());
+        for byte in 0..7 {
+            fifo.try_send(byte).unwrap();
+        }
+        let peer = gate.clone();
+        let target = fifo.clone();
+        // Only a claim after the owner reset can reach this send.
+        let wake = thread::spawn(move || peer.claim().then(|| target.try_send(0)));
+        assert_eq!(fifo.try_recv(), Ok(0));
+        gate.begin();
+        let posted = wake.join().unwrap().transpose().unwrap().is_some();
+        for byte in 1..7 {
+            assert_eq!(fifo.try_recv(), Ok(byte));
+        }
+        assert_eq!(fifo.try_recv().ok(), posted.then_some(0));
+        assert_eq!(gate.retire(), posted);
+    });
+}
