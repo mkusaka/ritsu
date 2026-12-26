@@ -4,8 +4,11 @@ Seeded stress and model tests for ritsu. They use only the public API and know
 nothing about the implementation. The crate is not published.
 
 ```sh
-cargo +stable test -p ritsu-stress
+cargo +stable test -p ritsu-stress --features test-clock
 ```
+
+The feature adds the suite `clock.rs`. Without it the clock of ritsu is left
+unchanged, which workspace builds rely on.
 
 Each test runs new cases for half a second. A failure or a hang prints the test,
 the seed and a command that replays it.
@@ -43,8 +46,14 @@ on the schedule as well, so repeat their seeds. They may still not fail again.
 | `sync.rs` | Locks, permits, signals, barriers, phasers and cells against sequential models |
 | `executors.rs` | `LocalExecutor` and `TicketExecutor` with aborts, late wakes and panics |
 | `runtime.rs` | Every `Runtime` constructor: results, destruction, capacity, fairness, shutdown |
+| `admission.rs` | Waiting spawns against plain ones, drops and shutdown |
+| `futures.rs` | Future sets, shared futures, streams, supervision, rate limits |
+| `clock.rs` | Timers and intervals under a test clock |
 | `storm.rs` | Channels and locks between worker threads with dropped operations |
 | `streams.rs` | Pipes, TCP, Unix sockets, timers, idle connections, driver restarts |
+| `net.rs` | Split streams, hand-polled readiness, datagrams, connection setup and end |
+| `http.rs` | HTTP and HTTPS requests with reuse, drops and pipelining |
+| `ws.rs` | WebSocket messages over TCP, Unix sockets and TLS |
 | `blocking.rs` | Blocking pools, cursor files, positional file drivers |
 | `reentrant.rs` | Wakers that use the object that wakes them, or panic |
 | `regressions.rs` | Fixed usability issues that no other suite covers |
@@ -61,13 +70,14 @@ future. Some polls run with an exhausted cooperative budget.
 
 ## Known issues
 
-There are none at the moment. Mark a new one as ignored, and name its row of the
-usability backlog in [docs/plan.md](../../docs/plan.md) or explain the mismatch
-with the documentation. Remove the attribute together with the fix.
+Known issues are ignored tests. Mark a new one that way, and name its row of the
+usability backlog in [docs/plan.md](../../docs/plan.md) or explain the bug or
+the mismatch with the documentation. Remove the attribute together with the fix.
 
 The two ignored fixtures in `harness.rs` fail on purpose and stay ignored.
 
 ## Changing task and spawn errors
 
 Only `src/adapter.rs` names the error types of tasks, spawns and blocking jobs.
-Update it when they change.
+Update it when they change. A new worker option needs one more entry in
+`CONSTRUCTORS` there. Every suite that starts workers then uses it.

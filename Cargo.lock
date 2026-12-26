@@ -754,7 +754,11 @@ dependencies = [
 name = "ritsu-stress"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "ritsu",
+ "ritsu-http",
+ "ritsu-tls",
+ "ritsu-ws",
 ]
 
 [[package]]

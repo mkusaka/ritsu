@@ -8,6 +8,14 @@ description = "Seeded stress and model tests for the public API of ritsu"
 [dependencies]
 ritsu = { path = "../ritsu" }
 
+# The end to end suites. Leave out optional features, because workspace builds
+# would enable them for the tests of those crates.
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+ritsu-http = { path = "../ritsu-http" }
+ritsu-tls = { path = "../ritsu-tls" }
+ritsu-ws = { path = "../ritsu-ws" }
+
 [features]
 # Kept apart, because workspace builds would otherwise enable it for every
 # crate that uses ritsu.
