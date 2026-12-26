@@ -28,15 +28,22 @@ macro_rules! sample {
                 .map(|$id| {
                     scope.spawn(move || {
                         let driver = LocalExecutor::new();
+                        let budget = std::env::var("RITSU_PROBE_BUDGET")
+                            .ok()
+                            .map(|s| s.parse::<u16>().unwrap())
+                            .unwrap_or(0);
                         let mut $times = Vec::<u128>::with_capacity(N);
                         ready.wait();
                         go.wait();
-                        driver.run_until(async {
-                            for _ in 0..N {
-                                let $start = Instant::now();
-                                $body
-                            }
-                        });
+                        driver.run_until_with_spin_budget(
+                            async {
+                                for _ in 0..N {
+                                    let $start = Instant::now();
+                                    $body
+                                }
+                            },
+                            budget,
+                        );
                         done.wait();
                         exit.wait();
                         $times
@@ -131,8 +138,12 @@ fn main() {
     use ritsu::sync;
     use tokio::sync as tokio_sync;
     println!("engine,case,round,workers,per_worker,elapsed_ns,p50_ns,p95_ns,p99_ns,p999_ns,max_ns,worst_worker_p99_ns,allocations,bytes");
+    let native_only = std::env::args().any(|a| a == "--native-only");
     for round in 0..=8 {
         for i in 0..3 {
+            if native_only && (i + round) % 3 != 0 {
+                continue;
+            }
             match (i + round) % 3 {
                 0 => suite!("ritsu", sync, arc, round),
                 1 => suite!("tokio", tokio_sync, tokio, round),

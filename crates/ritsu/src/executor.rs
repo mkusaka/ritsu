@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -24,6 +25,15 @@ macro_rules! turn_items {
 define_turn!(turn_items);
 include!("dispatch_steps.rs");
 dispatch_steps!(turn_items);
+include!("hint_steps.rs");
+hint_steps!(turn_items);
+include!("root_probe.rs");
+root_probe!(turn_items);
+impl Default for OwnerWait {
+    fn default() -> Self {
+        Self::Running
+    }
+}
 
 enum Dispatch {
     Root,
@@ -34,13 +44,14 @@ enum Dispatch {
 struct Ready {
     tasks: VecDeque<Arc<Signal>>,
     root: bool,
-    parked: bool,
+    mode: OwnerWait,
 }
 
 #[derive(Default)]
 struct Queue {
     ready: Mutex<Ready>,
     available: Condvar,
+    announced: AtomicBool,
 }
 
 impl Queue {
@@ -53,14 +64,18 @@ impl Queue {
     fn publish(&self, update: impl FnOnce(&mut Ready)) {
         let mut ready = self.ready.lock().unwrap();
         update(&mut ready);
-        let parked = ready.parked;
+        let (probing, parked) = announce(ready.mode);
+        if probing {
+            self.announced.store(true, Ordering::Relaxed);
+        }
         drop(ready);
         if parked {
             self.available.notify_one();
         }
     }
 
-    fn wait(&self) -> Dispatch {
+    fn wait(&self, budget: u16, misses: &mut u16) -> Dispatch {
+        let mut checked = false;
         let mut ready = self.ready.lock().unwrap();
         loop {
             let (turn, next) = next_turn(ready.root, &mut ready.tasks);
@@ -71,9 +86,33 @@ impl Queue {
                 }
                 Turn::Task => return Dispatch::Task(next.unwrap()),
                 Turn::Park => {
-                    ready.parked = true;
+                    if budget > 0 && !checked {
+                        checked = true;
+                        let mut left = spin_allowance(budget, *misses);
+                        if left > 0 {
+                            ready.mode = OwnerWait::Probing;
+                            self.announced.store(false, Ordering::Relaxed);
+                            drop(ready);
+                            while left > 0 {
+                                left = probe_again(
+                                    left,
+                                    false,
+                                    self.announced.load(Ordering::Relaxed),
+                                );
+                                if left > 0 {
+                                    std::hint::spin_loop();
+                                }
+                            }
+                            ready = self.ready.lock().unwrap();
+                            ready.mode = OwnerWait::Running;
+                        }
+                        if recheck(misses, ready.root, !matches!(ready.tasks.len(), 0)) {
+                            continue;
+                        }
+                    }
+                    ready.mode = OwnerWait::Parked;
                     ready = self.available.wait(ready).unwrap();
-                    ready.parked = false;
+                    ready.mode = OwnerWait::Running;
                 }
             }
         }
@@ -422,7 +461,20 @@ impl LocalExecutor {
     /// # Panics
     /// Panics if called recursively on the same executor.
     pub fn run_until<F: Future>(&self, future: F) -> F::Output {
+        self.run_until_with_spin_budget(future, 0)
+    }
+
+    /// Drive the root with bounded probing before a blocking wait.
+    /// A nonzero budget allows up to that many relaxed hint loads per idle
+    /// episode. Repeated misses disable probing until the next sample.
+    /// This trades CPU time for shorter cross-thread handoffs. Zero is
+    /// equivalent to [`Self::run_until`].
+    ///
+    /// # Panics
+    /// Panics if called recursively on the same executor.
+    pub fn run_until_with_spin_budget<F: Future>(&self, future: F, budget: u16) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
+        let mut misses = 0;
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -435,7 +487,7 @@ impl LocalExecutor {
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            match self.queue.wait() {
+            match self.queue.wait(budget, &mut misses) {
                 Dispatch::Task(signal) => self.dispatch(signal),
                 Dispatch::Root => {
                     if let Poll::Ready(value) =

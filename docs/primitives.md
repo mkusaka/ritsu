@@ -1438,3 +1438,45 @@ The four-CPU change is small relative to host noise. Serialized FIFO
 handoffs remain expensive on this short critical section. The reference
 locks have different admission policies. Evaluate group admission for
 adjacent readers while preserving the first queued writer's position.
+
+## Opt-in local handoff probing
+
+`LocalExecutor::run_until` retains immediate blocking. Dedicated workers
+can call `run_until_with_spin_budget(future, 128)` to allow up to 128
+relaxed hint loads in an idle episode before blocking. The probe releases
+the queue mutex. A publisher that sees probing sets the hint. One that
+sees a parked owner notifies the condition variable. Both the root and
+the ready task queue are rechecked under the mutex before sleeping.
+Thirty-two consecutive misses disable probing until the 16,384-step
+counter wraps. The backoff applies within one driver invocation.
+
+The [executable client](../crates/ritsu/proofs/root_probe.rs) verifies 39
+items with imports. Even arbitrary stale hint observations terminate
+within budget and cannot change root priority or remove a task ahead of
+a ready root. Ignoring task readiness fails the recheck postcondition.
+[Loom](../crates/ritsu/loom/tests/root_probe.rs) covers root and child
+publications and backed-off sleep. [Miri](../crates/ritsu/tests/root_probe.rs)
+executes repeated remote wakes with zero, one and 128 probes. The OS wait
+protocol, mutex exclusion and eventual scheduling remain assumptions.
+
+[Raw timings](../perf/root-wait.csv) and [process CPU](../perf/root-wait-cpu.csv)
+compare budgets zero and 128 in four paired runs with alternating order.
+Use [root_wait](../perf/src/bin/root_wait.rs) with arguments `handoff 128`
+or `sparse 128`. The [lock benchmark](../perf/src/bin/lock_contention.rs)
+takes `--native-only` and reads `RITSU_PROBE_BUDGET`. Host and affinity are
+as above. Wall times below are medians after discarding round zero.
+CPU medians include startup and warmup in each process, measured via
+the sum of user and system time from RUSAGE_CHILDREN.
+
+| Workload | CPU affinity | Per round ms, 0 → 128 | Process CPU ms, 0 → 128 |
+| --- | --- | ---: | ---: |
+| 8,192 remote handoffs | 0–3 | 147.133 → 2.735 | 522.945 → 86.025 |
+| 128 waits at 1 ms spacing | 0–3 | 144.984 → 142.831 | 33.105 → 28.145 |
+| 8,192 remote handoffs | 0 | 13.199 → 13.612 | 69.605 → 71.005 |
+| 128 waits at 1 ms spacing | 0 | 138.091 → 138.174 | 14.300 → 18.405 |
+
+Handoff timings are highly placement-dependent. On CPUs 0–3 the mixed
+lock benchmark used 1,394.700 → 1,336.475 ms of process CPU. Mutex p99
+improved from 62.089 to 52.254 µs while RwLock p99 increased from 63.621
+to 65.243 µs. Keep probing off by default, particularly for single-CPU
+or infrequently woken drivers.
