@@ -1162,3 +1162,51 @@ the releasing view and grants removal only at zero. A failed CAS returns
 the exact token and leaves the logical ledger unchanged. Weakening the
 production AcqRel debit to Release breaks the iRC11 proof. Initialization
 and this release cut still use separate input views for the two atomics.
+
+### B74. Arena retirement to physical node destruction
+
+The [slab suffix](../crates/verus-memory/irc11/slab_retire.rs)
+instantiates the verified arena cells with the exact typed Node pointer
+and an owned physical share. Given the exhausted group ledger and the
+winning release view, retirement expires the generation, drops the
+removed share, then drains the other physical owners under the same
+service condition used for Strong. This covers the final lease holder
+as well as earlier group owners paused after their logical decrement.
+The final view includes every group contribution and every outstanding
+physical owner's supplied view. Forgetting the remover's view fails the
+control. The receipt starts at logical zero and requires at least one
+physical owner beyond the arena.
+
+### B75. Last logical claim through arena and physical node retirement
+
+The same slab client now starts one CAS earlier with a live logical
+group and a selected physical holder. A miss preserves the group, arena
+cells, free list, pool, physical shares and monotone views for retry.
+A win passes the exact returned key and acquired view to arena removal.
+The physical drain then retires the original node under the service
+condition. Substituting the claimant's pre-CAS view fails verification.
+The theorem assumes one remaining logical group and a supplied
+valid schedule for the physical owners.
+
+### B76. Physical reservation before group acquisition
+
+The [claim client](../crates/verus-memory/irc11/slab_claim.rs)
+checks the retirement flag, loads and retains the physical allocation,
+then reads and attempts the logical increment through the new share.
+Successful acquisition returns both rights. A failed physical attempt
+leaves all groups untouched. A failed logical attempt keeps the acquired
+physical credit and returns no group. The control that discards this
+credit fails verification. The logical count stays bounded by physical
+ownership. The proof assumes an open admission token, the protected
+retirement flag and a fresh ghost group identifier.
+
+### B77. Immediate retirement without leases
+
+The same arena proof now covers retirement when the entry is the sole
+physical and logical owner. The production retirement flag closes
+before CAS. A miss returns the admission token and live pool to the
+retry loop without changing the arena cells. Success removes the stored
+share, proves the key expired and returns the original value through
+physical deallocation. The final view includes both logical and physical
+release contributions. Omitting the retirement flag update fails the
+control.

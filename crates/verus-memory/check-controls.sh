@@ -802,3 +802,53 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: logical node release must acquire prior views.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab_retire.rs
+    sed -i 's/let tracked mut view=remover;/let tracked mut view=ViewSeen::new();/' "$tmp/irc11/slab_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function remove_and_drain >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest.seen.contains(remover@))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: node removal publishes logical retirement to physical releases.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i -e '/let tracked mut view=\*views.tracked_borrow(me);/a\    let tracked original=view;' -e 's/Tracked(groups),Tracked(view),Tracked(rights)/Tracked(groups),Tracked(original),Tracked(rights)/' "$tmp/irc11/slab_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function final_claim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'remover@.contains(v)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: slab removal must use the post-CAS view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab_claim.rs
+    sed -i '/Some((fresh,result))/i\    if result.is_none() {return None;}' "$tmp/irc11/slab_claim.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_claim.rs" --verify-root --verify-function acquire >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'final(s).n==old(s).n' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: group retry keeps its already reserved physical credit.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let changed=retire_once(retired);/let changed=true;/' "$tmp/irc11/slab_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function unclaimed >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ensures *final(retired)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: admission must close before the retirement CAS.'
+fi
