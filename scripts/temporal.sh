@@ -302,3 +302,25 @@ if "$verus" "${tla_args[@]}" --cfg same_probe_control --verify-root --verify-fun
     exit 1
 fi
 echo 'Rejected billing a repeated worker snapshot as service.'
+
+"$verus" "${tla_args[@]}" "$root/temporal/tour.rs"
+if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-function advance_tour "$root/temporal/tour.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures turns(t)<turns(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a sparse worker scan that never advances.'
+
+# Single-observer cleanup must use the isolated adapter during an unwind.
+sed -e 's|include!("../../ritsu/src/primitives/finish_steps.rs");|include!("finish_steps.rs");|' \
+    -e 's|include!("\.\./|include!("'"$PWD/$root/"'|g' "$registration" >"$tmp/finish.rs"
+sed 's/if unwinding/if !unwinding/' crates/ritsu/src/primitives/finish_steps.rs >"$tmp/finish_steps.rs"
+if "$verus" "${tla_args[@]}" "$tmp/finish.rs" --verify-only-module observer \
+    --verify-function '*finish_one*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures if $u {$guard.ensures' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected invoking an unguarded observer during unwind.'
