@@ -36,3 +36,12 @@ if "$verus" "$tmp/proofs/channel.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected writer handoff without free capacity'
+cp crates/ritsu/proofs/versioned.rs "$tmp/proofs/"
+sed 's/next == u64::MAX, true/false, true/' crates/ritsu/src/primitives/version_steps.rs >"$tmp/src/primitives/version_steps.rs"
+if "$verus" "$tmp/proofs/versioned.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1 == ($c || out.0 == u64::MAX)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected an exhausted revision that remains open'

@@ -11,8 +11,10 @@ use std::{
 
 mod registration;
 mod signals;
+mod versioned;
 pub use registration::{AtomicWaker, WaitQueue};
 pub use signals::{Notified, Notify, Parker, Unparker};
+pub use versioned::{VersionListener, VersionedEvent};
 
 include!("permit_steps.rs");
 macro_rules! rust_items {
@@ -93,7 +95,6 @@ impl Event {
     }
 
     // Shared driver threads must still visit other listeners if a callback unwinds.
-    #[cfg(target_os = "linux")]
     pub(crate) fn notify_guarded(&self) -> usize {
         let batch = self.0.lock().unwrap().batch();
         let count = batch.len();

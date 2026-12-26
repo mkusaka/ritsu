@@ -68,3 +68,48 @@ fn broadcast_and_refresh_do_not_duplicate_or_destroy_a_waker() {
         assert!(batch.is_empty() && live.is_empty());
     });
 }
+
+include!("../../src/primitives/version_steps.rs");
+version_steps!(run);
+
+#[test]
+fn revision_or_close_between_check_and_registration_is_not_lost() {
+    for close in [false, true] {
+        loom::model(move || {
+            let state = Arc::new(Mutex::new((0, false)));
+            let map = Arc::new(Mutex::new(BTreeMap::new()));
+            let mut seen = 0;
+            assert_eq!(observe(0, false, &mut seen), None);
+            let shared = state.clone();
+            let queue = map.clone();
+            let publisher = thread::spawn(move || {
+                let mut guard = shared.lock().unwrap();
+                if close {
+                    guard.1 = true;
+                } else {
+                    let (revision, sealed, accepted) = advance(guard.0, guard.1);
+                    assert!(accepted);
+                    *guard = (revision, sealed);
+                }
+                drop(guard);
+                let mut batch = detach(&mut queue.lock().unwrap());
+                extract(&mut batch)
+            });
+            let mut next = 0;
+            let ticket = book(&mut map.lock().unwrap(), &mut next, 42);
+            let mut result = {
+                let guard = state.lock().unwrap();
+                observe(guard.0, guard.1, &mut seen)
+            };
+            let wake = publisher.join().unwrap();
+            if result.is_none() {
+                assert_eq!(wake, Some((ticket, 42)));
+                let guard = state.lock().unwrap();
+                result = observe(guard.0, guard.1, &mut seen);
+            }
+            assert_eq!(result, Some(if close { None } else { Some(1) }));
+            let remaining = withdraw(&mut map.lock().unwrap(), ticket);
+            assert_ne!(wake.is_some(), remaining.is_some());
+        });
+    }
+}

@@ -245,3 +245,21 @@ successful RMW history and the mapping of the actual Rust orders to the
 iRC11 update relation. Failed CAS attempts leave the modeled modification
 order unchanged. Correspondence to arbitrary Rust executions, compiler
 lowering, pointer validity and eventual delivery of drops remain open.
+
+## Weak-memory queue handoff
+
+The [iRC11 queue client](../crates/verus-memory/irc11/queue.rs) checks
+seven lemmas with the same verifier. For a contiguous sequence of
+successful RMWs in modification order, a release at the beginning
+propagates its view to an acquire at the end. This applies independently
+to the credit mask and the FIFO word. For a single cell, adjacent
+pointer exchanges transfer the exact pointer including provenance.
+The reuse lemma combines these edges with thread program order even
+when the allocator returns the same address. A mutation weakens credit
+reservation to Relaxed. The mask edge then fails its visibility check.
+This does not imply that every other synchronization path is insufficient.
+
+The client assumes valid per-location RMW histories, the pairing of
+the corresponding slots and program-order view inclusion. It does not
+derive those premises from queue loops or prove starvation freedom.
+The SC partition and pointer-permission proofs address separate obligations.

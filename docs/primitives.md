@@ -216,3 +216,41 @@ discarded each round zero, retaining 28 samples per engine. Pooled medians
 were 94.871 ms native and 96.622 ms for async-channel. Ranges overlapped
 at 39.082–179.814 and 24.704–205.095 ms respectively. The native median
 was higher in three individual runs. No stable advantage is established.
+
+## Versioned notifications (P1)
+
+Use `ritsu::primitives::VersionedEvent` when a consumer needs to detect
+changes since its last observation. Use a channel if every update matters.
+An event retains only the current revision. A new subscription starts
+caught up. Cloning a listener copies its own cursor. Producer clones share
+the event, and dropping the last producer closes it.
+
+```rust
+let event = ritsu::primitives::VersionedEvent::new();
+let mut cursor = event.subscribe();
+assert_eq!(event.notify(), Some(1));
+assert_eq!(event.notify(), Some(2));
+event.close();
+let ex = ritsu::LocalExecutor::new();
+assert_eq!(ex.run_until(cursor.changed()), Some(2));
+assert_eq!(ex.run_until(cursor.changed()), None);
+```
+
+The state mutex serializes publication and observation. A listener
+subscribes to the broadcast before its second check. Notifications racing
+the first check therefore change the revision, select the registration,
+or both. A cancelled pending future leaves its cursor unchanged. A late
+wake can cause a harmless recheck. Closure drains the newest unseen
+revision before returning None. Publishing u64::MAX closes atomically,
+preventing wraparound. Callbacks run outside both locks.
+
+The [Verus client](../crates/ritsu/proofs/versioned.rs) verifies the
+production publication and observation bodies and a coalescing trace
+through terminal drain. The [Loom model](../crates/ritsu/loom/tests/wait_map.rs)
+checks the two-lock registration race for both notification and closure.
+The [runtime tests](../crates/ritsu/tests/versioned.rs) exercise cancellation,
+callback reentry, concurrent publication and final publisher drop. The
+sync mutation check rejects publication of the maximum revision without
+closure. The observer map and revision state still require a joint
+unbounded concurrency refinement. Scheduling, Arc counts and callback
+completion remain trusted. No independent throughput comparison yet.
