@@ -143,7 +143,6 @@ proofs. The Linux parked-worker experiment stays in the test harness.
 | Bounded runtime shutdown and waiting forms of spawn_on | crates/ritsu/src/runtime.rs, src/runtime |
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
 | HTTP/1.1, TLS and WebSocket review fixes and integration | crates/ritsu-http, crates/ritsu-tls, crates/ritsu-ws |
-| Proofs of the returns and rescan handshakes, HTTP length kernels | crates/ritsu/proofs, docs/proof-coverage.md, docs/p0.md wording |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
 ## Implementation milestones
