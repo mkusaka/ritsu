@@ -14,6 +14,30 @@ mod bytes {
     {
         word_roundtrip(enc(b),b);
     }
+    pub closed spec fn planned(w:u64,id:u8)->u64 { send_bits(w,id) }
+
+    pub fn candidate(w:u64,id:u8)->(out:u64)
+        ensures out==planned(w,id),
+            (out==w)==(spec_u64_to_le_bytes(w)[7]>=7),
+            out!=w ==> rows(out)==rows(w).push(id),
+    {
+        let next=send_byte(w,id);
+        proof {header(w);}
+        if w>>56<7 {
+            let v=u64_to_le_bytes(w);
+            let b=[v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]];
+            proof {
+                assert(v@ =~= b@);
+                word_roundtrip(w,b);
+                assert(enc(b)==w);
+                identity(b);
+            }
+            let (put,_,_)=fifo_equivalence(b,id);
+            proof {identity(put); assert(rows(next)==rows(w).push(id)); assert(rows(next).len()==rows(w).len()+1);}
+        }
+        next
+    }
+
     // Bridge the actual send, receive and close bodies to the projection.
     fn changes(b:[u8;8],v:u8)->(out:(u64,u64,u64))
         requires valid(b),

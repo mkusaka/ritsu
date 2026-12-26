@@ -549,3 +549,18 @@ This excludes unlimited failures in a bounded history. It does not
 imply starvation freedom with unlimited competing writes. The failed
 CAS relation assumes the actual value returned by Rust and the owner
 view at the start of the retry interval.
+
+### Final offer and reply
+
+The [commit client](../crates/verus-memory/irc11/worker_commit.rs)
+checks the packed send body, comparison branch, refresh and response
+from either an initial observation or a finite losing prefix. An
+unchanged offer requires no CAS and returns Closed. A successful offer
+appends the original slot byte and its RMW acquires the notification
+view. The terminal event must use the same FIFO history as the earlier
+probes. A repeated numeric snapshot is allowed.
+
+The client takes the actual final CAS result and its iRC11 relation
+as input. It does not force eventual success or inspect a machine
+instruction. The negative control `--cfg misroute_control` changes the
+offered byte and fails the response contract.

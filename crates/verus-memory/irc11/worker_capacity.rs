@@ -214,6 +214,7 @@ macro_rules! reply {
             fn send_status($b:[u8;8],$id:u8)->(out:Result<(),SendError>)
                 requires $b[7]!=7,
                 ensures out.is_ok() || out==Err::<(),SendError>(SendError::Closed($id)),
+                    out.is_ok()==($b[7]<7),
             $body
         }
     };
@@ -224,6 +225,7 @@ verus! {
 fn reply_from_observation(w:u64,id:u8)->(out:Result<(),SendError>)
     requires spec_u64_to_le_bytes(w)[7]!=7,
     ensures out.is_ok() || out==Err::<(),SendError>(SendError::Closed(id)),
+        out.is_ok()==(spec_u64_to_le_bytes(w)[7]<7),
 {
     let b=vstd::bytes::u64_to_le_bytes(w);
     send_status([b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]],id)
