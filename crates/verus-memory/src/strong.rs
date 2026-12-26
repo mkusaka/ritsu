@@ -39,6 +39,11 @@ unsafe impl<T: Send + Sync> Send for Strong<T> {}
 unsafe impl<T: Send + Sync> Sync for Strong<T> {}
 
 impl<T> Strong<T> {
+    /// Momentary count of all physical credits. Concurrent owners may change it.
+    pub fn strong_count(&self) -> usize {
+        self.allocation().owners.load(Ordering::Acquire)
+    }
+
     pub fn new(value: T) -> Self {
         let allocation = Box::new(Allocation {
             owners: AtomicUsize::new(1),

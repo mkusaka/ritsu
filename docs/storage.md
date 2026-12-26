@@ -512,3 +512,33 @@ contract identifies the exact next byte from the accepted history. The
 reply functions distinguish full, temporarily empty and drained after
 close. The negative control checks for a retry after terminal drain.
 These are SC steps with the history invariant supplied at the CAS.
+
+### Optional weak ownership
+
+[StrongWithWeak](../crates/verus-memory/src/weak.rs) adds downgrade and
+upgrade without changing the layout of Strong. Ordinary Strong users
+still allocate once. A weak-capable owner allocates the payload and a
+separate shared anchor. Every owner retains both. A weak handle retains
+only the anchor. Its mutex protects the optional payload credit during
+upgrade and owner destruction. The last active owner clears that credit
+and unlocks before destroying the payload. This allows a payload's own
+destructor to try upgrading an embedded weak reference. No new unsafe
+code is needed. Weak reference cycles do not retain payloads. Strong
+cycles and forgotten owners still can.
+
+[The SC proof](../crates/verus-memory/proofs/weak.rs) checks both credit
+counts, the production detachment decision and a typed payload lifetime
+through arbitrary finite clone and upgrade counts. It verifies destruction
+before the last weak handle, then failed resurrection. The proof assumes
+the mutex order, valid owner borrows and non-overflowing counts. It does
+not verify the mutex implementation or the entire Rust allocator path.
+Loom races upgrade with the last release. Strict Miri tests exercise
+borrowed data, reentrant drop and panic during destruction.
+
+[Measurements](../perf/weak.csv) use the [upgrade comparison](../perf/src/bin/weak.rs).
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin weak`.
+Each of 12 alternating samples after warmup measures 16,384 attempts.
+A successful attempt drops the temporary owner before continuing.
+Median nanoseconds per live upgrade were 18.06 for StrongWithWeak and
+4.52 for std Arc. Expired attempts measured 4.33 and 0.81 respectively.
+Keep the weak-capable extension opt-in while evaluating faster designs.

@@ -8,6 +8,9 @@ mod strong {
     include!("../../src/strong.rs");
 }
 use strong::Strong;
+mod weak {
+    include!("../../src/weak.rs");
+}
 mod slab {
     include!("../../src/slab.rs");
 }
@@ -123,5 +126,35 @@ fn retirement_waits_for_last_member_of_the_last_group() {
         assert_ne!(next, key);
         assert!(slab.acquire(key).is_none());
         assert_eq!(*slab.acquire(next).unwrap(), 21);
+    });
+}
+
+#[test]
+fn weak_upgrade_and_last_release_never_resurrect() {
+    use sync::atomic::{AtomicUsize, Ordering};
+    struct Payload(Arc<AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 0);
+        }
+    }
+    loom::model(|| {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let owner = weak::StrongWithWeak::new(Payload(dropped.clone()));
+        let weak = owner.downgrade();
+        let other = weak.clone();
+        let reader = thread::spawn(move || {
+            if let Some(owner) = other.upgrade() {
+                let copy = owner.clone();
+                drop(owner);
+                assert_eq!(copy.0.load(Ordering::Relaxed), 0);
+            } else {
+                assert!(other.upgrade().is_none());
+            }
+        });
+        drop(owner);
+        reader.join().unwrap();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     });
 }

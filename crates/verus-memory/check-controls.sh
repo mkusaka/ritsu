@@ -258,3 +258,14 @@ if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function receive_st
     exit 1
 fi
 echo 'Negative control passed: a drained closed word is terminal.'
+
+# Two remaining credits include one active owner beside the anchor.
+sed -i 's/if remaining == 1/if remaining == 2/' "$tmp/src/weak_steps.rs"
+"$verus" crates/verus-memory/proofs/weak.rs
+if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures if $n==1' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a live owner prevents weak detachment.'

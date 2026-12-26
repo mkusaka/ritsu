@@ -22,6 +22,8 @@ pub use deque::{AdmissionDeque, Ring, StealDeque};
 pub use storage::{Arena, Key};
 mod strong;
 pub use strong::Strong;
+mod weak;
+pub use weak::{StrongWithWeak, Weak};
 mod slab;
 pub use slab::{ConcurrentSlab, Lease};
 
