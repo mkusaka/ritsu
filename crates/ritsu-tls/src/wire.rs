@@ -33,6 +33,10 @@ impl<R: AsyncRead> Receiver<R> {
         &self.io
     }
 
+    pub(crate) fn into_inner(self) -> R {
+        self.io
+    }
+
     /// Read once if there is no unprocessed input. Progress is recorded in
     /// the same poll in which the stream reports it.
     pub(crate) async fn fill(&mut self) -> io::Result<()> {
@@ -184,6 +188,23 @@ impl<W: AsyncWrite + 'static> Sender<W> {
             self.wakers.finish(side);
         }
         Poll::Ready(())
+    }
+
+    /// The writer, unless it is in use.
+    pub(crate) fn into_inner(self) -> Option<W> {
+        match self.slot {
+            Slot::Idle(io) => Some(io),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.slot, Slot::Idle(_))
+    }
+
+    /// The write direction has ended, so nothing more can be sent.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub(crate) fn failed(&self) -> bool {

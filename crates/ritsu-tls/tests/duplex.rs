@@ -19,6 +19,85 @@ async fn secure<S: Transport>(a: S, b: S) -> (TlsStream<S>, TlsStream<S>) {
         .unwrap()
 }
 
+/// One task that gives each direction 20 ms in turn.
+async fn alternate<S: Transport>(stream: &mut TlsStream<S>, data: &[u8]) -> io::Result<()> {
+    let slice = Duration::from_millis(20);
+    let mut sent = Transfer::new(data);
+    let mut received = vec![0; data.len()];
+    let mut arrived = Transfer::new(&mut received[..]);
+    while sent.position() < data.len() || arrived.position() < data.len() {
+        if let Ok(result) = timeout(slice, sent.write_all(stream)).await {
+            result?;
+        }
+        if let Ok(result) = timeout(slice, arrived.read_exact(stream)).await {
+            result?;
+        }
+    }
+    assert!(received == data);
+    stream.shutdown().await
+}
+
+/// Return every piece before reading the next one.
+async fn echo<S: Transport>(stream: &mut TlsStream<S>) -> io::Result<()> {
+    let mut piece = vec![0; 16 * 1024];
+    loop {
+        let count = stream.read(&mut piece).await?;
+        if count == 0 {
+            return Ok(());
+        }
+        stream.write_all(&piece[..count]).await?;
+    }
+}
+
+async fn alternate_with_echo<S: Transport>(a: S, b: S) {
+    let (mut client, mut server) = secure(a, b).await;
+    let data = pattern(8 << 20);
+    try_join(alternate(&mut client, &data), echo(&mut server))
+        .await
+        .unwrap();
+}
+
+#[test]
+fn alternating_with_an_echo_server_finishes() {
+    run(async {
+        let (a, b) = sockets().await;
+        alternate_with_echo(a, b).await;
+        let (a, b) = sockets().await;
+        alternate_with_echo(Unsplit(a), Unsplit(b)).await;
+    });
+}
+
+/// A server refuses a large body early and stops reading it.
+async fn refuse_early<S: Transport>(a: S, b: S) {
+    let (mut client, mut server) = secure(a, b).await;
+    let mut start = [0; 4];
+    let ask = async {
+        let body = pattern(32 << 20);
+        let sending = timeout(Duration::from_millis(50), client.write_all(&body)).await;
+        assert!(sending.is_err(), "the body fits into the socket buffers");
+        let mut answer = [0; 3];
+        client.read_exact(&mut answer).await?;
+        assert_eq!(&answer, b"413");
+        Ok(())
+    };
+    let refuse = async {
+        server.read_exact(&mut start).await?;
+        server.write_all(b"413").await?;
+        server.flush().await
+    };
+    try_join(ask, refuse).await.unwrap();
+}
+
+#[test]
+fn an_early_answer_is_readable_while_the_body_is_blocked() {
+    run(async {
+        let (a, b) = sockets().await;
+        refuse_early(a, b).await;
+        let (a, b) = sockets().await;
+        refuse_early(Unsplit(a), Unsplit(b)).await;
+    });
+}
+
 async fn sockets() -> (Stream, Stream) {
     let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let address = listener.local_addr().unwrap();
@@ -88,26 +167,9 @@ fn large_bodies_cross_between_four_tasks_on_several_workers() {
     run(runtime.spawn(test).ok().unwrap()).unwrap();
 }
 
-/// The way ritsu-http uploads a body while it receives the response.
+/// Neither peer waits for the other to finish.
 #[test]
-fn one_unsplit_user_can_alternate_between_dropped_operations() {
-    async fn alternate(stream: &mut TlsStream<Stream>, data: &[u8]) -> io::Result<()> {
-        let mut sent = Transfer::new(data);
-        let mut received = vec![0; data.len()];
-        let mut arrived = Transfer::new(&mut received[..]);
-        while sent.position() < data.len() || arrived.position() < data.len() {
-            let slice = Duration::from_micros(200);
-            if let Ok(result) = timeout(slice, sent.write_all(stream)).await {
-                result?;
-            }
-            if let Ok(result) = timeout(slice, arrived.read_exact(stream)).await {
-                result?;
-            }
-        }
-        stream.flush().await?;
-        assert!(received == data);
-        Ok(())
-    }
+fn two_alternating_peers_finish() {
     run(async {
         let (a, b) = sockets().await;
         let (mut client, mut server) = secure(a, b).await;
@@ -239,36 +301,81 @@ fn flush_and_close_write_reach_the_inner_stream() {
 }
 
 #[test]
-fn an_unsplit_stream_takes_turns() {
+fn an_unsplit_stream_is_full_duplex() {
+    // Its writes keep the contract that a dropped one has no effect.
+    let slow = Script {
+        unreported: false,
+        ..HOSTILE
+    };
     run(async {
-        for script in [SMOOTH, HOSTILE] {
+        for (script, length) in [(SMOOTH, 300_000), (slow, 10_000)] {
             let (a, b) = pipe(4096, script, script);
             let (mut client, mut server) = secure(Unsplit(a), Unsplit(b)).await;
-            let data = pattern(20_000);
+            let data = pattern(length);
+            try_join(swap(&mut client, &data), swap(&mut server, &data))
+                .await
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_waiting_read_does_not_hold_an_unsplit_stream() {
+    run(async {
+        let (a, b) = pipe(4096, SMOOTH, SMOOTH);
+        let (client, server) = secure(Unsplit(a), Unsplit(b)).await;
+        let (mut reader, mut writer) = client.into_split();
+        let (mut peer_reader, mut peer_writer) = server.into_split();
+        for _ in 0..3 {
+            let mut answer = [0; 2];
             let ask = async {
-                client.write_all(&data).await?;
-                let mut answer = vec![0; data.len()];
-                client.read_exact(&mut answer).await?;
-                assert!(answer == data);
-                // A dropped read must release the stream for the write.
-                let mut byte = [0];
-                let idle = timeout(Duration::from_millis(1), client.read(&mut byte));
-                assert!(idle.await.is_err());
-                client.write_all(b"last").await?;
-                client.close_write().await
+                // The read is already waiting.
+                yield_now().await;
+                writer.write_all(b"?").await?;
+                writer.flush().await
             };
             let reply = async {
-                let mut received = vec![0; data.len()];
-                server.read_exact(&mut received).await?;
-                server.write_all(&received).await?;
-                server.flush().await?;
-                server.read_exact(&mut received[..4]).await?;
-                assert_eq!(&received[..4], b"last");
-                assert_eq!(server.read(&mut received).await?, 0);
-                Ok(())
+                peer_reader.read_exact(&mut [0]).await?;
+                peer_writer.write_all(b"ok").await?;
+                peer_writer.flush().await
             };
-            try_join(ask, reply).await.unwrap();
+            try_join(reader.read_exact(&mut answer), try_join(ask, reply))
+                .await
+                .unwrap();
+            assert_eq!(&answer, b"ok");
+            // A dropped wait leaves no trace.
+            assert!(timeout(Duration::from_millis(3), reader.read(&mut answer))
+                .await
+                .is_err());
         }
+    });
+}
+
+/// The inner TLS stream keeps records back that the pipe did not take.
+#[test]
+fn flush_and_shutdown_reach_the_end_of_nested_buffers() {
+    run(async {
+        let (a, b) = pipe(4096, SMOOTH, SMOOTH);
+        let (a, b) = secure(a, b).await;
+        let (mut client, mut server) = secure(a, b).await;
+        let data = pattern(30_000);
+        let mut received = vec![0; data.len()];
+        let send = async {
+            client.write_all(&data).await?;
+            // Nothing polls the client after this.
+            client.flush().await
+        };
+        try_join(send, server.read_exact(&mut received))
+            .await
+            .unwrap();
+        assert!(received == data);
+        let send = async {
+            client.write_all(&data).await?;
+            client.shutdown().await
+        };
+        try_join(send, receive(server.split().0, &data))
+            .await
+            .unwrap();
     });
 }
 

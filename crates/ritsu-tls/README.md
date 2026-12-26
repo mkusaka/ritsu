@@ -72,7 +72,7 @@ own `CryptoProvider`.
 - Encrypted records are sent by an operation stored in the stream. Dropping any
   future leaves it there, and the next call resumes it. Records are never torn,
   repeated or reordered. This holds even if the inner write suspends after
-  unreported progress. It costs one allocation per batch of records.
+  unreported progress, except for `Unsplit`. It costs one allocation per batch.
 - A dropped read loses no plaintext. The inner read must not consume bytes and
   then suspend. The streams in `ritsu::io` satisfy this.
 - At most one batch of about 64 KiB is pending. The next write waits for it.
@@ -82,10 +82,15 @@ own `CryptoProvider`.
 A write does not wait for a slow peer. The rest of its records is sent by the
 next write, read, flush or shutdown. Call `flush` before waiting for something
 else, and `shutdown` before dropping the stream. Otherwise the end of the last
-write can be lost.
+write can be lost. A send that fails is reported by that write and by every later
+one. Reads first return what has already arrived, then fail as well.
+
+After `shutdown`, read until the end before dropping a TCP stream. Closing a socket
+with unread input resets the connection, and TLS 1.3 session tickets count as input.
+The peer can then lose the end of the data.
 
 `shutdown` sends `close_notify`. `close_write` also closes the write direction of
-the inner stream.
+the inner stream. `into_inner` returns the inner directions after TLS has ended.
 
 ## Full duplex
 
@@ -97,8 +102,15 @@ direction. Call `shutdown` or `close_write` first.
 
 This needs the two directions of the inner stream, which the `Transport` trait
 provides. Ritsu's sockets, `TlsStream` itself and any pair of a reader and a writer
-implement it. Wrap other streams in `Unsplit`. A read then waits until pending
-records are sent, and its halves must not be used concurrently.
+implement it. Wrap other streams in `Unsplit`. Its directions take turns, so data
+can arrive up to 64 ms late while both are blocked. It drops pending writes, which
+must have written nothing, as `AsyncWrite` requires.
+
+## Known issue
+
+With debug assertions, rustls 0.23.49 panics if a read after `shutdown` receives an
+invalid record. It asserts that no alert follows `close_notify`. Release builds
+return `InvalidData`.
 
 ## HTTPS
 

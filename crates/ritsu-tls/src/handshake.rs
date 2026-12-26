@@ -1,12 +1,12 @@
 use crate::{
-    stream::{handshake, tls_error, TlsStream},
+    stream::{handshake, oversized, tls_error, TlsStream},
     transport::Transport,
     wire::{Receiver, Sender, Side, Task},
 };
 use ritsu::io::AsyncWrite;
 use rustls::{
     pki_types::ServerName,
-    server::{Accepted, AcceptedAlert, ClientHello},
+    server::{Accepted, ClientHello},
     ClientConfig, ClientConnection, ServerConfig,
 };
 use std::{future::poll_fn, io, sync::Arc};
@@ -54,9 +54,8 @@ impl Acceptor {
         Self { config }
     }
 
-    /// Complete a server handshake, including its session tickets. Tickets
-    /// take a few hundred bytes. If the stream buffers less than that, this
-    /// waits until the client reads.
+    /// Complete a server handshake. This does not wait until the client has
+    /// taken its session tickets.
     ///
     /// Errors, alerts, timeouts and cancellation behave as in
     /// [`Connector::connect`]. A configuration that accepts early data is
@@ -64,9 +63,8 @@ impl Acceptor {
     /// interface.
     pub async fn accept<S: Transport>(&self, stream: S) -> io::Result<TlsStream<S>> {
         refuse_early_data(&self.config)?;
-        let conn = rustls::ServerConnection::new(self.config.clone()).map_err(tls_error)?;
-        let (reader, writer) = stream.into_halves();
-        handshake(Receiver::new(reader), Sender::new(writer), conn.into()).await
+        let accepting = Accepting::read(stream).await?;
+        accepting.accept(self.config.clone()).await
     }
 }
 
@@ -99,7 +97,13 @@ impl<S: Transport> Accepting<S> {
         let mut acceptor = rustls::server::Acceptor::default();
         loop {
             receiver.fill().await?;
-            let count = acceptor.read_tls(&mut receiver.input())?;
+            let Ok(count) = acceptor.read_tls(&mut receiver.input()) else {
+                // The buffer is full without a complete message. rustls has no
+                // alert for this, but nothing is encrypted yet.
+                const DECODE_ERROR: [u8; 7] = [21, 3, 3, 0, 2, 2, 50];
+                sender.buffer.extend(DECODE_ERROR);
+                return Err(reject(&mut sender, oversized()).await);
+            };
             receiver.consume(count);
             match acceptor.accept() {
                 Ok(Some(accepted)) => {
@@ -116,7 +120,11 @@ impl<S: Transport> Accepting<S> {
                     ))
                 }
                 Ok(None) => (),
-                Err(rejection) => return Err(reject(&mut sender, rejection).await),
+                Err((error, mut alert)) => {
+                    // Writing to a vector cannot fail.
+                    let _ = alert.write_all(&mut sender.buffer);
+                    return Err(reject(&mut sender, error).await);
+                }
             }
         }
     }
@@ -132,18 +140,19 @@ impl<S: Transport> Accepting<S> {
         refuse_early_data(&config)?;
         match self.accepted.into_connection(config) {
             Ok(conn) => handshake(self.receiver, self.sender, conn.into()).await,
-            Err(rejection) => Err(reject(&mut self.sender, rejection).await),
+            Err((error, mut alert)) => {
+                let _ = alert.write_all(&mut self.sender.buffer);
+                Err(reject(&mut self.sender, error).await)
+            }
         }
     }
 }
 
-/// Send the alert. The handshake error matters more than a failure to do so.
+/// Send the queued alert. The error matters more than a failure to do so.
 async fn reject<W: AsyncWrite + 'static>(
     sender: &mut Sender<W>,
-    (error, mut alert): (rustls::Error, AcceptedAlert),
+    error: rustls::Error,
 ) -> io::Error {
-    // Writing to a vector cannot fail.
-    let _ = alert.write_all(&mut sender.buffer);
     sender.start(Task::Records);
     let _ = poll_fn(|cx| sender.poll_flush(cx, Side::Write)).await;
     tls_error(error)

@@ -5,6 +5,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(all(
+    any(feature = "webpki-roots", feature = "platform-verifier"),
+    not(any(feature = "aws-lc-rs", feature = "ring"))
+))]
+compile_error!("webpki-roots and platform-verifier need the feature aws-lc-rs or ring");
+
 pub use rustls;
 
 #[cfg(any(feature = "aws-lc-rs", feature = "ring"))]

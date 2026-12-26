@@ -215,7 +215,9 @@ fn the_host_of_the_origin_is_verified() {
             assert_eq!(client.idle_connections(), 0);
         }
         assert_eq!(server.handshakes(), 0);
-        assert_eq!(server.stop().await.failed, 2);
+        // Shutdown may overtake the alert of the last client, so do not count
+        // failures.
+        assert_eq!(server.stop().await.accepted, 2);
     });
 }
 

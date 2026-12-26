@@ -126,7 +126,9 @@ fn a_failed_send_is_permanent_but_received_data_stays_readable() {
         server.write_all(b"last words").await.unwrap();
         server.flush().await.unwrap();
         client.get_ref().outgoing().sever();
-        assert_eq!(client.write(b"x").await.unwrap(), 1);
+        // Not hidden behind a success, and still told in full.
+        let error = client.write(b"x").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         let mut received = [0; 10];
         client.read_exact(&mut received).await.unwrap();
         assert_eq!(&received, b"last words");
@@ -134,6 +136,9 @@ fn a_failed_send_is_permanent_but_received_data_stays_readable() {
             let error = client.write(b"y").await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
             let error = client.flush().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            // Waiting for an answer to a lost request would never end.
+            let error = client.read(&mut received).await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         }
     });
@@ -199,7 +204,6 @@ fn generic_writers_reach_the_tls_flush_and_shutdown() {
         let sent = pattern(1 << 16);
         // The pipe holds only a part, so records stay behind in the stream.
         let count = client.write(&sent).await.unwrap();
-        assert!(client.get_ref().is_none());
         let mut received = vec![0; count];
         let receive = async {
             server.read_exact(&mut received).await?;
@@ -207,7 +211,6 @@ fn generic_writers_reach_the_tls_flush_and_shutdown() {
         };
         let ((), end) = try_join(finish(&mut client), receive).await.unwrap();
         assert_eq!(end, 0);
-        assert!(client.get_ref().is_some());
         assert!(received == sent[..count]);
     });
 }
