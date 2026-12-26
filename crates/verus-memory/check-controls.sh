@@ -96,3 +96,15 @@ if "$verus" "$tmp/proofs/index_lifetime.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: the last slot credit must be restored.'
+
+# A load leaves stale pointer state in a cell the mask already marks free.
+cp crates/verus-memory/proofs/index_lifetime.rs "$tmp/proofs/"
+sed -i 's/let p=q.cells\[id as usize\].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/let p=q.cells[id as usize].load(Tracked(\&cell));/' "$tmp/proofs/index_history.rs"
+"$verus" crates/verus-memory/proofs/index_history.rs
+if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function extract >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'correct_cell(q,r,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: every released slot must be empty.'

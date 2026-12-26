@@ -336,3 +336,22 @@ the capacity assertion. This witness starts from an empty queue, uses one
 nonzero-sized value and permits a single intervening close. It uses vstd
 raw allocation and atomics. General concurrent histories, allocator parity
 with Box, and a weak-memory composition remain open.
+
+### Multi-slot ownership and draining
+
+[Inductive SC histories](../crates/verus-memory/proofs/index_history.rs)
+extend the single-slot witness to a pool of seven atomic pointer cells.
+At each quiescent boundary the mask, ticket word, pointer permissions
+and a linear map of initialized payload permissions agree. Insertion
+either extends the ordered ticket sequence or returns the same permission.
+Extraction removes exactly the selected permission, clears the cell and
+releases its credit. A mutant that loads the pointer without clearing
+it violates the cell invariant.
+
+The drain proof closes the pool and uses the remaining length as its
+termination measure. It returns every outstanding permission in original
+FIFO order, including pinned work, and leaves the ownership map empty.
+These contracts compose over arbitrary finite sequences of operations.
+They assume exclusive use of the pool permissions for each full operation.
+Overlapping operations, Rust Box allocator contracts, panic unwinding and
+AcqRel refinement require additional evidence.

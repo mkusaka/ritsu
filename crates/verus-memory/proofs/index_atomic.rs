@@ -15,6 +15,16 @@ proof fn injective(a:[u8;8], b:[u8;8])
     assert(a =~= b);
 }
 
+spec fn matched(b:[u8;8],after:[u8;8],id:u8,steal:bool)->bool {
+    &&& closed(after)==closed(b)
+    &&& if steal {
+        exists|i:usize| #[trigger] chosen(b,i) && b[i as int]==id
+            && contents(after)==contents(b).remove(i as int)
+    } else {
+        len(b)>0 && raw_id(b[0])==id && contents(after)==contents(b).remove(0)
+    }
+}
+
 fn claim_attempt(
     cell:&PAtomicU64, Tracked(perm):Tracked<&mut PermissionU64>,
     seen:[u8;8], steal:bool, Ghost(now):Ghost<[u8;8]>,
@@ -31,7 +41,7 @@ fn claim_attempt(
             Ok(Some(id)) => seen==now && id<7 && slots[id]==Phase::Published
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots.insert(id,Phase::Claimed))
-                    && len(after)+1==len(now),
+                    && matched(now,after,id,steal) && len(after)+1==len(now),
         },
 {
     let (after,result)=if steal {thief(seen)} else {owner(seen)};
@@ -69,6 +79,7 @@ fn claim_attempt(
             assert(encoded(after)==perm.value());
             assert(live_word(bits,after,slots.insert(id,Phase::Claimed)));
             assert(len(after)+1==len(now));
+            assert(matched(now,after,id,steal));
         }
     }
     outcome
@@ -98,6 +109,7 @@ fn publish_attempt(
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots.insert(id,Phase::Published))
                     && !closed(after) && (local || !blocked(after))
+                    && contents(after)==contents(now).push(if local {(id+128) as u8} else {id})
                     && len(after)==len(now)+1,
         },
 {
@@ -180,7 +192,7 @@ fn reserve_attempt(
             Err(actual) => actual==old(perm).value() && actual!=seen
                 && final(perm).value()==actual,
             Ok(None) => seen==0 && final(perm).value()==old(perm).value(),
-            Ok(Some(id)) => seen==old(perm).value() && id<7 && slots[id]==Phase::Free
+            Ok(Some(id)) => seen!=0 && seen==old(perm).value() && id<7 && slots[id]==Phase::Free
                 && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
         },
 {

@@ -49,6 +49,7 @@ fn publish_index(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(slots):Gh
     requires live_word(bits,b,slots), id<7, slots[id] == Phase::Initialized,
     ensures out.1 == !closed(b),
         out.1 ==> len(out.0)==len(b)+1,
+        out.1 ==> contents(out.0)==contents(b).push(if local {(id+128) as u8} else {id}),
         out.1 ==> !closed(out.0) && (local || !blocked(out.0)),
         out.1 ==> live_word(bits,out.0,slots.insert(id,Phase::Published)),
         !out.1 ==> out.0 == b && live_word(bits,b,slots.insert(id,Phase::Returned)),
