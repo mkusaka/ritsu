@@ -1,8 +1,6 @@
-//! A zero-capacity FIFO channel. A match commits both operations under
-//! the same lock, even if the waiting peer has not yet been polled again.
-//! Dropping an unmatched future withdraws it. Dropping a matched receive
-//! discards its private delivery without changing the sender's success.
-use super::{RecvError, SendError, TryRecvError, TrySendError};
+//! A FIFO channel without a buffer. The value stays with the sender until a
+//! receive returns it, so neither side can lose it by being cancelled.
+use super::{fair::FairQueue, RecvError, SendError, TryRecvError};
 use crate::primitives::{retire_committed, wake_committed};
 use std::{
     collections::BTreeMap,
@@ -28,10 +26,11 @@ rendezvous_steps!(run);
 struct State<T> {
     closed: bool,
     next: u128,
-    readers: BTreeMap<u128, Waker>,
+    readers: FairQueue,
+    // Every offer belongs to a pending send, which also has a waker here
+    // until the offer is taken or the channel closes.
     writers: BTreeMap<u128, Waker>,
     offers: BTreeMap<u128, T>,
-    delivered: BTreeMap<u128, T>,
 }
 struct Endpoint<T>(Arc<Mutex<State<T>>>);
 
@@ -42,9 +41,8 @@ impl<T> Endpoint<T> {
             return false;
         }
         state.closed = true;
-        // Leave unmatched offers available for send errors. Deliveries
-        // committed before close are still owned by the matched receiver.
-        let readers = detach(&mut state.readers);
+        // Leave unmatched offers available for send errors.
+        let readers = state.readers.batch();
         let writers = detach(&mut state.writers);
         drop(state);
         super::close_observers(readers.into_values().chain(writers.into_values()), guarded);
@@ -68,8 +66,8 @@ macro_rules! endpoint {
             }
         }
         impl<T> $name<T> {
-            /// Reject further operations and fail those still unmatched. Pairs already
-            /// matched complete normally. Returns true only for the call that closed the
+            /// Reject further operations and fail those still unmatched. A send whose
+            /// value was already taken still succeeds. Returns true only for the call that closed the
             /// channel.
             pub fn close(&self) -> bool {
                 self.0.close(false)
@@ -91,8 +89,8 @@ endpoint!(Receiver);
 /// use ritsu::{channel::rendezvous, future, LocalExecutor};
 ///
 /// let (tx, rx) = rendezvous::channel();
-/// // Nobody is waiting yet.
-/// assert!(tx.try_send(0).unwrap_err().is_full());
+/// // Nobody is sending yet.
+/// assert!(rx.try_recv().is_err());
 /// LocalExecutor::new().run_until(async {
 ///     let (sent, received) = future::join(tx.send(7), rx.recv()).await;
 ///     assert_eq!((sent, received), (Ok(()), Ok(7)));
@@ -102,10 +100,9 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let state = Arc::new(Mutex::new(State {
         closed: false,
         next: 0,
-        readers: BTreeMap::new(),
+        readers: FairQueue::default(),
         writers: BTreeMap::new(),
         offers: BTreeMap::new(),
-        delivered: BTreeMap::new(),
     }));
     (
         Sender(Arc::new(Endpoint(state.clone()))),
@@ -113,85 +110,81 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     )
 }
 
-struct Registration<'a, T> {
+struct Offer<'a, T> {
     channel: &'a Mutex<State<T>>,
     ticket: Option<u128>,
-    sending: bool,
 }
-impl<T> Drop for Registration<'_, T> {
+impl<T> Drop for Offer<'_, T> {
     fn drop(&mut self) {
         let Some(id) = self.ticket else { return };
         let mut state = self.channel.lock().unwrap();
-        let retired = if self.sending {
-            (
-                withdraw(&mut state.writers, id),
-                withdraw(&mut state.offers, id),
-            )
+        let observer = withdraw(&mut state.writers, id);
+        let value = withdraw(&mut state.offers, id);
+        drop(state);
+        crate::primitives::retire_observer(observer);
+        drop(value);
+    }
+}
+
+struct Request<'a, T> {
+    channel: &'a Mutex<State<T>>,
+    ticket: Option<u128>,
+}
+impl<T> Drop for Request<'_, T> {
+    fn drop(&mut self) {
+        if self.ticket.is_none() {
+            return;
+        }
+        let mut state = self.channel.lock().unwrap();
+        // A selected receiver has taken nothing yet. Another one must look.
+        let (observer, selected) = state.readers.abandon(&mut self.ticket);
+        let next = if selected && !state.offers.is_empty() {
+            state.readers.select()
         } else {
-            (
-                withdraw(&mut state.readers, id),
-                withdraw(&mut state.delivered, id),
-            )
+            None
         };
         drop(state);
-        crate::primitives::retire_observer(retired.0);
-        drop(retired.1);
+        crate::primitives::retire_observer(observer);
+        if let Some(next) = next {
+            crate::primitives::wake_selected(next);
+        }
     }
 }
 
 impl<T> Sender<T> {
-    /// Hand the value to a receiver that is already waiting. Otherwise return it
-    /// as [`TrySendError::Full`].
+    /// Offer the value and wait until a receiver takes it. Fails with the value
+    /// if the channel closes first.
     ///
-    /// Success means a waiting receiver was matched. The value is dropped if that
-    /// receive is cancelled before its next poll.
-    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-        let mut state = self.0 .0.lock().unwrap();
-        if state.closed {
-            return Err(TrySendError::Closed(value));
-        }
-        let State {
-            readers, delivered, ..
-        } = &mut *state;
-        let observer = deliver(readers, delivered, value).map_err(TrySendError::Full)?;
-        drop(state);
-        wake_committed(observer);
-        Ok(())
-    }
-    /// Wait for a receiver and hand over the value. Fails with the value if the
-    /// channel closes before a match.
-    ///
-    /// Dropping an unmatched send discards the value. Dropping a send after a
-    /// receiver took the value does not retract it. Success does not guarantee
-    /// that the receive was observed, because it can still be cancelled.
+    /// Success means that a receive returned the value. Dropping the future
+    /// withdraws the offer and drops the value, unless a receiver already took
+    /// it. There is no nonblocking send, because it could not know whether the
+    /// value will be taken.
     pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
-        let mut wait = Registration {
+        let mut offer = Offer {
             channel: &self.0 .0,
             ticket: None,
-            sending: true,
         };
         let mut value = Some(value);
         poll_fn(|cx| {
             let wake = cx.waker().clone();
-            let mut state = wait.channel.lock().unwrap();
+            let mut state = offer.channel.lock().unwrap();
             let State {
                 closed,
                 readers,
-                delivered,
                 writers,
                 offers,
                 next,
             } = &mut *state;
-            if let Some(id) = wait.ticket {
+            if let Some(id) = offer.ticket {
                 if !offers.contains_key(&id) {
-                    wait.ticket = None;
+                    offer.ticket = None;
                     drop(state);
                     retire_committed(Some(wake));
                     return Poll::Ready(Ok(()));
                 }
                 if *closed {
-                    wait.ticket = None;
+                    offer.ticket = None;
                     let value = withdraw(offers, id).unwrap();
                     drop(state);
                     retire_committed(Some(wake));
@@ -208,31 +201,32 @@ impl<T> Sender<T> {
                 retire_committed(Some(wake));
                 return Poll::Ready(Err(SendError(value)));
             }
-            match deliver(readers, delivered, value) {
-                Ok(observer) => {
-                    drop(state);
-                    wake_committed(observer);
-                    retire_committed(Some(wake));
-                    Poll::Ready(Ok(()))
-                }
-                Err(value) => {
-                    let id = book(writers, next, wake);
-                    wait.ticket = Some(id);
-                    deposit(offers, id, value);
-                    Poll::Pending
-                }
+            let id = book(writers, next, wake);
+            offer.ticket = Some(id);
+            deposit(offers, id, value);
+            let reader = readers.select();
+            drop(state);
+            if let Some(reader) = reader {
+                wake_committed(reader);
             }
+            Poll::Pending
         })
         .await
     }
 }
 
 impl<T> Receiver<T> {
-    /// Take a value from a sender that is already waiting.
+    /// Take the value of the oldest waiting sender without waiting.
+    ///
+    /// This can overtake a pending [`Receiver::recv`] once. After that a value
+    /// is set aside for it and this reports `Empty`.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let mut state = self.0 .0.lock().unwrap();
         if state.closed {
             return Err(TryRecvError::Closed);
+        }
+        if state.readers.unreserved(state.offers.len()) == 0 {
+            return Err(TryRecvError::Empty);
         }
         let State {
             writers, offers, ..
@@ -242,63 +236,47 @@ impl<T> Receiver<T> {
         wake_committed(observer);
         Ok(value)
     }
-    /// Wait for a sender and take its value. Fails if the channel closes before a
-    /// match.
+    /// Wait for a sender and take its value. Fails if the channel closes first.
     ///
-    /// **Not cancellation safe.** Once matched, the value belongs to this future
-    /// and the sender has succeeded. Dropping the future before its next poll
-    /// drops the value. Avoid racing it against a timeout unless losing a value
-    /// is acceptable.
+    /// Dropping the future before it completes takes nothing. The value stays
+    /// with its sender for the next receiver.
     pub async fn recv(&self) -> Result<T, RecvError> {
         crate::coop::checkpoint().await;
-        let mut wait = Registration {
+        let mut request = Request {
             channel: &self.0 .0,
             ticket: None,
-            sending: false,
         };
         poll_fn(|cx| {
             let wake = cx.waker().clone();
-            let mut state = wait.channel.lock().unwrap();
+            let mut state = request.channel.lock().unwrap();
             let State {
                 closed,
                 readers,
-                delivered,
                 writers,
                 offers,
-                next,
+                ..
             } = &mut *state;
-            if let Some(id) = wait.ticket {
-                if let Some(value) = withdraw(delivered, id) {
-                    wait.ticket = None;
-                    drop(state);
-                    retire_committed(Some(wake));
-                    return Poll::Ready(Ok(value));
-                }
-                if *closed {
-                    wait.ticket = None;
-                    drop(state);
-                    retire_committed(Some(wake));
-                    return Poll::Ready(Err(RecvError));
-                }
-                let old = refresh(readers, id, wake).unwrap();
-                drop(state);
-                drop(old);
-                return Poll::Pending;
-            }
-            if *closed {
-                drop(state);
-                retire_committed(Some(wake));
-                return Poll::Ready(Err(RecvError));
-            }
-            if let Some((observer, value)) = accept(writers, offers) {
-                drop(state);
-                wake_committed(observer);
-                retire_committed(Some(wake));
-                Poll::Ready(Ok(value))
+            let turn = readers.poll(&mut request.ticket, wake, offers.len(), *closed);
+            let result = if !turn.granted {
+                None
+            } else if *closed {
+                Some(Err(RecvError))
             } else {
-                wait.ticket = Some(book(readers, next, wake));
-                Poll::Pending
+                Some(Ok(accept(writers, offers).unwrap()))
+            };
+            drop(state);
+            if let Some(older) = turn.forward {
+                wake_committed(older);
             }
+            let Some(result) = result else {
+                drop(turn.retired);
+                return Poll::Pending;
+            };
+            retire_committed(turn.retired);
+            Poll::Ready(result.map(|(observer, value)| {
+                wake_committed(observer);
+                value
+            }))
         })
         .await
     }

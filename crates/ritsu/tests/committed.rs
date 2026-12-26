@@ -92,13 +92,9 @@ fn both_rendezvous_endpoints_keep_the_match() {
 
         let mut recv = std::pin::pin!(rx.recv());
         let count = park(recv.as_mut());
-        if immediate {
-            tx.try_send(2).unwrap();
-        } else {
-            executor.run_until(tx.send(2)).unwrap();
-        }
+        let (sent, received) = executor.run_until(ritsu::future::join(tx.send(2), recv));
+        assert_eq!((sent, received), (Ok(()), Ok(2)));
         assert_eq!(count.0.load(Ordering::Relaxed), 1);
-        assert_eq!(executor.run_until(recv), Ok(2));
     }
 }
 

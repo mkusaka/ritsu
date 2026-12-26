@@ -107,8 +107,7 @@ One case is inherent. A receive or send future that is kept pending, neither
 polled nor dropped, can hold the only wake for a queued value. No queue of
 futures can detect this. SPSC and MPSC have no competing receiver, and
 priority, broadcast and watch channels wake every waiting receiver. A
-rendezvous stream stays in line on purpose, since a sender may already have
-handed it a value.
+rendezvous stream leaves the line in the same way.
 
 ## Task-local values
 

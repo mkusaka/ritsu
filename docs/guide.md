@@ -156,10 +156,8 @@ runtime.shutdown();
   and drained. The experimental `mailbox` returns an `Option`.
 - `mpmc`, `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
   available as well.
-- A bounded channel does not reserve capacity for waiting senders. A new sender
-  can overtake them, and there is no `reserve`.
-- Dropping a pending `recv` loses nothing, except on `rendezvous`. Dropping a
-  pending `send` drops its value.
+- A new sender can overtake each waiting one at most once. There is no `reserve`.
+- Dropping a pending `recv` loses nothing. Dropping a pending `send` drops its value.
 - `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
   moves the value into its guard, so box large values.
 

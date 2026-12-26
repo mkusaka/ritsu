@@ -53,26 +53,28 @@ fn either_a_match_or_withdrawal_recovers_the_offer() {
 }
 
 #[test]
-fn cancellation_before_or_after_delivery_never_loses_ownership() {
+fn racing_receivers_take_an_offer_once() {
     loom::model(|| {
-        let mut readers = BTreeMap::new();
+        let mut writers = BTreeMap::new();
         let mut next = 0;
-        let id = book(&mut readers, &mut next, 10);
-        let state = Arc::new(Mutex::new((readers, BTreeMap::new())));
-        let remote = state.clone();
-        let send = thread::spawn(move || {
-            let mut state = remote.lock().unwrap();
-            let (readers, delivered) = &mut *state;
-            deliver(readers, delivered, 42)
+        let id = book(&mut writers, &mut next, 1);
+        let mut offers = BTreeMap::new();
+        deposit(&mut offers, id, 42);
+        let state = Arc::new(Mutex::new((writers, offers)));
+        let peers = [(); 2].map(|_| {
+            let state = state.clone();
+            thread::spawn(move || {
+                let mut state = state.lock().unwrap();
+                let (writers, offers) = &mut *state;
+                accept(writers, offers)
+            })
         });
-        let pair = {
-            let mut state = state.lock().unwrap();
-            (withdraw(&mut state.0, id), withdraw(&mut state.1, id))
-        };
-        match send.join().unwrap() {
-            Ok(10) => assert_eq!(pair, (None, Some(42))),
-            Err(42) => assert_eq!(pair, (Some(10), None)),
-            _ => unreachable!(),
-        }
+        let taken: Vec<_> = peers
+            .into_iter()
+            .filter_map(|peer| peer.join().unwrap())
+            .collect();
+        assert_eq!(taken, [(1, 42)]);
+        let state = state.lock().unwrap();
+        assert!(state.0.is_empty() && state.1.is_empty());
     });
 }

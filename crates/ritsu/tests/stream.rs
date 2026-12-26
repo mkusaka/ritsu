@@ -305,7 +305,8 @@ fn a_kept_receive_holds_its_wake_until_dropped() {
 }
 
 /// A priority channel wakes every waiting receiver, so none can hold back
-/// another. A rendezvous value stays with the stream that was matched.
+/// another. A rendezvous stream leaves the line, and the value stays with its
+/// sender until someone takes it.
 #[test]
 fn other_competing_channels_lose_nothing() {
     let (tx, rx) = priority::bounded(2);
@@ -321,10 +322,23 @@ fn other_competing_channels_lose_nothing() {
     assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok((1, 'a'))));
 
     let (tx, rx) = rendezvous::channel();
-    let mut matched = Box::pin(stream::from_rendezvous(rx));
-    cancel_next(&mut matched);
-    tx.try_send(7).unwrap();
-    assert_eq!(run(matched.next()), Some(7));
+    let mut idle = Box::pin(stream::from_rendezvous(rx.clone()));
+    cancel_next(&mut idle);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut peer = std::pin::pin!(rx.recv());
+    assert!(peer.as_mut().poll(&mut cx).is_pending());
+    let mut quiet = Context::from_waker(Waker::noop());
+    let mut send = std::pin::pin!(tx.send(7));
+    assert!(send.as_mut().poll(&mut quiet).is_pending());
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok(7)));
+    assert_eq!(send.as_mut().poll(&mut quiet), Poll::Ready(Ok(())));
+    // The idle stream still works.
+    let mut send = std::pin::pin!(tx.send(8));
+    assert!(send.as_mut().poll(&mut quiet).is_pending());
+    assert_eq!(run(idle.next()), Some(8));
 }
 
 #[test]

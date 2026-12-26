@@ -691,15 +691,15 @@ pub fn from_priority<T>(rx: priority::Receiver<T>) -> impl Stream<Item = (u8, T)
 
 /// Receive from a rendezvous channel until it is closed.
 ///
-/// A pending stream stays matched with the next sender, also after an
-/// abandoned [next](Stream::next). Leaving the line could lose a value that
-/// a sender already handed over, so the stream keeps the value for its next
-/// poll instead. Drop an idle stream to leave the line.
+/// An abandoned [next](Stream::next) leaves the line as in [from_receiver].
+/// The value stays with its sender for another receiver.
 pub fn from_rendezvous<T>(rx: rendezvous::Receiver<T>) -> impl Stream<Item = T> {
-    unfold(rx, |rx| async move {
+    let state = rx.clone();
+    let steps = unfold(rx, |rx| async move {
         let item = rx.recv().await.ok()?;
         Some((item, rx))
-    })
+    });
+    Requeue { steps, state }
 }
 
 /// The number of messages a slow broadcast stream missed.

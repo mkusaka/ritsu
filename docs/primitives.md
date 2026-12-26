@@ -944,24 +944,27 @@ watch registration allocation per wait.
 ## Zero-capacity FIFO rendezvous
 
 `channel::rendezvous::channel()` creates cloneable endpoints. Existing
-positive-capacity constructors keep their validation. A sender cannot
-complete successfully until it pairs with a receiver. A receiver cannot
-take another receiver's delivery. Both directions choose the oldest live
-ticket, even if a spurious poll has replaced its waker.
+positive-capacity constructors keep their validation. A send completes
+successfully only after a receive has returned its value. Offers are taken
+in the order of their senders. A new offer wakes the oldest receiver, which
+takes a value in the poll that completes it. Until then the value belongs
+to the sender. Receivers follow [bounded overtaking](#bounded-overtaking).
 
-Pairing under the shared lock commits both operations. Cancellation before
-that point withdraws the ticket. A cancelled matched receiver drops its
-own delivery after unlocking. Closing either side detaches observers and
-wakes them outside the lock. A previously matched receiver can still
-take its value. Each unmatched sender can recover its own failed offer.
-No locks cross suspension or user callbacks.
+Cancelling a receiver therefore never loses a value. If it had already been
+woken, the next receiver is woken instead. Cancelling a sender withdraws an
+offer that was not taken. There is no nonblocking send, because it would
+have to report success before knowing whether the value is taken. Closing
+either side detaches observers and wakes them outside the lock. Each
+unmatched sender recovers its own failed offer. No locks cross suspension
+or user callbacks.
 
-The [proof](../crates/ritsu/proofs/rendezvous.rs) checks executable FIFO
-pairing and both ownership maps under their domain invariants. A linear
-pointer client recovers an offer exactly once on acceptance or closure.
-Returning no match after extracting a writer breaks the postcondition
-(16 verified before mutation). [Loom](../crates/ritsu/loom/tests/rendezvous.rs)
-races cancellation with delivery and close. [Public tests](../crates/ritsu/tests/rendezvous.rs)
+The [proof](../crates/ritsu/proofs/rendezvous.rs) checks that accepting an
+offer selects the oldest sender and preserves both ownership maps under
+their domain invariants. A linear pointer client recovers an offer exactly
+once on acceptance or closure. It does not cover the receiver queue.
+[Loom](../crates/ritsu/loom/tests/rendezvous.rs) races acceptance with
+withdrawal, close and another receiver.
+[Public tests](../crates/ritsu/tests/rendezvous.rs)
 run under Miri and include cross-driver MPMC transfer, reentrant
 destructors and deferred observation after close. The domain invariants
 across all polls, last-endpoint Arc drops and scheduling fairness are

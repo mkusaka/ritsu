@@ -14,9 +14,9 @@
 //! executor and across threads when the values are Send.
 //!
 //! Closing a queue rejects new values and keeps accepted ones readable.
-//! Cancelling a pending receive on the queues, broadcast or watch consumes
-//! nothing. Cancelling a pending send drops the value it holds. The
-//! [`rendezvous`] and [`pipe`] modules describe their own rules.
+//! Cancelling a pending receive on any channel consumes nothing. Cancelling a
+//! pending send drops the value it holds. The [`pipe`] module describes its own
+//! rules.
 pub mod actor;
 mod fair;
 mod fanout;
@@ -48,9 +48,8 @@ macro_rules! rust_items {
 // The shared body has no documentation because its clients match exact shapes.
 macro_rules! documented_errors {
     ($send:item $recv:item $($i:item)*) => {
-        /// Why a nonblocking send failed. `Full` means there was no capacity,
-        /// or no waiting receiver on a rendezvous channel. `Closed` means no
-        /// send can succeed again. Both return the value.
+        /// Why a nonblocking send failed. `Full` means there was no capacity.
+        /// `Closed` means no send can succeed again. Both return the value.
         $send
         /// Why a nonblocking receive returned nothing. `Empty` means a value
         /// may still arrive. `Closed` means the channel is closed and drained.
