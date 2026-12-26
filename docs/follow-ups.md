@@ -80,12 +80,16 @@
   (14333917862663711414, 34 steps). Refund only the reservation of a
   pending attempt so a prefix of blocked children cannot starve a ready
   sibling. Preserve any charge incurred by a reentrant callback.
-- Keep separate panic boundaries for dropping the final Shared waiter's
-  registered callback, its pending future and an unclaimed cached value.
-  Two failing destructors in the same unwind can abort the process.
-  Recheck this after the pending combinator integration.
 - AtomicWaker's Observer adapter currently calls wake directly on
   publication and abandonment. Both can propagate a hostile callback
   despite the Observer return contract. Two isolated regressions fail.
   Dispatch the extracted observer through the existing guarded helper
   and keep direct user calls to AtomicWaker::wake unchanged.
+- In the one-shot receiver at `487d156b`, `is_ready()` unlocks before
+  `poll_unmetered()` locks again. With an exhausted budget an empty
+  first read bypasses the yield, then a concurrent send or sender drop
+  can make the second read consume a terminal state. Decide readiness
+  and either register or defer under one lock on the exhausted path.
+  Dispatch the self-wake only after unlocking. Retain the virtual clock's
+  explicit unmetered entry point. Check both outcomes by pausing a sender
+  between the two reads before replacing them.

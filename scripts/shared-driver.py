@@ -60,7 +60,16 @@ def cuts(text):
         let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
         run_batch(batch, |(id, waker)| {if id != driver {waker.wake();}});
     """)
-    exact("fn drop(", "self.core.relay.leave(self.id);")
+    exact("impl<F: Future> Drop for Shared<F>", "fn drop(&mut self){self.core.relay.leave(self.id);}")
+    exact("impl<F: Future> Drop for Core<F>", """
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                let state = self.state.get_mut().unwrap_or_else(|err| err.into_inner());
+                let abandoned = std::mem::replace(state, State::Panicked);
+                let _ = crate::blocking::isolated(|| drop(abandoned));
+            }
+        }
+    """)
     ordered(body(text, "fn shared<"), "notified: true,", "id: relay.subscribe(),")
     poll = body(text, "fn poll(")
     before, tail = poll.split(compact("State::Polling =>"), 1)
@@ -105,10 +114,11 @@ def proof_cuts(source, proof):
     checked("register", rust("register").replace("self.0.lock().unwrap().", "self."))
     drive = rust("drive").split(lock)[1].replace("observers.", "self.")
     drive = drive.replace("old", "old_waker").replace("std::mem::take(&mutself.notified)",
-                                                     "std::mem::replace(&mutself.notified,false)")
+                                                     "swap_bit(&mutself.notified,false)")
     checked("drive", drive)
     wake = rust("wake_by_ref").split(lock)[1].split("};ifletSome(next)")[0]
     wake = wake.replace("return;", "returnNone;").replace("observers.", "self.")
+    wake = wake.replace("std::mem::replace(&mutself.notified,true)", "swap_bit(&mutself.notified,true)")
     checked("signal", wake.replace("self.select()", "self.select(first)"))
     leave = rust("leave").split(lock)[1].split("};retire_observer")[0]
     leave = leave.replace("old", "removed").replace("observers.", "self.")
@@ -195,7 +205,7 @@ if __name__ == "__main__":
     else:
         raise ValueError('missing checked selection escaped comparison')
     for cut in ("observers.select()", "observers.selected=None;", "core.relay.drive(self.id,waker)",
-                "run_batch(batch,", "crate::blocking::isolated("):
+                "run_batch(batch,", "isolated(||core.relay.wake_all", "isolated(||drop(abandoned)"):
         try:
             cuts(source.replace(cut, ""))
         except ValueError:
@@ -208,4 +218,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"surviving mutation: {broken}")
-    print(f"Shared selected driver: {count} states, nine mutations rejected")
+    print(f"Shared selected driver: {count} states, ten mutations rejected")

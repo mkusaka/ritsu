@@ -26,9 +26,9 @@ assumptions. The model can guide a later unbounded Verus proof.
 Run `python3 scripts/shared-driver.py` from the repository root. It uses
 the same normalized body extraction as the future set checks. The
 checker compares the relay, registration, drop and publication cuts,
-then explores the transitions until there are no unseen states. Five
+then explores the transitions until there are no unseen states. Six
 source controls remove selection, selected-ID clearing, drive, batch
-dispatch and panic isolation.
+dispatch and both panic isolation boundaries.
 Three model controls remove driver preference, forwarding on withdrawal
 and the terminal batch.
 
@@ -76,8 +76,8 @@ the notification exactly when another registration is present.
 `crates/verus-async/proofs/shared_driver.rs` checks these actions for
 arbitrary callback values and map sizes. The source checker compares
 five normalized executable bodies with the current Rust. It moves
-the driver's membership query out of the match guard, changes Boolean
-take to replace with false, and passes in a fallback member instead
+the driver's membership query out of the match guard, lowers Boolean
+take and replace to a checked two-assignment helper, and passes in a fallback member instead
 of relying on a minimum-key specification. Any present member works
 for this safety claim. An additional mutation removes selection from
 the checked body.
@@ -86,3 +86,16 @@ The proof requires serialized access, a distinct busy registrant,
 and a valid fallback when needed. It does not prove minimum-key order,
 eventual service, callback invocation or the combined mutex protocol.
 The older wake-all liveness argument still does not apply here.
+
+## Final owner cleanup
+
+A destructor panic while leaving a relay can unwind through the last
+shared handle. If a pending future or cached output also panics in
+Drop, a second unwind can abort the process. On an unwinding final
+drop only, the core moves its state out through exclusive mutex access,
+leaves the inert panic marker and destroys the old state under the
+existing isolation helper. An ordinary final drop still propagates
+destructor panics. Tests cover both a failing registration followed
+by a failing pending child and an owner unwind through a cached value.
+The source control checks that the isolation boundary remains in place.
+User destructors and panic behavior remain outside Verus.

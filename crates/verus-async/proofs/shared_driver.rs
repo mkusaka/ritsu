@@ -17,6 +17,14 @@ spec fn candidate<W>(m:Map<u64,W>,first:Option<u64>)->bool {
     }
 }
 
+fn swap_bit(bit:&mut bool,next:bool)->(previous:bool)
+    ensures previous==*old(bit),*final(bit)==next,
+{
+    let previous=*bit;
+    *bit=next;
+    previous
+}
+
 struct Observers<W> {
     waiting:BTreeMap<u64,W>,
     notified:bool,
@@ -82,7 +90,7 @@ impl<W> Observers<W> {
             out.1==if old(self).waiting@.contains_key(id) {Some(old(self).waiting@[id])} else {None},
     {
         let old_waker=self.waiting.insert(id,waker);
-        let notified=std::mem::replace(&mut self.notified,false);
+        let notified=swap_bit(&mut self.notified,false);
         if notified {
             self.driver=Some(id);
             self.selected=None;
@@ -109,7 +117,7 @@ impl<W> Observers<W> {
             forall|k:u64| #[trigger] old(self).active(k) ==> final(self).active(k)
                 && final(self).selected==Some(k),
     {
-        if std::mem::replace(&mut self.notified,true) {
+        if swap_bit(&mut self.notified,true) {
             return None;
         }
         self.select(first)

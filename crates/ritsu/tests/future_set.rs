@@ -1017,3 +1017,59 @@ fn a_panicked_child_cannot_take_the_next_parent_registration() {
     live.borrow_mut().take().unwrap().wake();
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn a_panicking_final_registration_does_not_abort_pending_child_cleanup() {
+    struct Observer;
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {}
+    }
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            panic!("registration");
+        }
+    }
+
+    struct Payload(Rc<Cell<usize>>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            panic!("pending child");
+        }
+    }
+
+    let drops = Rc::new(Cell::new(0));
+    let child = Payload(drops.clone());
+    let mut last = shared(async move {
+        let _owned = child;
+        pending::<()>().await;
+    });
+    let waker = Waker::from(Arc::new(Observer));
+    assert!(poll(&mut last, &waker).is_pending());
+    drop(waker);
+    let error = catch_unwind(AssertUnwindSafe(|| drop(last))).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"registration"));
+    assert_eq!(drops.get(), 1);
+}
+
+#[test]
+fn a_cached_shared_value_cannot_replace_the_owners_panic() {
+    struct Cached(Arc<AtomicUsize>);
+    impl Drop for Cached {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("cached value");
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut last = shared(ready(Arc::new(Cached(drops.clone()))));
+    assert!(poll(&mut last, Waker::noop()).is_ready());
+    let error = catch_unwind(AssertUnwindSafe(move || {
+        let _owner = last;
+        panic!("owner");
+    }))
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"owner"));
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}

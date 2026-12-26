@@ -126,6 +126,18 @@ struct Core<F: Future> {
     state: Mutex<State<F>>,
     relay: Arc<Relay>,
 }
+impl<F: Future> Drop for Core<F> {
+    fn drop(&mut self) {
+        // An observer destructor can already be unwinding on the last
+        // handle. Neither an idle child nor a cached value may turn
+        // that failure into a second panic. Leave clean drops untouched.
+        if std::thread::panicking() {
+            let state = self.state.get_mut().unwrap_or_else(|err| err.into_inner());
+            let abandoned = std::mem::replace(state, State::Panicked);
+            let _ = crate::blocking::isolated(|| drop(abandoned));
+        }
+    }
+}
 impl<F: Future> Core<F> {
     fn publish(&self, state: State<F>) {
         let old = std::mem::replace(&mut *self.state.lock().unwrap(), state);
