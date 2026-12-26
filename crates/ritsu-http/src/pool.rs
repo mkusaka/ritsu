@@ -9,13 +9,18 @@ use crate::{
 use ritsu::{
     fs::FileSystem,
     io::{timeout, AsyncRead, AsyncWrite, Stream},
+    primitives::OwnedPermit,
+    sync::Semaphore,
 };
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -26,6 +31,14 @@ pub struct ClientConfig {
     pub connection: ConnectionConfig,
     /// Longest time for the connector to produce a stream.
     pub connect_timeout: Duration,
+    /// Most connections open to one origin, including idle ones. Values
+    /// below one count as one.
+    pub max_connections_per_origin: usize,
+    /// Most connections open in total. An idle connection to another origin
+    /// closes to make room. Values below one count as one.
+    pub max_connections: usize,
+    /// Longest wait for a place under these limits.
+    pub acquire_timeout: Duration,
     /// Idle connections kept for one origin. Zero disables reuse.
     pub max_idle_per_origin: usize,
     /// Idle connections kept in total. The oldest one makes room.
@@ -42,6 +55,9 @@ impl Default for ClientConfig {
         Self {
             connection: ConnectionConfig::default(),
             connect_timeout: Duration::from_secs(10),
+            max_connections_per_origin: 64,
+            max_connections: 256,
+            acquire_timeout: Duration::from_secs(30),
             max_idle_per_origin: 8,
             max_idle: 64,
             idle_timeout: Duration::from_secs(30),
@@ -120,13 +136,57 @@ impl Connect for TcpConnector {
     }
 }
 
+/// Counts one open connection until it is closed.
+struct Opened(Arc<AtomicUsize>);
+impl Opened {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Fields drop in order, so the count includes a closing connection.
+struct Pooled<S> {
+    connection: ClientConnection<S>,
+    opened: Opened,
+}
+
+/// The right to use one connection. Taken before looking for an idle one
+/// and released after returning it, so a waiter always finds it.
+struct Lease {
+    _origin: OwnedPermit,
+    /// Keeps the entry of this origin alive.
+    _slots: Arc<Semaphore>,
+    _total: OwnedPermit,
+}
+
 struct Idle<S> {
     since: Instant,
-    connection: ClientConnection<S>,
+    pooled: Pooled<S>,
+}
+
+type IdleMap<S> = HashMap<Origin, VecDeque<Idle<S>>>;
+
+/// Remove the connection that has been idle for the longest time.
+fn pop_oldest<S>(idle: &mut IdleMap<S>) -> Option<Idle<S>> {
+    idle.values_mut()
+        .filter(|queue| !queue.is_empty())
+        .min_by_key(|queue| queue[0].since)?
+        .pop_front()
 }
 
 struct Pool<S> {
-    idle: Mutex<HashMap<Origin, VecDeque<Idle<S>>>>,
+    idle: Mutex<IdleMap<S>>,
+    open: Arc<AtomicUsize>,
+    max_open: usize,
+    slots: Semaphore,
+    origins: Mutex<HashMap<Origin, Arc<Semaphore>>>,
+    max_per_origin: usize,
     per_origin: usize,
     total: usize,
     timeout: Duration,
@@ -135,10 +195,7 @@ struct Pool<S> {
 impl<S: AsyncRead + AsyncWrite> Pool<S> {
     /// Apply a change after removing expired connections. Everything removed
     /// is destroyed after unlocking.
-    fn update<T>(
-        &self,
-        change: impl FnOnce(&mut HashMap<Origin, VecDeque<Idle<S>>>, &mut Vec<Idle<S>>) -> T,
-    ) -> T {
+    fn update<T>(&self, change: impl FnOnce(&mut IdleMap<S>, &mut Vec<Idle<S>>) -> T) -> T {
         let mut removed = Vec::new();
         let mut idle = self.idle.lock().unwrap();
         let now = Instant::now();
@@ -158,14 +215,52 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         result
     }
 
-    /// Prefer the most recently used connection, which is the least likely
-    /// to have been closed by the server.
-    fn take(&self, origin: &Origin) -> Option<ClientConnection<S>> {
-        self.update(|idle, _| idle.get_mut(origin)?.pop_back())
-            .map(|idle| idle.connection)
+    /// Wait in line for this origin, then in line for the total. No holder
+    /// of a total permit waits for an origin, so this cannot deadlock.
+    /// Dropping the future gives up both places.
+    async fn acquire(&self, origin: &Origin) -> Lease {
+        let slots = {
+            let mut origins = self.origins.lock().unwrap();
+            // Without a second owner nobody holds or awaits a permit.
+            origins.retain(|_, slots| Arc::strong_count(slots) > 1);
+            origins
+                .entry(origin.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.max_per_origin)))
+                .clone()
+        };
+        Lease {
+            _origin: slots.acquire().await,
+            _slots: slots,
+            _total: self.slots.acquire().await,
+        }
     }
 
-    fn put(&self, origin: Origin, connection: ClientConnection<S>) {
+    /// Account for a new connection, closing an idle one if necessary. The
+    /// caller holds a lease without a connection. All others are therefore
+    /// used by fewer leases than the limit, or idle.
+    fn open(&self) -> Opened {
+        let victim = self.update(|idle, _| {
+            let full = self.open.load(Ordering::Relaxed) >= self.max_open;
+            full.then(|| pop_oldest(idle)).flatten()
+        });
+        match victim {
+            // Close it before the new one opens and pass on its place.
+            Some(Idle { pooled, .. }) => {
+                drop(pooled.connection);
+                pooled.opened
+            }
+            None => Opened::new(&self.open),
+        }
+    }
+
+    /// Prefer the most recently used connection, which is the least likely
+    /// to have been closed by the server.
+    fn take(&self, origin: &Origin) -> Option<Pooled<S>> {
+        self.update(|idle, _| idle.get_mut(origin)?.pop_back())
+            .map(|idle| idle.pooled)
+    }
+
+    fn put(&self, origin: Origin, pooled: Pooled<S>) {
         if self.per_origin == 0 || self.total == 0 {
             return;
         }
@@ -176,14 +271,10 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
             }
             queue.push_back(Idle {
                 since: Instant::now(),
-                connection,
+                pooled,
             });
             if idle.values().map(VecDeque::len).sum::<usize>() > self.total {
-                let oldest = idle
-                    .values_mut()
-                    .filter(|queue| !queue.is_empty())
-                    .min_by_key(|queue| queue[0].since);
-                removed.extend(oldest.and_then(VecDeque::pop_front));
+                removed.extend(pop_oldest(idle));
             }
         });
     }
@@ -197,7 +288,10 @@ struct Shared<C: Connect> {
 
 /// A client with a pool of idle connections. Clones share the pool.
 ///
-/// Only idle connections are limited. The caller bounds concurrent requests.
+/// Requests beyond the connection limits wait in order of arrival, first
+/// for their origin and then for the total. A response keeps its connection
+/// until dropped. Waiting for another request while holding responses can
+/// therefore last until the timeout.
 ///
 /// A request is repeated at most once, on a new connection, and only if its
 /// method is idempotent and a reused connection closed before any byte of a
@@ -214,6 +308,11 @@ impl<C: Connect> Client<C> {
     pub fn new(connector: C, config: ClientConfig) -> Self {
         let pool = Arc::new(Pool {
             idle: Mutex::default(),
+            open: Arc::default(),
+            max_open: config.max_connections.max(1),
+            slots: Semaphore::new(config.max_connections.max(1)),
+            origins: Mutex::default(),
+            max_per_origin: config.max_connections_per_origin.max(1),
             per_origin: config.max_idle_per_origin,
             total: config.max_idle,
             timeout: config.idle_timeout,
@@ -319,41 +418,55 @@ impl<C: Connect> Client<C> {
         let origin = url.origin();
         let mut headers = headers.clone();
         headers.append("Host", origin.authority())?;
-        let answered = |head, connection| ClientResponse {
+        let lease = timeout(config.acquire_timeout, pool.acquire(origin))
+            .await
+            .map_err(|_| Error::Timeout("connection limit"))?;
+        let answered = |head, pooled| ClientResponse {
             head,
             url: url.clone(),
-            connection: Some(connection),
+            pooled: Some(pooled),
             pool: pool.clone(),
+            _lease: lease,
         };
         let mut body = body;
-        while let Some(mut connection) = pool.take(origin) {
+        while let Some(mut pooled) = pool.take(origin) {
+            let connection = &mut pooled.connection;
             if connection.is_stale().await {
                 continue;
             }
             let replay = body.replay().filter(|_| method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
             match (result.await, replay) {
-                (Ok(head), _) => return Ok(answered(head, connection)),
+                (Ok(head), _) => return Ok(answered(head, pooled)),
                 (Err(failed), Some(replay)) if failed.unanswered => body = replay,
                 (Err(failed), _) => return Err(failed.error),
             }
             break;
         }
+        let opened = pool.open();
         let stream = timeout(config.connect_timeout, connector.connect(origin))
             .await
             .map_err(|_| Error::Timeout("connect"))??;
-        let mut connection = ClientConnection::new(stream, config.connection.clone());
-        let head = connection
+        let mut pooled = Pooled {
+            connection: ClientConnection::new(stream, config.connection.clone()),
+            opened,
+        };
+        let head = pooled
+            .connection
             .send(method, url.target(), &headers, body)
             .await?;
-        Ok(answered(head, connection))
+        Ok(answered(head, pooled))
     }
 
     /// Number of idle connections that have not expired.
     pub fn idle_connections(&self) -> usize {
-        let count =
-            |idle: &mut HashMap<_, VecDeque<_>>, _: &mut _| idle.values().map(VecDeque::len).sum();
+        let count = |idle: &mut IdleMap<_>, _: &mut _| idle.values().map(VecDeque::len).sum();
         self.0.pool.update(count)
+    }
+
+    /// Number of open connections, including idle ones and attempts to connect.
+    pub fn open_connections(&self) -> usize {
+        self.0.pool.open.load(Ordering::Relaxed)
     }
 
     /// Close every idle connection. Active ones may still return later.
@@ -390,13 +503,16 @@ fn is_preference(name: &str) -> bool {
 pub struct ClientResponse<S: AsyncRead + AsyncWrite> {
     head: ResponseHead,
     url: Url,
-    connection: Option<ClientConnection<S>>,
+    pooled: Option<Pooled<S>>,
     pool: Arc<Pool<S>>,
+    // Released after the drop below has returned the connection.
+    _lease: Lease,
 }
 
 impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
     fn connection(&mut self) -> &mut ClientConnection<S> {
-        self.connection.as_mut().expect("present until drop")
+        let pooled = self.pooled.as_mut().expect("present until drop");
+        &mut pooled.connection
     }
 
     /// The status line and header fields.
@@ -427,15 +543,15 @@ impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
 
     /// As [ClientConnection::trailers].
     pub fn trailers(&self) -> Option<&Headers> {
-        self.connection.as_ref()?.trailers()
+        self.pooled.as_ref()?.connection.trailers()
     }
 }
 
 impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S> {
     fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            if connection.is_reusable() {
-                self.pool.put(self.url.origin().clone(), connection);
+        if let Some(pooled) = self.pooled.take() {
+            if pooled.connection.is_reusable() {
+                self.pool.put(self.url.origin().clone(), pooled);
             }
         }
     }

@@ -112,6 +112,9 @@ of an https origin itself.
 - A `Body` is held in memory or produced by a `ritsu::stream::Stream` while it
   is sent. The response is received at the same time. If it ends first,
   `finish_request` sends the rest and dropping the response abandons it
+- `max_connections_per_origin` and `max_connections` bound open connections,
+  including idle ones. Further requests wait in order of arrival. Dropping a
+  waiting request gives up its place
 - URLs with user information are rejected. Characters outside ASCII must be
   percent-encoded by the caller
 
@@ -129,7 +132,6 @@ reading, as some TLS implementations do, can still stall.
 - No CONNECT on the server, and no proxies, compression or cookies
 - No flush and no half close, since the stream traits lack them. After an
   early response the server discards input for up to `drain_timeout`
-- The client does not limit concurrent requests
 
 ## Examples
 

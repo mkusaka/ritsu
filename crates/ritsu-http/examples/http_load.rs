@@ -83,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::new(
         TcpConnector::new(),
         ClientConfig {
+            max_connections_per_origin: concurrency as usize,
+            max_connections: concurrency as usize,
             max_idle_per_origin: concurrency as usize,
             max_idle: concurrency as usize,
             ..ClientConfig::default()

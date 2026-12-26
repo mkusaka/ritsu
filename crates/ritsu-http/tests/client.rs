@@ -627,3 +627,154 @@ fn framing_bytes_do_not_extend_the_body_timeout() {
         assert!(matches!(c.read_to_end(9).await, Err(Error::Timeout(_))));
     });
 }
+
+/// Poll once, keeping the place of a waiting request.
+async fn poll<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) -> Option<F::Output> {
+    std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match future.as_mut().poll(cx) {
+            std::task::Poll::Ready(output) => Some(output),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+fn reusable() -> Vec<Step> {
+    vec![Step::Data(OK.into()), Step::Stall]
+}
+
+#[test]
+fn requests_over_the_limit_wait_in_order() {
+    let scripts = (0..9).map(|_| vec![Step::Data(OK.into())]);
+    let config = ClientConfig {
+        max_connections_per_origin: 1,
+        max_connections: 2,
+        ..ClientConfig::default()
+    };
+    let (client, scripts) = Scripts::client(scripts, config);
+    within(async {
+        let first = client.get("http://a/1").await.unwrap();
+        let mut second = Box::pin(client.get("http://a/2"));
+        let mut third = Box::pin(client.get("http://a/3"));
+        let mut fourth = Box::pin(client.get("http://a/4"));
+        assert!(poll(second.as_mut()).await.is_none());
+        assert!(poll(third.as_mut()).await.is_none());
+        assert!(poll(fourth.as_mut()).await.is_none());
+        // Another origin is not held up by the line for this one.
+        let other = client.get("http://b/1").await.unwrap();
+        assert_eq!(client.open_connections(), 2);
+        let mut last = Box::pin(client.get("http://c/1"));
+        assert!(poll(last.as_mut()).await.is_none());
+        drop(other);
+        drop(last.await.unwrap());
+
+        drop(first);
+        // The place already belongs to the second request.
+        assert!(poll(third.as_mut()).await.is_none());
+        drop(second);
+        // Its cancellation passes the place on, still in order.
+        assert!(poll(fourth.as_mut()).await.is_none());
+        drop(third.await.unwrap());
+        drop(fourth.await.unwrap());
+        assert_eq!(client.open_connections(), 0);
+        let texts: Vec<_> = scripts.opened().into_iter().map(|(_, text)| text).collect();
+        assert_eq!(texts.len(), 5);
+        for (text, path) in texts.iter().zip(["/1", "/1", "/1", "/3", "/4"]) {
+            assert!(text.starts_with(&format!("GET {path} ")), "{texts:?}");
+        }
+    });
+}
+
+#[test]
+fn an_idle_connection_makes_room_for_another_origin() {
+    let config = ClientConfig {
+        max_connections: 2,
+        ..ClientConfig::default()
+    };
+    let (client, scripts) = Scripts::client((0..4).map(|_| reusable()), config);
+    within(async {
+        for host in ["a", "b", "c", "d"] {
+            let url = format!("http://{host}/");
+            fetch(&client, Method::Get, &url).await.unwrap();
+            assert!(client.open_connections() <= 2);
+        }
+        assert_eq!(
+            (client.idle_connections(), client.open_connections()),
+            (2, 2)
+        );
+        client.close_idle();
+        assert_eq!(client.open_connections(), 0);
+        assert_eq!(scripts.opened().len(), 4);
+    });
+}
+
+#[test]
+fn waiting_for_a_place_times_out_and_failures_return_places() {
+    let config = ClientConfig {
+        max_connections: 1,
+        acquire_timeout: Duration::from_millis(50),
+        ..ClientConfig::default()
+    };
+    // The first connection answers. Every later attempt is refused.
+    let (client, _) = Scripts::client([reusable()], config);
+    within(async {
+        let held = client.get("http://a/").await.unwrap();
+        let result = client.get("http://b/").await;
+        assert!(matches!(result, Err(Error::Timeout("connection limit"))));
+        drop(held);
+        for _ in 0..3 {
+            assert!(matches!(client.get("http://b/").await, Err(Error::Io(_))));
+        }
+        assert_eq!(client.open_connections(), 0);
+    });
+}
+
+#[test]
+fn limits_hold_under_concurrent_and_cancelled_requests() {
+    async fn slow(mut exchange: Exchange<ritsu::io::Stream>) -> Result<(), Error> {
+        ritsu::coop::yield_now().await;
+        exchange.respond(Response::new(Status::OK).body("ok")).await
+    }
+    let runtime = Runtime::new(2, 64).unwrap();
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let stop = CancellationToken::new();
+    let config = ServeConfig::default();
+    let mut server = runtime.join_set();
+    let serving = serve(listener, runtime.spawner(), config, stop.clone(), slow);
+    server.spawn(serving).ok().unwrap();
+    let config = ClientConfig {
+        max_connections_per_origin: 3,
+        ..ClientConfig::default()
+    };
+    let client = Client::new(TcpConnector::new(), config);
+    let mut group = runtime.group();
+    for n in 0..16u64 {
+        let (client, base) = (client.clone(), base.clone());
+        let work = async move {
+            for round in 0..20 {
+                let request = client.get(&base);
+                if (n + round) % 4 == 0 {
+                    // Give up at an arbitrary point.
+                    let limit = Duration::from_micros(n * 50);
+                    let _ = ritsu::io::timeout(limit, request).await;
+                } else {
+                    let mut response = request.await.unwrap();
+                    assert_eq!(response.read_to_end(9).await.unwrap(), b"ok");
+                }
+                assert!(client.open_connections() <= 3);
+            }
+        };
+        group.spawn(work).ok().unwrap();
+    }
+    within(async {
+        for result in group.join_all().await {
+            result.unwrap();
+        }
+        assert_eq!(client.open_connections(), client.idle_connections());
+        client.close_idle();
+        assert_eq!(client.open_connections(), 0);
+        stop.cancel();
+        server.join_next().await.unwrap().1.unwrap().unwrap();
+    });
+}
