@@ -1691,3 +1691,43 @@ ownership result. Rust unwind handling and actual destructor behavior
 remain trusted and are exercised by [native tests](../crates/ritsu/tests/native_sync.rs).
 The [Loom model](../crates/ritsu/loom/tests/registration.rs) checks both
 orders of closure and publication.
+
+## Contended notification handoff
+
+The [two-driver harness](../perf/src/bin/notification_handoff.rs) uses
+one executor per thread. Each request gets an acknowledgement before
+the next request starts. This prevents merged revisions or permits.
+VersionedEvent checks both returned revision numbers. Tokio watch carries
+the revision as a u64 and checks it after each change. Each Barrier
+exchange consists of two consecutive two-party meetings and checks the
+combined leader count. The executor and the primitive implementation
+vary independently.
+
+Build `cargo +stable build --locked --release --manifest-path perf/Cargo.toml --bin notification_handoff`.
+Run `perf/target/release/notification_handoff` with
+`RITSU_HANDOFF_CPUS=2,3` for separate workers and
+`RITSU_HANDOFF_CPUS=2` to share a CPU. Each sample warms up 128 exchanges,
+then measures 2,048 exchanges, excluding executor construction and thread
+startup. The [raw data](../perf/notification-handoff.csv) includes round
+zero. The table excludes it and reports medians across eight alternating
+rounds. Entries give total milliseconds and per-round p99 microseconds.
+
+| CPU placement | Case | Driver | Ritsu primitive | Tokio primitive |
+| --- | --- | --- | ---: | ---: |
+| Separate | Revision | Ritsu | 39.842 / 46.75 | 41.092 / 41.28 |
+| Separate | Revision | Tokio | 40.133 / 44.45 | 40.138 / 46.49 |
+| Separate | Notify | Ritsu | 41.546 / 52.86 | 39.626 / 35.97 |
+| Separate | Notify | Tokio | 41.568 / 39.85 | 40.159 / 40.90 |
+| Separate | Barrier | Ritsu | 39.961 / 51.47 | 40.181 / 49.28 |
+| Separate | Barrier | Tokio | 41.070 / 39.82 | 40.087 / 40.08 |
+| Shared | Revision | Ritsu | 3.636 / 1.98 | 4.952 / 5.24 |
+| Shared | Revision | Tokio | 4.000 / 2.31 | 5.064 / 5.50 |
+| Shared | Notify | Ritsu | 3.616 / 1.99 | 3.485 / 1.98 |
+| Shared | Notify | Tokio | 3.879 / 2.20 | 4.007 / 2.31 |
+| Shared | Barrier | Ritsu | 6.740 / 4.23 | 6.378 / 4.08 |
+| Shared | Barrier | Tokio | 6.957 / 4.45 | 7.948 / 6.45 |
+
+CPU placement dominated the small implementation differences in this
+single-host run. Notify on separate CPUs had a higher p99 under the
+Ritsu driver. These results measure handoff latency and cannot establish
+broadcast fanout, fairness under cancellation or sustained throughput.

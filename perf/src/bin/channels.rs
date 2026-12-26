@@ -18,35 +18,8 @@ fn endpoints<T: Clone>(endpoint: T, count: usize) -> Vec<T> {
     copies
 }
 
-// On Linux, optionally bind each worker before the start barriers.
-// A process-wide taskset mask still permits both peers to share a CPU.
-fn bind_worker(index: usize) {
-    let Ok(list) = std::env::var("RITSU_CHANNEL_CPUS") else {
-        return;
-    };
-    let cpus: Vec<_> = list.split(',').collect();
-    let cpu = cpus[index % cpus.len()];
-    let status = || -> std::io::Result<bool> {
-        let tid = std::fs::read_link("/proc/thread-self")?;
-        let Some(tid) = tid.file_name() else {
-            return Ok(false);
-        };
-        if cpu.parse::<usize>().is_err() {
-            return Ok(false);
-        }
-        Ok(std::process::Command::new("taskset")
-            .args(["-pc", cpu])
-            .arg(tid)
-            .stdout(std::process::Stdio::null())
-            .status()?
-            .success())
-    };
-    if !matches!(status(), Ok(true)) {
-        // The rest of the team may already be blocked on the barrier.
-        eprintln!("Could not bind channel worker {index} to CPU {cpu}. Check Linux procfs, taskset and the allowed CPU list.");
-        std::process::exit(2);
-    }
-}
+#[path = "../worker_cpu.rs"]
+mod worker_cpu;
 
 macro_rules! sample {
     ($kind:ident,$engine:literal,$round:expr,$capacity:expr,$tx:expr,$rx:expr) => {{
@@ -60,7 +33,7 @@ macro_rules! sample {
             #[allow(unused_mut)]
             for (id, mut sender) in senders.into_iter().enumerate() {
                 scope.spawn(move || {
-                    bind_worker(id);
+                    worker_cpu::bind_worker("RITSU_CHANNEL_CPUS", id);
                     let driver = LocalExecutor::new();
                     ready.wait();
                     go.wait();
@@ -75,7 +48,7 @@ macro_rules! sample {
             #[allow(unused_mut)]
             for (id, mut receiver) in receivers.into_iter().enumerate() {
                 workers.push(scope.spawn(move || {
-                    bind_worker(writers + id);
+                    worker_cpu::bind_worker("RITSU_CHANNEL_CPUS", writers + id);
                     let driver = LocalExecutor::new();
                     let mut log = Vec::with_capacity(TOTAL / readers);
                     ready.wait();
