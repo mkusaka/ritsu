@@ -116,7 +116,7 @@ impl<T,W> Protected<T,W> {
     }
 
     fn new(v:T)->(out:Self)
-        ensures out.inv(),out.value.is_some(),out.owner@.unwrap().value()==v,out.live@@.is_empty(),
+        ensures out.inv(),out.next==0,out.value.is_some(),out.owner@.unwrap().value()==v,out.live@@.is_empty(),
     {
         let (p,Tracked(owner))=PPtr::new(v);
         let tracked (live,_)=GhostMapAuth::new(Map::empty());
@@ -130,8 +130,9 @@ impl<T,W> Protected<T,W> {
     fn try_lock(&mut self)->(out:Option<Held<T>>)
         requires old(self).inv(),
         ensures final(self).inv(),same_mutex(old(self),final(self)),
-            final(self).queue@==old(self).queue@,final(self).live@==old(self).live@,
+            final(self).queue@==old(self).queue@,final(self).live@==old(self).live@,final(self).next==old(self).next,
             out.is_some() ==> at_front(old(self).live@@.dom(),None),
+            out.is_some() ==> final(self).value.is_none(),
             out.is_some()==(old(self).value.is_some() && !old(self).reserved),
             if let Some(g)=out {
                 g.belongs(final(self)) && Some(g.owner@)==old(self).owner@

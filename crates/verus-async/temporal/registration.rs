@@ -304,4 +304,5 @@ fn disconnect<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,late:T)
 }
 }
 include!("../../ritsu/src/primitives/finish_steps.rs");
+include!("../../ritsu/proofs/shared/finish.rs");
 include!("../temporal/observer.rs");

@@ -212,6 +212,10 @@ fn poll_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wake
             (old(q).value.is_some() && !old(q).reserved),
     ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
         ticket_owner(&final(q).live@,*final(id),out.1@),
+        final(q).live@@.dom()==rights(old(q).live@@.dom(),*old(id),*final(id)),
+        final(r).dom()==if old(id).is_none() && out.0.is_none() {old(r).dom().insert(old(q).next)} else {old(r).dom()},
+        old(id).is_some() ==> out.0.is_some()==!old(r).contains_key(old(id).unwrap()),
+        out.0.is_none() ==> *final(id)==if old(id).is_some() {*old(id)} else {Some(old(q).next)},
         if let Some(g)=out.0 {
             &&& g.belongs(final(q)) && Some(g.owner@)==old(q).owner@
             &&& at_front(old(q).live@@.dom(),*old(id))
@@ -236,6 +240,7 @@ fn poll_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wake
     }
     let (old_wake,_)=apply_change(Ghost(old(q).queue@),Ghost(q.queue@),Tracked(r),
         Ghost(*id),Ghost(Some(ptr)),Tracked(Some(owner)),retired,None);
+    assert(r.dom() =~= if old(id).is_none() && guard.is_none() {old(r).dom().insert(old(q).next)} else {old(r).dom()});
     (guard,handle,old_wake)
 }
 
@@ -244,6 +249,7 @@ fn unlock_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
     requires old(q).inv(),witnesses(old(q).queue@,*old(r)),guard.belongs(old(q)),
     ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
         final(q).owner@==Some(guard.owner@),out.is_some()==!old(r).is_empty(),
+        final(q).live==old(q).live,first_removed(*old(r),*final(r),out),
         forall|k:u128| #[trigger] old(r).contains_key(k) ==> {
             &&& event(watching(old(q).queue@,k),watching(final(q).queue@,k),Input::Unlock)
             &&& !final(r).contains_key(k) ==> out==Some(old(r)[k].value()) && *final(r)==old(r).remove(k)
@@ -253,6 +259,10 @@ fn unlock_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
     let (_,out)=apply_change(Ghost(old(q).queue@),Ghost(q.queue@),Tracked(r),
         Ghost(None),Ghost(None),Tracked(None),None,selected);
     proof {
+        if let Some((i,_))=selected {
+            assert(old(r).contains_key(i));
+            assert(forall|j:u128| #[trigger] old(r).contains_key(j) ==> i<=j);
+        }
         assert forall|k:u128| #[trigger] old(r).contains_key(k) implies {
             &&& event(watching(old(q).queue@,k),watching(q.queue@,k),Input::Unlock)
             &&& !r.contains_key(k) ==> out==Some(old(r)[k].value()) && *r==old(r).remove(k)
@@ -273,6 +283,7 @@ fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
         out.0==value_of(right_at(*old(r),id)),
         if old(r).contains_key(id) {out.1.is_none() && *final(r)==old(r).remove(id)}
         else {
+            &&& first_removed(*old(r),*final(r),out.1)
             &&& out.1.is_some()==!old(r).is_empty()
             &&& forall|k:u128| #[trigger] old(r).contains_key(k) ==> {
                 &&& event(watching(old(q).queue@,k),watching(final(q).queue@,k),Input::CancelSelected)
@@ -286,6 +297,10 @@ fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
         Ghost(Some(id)),Ghost(None),Tracked(None),removed,forward);
     proof {
         if !old(r).contains_key(id) {
+            if let Some((i,_))=forward {
+                assert(old(r).contains_key(i));
+                assert(forall|j:u128| #[trigger] old(r).contains_key(j) ==> i<=j);
+            }
             assert forall|k:u128| #[trigger] old(r).contains_key(k) implies {
                 &&& event(watching(old(q).queue@,k),watching(q.queue@,k),Input::CancelSelected)
                 &&& !r.contains_key(k) ==> out.1==Some(old(r)[k].value()) && *r==old(r).remove(k)
@@ -295,3 +310,5 @@ fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
     out
 }
 }
+
+include!("mutex_history.rs");

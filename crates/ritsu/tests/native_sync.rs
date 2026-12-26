@@ -1163,3 +1163,45 @@ fn queued_reader_prefix_cannot_pass_its_writer_boundary() {
         assert_eq!(*value, 42);
     }
 }
+
+#[test]
+fn mutex_repoll_can_claim_while_refreshed_callback_runs() {
+    use std::{sync::mpsc, time::Duration};
+
+    const TIMEOUT: Duration = Duration::from_secs(20);
+    struct Delayed {
+        entered: mpsc::Sender<()>,
+        resume: std::sync::Mutex<mpsc::Receiver<()>>,
+    }
+    impl Wake for Delayed {
+        fn wake(self: Arc<Self>) {
+            self.entered.send(()).unwrap();
+            self.resume.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        }
+    }
+    let (entered, signal) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let fresh = Waker::from(Arc::new(Delayed {
+        entered,
+        resume: std::sync::Mutex::new(resume),
+    }));
+    let lock = Mutex::new(7);
+    let initial = lock.try_lock().unwrap();
+    let mut waiter = std::pin::pin!(lock.lock());
+    assert!(once(waiter.as_mut()).is_pending());
+    assert!(waiter
+        .as_mut()
+        .poll(&mut Context::from_waker(&fresh))
+        .is_pending());
+    std::thread::scope(|scope| {
+        scope.spawn(move || drop(initial));
+        signal.recv_timeout(TIMEOUT).unwrap();
+        let outcome = once(waiter.as_mut());
+        release.send(()).unwrap();
+        let Poll::Ready(mut guard) = outcome else {
+            panic!("selected ticket was lost")
+        };
+        *guard += 1;
+    });
+    assert_eq!(*lock.try_lock().unwrap(), 8);
+}

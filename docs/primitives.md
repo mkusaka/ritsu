@@ -2492,3 +2492,26 @@ guarding and 15.70 after for register plus wake, with atomic-waker at
 16.33 in the guarded runs. Queue-one took 48.15 before and 48.67 after,
 with event-listener at 72.16. Both native cases remained allocation
 free. These small differences are within normal shared-host variation.
+
+### Mutex handoff with an outstanding notification
+
+The permit suite's `mutex_history.rs` follows a persistent ticket through
+the live observer map, selection, guard acquisition and callback retirement.
+It uses the lock and ticket bodies checked by `lock_handles.rs`, the
+registered observer permissions and the single-callback dispatcher. Either
+the callback or a repoll can finish first. The executable witness starts
+from a new mutex, acquires it, enrolls a waiter, replaces its observer,
+unlocks, processes both orders and recovers the protected payload. The
+native test holds the replacement callback open during acquisition.
+
+On an arbitrary history of projected steps, the count of earlier entries
+plus selection, guard and callback obligations never grows. Weak fairness
+requires unlock or cancellation of an already selected peer while queued,
+settlement of a detached callback and a repoll when selected. Treating an
+ordinary queued repoll as service fails the decrease proof. The theorem
+does not assume that the rank decreases. It does assume these operations
+happen, so a forgotten guard, an unscheduled task or a blocked callback
+can prevent progress. A delivered guard means the poll has staged ownership.
+Returning it to the user requires normal disposal of the unused observer.
+Serialization, Waker adapters, Rust cleanup, and the embedding of all
+library calls into the projected histories remain obligations.
