@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "ritsu-perf"
+version = "0.1.0"
+publish = false
+edition = "2021"
+
+[dependencies]
+ritsu = { path = "../crates/ritsu" }
+tokio = { version = "1", features = ["rt"] }
+smol = "2"
+async-task = "4"
+stats_alloc = "0.1"
