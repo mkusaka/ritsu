@@ -124,7 +124,7 @@ all pushes preceding the first enter and no previous batch outstanding.
    still outstanding, release the reply permit and close the response.
    The caller sees outer BrokenPipe without receiving the allocation.
 4. A late completion thread keeps the ring and unresolved storage. It
-   drains visible CQEs, then may push one pointer-free NOP marked
+   drains visible CQEs, then may push a pointer-free NOP marked
    IOSQE_IO_DRAIN **only if the entire data batch was consumed and the
    SQ is empty**. It never submits a marker behind queued writes. The
    marker token is u64::MAX, outside the accepted generation range.
@@ -133,8 +133,12 @@ all pushes preceding the first enter and no previous batch outstanding.
    without inferring byte counts or retrying any operation. The result
    remains unknown to the observer.
 5. A failed or absent marker is not evidence of quiescence. Continue to
-   poll for individual completions every 20 ms. An unentered suffix, a
-   permanently stalled kernel, or a missing marker and missing CQE may
+   poll for individual completions every 20 ms. After five unresolved scans
+   with a consumed marker, try at most one additional drain on the same
+   empty, frozen SQ. Both NOPs cover the identical prefix. Either successful
+   CQE suffices and the first witness remains valid during a second submit.
+   The counter alone never releases storage. An unentered suffix, a
+   permanently stalled kernel, or two missing markers and a missing CQE may
    retain storage indefinitely. If a thread cannot be started, the original
    worker continues draining and shutdown can block. No global byte limit
    applies. See the kernel's

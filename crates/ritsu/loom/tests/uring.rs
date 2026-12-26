@@ -385,3 +385,27 @@ mod reaper_queue {
         });
     }
 }
+
+#[test]
+fn redundant_markers_compete_with_the_late_data_completion() {
+    loom::model(|| {
+        let payload = Arc::new(loom::sync::Mutex::new(Some(Box::new(73))));
+        let peer = payload.clone();
+        let data = thread::spawn(move || claim_completion(&mut peer.lock().unwrap(), 7, 7));
+        let mut scans = 5;
+        assert!(!replacement_due(false, &mut scans));
+        for _ in 0..4 {
+            assert!(!replacement_due(true, &mut scans));
+        }
+        assert!(replacement_due(true, &mut scans));
+        assert!(!replacement_due(true, &mut scans));
+        let mut retired = Vec::new();
+        for rc in [-1, 0, 0] {
+            let success = witnessed(true, u64::MAX, rc);
+            retired.extend(after_drain(&mut payload.lock().unwrap(), success));
+        }
+        retired.extend(data.join().unwrap());
+        assert_eq!(retired.len(), 1);
+        assert_eq!(*retired[0], 73);
+    });
+}

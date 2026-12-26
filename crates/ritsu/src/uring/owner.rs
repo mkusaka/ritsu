@@ -352,6 +352,29 @@ fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
     retired
 }
 
+// The original arm remains valid while issuing one redundant NOP.
+// Either successful marker covers exactly the same frozen prefix.
+struct BackupDrain {
+    scans: u8,
+    marker: Marker,
+}
+impl BackupDrain {
+    fn new() -> Self {
+        Self {
+            scans: 5,
+            marker: Marker::Absent,
+        }
+    }
+    fn advance(&mut self, ring: &mut IoUring, total: usize, consumed: usize, first: Marker) {
+        if replacement_due(matches!(first, Marker::Armed), &mut self.scans) {
+            self.marker = queue_marker(ring, total, consumed);
+        }
+        if matches!(self.marker, Marker::Queued) {
+            self.marker = submit_marker(ring, self.marker, |r| r.submit());
+        }
+    }
+}
+
 fn defer(
     mut ring: IoUring,
     mut batch: Vec<Option<Flight>>,
@@ -378,6 +401,7 @@ fn defer(
             let mut marker = queue_marker(&mut ring, batch.len(), consumed);
             marker = submit_marker(&mut ring, marker, |r| r.submit());
             recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed), 0);
+            let mut backup = BackupDrain::new();
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
                 if matches!(marker, Marker::Queued) {
@@ -389,6 +413,9 @@ fn defer(
                     consumed,
                     matches!(marker, Marker::Armed),
                 );
+                if pending_prefix(&batch, consumed) {
+                    backup.advance(&mut ring, batch.len(), consumed, marker);
+                }
                 recovery.record(
                     &batch,
                     consumed,
@@ -866,6 +893,14 @@ mod tests {
 
     #[test]
     fn retirement_requires_a_successful_armed_marker() {
+        let mut scans = BackupDrain::new().scans;
+        assert!(!replacement_due(false, &mut scans));
+        assert_eq!(
+            (0..100)
+                .filter(|_| replacement_due(true, &mut scans))
+                .count(),
+            1
+        );
         let mut slot = Some(Box::new(19u64));
         assert!(!can_fence(2, 1, 0));
         assert!(!can_fence(2, 2, 1));
@@ -1061,6 +1096,18 @@ mod tests {
             Err(io::ErrorKind::Interrupted.into())
         });
         assert_eq!(marker, Marker::Armed);
+        // Suppress the first successful drain as well as the data CQE.
+        ring.submit_and_wait(1)?;
+        let lost = ring.completion().next().unwrap();
+        assert!(witnessed(true, lost.user_data(), lost.result()));
+        let mut backup = BackupDrain::new();
+        for _ in 0..4 {
+            backup.advance(&mut ring, 1, 1, marker);
+            assert_eq!(backup.marker, Marker::Absent);
+            assert!(pool.try_acquire().is_none());
+        }
+        backup.advance(&mut ring, 1, 1, marker);
+        assert_eq!(backup.marker, Marker::Armed);
         let armed = matches!(marker, Marker::Armed);
         let start = std::time::Instant::now();
         while pending_prefix(&batch, 1) && start.elapsed() < std::time::Duration::from_secs(3) {

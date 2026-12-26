@@ -996,3 +996,16 @@ Loom cases and the real worker race under strict Miri passed.
   snapshot reuse. Linux passed 100 real control-stream fault iterations,
   two Loom tests and four Verus checks. Timer and inline edge cancellation
   preserved the primary panic under strict Miri.
+
+## 2026-12-26 — Reclamation and delayed delivery
+
+- A defers event allocation until suspension on additional wait paths.
+- B checks slab service under bounded interference and raw box permissions
+  for zero-sized values. C follows a worker admission through cancellation
+  and a delayed publication through stale disposal in separate witnesses.
+- D adds a bounded second IO_DRAIN for lost data and marker completions.
+  Verus checked 33 ring obligations and Loom passed 18 ring tests.
+  The native fixture suppresses both CQEs and requires the original
+  allocation and unchanged overwrite. Strict kernel evidence remains
+  separate from local synthetic tests. Apple CI confirmed fewer allocations
+  with snapshot reuse but both protocol medians still trailed smol.

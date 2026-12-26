@@ -429,9 +429,16 @@ fn two_losses(ours:Action,first:Action,second:Action)
 }
 
 macro_rules! checked_marker {
-    ($enum:item fn marker_state($m:ident:Marker,$n:ident:usize)->Marker $body:block) => {
+    ($enum:item
+     fn replacement_due($a:ident:bool,$c:ident:&mut u8)->bool $due:block
+     fn marker_state($m:ident:Marker,$n:ident:usize)->Marker $body:block) => {
         verus! {
             $enum
+            fn replacement_due($a:bool,$c:&mut u8)->(out:bool)
+                ensures out==($a && *old($c)==1),
+                    *final($c)==if $a && *old($c)>0 {*old($c)-1} else {*old($c) as int},
+                    out ==> *final($c)==0,
+            $due
             fn marker_state($m:Marker,$n:usize)->(out:Marker)
                 ensures (out==Marker::Armed) == ($m==Marker::Armed || ($m==Marker::Queued && $n==0)),
                     (out==Marker::Queued) == ($m==Marker::Queued && $n==1),
@@ -443,7 +450,7 @@ macro_rules! checked_marker {
 marker_steps!(checked_marker);
 
 verus! {
-// All retries refer to the sole existing marker. A malformed SQ depth
+// Enter retries refer to the same queued marker. A malformed SQ depth
 // or unsubmitted data suffix can never become authority for a drain.
 fn interrupted_marker<T>(total:usize,consumed:usize,pending:usize,observations:Vec<usize>,
     rc:i32,owner:&mut Option<T>)->(out:Option<T>)
@@ -475,5 +482,28 @@ fn interrupted_marker<T>(total:usize,consumed:usize,pending:usize,observations:V
         assert(0<=j<observations.len() && observations@[j]==0);
     }}
     after_drain(owner,confirmation)
+}
+}
+
+verus! {
+// Both successful markers cover the same frozen prefix.
+fn redundant_drain<T>(total:usize,consumed:usize,pending:usize,first_depth:usize,
+    next_depth:usize,rc:i32,late:i32,owner:&mut Option<T>)->(out:(Option<T>,Option<T>))
+    ensures out.0.is_some() || out.1.is_some() ==> total==consumed && pending==0 &&
+        first_depth==0 && (rc==0 || late==0),
+        out.0.is_some() ==> out.1.is_none() && out.0==*old(owner),
+        out.1.is_some() ==> out.1==*old(owner),
+        out.0.is_none() && out.1.is_none() ==> *final(owner)==*old(owner),
+{
+    let first=if can_fence(total,consumed,pending) {Marker::Queued} else {Marker::Absent};
+    let armed=matches!(marker_state(first,first_depth),Marker::Armed);
+    let mut scans=1u8;
+    let due=replacement_due(armed,&mut scans);
+    let replacement=if due && can_fence(total,consumed,next_depth) {Marker::Queued} else {Marker::Absent};
+    let again=replacement_due(armed,&mut scans); assert(!again);
+    assert(replacement==Marker::Queued ==> armed && next_depth==0);
+    let a=after_drain(owner,witnessed(armed,u64::MAX,rc));
+    let b=after_drain(owner,witnessed(armed,u64::MAX,late));
+    (a,b)
 }
 }

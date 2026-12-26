@@ -67,6 +67,15 @@ macro_rules! marker_steps {
         $emit! {
             #[derive(Clone,Copy,PartialEq,Eq,Debug)]
             enum Marker { Absent, Queued, Armed }
+            // Zero permanently disallows further replacement submissions.
+            fn replacement_due(armed:bool, scans:&mut u8)->bool {
+                if armed && *scans>0 {
+                    *scans-=1;
+                    *scans==0
+                } else {
+                    false
+                }
+            }
             fn marker_state(prior:Marker,pending:usize)->Marker {
                 match prior {
                     Marker::Queued if pending==0 => Marker::Armed,

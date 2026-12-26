@@ -472,3 +472,16 @@ requires BrokenPipe on all 31 remaining receivers and starts a new worker.
 Verus checks the shared batch handoff. Loom checks enrollment and
 cancellation around the terminal transition. The socket contract, fair
 worker service and delivery outside the map remain assumptions.
+
+[Snapshot reuse on 471f59da](https://github.com/mkusaka/ritsu/actions/runs/51988102676/job/160739770702)
+passed the Apple fault test. In [eight rounds](../perf/macos-reuse.csv),
+median allocations per trip fell to 3.00 TCP and 2.98 UDP. Ritsu p50
+was 72.38 and 64.96 µs respectively, versus 57.69 and 43.29 for smol.
+Absolute timings varied between hosts. Latency parity remains open.
+
+[Failed poll service](../crates/verus-async/temporal/poll_failure.rs)
+projects each ordered iterator step onto fair handoff and composes the
+selected reply with the one-shot publication and consumption code.
+It also checks sender recovery when the receiver closed first.
+The iterator order, pairing of sender with its slot, terminating callbacks
+and fair consumer repolls are premises.
