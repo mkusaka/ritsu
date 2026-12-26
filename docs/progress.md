@@ -1607,3 +1607,27 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - The source inventory counts conditional files before expansion. At the
   integration base, ritsu has 200 macro definitions and 127 includes,
   verus-async 15 and 8, verus-memory 66 and 47, ritsu-macros zero of each.
+
+## 2026-12-27 — Linux worker controls
+
+The [isolated job](io.md#linux-placement-decision) passed the low-noise
+screen. Separating the Tokio driver from fixed endpoints increased the
+median by 13.61 µs, while the Ritsu layout spread was 0.66 µs. Test
+worker-driven readiness next. No scheduler default changed. The baseline
+with entry point attributes passed 461 stable, 403 Ohm, 48 storage Loom
+and 157 runtime Loom cases. The CI comparison, weak-memory checks and
+cross-platform checks are separate gates.
+
+## 2026-12-27 — Broadcast reclamation and opt-in diagnostics
+
+- Broadcast history now follows reader frontiers, including receiver
+  abandonment. Three initially failing regressions now pass, alongside
+  five earlier cases, two Loom tests and the shared frontier proof.
+  This does not prove all concurrent receiver histories.
+- [Diagnostics](diagnostics.md) add six opt-in counters and a named
+  future wrapper. Five tests cover lifecycle and callback failures.
+  Disabled LLVM output contained no diagnostics symbols. A whole-runtime
+  task dump remains open.
+- The merged snapshot passed 469 stable, 406 Ohm, 48 memory Loom and
+  158 runtime Loom tests, Clippy and rustdoc. Raw TCP samples and the
+  measured placement decision are linked above.

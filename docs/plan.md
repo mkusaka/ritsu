@@ -50,10 +50,8 @@ Open rows are free to take. Remove a row once its fix is on main.
 | Tasks | RemoteTask has no detach, so dropping a handle cancels by surprise | detach, as on the local Task | L |
 | Runtime | Eight constructors, no builder, no block_on, no access to the current spawner | One builder with defaults | L |
 | Entry point | ritsu::main has no worker option | workers argument once the builder lands | L |
-| Broadcast | Values stay in memory after every receiver has read them | Release after the last read | Open |
 | Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
-| Diagnostics | No task names, metrics, tracing hooks or task dump | Counters and optional hooks without cost when disabled | Open |
 | Platforms | Windows uses async-io and has no CI | A support statement, then CI | Open |
 | Release | No license | Owner decision | Owner |
 

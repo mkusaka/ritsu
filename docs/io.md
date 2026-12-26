@@ -657,3 +657,45 @@ windows before and after the run and each reported at most 1% steal
 during measurement. These counters cannot exclude contention inside
 a virtual machine. A flagged sample is still checked for balanced rotation,
 sample counts and percentile ordering.
+
+### Registration proof boundary
+
+Verus can check the locked HashMap and HashSet transitions, including
+duplicate rejection, rollback and stale lookup, using the standard key
+models for integer tokens and descriptors. The macOS filter changes and
+Linux epoll operations are external calls. Their effect, stable AsFd
+identity, mutex exclusion and Weak upgrade semantics remain assumptions.
+A deletion attempt must precede releasing the descriptor reservation.
+Successful OS deletion cannot be inferred from the order of those calls.
+A notification already holding an upgraded old interest can still finish.
+It must never be redirected to the wrapper that reuses the descriptor.
+
+### Linux placement decision
+
+The [four-CPU run](https://github.com/mkusaka/ritsu/actions/runs/52010770131/job/160812356081)
+at be98496f met the noise criterion (99% minimum idle in both adjacent
+windows and zero reported steal). The [raw samples](../perf/worker-tcp-linux.csv)
+cover 331,776 measured round trips, plus warmup. Numbers below are medians
+of per-round percentiles in microseconds.
+
+| Placement | Readiness | p50 | p99 | p99.9 |
+| --- | --- | ---: | ---: | ---: |
+| Ritsu fixed | epoll thread | 37.26 | 52.22 | 57.12 |
+| Ritsu atomic | epoll thread | 37.50 | 52.58 | 59.00 |
+| Ritsu embedded | epoll thread | 36.84 | 52.29 | 58.79 |
+| Tokio split | on each endpoint | 25.59 | 37.21 | 43.26 |
+| Tokio split | separate Tokio thread | 39.20 | 54.00 | 59.35 |
+| Tokio split | Ritsu epoll thread | 38.41 | 53.82 | 58.25 |
+| Tokio shared | on workers | 13.73 | 20.77 | 28.72 |
+| Tokio shared | separate Tokio thread | 44.50 | 60.23 | 68.29 |
+| Tokio shared | Ritsu epoll thread | 41.89 | 58.09 | 63.89 |
+
+Moving only Tokio readiness off its endpoint threads costs 13.61 µs
+in the split control and 30.77 µs in the shared control. The three Ritsu
+wake layouts differ by less than 0.7 µs at p50. The next experiment should
+let a parked worker poll readiness, retaining a fallback for workers busy
+in user polls. Keep owner affinity for started tasks until the cost of
+migration is isolated. Shared Tokio changes placement and scheduler
+policy together. Its additional advantage cannot be attributed entirely
+to migration. Keep the current default until the worker-driven experiment
+also measures fairness, CPU time and idle cost.
