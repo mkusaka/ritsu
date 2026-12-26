@@ -1744,3 +1744,18 @@ cross-platform checks are separate gates.
   serialization, 659 stable, 560 Ohm, 49 memory Loom and 163 runtime
   Loom tests passed, along with Clippy and rustdoc. Coverage checked
   178 shared bodies and 376 proof roots.
+
+### Physical worker claims and writer service
+
+- The atomic worker client now carries an affine claim from the mask CAS
+  through slot consumption, shutdown reconciliation and publication
+  rollback. Physical slot identity and observation premises remain
+  explicit. Unique return-credit publication passed 58 iRC11 results.
+- The writer proof composes queue enrollment, drain, reservation and
+  notification under stated service assumptions. The interrupt swap
+  and remote signal decision passed 14 iRC11 results. Reversing the
+  local test failed its postcondition. The fixture is still test-only.
+- Before upstream stdio test edits, passed 659 stable and 560 Ohm tests,
+  49 memory and 164 runtime Loom tests, Clippy and rustdoc. Coverage
+  checks 178 shared bodies and 378 proof roots. Both interrupt macros
+  remain listed as having no production consumer.

@@ -143,6 +143,7 @@ spec fn drain_duties<T,W>()->reader_service::Duties<DrainState<T,W>,Task>{
 // outcome of an input. Fairness never requires a successful poll.
 proof fn drain_obligations<T,W>()
     ensures drain_duties::<T,W>().valid(),
+        forall|s:DrainState<T,W>| #[trigger] enabled(scheduled())(s),
 {
     assert forall|s:DrainState<T,W>| #[trigger] enabled(scheduled())(s) by {
         let last=match responsible(s) {
@@ -190,35 +191,10 @@ proof fn physical_exclusivity<T,W>(model:TempPred<DrainState<T,W>>)
 {
     let d=drain_duties::<T,W>();
     drain_obligations::<T,W>();
-    let p=|n:nat|lift_state(d.below(n));
-    assert forall|n:nat| #![trigger p(n)] n>0 implies model.entails(p(n).leads_to(p((n-1) as nat))) by {
-        d.serve_current(model,n);
-    }
-    leads_to_rank_step_one(model,p);
-    let live=lift_state(|s:DrainState<T,W>|s.stage==Stage::Probe);
-    let done=lift_state(writer_settled::<T,W>());
-    let step=lift_action(drain_step::<T,W>());
-    assert forall|e:Execution<DrainState<T,W>>| #[trigger] step.satisfied_by(e) implies
-        p(0).implies(done).satisfied_by(e) by {settled(e.head());}
-    always_weaken(model,step,p(0).implies(done));
-    always_implies_to_leads_to(model,p(0),done);
-    assert forall|n:nat| #[trigger] model.entails(p(n).leads_to(done)) by {
-        assert(model.entails(p(n).leads_to(p(0))));
-        leads_to_trans(model,p(n),p(0),done);
-    }
-    leads_to_exists_intro(model,p,done);
-    assert forall|e:Execution<DrainState<T,W>>| #[trigger] live.satisfied_by(e) implies
-        tla_exists(p).satisfied_by(e) by {assert(p(outstanding(e.head())).satisfied_by(e));}
-    entails_implies_leads_to(model,live,tla_exists(p));
-    leads_to_trans(model,live,tla_exists(p),done);
-    assert forall|e:Execution<DrainState<T,W>>| #[trigger] step.satisfied_by(e) implies
-        done.and(step).implies(later(done)).satisfied_by(e) by {
-        settled(e.head());
-        settled(e.head_next());
-        drain_descent(e.head(),e.head_next());
-    }
-    always_weaken(model,step,done.and(step).implies(later(done)));
-    leads_to_stable(model,step,live,done);
+    assert forall|s:DrainState<T,W>,t:DrainState<T,W>| #[trigger] drain_step()(s,t) implies
+        writer_settled()(s)==(outstanding(s)==0) && writer_settled()(t)==(outstanding(t)==0)
+        by {settled(s); settled(t);}
+    d.settle(model,|s:DrainState<T,W>|s.stage==Stage::Probe,writer_settled());
 }
 }
 
@@ -351,5 +327,246 @@ fn delayed_settlement<T,W>(m:&mut Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>
         assert(writer_settled()(DrainState{last:Operation::Wake(ptr),callback:None,..reserved}));
     }
     retired
+}
+}
+
+// Before admission, rank the live calls up to and including the target,
+// not just the queued wake records. Selecting a call transfers a duty
+// from the current owner to that exact future. The future can accept or
+// cancel. A later arrival cannot replace it by changing a waker.
+verus! {
+enum GateEvent { Release, Claim(u128), Cancel(u128), Enqueue(u128), Other }
+enum WriterDuty { Holder, Recipient(u128), Drain(Task) }
+struct Session<T,W> {
+    frame:DrainState<T,W>,
+    target:u128,
+    admitted:bool,
+    event:GateEvent,
+}
+
+spec fn session_ok<T,W>(s:Session<T,W>)->bool {
+    if s.admitted {draining(s.frame)}
+    else {s.frame.lock.inv() && s.frame.lock.gate.calls().contains_pair(s.target,Turn::Write)}
+}
+
+spec fn entry<T,W>(m:Turnstile<T,W>,key:u128)->Session<T,W> {
+    Session{frame:after_admission(m),target:key,admitted:true,event:GateEvent::Claim(key)}
+}
+
+spec fn gate_transition(old:Gate,new:Gate,target:u128,e:GateEvent)->bool {
+    match e {
+        GateEvent::Release=>old.owner().is_some() && new.owner().is_none() && new.calls()==old.calls(),
+        GateEvent::Claim(i)=>{
+            &&& old.calls().contains_key(i) && !old.queue().contains_key(i)
+            &&& new.calls()==old.calls().remove(i)
+            &&& new.owner()==Some(old.calls()[i])
+        },
+        GateEvent::Cancel(i)=>i!=target && old.calls().contains_key(i)
+            && new.calls()==old.calls().remove(i) && new.owner()==old.owner(),
+        GateEvent::Enqueue(i)=>i==old.fresh() && new.owner()==old.owner()
+            && new.calls().dom()==old.calls().dom().insert(i),
+        GateEvent::Other=>new.owner()==old.owner() && new.calls()==old.calls(),
+    }
+}
+
+spec fn session_step<T,W>()->ActionPred<Session<T,W>>{
+    |s:Session<T,W>,t:Session<T,W>|{
+        &&& s.target==t.target && session_ok(s) && session_ok(t)
+        &&& if s.admitted {
+            t.admitted && drain_step()(s.frame,t.frame)
+        } else {
+            &&& gate_transition(s.frame.lock.gate,t.frame.lock.gate,s.target,t.event)
+            &&& t.admitted==(t.event==GateEvent::Claim(s.target))
+            &&& t.admitted ==> t==entry(t.frame.lock,s.target)
+        }
+    }
+}
+spec fn waiting_prefix(g:Gate,key:u128)->Set<u128> {
+    g.calls().dom().filter(|i:u128|i<=key)
+}
+spec fn session_work<T,W>(s:Session<T,W>)->nat {
+    let g=s.frame.lock.gate;
+    if s.admitted {outstanding(s.frame)}
+    else {4*(usize::MAX as nat)+4+2*waiting_prefix(g,s.target).len()+
+        if g.owner().is_some() {1nat}else{0nat}}
+}
+spec fn session_role<T,W>(s:Session<T,W>)->WriterDuty {
+    let g=s.frame.lock.gate;
+    if s.admitted {WriterDuty::Drain(responsible(s.frame))}
+    else if g.owner().is_some() {WriterDuty::Holder}
+    else {WriterDuty::Recipient(g.recipient())}
+}
+spec fn service_writer<T,W>()->ActionPred<Session<T,W>>{
+    |s:Session<T,W>,t:Session<T,W>|match session_role(s) {
+        WriterDuty::Holder=>t.event==GateEvent::Release,
+        WriterDuty::Recipient(id)=>t.event==GateEvent::Claim(id) || t.event==GateEvent::Cancel(id),
+        WriterDuty::Drain(_)=>scheduled()(s.frame,t.frame),
+    }
+}
+spec fn session_protocol<T,W>()->reader_service::Duties<Session<T,W>,WriterDuty>{
+    reader_service::Duties{next:session_step(),service:service_writer(),
+        role:|s:Session<T,W>|session_role(s),rank:|s:Session<T,W>|session_work(s)}
+}
+
+proof fn admission_descent<T,W>(s:Session<T,W>,t:Session<T,W>)
+    requires session_step()(s,t),
+    ensures session_work(t)<=session_work(s),
+        service_writer()(s,t) && session_work(s)>0 ==> session_work(t)<session_work(s),
+        session_work(t)==session_work(s) ==> session_role(t)==session_role(s),
+{
+    let g=s.frame.lock.gate;
+    let h=t.frame.lock.gate;
+    let key=s.target;
+    if s.admitted {
+        drain_descent(s.frame,t.frame);
+    } else if t.admitted {
+        assert(t.frame.lock.refs<=usize::MAX);
+        assert(t.frame.lock.strong@.value()<=usize::MAX);
+    } else {
+        g.pending_turn(key);
+        h.pending_turn(key);
+        let a=waiting_prefix(g,key);
+        let b=waiting_prefix(h,key);
+        match t.event {
+            GateEvent::Claim(id)=>{
+                g.pending_turn(id);
+                assert(id<=key);
+                assert(a.contains(id));
+                assert(b =~= a.remove(id));
+            },
+            GateEvent::Cancel(id)=>{
+                if id<=key {
+                    assert(a.contains(id));
+                    assert(b =~= a.remove(id));
+                } else {assert(a =~= b);}
+            },
+            _=>{assert(a =~= b);}
+        }
+        if session_work(t)==session_work(s) && g.owner().is_none() {
+            assert(h.owner().is_none());
+            assert(a =~= b);
+            assert(a.contains(g.recipient()) && b.contains(h.recipient()));
+            assert(h.calls().contains_key(g.recipient()));
+            assert(g.calls().contains_key(h.recipient()));
+            assert(g.recipient()==h.recipient());
+        }
+    }
+}
+}
+
+verus! {
+spec fn writer_waiting<T,W>()->StatePred<Session<T,W>> {
+    |s:Session<T,W>|!s.admitted && s.frame.lock.gate.queue().contains_key(s.target)
+}
+spec fn writer_completed<T,W>()->StatePred<Session<T,W>> {
+    |s:Session<T,W>|s.admitted && writer_settled()(s.frame)
+}
+proof fn ticket_to_reservation<T,W>(model:TempPred<Session<T,W>>)
+    requires model.entails(always(lift_action(session_step()))),
+        forall|r:WriterDuty| #[trigger] model.entails(weak_fairness(session_protocol().duty(r))),
+    ensures model.entails(lift_state(writer_waiting()).leads_to(always(lift_state(writer_completed())))),
+{
+    let d=session_protocol::<T,W>();
+    drain_obligations::<T,W>();
+    assert forall|s:Session<T,W>| #[trigger] enabled(service_writer())(s) by {
+        match session_role(s) {
+            WriterDuty::Holder=>{assert(service_writer()(s,Session{event:GateEvent::Release,..s}));},
+            WriterDuty::Recipient(k)=>{assert(service_writer()(s,Session{event:GateEvent::Claim(k),..s}));},
+            WriterDuty::Drain(_)=>{
+                assert(enabled(scheduled())(s.frame));
+                let frame=choose|f:DrainState<T,W>| #[trigger] scheduled()(s.frame,f);
+                assert(service_writer()(s,Session{frame,..s}));
+            },
+        }
+    }
+    assert forall|s:Session<T,W>,t:Session<T,W>| #[trigger] session_step()(s,t) implies {
+        &&& session_work(t)<=session_work(s)
+        &&& service_writer()(s,t) && session_work(s)>0 ==> session_work(t)<session_work(s)
+        &&& session_work(s)==session_work(t) ==> session_role(s)==session_role(t)
+        &&& writer_completed()(s)==(session_work(s)==0)
+        &&& writer_completed()(t)==(session_work(t)==0)
+    } by {
+        admission_descent(s,t);
+        if s.admitted {settled(s.frame);}
+        if t.admitted {settled(t.frame);}
+    }
+    d.settle(model,writer_waiting(),writer_completed());
+}
+}
+
+// Label changes by the operation that ran, including selected-ticket
+// cancellation. Derive the temporal step from the actual before and
+// after maps even when a queued peer replaces its wake callback.
+verus! {
+spec fn waiting<T,W>(m:Turnstile<T,W>,key:u128,e:GateEvent)->Session<T,W> {
+    Session{frame:after_admission(m),target:key,admitted:false,event:e}
+}
+spec fn watches<T,W>(m:Turnstile<T,W>,key:u128)->bool {
+    m.inv() && m.gate.calls().contains_pair(key,Turn::Write)
+}
+spec fn project<T,W>(m:Turnstile<T,W>,n:Turnstile<T,W>,key:u128,e:GateEvent)->bool {
+    session_step()(waiting(m,key,GateEvent::Other),waiting(n,key,e))
+}
+fn enter_session<T,W>(m:&mut Turnstile<T,W>,key:u128,wake:u128)->(out:u128)
+    requires watches(*old(m),key),!old(m).gate.queue().contains_key(key),
+    ensures session_step()(waiting(*old(m),key,GateEvent::Other),entry(*final(m),key)),out==wake,
+{
+    m.accept_writer(key,wake)
+}
+fn peer_claim<T,W>(m:&mut Turnstile<T,W>,key:u128,id:u128,turn:Turn,wake:u128)->(out:u128)
+    requires watches(*old(m),key),id!=key,old(m).gate.calls().contains_pair(id,turn),
+        !old(m).gate.queue().contains_key(id),
+    ensures project(*old(m),*final(m),key,GateEvent::Claim(id)),out==wake,
+{
+    m.gate.selected_turn(turn,id,wake)
+}
+fn peer_cancel<T,W>(m:&mut Turnstile<T,W>,key:u128,id:u128)
+    ->(out:(Option<u128>,Option<(u128,u128)>))
+    requires watches(*old(m),key),id!=key,old(m).gate.calls().contains_key(id),
+    ensures project(*old(m),*final(m),key,GateEvent::Cancel(id)),
+        old(m).gate.queue().contains_key(key) && !final(m).gate.queue().contains_key(key)
+            ==> out.1==Some((key,old(m).gate.queue()[key])),
+{
+    m.withdraw_gate(id)
+}
+fn writer_refresh<T,W>(m:&mut Turnstile<T,W>,key:u128,wake:u128)->(out:u128)
+    requires watches(*old(m),key),old(m).gate.queue().contains_key(key),
+    ensures project(*old(m),*final(m),key,GateEvent::Other),
+        out==old(m).gate.queue()[key],final(m).gate.queue()[key]==wake,
+{
+    m.refresh_waiting_writer(key,wake)
+}
+fn new_writer<T,W>(m:&mut Turnstile<T,W>,wake:u128)->(out:u128)
+    requires old(m).inv(),old(m).gate.owner().is_some() || old(m).gate.calls().dom().len()>0,
+        old(m).gate.fresh()<u128::MAX,
+    ensures session_ok(waiting(*final(m),out,GateEvent::Other)),
+        writer_waiting()(waiting(*final(m),out,GateEvent::Other)),
+{
+    m.join_turn(Turn::Write,wake)
+}
+fn peer_arrival<T,W>(m:&mut Turnstile<T,W>,key:u128,turn:Turn,wake:u128)->(out:u128)
+    requires watches(*old(m),key),old(m).gate.fresh()<u128::MAX,
+    ensures project(*old(m),*final(m),key,GateEvent::Enqueue(out)),key<out,
+{
+    proof {m.gate.pending_turn(key);}
+    assert(m.gate.calls().dom().len()>0);
+    m.join_turn(turn,wake)
+}
+fn release_reader_turn<T,W>(m:&mut Turnstile<T,W>,key:u128)
+    ->(out:(Tracked<Reader<T>>,Option<(u128,u128)>))
+    requires watches(*old(m),key),old(m).gate.owner()==Some(Turn::Read),old(m).refs<usize::MAX,
+    ensures project(*old(m),*final(m),key,GateEvent::Release),
+        final(m).issued(out.0@,true),gate_step(old(m).gate,final(m).gate,out.1),
+{
+    m.reader_handoff()
+}
+fn release_writer_turn<T,W>(m:&mut Turnstile<T,W>,key:u128,permit:Tracked<GhostPointsTo<(),()>>)
+    ->(out:Option<(u128,u128)>)
+    requires watches(*old(m),key),old(m).returns@.id()==permit@.id(),
+        old(m).gate.owner()==Some(Turn::Write),
+    ensures project(*old(m),*final(m),key,GateEvent::Release),
+        gate_step(old(m).gate,final(m).gate,out),
+{
+    m.writer_handoff(permit)
 }
 }

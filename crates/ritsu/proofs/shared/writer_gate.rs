@@ -19,7 +19,7 @@ impl Gate {
     }
 
     pub fn enqueue_turn(&mut self,turn:Turn,wake:u128)->(ticket:u128)
-        requires old(self).ok(),old(self).owner().is_some(),old(self).fresh()<u128::MAX,
+        requires old(self).ok(),old(self).owner().is_some() || old(self).calls().dom().len()>0,old(self).fresh()<u128::MAX,
         ensures final(self).ok(),final(self).owner()==old(self).owner(),
             ticket==old(self).fresh(),final(self).calls()==old(self).calls().insert(ticket,turn),
             final(self).queue()==old(self).queue().insert(ticket,wake),
@@ -30,7 +30,8 @@ impl Gate {
             let q=self.0.pending@.dom();
             let live=self.0.futures@.dom();
             vstd::set_lib::lemma_len_subset(q,live);
-            assert(self.0.owned@.dom().len()>0);
+
+            if self.0.free>0 {assert(q.is_empty());}
             assert(self.0.free==0);
             assert(!self.0.owned@.contains_key(1));
             assert forall|i:u128| #[trigger] old(self).queue().contains_key(i) implies i<old(self).fresh() by {
@@ -112,6 +113,50 @@ impl Gate {
     {
         let (_,retired,forward)=self.0.cancel(id);
         (retired,forward)
+    }
+}
+}
+
+// Capacity one makes selection unique. Use live future identity instead
+// of waker identity, since unrelated futures may share the same waker.
+verus! {
+impl Gate {
+    pub open spec fn recipient(self)->u128 {
+        choose|i:u128| #[trigger] self.calls().contains_key(i) && !self.queue().contains_key(i)
+    }
+
+    pub proof fn pending_turn(self,key:u128)
+        requires self.ok(),self.calls().contains_key(key),
+        ensures key<self.fresh(),!self.available(),
+            self.owner().is_none() ==> {
+                &&& self.calls().contains_key(self.recipient())
+                &&& !self.queue().contains_key(self.recipient())
+                &&& forall|i:u128| #[trigger] self.calls().contains_key(i) ==> self.recipient()<=i
+            },
+            !self.queue().contains_key(key) ==> self.owner().is_none() && key==self.recipient(),
+    {
+        let live=self.0.futures@.dom();
+        let queued=self.0.pending@.dom();
+        let held=self.0.owned@.dom().len();
+        if self.0.free>0 {assert(queued.is_empty());}
+        if !self.queue().contains_key(key) {
+            admission_bound(self.0.pending@,live,Some(key),self.0.next,self.0.free,held,1);
+            assert(self.0.owned@.is_empty());
+        }
+        if self.owner().is_none() {
+            assert(self.0.owned@.dom() =~= Set::empty());
+            assert(live.len()>0);
+            if self.0.free>0 {assert(queued.is_empty());}
+            assert(exists|i:u128| #[trigger] self.calls().contains_key(i) && !self.queue().contains_key(i)) by {
+                if !(exists|i:u128| #[trigger] self.calls().contains_key(i) && !self.queue().contains_key(i)) {
+                    assert(live =~= queued);
+                }
+            }
+            let id=self.recipient();
+            assert(self.calls().contains_key(id));
+            admission_bound(self.0.pending@,live,Some(id),self.0.next,self.0.free,held,1);
+            assert forall|i:u128| #[trigger] self.calls().contains_key(i) implies id<=i by {}
+        }
     }
 }
 }

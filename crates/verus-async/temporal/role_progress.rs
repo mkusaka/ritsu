@@ -61,5 +61,41 @@ impl<S,R> Duties<S,R> {
         entails_implies_leads_to(model,p,tla_exists(parts));
         leads_to_trans(model,p,tla_exists(parts),q);
     }
+    // The final predicate need agree with zero rank only on legal
+    // transitions. No initial upper bound on work is needed.
+    pub proof fn settle(self,model:TempPred<S>,begin:StatePred<S>,finish:StatePred<S>)
+        requires self.valid(),model.entails(always(lift_action(self.next))),
+            forall|r:R| #[trigger] model.entails(weak_fairness(self.duty(r))),
+            forall|s:S,t:S| #[trigger] (self.next)(s,t) ==>
+                (finish(s)==((self.rank)(s)==0)) && (finish(t)==((self.rank)(t)==0)),
+        ensures model.entails(lift_state(begin).leads_to(always(lift_state(finish)))),
+    {
+        let p=|n:nat|lift_state(self.below(n));
+        assert forall|n:nat| #![trigger p(n)] n>0 implies model.entails(p(n).leads_to(p((n-1) as nat))) by {
+            self.serve_current(model,n);
+        }
+        leads_to_rank_step_one(model,p);
+        let live=lift_state(begin);
+        let done=lift_state(finish);
+        let step=lift_action(self.next);
+        assert forall|e:Execution<S>| #[trigger] step.satisfied_by(e) implies
+            p(0).implies(done).satisfied_by(e) by {}
+        always_weaken(model,step,p(0).implies(done));
+        always_implies_to_leads_to(model,p(0),done);
+        assert forall|n:nat| #[trigger] model.entails(p(n).leads_to(done)) by {
+            assert(model.entails(p(n).leads_to(p(0))));
+            leads_to_trans(model,p(n),p(0),done);
+        }
+        leads_to_exists_intro(model,p,done);
+        assert forall|e:Execution<S>| #[trigger] live.satisfied_by(e) implies
+            tla_exists(p).satisfied_by(e) by {assert(p((self.rank)(e.head())).satisfied_by(e));}
+        entails_implies_leads_to(model,live,tla_exists(p));
+        leads_to_trans(model,live,tla_exists(p),done);
+        assert forall|e:Execution<S>| #[trigger] step.satisfied_by(e) implies
+            done.and(step).implies(later(done)).satisfied_by(e) by {}
+        always_weaken(model,step,done.and(step).implies(later(done)));
+        leads_to_stable(model,step,live,done);
+    }
+
 }
 }

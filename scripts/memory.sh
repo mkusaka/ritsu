@@ -561,3 +561,23 @@ if "$IRC11_VERUS" "$model" --verify-root --verify-function at_zero --cfg skip_la
     exit 1
 fi
 echo 'iRC11 rejected reading the failure flag without importing the last exit.'
+
+# The worker experiment is test-only. Check its real atomic handoff
+# independently of the opaque eventfd and thread-identity calls.
+(
+    model=crates/verus-memory/irc11/interrupt.rs
+    "$IRC11_VERUS" "$model"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/crates/ritsu/src/io" "$tmp/crates/verus-memory/irc11"
+    cp "$model" crates/verus-memory/irc11/queue.rs "$tmp/crates/verus-memory/irc11/"
+    ln -s "$PWD/crates/verus-memory/proofs" "$tmp/crates/verus-memory/proofs"
+    sed 's/!\$previous \&\& !\$local/!$previous \&\& $local/' crates/ritsu/src/io/interrupt.rs >"$tmp/crates/ritsu/src/io/interrupt.rs"
+    if "$IRC11_VERUS" "$tmp/$model" --verify-root --verify-function exchange >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq 'out.0==if publish' "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo 'Rejected suppressing the first remote interrupt.'
+)

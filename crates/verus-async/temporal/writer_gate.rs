@@ -41,7 +41,8 @@ fn release_to_next(g:&mut Gate)->(out:Option<(u128,u128)>)
 
 impl<T,W> Turnstile<T,W> {
     fn join_turn(&mut self,turn:Turn,wake:u128)->(ticket:u128)
-        requires old(self).inv(),old(self).gate.owner().is_some(),old(self).gate.fresh()<u128::MAX,
+        requires old(self).inv(),old(self).gate.owner().is_some() || old(self).gate.calls().dom().len()>0,
+            old(self).gate.fresh()<u128::MAX,
         ensures final(self).inv(),final(self).returns==old(self).returns,
             final(self).refs==old(self).refs,final(self).data==old(self).data,
             final(self).gate.owner()==old(self).gate.owner(),
@@ -88,6 +89,7 @@ impl<T,W> Turnstile<T,W> {
         ensures final(self).inv(),final(self).gate.owner()==Some(Turn::Write),retired==wake,
             final(self).refs==old(self).refs,final(self).data==old(self).data,
             !final(self).gate.calls().contains_key(k),final(self).writer.is_none(),
+            final(self).gate.calls()==old(self).gate.calls().remove(k),
             !final(self).returns@@.contains_key(()),final(self).observer.is_none(),
             final(self).readers==old(self).readers,final(self).data==old(self).data,
             writer_service()(at_gate(old(self).gate,k),Writer::Gate(Wait::Observed)),

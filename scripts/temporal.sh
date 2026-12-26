@@ -146,6 +146,11 @@ writer_control drain_descent 's/responsible(s)==Task::Done ||/t.last==Operation:
 writer_control reserve_cut 's/m.writer=reserve(.*);/m.writer=None;/' \
     'drain_step()(s,DrainState{lock:*final(m),last:Operation::Reserve'
 
+writer_control admission_descent 's/WriterDuty::Holder=>t.event==GateEvent::Release,/WriterDuty::Holder=>true,/' \
+    'service_writer()(s,t) && session_work(s)>0'
+writer_control peer_cancel 's/m.withdraw_gate(id)/(None,None)/' \
+    'project(*old(m),*final(m),key,GateEvent::Cancel(id))'
+
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/ownership.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/listener.rs"

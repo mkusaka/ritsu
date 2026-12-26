@@ -2677,3 +2677,32 @@ history. A checked execution keeps the detached observer live through an
 independent repoll and a failed reader probe before reservation. Two
 negative controls reject counting unrelated operations as service and
 skipping the reservation after the final repoll.
+
+### Connecting a queued writer to physical reader service
+
+**Proof scope.** The capacity-one holder balance exposes the oldest
+selected ticket when no owner holds the gate. This makes conditional
+progress over actual gate operations and reader steps feasible. A later
+arrival can never become the current service role while an earlier
+writer stays live. There is no guarantee for a writer that withdraws,
+forgets a guard or stops being polled. Scheduling a selected gate
+ticket includes delivery or independent rechecking of its wake.
+
+The checked session now starts with a successful writer enrollment. Its
+rank counts every live request through that writer, including a selected
+call whose wake record has already left the queue. The extra owner bit
+distinguishes accepting a turn from releasing it. Whenever the owner is
+absent the balance equation identifies a unique selected recipient.
+New arrivals, including those in the selection gap, cannot increase the
+rank. Checked release, cancellation, claim, refresh and enqueue operations
+project to the session with the actual ticket and notification maps.
+
+After the target accepts its turn, the rank switches to the bounded
+physical reader work above. One temporal proof reaches a recorded
+reservation with all reports and the detached notification settled. It
+assumes fair service by each current holder, selected recipient and
+reader or writer role, available counters, and continued interest by
+the target. A holder's internal work before release is covered by that
+release assumption. The proof leaves executor scheduling and the standard
+library lock and Arc implementations trusted. Two controls reject treating
+any operation as a release and omitting a peer cancellation.
