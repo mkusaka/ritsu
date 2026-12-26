@@ -25,7 +25,7 @@ case "${1:-all}" in
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
     RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files
     cargo +stable build --locked -p ritsu --features uring --example soak
-    RITSU_SOAK_SECONDS=5 RITSU_REQUIRE_URING=1 timeout 45s target/debug/examples/soak
+    RITSU_SOAK_SECONDS=60 RITSU_REQUIRE_URING=1 timeout 150s target/debug/examples/soak
     ;;
   models)
     bash scripts/memory.sh

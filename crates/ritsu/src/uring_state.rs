@@ -7,7 +7,8 @@ macro_rules! rust_items {
 }
 gate_transition!(rust_items);
 
-// Queued (0) branches into running (1) or cancelled (2), both end at done (3).
+// Queued (0) branches into running (1) or cancelled (2), both finish (3).
+// Losing the request owner before finish closes any nonterminal phase (4).
 pub(super) struct Gate(AtomicU8);
 
 impl Gate {
@@ -34,6 +35,9 @@ impl Gate {
     }
     pub(super) fn cancel(&self) -> bool {
         self.apply(Action::Cancel)
+    }
+    pub(super) fn lose(&self) -> bool {
+        self.apply(Action::Lose)
     }
     pub(super) fn finish(&self) -> bool {
         self.apply(Action::Finish)

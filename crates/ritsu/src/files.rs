@@ -89,14 +89,71 @@ impl Future for Operation {
     }
 }
 
+// async-channel closes on last receiver drop, but surviving producers can
+// still keep the queue alive. Close and discard its contents while a
+// receiver exists, including on unwinding and external task cancellation.
+pub(crate) struct Inbox<T>(pub(crate) async_channel::Receiver<T>);
+
+impl<T> std::ops::Deref for Inbox<T> {
+    type Target = async_channel::Receiver<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> Drop for Inbox<T> {
+    fn drop(&mut self) {
+        self.0.close();
+        while let Ok(request) = self.0.try_recv() {
+            drop(request);
+        }
+    }
+}
+
+struct Retirement(Option<Arc<Gate>>);
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0.take() {
+            gate.lose();
+        }
+    }
+}
+
+// Field order is intentional. On loss, seal the gate and release capacity
+// before sender destruction wakes the observer. On success, publish last.
+pub(crate) struct Reply<T> {
+    retirement: Retirement,
+    permit: SemaphoreGuardArc,
+    response: oneshot::Sender<T>,
+}
+impl<T> Reply<T> {
+    pub(crate) fn new(
+        gate: Arc<Gate>,
+        permit: SemaphoreGuardArc,
+        response: oneshot::Sender<T>,
+    ) -> Self {
+        Self {
+            retirement: Retirement(Some(gate)),
+            permit,
+            response,
+        }
+    }
+    pub(crate) fn start(&self) -> bool {
+        self.retirement.0.as_ref().unwrap().start()
+    }
+    pub(crate) fn complete(mut self, value: T) {
+        assert!(self.retirement.0.take().unwrap().finish());
+        drop(self.permit);
+        let _ = self.response.send(value);
+    }
+}
+
 struct Request {
     file: File,
     buffer: Vec<u8>,
     offset: u64,
     write: bool,
-    response: oneshot::Sender<Completion>,
-    gate: Arc<Gate>,
-    permit: SemaphoreGuardArc,
+    reply: Reply<Completion>,
 }
 
 impl Request {
@@ -106,20 +163,16 @@ impl Request {
             mut buffer,
             offset,
             write,
-            response,
-            gate,
-            permit,
+            reply,
         } = self;
-        let result = match dispatch(gate.start(), buffer.len(), write) {
+        let result = match dispatch(reply.start(), buffer.len(), write) {
             Dispatch::Cancelled => Err(io::ErrorKind::Interrupted.into()),
             Dispatch::Empty => Ok(0),
             Dispatch::Read => positional(&file, &mut buffer, offset, false),
             Dispatch::Write => positional(&file, &mut buffer, offset, true),
         };
         drop(file);
-        assert!(gate.finish());
-        drop(permit);
-        let _ = response.send(Completion { result, buffer });
+        reply.complete(Completion { result, buffer });
     }
 }
 
@@ -220,9 +273,7 @@ impl Handle {
             buffer,
             offset,
             write,
-            response,
-            gate: gate.clone(),
-            permit,
+            reply: Reply::new(gate.clone(), permit, response),
         })
         .map_err(|e| {
             let kind = if e.is_closed() {
@@ -242,7 +293,7 @@ impl Handle {
 }
 
 enum Owner {
-    Manual(async_channel::Receiver<Request>),
+    Manual(Arc<Inbox<Request>>),
     Blocking(Vec<thread::JoinHandle<()>>),
     #[cfg(all(target_os = "linux", feature = "uring"))]
     Native(Option<crate::uring::Driver>),
@@ -277,6 +328,7 @@ impl Driver {
         }
         let (tx, rx) = async_channel::bounded::<Request>(capacity);
         let handle = Handle(Route::Queue(tx, Arc::new(Semaphore::new(capacity))));
+        let rx = Arc::new(Inbox(rx));
         let owner = if policy == Policy::Manual {
             Owner::Manual(rx)
         } else {
@@ -381,12 +433,6 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         self.close();
-        // A surviving sender must never strand a manual response.
-        if let Owner::Manual(rx) = &self.owner {
-            while let Ok(job) = rx.try_recv() {
-                drop(job);
-            }
-        }
     }
 }
 impl std::ops::Deref for Driver {

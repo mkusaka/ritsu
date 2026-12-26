@@ -1,7 +1,7 @@
 //! Optional Linux completion I/O for owned, positional file operations.
 //! A dedicated thread drives one ring. No caller-side Tokio runtime is needed.
 use crate::oneshot;
-use async_lock::{Semaphore, SemaphoreGuardArc};
+use async_lock::Semaphore;
 use std::{
     fs::File,
     future::Future,
@@ -13,7 +13,7 @@ use std::{
 };
 use tokio_uring::buf::BoundedBuf;
 
-use crate::files::{dispatch, Dispatch};
+use crate::files::{dispatch, Dispatch, Inbox, Reply};
 use crate::uring_state::Gate;
 
 /// A completed request returns its original vector, including on syscall error.
@@ -72,9 +72,7 @@ struct Request {
     file: File,
     offset: u64,
     buffer: Vec<u8>,
-    gate: Arc<Gate>,
-    response: oneshot::Sender<Completion>,
-    permit: SemaphoreGuardArc,
+    reply: Reply<Completion>,
 }
 
 impl Request {
@@ -84,11 +82,9 @@ impl Request {
             file,
             offset,
             buffer,
-            gate,
-            response,
-            permit,
+            reply,
         } = self;
-        let decision = dispatch(gate.start(), buffer.len(), matches!(kind, Kind::Write));
+        let decision = dispatch(reply.start(), buffer.len(), matches!(kind, Kind::Write));
         let (result, buffer) = match decision {
             Dispatch::Cancelled => {
                 drop(file);
@@ -112,9 +108,7 @@ impl Request {
                 (result.and_then(|n| closed.map(|()| n)), buffer)
             }
         };
-        assert!(gate.finish());
-        drop(permit);
-        let _ = response.send(Completion { result, buffer });
+        reply.complete(Completion { result, buffer });
     }
 }
 
@@ -126,14 +120,14 @@ pub struct Handle {
 }
 
 impl Handle {
-    fn pair(capacity: usize) -> (Self, async_channel::Receiver<Request>) {
+    fn pair(capacity: usize) -> (Self, Arc<Inbox<Request>>) {
         let (tx, rx) = async_channel::bounded(capacity);
         (
             Self {
                 tx,
                 permits: Arc::new(Semaphore::new(capacity)),
             },
-            rx,
+            Arc::new(Inbox(rx)),
         )
     }
 
@@ -185,9 +179,7 @@ impl Handle {
             file,
             buffer,
             offset,
-            gate: gate.clone(),
-            response,
-            permit,
+            reply: Reply::new(gate.clone(), permit, response),
         };
         self.tx.try_send(request).map_err(|err| {
             let reason = if err.is_closed() {
@@ -345,5 +337,37 @@ mod tests {
         let rejected = handle.write_at(file(), vec![99], 0).err().unwrap();
         assert_eq!(rejected.error.kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(rejected.buffer, [99]);
+    }
+
+    #[test]
+    fn last_consumer_loss_releases_claimed_and_queued_work_with_live_producer() {
+        let (handle, inbox) = Handle::pair(3);
+        let claimed = handle.read_at(file(), vec![1], 0).unwrap();
+        let queued = handle.read_at(file(), vec![2], 0).unwrap();
+        let cancelled = handle.write_at(file(), vec![3], 0).unwrap();
+        assert!(cancelled.cancel());
+        let other = inbox.clone();
+        drop(inbox);
+        let request = other.try_recv().unwrap();
+        assert!(request.reply.start());
+        assert_eq!(handle.permits.available_permits(), 0);
+        // Simulate the ring task vanishing during a pending operation.
+        drop(request);
+        assert_eq!(handle.permits.available_permits(), 1);
+        drop(other);
+        assert_eq!(handle.permits.available_permits(), 3);
+        assert!(handle.tx.is_closed());
+        let ex = LocalExecutor::new();
+        for operation in [claimed, queued, cancelled] {
+            assert!(!operation.cancel());
+            assert_eq!(
+                ex.run_until(operation).unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        }
+        assert_eq!(
+            handle.read_at(file(), vec![4], 0).err().unwrap().buffer,
+            [4]
+        );
     }
 }

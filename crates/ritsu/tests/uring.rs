@@ -141,3 +141,44 @@ fn native_sharded_file() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_shutdown_preserves_buffer_identity_and_cancel_outcome() -> io::Result<()> {
+    let Some(driver) = driver()? else {
+        return Ok(());
+    };
+    let file = temporary_file("shutdown")?;
+    file.set_len(8)?;
+    let survivor = driver.handle();
+    let mut pending = Vec::new();
+    for offset in 0..8u8 {
+        let bytes = vec![offset + 1];
+        let address = bytes.as_ptr();
+        let op = driver
+            .write_at(file.try_clone()?, bytes, offset.into())
+            .unwrap();
+        let cancelled = offset % 2 == 0 && op.cancel();
+        pending.push((op, address, cancelled));
+    }
+    driver.shutdown()?;
+    let ex = LocalExecutor::new();
+    let mut expected = vec![0u8; 8];
+    for (index, (op, address, cancelled)) in pending.into_iter().enumerate() {
+        assert!(!op.cancel());
+        let done = ex.run_until(op)?;
+        assert_eq!(done.buffer.as_ptr(), address);
+        assert_eq!(done.buffer, [index as u8 + 1]);
+        if cancelled {
+            assert_eq!(done.result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        } else {
+            assert_eq!(done.result?, 1);
+            expected[index] = index as u8 + 1;
+        }
+    }
+    let rejected = survivor.read_at(file, vec![0; 8], 0).err().unwrap();
+    assert_eq!(rejected.error.kind(), io::ErrorKind::BrokenPipe);
+    let mut bytes = rejected.buffer;
+    std::os::unix::fs::FileExt::read_exact_at(&rejected.file, &mut bytes, 0)?;
+    assert_eq!(bytes, expected);
+    Ok(())
+}

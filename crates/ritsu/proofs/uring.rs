@@ -13,7 +13,8 @@ macro_rules! checked {
                     out == Some(1u8) <==> ($b == 0 && $a == Action::Start),
                     out == Some(2u8) <==> ($b == 0 && $a == Action::Cancel),
                     out == Some(3u8) <==> (($b == 1 || $b == 2) && $a == Action::Finish),
-                    out.is_some() ==> out.unwrap() > $b && out.unwrap() <= 3,
+                    out == Some(4u8) <==> ($b <= 2 && $a == Action::Lose),
+                    out.is_some() ==> out.unwrap() > $b && out.unwrap() <= 4,
             $body
         }
     }
@@ -26,11 +27,15 @@ struct History {
     starts: nat,
     cancellations: nat,
     finishes: nat,
+    losses: nat,
 }
 
 spec fn valid(h: History) -> bool {
-    &&& h.phase <= 3
-    &&& h.starts + h.cancellations == (if h.phase == 0 { 0nat } else { 1nat })
+    &&& h.phase <= 4
+    &&& h.starts + h.cancellations <= 1
+    &&& (h.phase == 0 ==> h.starts + h.cancellations == 0)
+    &&& (h.phase == 3 ==> h.starts + h.cancellations == 1)
+    &&& h.losses == (if h.phase == 4 { 1nat } else { 0nat })
     &&& (h.phase == 1 ==> h.starts == 1)
     &&& (h.phase == 2 ==> h.cancellations == 1)
     &&& h.finishes == (if h.phase == 3 { 1nat } else { 0nat })
@@ -43,13 +48,14 @@ spec fn advance(h: History, a: Action) -> History {
             phase: p,
             starts: h.starts + if a == Action::Start {1nat} else {0nat},
             cancellations: h.cancellations + if a == Action::Cancel {1nat} else {0nat},
+            losses: h.losses + if a == Action::Lose {1nat} else {0nat},
             finishes: h.finishes + if a == Action::Finish {1nat} else {0nat},
         }
     }
 }
 
 proof fn initial()
-    ensures valid(History{phase:0, starts:0, cancellations:0, finishes:0}),
+    ensures valid(History{phase:0, starts:0, cancellations:0, finishes:0, losses:0}),
 {}
 
 proof fn preserve(h: History, a: Action)
@@ -57,8 +63,19 @@ proof fn preserve(h: History, a: Action)
     ensures valid(advance(h,a)),
         h.starts == 1 ==> advance(h,a).cancellations == 0,
         h.cancellations == 1 ==> advance(h,a).starts == 0,
-        h.finishes == 1 ==> advance(h,a) == h,
+        h.finishes + h.losses == 1 ==> advance(h,a) == h,
+        advance(h,a).finishes + advance(h,a).losses <= 1,
         advance(h,a).finishes > h.finishes ==> h.starts + h.cancellations == 1,
+{}
+
+proof fn owner_lost(h: History)
+    requires valid(h), h.phase <= 2,
+    ensures
+        advance(h, Action::Lose).losses == 1,
+        advance(h, Action::Lose).finishes == 0,
+        advance(h, Action::Lose).starts == h.starts,
+        advance(h, Action::Lose).cancellations == h.cancellations,
+        forall |a: Action| advance(advance(h, Action::Lose), a) == advance(h, Action::Lose),
 {}
 }
 fn main() {}

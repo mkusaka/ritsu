@@ -131,6 +131,7 @@ fn manual_driver_loss_closes_pending_requests() -> io::Result<()> {
     assert_eq!(rejected.error.kind(), io::ErrorKind::InvalidInput);
     let op = handle.read_at(rejected.file, rejected.buffer, 0).unwrap();
     drop(driver);
+    assert!(!op.cancel(), "a lost operation is terminal");
     assert_eq!(
         LocalExecutor::new().run_until(op).unwrap_err().kind(),
         io::ErrorKind::BrokenPipe

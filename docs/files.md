@@ -33,3 +33,28 @@ Run the strict second command on Linux with ring access. It rejects unavailable 
 The [pipeline](../crates/ritsu/examples/file_pipeline.rs) runs eight tasks over distinct 4 KiB file regions and checks every read against its task and round number. A local blocking run completed 1,048,576 operations in 7,549 ms. This includes validation and uses cached data without a durability barrier. See the [soak](soak.md) for group cancellation and cleanup checks.
 
 The [Verus proof](../crates/ritsu/proofs/files.rs) checks executable fallback and dispatch decisions against their contracts and composes dispatch with the shared gate transition. A cancelled request cannot dispatch, a start consumes the only start opportunity, and finish reaches a terminal state. Changing automatic fallback to accept every setup error in a scratch copy failed the fallback postcondition. The proof assumes a single consumer, linearized gate updates and a truthful setup error classification. It does not verify the channel, semaphore, OS, ring implementation, completion delivery or cleanup order.
+
+## Last-consumer teardown
+
+The manual owner, blocking workers and local ring tasks use a shared
+`Arc<Inbox<Request>>` for each queue. A surviving producer can otherwise
+keep a closed channel and its unread requests alive. On loss of the last
+consumer the inbox closes admission, then removes and drops each remaining
+request. No queued write runs during this loss path. Normal shutdown still
+drains work by executing it first.
+
+Each accepted request owns a `Reply`. On normal completion it finishes the
+gate and returns its permit before publishing the result. If the reply is
+destroyed early, field order retires the gate as lost, drops the permit,
+then closes the response. A subsequent cancellation attempt returns false.
+Loss after submission cannot roll back external effects. Never replay a
+write solely because the observer received BrokenPipe.
+
+The [gate history](../crates/ritsu/proofs/uring.rs) covers loss before
+dispatch, after cancellation or during execution. A deterministic test drops
+a claimed request and the final ring inbox with queued and cancelled work,
+retains a producer, and checks all three permits and replies. This simulates
+owner loss without issuing a kernel request. The argument assumes reliable
+channel closure, normal waker callbacks and destruction, and eventual
+cleanup of any operation submitted to the kernel. A permanently blocked
+worker still owns its inbox.

@@ -39,7 +39,7 @@ fn read_prefix(file: File) -> io::Result<Vec<u8>> {
 - The worker races cancellation using the shared Gate. A successful cancel
   prevents dispatch. Once dequeued, cancelled requests release the file
   and return Interrupted with the unchanged vector. A failed cancel means
-  the request was previously cancelled, started or finished. Dropping an
+  the request was previously cancelled, started, finished or lost. Dropping an
   Operation makes the same attempt and abandons the reply. No operation
   requests kernel cancellation. The worker awaits completion and close even
   if the receiver disappears. In particular a write can still take effect.
@@ -68,16 +68,18 @@ to see the setup diagnostic. Deterministic tests exercise cancellation before
 dispatch, admission limits, returned resources, invalid arguments and loss
 of the completion sender without needing kernel support.
 
-The gate captures only the competition between cancellation and dispatch.
+The gate tracks dispatch, cancellation, completion and loss of the reply owner.
 File descriptors, channel internals, the semaphore, tokio-uring, its buffer
 contracts, the kernel and eventual completion remain trust boundaries.
 
 ## Gate and concurrent file test
 
 The [executable proof](../crates/ritsu/proofs/uring.rs) checks the Rust
-transition body and a history invariant. Exactly one of dispatch or
-cancellation can win. A successful finish requires a winner, and the done
-state has no outgoing transition. The [Loom tests](../crates/ritsu/loom/tests/uring.rs)
+transition body and a history invariant. At most one of dispatch or
+cancellation can win. A successful finish requires a winner. Owner loss can
+seal any unfinished request. Both terminal states reject further transitions.
+See [last-consumer teardown](files.md#last-consumer-teardown) for the
+resource release protocol. The [Loom tests](../crates/ritsu/loom/tests/uring.rs)
 instantiate the actual CAS loop with Loom atomics. Verus assumes each
 successful compare-exchange linearizes one transition. Neither check
 establishes when the kernel stops accessing a buffer.
@@ -87,3 +89,10 @@ Each producer writes and reads its own 4 KiB block 16 times, reusing its
 returned vector. After 256 total requests, the test shuts down the driver
 and checks every final block through the standard file API. This checks
 offset isolation and completion routing, not crash durability.
+
+
+A separate strict test submits eight positional writes and races cancellation
+on alternating requests. It joins the driver before observing any response.
+It checks vector identity, cancellation outcomes, resulting bytes, and
+admission rejection through a surviving producer. The test accepts either
+race winner for each attempted cancellation.
