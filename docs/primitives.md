@@ -862,3 +862,25 @@ run under Miri and include cross-driver MPMC transfer, reentrant
 destructors and deferred observation after close. The domain invariants
 across all polls, last-endpoint Arc drops and scheduling fairness are
 still assumptions. No cross-engine benchmark has been established.
+
+## Byte pipe
+
+`channel::pipe::pipe(capacity)` creates a single reader and a single
+writer sharing a preallocated, initialized byte ring. Both implement the
+native I/O traits including owned buffer operations. A successful partial
+operation copies one contiguous prefix. A pending call transfers no bytes
+and can be cancelled. Use `io::Transfer` to resume a sequence of completed
+prefixes. Writer drop signals EOF after the buffered suffix drains.
+Reader drop wakes blocked writers with BrokenPipe. User wakers run after
+unlocking and registration is exclusive on each side.
+
+The [proof](../crates/ritsu/proofs/pipe.rs) checks the executable cursor
+updates, exact capacity, closure, positive progress and circular indexing.
+A logical slice replacement preserves all old unread bytes and appends
+the new prefix in order. Draining preserves the unread suffix across a
+wrap. Advancing a wrapped head to one fails verification (seven items
+before mutation). Slice copying, locking and waker delivery remain trusted.
+[Loom](../crates/ritsu/loom/tests/pipe.rs) checks first registration racing
+the last endpoint drop. [Miri tests](../crates/ritsu/tests/pipe.rs)
+exercise cross-driver order, owned buffers, cancellation and resume.
+Scheduling liveness and performance comparisons remain open.
