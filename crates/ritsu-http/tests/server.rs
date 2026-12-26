@@ -498,3 +498,20 @@ fn a_connection_future_can_move_between_threads() {
     let serving = async move { ServerConnection::new(script, config()).run(&echo).await };
     assert_send(&serving);
 }
+
+#[test]
+fn framing_bytes_do_not_extend_the_body_timeout() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: ";
+    // The whole trailer takes several times the limit, each byte far less.
+    let mut trailer = vec![b'x'; 200];
+    trailer.extend_from_slice(b"\r\n\r\n");
+    let script = Script::new([
+        Step::Data(head.into()),
+        Step::Drip(Duration::from_millis(5), trailer),
+    ]);
+    let mut config = config();
+    config.body_timeout = Duration::from_millis(200);
+    let (text, result) = run(script, config, echo);
+    assert!(text.starts_with("HTTP/1.1 408 "));
+    assert!(matches!(result, Err(Error::Timeout(_))));
+}

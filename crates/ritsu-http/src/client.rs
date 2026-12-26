@@ -14,7 +14,10 @@ use ritsu::{
     coop::unconstrained,
     io::{AsyncRead, AsyncWrite},
 };
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 /// Informational responses skipped before one final response.
 const MAX_INTERIM: usize = 16;
@@ -328,6 +331,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     async fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        // Input that completes no piece must not extend the limit.
+        let start = Instant::now();
         loop {
             if let Some(count) = self.io.take_body(&mut self.body, dst)? {
                 if count == 0 {
@@ -335,7 +340,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 }
                 return Ok(count);
             }
-            let wait = Wait::Body(self.config.body_timeout);
+            let wait = Wait::Body(self.config.body_timeout, start);
             if self.receive(wait).await? == Some(0) && !self.body.end_input() {
                 return Err(Error::UnexpectedEof);
             }

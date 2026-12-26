@@ -152,22 +152,27 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         Ok(result)
     }
 
-    /// Read a piece of the body. The limit applies to each read.
+    /// Read a piece of the body. The limit applies to the whole call, so
+    /// input that completes no piece cannot extend it.
     pub async fn read_body(
         &mut self,
         body: &mut BodyDecoder,
         dst: &mut [u8],
         limit: Duration,
     ) -> Result<usize, Error> {
-        loop {
-            if let Some(count) = self.take_body(body, dst)? {
-                return Ok(count);
+        let read = async {
+            loop {
+                if let Some(count) = self.take_body(body, dst)? {
+                    return Ok(count);
+                }
+                if self.fill().await? == 0 && !body.end_input() {
+                    return Err(Error::UnexpectedEof);
+                }
             }
-            let filled = timeout(limit, self.fill()).await;
-            if filled.map_err(|_| Error::Timeout("body"))?? == 0 && !body.end_input() {
-                return Err(Error::UnexpectedEof);
-            }
-        }
+        };
+        timeout(limit, read)
+            .await
+            .unwrap_or(Err(Error::Timeout("body")))
     }
 }
 

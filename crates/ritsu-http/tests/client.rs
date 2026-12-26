@@ -607,3 +607,23 @@ fn a_body_that_spends_the_budget_does_not_hide_stray_bytes() {
         }
     }
 }
+
+#[test]
+fn framing_bytes_do_not_extend_the_body_timeout() {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: ";
+    let mut trailer = vec![b'x'; 200];
+    trailer.extend_from_slice(b"\r\n\r\n");
+    let script = Script::new([
+        Step::Data(head.into()),
+        Step::Drip(Duration::from_millis(5), trailer),
+    ]);
+    let config = ConnectionConfig {
+        body_timeout: Duration::from_millis(200),
+        ..ConnectionConfig::default()
+    };
+    within(async {
+        let mut c = ClientConnection::new(script.0, config);
+        c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        assert!(matches!(c.read_to_end(9).await, Err(Error::Timeout(_))));
+    });
+}

@@ -155,8 +155,9 @@ pub(crate) enum Wait {
     Sent,
     /// Input within this time of the end of the request.
     Head(Duration),
-    /// Input within this time of the call or the end of the request.
-    Body(Duration),
+    /// Input within this time of a common start or, if later, the end of
+    /// the request.
+    Body(Duration, Instant),
 }
 
 /// Continue sending until some input arrives, and return its length. Zero is
@@ -186,7 +187,10 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             let (limit, what) = match wait {
                 Wait::Sent => return Ok(None),
                 Wait::Head(limit) => (limit.saturating_sub(upload.since_end()), "response head"),
-                Wait::Body(limit) => (limit, "body"),
+                Wait::Body(limit, start) => {
+                    let spent = start.elapsed().min(upload.since_end());
+                    (limit.saturating_sub(spent), "body")
+                }
             };
             let filled = timeout(limit, io.fill()).await;
             return Ok(Some(filled.map_err(|_| Error::Timeout(what))??));

@@ -21,6 +21,8 @@ pub enum Step {
     Data(Vec<u8>),
     /// Available once the output contains this text.
     After(&'static str, Vec<u8>),
+    /// Available one byte at a time, each after this delay.
+    Drip(Duration, Vec<u8>),
     /// Never becomes readable again.
     Stall,
     /// Fail the read.
@@ -65,6 +67,14 @@ impl Script {
 }
 impl AsyncRead for Script {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        if let Some(Step::Drip(delay, bytes)) = self.steps.front_mut() {
+            ritsu::io::sleep(*delay).await;
+            dst[0] = bytes.remove(0);
+            if bytes.is_empty() {
+                self.steps.pop_front();
+            }
+            return Ok(1);
+        }
         let ready = match self.steps.front() {
             None => return Ok(0),
             Some(Step::Reset) => return Err(io::ErrorKind::ConnectionReset.into()),
@@ -72,7 +82,7 @@ impl AsyncRead for Script {
                 return Err(io::ErrorKind::ConnectionReset.into());
             }
             Some(Step::Stall | Step::ResetAfter(_)) => false,
-            Some(Step::Data(_)) => true,
+            Some(Step::Data(_) | Step::Drip(..)) => true,
             Some(Step::After(text, _)) => self.output.text().contains(text),
         };
         if !ready {
