@@ -194,11 +194,15 @@ pub(crate) fn wake_selected(waker: Waker) {
 // Drain a detached batch even if multiple callbacks unwind. A secondary
 // panic payload can itself execute arbitrary code when destroyed.
 pub(crate) fn wake_batch(observers: impl IntoIterator<Item = Waker>) {
+    run_batch(observers, Waker::wake);
+}
+
+// The iterator must not invoke user code. Each item gets an independent
+// unwind guard, including when an executor drains unfinished futures.
+pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnMut(T)) {
     let mut failure = None;
-    for waker in observers {
-        if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
-        {
+    for item in items {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(item))) {
             if let Some(discard) = retain_failure(&mut failure, payload, std::thread::panicking()) {
                 let _ = crate::blocking::isolated(|| drop(discard));
             }

@@ -347,5 +347,8 @@ impl Drop for TicketExecutor {
         for job in self.slots.iter().filter_map(|slot| slot.job.as_ref()) {
             job.signal().gate.retire();
         }
+        // A job can run arbitrary destructors and wake any other job. All
+        // gates are already retired before removing the first owner.
+        crate::primitives::run_batch(self.slots.iter_mut().filter_map(|s| s.job.take()), drop);
     }
 }

@@ -1,4 +1,4 @@
-include!("rights.rs");
+include!("remote.rs");
 use std::collections::VecDeque;
 include!("../src/completion_queue.rs");
 macro_rules! checked_completion {
@@ -297,5 +297,40 @@ fn completed_member<T,K:Copy>(mut q:VecDeque<K>,key:K,value:T,early:bool,
     assert(retired==selected && handle.is_none() && slot==Slot::<PPtr<T>,K>::Taken);
     let output=match done {Slot::Finished(p)=>p,_=>{assert(false);ptr}};
     (retired,output.into_inner(Tracked(owned)))
+}
+}
+
+verus! {
+// Local Task::detach and Task::drop share withdrawal. Completing first
+// hands out the callback before withdrawal collects the abandoned result.
+// Withdrawing first instead takes the callback and rejects publication.
+// Sender::drop attempts cancellation even after successful completion.
+fn abandoned_local<T,W>(value:T,observer:W,early:bool)->(out:(T,W,bool))
+    ensures out==(value,observer,!early),
+{
+    let (p,Tracked(saved))=PPtr::new(value);
+    let (w,Tracked(registered))=PPtr::new(observer);
+    let mut slot=Slot::<Option<PPtr<T>>,PPtr<W>>::Waiting(None);
+    let (keep,register)=registration_plan(&slot,false);
+    assert(!keep && register);
+    let (prior,unused)=observe(&mut slot,Some(w));
+    assert(prior==Slot::<Option<PPtr<T>>,PPtr<W>>::Waiting(None) && unused.is_none());
+    let (output,callback,wake)=if early {
+        let removed=withdraw(&mut slot);
+        let callback=match removed {Slot::Waiting(Some(k))=>k,_=>{assert(false);w}};
+        let result=finish(&mut slot,Some(p));
+        let rejected=match result {Err(Some(k))=>k,_=>{assert(false);p}};
+        (rejected,callback,false)
+    } else {
+        let result=finish(&mut slot,Some(p));
+        let callback=match result {Ok(Some(k))=>k,_=>{assert(false);w}};
+        let removed=withdraw(&mut slot);
+        let abandoned=match removed {Slot::Finished(Some(k))=>k,_=>{assert(false);p}};
+        (abandoned,callback,true)
+    };
+    let repeated=finish(&mut slot,None);
+    assert(repeated==Err::<Option<PPtr<W>>,Option<PPtr<T>>>(None));
+    assert(slot==Slot::<Option<PPtr<T>>,PPtr<W>>::Taken);
+    (output.into_inner(Tracked(saved)),callback.into_inner(Tracked(registered)),wake)
 }
 }

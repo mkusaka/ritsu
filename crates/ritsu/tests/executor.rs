@@ -280,3 +280,87 @@ fn abandoning_a_join_releases_the_observer_before_the_next_tick() {
         assert!(!ex.tick());
     }
 }
+
+#[test]
+fn observer_failure_during_unwind_preserves_child_panic() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Fault;
+    impl Wake for Fault {
+        fn wake(self: Arc<Self>) {
+            panic!("observer");
+        }
+    }
+    let ex = LocalExecutor::new();
+    let mut child = ex.spawn_local(async {
+        panic!("child");
+    });
+    let observer = Waker::from(Arc::new(Fault));
+    assert!(Pin::new(&mut child)
+        .poll(&mut Context::from_waker(&observer))
+        .is_pending());
+    let payload = catch_unwind(AssertUnwindSafe(|| ex.tick())).unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"child"));
+    assert_eq!(ex.run_until(child), Err(Cancelled));
+    assert_eq!(ex.run_until(ex.spawn_local(async { 9 })), Ok(9));
+}
+
+#[test]
+fn replacement_and_withdrawal_dispose_faulty_observers_after_unlock() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Fault;
+    impl Wake for Fault {
+        fn wake(self: Arc<Self>) {
+            panic!("obsolete observer");
+        }
+    }
+    impl Drop for Fault {
+        fn drop(&mut self) {
+            panic!("observer drop");
+        }
+    }
+    let ex = LocalExecutor::new();
+    let mut child = ex.spawn_local(async { 3 });
+    for _ in 0..2 {
+        let observer = Waker::from(Arc::new(Fault));
+        assert!(Pin::new(&mut child)
+            .poll(&mut Context::from_waker(&observer))
+            .is_pending());
+    }
+    child.detach();
+    assert!(ex.tick());
+    assert!(!ex.tick());
+}
+
+#[test]
+fn detached_and_abandoned_local_outputs_are_disposed_once() {
+    struct Fault(Rc<Cell<usize>>);
+    impl Drop for Fault {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            panic!("discarded result");
+        }
+    }
+    let ex = LocalExecutor::new();
+    let drops = Rc::new(Cell::new(0));
+    let first = Fault(drops.clone());
+    ex.spawn_local(async move { first }).detach();
+    assert!(ex.tick());
+    assert_eq!(drops.get(), 1);
+    let second = Fault(drops.clone());
+    let child = ex.spawn_local(async move { second });
+    assert!(ex.tick());
+    assert_eq!(drops.get(), 1);
+    drop(child);
+    assert_eq!(drops.get(), 2);
+    assert_eq!(ex.run_until(ex.spawn_local(async { 9 })), Ok(9));
+}

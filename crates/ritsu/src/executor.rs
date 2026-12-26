@@ -1,6 +1,9 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
-use crate::state::{apply, join, retire, Effect, Event, State};
+use crate::blocking::isolated;
+use crate::state::{
+    apply, join, receipt::registration_plan, remote::withdraw, retire, Effect, Event, State,
+};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -137,8 +140,16 @@ struct Sender<T>(Rc<RefCell<Join<T>>>);
 impl<T> Sender<T> {
     fn finish(&self, result: Result<T, Cancelled>) {
         let outcome = join::finish(&mut self.0.borrow_mut(), result);
-        if let Ok(Some(waker)) = outcome {
-            waker.wake();
+        // Drop may run while the child is already unwinding. Never let an
+        // observer or an abandoned output replace the original panic.
+        match outcome {
+            Ok(Some(waker)) => {
+                let _ = isolated(|| waker.wake());
+            }
+            Ok(None) => {}
+            Err(result) => {
+                let _ = isolated(|| drop(result));
+            }
         }
     }
 }
@@ -224,8 +235,8 @@ impl<T> Task<T> {
         if let Some(parts) = self.parts.take() {
             // An observer's waker may own a resource the child needs. Release
             // it immediately, after ending the borrow and outside all locks.
-            let waiter = join::unregister(&mut parts.join.borrow_mut());
-            drop(waiter);
+            let abandoned = withdraw(&mut parts.join.borrow_mut());
+            let _ = isolated(|| drop(abandoned));
         }
     }
 }
@@ -244,11 +255,22 @@ impl<T: 'static> Future for Task<T> {
         let parts = self.parts.as_ref().expect("polled a completed task");
         // Avoid a clone for already-completed tasks. A clone may itself
         // complete a task, so inspect the state again after that callback.
-        let waiting = matches!(*parts.join.borrow(), Join::Waiting(_));
-        let next = waiting.then(|| cx.waker().clone());
-        let (previous, _unused) = join::observe(&mut parts.join.borrow_mut(), next);
+        let (keep, register) = {
+            let slot = parts.join.borrow();
+            let same = matches!(&*slot, Join::Waiting(Some(old)) if old.will_wake(cx.waker()));
+            registration_plan(&slot, same)
+        };
+        if keep {
+            return Poll::Pending;
+        }
+        let next = register.then(|| cx.waker().clone());
+        let (previous, unused) = join::observe(&mut parts.join.borrow_mut(), next);
+        let _ = isolated(|| drop(unused));
         match previous {
-            Join::Waiting(_) => Poll::Pending,
+            Join::Waiting(observer) => {
+                let _ = isolated(|| drop(observer));
+                Poll::Pending
+            }
             Join::Finished(result) => {
                 let finished = self.parts.take().unwrap();
                 self.recycler.release(finished);
@@ -263,6 +285,14 @@ impl<T: 'static> Future for Task<T> {
 struct Registry {
     slots: Vec<Option<Job>>,
     free: Vec<usize>,
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // The owner is leaving. Retire each job and run all remaining
+        // destructors before resuming a possible first failure.
+        crate::primitives::run_batch(self.slots.iter_mut().filter_map(Option::take), drop);
+    }
 }
 
 impl Registry {

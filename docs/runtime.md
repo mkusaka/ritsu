@@ -594,3 +594,28 @@ medians ranged from 0.67 to 0.94 times the previous cost. Two-worker
 single-source medians were 1.04 for mutex slots and 1.17 for atomic
 slots. The atomic-slot ratio changed from 1.005 to 1.327 between CPU
 sets. Recheck hot-source costs on dedicated hardware before promotion.
+
+### Local join cleanup
+
+Dropping or detaching a local handle replaces its slot with `Taken`.
+If the child has already returned, the handle disposes of the abandoned
+result. Otherwise publication returns the result to the child for disposal.
+An unchanged observer can stay registered across polls. Each replacement
+clones outside the borrow and checks the slot again after cloning.
+
+Local child poll panics still propagate. Join notification, displaced observer
+destruction and abandoned result destruction run in independent unwind guards
+after the slot borrow ends. A panicking observer may fail to schedule its own
+parent. Poll the join manually to inspect its already-published result.
+`completion_queue.rs::abandoned_local` checks both withdrawal orders with
+distinct live pointer permissions for the observer and output and a repeated
+cancellation from sender destruction. This uses the actual slot operations.
+It abstracts `Rc`, dynamic borrowing and arbitrary callbacks.
+
+Dropping either single-owner executor drains all unfinished jobs before
+resuming the first destructor failure. If already unwinding, cleanup preserves
+the caller's original panic. Ticket workers close every shard and retire all
+gates before invoking a destructor. The shared `retain_failure` decision is
+checked with two independent panic payloads in `proofs/listener.rs`.
+Iteration, unwinding and panic hooks remain Rust assumptions. Tests in
+`tests/teardown.rs` exercise pending and unpolled jobs and late cancellation.
