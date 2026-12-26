@@ -98,9 +98,10 @@ fn tail(trace: &Trace) -> String {
 fn start() {
     START.call_once(|| {
         let previous = std::panic::take_hook();
+        let show = std::env::var_os("RITSU_STRESS_SHOW_INJECTED").is_some();
         std::panic::set_hook(Box::new(move |info| {
             let quiet = QUIET.try_with(Cell::get).unwrap_or(false);
-            if !quiet && !info.payload().is::<Injected>() {
+            if !quiet && (show || !info.payload().is::<Injected>()) {
                 previous(info);
             }
         }));

@@ -21,8 +21,20 @@ use std::{
 
 /// A value that a task owns. A hostile one panics in its destructor.
 struct Cargo {
-    _token: Token,
+    token: Token,
     hostile: bool,
+}
+impl Cargo {
+    fn new(ledger: &Ledger, hostile: bool) -> Self {
+        Self {
+            token: ledger.token(),
+            hostile,
+        }
+    }
+    /// Drop it as its owner, who has to expect the panic.
+    fn discard(self) {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(self)));
+    }
 }
 impl Drop for Cargo {
     fn drop(&mut self) {
@@ -73,9 +85,9 @@ struct Site {
     outside: std::sync::mpsc::Sender<ritsu::oneshot::Sender<()>>,
 }
 
-type Job = Pin<Box<dyn Future<Output = Token> + Send>>;
+type Job = Pin<Box<dyn Future<Output = Cargo> + Send>>;
 
-fn job(site: Site, plan: Plan, cargo: Cargo, result: Token) -> Job {
+fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo) -> Job {
     Box::pin(async move {
         match plan {
             Plan::Return => {}
@@ -86,21 +98,18 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Token) -> Job {
                 inject();
             }
             Plan::Nested(depth) => {
-                let cargo = Cargo {
-                    _token: site.ledger.token(),
-                    hostile: false,
-                };
+                let cargo = Cargo::new(&site.ledger, false);
                 let inner = if depth == 1 {
                     Plan::Yield(1)
                 } else {
                     Plan::Nested(depth - 1)
                 };
-                let answer = site.ledger.token();
-                let id = answer.id;
+                let answer = Cargo::new(&site.ledger, false);
+                let id = answer.token.id;
                 let child = job(site.clone(), inner, cargo, answer);
                 if let Ok(child) = spawn(&site.spawner, Place::Any, child) {
                     match join(child).await {
-                        Outcome::Done(answer) => assert_eq!(answer.id, id),
+                        Outcome::Done(answer) => assert_eq!(answer.token.id, id),
                         // Only a shutdown stops this child.
                         Outcome::Stopped => std::future::pending().await,
                     }
@@ -136,7 +145,7 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Token) -> Job {
 
 /// An accepted task and what the test knows about it.
 struct Started {
-    handle: Handle<Token>,
+    handle: Handle<Cargo>,
     plan: Plan,
     hostile: bool,
     cargo: usize,
@@ -149,7 +158,8 @@ impl Started {
         let must_stop = self.hostile || !self.plan.ends() || matches!(self.plan, Plan::Panic(_));
         match block_on(join(self.handle)) {
             Outcome::Done(value) => {
-                assert_eq!(value.id, self.result, "a result of another task");
+                assert_eq!(value.token.id, self.result, "a result of another task");
+                value.discard();
                 assert!(!must_stop, "{:?} cannot succeed", self.plan);
             }
             Outcome::Stopped => {
@@ -167,24 +177,20 @@ impl Started {
 fn launch(site: &Site, rng: &mut Rng, workers: usize, closing: bool) -> Option<Started> {
     let plan = Plan::random(rng);
     let hostile = rng.chance(10);
-    let token = site.ledger.token();
-    let result = site.ledger.token();
-    let ids = (token.id, result.id);
+    // An abandoned result that panics must not disturb anyone.
+    let cargo = Cargo::new(&site.ledger, hostile);
+    let result = Cargo::new(&site.ledger, rng.chance(10));
+    let ids = (cargo.token.id, result.token.id);
+    let hostile_result = result.hostile;
     let place = match rng.below(4) {
         0 => Place::On(rng.below(workers)),
         1 => Place::Prefer(rng.below(workers)),
         _ => Place::Any,
     };
-    let future = job(
-        site.clone(),
-        plan,
-        Cargo {
-            _token: token,
-            hostile,
-        },
-        result,
-    );
-    note(|| format!("spawn {plan:?} at {place:?}, hostile {hostile}, tokens {ids:?}"));
+    let future = job(site.clone(), plan, cargo, result);
+    note(|| {
+        format!("spawn {plan:?} at {place:?}, hostile {hostile} {hostile_result}, tokens {ids:?}")
+    });
     // A refused hostile future panics here, on the caller.
     let result = catch_unwind(AssertUnwindSafe(|| spawn(&site.spawner, place, future)));
     match result {
@@ -202,7 +208,8 @@ fn launch(site: &Site, rng: &mut Rng, workers: usize, closing: bool) -> Option<S
             None
         }
         Err(payload) => {
-            assert!(hostile && payload.is::<Injected>(), "spawn panicked");
+            assert!(hostile || hostile_result, "spawn panicked");
+            assert!(payload.is::<Injected>(), "spawn panicked");
             assert!(site.ledger.dropped(ids.0) && site.ledger.dropped(ids.1));
             None
         }
@@ -243,7 +250,11 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
                 let polls = rng.below(3);
                 if let Some(result) = block_on(cut(handle, polls)) {
                     let task = tasks.swap_remove(index);
-                    let stopped = outcome(result) == Outcome::Stopped;
+                    let result = outcome(result);
+                    let stopped = matches!(result, Outcome::Stopped);
+                    if let Outcome::Done(value) = result {
+                        value.discard();
+                    }
                     assert!(
                         !stopped
                             || task.aborted
@@ -451,26 +462,23 @@ fn collections_keep_every_result() {
             let mut expected = HashMap::new();
             let mut order = std::collections::VecDeque::new();
             for _ in 0..rng.range(5, 50) {
+                let action = rng.below(8);
                 let plan = match Plan::random(rng) {
                     Plan::Forever => Plan::Yield(3),
                     plan => plan,
                 };
                 let panics = matches!(plan, Plan::Panic(_));
-                let result = site.ledger.token();
-                let id = result.id;
-                let token = site.ledger.token();
-                let future = job(
-                    site.clone(),
-                    plan,
-                    Cargo {
-                        _token: token,
-                        hostile: false,
-                    },
-                    result,
-                );
-                match rng.below(8) {
+                let result = Cargo::new(&site.ledger, rng.chance(10));
+                let id = result.token.id;
+                let cargo = Cargo::new(&site.ledger, false);
+                let mut future = Some(job(site.clone(), plan, cargo, result));
+                if action > 4 {
+                    // Not spawned in this round.
+                    guarded(|| future = None);
+                }
+                match action {
                     0..=2 => {
-                        if let Ok(key) = set.spawn(future) {
+                        if let Some(Ok(key)) = guarded(|| set.spawn(future.take().unwrap())) {
                             let abort = rng.chance(20);
                             if abort {
                                 set.abort_handle(key).unwrap().abort();
@@ -479,7 +487,7 @@ fn collections_keep_every_result() {
                         }
                     }
                     3 | 4 => {
-                        if group.spawn(future).is_ok() {
+                        if let Some(Ok(())) = guarded(|| group.spawn(future.take().unwrap())) {
                             order.push_back((id, panics));
                         }
                     }
@@ -490,7 +498,10 @@ fn collections_keep_every_result() {
                         };
                         let (id, may_stop) = expected.remove(&key).expect("an unknown key");
                         match outcome(result) {
-                            Outcome::Done(value) => assert_eq!(value.id, id),
+                            Outcome::Done(value) => {
+                                assert_eq!(value.token.id, id);
+                                value.discard();
+                            }
                             Outcome::Stopped => assert!(may_stop, "a set result was lost"),
                         }
                     }
@@ -500,7 +511,10 @@ fn collections_keep_every_result() {
                         };
                         let (id, may_stop) = order.pop_front().expect("an unknown child");
                         match outcome(result) {
-                            Outcome::Done(value) => assert_eq!(value.id, id, "group order"),
+                            Outcome::Done(value) => {
+                                assert_eq!(value.token.id, id, "group order");
+                                value.discard();
+                            }
                             Outcome::Stopped => assert!(may_stop, "a group result was lost"),
                         }
                     }
@@ -510,16 +524,34 @@ fn collections_keep_every_result() {
             if rng.chance(50) {
                 while let Some((key, result)) = block_on(set.join_next()) {
                     let (_, may_stop) = expected.remove(&key).expect("an unknown key");
-                    assert!(may_stop || outcome(result) != Outcome::Stopped);
+                    match outcome(result) {
+                        Outcome::Done(value) => value.discard(),
+                        Outcome::Stopped => assert!(may_stop, "a set result was lost"),
+                    }
                 }
                 assert!(expected.is_empty(), "the set forgot tasks");
-                assert_eq!(block_on(group.join_all()).len(), order.len());
+                let results = block_on(group.join_all());
+                assert_eq!(results.len(), order.len());
+                for result in results {
+                    if let Outcome::Done(value) = outcome(result) {
+                        value.discard();
+                    }
+                }
             } else {
                 drop((set, group));
             }
             runtime.shutdown();
         });
     });
+}
+
+/// Run a spawn that may drop a refused hostile future, which panics here.
+fn guarded<T>(spawn: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(spawn)) {
+        Ok(value) => Some(value),
+        Err(payload) if payload.is::<Injected>() => None,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 /// Producers and consumers of tasks on different runtimes keep waking each
