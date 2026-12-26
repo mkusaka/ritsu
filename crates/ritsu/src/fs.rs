@@ -23,9 +23,35 @@ cursor_result!(rust_items);
 include!("position_steps.rs");
 position_steps!(rust_items);
 
-/// Reserve independent workers for potentially blocking path operations.
+/// File system operations on a private pool of blocking threads.
+///
+/// Except where noted, an operation **fails with `WouldBlock` when the queue is
+/// full** instead of waiting. Limit your own concurrency, or choose a capacity
+/// above it. `BrokenPipe` means the service is closed or the job panicked.
+///
+/// Dropping an operation's future does not undo or stop it once queued. A
+/// write, rename or removal can still take effect.
+///
+/// ```
+/// use ritsu::{fs::FileSystem, LocalExecutor};
+///
+/// let fs = FileSystem::new(1, 16)?;
+/// let path = std::env::temp_dir().join(format!("ritsu-doc-{}", std::process::id()));
+/// LocalExecutor::new().run_until(async {
+///     fs.write(&path, b"hello".to_vec()).await?;
+///     assert_eq!(fs.read(&path).await?, b"hello");
+///     fs.remove_file(&path).await
+/// })?;
+/// fs.shutdown();
+/// # Ok::<_, std::io::Error>(())
+/// ```
 pub struct FileSystem(Pool);
 impl FileSystem {
+    /// Start `workers` threads with room for `capacity` waiting operations.
+    ///
+    /// # Errors
+    /// Returns `InvalidInput` if either argument is zero, or the error from
+    /// starting a thread.
     pub fn new(workers: usize, capacity: usize) -> io::Result<Self> {
         Pool::new(workers, capacity).map(Self)
     }
@@ -34,6 +60,7 @@ impl FileSystem {
     pub async fn drain(&self) -> io::Result<()> {
         self.0.drain().await
     }
+    /// Finish accepted operations and join the threads. Blocks the calling thread.
     pub fn shutdown(self) {
         self.0.shutdown()
     }
@@ -51,6 +78,7 @@ impl FileSystem {
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?
     }
+    /// Open an existing file for reading.
     pub async fn open(&self, path: impl AsRef<Path>) -> io::Result<File<'_>> {
         let mut opts = OpenOptions::new();
         opts.read(true);
@@ -62,6 +90,7 @@ impl FileSystem {
         opts.read(true).write(true).create(true).truncate(true);
         self.open_with(path, opts).await
     }
+    /// Open a file with standard options.
     pub async fn open_with(
         &self,
         path: impl AsRef<Path>,
@@ -75,22 +104,28 @@ impl FileSystem {
             serial: Semaphore::new(1),
         })
     }
+    /// Read a whole file.
     pub async fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::read(p)).await
     }
+    /// Create or truncate a file and write all the data. Not atomic. A failure can
+    /// leave a partial file.
     pub async fn write(&self, path: impl AsRef<Path>, data: Vec<u8>) -> io::Result<()> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::write(p, data)).await
     }
+    /// Query metadata, following symbolic links.
     pub async fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::metadata(p)).await
     }
+    /// Create a directory and any missing parents.
     pub async fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::create_dir_all(p)).await
     }
+    /// Collect the paths of all entries, in no particular order.
     pub async fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
         let p = path.as_ref().to_owned();
         self.run(move || {
@@ -100,23 +135,30 @@ impl FileSystem {
         })
         .await
     }
+    /// Remove an empty directory.
     pub async fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::remove_dir(p)).await
     }
+    /// Remove a file.
     pub async fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let p = path.as_ref().to_owned();
         self.run(move || fs::remove_file(p)).await
     }
+    /// Copy contents and permissions, replacing the destination. Returns the
+    /// number of bytes copied.
     pub async fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
         let (a, b) = (from.as_ref().to_owned(), to.as_ref().to_owned());
         self.run(move || fs::copy(a, b)).await
     }
+    /// Rename a file or directory. Whether an existing destination is replaced
+    /// follows [`std::fs::rename`].
     pub async fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let (a, b) = (from.as_ref().to_owned(), to.as_ref().to_owned());
         self.run(move || fs::rename(a, b)).await
     }
-    /// Run the platform name service on this pool.
+    /// Resolve a host name with the platform resolver on this pool. A slow lookup
+    /// occupies a worker.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
         self.run(move || Ok((host.as_str(), port).to_socket_addrs()?.collect()))
@@ -124,20 +166,35 @@ impl FileSystem {
     }
 }
 
+/// Moving the position of a stream.
 pub trait AsyncSeek: Send {
+    /// Move the position and return it, measured from the start. Dropping the
+    /// future does not guarantee that the position is unchanged.
     fn seek(&mut self, position: SeekFrom) -> impl Future<Output = io::Result<u64>> + Send + '_;
 }
 
-/// Cursor work is serialized through worker completion, even after cancellation.
+/// An open file that borrows its [`FileSystem`].
+///
+/// Because of the borrow, a spawned task has to own an `Arc<FileSystem>` and
+/// open the file inside the task.
+///
+/// Operations using the cursor run one at a time in FIFO order. An operation
+/// that was queued keeps its turn until it ends, even if its future is
+/// dropped. A cancelled read can therefore move the cursor and lose the data,
+/// and a cancelled write can still be applied. Most operations can fail with
+/// `WouldBlock` as described on [`FileSystem`].
 pub struct File<'a> {
     owner: &'a FileSystem,
     file: Arc<StdFile>,
     serial: Semaphore,
 }
 
+/// A positional operation that was not started. Returns the buffer.
 #[derive(Debug)]
 pub struct PositionError<B = Vec<u8>> {
+    /// The reason. `WouldBlock` means the driver is at capacity.
     pub error: io::Error,
+    /// The unchanged buffer.
     pub buffer: B,
 }
 
@@ -154,37 +211,51 @@ impl File<'_> {
             .run(move || lease.execute(|file| work(file)))
             .await
     }
+    /// Flush the standard library's file, which has no buffer of its own. Use
+    /// [`File::sync_all`] for durability.
     pub async fn flush(&self) -> io::Result<()> {
         self.run(|mut f| f.flush()).await
     }
+    /// Ask the operating system to write data and metadata to storage.
     pub async fn sync_all(&self) -> io::Result<()> {
         self.run(StdFile::sync_all).await
     }
+    /// Ask the operating system to write data to storage, possibly without all
+    /// metadata.
     pub async fn sync_data(&self) -> io::Result<()> {
         self.run(StdFile::sync_data).await
     }
+    /// Query the metadata of the open file.
     pub async fn metadata(&self) -> io::Result<Metadata> {
         self.run(StdFile::metadata).await
     }
+    /// Truncate or extend the file to `n` bytes.
     pub async fn set_len(&self, n: u64) -> io::Result<()> {
         self.run(move |f| f.set_len(n)).await
     }
-    /// Wait for earlier cursor work then drop this handle. A separate
-    /// positional submission retains its own duplicate until completion.
+    /// Wait for earlier cursor operations, then drop this handle.
+    ///
+    /// The file is closed even if this fails with `WouldBlock`. Errors from the
+    /// close itself are not reported. A positional operation in progress keeps its
+    /// own duplicate until it completes.
     pub async fn close(self) -> io::Result<()> {
         let permit = self.serial.acquire().await;
         self.owner
             .run(move || release_cursor(self.file, permit, Ok(())))
             .await
     }
-    /// Wait for capacity and read once at the current cursor. The outer
-    /// result reports dispatch failure. A completed syscall returns its
-    /// vector even on error. Cancellation relinquishes ownership.
+    /// Read once at the cursor, up to the length of the vector. Unlike most
+    /// operations this waits for queue capacity.
+    ///
+    /// The outer error means the operation was not dispatched or its result was
+    /// lost. Otherwise the vector comes back with the outcome, also on an I/O
+    /// error. Dropping the future gives up the vector, and the read may still run.
     pub async fn read_owned(&self, bytes: Vec<u8>) -> io::Result<(Vec<u8>, io::Result<usize>)> {
         self.cursor_owned(bytes, false).await
     }
 
-    /// Wait for capacity and write once. See read_owned for error semantics.
+    /// Write once at the cursor. The count can be short. Waits for queue capacity
+    /// and reports errors like [`File::read_owned`].
     pub async fn write_owned(&self, bytes: Vec<u8>) -> io::Result<(Vec<u8>, io::Result<usize>)> {
         self.cursor_owned(bytes, true).await
     }
@@ -221,9 +292,12 @@ impl File<'_> {
             n.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into())),
         ))
     }
+    /// Write all bytes at the cursor. On error an unknown prefix may have been
+    /// written.
     pub async fn write_all(&self, bytes: Vec<u8>) -> io::Result<()> {
         self.run(move |mut f| f.write_all(&bytes)).await
     }
+    /// Write once from several buffers. The count can be short.
     pub async fn write_vectored(&self, parts: Vec<Vec<u8>>) -> io::Result<usize> {
         self.run(move |mut f| {
             let views: Vec<_> = parts.iter().map(|p| IoSlice::new(p)).collect();
@@ -231,6 +305,8 @@ impl File<'_> {
         })
         .await
     }
+    /// Read once into several buffers and return them with the count. An error
+    /// does not return the buffers.
     pub async fn read_vectored(
         &self,
         mut parts: Vec<Vec<u8>>,
@@ -242,8 +318,11 @@ impl File<'_> {
         })
         .await
     }
-    /// Duplicate the descriptor synchronously. The selected driver owns the
-    /// duplicate on admission. Positional operations do not use the cursor.
+    /// Start a read at an absolute offset on a separate [driver](crate::files),
+    /// without using the cursor.
+    ///
+    /// The descriptor is duplicated in this call. An admission failure returns the
+    /// buffer.
     pub fn read_at(
         &self,
         driver: &Handle,
@@ -252,6 +331,8 @@ impl File<'_> {
     ) -> Result<Operation, PositionError> {
         self.submit(driver, buffer, offset, false)
     }
+    /// Start a write at an absolute offset, like [`File::read_at`]. The count can
+    /// be short. Do not use it on a file opened in append mode.
     pub fn write_at(
         &self,
         driver: &Handle,
@@ -260,7 +341,7 @@ impl File<'_> {
     ) -> Result<Operation, PositionError> {
         self.submit(driver, buffer, offset, true)
     }
-    /// Submit the entire initialized loan without changing the cursor.
+    /// Like [`File::read_at`] with a buffer from a [`BufferPool`](crate::io::BufferPool).
     pub fn read_pooled(
         &self,
         driver: &Handle,
@@ -269,7 +350,7 @@ impl File<'_> {
     ) -> Result<Operation<crate::io::OwnedBuffer>, PositionError<crate::io::OwnedBuffer>> {
         self.submit(driver, buffer, offset, false)
     }
-    /// Write the full loan positionally. A rejected transfer retains its permit.
+    /// Like [`File::write_at`] with a buffer from a [`BufferPool`](crate::io::BufferPool).
     pub fn write_pooled(
         &self,
         driver: &Handle,

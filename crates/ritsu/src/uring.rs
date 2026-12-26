@@ -36,15 +36,22 @@ use crate::uring_state::Gate;
 /// Only the first `result?` bytes of a read were read from the file.
 #[derive(Debug)]
 pub struct Completion<B = Vec<u8>> {
+    /// The number of bytes transferred, which can be short. A cancelled operation
+    /// reports `Interrupted`.
     pub result: io::Result<usize>,
+    /// The buffer passed in.
     pub buffer: B,
 }
 
 /// Submission did not transfer ownership to the worker.
 #[derive(Debug)]
 pub struct Rejected<B = Vec<u8>> {
+    /// `WouldBlock` at capacity, `BrokenPipe` after closing, or `InvalidInput` for
+    /// an offset above `i64::MAX` or a buffer longer than `i32::MAX`.
     pub error: io::Error,
+    /// The file passed in.
     pub file: File,
+    /// The buffer passed in, unchanged.
     pub buffer: B,
 }
 
@@ -288,10 +295,15 @@ impl Drop for ExitGuard {
 /// batch. Completed storage may still be held by the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryStatus {
+    /// Number of requests in the failed batch.
     pub batch: usize,
+    /// Length of the prefix the kernel took from the submission queue.
     pub consumed: usize,
+    /// Requests whose storage the driver still has to retain.
     pub unresolved: usize,
+    /// Whether synchronous cleanup left work for later recovery.
     pub deferred: bool,
+    /// Whether the first drain marker is submitted and awaiting completion.
     pub drain_armed: bool,
     /// Payloads retired by a successful drain without a matching data CQE.
     /// A delayed CQE cannot be distinguished from a lost one.
@@ -312,6 +324,7 @@ pub enum RecoveryOwner {
 /// One coherent observation. None of these counters authorizes reclamation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryDetails {
+    /// The counts of the same observation.
     pub status: RecoveryStatus,
     /// Number of occupied slots when the failed batch was frozen.
     /// Includes any unsubmitted tail.
@@ -329,9 +342,12 @@ pub struct RecoveryDetails {
 /// Mutually exclusive retirement witnesses for one frozen batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Retirement {
+    /// Requests the kernel never took.
     pub unsubmitted: usize,
     /// Includes data completions observed before the failure.
     pub completed_by_cqe: usize,
+    /// Requests released by a drain marker without their own completion. Their
+    /// outcome is unknown.
     pub retired_by_drain: usize,
 }
 
@@ -514,10 +530,12 @@ impl Driver {
         })
     }
 
+    /// Create a monitor that remains usable after the driver is gone.
     pub fn recovery(&self) -> Recovery {
         self.recovery.clone()
     }
 
+    /// Create another submission endpoint. It does not keep the driver open.
     pub fn handle(&self) -> Handle {
         self.handle.clone()
     }

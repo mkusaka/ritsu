@@ -105,14 +105,36 @@ impl BlockingGroup {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
+/// A fixed number of threads for blocking work, with a bounded queue.
+///
+/// Dropping the pool stops admission and lets the threads finish accepted jobs
+/// in the background. Use [`Pool::shutdown`] or [`Pool::drain`] to wait.
+///
+/// ```
+/// use ritsu::{blocking::Pool, LocalExecutor};
+///
+/// let pool = Pool::new(2, 16).unwrap();
+/// LocalExecutor::new().run_until(async {
+///     let sum = pool.submit(|| (1..=100u32).sum::<u32>()).unwrap();
+///     assert_eq!(sum.await, Ok(5050));
+///
+///     // A panicking job closes its receiver. The worker survives.
+///     let failed = pool.submit_wait(|| -> u32 { std::panic::resume_unwind(Box::new(())) });
+///     assert!(failed.await.unwrap().await.is_err());
+/// });
+/// pool.shutdown();
+/// ```
 pub struct Pool {
     tx: Option<Sender<Job>>,
     workers: Vec<thread::JoinHandle<()>>,
     group: Arc<BlockingGroup>,
 }
+/// Why a job was not accepted. The closure is dropped and not returned.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejected {
+    /// The queue is at capacity.
     Full,
+    /// The pool no longer accepts jobs.
     Closed,
 }
 
@@ -121,6 +143,12 @@ pub(crate) fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
 }
 
 impl Pool {
+    /// Start `workers` threads with room for `capacity` waiting jobs. Jobs that
+    /// are already running do not count.
+    ///
+    /// # Errors
+    /// Returns `InvalidInput` if either argument is zero, or the error from
+    /// starting a thread.
     pub fn new(workers: usize, capacity: usize) -> io::Result<Self> {
         if workers == 0 || capacity == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -150,7 +178,10 @@ impl Pool {
         }
         Ok(pool)
     }
-    /// A panic closes the receiver. Dropping it discards the eventual output.
+    /// Queue a job without waiting for capacity.
+    ///
+    /// The receiver yields the result, or an error if the job panics. Dropping the
+    /// receiver does not stop the job. It only discards the output.
     pub fn submit<T: Send + 'static>(
         &self,
         f: impl FnOnce() -> T + Send + 'static,
@@ -166,8 +197,11 @@ impl Pool {
             })?;
         Ok(rx)
     }
-    /// Wait for queue capacity. Before admission, cancellation drops the
-    /// closure. After admission the worker owns it until it returns.
+    /// Queue a job, waiting for capacity. The result only confirms admission.
+    /// Await the returned receiver for the output.
+    ///
+    /// Dropping this future before admission drops the closure unrun. After
+    /// admission the job runs to completion regardless of the receiver.
     pub async fn submit_wait<T: Send + 'static>(
         &self,
         f: impl FnOnce() -> T + Send + 'static,
@@ -181,6 +215,7 @@ impl Pool {
             .map_err(|_| Rejected::Closed)?;
         Ok(rx)
     }
+    /// Queue reading a whole file, without waiting for capacity.
     pub fn read(
         &self,
         path: std::path::PathBuf,
@@ -198,7 +233,9 @@ impl Pool {
             .await
     }
 
-    /// Drain accepted jobs. Call from outside the pool.
+    /// Stop admission, finish all accepted jobs and join the threads. Blocks the
+    /// calling thread. When called from a job of this pool it returns without
+    /// waiting.
     pub fn shutdown(mut self) {
         drop(self.tx.take());
         if self

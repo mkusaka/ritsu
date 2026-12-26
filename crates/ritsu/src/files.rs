@@ -18,7 +18,14 @@ include!("files_policy.rs");
 macro_rules! items {
     ($($i:item)*) => { $($i)* };
 }
-file_policy!(items);
+macro_rules! documented_policy {
+    ($policy:item $($i:item)*) => {
+        /// How [`Driver::new`] selects its backend.
+        $policy
+        $($i)*
+    };
+}
+file_policy!(documented_policy);
 include!("submission_steps.rs");
 submission_bounds!(items);
 include!("buffer_steps.rs");
@@ -94,25 +101,37 @@ impl Pack for crate::io::OwnedBuffer {
     }
 }
 
+/// How a [`Driver`] executes operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
+    /// A Linux io_uring.
     Native,
+    /// Blocking threads, at most four.
     Blocking,
+    /// The caller, through [`Driver::step`].
     Manual,
 }
 
-/// Rejection transfers both resources back without dispatch.
+/// An operation that was not accepted. Returns both resources.
 #[derive(Debug)]
 pub struct Rejected<B = Vec<u8>> {
+    /// `WouldBlock` at capacity, `BrokenPipe` after closing, or `InvalidInput` for
+    /// an offset above `i64::MAX` or a buffer longer than `i32::MAX`.
     pub error: io::Error,
+    /// The file passed in.
     pub file: File,
+    /// The buffer passed in, unchanged.
     pub buffer: B,
 }
 
-/// The buffer is returned even for short operations, errors and cancellation.
+/// A finished operation. The buffer is returned even for short operations,
+/// errors and cancellation.
 #[derive(Debug)]
 pub struct Completion<B = Vec<u8>> {
+    /// The number of bytes transferred, which can be short. A cancelled operation
+    /// reports `Interrupted`.
     pub result: io::Result<usize>,
+    /// The buffer passed in. After a read only the counted prefix is new.
     pub buffer: B,
 }
 
@@ -122,11 +141,20 @@ enum Pending {
     Native(crate::uring::Operation<Storage>),
 }
 
-/// The outer error reports driver loss. Inspect the inner operation result too.
+/// A future for one file operation.
+///
+/// The outer error reports that the driver was lost, in which case the buffer
+/// is not returned. Inspect [`Completion::result`] for I/O errors.
+///
+/// Dropping it requests cancellation. An operation that already started is not
+/// interrupted, so a write can still take effect.
 #[must_use = "dropping a file operation requests cancellation"]
 pub struct Operation<B = Vec<u8>>(Pending, std::marker::PhantomData<fn() -> B>);
 impl<B> Operation<B> {
-    /// True only when this call won the race against dispatch.
+    /// Prevent the operation from starting. Returns true if this call did so. The
+    /// future then completes with `Interrupted` and the buffer.
+    ///
+    /// Capacity is returned only when the driver processes the cancelled entry.
     pub fn cancel(&self) -> bool {
         match &self.0 {
             Pending::Queued(gate, _) => gate.cancel(),
@@ -309,7 +337,8 @@ impl Handle {
     pub fn read_at(&self, file: File, buffer: Vec<u8>, offset: u64) -> Result<Operation, Rejected> {
         self.submit(file, buffer, offset, false)
     }
-    /// Issue one write. Use regular files opened without append mode.
+    /// Issue one write, which can be short. Use regular files opened without
+    /// append mode.
     pub fn write_at(
         &self,
         file: File,
@@ -318,7 +347,9 @@ impl Handle {
     ) -> Result<Operation, Rejected> {
         self.submit(file, buffer, offset, true)
     }
-    /// Read into a checked-out buffer, retaining its permit until physical retirement.
+    /// Like [`Handle::read_at`] with a buffer from a
+    /// [`BufferPool`](crate::io::BufferPool). The buffer counts as checked out until
+    /// the operation has physically finished.
     pub fn read_pooled(
         &self,
         file: File,
@@ -327,7 +358,8 @@ impl Handle {
     ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
         self.submit(file, buffer, offset, false)
     }
-    /// Issue one write. Use regular files opened without append mode.
+    /// Like [`Handle::write_at`] with a buffer from a
+    /// [`BufferPool`](crate::io::BufferPool).
     pub fn write_pooled(
         &self,
         file: File,
@@ -415,14 +447,42 @@ enum Owner {
     Native(Option<crate::uring::Driver>),
 }
 
-/// Bounded service for regular files. Always call shutdown to wait for cleanup.
+/// A bounded service for positional operations on regular files.
+///
+/// It dereferences to its [`Handle`]. Call [`Driver::shutdown`] to wait for
+/// accepted work. Dropping it only closes admission. Threads then finish in the
+/// background, while queued requests of a manual driver are discarded.
+///
+/// ```
+/// use ritsu::{files::{Driver, Policy}, LocalExecutor};
+///
+/// let driver = Driver::new(Policy::Blocking, 8)?;
+/// let path = std::env::temp_dir().join(format!("ritsu-files-doc-{}", std::process::id()));
+/// std::fs::write(&path, b"0123456789")?;
+///
+/// let file = std::fs::File::open(&path)?;
+/// let read = driver.read_at(file, vec![0; 4], 3).map_err(|rejected| rejected.error)?;
+/// let done = LocalExecutor::new().run_until(read)?;
+/// assert_eq!(done.result?, 4);
+/// assert_eq!(done.buffer, b"3456");
+///
+/// driver.shutdown()?;
+/// std::fs::remove_file(&path)?;
+/// # Ok::<_, std::io::Error>(())
+/// ```
 pub struct Driver {
     handle: Handle,
     owner: Owner,
 }
 
 impl Driver {
-    /// Capacity bounds queued plus running operations, from 1 to 256.
+    /// Start a driver. The capacity bounds queued plus running operations and must
+    /// be from 1 to 256.
+    ///
+    /// # Errors
+    /// Returns `InvalidInput` for another capacity, or the setup error. With
+    /// [`Policy::Auto`], setup that is unsupported or not permitted falls back to
+    /// blocking threads.
     pub fn new(policy: Policy, capacity: usize) -> io::Result<Self> {
         if !(1..=256).contains(&capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -500,6 +560,7 @@ impl Driver {
         }
     }
 
+    /// The backend in use, after any fallback.
     pub fn backend(&self) -> Backend {
         match self.owner {
             Owner::Manual(_) => Backend::Manual,
@@ -508,11 +569,15 @@ impl Driver {
             Owner::Native(_) => Backend::Native,
         }
     }
+    /// Create another submission endpoint. It does not keep the driver open.
     pub fn handle(&self) -> Handle {
         self.handle.clone()
     }
 
-    /// Perform one real synchronous request on the manual owner.
+    /// Perform one queued request on this thread. Returns false if there is none.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` unless the driver is manual.
     pub fn step(&mut self) -> io::Result<bool> {
         let Owner::Manual(rx) = &self.owner else {
             return Err(io::ErrorKind::Unsupported.into());
@@ -550,7 +615,11 @@ impl Driver {
         }
     }
 
-    /// Drain accepted work and join workers. Call outside the driver.
+    /// Stop admission, finish accepted work and join the threads. Blocks the
+    /// calling thread. A manual driver runs its queue here.
+    ///
+    /// # Errors
+    /// Returns `WouldBlock` when called from one of the driver's own threads.
     pub fn shutdown(mut self) -> io::Result<()> {
         self.close();
         match &mut self.owner {

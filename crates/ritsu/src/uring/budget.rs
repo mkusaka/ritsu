@@ -33,10 +33,12 @@ impl Charge {
 }
 
 impl RingBudget {
+    /// Create a budget of this many request slots.
     pub fn new(slots: usize) -> Self {
         Self(Arc::new(Mutex::new(slots)))
     }
 
+    /// Slots not reserved by a driver at the time of the call.
     pub fn available(&self) -> usize {
         *self.0.lock().unwrap()
     }
