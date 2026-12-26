@@ -1006,3 +1006,40 @@ the corresponding loan returns and normal user callback completion.
 It reasons over serialized release cuts under weak atomic semantics.
 The Rust thread scheduler, Box conversion and destructor glue remain
 outside that client.
+
+### B63. Establishing the weak-atomic pool
+
+[The construction client](../crates/verus-memory/irc11/strong_create.rs)
+allocates the exact typed header and initializes a weak atomic with a
+singleton history. One share is split off for the original owner. The
+checked production retain decision now runs a weak-memory strong CAS.
+A success extends the contiguous history and splits one further share.
+The failure case uses only the unchanged history. It deliberately
+ignores the returned count because of the pinned iRC11 failure
+specification described above.
+
+One executable witness constructs the B61 schedule for either retain
+outcome, allowing arbitrary finite loan and callback delays, then runs
+the B62 drain through deallocation. Another keeps a real reference
+through the first share across the clone attempt and a possible peer
+release. It reads the original payload and checks that a successful
+peer release contributes its view to finalization. Moving that last
+read after the release fails borrow checking. The abstract schedule
+and typed reference witnesses are separate. No proof of full Rust
+retry-loop liveness or allocator equivalence is claimed.
+
+### B64. Bounded strong retry under finite interference
+
+Strong clone now shares the production retry decision already used for
+packed queue words. The [retain client](../crates/verus-memory/irc11/strong_retry.rs)
+checks both success and failure. A failed CAS preserves ownership and
+supplies the exact next expected count. It reads a timestamp strictly
+later than the initial Relaxed load. Each subsequent miss advances the
+timestamp again. Consequently the number of failures cannot exceed the
+distance from the initial read to a finite final timestamp.
+
+This conditional bound needs the actual Err observation, monotone
+history and a continuing caller. The proof uses iRC11's update-failure
+relation directly because the pinned wrapper supplies a different
+argument. Saturation still rejects a retain before any CAS. Resetting
+the retry count to zero fails the mutation control.

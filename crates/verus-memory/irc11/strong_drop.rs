@@ -53,9 +53,9 @@ spec fn owns<T>(s:&Pool<T>,h:&Share<T>)->bool {
     h.id()==s.credit.id() && h.frac()==unit()
 }
 
-proof fn contiguous(c:Cut,base:nat,last:nat,n:usize)
+proof fn contiguous(c:Cut,base:nat,last:nat,n:usize,order:Ordering)
     requires dense(c.before,base,last,n),update_success(c.before,c.after,c.start,c.end,
-        c.release,c.acquire,c.previous,c.next,release_order(),c.op),
+        c.release,c.acquire,c.previous,c.next,order,c.op),
     ensures c.op.load_timestamp==last,c.previous==n,
         dense(c.after,base,last+1,c.next),
         c.before.hist().get(last)==Some((n,c.op.load_message_view)),
@@ -142,7 +142,7 @@ fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
     proof {
         let c=Cut{before,after:s.count,start:old(vs)@,end:vs@,release:rel@,acquire:acq@,
             previous,next:vstd::wrapping::usize_specs::wrapping_sub(previous,1),op};
-        contiguous(c,s.base,s.last,s.n);
+        contiguous(c,s.base,s.last,s.n,release_order());
         imported(c);
         assert(c.next+1==s.n);
         assert forall|v:ThreadView| #[trigger] s.seen.contains(v) implies vs@.contains(v) by {

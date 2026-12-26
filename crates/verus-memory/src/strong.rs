@@ -16,6 +16,7 @@ macro_rules! rust_orders {
 strong_orders!(rust_orders);
 
 include!("strong_steps.rs");
+include!("commit.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
@@ -103,14 +104,11 @@ impl<T> Clone for Strong<T> {
                 next,
                 count.compare_exchange(previous, next, RETAIN, OBSERVE)
             );
-            match result.expect("strong count exhausted") {
-                Ok(_) => {
-                    return Self {
-                        ptr: self.ptr,
-                        ownership: PhantomData,
-                    }
-                }
-                Err(actual) => previous = actual,
+            if refresh_word!(previous, result.expect("strong count exhausted")).is_some() {
+                return Self {
+                    ptr: self.ptr,
+                    ownership: PhantomData,
+                };
             }
         }
     }

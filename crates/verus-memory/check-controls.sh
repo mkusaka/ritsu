@@ -673,3 +673,29 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: weak-atomic release keeps storage through finalization.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_create.rs
+    sed -i '/let current=use_ref(loan);/ {h;d;}; /assert(\*current==v);/ {H;d;}; /let result=release(p,Tracked(s),Tracked(owner)/ G' "$tmp/irc11/strong_create.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_create.rs" --verify-root --verify-function borrowed >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0505]' "$tmp/log" ||
+       ! grep -Fq 'let current=use_ref(loan)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: weak-atomic destruction cannot precede a live borrow.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_retry.rs
+    sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_retry.rs" --verify-root --verify-function miss >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out==a.actual' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: strong retry uses the observed winner.'
+fi
