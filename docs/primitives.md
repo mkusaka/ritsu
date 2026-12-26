@@ -1369,3 +1369,26 @@ It checks safety through the gate. The independent FIFO and drain
 progress theorems require fair release, reader retirement and repoll.
 Native and Miri tests cancel a waiting writer, admit a queued reader,
 drain two readers, then unwind the next writer with a failing callback.
+
+## Writer service from first registration
+
+The [writer progress client](../crates/verus-async/temporal/writer.rs)
+links FIFO gate service and [reader retirement](../crates/verus-async/temporal/drain.rs)
+under one rank. A first poll places the writer behind the physical
+registration set or acquires the gate immediately. Other cancellations,
+release, re-poll and acquisition project from the same capacity-one
+lease transitions. A later arrival cannot increase the prefix rank.
+
+Reader population may increase before gate acquisition. The prefix rank
+therefore reserves enough space for the maximum representable reader
+counts. Removing that allowance fails the rank-decrease check. After
+acquisition the first exclusive probe either finishes or transfers to
+reader retirement. Physical releases and delayed reports each decrease
+the rank. Selection, registration of the draining observer and its final
+recheck use the same observer and reserve bodies as the runtime.
+
+The combined drain client verifies 67 items with imports. Progress
+requires a noncancelled target, fair service of the current phase,
+eventual repoll after selection, reader retirement and completed callbacks.
+A leaked read guard or a stalled holder of the gate violates these
+assumptions. The proof does not impose an elapsed time bound.

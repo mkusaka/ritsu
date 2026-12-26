@@ -21,6 +21,8 @@ fn release_arc(count:&PAtomicUsize,Tracked(perm):Tracked<&mut vstd::atomic::Perm
     requires count.id()==old(perm).id(),accounts(live,owed,old(perm).value(),reports),live.contains(id),
     ensures count.id()==final(perm).id(),accounts(live.remove(id),owed,final(perm).value(),reports),
         handoff()(drain_view(old(perm).value(),reports),drain_view(final(perm).value(),reports)),
+        writer_service()(Writer::Readers(drain_view(old(perm).value(),reports)),
+            Writer::Readers(drain_view(final(perm).value(),reports))),
 {
     proof {
         vstd::set_lib::lemma_len_subset(live,owed);
@@ -36,6 +38,8 @@ fn report<W>(reports:&mut usize,observer:&mut Option<W>,physical:usize,
     requires accounts(live,owed,physical,*old(reports)),owed.contains(id),!live.contains(id),
     ensures accounts(live,owed.remove(id),physical,*final(reports)),
         handoff()(drain_view(physical,*old(reports)),drain_view(physical,*final(reports))),
+        writer_service()(Writer::Readers(drain_view(physical,*old(reports))),
+            Writer::Readers(drain_view(physical,*final(reports)))),
         if *final(reports)==1 {
             physical==1 && out==*old(observer) && final(observer).is_none()
         } else {
@@ -53,7 +57,9 @@ fn report<W>(reports:&mut usize,observer:&mut Option<W>,physical:usize,
 fn poll_and_take<T,W>(slot:&mut Option<T>,observer:&mut Option<W>,wake:W,physical:usize,reports:usize)
     -> (out:(Option<T>,Option<W>))
     requires old(slot).is_some(),1<=physical<=reports,reports==1 ==> old(observer).is_none(),
-    ensures if reports==1 {
+    ensures writer_next()(Writer::Readers(drain_view(physical,reports)),Writer::Readers(
+            if out.0.is_some() {Wait::Observed}else{drain_view(physical,reports)})),
+        if reports==1 {
         physical==1 && out==(*old(slot),Some(wake)) && final(slot).is_none()
         && final(observer).is_none() && observe()(drain_view(physical,reports),Wait::Observed)
     } else {
@@ -89,3 +95,4 @@ proof fn eventual_exclusive(model:TempPred<Wait>,physical:usize,reports:usize)
     }
 }
 }
+include!("writer.rs");
