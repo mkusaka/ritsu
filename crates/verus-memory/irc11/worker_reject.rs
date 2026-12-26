@@ -33,9 +33,9 @@ proof fn reject_visible(c:ClosedInbox,w:u64,x:Theft,d:LeaseTrace)
 }
 
 fn reject_stolen<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut PointsTo<Option<Cargo<T>>>>,
-        src:&LaneReceipt,dst:&LaneReceipt,payload:T,handle:H,observer:Option<usize>,abandon:bool,
+        src:&LaneReceipt,dst:&LaneReceipt,payload:T,handle:H,observer:Option<usize>,abandon:bool,before:bool,
         clean:bool,word:u64,Ghost(stage):Ghost<Stage>,Ghost(x):Ghost<Theft>,Ghost(d):Ghost<LeaseTrace>,
-        Ghost(c):Ghost<ClosedInbox>)->(out:(u8,u8,T,H,Option<usize>,Option<u8>))
+        Ghost(c):Ghost<ClosedInbox>)->(out:(u8,u8,T,H,Option<usize>,Option<u8>,Option<usize>))
     requires cell.id()==old(token).id(),old(token).value().is_none(),
         shipped(x,d),staged(stage,x),src.worker!=dst.worker,refuses(c,word,x,d),
         matches_lane(*src,x.origin),matches_lane(*dst,d),
@@ -47,7 +47,9 @@ fn reject_stolen<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut 
         source(x.ready,ticket(x.origin.index),x.put,x.steal),
         d.mask[d.release].start.contains(x.initialized),
         d.mask[d.release].start.contains(x.empty.end),
-        out.2==payload,out.3==handle,out.4==observer,out.5.is_none(),
+        out.2==payload,out.3==handle,out.5.is_none(),
+        out.4==if abandon && before {None} else {observer},
+        out.6==if abandon && before {observer} else {None},
 {
     let (task,source,returned)=take_stolen(cell,Tracked(&mut *token),Some(payload),src,dst,
         Ghost(stage),Ghost(x),Ghost(d));
@@ -61,8 +63,8 @@ fn reject_stolen<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut 
     let dispose=job.outcome.unwrap();
     let (lane,bit)=lane_release(owned.position,dst.previous,Ghost(d),Ghost(dst.lane));
     proof {reject_visible(c,word,x,d);}
-    let (owner,result,unused,wake)=reply::publish(&mut receipt,Some(None),0,cancelled,abandon,clean,observer);
-    assert(receipt.is_none() && unused.is_none());
-    (returned,bit,dispose,owner,wake,result)
+    let (owner,result,unused,wake,removed,due)=reply::publish(&mut receipt,Some(None),0,cancelled,abandon,before,clean,observer);
+    assert(receipt.is_none() && unused.is_none() && due.is_none());
+    (returned,bit,dispose,owner,wake,result,removed)
 }
 }

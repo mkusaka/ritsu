@@ -78,11 +78,11 @@ fn take_stolen<T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut Poin
 
 fn stolen_round<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut PointsTo<Option<Cargo<T>>>>,
         src:&LaneReceipt,dst:&LaneReceipt,handle:H,value:Option<T>,parent:Option<usize>,
-        early:bool,abandoned:bool,clean:bool,free:&mut Vec<usize>,live:&mut usize,count:&mut usize,
+        early:bool,abandoned:bool,before:bool,clean:bool,free:&mut Vec<usize>,live:&mut usize,count:&mut usize,
         capacity:usize,current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
         Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>,Ghost(a):Ghost<Admission>,
         Ghost(stage):Ghost<Stage>,Ghost(x):Ghost<Theft>)
-        ->(out:(u8,u8,H,bool,Option<T>,Option<T>,Option<usize>))
+        ->(out:(u8,u8,H,bool,Option<T>,Option<T>,Option<usize>,Option<usize>,Option<u8>))
     requires cell.id()==old(token).id(),old(token).value().is_none(),
         crossing(x,a,r),staged(stage,x),src.worker!=dst.worker,
         matches_lane(*src,x.origin),matches_lane(*dst,a.trace),
@@ -100,7 +100,10 @@ fn stolen_round<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut P
         x.origin.mask[x.reuse].end.contains(x.initialized),
         x.origin.mask[x.reuse].end.contains(x.empty.end),
         a.trace.mask[a.next].end.contains(a.cleaned),
-        out.2==handle,out.3==!early,out.6==parent,
+        out.2==handle,out.3==!early,
+        out.6==if abandoned && before {None} else {parent},
+        out.7==if abandoned && before {parent} else {None},
+        out.8==if abandoned && before && !early {Some(r.byte)} else {None},
         out.4==if !abandoned && clean {value} else {None},
         out.5==if abandoned || !clean {value} else {None},
 {
@@ -110,10 +113,10 @@ fn stolen_round<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut P
     let task=claimed.ok().unwrap().unwrap();
     proof {start_stolen(x,a,r);}
     assert(source==src.lane && task.credit.worker==dst.worker);
-    let (lane,bit,owner,run,seen,rejected,wake)=atomic_round(dst.lane,task.credit.position,
-        dst.previous,handle,task.outcome,parent,early,abandoned,clean,free,live,count,capacity,
+    let (lane,bit,owner,run,seen,rejected,wake,removed,due)=atomic_round(dst.lane,task.credit.position,
+        dst.previous,handle,task.outcome,parent,early,abandoned,before,clean,free,live,count,capacity,
         current,put,head,take,previous,Ghost(set),Ghost(r),Ghost(a));
     assert(lane==dst.lane);
-    (returned,bit,owner,run,seen,rejected,wake)
+    (returned,bit,owner,run,seen,rejected,wake,removed,due)
 }
 }

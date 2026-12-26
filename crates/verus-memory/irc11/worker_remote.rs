@@ -35,24 +35,31 @@ mod reply {
     }
 
     pub fn publish<T,H>(receipt:&mut Option<H>,mut worker:Option<Option<u8>>,byte:u8,
-            result:Option<T>,abandoned:bool,clean:bool,parent:Option<usize>)
-            ->(out:(H,Option<T>,Option<T>,Option<usize>))
+            result:Option<T>,abandoned:bool,before:bool,clean:bool,parent:Option<usize>)
+            ->(out:(H,Option<T>,Option<T>,Option<usize>,Option<usize>,Option<u8>))
         requires old(receipt).is_some(),worker.is_none() || worker==Some(None) || worker==Some(Some(byte)),
         ensures final(receipt).is_none(),out.0==old(receipt).unwrap(),
             out.1==if !abandoned && clean {result} else {None},
-            out.2==if abandoned || !clean {result} else {None},out.3==parent,
+            out.2==if abandoned || !clean {result} else {None},
+            out.3==if before && abandoned {None} else {parent},
+            out.4==if before && abandoned {parent} else {None},
+            out.5==if before && abandoned && worker==Some(Some(byte)) {Some(byte)} else {None},
     {
         let mut slot=Slot::<Option<T>,usize>::Waiting(parent);
         let run=matches!(worker,Some(Some(_)));
         let (deliver,reject)=after_cleanup(result,None,clean);
+        if abandoned && before {
+            let (unused,owner,removed,due)=withdraw_before(&mut slot,receipt,&mut worker,deliver);
+            return (owner,None,if clean {unused} else {reject.unwrap()},None,removed,due);
+        }
         let old=disarm(&mut worker);
         assert(old==if run {Some(byte)} else {None});
         let (finished,owner,wake,observed)=consume(&mut slot,receipt,deliver,abandoned);
         let discarded=if clean {None} else {reject.unwrap()};
         if observed {
-            (owner,finished,discarded,wake)
+            (owner,finished,discarded,wake,None,None)
         } else {
-            (owner,None,if clean {finished} else {discarded},wake)
+            (owner,None,if clean {finished} else {discarded},wake,None,None)
         }
     }
 
@@ -67,7 +74,7 @@ mod reply {
             out.5==parent,
     {
         let (released,result,worker,run)=settle(credit,byte,value,early);
-        let (owner,seen,discarded,wake)=publish(receipt,worker,byte,result,abandoned,clean,parent);
+        let (owner,seen,discarded,wake,_,_)=publish(receipt,worker,byte,result,abandoned,false,clean,parent);
         (released,owner,run,seen,discarded,wake)
     }
     }

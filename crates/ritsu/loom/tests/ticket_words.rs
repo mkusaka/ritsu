@@ -309,3 +309,51 @@ fn delayed_publisher_retains_region_until_stale_pop_then_allows_reuse() {
         assert!(words.empty_region(8));
     });
 }
+
+#[test]
+fn withdrawal_races_result_publication_and_gate_retirement() {
+    use receipt::{disarm, finish, withdraw, Slot};
+    loom::model(|| {
+        let pair = Arc::new(sync::Mutex::new((
+            Some(Some(5u8)),
+            Slot::<usize, u8>::Waiting(Some(2)),
+        )));
+        let gate = Arc::new(Gate::new());
+        let word = Arc::new(tickets::Word::new());
+        let join = pair.clone();
+        let wake = gate.clone();
+        let target = word.clone();
+        let observer = thread::spawn(move || {
+            let (due, previous) = {
+                let mut p = join.lock().unwrap();
+                (disarm(&mut p.0), withdraw(&mut p.1))
+            };
+            let mut posted = false;
+            if let Some(byte) = due {
+                if wake.claim() {
+                    target.try_send(byte).unwrap();
+                    posted = true;
+                }
+            }
+            (previous, due, posted)
+        });
+        let (retired, result) = {
+            let mut p = pair.lock().unwrap();
+            (disarm(&mut p.0), finish(&mut p.1, 37))
+        };
+        let debt = gate.retire();
+        let (previous, due, posted) = observer.join().unwrap();
+        match previous {
+            Slot::Waiting(Some(2)) => assert_eq!((due, retired, result), (Some(5), None, Err(37))),
+            Slot::Finished(37) => assert_eq!(
+                (due, retired, result, debt),
+                (None, Some(5), Ok(Some(2)), false)
+            ),
+            _ => panic!("withdrawal lost the result or its observer"),
+        }
+        assert_eq!(debt, posted);
+        assert_eq!(word.try_recv().ok(), debt.then_some(5));
+        assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
+        assert!(!gate.claim());
+    });
+}

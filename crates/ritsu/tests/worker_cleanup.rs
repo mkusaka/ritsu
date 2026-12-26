@@ -25,7 +25,20 @@ impl Drop for Output {
 }
 
 fn stolen_poll(finish: Finish) {
-    let rt = Runtime::with_work_stealing(2, 2).unwrap();
+    for start in [
+        Runtime::with_work_stealing,
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_atomic_stealing,
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_atomic_slots,
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_embedded_wakes,
+    ] {
+        controlled_transfer(start(2, 2).unwrap(), finish);
+    }
+}
+
+fn controlled_transfer(rt: Runtime, finish: Finish) {
     let spawner = rt.spawner();
     let ex = LocalExecutor::new();
     let (hold, gate) = mpsc::channel();
@@ -76,9 +89,34 @@ fn stolen_poll(finish: Finish) {
             assert!(matches!(ex.run_until(task), Err(Cancelled)));
         }
         Finish::Withdraw => {
+            use std::{
+                future::Future,
+                pin::Pin,
+                sync::{
+                    atomic::{AtomicUsize, Ordering},
+                    Arc,
+                },
+                task::{Context, Wake, Waker},
+            };
+            struct Parent(AtomicUsize);
+            impl Wake for Parent {
+                fn wake(self: Arc<Self>) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let parent = Arc::new(Parent(AtomicUsize::new(0)));
+            let waker = Waker::from(parent.clone());
+            let mut task = task;
+            assert!(Pin::new(&mut task)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            drop(waker);
+            assert_eq!(Arc::strong_count(&parent), 2);
             drop(task);
+            assert_eq!(Arc::strong_count(&parent), 1);
             release.send(()).unwrap();
             assert_eq!(destroyed.recv_timeout(LIMIT).unwrap(), destination);
+            assert_eq!(parent.0.load(Ordering::SeqCst), 0);
         }
     }
     let next = spawner

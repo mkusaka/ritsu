@@ -45,11 +45,11 @@ proof fn carry_worker(a:Admission,r:Round,current:u64)
 }
 
 fn atomic_round<H,T>(lane:usize,position:usize,prior:u8,handle:H,value:Option<T>,
-        parent:Option<usize>,early:bool,abandoned:bool,clean:bool,
+        parent:Option<usize>,early:bool,abandoned:bool,before:bool,clean:bool,
         free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
         Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>,Ghost(a):Ghost<Admission>)
-        ->(out:(usize,u8,H,bool,Option<T>,Option<T>,Option<usize>))
+        ->(out:(usize,u8,H,bool,Option<T>,Option<T>,Option<usize>,Option<usize>,Option<u8>))
     requires admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
         head==r.f.q[r.last].previous,take==Ok(head),previous==r.finish.previous,
         early ==> value.is_none(),paired(a,r),
@@ -63,7 +63,10 @@ fn atomic_round<H,T>(lane:usize,position:usize,prior:u8,handle:H,value:Option<T>
         source(a.trace.mask,available_bit(a.trace.index),a.trace.release,a.next),
         out.2==handle,out.3==!early,
         out.4==if !abandoned && clean {value} else {None},
-        out.5==if abandoned || !clean {value} else {None},out.6==parent,
+        out.5==if abandoned || !clean {value} else {None},
+        out.6==if abandoned && before {None} else {parent},
+        out.7==if abandoned && before {parent} else {None},
+        out.8==if abandoned && before && !early {Some(r.byte)} else {None},
 {
     let ghost id=old(free)@.last();
     let mut job=Some(*free.last().unwrap());
@@ -76,7 +79,7 @@ fn atomic_round<H,T>(lane:usize,position:usize,prior:u8,handle:H,value:Option<T>
     let (released,result,worker,run)=reply::settle(&mut credit,byte,value,early);
     let (destination,bit)=lane_release(released,prior,Ghost(a.trace),Ghost(lane));
     proof {carry_worker(a,r,current);}
-    let (owner,seen,rejected,wake)=reply::publish(&mut receipt,worker,byte,result,abandoned,clean,parent);
+    let (owner,seen,rejected,wake,removed,due)=reply::publish(&mut receipt,worker,byte,result,abandoned,before,clean,parent);
     assert(credit.is_none() && receipt.is_none());
     let retired=take_job(&mut job,false).unwrap();
     assert(retired==slot && job.is_none());
@@ -87,6 +90,6 @@ fn atomic_round<H,T>(lane:usize,position:usize,prior:u8,handle:H,value:Option<T>
         assert(free@ =~= old(free)@);
         assert(set.insert(id).remove(id) =~= set);
     }
-    (destination,bit,owner,run,seen,rejected,wake)
+    (destination,bit,owner,run,seen,rejected,wake,removed,due)
 }
 }

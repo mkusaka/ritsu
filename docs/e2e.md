@@ -854,3 +854,54 @@ The bound requires successful priority claims. A closed lane or a
 thief unable to obtain destination credit need not provide them.
 Counting newest-first claims toward the same bound fails the single
 step proof under `count_newest_control`.
+
+### Withdrawal while a stolen task is still running
+
+The remote outcome proof distinguishes dropping a ready result from
+withdrawing before the worker publishes. In the earlier case the
+handle takes the registered observer for disposal and the armed worker
+wake, if any. A subsequent disarm cannot repeat the wake. Publication
+returns the intact late value to the worker for destruction. Accepted
+and rejected thefts both carry this distinction through the two lease
+returns. The proof separates the obligation to invoke the worker wake
+from its effect on the ticket gate. The `miss_worker_control` mutation
+loses that obligation.
+
+The worker cleanup test blocks a transferred poll, registers a real
+parent, drops the handle, then allows the worker to complete. It checks
+observer release before resumption, no parent wake, destruction on the
+destination, and immediate capacity reuse on the source. The test runs
+on the gated backend and all three atomic variants.
+
+`worker_withdraw.rs` follows the case where the captured worker wake
+wins the gate but its producer is delayed until after retirement. The
+claim is recovered from the stale byte's publisher. The gate RMW
+reaches retirement and the producer view reaches the actual stale
+receipt. The two worker masks can be returned independently of
+quarantine. The result is destroyed, the registered parent is removed
+without notification, and the physical seat returns once with no
+poll of the stale generation. This composition begins at a running
+worker seat and takes a matching delayed publication history as input.
+The `withdrawn_gate_control` mutation substitutes a retired observation.
+The ticket-word Loom test races withdrawal, output publication and
+retirement with the production word, gate and receipt operations.
+
+### Escaped wake after immediate reuse
+
+`worker_escape.rs` composes stale drain with the actual free stack
+reservation and region count. Reinstalling at the same physical seat
+returns the old typed job, increments the generation and leaves the new
+job in place. The old gate's modification order may include any number
+of further notifications. Only the new gate can issue the matching
+byte. The proof requires distinct live gate locations, as provided by
+the retained and fresh Arc allocations. `alias_gate_control` feeds
+the fresh observation to the retired signal and breaks this separation.
+
+`worker_horizon.rs` removes the need to identify a delayed ticket's
+matching receipt in advance. At every history prefix the ticket is
+pending exactly while completed pops since publication are fewer than
+its original position plus one. At that threshold the proof recovers
+the actual stale receipt, its acquired wake view, and permission to
+reuse at the next generation. The threshold is at most seven removals
+on this word. Counting the predecessors alone omits the stale pop and
+fails `one_short_control`.

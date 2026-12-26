@@ -70,6 +70,7 @@ proof fn posted_late(l:Late)
 proof fn still_draining(l:Late,k:int)
     requires delayed(l),l.put<k<=l.take,
     ensures l.f.frames[k].pre[l.id as int].draining,
+        l.f.frames[k].pre[l.id as int].gate>=RETIRED,
         l.f.frames[k].pre[l.id as int].generation==l.seat.generation,
     decreases k-l.put,
 {

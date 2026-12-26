@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_priority.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_horizon.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -320,3 +320,38 @@ if "$IRC11_VERUS" --cfg count_newest_control --verify-root --verify-function sur
     exit 1
 fi
 echo "iRC11 rejected counting a newer removal as priority progress."
+
+if "$IRC11_VERUS" --cfg miss_worker_control --verify-only-module reply --verify-function withdraw_before "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.3==match *old(worker)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a lost withdrawal wake."
+
+model=crates/verus-memory/irc11/worker_withdraw.rs
+if "$IRC11_VERUS" --cfg withdrawn_gate_control --verify-root --verify-function due_worker "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures out==Some(l.id)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected dropping a due worker ticket during withdrawal."
+
+model=crates/verus-memory/irc11/worker_escape.rs
+if "$IRC11_VERUS" --cfg alias_gate_control --verify-root --verify-function signal_both "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures out==(None,Some(byte))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected letting a retired signal republish a recycled slot."
+
+model=crates/verus-memory/irc11/worker_horizon.rs
+if "$IRC11_VERUS" --cfg one_short_control --verify-root --verify-function pending_cost "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'services<cost(initial)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected underestimating outstanding worker services."
