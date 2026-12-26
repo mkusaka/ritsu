@@ -21,7 +21,7 @@ logic or generated code. Inspect safety comments on every change.
   compiler atomics, target layout and allocation are trusted. Waker progress,
   nonblocking cleanup and fair thread scheduling are assumptions. The
   [blocking cleanup](io.md) contract bounds repeated panic disposal.
-- The kernel, driver bindings, non-Linux readiness adapter and application
+- The kernel, driver bindings, macOS poll and remaining async-io adapters and application
   syscall contracts remain outside Verus. The separate perf and Loom graphs
   are development dependencies. Run `scripts/dependencies.sh` to check
   selected production graphs.

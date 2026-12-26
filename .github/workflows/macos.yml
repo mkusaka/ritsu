@@ -1,0 +1,32 @@
+name: macOS readiness
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'crates/ritsu/Cargo.toml'
+      - 'crates/ritsu/src/io.rs'
+      - 'crates/ritsu/src/io/**'
+      - 'crates/ritsu/src/oneshot.rs'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+jobs:
+  poll:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Inspect native production graph
+        run: |
+          cargo +stable tree --locked -p ritsu --edges normal --prefix none > graph
+          cat graph
+          if grep -E '^(async-io|tokio|smol) ' graph; then exit 1; fi
+      - run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
+      - run: cargo +stable test --locked -p ritsu --lib io::portable
+      - run: cargo +stable test --locked -p ritsu --test io --test transfer --test buffered --test readiness --test clock_shutdown --test fs
+      - run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network

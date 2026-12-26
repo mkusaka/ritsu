@@ -22,3 +22,8 @@ for mode in default all dev comparison; do
         exit 1
     fi
 done
+apple=$(cargo +stable tree --locked --target aarch64-apple-darwin -p ritsu --edges normal --prefix none)
+if grep -E '^(async-io|tokio|smol) ' <<<"$apple"; then
+    echo 'Unexpected macOS runtime dependency' >&2
+    exit 1
+fi

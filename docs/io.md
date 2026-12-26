@@ -1,6 +1,6 @@
 # I/O and cancellation
 
-Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. Other targets still use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
+Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses a Ritsu poll worker. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.
 
@@ -47,7 +47,7 @@ interrupted syscalls and subscribes before retrying a WouldBlock result.
 Only a second WouldBlock with a listener can suspend. Multiple readers may
 race for a byte. A wake does not reserve it.
 
-The Linux Async wrapper supports new, get_ref, read_with, write_with,
+The Linux and macOS Async wrapper supports new, get_ref, read_with, write_with,
 readable and writable. It implements the operations used by Ritsu, not
 the entire async-io API. Do not use it with regular files or modify the
 shared descriptor's nonblocking flag. Stream supports TCP peer and local
@@ -436,3 +436,17 @@ Ritsu register, refresh and cancel medians changed from 92.7 / 47.9 /
 102.6 / 25.2 / 71.8 ns. With 64 timers Ritsu measured 71.3 / 34.3 / 32.8
 and smol 46.2 / 25.5 / 11.3 ns. Keep the explicit shutdown path and
 track refresh cost. These measurements do not include join latency.
+
+## macOS readiness
+
+The macOS wrapper now provides the Ritsu subset listed above. Code using
+other async-io methods through the former re-export must use that crate
+directly. A first WouldBlock enrolls a duplicate owned descriptor in a
+one-shot, level-triggered poll set. A nonblocking control socket wakes
+the worker to refresh its snapshot. Cancellation removes the key, though
+a snapshot may keep the descriptor open until the worker refreshes.
+Never-reused keys within one worker keep stale events from consuming a
+replacement registration. Idle shutdown joins outside both locks.
+The scan is linear in pending registrations. Socket creation and setting
+close-on-exec are separate syscalls on this path. Coordinate with concurrent
+fork/exec if inheriting a new connection would be unacceptable.

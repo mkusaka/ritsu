@@ -20,7 +20,9 @@ uring = ["dep:io-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring = { version = "0.6.4", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
 async-io = "2"

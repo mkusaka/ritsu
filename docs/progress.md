@@ -972,3 +972,15 @@ passed in stable, Ohm, Miri and the separate Loom queue model.
 Idle timers can now be joined and restarted. Clock ownership checked
 17 Verus items and the busy shutdown mutation was rejected. Five deadline
 Loom cases and the real worker race under strict Miri passed.
+
+## 2026-12-26 — Registration, storage and readiness
+
+- A ties suspended payloads to conditional service and tests secondary
+  destructor panics during cancellation under strict Miri.
+- B checks shared slab headers and group debits with iRC11. C checks
+  stale worker disposal and skips empty blocks in sparse ticket scans.
+- D replaces macOS async-io readiness with safe poll snapshots. Linux
+  exercises the worker with sockets and cancellation under stable and Ohm.
+  Verus checks key arithmetic and retirement decisions. Loom explores
+  competing removals. Neither establishes OS progress or descriptor lifetime
+  refinement. Apple execution and performance require the macOS workflow.

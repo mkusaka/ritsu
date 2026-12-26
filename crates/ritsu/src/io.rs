@@ -1,10 +1,14 @@
 //! Nonblocking readiness, monotonic deadlines and owned buffers.
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod portable;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub use async_io::Async;
 #[cfg(target_os = "linux")]
 pub use linux::{shutdown_idle_reactor, Async};
+#[cfg(target_os = "macos")]
+pub use portable::{shutdown_idle_reactor, Async};
 mod interval;
 mod time;
 pub use interval::{Interval, MissedTick};
