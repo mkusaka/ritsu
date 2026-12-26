@@ -79,7 +79,7 @@ fn forward<W>(queue:&mut Queue<W>,due:bool,key:Option<u64>)->(out:Option<(u64,W)
 fn close<W>(queue:&mut Queue<W>)->(out:BTreeMap<u64,W>)
     requires valid(*old(queue)),
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
-        out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
+        btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
 {
     let mut detached=BTreeMap::new();
     std::mem::swap(&mut queue.parked,&mut detached);
@@ -237,5 +237,104 @@ fn depart<W>(now:&mut Queue<W>,later:&mut Queue<W>,id:u64,first_now:Option<u64>)
     let (old_wake,due)=cancel(now,Some(id));
     let next=forward(later,due,first_now);
     (old_wake,next)
+}
+}
+
+// BTreeMap's consuming iterator owns the detached map. Project each
+// yield to one key removal. Its iteration order need not be assumed.
+// SHUTDOWN
+verus! {
+fn detach_cohort<W>(queue:&mut Queue<W>)->(out:BTreeMap<u64,W>)
+    requires valid(*old(queue)),
+    ensures btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
+        separate(detached(out@.dom())),debt(detached(out@.dom()))==2*old(queue).parked@.len(),
+{
+    close(queue)
+}
+
+fn yield_waker<W>(batch:&mut BTreeMap<u64,W>,id:u64,Ghost(s):Ghost<Batch>)->(out:W)
+    requires separate(s),btree_map_wf(old(batch)),old(batch)@.dom()==s.queued,s.queued.contains(id),
+    ensures btree_map_wf(final(batch)),out==old(batch)@[id],final(batch)@==old(batch)@.remove(id),
+        ({
+            let next=Batch{queued:final(batch)@.dom(),ready:s.ready.insert(id)};
+            &&& progress(s,next) && separate(next)
+            &&& debt(next)+1==debt(s)
+            &&& !next.queued.contains(id) && next.ready.contains(id)
+        }),
+{
+    let waker=batch.remove(&id).unwrap();
+    proof {
+        assert(batch@.dom() =~= s.queued.remove(id));
+        assert(progress(s,dispatch(s,id)));
+        pay(s,dispatch(s,id));
+    }
+    waker
+}
+
+fn after_close<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,future:&mut Option<F>,
+        offers:&Vec<Offer>,Ghost(s):Ghost<Batch>)->(out:(Option<W>,Poll<Result<F,SpawnError<F>>>,usize))
+    requires valid(*old(queue)),old(future).is_some(),separate(s),
+        old(ticket).is_some(),0<old(ticket).unwrap()<=old(queue).next,s.ready.contains(old(ticket).unwrap()),
+        forall|i:int|0<=i<offers.len() ==> #[trigger] offers@[i]==Offer::Closed,
+    ensures final(future).is_none(),*final(ticket)==*old(ticket),
+        out.1==Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future:old(future).unwrap()})),
+        ({
+            let id=old(ticket).unwrap();
+            let next=finished(s,id);
+            &&& progress(s,next) && separate(next)
+            &&& debt(next)+1==debt(s)
+            &&& !next.queued.contains(id) && !next.ready.contains(id)
+        }),
+{
+    proof {
+        let id=old(ticket).unwrap();
+        assert(progress(s,finished(s,id)));
+        pay(s,finished(s,id));
+        if offers@.contains(Offer::Accepted) {
+            let i=offers@.index_of(Offer::Accepted);
+            assert(offers@[i]==Offer::Closed);
+        }
+        if offers@.contains(Offer::Full) {
+            let i=offers@.index_of(Offer::Full);
+            assert(offers@[i]==Offer::Closed);
+        }
+    }
+    wait_cut(queue,ticket,wake,future,offers)
+}
+}
+
+verus! {
+fn relay_selection<W>(queue:&mut Queue<W>,key:u64)->(out:(u64,W))
+    requires valid(*old(queue)),first(old(queue).parked@,Some(key)),
+    ensures out==(key,old(queue).parked@[key]),
+        final(queue).parked@==old(queue).parked@.remove(key),
+        forward_step(Relay::Owed(old(queue).parked@.len()),Relay::Chosen(final(queue).parked@.len())),
+{
+    forward(queue,true,Some(key)).unwrap()
+}
+
+// The selected ticket has already been taken. Dropping it must issue
+// a fresh obligation. Dropping a different parked ticket must not.
+fn relay_cancel<W>(queue:&mut Queue<W>,id:u64,chosen:Option<u64>)->(out:(Option<W>,bool))
+    requires valid(*old(queue)),chosen.is_some() ==> !old(queue).parked@.contains_key(chosen.unwrap()),
+        chosen==Some(id) || old(queue).parked@.contains_key(id),
+    ensures valid(*final(queue)),out.1==(chosen==Some(id)),
+        forward_step(line(old(queue).parked@.len(),chosen.is_some()),
+            line(final(queue).parked@.len(),chosen.is_some() && !out.1)),
+        out.0.is_some()==(!out.1),final(queue).parked@==old(queue).parked@.remove(id),
+{
+    cancel(queue,Some(id))
+}
+
+fn relay_claim<W,F>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
+        future:&mut Option<F>,offers:&Vec<Offer>)->(out:(Option<W>,Poll<Result<F,SpawnError<F>>>,usize))
+    requires valid(*old(queue)),old(ticket).is_some(),0<old(ticket).unwrap()<=old(queue).next,
+        !old(queue).parked@.contains_key(old(ticket).unwrap()),old(future).is_some(),
+        offers@.contains(Offer::Accepted),
+    ensures *final(ticket)==*old(ticket),final(future).is_none(),
+        out.1==Poll::Ready(Ok(old(future).unwrap())),
+        forward_step(Relay::Chosen(old(queue).parked@.len()),Relay::Claimed),
+{
+    wait_cut(queue,ticket,wake,future,offers)
 }
 }

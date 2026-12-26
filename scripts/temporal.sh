@@ -477,3 +477,19 @@ if "$verus" "${tla_args[@]}" --cfg drive_parked_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected charging dormant work to active service.'
+
+"$verus" "${tla_args[@]}" "$root/temporal/vacancy.rs"
+if "$verus" "${tla_args[@]}" --cfg repeat_detached_control --verify-root --verify-function pay "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'debt(t)+1==debt(s)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected leaving an issued callback in the shutdown batch.'
+if "$verus" "${tla_args[@]}" --cfg lost_forward_control --verify-root --verify-function relay_decreases "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'remaining(t)<remaining(s)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the capacity notification when a selected waiter leaves.'

@@ -2469,3 +2469,37 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: mismatched leases restore the observed tag.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/c.order==orders::win(),c.next==2,/c.order==orders::win(),/' "$tmp/irc11/inline_lease.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_lease.rs" --verify-root --verify-function stale_swap >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(i!=t+1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a stale swap can only fill a history gap with BUSY.'
+fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/assert(resumed.is_ok());/assert(!resumed.is_ok());/' "$tmp/proofs/strong_interference.rs"
+if "$verus" "$tmp/proofs/strong_interference.rs" --verify-root --verify-function count_aba >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(!resumed.is_ok())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a count ABA permits a successful retain.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/&&& forall|i:nat| start<=i<=tip/d' "$tmp/proofs/support/busy_swap.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_lease.rs" --verify-root --verify-function block_end >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(tip<tag.time)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: overlapping BUSY swaps cannot leave timestamp holes.'
+fi

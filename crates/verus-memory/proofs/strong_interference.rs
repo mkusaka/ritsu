@@ -4,9 +4,13 @@
 include!("strong_borrow.rs");
 include!("../src/commit.rs");
 
+// Each pair selects retain/debit and whether to attempt the caller's
+// CAS after the operation. Deferring the attempt allows whole batches,
+// including 1 -> 2 -> 1 and other count ABA cycles. At exhaustion the
+// caller always attempts, then gets a quiet retry if it lost.
 verus! {
 #[verifier::loop_isolation(false)]
-fn contended<T>(value:T,steps:Vec<bool>)->(out:T)
+fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
     requires size_of::<Allocation<T>>()>0,steps.len()+2<=usize::MAX,
     ensures out==value,
 {
@@ -21,13 +25,15 @@ fn contended<T>(value:T,steps:Vec<bool>)->(out:T)
     let fresh=loop
         invariant i<=steps.len(),steps.len()+2<=usize::MAX,
             linked(p,&s),owns(&s,&root),*loan==value,s.credit.resource().value().value==value,
-            1<=count<=i+1,previous==count,count==s.count.value(),
+            1<=count<=i+1,1<=previous<=i+1,count==s.count.value(),
+            i==steps.len() ==> previous==count,
             forall|k:usize| #[trigger] peers.dom().contains(k)==(1<=k<count),
             forall|k:usize| #[trigger] peers.dom().contains(k) ==> owns(&s,&peers[k]),
         decreases steps.len()-i+1,
     {
         if i<steps.len() {
-            if steps[i] || count==1 {
+            let (retain,attempt_now)=steps[i];
+            if retain || count==1 {
                 let other=clone_share(p,Tracked(&mut s),Tracked(&root),count).unwrap().unwrap();
                 let Tracked(h)=other;
                 proof {peers.tracked_insert(count,h);}
@@ -41,8 +47,10 @@ fn contended<T>(value:T,steps:Vec<bool>)->(out:T)
                 proof {s=rest;}
             }
             i+=1;
+            if !attempt_now && i<steps.len() {continue;}
         }
         let attempt=clone_share(p,Tracked(&mut s),Tracked(&root),previous);
+        assert((previous==count)==attempt.is_ok());
         if let Some(copy)=refresh_word!(previous,attempt) {
             assert(copy.is_some());
             break copy.unwrap();
@@ -67,5 +75,29 @@ fn contended<T>(value:T,steps:Vec<bool>)->(out:T)
     let still_live=use_ref(loan);
     assert(*still_live==value);
     release_share(p,Tracked(rest),Tracked(root),|v:T|->(x:T) ensures x==v, {v}).unwrap()
+}
+}
+
+verus! {
+// A real 1 -> 2 -> 1 batch permits the stale retain to succeed. Its new
+// credit is minted from the live owner, never from the released peer.
+fn count_aba<T>(value:T)->(out:T)
+    requires size_of::<Allocation<T>>()>0,
+    ensures out==value,
+{
+    let (p,Tracked(mut s),Tracked(root))=first(value);
+    proof {root.agree(&s.credit);}
+    let loan=independent(p,Tracked(&root));
+    let header=ptr_ref(p as *const Allocation<T>,Tracked(root.borrow()));
+    let seen=header.owners.load(Tracked(&s.count));
+    let peer=clone_share(p,Tracked(&mut s),Tracked(&root),seen).unwrap().unwrap();
+    let Tracked(mut back)=release_share(p,Tracked(s),peer,|_ignored:T| ()).unwrap_err();
+    let resumed=clone_share(p,Tracked(&mut back),Tracked(&root),seen);
+    assert(resumed.is_ok());
+    let fresh=resumed.unwrap().unwrap();
+    let live=use_ref(loan);
+    assert(*live==value);
+    let Tracked(last)=release_share(p,Tracked(back),Tracked(root),|_ignored:T| ()).unwrap_err();
+    release_share(p,Tracked(last),fresh,|v:T|->(x:T) ensures x==v, {v}).unwrap()
 }
 }

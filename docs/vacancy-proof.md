@@ -90,3 +90,47 @@ Closed. The retry and registration checks use this scan directly.
 The mutation returning immediately after a raced closure must fail.
 This does not verify the scheduling hints, the outer target iterator
 or the implementation behind the locked backend.
+
+## Shutdown delivery decision
+
+The closed queue supplies a finite snapshot. Check the per-key delivery
+and recheck actions with the same map-ownership and retry clients as
+above. A rank can then account for the entire detached batch despite
+arbitrary delivery order and intervening cancellations. New arrivals
+must scan after closure and do not join this snapshot. Eventual return
+of wakers, successful wake delivery or cancellation, and a fresh poll
+of a notified task are fairness assumptions. This cannot guarantee
+progress through a hung callback.
+
+The executable cuts and `temporal/vacancy.rs` share
+`proofs/shared/vacancy.rs` in verus-async. Each detached key starts
+with two obligations. Removing exactly its waker and completing delivery
+leaves one. A fresh post-close scan on its original ticket returns F
+with Closed and removes the second obligation. Cancellation can discharge
+that second obligation directly. Under weak fairness of service, the
+batch drains entirely. Retaining an issued callback in the map fails
+`repeat_detached_control`. This result applies to the finite set detached
+by close. Wakers already extracted by a racing releaser require separate
+delivery. The consuming iterator is projected to one removal per key.
+A hostile waker that fails to schedule its task need not satisfy fairness.
+
+## Forwarding after cancellation
+
+One release can wake several tasks in sequence if each selected task
+leaves without using capacity. A finite bound follows for a cohort with
+no new registrations except a selected task rechecking to accept a
+free slot. Parked cancellations can interleave at any point. The branch
+that removes a selected waiter must return an outstanding call to
+wake the oldest again. A racing synchronous claim can consume the slot
+and end the argument. An individual waiter need not win under continuing
+competition.
+
+`relay_selection`, `relay_cancel` and `relay_claim` use the same
+projection as the shutdown theorem. Two units per parked entry and
+one for an outstanding selected ticket bound the number of relevant
+transitions. Selecting removes an entry. Cancelling a selected ticket
+hands the notification back without reintroducing the entry. Cancelling
+a parked ticket removes only that ticket. Under weak fairness this
+sequence reaches a successful claim or runs out of waiters. The
+`lost_forward_control` mutation admits a cancellation without forwarding
+and breaks strict descent.

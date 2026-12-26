@@ -17,7 +17,7 @@ tracked struct Right<T> {
 }
 spec fn guarded(p:AtomicPointsTo<u8>,last:nat)->bool {
     forall|i:nat| i<last && (#[trigger] p.hist().get(i)).is_some()
-        && p.hist().get(i).unwrap().0<2 ==> p.hist().contains_timestamp(i+1)
+        && p.hist().get(i).unwrap().0!=2 ==> p.hist().contains_timestamp(i+1)
 }
 spec fn owns<T>(q:&Slot<T>,r:&Right<T>)->bool {
     &&& q.state.loc()==r.state.loc() && q.data.id()==r.data.id()
@@ -34,7 +34,7 @@ fn slot<T>()->(out:(Slot<T>,Tracked<Right<T>>,Tracked<ViewSeen>))
     proof {
         orders::state_pair(false);
         assert forall|i:nat| i<t && (#[trigger] s.hist().get(i)).is_some() &&
-            s.hist().get(i).unwrap().0<2 implies s.hist().contains_timestamp(i+1) by {
+            s.hist().get(i).unwrap().0!=2 implies s.hist().contains_timestamp(i+1) by {
             history_get_contains_timestamp(s.hist(),i);
         }
     }
@@ -118,7 +118,7 @@ proof fn advanced(c:Rmw<u8>,tag:Publish,t:nat,v:ThreadView)
     ThreadView::contains_trans(tag.end,c.end,c.start);
     ThreadView::contains_trans(tag.end,c.end,v);
     assert forall|i:nat| i<tag.time && (#[trigger] tag.after.hist().get(i)).is_some() &&
-        tag.after.hist().get(i).unwrap().0<2 implies tag.after.hist().contains_timestamp(i+1) by {
+        tag.after.hist().get(i).unwrap().0!=2 implies tag.after.hist().contains_timestamp(i+1) by {
         assert(c.after.hist().get(i)==tag.after.hist().get(i));
         history_get_contains_timestamp(c.after.hist(),i);
         if i==t+1 {assert(c.after.hist().get(i).unwrap().0==2);}

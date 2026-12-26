@@ -1,4 +1,4 @@
-// Combine an actual tag CAS and PCell replacement with the slot lease.
+// Combine an actual tag swap and PCell replacement with the slot lease.
 // Only the selected slot can advance, with other seats unchanged.
 include!("inline_lease.rs");
 verus! {
@@ -43,7 +43,7 @@ fn transfer<T>(q:&Vec<Slot<T>>,id:u8,next:Option<T>,Tracked(t):Tracked<&mut Tabl
     proof {token.agree(&t.ledger.auth);}
     assert(matches(q@,t,id));
     let tracked mut right=t.seats.tracked_remove(id);
-    let reply=q[id as usize].execute_held(next,Tracked(&mut right),Tracked(vs));
+    let reply=q[id as usize].execute_held(next,0,Tracked(&mut right),Tracked(vs));
     proof {
         t.seats.tracked_insert(id,right);
         assert(t.seats =~= old(t).seats.insert(id,right));

@@ -1883,3 +1883,20 @@ cross-platform checks are separate gates.
   Rechecked Clippy, rustdoc, 751 stable and 644 Ohm tests. Local Unix
   pathname binds returned EPERM, so two tests were excluded locally
   only. CI retains both. The combined G81 weak-memory run also passed.
+
+### FutureSet recovery and admission handoff
+
+- Protect child and output disposal independently, including ordered
+  results. Restore a popped key if the yield callback unwinds before
+  polling the child. Five source mutations failed. The payload proof
+  also checks set and ordered group delivery (76 results).
+- Bound shutdown and cancellation handoff for a finite cohort under
+  weak fairness. The temporal client uses the shared detached batch
+  model, so the coverage report counts it as indirect. The source
+  projection separately checks the queue edits.
+- Checked interference across leased BUSY exchanges and restoration
+  after finite rival batches. The latest two storage clients passed
+  258 obligations with three rejected mutations.
+- Passed stable (756), Ohm (649), memory and runtime Loom (49 and 170),
+  formatting, Clippy and rustdoc. The same two pathname cases still
+  need the unrestricted CI host.

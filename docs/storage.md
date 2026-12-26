@@ -2808,3 +2808,38 @@ and returns the caller's entire input. A correctly reserved queue still
 proves success. The inline root passed 252 obligations. Restoring the
 expected byte instead of the observed one fails the ownership contract.
 The current view premise excludes stale BUSY observations.
+
+### B220. Lease safety without a handoff view
+
+The [swap projection](../crates/verus-memory/irc11/inline_lease.rs)
+now proves safety from any incoming view of a quiescent slot. A swap
+that reads an older BUSY inserts BUSY into a timestamp gap and rejects
+without moving the payload. It preserves the most recent tag, the
+guard on older available tags and the original payload permission.
+A current handoff view is still required for guaranteed success with
+matching occupancy. The inline root passed 253 obligations and eight
+mutations. A second swap during active replacement remains outside this
+quiescent client.
+
+### B221. Batch interference on the physical Strong counter
+
+[The SC clone client](../crates/verus-memory/proofs/strong_interference.rs)
+now permits arbitrarily grouped peer retains and debits within the
+finite schedule bound. The next caller CAS succeeds exactly when the
+count matches again. A separate executable 1 → 2 → 1 witness holds a
+borrow across the batch, obtains a fresh credit, releases the root and
+consumes that credit at physical teardown. All 24 obligations passed.
+Rejecting the successful ABA or losing the refreshed count fails.
+The weak failed-observation wrapper still needs separate treatment.
+
+### B222. Overlapping leased swaps before publication
+
+The executable lease client permits a finite batch of rival weak swaps
+after a successful move or before restoration on mismatch. Rivals
+receive only the atomic permission. Each observes BUSY and can fill
+an old gap or extend the contiguous run starting at the winning claim.
+The owner's release must fall beyond that run. This proves the final
+publication remains current under those cuts. The queue projection
+still supplies zero rivals because a valid lease is exclusive. All
+258 inline obligations passed. Dropping contiguity, restoring the
+wrong tag or changing the stale swap value breaks verification.

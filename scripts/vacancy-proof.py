@@ -91,7 +91,8 @@ def project():
                   'match publish(future,outcome) { Ok(owned)=>return Ok(owned), Err(rejected)=>{')
     step = change(step, 'rejected.reclaim()', 'rejected') + '}'
 
-    code = TEMPLATE
+    protocol = (ROOT / 'crates/verus-async/proofs/shared/vacancy.rs').read_text()
+    code = change(TEMPLATE, '// SHUTDOWN', protocol)
     for key, text in [('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
