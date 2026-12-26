@@ -283,6 +283,7 @@ fn upgrade_overtakes_a_pending_final_release() {
 // Pause the producer between placement and publication to force the
 // rejected branch while retaining the real Strong and Weak code.
 #[cfg(target_has_atomic = "64")]
+#[allow(dead_code)] // This fixture uses only the producer rollback path.
 mod cancelled {
     include!("../../src/box_queue.rs");
 

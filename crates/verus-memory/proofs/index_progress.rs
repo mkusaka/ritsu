@@ -1,3 +1,91 @@
+// Keep the owner modules before the queue includes. Each proof imports
+// its own copy of the shared CAS retry macro into lexical scope.
+// Two queued owners have the *same* address but different release
+// rights. Slot recycling cannot manufacture or duplicate either one.
+mod queued_strong {
+    include!("strong_bound.rs");
+    verus! {
+    fn transfer_pair<T,R,F:FnOnce(T)->R>(value:T,thief:bool,pinned:bool,finish:F)->(out:(R,bool))
+        requires size_of::<Allocation<T>>()>0,finish.requires((value,)),
+        ensures finish.ensures((value,),out.0),out.1==!pinned,
+    {
+        let (ptr,Tracked(mut state),Tracked(first))=create(value);
+        let Tracked(second)=copy(ptr,Tracked(&mut state),Tracked(&first),1).unwrap().unwrap();
+        assert(state.physical.count.value()==2);
+        let (prior,next,immediate)=super::same_word(
+            (ptr,Tracked(first)),(ptr,Tracked(second)),thief,pinned);
+        let (p,Tracked(old_right))=prior;
+        let (q,Tracked(new_right))=next;
+        assert(p==q);
+        proof {
+            new_right.agree(&state.auth);
+            assert(new_right.key()!=old_right.key());
+            assert(!set![old_right.key()].contains(new_right.key()));
+            assert(state.auth@.dom()!=set![old_right.key()]);
+        }
+        let Tracked(rest)=consume(p,Tracked(state),Tracked(old_right),|_:T| ()).unwrap_err();
+        assert(rest.physical.count.value()==1);
+        assert(entitled(&rest,&new_right));
+        let read=borrow(q,Tracked(&rest),Tracked(&new_right));
+        assert(*read==value);
+        let result=consume(q,Tracked(rest),Tracked(new_right),finish).unwrap();
+        (result,immediate)
+    }
+    }
+}
+
+// A rejected publication returns both halves of the same strong owner.
+// A weak observer can keep the anchor but never the detached payload.
+mod cancelled_weak {
+    include!("weak_raw.rs");
+    verus! {
+    type Queued<T>=(*mut Allocation<T>,Tracked<Share<T>>,
+        *mut Allocation<Slot<T>>,Tracked<Share<Slot<T>>>);
+
+    fn rollback_owner<T>(value:T,local:bool)->(out:T)
+        requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
+        ensures out==value,
+    {
+        let (p,Tracked(mut owners),active)=first(value);
+        let saved=clone_share(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
+        let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
+        let (anchor,Tracked(mut roots),root)=first(slot);
+        let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
+        proof {weak.borrow().agree(&roots.credit);}
+        let observer=independent(anchor,Tracked(weak.borrow()));
+
+        let (q,rights)=super::pool::<Queued<T>>();
+        let ghost initial=rights@;
+        let (returned,batch)=super::rollback_and_dispose(q,rights,(p,active,anchor,root),local);
+        assert forall|i:int| 0<=i<7 implies #[trigger] batch@[i]==None by {
+            assert(batch@[i]==super::occupied_value(&initial,i as u8));
+        }
+        let (payload,credit,header,handle)=returned;
+        let held=fast(payload,Tracked(&mut owners),credit,2).unwrap();
+        let Tracked(owners)=nonfinal(payload,Tracked(owners),held);
+        let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
+        let count=body.owners.load(Tracked(&owners.count));
+        let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
+        let (saved_ptr,saved_credit)=last.unwrap();
+        let closed=observer.borrow(Tracked(&permission));
+        assert(closed.is_none());
+        let result=release_share(saved_ptr,Tracked(owners),saved_credit,|v:T| -> (x:T) ensures x==v, {
+            let visible=observer.borrow(Tracked(&permission));
+            assert(visible.is_none());
+            v
+        }).unwrap();
+        let Tracked(roots)=nonfinal(header,Tracked(roots),handle);
+        let denied=observer.borrow(Tracked(&permission));
+        assert(denied.is_none());
+        release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
+            let remaining=v.into_inner(Tracked(permission));
+            assert(remaining.is_none());
+        }).unwrap();
+        result
+    }
+    }
+}
+
 // Closed suffix after the *last* new reservation. A credit remains live
 // until release, even after its ticket has left the queue.
 include!("index_overlap.rs");
@@ -224,90 +312,4 @@ fn close_and_drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)
     }
     (first,values)
 }
-}
-
-// Two queued owners have the *same* address but different release
-// rights. Slot recycling cannot manufacture or duplicate either one.
-mod queued_strong {
-    include!("strong_bound.rs");
-    verus! {
-    fn transfer_pair<T,R,F:FnOnce(T)->R>(value:T,thief:bool,pinned:bool,finish:F)->(out:(R,bool))
-        requires size_of::<Allocation<T>>()>0,finish.requires((value,)),
-        ensures finish.ensures((value,),out.0),out.1==!pinned,
-    {
-        let (ptr,Tracked(mut state),Tracked(first))=create(value);
-        let Tracked(second)=copy(ptr,Tracked(&mut state),Tracked(&first),1).unwrap().unwrap();
-        assert(state.physical.count.value()==2);
-        let (prior,next,immediate)=super::same_word(
-            (ptr,Tracked(first)),(ptr,Tracked(second)),thief,pinned);
-        let (p,Tracked(old_right))=prior;
-        let (q,Tracked(new_right))=next;
-        assert(p==q);
-        proof {
-            new_right.agree(&state.auth);
-            assert(new_right.key()!=old_right.key());
-            assert(!set![old_right.key()].contains(new_right.key()));
-            assert(state.auth@.dom()!=set![old_right.key()]);
-        }
-        let Tracked(rest)=consume(p,Tracked(state),Tracked(old_right),|_:T| ()).unwrap_err();
-        assert(rest.physical.count.value()==1);
-        assert(entitled(&rest,&new_right));
-        let read=borrow(q,Tracked(&rest),Tracked(&new_right));
-        assert(*read==value);
-        let result=consume(q,Tracked(rest),Tracked(new_right),finish).unwrap();
-        (result,immediate)
-    }
-    }
-}
-
-// A rejected publication returns both halves of the same strong owner.
-// A weak observer can keep the anchor but never the detached payload.
-mod cancelled_weak {
-    include!("weak_raw.rs");
-    verus! {
-    type Queued<T>=(*mut Allocation<T>,Tracked<Share<T>>,
-        *mut Allocation<Slot<T>>,Tracked<Share<Slot<T>>>);
-
-    fn rollback_owner<T>(value:T,local:bool)->(out:T)
-        requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
-        ensures out==value,
-    {
-        let (p,Tracked(mut owners),active)=first(value);
-        let saved=clone_share(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
-        let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
-        let (anchor,Tracked(mut roots),root)=first(slot);
-        let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
-        proof {weak.borrow().agree(&roots.credit);}
-        let observer=independent(anchor,Tracked(weak.borrow()));
-
-        let (q,rights)=super::pool::<Queued<T>>();
-        let ghost initial=rights@;
-        let (returned,batch)=super::rollback_and_dispose(q,rights,(p,active,anchor,root),local);
-        assert forall|i:int| 0<=i<7 implies #[trigger] batch@[i]==None by {
-            assert(batch@[i]==super::occupied_value(&initial,i as u8));
-        }
-        let (payload,credit,header,handle)=returned;
-        let held=fast(payload,Tracked(&mut owners),credit,2).unwrap();
-        let Tracked(owners)=nonfinal(payload,Tracked(owners),held);
-        let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
-        let count=body.owners.load(Tracked(&owners.count));
-        let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
-        let (saved_ptr,saved_credit)=last.unwrap();
-        let closed=observer.borrow(Tracked(&permission));
-        assert(closed.is_none());
-        let result=release_share(saved_ptr,Tracked(owners),saved_credit,|v:T| -> (x:T) ensures x==v, {
-            let visible=observer.borrow(Tracked(&permission));
-            assert(visible.is_none());
-            v
-        }).unwrap();
-        let Tracked(roots)=nonfinal(header,Tracked(roots),handle);
-        let denied=observer.borrow(Tracked(&permission));
-        assert(denied.is_none());
-        release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
-            let remaining=v.into_inner(Tracked(permission));
-            assert(remaining.is_none());
-        }).unwrap();
-        result
-    }
-    }
 }
