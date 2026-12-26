@@ -1,6 +1,7 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
 use crate::state::{step, Effect, Event, State};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -139,53 +140,111 @@ impl<T> Drop for Sender<T> {
     }
 }
 
+struct Parts<T> {
+    join: Rc<RefCell<Join<T>>>,
+    signal: Arc<Signal>,
+}
+
+// The recycler is owner-local. Entries contain no payload, waker or future.
+// Restrict retained memory even if a burst of tasks returns very large values.
+type Spare = (Arc<Signal>, Rc<dyn Any>);
+#[derive(Default)]
+struct Recycler(RefCell<Vec<Spare>>);
+
+impl Recycler {
+    fn acquire<T: 'static>(&self, id: usize, queue: &Arc<Queue>) -> Parts<T> {
+        if let Some((mut signal, erased)) = self.0.borrow_mut().pop() {
+            // Exclusive access is mandatory. A waker retained on another thread
+            // must never gain access to a new task through the old signal.
+            if let Some(inner) = Arc::get_mut(&mut signal) {
+                inner.id = id;
+                *inner.state.get_mut().unwrap() = State::Queued;
+                let join = erased
+                    .downcast::<RefCell<Join<T>>>()
+                    .unwrap_or_else(|_| Rc::new(RefCell::new(Join::Waiting(None))));
+                return Parts { join, signal };
+            }
+        }
+        Parts {
+            signal: Arc::new(Signal {
+                id,
+                state: Mutex::new(State::Queued),
+                queue: Arc::downgrade(queue),
+            }),
+            join: Rc::new(RefCell::new(Join::Waiting(None))),
+        }
+    }
+
+    fn release<T: 'static>(&self, mut parts: Parts<T>) {
+        if std::mem::size_of::<Join<T>>() > 256 || self.0.borrow().len() >= 256 {
+            return;
+        }
+        let Some(join) = Rc::get_mut(&mut parts.join) else {
+            return;
+        };
+        if Arc::get_mut(&mut parts.signal).is_none() {
+            return;
+        }
+        debug_assert!(matches!(join.get_mut(), Join::Taken));
+        *join.get_mut() = Join::Waiting(None);
+        self.0.borrow_mut().push((parts.signal, parts.join));
+    }
+}
+
 /// A local join handle. Dropping it requests cancellation unless detached.
 #[must_use = "await or detach the task, otherwise it is cancelled"]
 pub struct Task<T> {
-    join: Rc<RefCell<Join<T>>>,
-    signal: Arc<Signal>,
-    attached: bool,
+    parts: Option<Parts<T>>,
+    recycler: Rc<Recycler>,
 }
 
 impl<T> Task<T> {
     /// Request cancellation. A poll already in progress may still finish.
     pub fn abort(&self) {
-        self.signal.apply(Event::Cancel);
+        if let Some(parts) = &self.parts {
+            parts.signal.apply(Event::Cancel);
+        }
     }
 
     /// Keep the task running without observing its result.
     pub fn detach(mut self) {
-        self.attached = false;
+        self.parts.take();
     }
 }
 
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
-        if self.attached {
-            self.abort();
-        }
+        self.abort();
     }
 }
 
-impl<T> Future for Task<T> {
+impl<T: 'static> Future for Task<T> {
     type Output = Result<T, Cancelled>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let replacement = Join::Waiting(Some(cx.waker().clone()));
-        let mut slot = self.join.borrow_mut();
-        match std::mem::replace(&mut *slot, replacement) {
-            Join::Waiting(old) => {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let parts = self.parts.as_ref().expect("polled a completed task");
+        // Avoid a clone for already-completed tasks. A clone may itself
+        // complete a task, so inspect the state again after that callback.
+        let waiting = matches!(*parts.join.borrow(), Join::Waiting(_));
+        let next = waiting.then(|| cx.waker().clone());
+        let mut slot = parts.join.borrow_mut();
+        match &mut *slot {
+            Join::Waiting(waker) => {
+                let old = std::mem::replace(waker, next);
                 drop(slot);
                 drop(old);
                 Poll::Pending
             }
-            Join::Finished(result) => {
-                let old = std::mem::replace(&mut *slot, Join::Taken);
+            Join::Finished(_) => {
+                let Join::Finished(result) = std::mem::replace(&mut *slot, Join::Taken) else {
+                    unreachable!()
+                };
                 drop(slot);
-                drop(old);
+                let finished = self.parts.take().unwrap();
+                self.recycler.release(finished);
                 Poll::Ready(result)
             }
-            Join::Taken => panic!("polled a completed task"),
+            Join::Taken => unreachable!(),
         }
     }
 }
@@ -215,6 +274,7 @@ impl Drop for Lease<'_> {
 pub struct LocalExecutor {
     queue: Arc<Queue>,
     jobs: RefCell<Registry>,
+    recycler: Rc<Recycler>,
     driving: Cell<bool>,
 }
 
@@ -231,13 +291,9 @@ impl LocalExecutor {
             registry.slots.push(None);
             registry.slots.len() - 1
         });
-        let signal = Arc::new(Signal {
-            id,
-            state: Mutex::new(State::Queued),
-            queue: Arc::downgrade(&self.queue),
-        });
-        let join = Rc::new(RefCell::new(Join::Waiting(None)));
-        let sender = Sender(join.clone());
+        let parts = self.recycler.acquire(id, &self.queue);
+        let signal = &parts.signal;
+        let sender = Sender(parts.join.clone());
         let job = Job {
             signal: signal.clone(),
             future: Box::pin(async move {
@@ -249,9 +305,8 @@ impl LocalExecutor {
         drop(registry);
         self.queue.enqueue(signal.clone());
         Task {
-            join,
-            signal,
-            attached: true,
+            parts: Some(parts),
+            recycler: self.recycler.clone(),
         }
     }
 

@@ -208,3 +208,30 @@ fn nested_spawn_reserves_the_current_slot() {
     });
     assert_eq!(ex.run_until(parent), Ok(42));
 }
+
+#[test]
+fn joined_storage_never_keeps_payloads_or_confuses_output_types() {
+    let ex = LocalExecutor::new();
+    let marker = Rc::new(());
+    for i in 0..512 {
+        let value = marker.clone();
+        let task = ex.spawn_local(async move { value });
+        assert!(Rc::ptr_eq(&marker, &ex.run_until(task).unwrap()));
+        assert_eq!(Rc::strong_count(&marker), 1);
+        let other = ex.spawn_local(async move { i });
+        assert_eq!(ex.run_until(other), Ok(i));
+    }
+}
+
+#[test]
+fn cancelled_join_cannot_poison_a_later_task() {
+    let ex = LocalExecutor::new();
+    for i in 0..128 {
+        let task = ex.spawn_local(pending::<usize>());
+        assert!(ex.tick());
+        task.abort();
+        assert_eq!(ex.run_until(task), Err(Cancelled));
+        assert_eq!(ex.run_until(ex.spawn_local(async move { i })), Ok(i));
+        assert!(!ex.tick());
+    }
+}
