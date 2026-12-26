@@ -129,7 +129,9 @@ timer lock and wakeup latency were not measured.
   `timeout(Duration::MAX, ..)`. The last representable `Instant` is accepted
   and does not delay other timers.
 - A zero duration completes on the first poll, without a visit to the timer
-  thread.
+  thread. `sleep` spends one unit of the cooperative budget, so a loop of zero
+  sleeps still lets other tasks run. Awaiting a `Timer` directly does not.
+  Such a loop needs its own `coop::checkpoint`.
 - Timers with the same deadline fire in registration order. The timer thread
   releases its lock around each wakeup, so timers can be cancelled or added
   while others expire. A timer cancelled before its turn does not wake.

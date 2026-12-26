@@ -1,9 +1,10 @@
 //! Boundary cases of the process-wide timers. Time limits only bound hangs.
 use ritsu::{
-    io::{timeout, Elapsed, Timer},
+    io::{sleep, timeout, Elapsed, Timer},
     LocalExecutor,
 };
 use std::{
+    cell::Cell,
     future::{pending, Future},
     panic::{catch_unwind, AssertUnwindSafe},
     pin::Pin,
@@ -38,6 +39,25 @@ fn zero_durations_complete_on_the_first_poll() {
         ex.run_until(timeout(Duration::ZERO, pending::<()>())),
         Err(Elapsed)
     );
+}
+
+#[test]
+fn repeated_zero_sleeps_let_other_tasks_run() {
+    let ex = LocalExecutor::new();
+    let ran = std::rc::Rc::new(Cell::new(false));
+    let seen = ran.clone();
+    let peer = ex.spawn_local(async move { ran.set(true) });
+    let turns = ex.run_until(async {
+        for turn in 0..100_000 {
+            if seen.get() {
+                return Some(turn);
+            }
+            sleep(Duration::ZERO).await;
+        }
+        None
+    });
+    assert!(turns.is_some(), "zero sleeps starved a runnable task");
+    assert!(ex.run_until(peer).is_ok());
 }
 
 #[test]

@@ -26,8 +26,13 @@ pub use time::{now, shutdown_idle_timer, Timer};
 #[cfg(feature = "test-clock")]
 pub use time::{AutoAdvanceHold, TestClock};
 
+/// Wait for a duration, measured from the first poll. A duration too large to
+/// represent never ends. Dropping the future removes the timer.
 pub async fn sleep(duration: Duration) {
-    Timer::after(duration).await;
+    let timer = Timer::after(duration);
+    // A zero sleep never waits, so a loop of them would starve other tasks.
+    crate::coop::checkpoint().await;
+    timer.await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
