@@ -82,13 +82,18 @@ runtime structures may independently use std Arc.
   earlier uses happen before final destruction. The pointer retains its
   provenance through every handle. Forgotten owners and cycles can leak.
 - [Verus](../crates/verus-memory/proofs/strong.rs) checks both production
-  decisions, a stale CAS retry and a finite sequence of retain and release
+  decisions, the shared retain branch, a stale CAS retry and a finite sequence of retain and release
   cuts over an allocated pair of PAtomicUsize and typed payload. The
   allocator's tracked PointsTo is borrowed during service and consumed on
   final deallocation. This witness serializes the RMWs and enforces an
   external owner count. It assumes that events represent real owned
   handles. It does not verify the NonNull wrapper, Rust drop glue or the
   mapping from weak orderings to vstd's SC atomics.
+  [The ordering table](../crates/verus-memory/src/strong_orders.rs)
+  is expanded by Rust and the iRC11 client. The latter checks the
+  expected ordering of each operation and uses the same constants
+  in its history relation. The fast weak release and normal clone
+  also share their checked CAS branches with the linear proofs.
 - The memory controls reject a premature deallocator. Loom compiles the
   actual wrapper and tests final visibility and concurrent slab retirement.
   A relaxed final observer on a separate safe harness misses publication.
@@ -301,6 +306,13 @@ The reuse lemma combines these edges with thread program order even
 when the allocator returns the same address. A mutation weakens credit
 reservation to Relaxed. The mask edge then fails its visibility check.
 This does not imply that every other synchronization path is insufficient.
+
+[The transport client](../crates/verus-memory/irc11/transport.rs)
+specializes these edges with the [ordering table](../crates/verus-memory/src/queue_orders.rs)
+used by all three queue implementations. Initial acquire observations
+and failed CAS refreshes can both settle a rejection before the next
+update. A control mutates the production failure ordering to Relaxed.
+It loses the acquire-load premise of the visibility proof.
 
 The client assumes valid per-location RMW histories, the pairing of
 the corresponding slots and program-order view inclusion. It does not

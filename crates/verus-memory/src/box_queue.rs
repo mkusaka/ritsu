@@ -1,5 +1,17 @@
 use super::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::{marker::PhantomData, ptr};
+include!("queue_orders.rs");
+ticket_orderings!(rust_ticket_orderings);
+macro_rules! rust_box_orderings {
+    ($swap:ident, $load:ident, $claim:ident, $return_id:ident) => {
+        const EXCHANGE: Ordering = Ordering::$swap;
+        const MASK_READ: Ordering = Ordering::$load;
+        const RESERVE: Ordering = Ordering::$claim;
+        const RECLAIM: Ordering = Ordering::$return_id;
+    };
+}
+box_orderings!(rust_box_orderings);
+
 include!("ticket_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
@@ -32,13 +44,13 @@ impl<T> Cell<T> {
     }
 
     fn store(&self, value: Box<T>) {
-        let previous = self.value.swap(Box::into_raw(value), Ordering::AcqRel);
+        let previous = self.value.swap(Box::into_raw(value), EXCHANGE);
         assert!(previous.is_null(), "slot must be reserved exclusively");
     }
 
     #[allow(unsafe_code)]
     fn take(&self) -> Option<Box<T>> {
-        let value = self.value.swap(ptr::null_mut(), Ordering::AcqRel);
+        let value = self.value.swap(ptr::null_mut(), EXCHANGE);
         if value.is_null() {
             return None;
         }
@@ -85,7 +97,7 @@ impl IndexQueue {
         released(index)
     }
     fn snapshot(&self) -> u8 {
-        self.0.load(Ordering::Acquire).to_le_bytes()[7]
+        self.0.load(SNAPSHOT).to_le_bytes()[7]
     }
     pub fn len(&self) -> usize {
         (self.snapshot() & 7) as usize
@@ -98,7 +110,7 @@ impl IndexQueue {
     }
     /// Snapshot only. A concurrent claim or close may revoke this opportunity.
     pub fn has_movable(&self) -> bool {
-        victim(self.0.load(Ordering::Acquire).to_le_bytes()).is_some()
+        victim(self.0.load(SNAPSHOT).to_le_bytes()).is_some()
     }
     // No pointers or payload reads before a successful claim. ABA of
     // the complete word merely selects the current occupant at that CAS.
@@ -109,15 +121,14 @@ impl IndexQueue {
         })
     }
     fn apply_word<R>(&self, step: impl Fn(u64) -> (u64, R)) -> R {
-        let mut current = self.0.load(Ordering::Acquire);
+        let mut current = self.0.load(SNAPSHOT);
         loop {
             let (next, result) = step(current);
             let attempt = index_attempt!(
                 current,
                 next,
                 result,
-                self.0
-                    .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+                self.0.compare_exchange(current, next, COMMIT, REFRESH)
             );
             if let Some(answer) = refresh_word!(current, attempt) {
                 return answer;
@@ -177,11 +188,11 @@ impl<T> BoxQueue<T> {
         }
     }
     fn reserve(&self) -> Option<usize> {
-        let mut bits = self.free.load(Ordering::Relaxed);
+        let mut bits = self.free.load(MASK_READ);
         while let Some((index, remaining)) = IndexQueue::reserve_mask(bits) {
             match self
                 .free
-                .compare_exchange(bits, remaining, Ordering::Acquire, Ordering::Relaxed)
+                .compare_exchange(bits, remaining, RESERVE, MASK_READ)
             {
                 Ok(_) => return Some(index as usize),
                 Err(actual) => bits = actual,
@@ -206,7 +217,7 @@ impl<T> BoxQueue<T> {
             .take()
             .expect("ticket requires initialized value");
         self.free
-            .fetch_or(IndexQueue::release_mask(index as u8), Ordering::Release);
+            .fetch_or(IndexQueue::release_mask(index as u8), RECLAIM);
         value
     }
     /// Rejection returns the original allocation, including a racing close.

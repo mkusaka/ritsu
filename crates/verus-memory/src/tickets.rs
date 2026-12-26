@@ -2,6 +2,8 @@ use super::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+include!("queue_orders.rs");
+ticket_orderings!(rust_ticket_orderings);
 include!("word_steps.rs");
 include!("commit.rs");
 
@@ -55,7 +57,7 @@ impl Word {
     // No private reservation. A failed strong CAS implies the shared state
     // changed. A successful CAS publishes the complete new FIFO in one step.
     fn apply(&self, step: impl Fn(u64) -> u64) -> [u8; 8] {
-        let mut current = self.0.load(Ordering::Acquire);
+        let mut current = self.0.load(SNAPSHOT);
         loop {
             let before = current.to_le_bytes();
             let next = step(current);
@@ -63,8 +65,7 @@ impl Word {
                 current,
                 next,
                 before,
-                self.0
-                    .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+                self.0.compare_exchange(current, next, COMMIT, REFRESH)
             );
             if let Some(answer) = refresh_word!(current, attempt) {
                 return answer;

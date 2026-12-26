@@ -42,8 +42,9 @@ fn lifetime<T>(value:T, trace:Vec<bool>) -> (out:T)
         let cell = p.borrow(Tracked(&perm));
         if trace[i] {
             let previous = cell.0.load(Tracked(&credits));
-            if let Some(next) = retained(previous) {
-                let res = cell.0.compare_exchange(Tracked(&mut credits), previous, next);
+            let permission=Tracked(&mut credits);
+            if let Some(res)=retain_attempt!(previous,next,
+                cell.0.compare_exchange(permission,previous,next)) {
                 assert(res == Ok::<usize,usize>(owners));
                 owners += 1;
             }

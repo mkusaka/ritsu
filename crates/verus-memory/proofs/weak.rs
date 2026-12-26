@@ -270,20 +270,19 @@ fn fast_linear<T>(p:PPtr<Header<T>>,Tracked(s):Tracked<&mut Owners<T>>,
         },
 {
     let body=p.borrow(Tracked(&s.body));
-    if let Some(next)=shared_release(seen) {
-        if body.0.compare_exchange(Tracked(&mut s.count),seen,next).is_ok() {
-            let Tracked(right)=h;
-            proof {
-                right.agree(&s.auth);
-                s.auth.delete_points_to(right);
-                assert(s.auth@.dom() =~= old(s).auth@.dom().remove(h@.key()));
-                assert forall|i:nat| #[trigger] s.auth@.dom().contains(i) implies
-                    i<s.fresh && s.auth@[i]==p by {
-                    assert(old(s).auth@.dom().contains(i));
-                }
+    let permission=Tracked(&mut s.count);
+    if release_attempt!(seen,next,body.0.compare_exchange(permission,seen,next)) {
+        let Tracked(right)=h;
+        proof {
+            right.agree(&s.auth);
+            s.auth.delete_points_to(right);
+            assert(s.auth@.dom() =~= old(s).auth@.dom().remove(h@.key()));
+            assert forall|i:nat| #[trigger] s.auth@.dom().contains(i) implies
+                i<s.fresh && s.auth@[i]==p by {
+                assert(old(s).auth@.dom().contains(i));
             }
-            return None;
         }
+        return None;
     }
     Some(h)
 }

@@ -9,3 +9,12 @@ macro_rules! anchor_steps {
         }
     };
 }
+
+macro_rules! release_attempt {
+    ($previous:expr, $next:ident, $cas:expr) => {
+        match shared_release($previous) {
+            None => false,
+            Some($next) => $cas.is_ok(),
+        }
+    };
+}

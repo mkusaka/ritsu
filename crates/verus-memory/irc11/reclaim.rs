@@ -5,6 +5,18 @@ use vstd::prelude::*;
 use vstd::thread_view::ThreadView;
 use core::sync::atomic::Ordering;
 
+include!("../src/strong_orders.rs");
+macro_rules! checked_orders {
+    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
+        verus! {
+            spec fn retain_order()->Ordering {Ordering::$retain}
+            spec fn release_order()->Ordering {Ordering::$release}
+            spec fn observe_order()->Ordering {Ordering::$observe}
+            spec fn count_order()->Ordering {Ordering::$read}
+        }
+    };
+}
+strong_orders!(checked_orders);
 verus! {
 
 struct Cut {
@@ -23,11 +35,11 @@ spec fn decrement(c:Cut) -> bool { c.previous == c.next + 1 }
 
 spec fn order(c:Cut) -> Ordering {
     if !decrement(c) {
-        Ordering::Relaxed
+        retain_order()
     } else if c.previous == 1 && cfg!(relaxed_control) {
         Ordering::Release
     } else {
-        Ordering::AcqRel
+        release_order()
     }
 }
 
@@ -179,7 +191,7 @@ proof fn anchor_detachment(
     count:usize, ts:nat, msg:ThreadView,
 )
     requires window(cuts,i,j), start.contains(cuts[i].end),
-        load_acquire(cuts[j].after,start,end,count,ts,msg),
+        count_order()==Ordering::Acquire,load_acquire(cuts[j].after,start,end,count,ts,msg),
     ensures (count==1)==(cuts[i].previous==2),
         count==1 ==> i==j && end.contains(cuts[i].start),
 {
@@ -220,7 +232,7 @@ proof fn weak_payload_destruction(
     count:usize, ts:nat, msg:ThreadView,
 )
     requires window(cuts,i,j), start.contains(cuts[i].end),
-        load_acquire(cuts[j].after,start,end,count,ts,msg), count==1,
+        count_order()==Ordering::Acquire,load_acquire(cuts[j].after,start,end,count,ts,msg), count==1,
         chain(cuts,prior,j+1), prior<=i, decrement(cuts[prior]),
         decrement(cuts[j+1]),
     ensures cuts[j+1].previous==1, cuts[j+1].next==0,
@@ -234,4 +246,13 @@ proof fn weak_payload_destruction(
         no_resurrection(cuts[j+1],next);
     }
 }
+}
+
+verus! {
+// Guard against making the load premises vacuous by changing the
+// ordering in the shared Rust table.
+proof fn checked_parameters()
+    ensures retain_order()==Ordering::Relaxed,release_order()==Ordering::AcqRel,
+        observe_order()==Ordering::Relaxed,count_order()==Ordering::Acquire,
+{}
 }

@@ -4,6 +4,17 @@
 use super::sync::atomic::{AtomicUsize, Ordering};
 use std::{marker::PhantomData, ops::Deref, ptr::NonNull};
 
+include!("strong_orders.rs");
+macro_rules! rust_orders {
+    ($retain:ident, $release:ident, $observe:ident, $read:ident) => {
+        const RETAIN: Ordering = Ordering::$retain;
+        const RELEASE: Ordering = Ordering::$release;
+        const OBSERVE: Ordering = Ordering::$observe;
+        const COUNT_READ: Ordering = Ordering::$read;
+    };
+}
+strong_orders!(rust_orders);
+
 include!("strong_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
@@ -43,24 +54,23 @@ unsafe impl<T: Send + Sync> Sync for Strong<T> {}
 impl<T> Strong<T> {
     /// Momentary count of all physical credits. Concurrent owners may change it.
     pub fn strong_count(&self) -> usize {
-        self.allocation().owners.load(Ordering::Acquire)
+        self.allocation().owners.load(COUNT_READ)
     }
 
     /// Consume one physical credit only when at least two will remain.
     /// On failure the caller still owns the original credit.
     pub(super) fn release_if_shared(self) -> Result<(), Self> {
         let owners = &self.allocation().owners;
-        let previous = owners.load(Ordering::Relaxed);
-        if let Some(next) = shared_release(previous) {
-            if owners
-                .compare_exchange(previous, next, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            {
-                // The CAS already consumed this handle. Running Drop would
-                // debit it twice. Never dereference the allocation again.
-                std::mem::forget(self);
-                return Ok(());
-            }
+        let previous = owners.load(OBSERVE);
+        if release_attempt!(
+            previous,
+            next,
+            owners.compare_exchange(previous, next, RELEASE, OBSERVE)
+        ) {
+            // The CAS already consumed this handle. Running Drop would
+            // debit it twice. Never dereference the allocation again.
+            std::mem::forget(self);
+            return Ok(());
         }
         Err(self)
     }
@@ -88,10 +98,14 @@ impl<T> Strong<T> {
 impl<T> Clone for Strong<T> {
     fn clone(&self) -> Self {
         let count = &self.allocation().owners;
-        let mut previous = count.load(Ordering::Relaxed);
+        let mut previous = count.load(OBSERVE);
         loop {
-            let next = retained(previous).expect("strong count exhausted");
-            match count.compare_exchange(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            let result = retain_attempt!(
+                previous,
+                next,
+                count.compare_exchange(previous, next, RETAIN, OBSERVE)
+            );
+            match result.expect("strong count exhausted") {
                 Ok(_) => {
                     return Self {
                         ptr: self.ptr,
@@ -115,7 +129,7 @@ impl<T> Drop for Strong<T> {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         // No access through the allocation reference after this RMW.
-        let previous = self.allocation().owners.fetch_sub(1, Ordering::AcqRel);
+        let previous = self.allocation().owners.fetch_sub(1, RELEASE);
         if owns_allocation(previous) {
             // SAFETY: only the 1 -> 0 transition can arrive here. No
             // outstanding credit can now reach the box and no handle

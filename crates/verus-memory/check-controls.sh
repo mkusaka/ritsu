@@ -367,3 +367,16 @@ if "$verus" "$tmp/proofs/weak.rs" --verify-root --verify-function fast_linear >"
     exit 1
 fi
 echo 'Negative control passed: a stale release must retain its handle.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    "$IRC11_VERUS" crates/verus-memory/irc11/transport.rs
+    cp -r crates/verus-memory/{src,irc11} "$tmp/"
+    sed -i 's/Acquire, AcqRel, Acquire/Acquire, AcqRel, Relaxed/' "$tmp/src/queue_orders.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/transport.rs" --verify-root --verify-function retry_sees_publish >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'snapshot_sees_publish(q,first,last' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: weakening the production CAS failure order breaks observation.'
+fi

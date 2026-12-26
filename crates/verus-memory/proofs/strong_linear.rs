@@ -64,8 +64,10 @@ fn try_clone<T>(p:PPtr<Header<T>>,Tracked(s):Tracked<&mut Owners<T>>,
 {
     proof { h.agree(&s.auth); }
     let body=p.borrow(Tracked(&s.body));
-    let next=match retained(snapshot) {Some(v)=>v,None=>return Ok(None)};
-    match body.0.compare_exchange(Tracked(&mut s.count),snapshot,next) {
+    let permission=Tracked(&mut s.count);
+    let attempt=retain_attempt!(snapshot,next,body.0.compare_exchange(permission,snapshot,next));
+    let result=match attempt {Some(v)=>v,None=>return Ok(None)};
+    match result {
         Err(actual)=>Err(actual),
         Ok(_)=>{
             let ghost key=s.fresh;
