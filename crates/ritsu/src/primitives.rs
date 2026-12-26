@@ -145,6 +145,8 @@ impl Tickets {
 
 include!("primitives/inline_event_steps.rs");
 inline_event_steps!(mutex_items);
+include!("primitives/empty_event.rs");
+empty_event_step!(mutex_items);
 
 #[derive(Default)]
 struct EventQueue {
@@ -154,11 +156,57 @@ struct EventQueue {
 }
 
 impl EventQueue {
+    #[inline]
+    fn subscribe(state: &Mutex<Self>) -> Ticket {
+        let mut queue = state.lock().unwrap();
+        let EventQueue { next, head, tail } = &mut *queue;
+        subscribe_event(head, tail, next, None)
+    }
+
+    // Shared driver threads must still visit other listeners if a callback unwinds.
+    fn notify_guarded(state: &Mutex<Self>) -> usize {
+        let (head, tail) = {
+            let mut queue = state.lock().unwrap();
+            if empty_event(&queue.head, &queue.tail) {
+                return 0;
+            }
+            queue.batch()
+        };
+        let count = usize::from(head.is_some()) + tail.len();
+        if let Some((_, Some(waker))) = head {
+            wake_committed(waker);
+        }
+        for waker in tail.into_values().flatten() {
+            wake_committed(waker);
+        }
+        count
+    }
+
     fn select(&mut self) -> Option<(Ticket, Option<Waker>)> {
         select_event(&mut self.head, &mut self.tail)
     }
     fn batch(&mut self) -> (Head<Option<Waker>>, Tail<Option<Waker>>) {
         detach_event(&mut self.head, &mut self.tail)
+    }
+}
+
+// Linux descriptor interests already have a shared owner. Listeners
+// borrow that owner rather than acquiring another strong reference.
+#[cfg(all(target_os = "linux", not(feature = "inline-readiness")))]
+#[derive(Default)]
+pub(crate) struct BorrowedEvent(Mutex<EventQueue>);
+
+#[cfg(all(target_os = "linux", not(feature = "inline-readiness")))]
+impl BorrowedEvent {
+    #[inline]
+    pub(crate) fn listen(&self) -> impl Future<Output = ()> + '_ {
+        Enrollment {
+            ticket: EventQueue::subscribe(&self.0),
+            queue: &self.0,
+        }
+    }
+    pub(crate) fn notify_guarded(&self) {
+        EventQueue::notify_guarded(&self.0);
     }
 }
 
@@ -204,22 +252,11 @@ impl Event {
 
     #[inline]
     fn subscribe(&self) -> Ticket {
-        let mut queue = self.0.lock().unwrap();
-        let EventQueue { next, head, tail } = &mut *queue;
-        subscribe_event(head, tail, next, None)
+        EventQueue::subscribe(&self.0)
     }
 
-    // Shared driver threads must still visit other listeners if a callback unwinds.
     pub(crate) fn notify_guarded(&self) -> usize {
-        let (head, tail) = self.0.lock().unwrap().batch();
-        let count = usize::from(head.is_some()) + tail.len();
-        if let Some((_, Some(waker))) = head {
-            wake_committed(waker);
-        }
-        for waker in tail.into_values().flatten() {
-            wake_committed(waker);
-        }
-        count
+        EventQueue::notify_guarded(&self.0)
     }
 
     /// Mark every current listener ready and return their count.

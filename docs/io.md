@@ -485,3 +485,39 @@ selected reply with the one-shot publication and consumption code.
 It also checks sender recovery when the receiver closed first.
 The iterator order, pairing of sender with its slot, terminating callbacks
 and fair consumer repolls are premises.
+
+### Borrowed Linux readiness registrations
+
+The default epoll backend stores both wait queues inside the descriptor's
+shared interest object. The listener borrows its queue for the duration of
+the operation. The public Event still supports independently owned listeners.
+Both paths serialize checking the inline head and overflow tree under the
+queue lock before skipping an empty notification. Failure and readiness
+callbacks still run outside the lock. The inline-readiness feature retains
+its separate direct slot implementation.
+
+The [first experiment](../perf/socket-registration.csv) compared owned
+listeners with borrowed registrations. The single-CPU UDP p99 moved
+from 11.20 to 17.41 µs. A [second experiment](../perf/socket-registration-guarded.csv)
+also checked for an empty queue before detaching it. Each comparison
+alternated two release binaries on a shared Linux host. Medians below
+cover 32 rounds per binary, protocol and affinity, with 128 warmups and
+4,096 measured iterations per round. The registration timer includes
+adoption and disposal of both ends of a Unix socket pair. It excludes
+the pair syscall. Allocation counters cover the full loop after warmup.
+Run the socket_registration and network binaries in perf.
+
+| CPUs | Workload | Owned p50 / p99 µs | Borrowed with check p50 / p99 µs | Peer in second binary p50 / p99 µs |
+| --- | --- | ---: | ---: | ---: |
+| 7 | Register pair | 2.21 / 29.16 | 2.13 / 28.43 | async-io 4.62 / 14.59 |
+| 7 | TCP | 7.83 / 19.81 | 7.78 / 20.15 | smol 5.80 / 19.39 |
+| 7 | UDP | 6.38 / 18.02 | 6.34 / 18.39 | smol 4.91 / 17.02 |
+| 7–8 | Register pair | 7.19 / 20.98 | 7.08 / 20.64 | async-io 7.30 / 17.92 |
+| 7–8 | TCP | 27.45 / 61.77 | 26.49 / 63.32 | smol 21.02 / 58.90 |
+| 7–8 | UDP | 25.02 / 59.05 | 17.68 / 51.46 | smol 17.98 / 55.27 |
+
+Ritsu registration fell from six allocations and 576 bytes to two and
+480 bytes per pair. Async-io used two and 432 bytes. Ritsu's warmed
+network exchanges retained a median zero allocations. The peer medians
+also varied substantially between runs. The registration allocation
+reduction is the basis for this change. Latency still needs replication.

@@ -194,6 +194,7 @@ if "$verus" "$tmp/proofs/position.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected dropping a positional loan instead of its descriptor'
 
+cp crates/ritsu/src/primitives/empty_event.rs "$tmp/src/primitives/"
 cp crates/ritsu/proofs/inline_event.rs "$tmp/proofs/"
 sed 's/ \&\& tail.is_empty()//' crates/ritsu/src/primitives/inline_event_steps.rs >"$tmp/src/primitives/inline_event_steps.rs"
 if "$verus" "$tmp/proofs/inline_event.rs" >"$tmp/log" 2>&1 ||
@@ -234,3 +235,13 @@ if "$verus" "$tmp/proofs/poll_owner.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected reuse of a stale poll snapshot key'
+
+cp crates/ritsu/src/primitives/inline_event_steps.rs "$tmp/src/primitives/"
+sed 's/ \&\& tail.is_empty()//' crates/ritsu/src/primitives/empty_event.rs >"$tmp/src/primitives/empty_event.rs"
+if "$verus" "$tmp/proofs/inline_event.rs" --verify-root --verify-function empty_event >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'skip <==> members' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping the overflow listeners when the inline head is empty'

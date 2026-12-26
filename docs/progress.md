@@ -1047,3 +1047,16 @@ Loom cases and the real worker race under strict Miri passed.
   An unwinding buffer waiter now isolates secondary callback failures.
   Strict Miri passed the unwind scenario and all three alignment tests.
   The 30-minute repeated loss run is tracked separately from normal traffic.
+
+## 2026-12-26 — Fair service and descriptor costs
+
+- A tracks each suspended channel future with a distinct permission for
+  its live ticket and payload. B binds seven cell histories to one queue
+  and shortens wrapped deque removal.
+- C proves service for each scheduled turn under fair posting and owner
+  service. Finishing a future still needs an eventual terminal result.
+- D reduced Linux registration from six to two allocations per Unix
+  pair. [Paired measurements](io.md) include the initial single-CPU UDP
+  tail regression and the repeat with a checked empty notification path.
+  Forty runtime and fourteen Loom tests passed alongside strict Miri
+  on repeated ready edges. Apple readiness also passed on 55699a8c.

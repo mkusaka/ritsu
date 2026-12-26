@@ -1,6 +1,6 @@
 //! Edge-triggered Linux readiness. The table never owns a user descriptor.
 #[cfg(not(feature = "inline-readiness"))]
-use crate::primitives::Event as Edge;
+use crate::primitives::BorrowedEvent as Edge;
 #[cfg(feature = "inline-readiness")]
 #[path = "edge.rs"]
 mod edge;

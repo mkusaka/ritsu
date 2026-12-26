@@ -126,3 +126,16 @@ fn observer_ownership<T>(a:T,b:T,c:T,drop_first:bool)->(out:(T,T,T))
     (prior,removed.into_inner(Tracked(pb)),last.into_inner(Tracked(pc)))
 }
 }
+
+include!("../src/primitives/empty_event.rs");
+macro_rules! verify_empty {
+    (fn empty_event<W>($h:ident:&Head<W>,$t:ident:&Tail<W>)->bool $body:block) => {
+        verus! {
+            fn empty_event<W>($h:&Head<W>,$t:&Tail<W>)->(skip:bool)
+                requires btree_map_wf($t),
+                ensures skip <==> members(*$h,$t@).is_empty(),
+            $body
+        }
+    };
+}
+empty_event_step!(verify_empty);
