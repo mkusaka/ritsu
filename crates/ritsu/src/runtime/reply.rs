@@ -1,5 +1,4 @@
-//! One shared control allocation. The job is pinned separately so its
-//! owner can poll an arbitrary !Unpin future without locking user code.
+//! Shared control and join state. The observer can only reach the pair.
 use super::*;
 use verus_async::{
     join::{finish, observe, Slot},
@@ -11,12 +10,43 @@ struct Pair<T> {
     result: Slot<Result<T, Cancelled>, Waker>,
 }
 type Shared<T> = Arc<Mutex<Pair<T>>>;
-
-pub(super) fn pair<T>() -> (Completion<T>, RemoteTask<T>) {
-    let shared = Arc::new(Mutex::new(Pair {
+trait Receipt<T>: Cancel + Send + Sync {
+    fn state(&self) -> &Mutex<Pair<T>>;
+}
+impl<T: Send> Receipt<T> for Mutex<Pair<T>> {
+    fn state(&self) -> &Mutex<Pair<T>> {
+        self
+    }
+}
+fn empty<T>() -> Mutex<Pair<T>> {
+    Mutex::new(Pair {
         worker: Some(None),
         result: Slot::Waiting(None),
-    }));
+    })
+}
+fn begin<T>(pair: &Mutex<Pair<T>>, cx: &Context<'_>) -> bool {
+    let next = cx.waker().clone();
+    let (poll, old) = arm(&mut pair.lock().unwrap().worker, next);
+    drop(old);
+    poll
+}
+fn resolve<T>(shared: &Mutex<Pair<T>>, value: Result<T, Cancelled>) {
+    let mut pair = shared.lock().unwrap();
+    let old = disarm(&mut pair.worker);
+    let outcome = finish(&mut pair.result, value);
+    drop(pair);
+    drop(old);
+    if let Ok(Some(waiter)) = outcome {
+        waiter.wake();
+    }
+}
+#[cfg(target_has_atomic = "64")]
+mod inline;
+#[cfg(target_has_atomic = "64")]
+pub(crate) use inline::Inline;
+
+pub(super) fn pair<T: Send + 'static>() -> (Completion<T>, RemoteTask<T>) {
+    let shared = Arc::new(empty());
     (Completion(Some(shared.clone())), RemoteTask(shared))
 }
 
@@ -25,21 +55,11 @@ pub(super) fn pair<T>() -> (Completion<T>, RemoteTask<T>) {
 pub(super) struct Completion<T>(Option<Shared<T>>);
 impl<T> Completion<T> {
     pub(super) fn begin(&self, cx: &Context<'_>) -> bool {
-        let next = cx.waker().clone();
-        let (poll, old) = arm(&mut self.0.as_ref().unwrap().lock().unwrap().worker, next);
-        drop(old);
-        poll
+        begin(self.0.as_ref().unwrap(), cx)
     }
     pub(super) fn resolve(&mut self, value: Result<T, Cancelled>) {
         let Some(shared) = self.0.take() else { return };
-        let mut pair = shared.lock().unwrap();
-        let old = disarm(&mut pair.worker);
-        let outcome = finish(&mut pair.result, value);
-        drop(pair);
-        drop(old);
-        if let Ok(Some(waiter)) = outcome {
-            waiter.wake();
-        }
+        resolve(&shared, value);
     }
 }
 impl<T> Drop for Completion<T> {
@@ -50,7 +70,7 @@ impl<T> Drop for Completion<T> {
 
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 #[must_use = "keep the handle until completion or the task will be cancelled"]
-pub struct RemoteTask<T>(Shared<T>);
+pub struct RemoteTask<T>(Arc<dyn Receipt<T>>);
 
 trait Cancel {
     fn request(&self);
@@ -92,7 +112,7 @@ impl<T> RemoteTask<T> {
 
 impl<T> Drop for RemoteTask<T> {
     fn drop(&mut self) {
-        let mut pair = self.0.lock().unwrap();
+        let mut pair = self.0.state().lock().unwrap();
         let waiter = disarm(&mut pair.worker);
         let previous = withdraw(&mut pair.result);
         drop(pair);
@@ -106,7 +126,7 @@ impl<T> Future for RemoteTask<T> {
     type Output = Result<T, Cancelled>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let wake = cx.waker().clone();
-        let (previous, unused) = observe(&mut self.0.lock().unwrap().result, Some(wake));
+        let (previous, unused) = observe(&mut self.0.state().lock().unwrap().result, Some(wake));
         drop(unused);
         match previous {
             Slot::Waiting(_) => Poll::Pending,

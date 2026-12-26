@@ -18,8 +18,24 @@ trait Job: Future<Output = ()> + Send {
     fn reservation(&mut self) -> &mut Reservation;
 }
 
+#[cfg(target_has_atomic = "64")]
+pub(crate) use reply::Inline;
+enum Submission {
+    Separate(Box<dyn Job>),
+    #[cfg(target_has_atomic = "64")]
+    Inline(Inline),
+}
+impl Submission {
+    fn reservation(&mut self) -> &mut Reservation {
+        match self {
+            Self::Separate(job) => job.reservation(),
+            #[cfg(target_has_atomic = "64")]
+            Self::Inline(job) => job.reservation(),
+        }
+    }
+}
 struct Entry {
-    job: Box<dyn Job>,
+    job: Submission,
     movable: bool,
 }
 
@@ -187,6 +203,8 @@ struct Directory {
 pub struct Spawner {
     shards: Arc<[Shard]>,
     cursor: Arc<AtomicUsize>,
+    #[cfg(target_has_atomic = "64")]
+    inline: bool,
     capacity: usize,
     directory: Option<Arc<Directory>>,
 }
@@ -253,19 +271,29 @@ impl Spawner {
                 error = SpawnError::Full;
                 continue;
             }
-            let (result, join) = reply::pair();
-            inbox.live += 1;
-            inbox.queue.push_back(
-                Entry {
-                    movable,
-                    job: Box::new(Submitted {
+            let reservation = Reservation(Arc::downgrade(shard));
+            let separate = |future, reservation| {
+                let (result, join) = reply::pair();
+                (
+                    Submission::Separate(Box::new(Submitted {
                         payload: Some(future),
-                        reservation: Some(Reservation(Arc::downgrade(shard))),
+                        reservation: Some(reservation),
                         result,
-                    }),
-                },
-                movable,
-            );
+                    })),
+                    join,
+                )
+            };
+            #[cfg(target_has_atomic = "64")]
+            let (job, join) = if self.inline {
+                let (job, join) = Inline::new(future, reservation);
+                (Submission::Inline(job), join)
+            } else {
+                separate(future, reservation)
+            };
+            #[cfg(not(target_has_atomic = "64"))]
+            let (job, join) = separate(future, reservation);
+            inbox.live += 1;
+            inbox.queue.push_back(Entry { movable, job }, movable);
             if let Some(dir) = &self.directory {
                 if movable {
                     inbox.movable += 1;
@@ -417,7 +445,11 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
             Dispatch::Stop => return Poll::Ready(()),
             Dispatch::Wait => {}
             Dispatch::Admit(entry, rescan) => {
-                let future: Pin<Box<dyn Job>> = Box::into_pin(entry.job);
+                let future: Pin<Box<dyn Job>> = match entry.job {
+                    Submission::Separate(job) => Box::into_pin(job),
+                    #[cfg(target_has_atomic = "64")]
+                    Submission::Inline(_) => unreachable!("inline submissions use ticket workers"),
+                };
                 executor.admit(future);
                 // One admission per root poll leaves one tick for local jobs.
                 if rescan {
@@ -435,6 +467,8 @@ enum Backend {
     Stealing,
     #[cfg(target_has_atomic = "64")]
     TicketStealing,
+    #[cfg(target_has_atomic = "64")]
+    Inline,
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
@@ -462,6 +496,14 @@ impl Runtime {
         Self::start(workers, capacity_per_worker, Backend::TicketStealing)
     }
 
+    /// Ticket workers with coallocated remote future, control and result.
+    /// A join or weak abort handle may retain storage for the entire allocation.
+    /// The worker still destroys the future before waking the joiner.
+    #[cfg(target_has_atomic = "64")]
+    pub fn with_inline_tasks(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
+        Self::start(workers, capacity_per_worker, Backend::Inline)
+    }
+
     fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
         let stealing = !matches!(backend, Backend::Fixed);
         if workers == 0 || capacity_per_worker == 0 {
@@ -474,6 +516,8 @@ impl Runtime {
             spawner: Spawner {
                 shards: (0..workers).map(|_| Shard::default()).collect(),
                 cursor: Arc::default(),
+                #[cfg(target_has_atomic = "64")]
+                inline: matches!(backend, Backend::Inline),
                 capacity: capacity_per_worker,
                 directory: stealing.then(|| {
                     Arc::new(Directory {
@@ -492,7 +536,9 @@ impl Runtime {
                 .spawn(move || match backend {
                     Backend::Fixed | Backend::Stealing => drive(owner, id, pool),
                     #[cfg(target_has_atomic = "64")]
-                    Backend::TicketStealing => ticket_pool::drive(owner, id, pool.unwrap()),
+                    Backend::TicketStealing | Backend::Inline => {
+                        ticket_pool::drive(owner, id, pool.unwrap())
+                    }
                 })?;
             runtime.threads.push(worker);
         }

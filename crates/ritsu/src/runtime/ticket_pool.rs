@@ -40,7 +40,11 @@ pub(super) fn drive(owner: Owner, id: usize, pool: Spawner) {
                 Dispatch::Wait => {}
                 Dispatch::Admit(entry, more) => {
                     // Sole owner. No other installer can race dispatch.
-                    assert!(executor.try_spawn_pinned(Box::into_pin(entry.job)));
+                    assert!(match entry.job {
+                        super::Submission::Separate(job) =>
+                            executor.try_spawn_pinned(Box::into_pin(job)),
+                        super::Submission::Inline(job) => executor.try_spawn_inline(job),
+                    });
                     rescan = more;
                 }
             }

@@ -57,9 +57,22 @@ impl AbortHandle {
     }
 }
 
+enum Body {
+    Pinned(Pin<Box<dyn Future<Output = ()>>>),
+    Inline(crate::runtime::Inline),
+}
+impl Body {
+    fn poll(&mut self, cx: &mut Context<'_>) -> std::task::Poll<()> {
+        match self {
+            Body::Pinned(f) => f.as_mut().poll(cx),
+            Body::Inline(f) => f.poll(cx),
+        }
+    }
+}
+
 struct Job {
     signal: Arc<Signal>,
-    future: Pin<Box<dyn Future<Output = ()>>>,
+    future: Body,
 }
 
 #[derive(Default)]
@@ -185,6 +198,18 @@ impl TicketExecutor {
     }
 
     fn install(&mut self, id: usize, future: Pin<Box<dyn Future<Output = ()>>>) -> AbortHandle {
+        self.install_body(id, Body::Pinned(future))
+    }
+
+    pub(crate) fn try_spawn_inline(&mut self, job: crate::runtime::Inline) -> bool {
+        let Some(id) = admit(&mut self.free) else {
+            return false;
+        };
+        self.install_body(id, Body::Inline(job));
+        true
+    }
+
+    fn install_body(&mut self, id: usize, future: Body) -> AbortHandle {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
         // A stale waker or abort handle forbids reusing its allocation.
@@ -249,7 +274,7 @@ impl TicketExecutor {
         job.signal.gate.begin();
         if !job.signal.aborted.load(Ordering::Acquire) {
             let waker = Waker::from(job.signal.clone());
-            if crate::coop::scoped(|| job.future.as_mut().poll(&mut Context::from_waker(&waker)))
+            if crate::coop::scoped(|| job.future.poll(&mut Context::from_waker(&waker)))
                 .is_pending()
             {
                 // The job stays in its slot until a later wake or cancellation.

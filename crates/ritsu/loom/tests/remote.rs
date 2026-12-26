@@ -97,3 +97,51 @@ fn two_returns_racing_admission_preserve_exact_count() {
         assert_eq!(live, usize::from(admitted));
     })
 }
+
+include!("../../src/runtime/reply/inline_steps.rs");
+inline_steps!(items);
+
+#[test]
+fn pending_then_terminal_consumes_body_and_credit_once() {
+    struct Probe(Arc<AtomicUsize>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0);
+        }
+    }
+    loom::model(|| {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let allocation = Arc::new((
+            Mutex::new(Some(Probe(drops.clone()))),
+            Mutex::new((Some(None::<u8>), Slot::<Option<usize>, u8>::Waiting(None))),
+        ));
+        let owner = allocation.clone();
+        let child = thread::spawn(move || {
+            let mut credit = Some(());
+            let (run, _) = arm(&mut owner.1.lock().unwrap().0, 1);
+            if run {
+                assert_eq!(settle_inline(&mut credit, None::<usize>), None);
+                assert!(credit.is_some());
+                assert!(owner.0.lock().unwrap().is_some());
+            }
+            let (poll, _) = arm(&mut owner.1.lock().unwrap().0, 2);
+            let ((), result) = settle_inline(&mut credit, Some(poll.then_some(42))).unwrap();
+            assert!(credit.is_none());
+            drop(owner.0.lock().unwrap().take());
+            let mut pair = owner.1.lock().unwrap();
+            disarm(&mut pair.0);
+            finish(&mut pair.1, result)
+        });
+        let removed = {
+            let mut pair = allocation.1.lock().unwrap();
+            disarm(&mut pair.0);
+            withdraw(&mut pair.1)
+        };
+        match (removed, child.join().unwrap()) {
+            (Slot::Finished(Some(42)), Ok(None)) | (Slot::Waiting(None), Err(None | Some(42))) => {}
+            _ => panic!("missing or duplicate reply"),
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(allocation.0.lock().unwrap().is_none());
+    });
+}

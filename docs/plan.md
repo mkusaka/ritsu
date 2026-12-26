@@ -161,9 +161,11 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
    task, excluding executor setup and user allocations. Report exceptions
    and retained memory. Verify address stability for pinned non-Send futures,
    owner-thread destruction and last-waker release on another thread.
-3. Keep task storage safe. Only the documented Strong, BoxQueue and Linux SQ boundaries permit unsafe code. A combined allocation that
-   needs unsafe code requires a separate design decision, ownership and
-   aliasing argument, Miri coverage and an explicit trusted boundary.
+3. The optional [inline worker](runtime.md) adds one trusted Pin projection to
+   the Strong, BoxQueue and Linux SQ boundaries. A private Arc allocation,
+   a unique runner and in-place destruction preserve the pinned address.
+   Keep this opt-in pending a proof of aliasing and destruction. Exercise
+   cancellation, panic, and worker migration in Miri and Loom.
    Never trade a stale-waker bug or unbounded retention for the target.
 
 ## Component backlog

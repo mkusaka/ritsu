@@ -202,3 +202,34 @@ the opposite ordering. In [six alternating pairs](../perf/retirement-comparison.
 under taskset -c 1,2, the median of process medians excluding warmup was
 10.27 ms before and 10.06 ms after. The ranges overlap. This shared
 Linux host does not establish a speedup.
+
+## Inline remote tasks
+
+On targets with 64-bit atomics, Runtime::with_inline_tasks uses ticket
+workers with the same placement and backpressure policy. One Arc owns the
+future, join slot, cancellation state and output storage. The inbox moves
+the sole runner and admission credit together. A RemoteTask can access
+only the disjoint control field. A weak AbortHandle can keep the allocation
+reserved after all fields are destroyed. Consider separate storage for
+large futures with long-lived abort handles.
+
+The only unsafe operation in [the runner](../crates/ritsu/src/runtime/reply/inline.rs)
+pins the worker-private Option inside the Arc. The Arc is allocated before
+the first projection. No method exposes the concrete Arc, unwraps it, or
+moves the payload. A private try_lock excludes overlapping access to a
+Send-only future. Its guard is unreachable from cancellation and receipt
+callbacks. Poll projects with as_pin_mut and terminal cleanup uses Pin::set
+to drop in place before returning capacity. A caught poll or payload drop
+panic reports cancellation. No scheduler or reply lock spans user polling
+or payload destruction.
+
+The release remote binary samples admission of 256 ready jobs behind
+a barrier, using preallocated result and handle vectors. Median per task
+over ten post-warmup rounds on Linux x86-64, AMD EPYC 9V74, rustc 1.101.0
+from [raw measurements](../perf/remote-inline.csv) was 2 allocations,
+112 bytes and 62.34 ns for separate storage and 1 allocation, 104 bytes
+and 49.84 ns for inline storage. Splitting abort handles allocated zero
+times on both paths. The benchmark asserts allocation counts. Timing
+is descriptive on a shared host. Worker setup, inbox growth bytes,
+cold ticket signals or replacements for retained wakers, polling and
+join latency are outside the warm admission claim.

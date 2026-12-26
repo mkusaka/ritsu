@@ -194,3 +194,20 @@ with competing disarm, replacement, withdrawal and completion. These
 bounded checks do not prove arbitrary interleavings, the relation between
 all peer slots or progress of blocked workers. Run the remote and E2E
 proof files independently. Counts of 28 and 113 include imported items.
+
+## Inline worker lifetime
+
+The [inline harness](../crates/ritsu/proofs/inline.rs) uses the production
+settle_inline, arm, disarm, withdraw and finish operations. An arbitrary
+finite pending prefix keeps a linear PPtr permission and the same identity.
+A terminal step consumes the worker credit, retires the identity once and
+routes a ready result to the joiner or the worker after withdrawal. A
+mutation taking the credit on Pending fails the postcondition. The pointer
+represents worker ownership. Verus does not discharge the Rust pin
+projection, Arc erasure, foreign panic behavior or eventual execution.
+
+The remote Loom suite races worker resolution against withdrawal. Run
+the [actual worker cases](../crates/ritsu/tests/inline.rs) with
+`MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline`.
+They include stealing, a pinned Send-only future, cross-thread wake,
+abort, a retained weak handle and panicking destruction.

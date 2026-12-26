@@ -1,0 +1,132 @@
+//! An Arc allocation gives the pinned payload a stable address. Worker
+//! and observer handles expose disjoint operations on the same allocation.
+use super::*;
+use std::sync::TryLockError;
+
+include!("inline_steps.rs");
+macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
+inline_steps!(items);
+
+struct Allocation<F: Future> {
+    // The hidden lock supplies Sync for a Send-only future and rejects any
+    // overlapping projection. Neither receipt nor cancellation uses it.
+    body: Mutex<Option<F>>,
+    control: Mutex<Pair<F::Output>>,
+}
+impl<F: Future> Cancel for Allocation<F> {
+    fn request(&self) {
+        self.control.request();
+    }
+}
+impl<F: Future + Send> Receipt<F::Output> for Allocation<F>
+where
+    F::Output: Send,
+{
+    fn state(&self) -> &Mutex<Pair<F::Output>> {
+        &self.control
+    }
+}
+
+trait Runner: Send + Sync {
+    fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Reservation>)
+        -> Poll<()>;
+}
+
+// The only type that can call Runner::step. Never implement Clone or
+// export its runner. Inbox, thief and executor transfer the whole value.
+pub(crate) struct Inline {
+    runner: Arc<dyn Runner>,
+    reservation: Option<Reservation>,
+}
+
+impl Inline {
+    pub(in crate::runtime) fn new<F: Future + Send + 'static>(
+        future: F,
+        reservation: Reservation,
+    ) -> (Self, RemoteTask<F::Output>)
+    where
+        F::Output: Send + 'static,
+    {
+        let storage = Arc::new(Allocation {
+            body: Mutex::new(Some(future)),
+            control: empty(),
+        });
+        (
+            Self {
+                runner: storage.clone(),
+                reservation: Some(reservation),
+            },
+            RemoteTask(storage),
+        )
+    }
+    pub(in crate::runtime) fn reservation(&mut self) -> &mut Reservation {
+        self.reservation.as_mut().unwrap()
+    }
+    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.runner.step(Some(cx), &mut self.reservation)
+    }
+}
+impl Drop for Inline {
+    fn drop(&mut self) {
+        if self.reservation.is_some() {
+            let _ = self.runner.step(None, &mut self.reservation);
+        }
+    }
+}
+
+impl<F: Future + Send> Runner for Allocation<F>
+where
+    F::Output: Send,
+{
+    #[allow(unsafe_code)]
+    fn step(
+        &self,
+        cx: Option<&mut Context<'_>>,
+        reservation: &mut Option<Reservation>,
+    ) -> Poll<()> {
+        if reservation.is_none() {
+            return Poll::Ready(());
+        }
+        let cx = cx.filter(|context| begin(&self.control, context));
+        let mut body = match self.body.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => unreachable!("unique worker"),
+        };
+        // SAFETY: private Allocation is constructed in Arc before projection.
+        // No handle exposes its allocation, unwraps it, moves the body, or
+        // lets an unpinned reference escape. Every subsequent access through
+        // this sole projection uses as_pin_mut or in-place Pin::set. Dropping
+        // the final Arc would also destroy a remaining payload in place.
+        let mut pinned = unsafe { Pin::new_unchecked(&mut *body) };
+        let result = match cx {
+            None => Some(Err(Cancelled)),
+            Some(cx) => {
+                let future = pinned.as_mut().as_pin_mut().expect("live worker");
+                match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+                    Ok(Poll::Pending) => None,
+                    Ok(Poll::Ready(value)) => Some(Ok(value)),
+                    Err(_) => Some(Err(Cancelled)),
+                }
+            }
+        };
+        // Pin::set drops the payload in place, including on cancellation.
+        // With no way to poll again, even a panicking destructor must not
+        // cause a second poll or prevent release of the admission credit.
+        let Some((credit, result)) = settle_inline(reservation, result) else {
+            return Poll::Pending;
+        };
+        let discarded = catch_unwind(AssertUnwindSafe(|| pinned.set(None)));
+        drop(body);
+        drop(credit);
+        resolve(
+            &self.control,
+            if discarded.is_ok() {
+                result
+            } else {
+                Err(Cancelled)
+            },
+        );
+        Poll::Ready(())
+    }
+}

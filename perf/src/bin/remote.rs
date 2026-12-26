@@ -12,8 +12,15 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const N: usize = 256;
 
 fn main() {
-    println!("round,phase,tasks,allocations,bytes,ns");
-    let rt = Runtime::with_ticket_stealing(1, N + 1).unwrap();
+    println!("backend,round,phase,tasks,allocations,bytes,ns");
+    run(
+        "separate",
+        Runtime::with_ticket_stealing(1, N + 1).unwrap(),
+        2,
+    );
+    run("inline", Runtime::with_inline_tasks(1, N + 1).unwrap(), 1);
+}
+fn run(backend: &str, rt: Runtime, expected: usize) {
     let local = LocalExecutor::new();
     for round in 0..=10 {
         let mut jobs = Vec::with_capacity(N);
@@ -47,11 +54,11 @@ fn main() {
         }
         drop(handles);
         // The worker cannot install jobs inside either measured window.
-        assert_eq!(spawn.allocations, 2 * N);
+        assert_eq!(spawn.allocations, expected * N);
         assert_eq!(abort.allocations, 0);
         for (name, stats, ns) in [("submit", spawn, elapsed), ("split", abort, split)] {
             println!(
-                "{round},{name},{N},{},{},{ns}",
+                "{backend},{round},{name},{N},{},{},{ns}",
                 stats.allocations, stats.bytes_allocated
             );
         }
