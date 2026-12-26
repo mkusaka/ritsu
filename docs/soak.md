@@ -146,3 +146,10 @@ rounds, 8,284,032 jobs and 12,426,048 file operations with 2,489,928 file
 cancellations and 4,142,016 aborts. Descriptor counts stayed at five.
 RSS started at 1,528 and ended at 1,564 KiB. This workspace build predates
 the latest worker changes and supplies no evidence about kernel rings.
+
+### Integrated pool endurance
+
+The native workflow now defaults to atomic stealing. A manual run can
+select ticket stealing to reproduce the earlier workload. The report
+rejects a different scheduler, duplicate scheduler records and a blocking
+fallback. A successful run applies only to its checked-out revision.

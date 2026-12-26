@@ -686,3 +686,19 @@ proving eventual reaper service remain open.
   cover cancellation, wrapped transfers, EOF and reader loss.
 - B. StrongWithWeak uses a separate anchor. [Upgrade samples](../perf/weak.csv)
   show a substantial cost relative to Arc. Keep this extension opt-in.
+
+### Integrated pool, recovery and cancellation
+
+- A. Dynamic Phaser membership and the conditional reader drain proof
+  extend synchronization coverage. Writer service needs eventual retirement
+  and repoll.
+- B. The nonfinal anchor release can avoid a mutex. [Samples](../perf/weak.csv)
+  still favor Arc, so the weak extension remains opt-in.
+- C. Compact abort handles optionally retain a small relay. For a 4 KiB
+  capture the [retained bytes](../perf/weak-release.csv) fell from 4,200
+  to 32 at the cost of an extra allocation when requested.
+- D. One mutex now covers grants and cached allocations. Stable, Ohm,
+  Loom and Miri exercised cancellation and callback reentry. The
+  [recovery proof](uring.md) connects terminal evidence to clearing and
+  credit transfer. The 288-test local all-feature run does not establish
+  kernel behavior. Atomic native endurance is tracked separately.

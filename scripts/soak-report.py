@@ -20,9 +20,10 @@ def number(field):
     return int(field.removeprefix("Some(").removesuffix(")"))
 
 
-def report(log, seconds):
+def report(log, seconds, scheduler="ticket-stealing"):
     lines = log.splitlines()
-    require("scheduler=ticket-stealing" in lines, "Wrong scheduler")
+    require(scheduler in ("atomic-stealing", "ticket-stealing"), "Unsupported scheduler")
+    require(fields(lines, "scheduler") == {"scheduler": scheduler}, "Wrong scheduler")
     row = fields(lines, "backend")
     trend = fields(lines, "post_warmup_samples")
     require(row.pop("backend") == "Native", "Native ring required")
@@ -38,7 +39,7 @@ def report(log, seconds):
     require(samples >= 2, "Insufficient samples after warmup")
     slope = float(trend["rss_kib_per_hour"].removeprefix("Some(").removesuffix(")"))
     require(math.isfinite(slope), "Missing RSS trend")
-    return f"""## Native endurance
+    return f"""## Native endurance with {scheduler}
 
 | Metric | Result |
 | --- | ---: |
@@ -56,4 +57,4 @@ RSS is observational. A finite run cannot establish absence of leaks."""
 
 
 if __name__ == "__main__":
-    print(report(pathlib.Path(sys.argv[1]).read_text(), int(sys.argv[2])))
+    print(report(pathlib.Path(sys.argv[1]).read_text(), int(sys.argv[2]), *sys.argv[3:]))

@@ -71,3 +71,4 @@ echo "Rejected consuming a terminal data CQE without retiring the slot."
 
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/drain.rs"
