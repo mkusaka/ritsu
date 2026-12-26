@@ -153,7 +153,7 @@ fn dropping_a_buffer_drops_admitted_work() {
         }
     };
     {
-        let mut all = Box::pin(stream::iter(0..10).for_each_concurrent(size(3), work));
+        let mut all = std::pin::pin!(stream::iter(0..10).for_each_concurrent(size(3), work));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(all.as_mut().poll(&mut cx).is_pending());
         assert!(log.borrow().is_empty());
