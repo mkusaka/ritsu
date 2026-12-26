@@ -329,6 +329,7 @@ dependencies = [
  "concurrent-queue",
  "event-listener",
  "parking",
+ "piper",
  "ritsu",
  "smol",
  "stats_alloc",

@@ -560,10 +560,10 @@ The theorem assumes initial polling, eventual publisher service, callback
 delivery and repoll when required. It leaves raw waker identity, actual
 scheduler fairness and complete trace assembly open.
 
-The client verified 22 items including imports. A mutation stuttering
+The client verified 26 items including imports. A mutation stuttering
 instead of claiming a pending callback fails the strict decrease.
 [Loom](../crates/ritsu/loom/tests/registration.rs) checks the shared
-slot and observer bodies with two mutexes and a replacement concurrent
+slot and observer bodies under one mutex and a replacement concurrent
 with publication or abandonment. A [public regression](../crates/ritsu/tests/channel.rs)
 holds the old callback open while a new poll completes and the receiver
 drops. The tests also passed under Miri.
@@ -966,3 +966,58 @@ reply and caller cancellation. [Miri tests](../crates/ritsu/tests/actor.rs)
 cover independent callers, out-of-order replies, admission cancellation
 and inbox drop. Reply identity across unbounded histories, actor progress
 and fair scheduling are outside the proof.
+
+## Communication comparisons
+
+Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin messages`.
+The [samples](../perf/messages.csv) alternate engine order after one
+warmup. Each row reports the median of twelve batches of 16,384
+same-thread transactions with direct polling and instrumented allocation
+counts. The priority transaction processes sixteen messages.
+
+| Transaction | Ritsu ms | Comparator ms | Allocations per batch, Ritsu / comparator |
+| --- | ---: | ---: | ---: |
+| One pending one-shot receive | 1.249 | Tokio 0.507 | 16,384 / 16,384 |
+| One actor request and reply | 1.626 | Tokio MPSC and one-shot 1.473 | 16,385 / 16,385 |
+| One waiting sender then match | 1.674 | Tokio MPSC plus acknowledgement 1.516 | 2 / 16,385 |
+| 1 KiB write, read and compare | 1.212 | Piper 1.320 | 0 / 0 |
+| Sixteen priority messages with ties | 17.359 | Tokio MPSC then heap 10.680 | 32,769 / 1 |
+
+The acknowledgement only approximates rendezvous on this successful
+path. The heap comparator collects a known batch before serving any
+message. Neither protocol establishes equivalent cancellation or
+concurrent priority semantics. Piper can yield voluntarily and is
+repolled directly. Real executor fairness and remote wake costs are
+excluded. Piper is a direct dependency only in the performance workspace.
+The Linux runtime dependency check passed. One-shot lock traffic and
+priority map allocation are follow-up performance targets.
+
+## One-shot lock consolidation
+
+The [one-shot endpoints](../crates/ritsu/src/oneshot.rs) now share one
+mutex containing the publication slot and one optional waker.
+The slot transitions are still generated from verus-memory and the
+observer transitions still come from verus-async. The wrapper unregisters
+on a terminal take and releases the receiver handle, avoiding redundant
+cleanup at Drop. All cloned and retired observers cross the lock boundary
+before callbacks or disposal. Notification catches a panic even during
+sender abandonment. A throwing callback can still prevent progress.
+
+The temporal registration client checks all three
+[combined transitions](../crates/ritsu/src/oneshot_steps.rs).
+Each actual poll refines registration followed by a pending check or a
+terminal check with cleanup. Each send or abandonment resolves the slot
+and claims its observer. The two abstract cuts cannot be interleaved
+inside the critical section. A failed late send returns the payload.
+The existing temporal mutation and slot mutation both fail their
+postconditions. The blocking and E2E clients continue to verify.
+The Loom cases now use these same combined bodies and include
+cancellation racing publication. Public Miri tests include abandonment
+during unwinding with a panicking observer.
+
+In the [repeated messages run](../perf/messages-fused.csv), pending
+one-shot transactions fell from 1.249 to 0.550 ms per 16,384 calls
+(Tokio 0.507 ms). Requested bytes fell from 64 to 56 per pair, with
+one allocation throughout. Actor calls fell from 1.626 to 1.243 ms
+(Tokio 1.371 ms in the second run). These local results do not measure
+cross-thread or executor latency.

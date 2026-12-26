@@ -1,4 +1,6 @@
 // The stable and Verus frontends receive the same item definitions.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! slot_transitions {
     ($wrapper:ident) => {
         $wrapper! {

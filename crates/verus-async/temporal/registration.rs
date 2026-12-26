@@ -153,42 +153,102 @@ proof fn callback_delivery(s:Handshake)
 }
 
 mod publication {
-use super::{Handshake,Phase,transition,valid as handshake_valid,preservation};
+use super::{Handshake,Phase,transition,valid as handshake_valid,preservation,register,claim};
 include!("../../verus-memory/proofs/publication.rs");
+include!("../../ritsu/src/oneshot_steps.rs");
+
+macro_rules! checked_once {
+    (fn complete<T,W>($s:ident:&mut Slot<T>,$w:ident:&mut Option<W>,$v:ident:T)->(Result<(),T>,Option<W>) $publish:block
+     fn retire<T,W>($a:ident:&mut Slot<T>,$b:ident:&mut Option<W>)->(Slot<T>,Option<W>) $retire:block
+     fn poll_once<T,W>($m:ident:&mut Slot<T>,$q:ident:&mut Option<W>,$n:ident:W)
+        ->(Result<T,TryTakeError>,Option<W>,Option<W>) $poll:block) => {
+        verus! {
+            fn complete<T,W>($s:&mut Slot<T>,$w:&mut Option<W>,$v:T)->(out:(Result<(),T>,Option<W>))
+                ensures published(*old($s),$v,*final($s),out.0),out.1==*old($w),final($w).is_none(),
+            $publish
+
+            fn retire<T,W>($a:&mut Slot<T>,$b:&mut Option<W>)->(out:(Slot<T>,Option<W>))
+                ensures out==(*old($a),*old($b)),*final($a)==Slot::<T>::Closed,final($b).is_none(),
+            $retire
+
+            fn poll_once<T,W>($m:&mut Slot<T>,$q:&mut Option<W>,$n:W)
+                ->(out:(Result<T,TryTakeError>,Option<W>,Option<W>))
+                ensures taken(*old($m),*final($m),out.0),out.1==*old($q),
+                    if *old($m)==Slot::<T>::Empty {
+                        *final($q)==Some($n) && out.2.is_none()
+                    } else {
+                        final($q).is_none() && out.2==Some($n)
+                    },
+            $poll
+        }
+    }
+}
+oneshot_steps!(checked_once);
+
 verus! {
-// Publication and abandonment are separate from claiming the observer.
-// A live receiver still holding the slot observes the exact sent value.
-fn resolve<T>(slot:&mut Slot<T>, value:Option<T>, Ghost(s):Ghost<Handshake>)
+// One lock interval implements two abstract cuts. Its intermediate
+// obligation cannot race another call to the same slot.
+fn resolve<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,value:Option<T>,Ghost(s):Ghost<Handshake>)
+    ->(out:Option<W>)
     requires handshake_valid(s),!s.resolved,*old(slot)==Slot::<T>::Empty,
+        s.registered==old(waiting).is_some(),
     ensures *final(slot)==match value {Some(v)=>Slot::Full(v),None=>Slot::Closed},
+        out==*old(waiting),final(waiting).is_none(),
         ({
-            let t=Handshake{resolved:*final(slot)!=Slot::<T>::Empty,owed:true,..s};
-            transition(s,t) && handshake_valid(t)
+            let mid=Handshake{resolved:true,owed:true,..s};
+            let t=Handshake{registered:final(waiting).is_some(),owed:false,in_flight:out.is_some(),..mid};
+            transition(s,mid) && transition(mid,t) && handshake_valid(t)
+                && (s.phase==Phase::Waiting ==> out.is_some())
         }),
 {
-    match value {
-        Some(v) => { let sent=publish(slot,v); assert(sent.is_ok()); }
-        None => { let empty=close(slot); assert(empty==Slot::<T>::Empty); }
+    let observer=match value {
+        Some(v) => {let (sent,wake)=complete(slot,waiting,v);assert(sent.is_ok());wake}
+        None => {let (old_slot,wake)=retire(slot,waiting);assert(old_slot==Slot::<T>::Empty);wake}
+    };
+    proof {
+        let mid=Handshake{resolved:true,owed:true,..s};
+        preservation(s,mid);
+        preservation(mid,Handshake{registered:false,owed:false,in_flight:s.registered,..mid});
     }
-    proof { preservation(s,Handshake{resolved:true,owed:true,..s}); }
+    observer
 }
 
-// A ready recheck still needs unregister. Observer claim may interleave
-// before that cleanup. No unresolved recheck may report completion.
-fn check<T>(slot:&mut Slot<T>, Ghost(s):Ghost<Handshake>) -> (out:Result<T,TryTakeError>)
-    requires handshake_valid(s),s.phase==Phase::Checking,s.resolved==(*old(slot)!=Slot::<T>::Empty),
-    ensures taken(*old(slot),*final(slot),out),
-        (out==Err::<T,_>(TryTakeError::Empty))==!s.resolved,
-        !s.resolved ==> ({
-            let t=Handshake{phase:Phase::Waiting,..s};
-            transition(s,t) && handshake_valid(t)
+fn check<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,wake:W,Ghost(s):Ghost<Handshake>)
+    -> (out:(Result<T,TryTakeError>,Option<W>,Option<W>))
+    requires handshake_valid(s),s.phase==Phase::Idle || s.phase==Phase::Waiting,
+        s.resolved==(*old(slot)!=Slot::<T>::Empty),s.registered==old(waiting).is_some(),
+    ensures taken(*old(slot),*final(slot),out.0),
+        (out.0==Err::<T,_>(TryTakeError::Empty))==!s.resolved,
+        out.1==*old(waiting),out.2==if s.resolved {Some(wake)} else {None},
+        ({
+            let mid=Handshake{phase:Phase::Checking,registered:true,notified:false,..s};
+            let t=Handshake{phase:if s.resolved {Phase::Done} else {Phase::Waiting},
+                registered:final(waiting).is_some(),..mid};
+            transition(s,mid) && transition(mid,t) && handshake_valid(t)
         }),
 {
-    let out=take(slot);
-    if matches!(out,Err(TryTakeError::Empty)) {
-        proof { preservation(s,Handshake{phase:Phase::Waiting,..s}); }
+    let out=poll_once(slot,waiting,wake);
+    proof {
+        let mid=Handshake{phase:Phase::Checking,registered:true,notified:false,..s};
+        preservation(s,mid);
+        preservation(mid,Handshake{phase:if s.resolved {Phase::Done} else {Phase::Waiting},
+            registered:!s.resolved,..mid});
     }
     out
+}
+
+// A disconnected sender must recover its own payload. Dropping a receiver
+// returns both residual resources without invoking a callback under lock.
+fn disconnect<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,late:T)
+    -> (out:(Slot<T>,Option<W>,T))
+    requires !(*old(slot) is Full),
+    ensures out==(*old(slot),*old(waiting),late),
+        *final(slot)==Slot::<T>::Closed,final(waiting).is_none(),
+{
+    let (retired,old_waker)=retire(slot,waiting);
+    let (result,wake)=complete(slot,waiting,late);
+    assert(wake.is_none());
+    (retired,old_waker,result.unwrap_err())
 }
 }
 }

@@ -1,11 +1,13 @@
-//! Single-use asynchronous handoff between threads or local tasks.
+//! Single-use asynchronous handoff. The payload and observer share one
+//! mutex, so publication never races a second lock for notification.
 use crate::primitives::AtomicWaker;
 use std::{
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
 };
-use verus_memory::{Publisher, TryTakeError};
+use verus_async::waiter::{claim, register};
 
 impl verus_memory::Observer for AtomicWaker {
     fn notify(&self) {
@@ -13,51 +15,90 @@ impl verus_memory::Observer for AtomicWaker {
     }
 }
 
-pub struct Sender<T>(Publisher<T, AtomicWaker>);
-
-pub struct Receiver<T> {
-    slot: verus_memory::Receiver<T, AtomicWaker>,
+include!("oneshot_steps.rs");
+macro_rules! run { ($($i:item)*)=>{$($i)*}; }
+macro_rules! internal_slot {
+    ($slot:item $error:item $($i:item)*)=>{ $slot #[doc(hidden)] $error $($i)* };
 }
+verus_memory::slot_transitions!(internal_slot);
+oneshot_steps!(run);
+
+type Shared<T> = Arc<Mutex<(Slot<T>, Option<Waker>)>>;
+pub struct Sender<T>(Option<Shared<T>>);
+pub struct Receiver<T>(Option<Shared<T>>);
 
 /// The sender dropped without sending a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-    let (tx, slot) = verus_memory::observed(AtomicWaker::new());
-    (Sender(tx), Receiver { slot })
+    let shared = Arc::new(Mutex::new((Slot::Empty, None)));
+    (Sender(Some(shared.clone())), Receiver(Some(shared)))
+}
+
+fn deliver(observer: Option<Waker>) {
+    if let Some(observer) = observer {
+        // A hostile callback must not turn abandonment during unwind
+        // into a double panic or kill a shared worker.
+        let _ = crate::blocking::isolated(|| observer.wake());
+    }
 }
 
 impl<T> Sender<T> {
     /// Returns the value if the receiver has already closed.
-    pub fn send(self, value: T) -> Result<(), T> {
-        self.0.publish(value)
+    pub fn send(mut self, value: T) -> Result<(), T> {
+        let shared = self.0.take().unwrap();
+        let mut state = shared.lock().unwrap();
+        let (slot, waiting) = &mut *state;
+        let (result, observer) = complete(slot, waiting, value);
+        drop(state);
+        deliver(observer);
+        result
+    }
+}
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let Some(shared) = self.0.take() else { return };
+        let mut state = shared.lock().unwrap();
+        let (slot, waiting) = &mut *state;
+        let (old, observer) = retire(slot, waiting);
+        drop(state);
+        deliver(observer);
+        drop(old);
     }
 }
 
 impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // Register before checking so a racing send is observed or wakes us.
-        self.slot.observer().register(cx.waker());
-        let result = match self.slot.try_take() {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some(shared) = &self.0 else {
+            return Poll::Ready(Err(Closed));
+        };
+        let next = cx.waker().clone();
+        let mut state = shared.lock().unwrap();
+        let (slot, waiting) = &mut *state;
+        let (result, prior, cleanup) = poll_once(slot, waiting, next);
+        drop(state);
+        drop(prior);
+        drop(cleanup);
+        let result = match result {
             Err(TryTakeError::Empty) => return Poll::Pending,
             Err(TryTakeError::Closed) => Err(Closed),
             Ok(value) => Ok(value),
         };
-        self.unregister();
+        // The terminal take already closed the slot and retired the waker.
+        self.0 = None;
         Poll::Ready(result)
-    }
-}
-
-impl<T> Receiver<T> {
-    fn unregister(&self) {
-        drop(self.slot.observer().take());
     }
 }
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        self.unregister();
+        let Some(shared) = self.0.take() else { return };
+        let mut state = shared.lock().unwrap();
+        let (slot, waiting) = &mut *state;
+        let retired = retire(slot, waiting);
+        drop(state);
+        drop(retired);
     }
 }

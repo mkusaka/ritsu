@@ -73,3 +73,36 @@ fn sender_callback_can_finish_after_a_repoll_and_receiver_drop() {
     assert_eq!(result, Poll::Ready(Ok(42)));
     assert_eq!(Arc::strong_count(&gate), 2);
 }
+
+#[test]
+fn hostile_waker_does_not_escape_publication_or_abandonment_during_unwind() {
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+    };
+    struct Hostile;
+    impl Wake for Hostile {
+        fn wake(self: Arc<Self>) {
+            panic!("notification failed");
+        }
+    }
+    let waker = Waker::from(Arc::new(Hostile));
+    let cx = &mut Context::from_waker(&waker);
+    let (tx, rx) = channel();
+    let mut rx = std::pin::pin!(rx);
+    assert!(rx.as_mut().poll(cx).is_pending());
+    assert_eq!(tx.send(31), Ok(()));
+    assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Ok(31)));
+    assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Err(Closed)));
+    let (tx, rx) = channel::<()>();
+    let mut rx = std::pin::pin!(rx);
+    assert!(rx.as_mut().poll(cx).is_pending());
+    let err = std::panic::catch_unwind(move || {
+        let _sender = tx;
+        panic!("outer");
+    })
+    .unwrap_err();
+    assert_eq!(err.downcast_ref::<&str>(), Some(&"outer"));
+    assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Err(Closed)));
+}
