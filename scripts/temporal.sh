@@ -293,3 +293,12 @@ if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected retrying a successful connection.'
+
+"$verus" "${tla_args[@]}" "$root/temporal/probe.rs"
+if "$verus" "${tla_args[@]}" --cfg same_probe_control --verify-root --verify-function decreases_on_attempt "$root/temporal/probe.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures rank(t)<rank(s)<=13' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected billing a repeated worker snapshot as service.'
