@@ -25,3 +25,13 @@ if ! grep -Fq 'postcondition not satisfied' "$log" || ! grep -Fq 'value == 42' "
     exit 1
 fi
 echo "iRC11 relaxed control failed the expected visibility postcondition."
+
+model=crates/verus-memory/irc11/reclaim.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'cuts[j].end.contains(cuts[i].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected final release without acquisition."

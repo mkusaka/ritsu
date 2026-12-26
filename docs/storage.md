@@ -218,3 +218,30 @@ publication and checks reuse.
 A local trial using a plain release store on the producer side showed
 inconsistent timings across producer counts. Keep the checked exchange
 until a change beats its matched control reproducibly.
+
+## Weak-memory last-owner visibility
+
+The [iRC11 release sequence](../crates/verus-memory/irc11/reclaim.rs)
+checks a separate obligation from the SC allocation witness. Run with the
+[weak-memory build](memory.md) and its vstd. At one allocation, supply a
+finite contiguous modification-order sequence of successful relaxed retain
+CAS operations and AcqRel release decrements. The cut relation uses
+vstd's update_success. Each adjacent pair names the same intermediate
+history and consecutive update timestamps. The proof derives equality of
+the counts and release messages at the join. It rules out another valid
+successor after the count reaches zero.
+
+For any earlier decrement the final owner's thread view includes the view
+before that decrement, including across intervening relaxed RMWs. A
+separate lemma shows that a destructor reading an atomic payload observes
+a prior owner's relaxed store of 42 with no intervening payload writes.
+The five lemmas passed with Verus d2b273e. The relaxed_control mutation
+keeps the final release but removes its acquire and fails the last_owner
+postcondition. This failure is a missing proof guarantee. The independent
+Loom negative control exercises a stale observation.
+
+The input premises include valid credit ownership, adjacency of the
+successful RMW history and the mapping of the actual Rust orders to the
+iRC11 update relation. Failed CAS attempts leave the modeled modification
+order unchanged. Correspondence to arbitrary Rust executions, compiler
+lowering, pointer validity and eventual delivery of drops remain open.
