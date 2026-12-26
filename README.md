@@ -46,6 +46,8 @@ bash scripts/check.sh fast
 bash scripts/check.sh extended
 ```
 
+On an arm64 Mac, `bash scripts/bootstrap.sh` provides only the pinned Verus release and Rust 1.100.1. Then run `bash scripts/check.sh proofs`. The other suites that run mutation controls need GNU tools and Linux.
+
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local iteration only. Set `WITH_OHM=0` to skip its installation and omit the fast command. The default check runs official stable formatting, Clippy, nextest, doctests, the example and standalone Verus checks. Use `stable` or `proofs` to run one suite. Override `VERUS` with an absolute executable path for a separate installation. Cargo alone does not run proofs.
 
 The extended command adds the two standalone Loom suites, verus-tla, wake and slot and buffer mutation controls, comparison harness linting and compact allocation checks. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses seven independent suites on Linux. The separate strict ring suite requires kernel support and runs with the optional feature enabled. Ohm, iRC11 and timing measurements run separately.

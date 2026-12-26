@@ -1,8 +1,25 @@
 #!/usr/bin/env bash
 # Provision a disposable x86_64 Linux development or CI environment.
+# On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Requires x86_64 Linux' >&2; exit 1; }
+if [[ $(uname -sm) == 'Darwin arm64' ]]; then
+    name=verus-0.2026.12.20.7c69201-arm64-macos
+    archive=.tools/$name.zip
+    digest=2b4d17369c8e8e19d20455cda8ac057685c0f0735483ea964f99f4c7ba56627c
+    mkdir -p .tools
+    if ! echo "$digest  $archive" | shasum -a 256 --check --status 2>/dev/null; then
+        curl --retry 3 -fsSL "https://github.com/verus-lang/verus/releases/download/release%2F0.2026.12.20.7c69201/$name.zip" -o "$archive"
+        echo "$digest  $archive" | shasum -a 256 --check
+    fi
+    unzip -qo "$archive" -d .tools
+    # Verus runs on this compiler. rustup keeps toolchains outside .tools.
+    rustup run 1.100.1 rustc --version >/dev/null 2>&1 ||
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update
+    .tools/verus-arm64-macos/verus --version
+    exit 0
+fi
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Requires x86_64 Linux or an arm64 Mac' >&2; exit 1; }
 mkdir -p .tools
 fetch() {
     if ! echo "$2  $1" | sha256sum --check --status 2>/dev/null; then

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $(uname -sm) == 'Darwin arm64' ]]; then
+  export VERUS="${VERUS:-$PWD/.tools/verus-arm64-macos/verus}"
+fi
 case "${1:-all}" in
   fast)
     cargo +ohm check --workspace --all-targets --locked
