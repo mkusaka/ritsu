@@ -1585,3 +1585,25 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   Tokio rose from 26.36 to 32.31 microseconds with a dedicated I/O thread.
   Shared Tokio reached 4.97 microseconds with migration allowed. The
   distinction matters for placement. Quiet-host replication remains open.
+
+## 2026-12-27 — Paired pressure and integration with the concurrent API work
+
+- [Native recovery](soak.md#paired-same-process-descriptor-pressure)
+  passed 8,697 six-lane waves and 8,697 pairs under descriptor exhaustion
+  in 30 minutes. Both processes ended at six descriptors and two threads.
+  The last occupied flight now connects descriptor and loan ownership to
+  the slot reservation. The shared proof passed 166 checks. It assumes the
+  last occupied slot is accurately identified.
+- The isolated storage sweep passed 182 negative controls. The later
+  physical anchor suite passed 19, covering denied upgrades before final
+  release. The worker proof now composes pair resolution and withdrawal.
+- [Wake storage](wake-limits.md) has 1,760 samples on the fixed-placement
+  revision. Measure placement separately before promotion. The Linux
+  sampling job now reports host noise, raw rows and medians.
+- A local integration of typed join failures, rejected futures, capacity
+  waits and an HTTP example was tested separately. These APIs overlap
+  Group L's active paths. This revision keeps main's existing API and
+  records no acceptance credit for the local variants.
+- The source inventory counts conditional files before expansion. At the
+  integration base, ritsu has 200 macro definitions and 127 includes,
+  verus-async 15 and 8, verus-memory 66 and 47, ritsu-macros zero of each.

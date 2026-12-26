@@ -1,0 +1,81 @@
+"""Measure fixed and migrating loopback endpoints after sampling host load."""
+import csv
+import io
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import time
+
+LABELS = {
+    "fixed-native", "atomic-native", "embedded-native",
+    "split-native", "split-tokio", "split-dedicated",
+    "shared-native", "shared-tokio", "shared-dedicated",
+}
+
+
+def ticks():
+    allowed = {f"cpu{i}" for i in os.sched_getaffinity(0)}
+    cores = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        cpu, *fields = line.split()
+        if cpu in allowed:
+            # Count steal as busy. Guest ticks already occur in user and nice.
+            values = list(map(int, fields[:8]))
+            cores[cpu] = sum(values), values[3], values[7]
+    if cores.keys() != allowed:
+        raise RuntimeError("CPU affinity changed or counters unavailable")
+    return cores
+
+
+def fractions(before, after):
+    for cpu, (total, idle, steal) in before.items():
+        now, free, lost = after[cpu]
+        yield (free - idle) / (now - total), (lost - steal) / (now - total)
+
+
+def report(output):
+    rows = list(csv.DictReader(io.StringIO(output)))
+    if len(rows) != len(LABELS) ** 2:
+        raise ValueError("incomplete comparison")
+    for i, row in enumerate(rows):
+        number, position = divmod(i, len(LABELS))
+        if int(row["round"]) != number or int(row["trips"]) != 4096:
+            raise ValueError("unexpected round or sample count")
+        if number and row["scheduler_io"] != rows[(position + number) % len(LABELS)]["scheduler_io"]:
+            raise ValueError("sample order did not rotate")
+        if not 0 < int(row["p50_ns"]) <= int(row["p99_ns"]) <= int(row["p999_ns"]):
+            raise ValueError("invalid percentile")
+    if {r["scheduler_io"] for r in rows[:len(LABELS)]} != LABELS:
+        raise ValueError("missing or duplicate control")
+    print("median_label,p50_ns,p99_ns,p999_ns,allocations,bytes")
+    for label in sorted(LABELS):
+        group = [r for r in rows if r["scheduler_io"] == label]
+        fields = ["p50_ns", "p99_ns", "p999_ns", "allocations", "bytes"]
+        print(label, *(statistics.median(int(r[k]) for r in group) for k in fields), sep=",")
+
+
+def main(binary):
+    print("allowed_cpus", sorted(os.sched_getaffinity(0)))
+    for _ in range(5):
+        before = ticks()
+        time.sleep(2)
+        start = ticks()
+        idle = min(x for x, _ in fractions(before, start))
+        print(f"min_idle_before={idle:.4f}", flush=True)
+        if idle >= 0.95:
+            break
+    result = subprocess.run([binary], check=True, timeout=120, text=True, stdout=subprocess.PIPE)
+    finish = ticks()
+    steal = max(x for _, x in fractions(start, finish))
+    time.sleep(2)
+    after = min(x for x, _ in fractions(finish, ticks()))
+    print(f"max_steal_during={steal:.4f} min_idle_after={after:.4f}")
+    print("low_noise_sample", min(idle, after) >= 0.95 and steal <= 0.01)
+    print(result.stdout, end="")
+    report(result.stdout)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

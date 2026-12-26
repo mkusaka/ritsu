@@ -1,0 +1,21 @@
+name: Linux worker TCP
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/worker-tcp.yml'
+      - 'scripts/worker-tcp.py'
+      - 'perf/src/bin/worker_tcp.rs'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
+      - run: python3 scripts/worker-tcp.py perf/target/release/worker_tcp

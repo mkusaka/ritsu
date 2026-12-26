@@ -649,3 +649,11 @@ cover the process during measurement and can include peer teardown.
 Record host load and CPU placement. The CI sample checks operation on
 Linux but cannot certify isolation. Do not choose a wake layout based on
 a comparison of fixed placement against freely migrating tasks alone.
+
+The [Linux sampling job](../.github/workflows/worker-tcp.yml) runs the
+same comparison outside the main build matrix. It flags a sample as low
+noise only if every allowed CPU was at least 95% idle in the two-second
+windows before and after the run and each reported at most 1% steal
+during measurement. These counters cannot exclude contention inside
+a virtual machine. A flagged sample is still checked for balanced rotation,
+sample counts and percentile ordering.

@@ -24,3 +24,16 @@ if __name__ == "__main__":
                 print(f"{label}: {item}")
         raise SystemExit("Review the safety contracts and update docs/unsafe-sites.txt")
     print(f"Checked {sum(observed.values())} safety declarations and operations")
+
+    # Report review surface separately from the unsafe-site inventory.
+    # These lexical counts include conditional sources and omit expansions.
+    for src in sorted(ROOT.glob("crates/*/src")):
+        sources = list(src.rglob("*.rs"))
+        lines = [
+            line.partition("//")[0]
+            for source in sources
+            for line in source.read_text().splitlines()
+        ]
+        macros = sum(len(re.findall(r"\bmacro_rules\s*!", line)) for line in lines)
+        includes = sum(len(re.findall(r"\binclude\s*!", line)) for line in lines)
+        print(f"{src.parent.name}: {len(sources)} sources, {macros} macro_rules!, {includes} include!")
