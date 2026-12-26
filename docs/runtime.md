@@ -1,4 +1,4 @@
-# Fixed-owner runtime
+# Worker placement and admission
 
 ```rust
 use ritsu::{LocalExecutor, Runtime};
@@ -12,9 +12,9 @@ assert_eq!(results, [Ok(21), Ok(34)]);
 runtime.shutdown();
 ```
 
-Each OS thread drives one FIFO local executor. An admitted future is polled and
-destroyed on that worker. The runtime does not change CPU affinity or migrate
-tasks. Cross-thread submission requires a Send + 'static future and output.
+Each OS thread drives one FIFO local executor. Runtime::new fixes ownership
+at admission. With either policy, a job claimed by a local executor stays
+there through destruction. The runtime leaves CPU affinity to the OS. Cross-thread submission requires a Send + 'static future and output.
 Use a standalone LocalExecutor for non-Send work.
 
 ## Admission and wakeups
@@ -33,6 +33,67 @@ Use a standalone LocalExecutor for non-Send work.
 - Polling a child, waking a waiter and dropping a discarded queue happen outside
   the inbox lock. The relaxed cursor chooses a starting index only. Publication
   uses mutex synchronization and the one-shot channel.
+
+## Optional work stealing
+
+```rust
+use ritsu::{LocalExecutor, Runtime};
+
+let rt = Runtime::with_work_stealing(2, 64).unwrap();
+let s = rt.spawner();
+let fixed = s.spawn_on(0, async { 2 }).unwrap();
+let movable = s.spawn_preferred(0, async { 3 }).unwrap();
+let sum = LocalExecutor::new().run_until(async {
+    fixed.await.unwrap() + movable.await.unwrap()
+});
+assert_eq!(sum, 5);
+```
+
+- With stealing enabled, spawn and group children may be stolen.
+  spawn_preferred admits only at the named worker and allows the same
+  stealing policy. With Runtime::new it behaves like spawn_on. The latter
+  always pins a task to its selected worker.
+- A worker with an empty inbox and spare capacity scans peers in cyclic
+  order. It takes the newest movable inbox entry, skipping pinned jobs.
+  Claiming a job for a local executor ends its eligibility even before
+  its first poll. A steal locks both shards in ascending index order,
+  checks closure and capacity, then transfers the reservation along with
+  the job. Cancellation travels with the job.
+- Workers register a waiter before scanning. Publishers notify peers
+  after releasing the admission lock. A successful claim schedules a
+  rescan so a coalesced wake cannot strand available work. Releasing a
+  full worker's slot also wakes that worker. Waking every available peer
+  costs O(workers) per movable submission. Searching a mixed queue may
+  scan every pinned entry. Evaluate contention before enabling this policy.
+
+### Skew probe
+
+```sh
+taskset -c 0-2 cargo run --release --locked -p ritsu --example steal
+```
+
+Two runtimes of two workers each share the affinity mask with the coordinator.
+One runtime at a time receives 256 CPU jobs via spawn_preferred at worker 0.
+Each job performs 8,192 arithmetic iterations in one poll. Each interval
+covers submission through ordered joining and checksum accumulation. A
+discarded warmup pair precedes ten pairs with alternating execution order.
+Checksums must match. This intentionally skewed case does not predict
+balanced, many-core or I/O workload performance. One shared Linux host
+(AMD EPYC 9V74, rustc 1.101.0) produced the following samples.
+
+```csv
+sample,fixed_ns,stealing_ns
+1,5008696,1922066
+2,5046753,1843297
+3,4941655,1985361
+4,5141146,1847904
+5,5023729,1959172
+6,4977199,1842386
+7,4952030,1985672
+8,5022857,1864479
+9,5097099,1961416
+10,5052672,1855646
+```
 
 ## Cancellation and shutdown
 
