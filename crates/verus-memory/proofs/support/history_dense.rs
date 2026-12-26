@@ -28,3 +28,17 @@ proof fn extend<T>(c:Rmw<T>,base:nat,last:nat,value:T)
     }
 }
 }
+
+verus! {
+spec fn prior<V>(p:AtomicPointsTo<V>,q:AtomicPointsTo<V>,last:nat)->bool {
+    forall|i:nat| i<last ==> #[trigger] q.hist().get(i)==p.hist().get(i)
+}
+
+proof fn prior_cuts<V>(c:Rmw<V>)
+    requires valid(c),
+    ensures prior(c.before,c.after,c.op.load_timestamp+1),
+{
+    assert forall|i:nat|i<c.op.load_timestamp+1 implies
+        #[trigger] c.after.hist().get(i)==c.before.hist().get(i) by {}
+}
+}

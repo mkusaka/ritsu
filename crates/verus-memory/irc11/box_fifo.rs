@@ -4,6 +4,7 @@ include!("box_issue.rs");
 macro_rules! fifo_orders {
     ($load:ident,$win:ident,$loss:ident) => {
         verus! {
+            const OBSERVE:Ordering=Ordering::$load;
             const WIN:Ordering=Ordering::$win;
             const LOSS:Ordering=Ordering::$loss;
         }
@@ -12,6 +13,10 @@ macro_rules! fifo_orders {
 ticket_orderings!(fifo_orders);
 
 verus! {
+spec fn advances(p:AtomicPointsTo<u64>,q:AtomicPointsTo<u64>,base:nat,last:nat,b:[u8;8])->bool {
+    frontier(q,base,last,spec_u64_from_le_bytes(b@)) && prior(p,q,last)
+}
+
 spec fn available<T>(b:&Board<T>,v:ThreadView)->bool {
     forall|id:u8| id<7 && #[trigger] b.cells.dom().contains(id)
         && b.ledger.auth@[id]==Phase::Published ==> v.contains(b.cells[id].last.end)
@@ -80,7 +85,7 @@ fn submit<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(b):Tracked
         final(b).cells==old(b).cells,final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         match out {
             Ok(after)=> {
-                &&& head==spec_u64_from_le_bytes(before@) && frontier(*final(p),base,last+1,spec_u64_from_le_bytes(after@))
+                &&& head==spec_u64_from_le_bytes(before@) && advances(*old(p),*final(p),base,last+1,after)
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& packed::repr(bits,after,final(b).ledger.auth@)
                 &&& ticket(id)(spec_u64_from_le_bytes(after@)) && isolated(old(b),final(b),id)
@@ -101,6 +106,7 @@ fn submit<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(b):Tracked
     let (after,_,_)=packed::publish(before,id,local,Ghost(bits),Ghost(b.ledger.auth@));
     proof {
         extend(c,base,last,current);
+        prior_cuts(c);
         announce(b,lease,id,c);
         carry_tickets(old(b),b,id,c);
     }

@@ -16,7 +16,7 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tr
             Ok((id,r))=> {
                 let left=packed::choice(current).1;
                 &&& current==bits && left<128 && current<128 && id==packed::choice(current).0
-                &&& frontier(*final(p),base,last+1,left)
+                &&& frontier(*final(p),base,last+1,left) && prior(*old(p),*final(p),last+1)
                 &&& covered(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& reserved(final(b),id,&r@) && r@.event.end==final(vs)@
                 &&& packed::repr(left,word,final(b).ledger.auth@)
@@ -34,6 +34,7 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tr
         acquire:acq@,previous:bits,next:left,op,order:RESERVE};
     proof {
         extend(c,base,last,current);
+        prior_cuts(c);
         assert(bits&127u8==bits) by(bit_vector) requires bits<128u8;
     }
     let _selected=packed::reserve(bits,Ghost(word),Ghost(b.ledger.auth@));

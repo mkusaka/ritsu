@@ -222,6 +222,30 @@ pub(super) closed spec fn movable(b:[u8;8],oldest:bool,id:u8)->bool {
 }
 
 pub(super) closed spec fn snapshot(b:[u8;8])->bool {valid(b)}
+fn byte(w:u64,k:u64)->(out:u8)
+    requires k<8,
+    ensures out==spec_u64_to_le_bytes(w)[k as int],
+{
+    proof {unpack(w,k);}
+    let v=(w>>(k*8)) & 255;
+    assert(v<=255u64) by(bit_vector) requires v==(w>>(k*8))&255u64;
+    v as u8
+}
+
+pub(super) fn decode(w:u64)->(out:[u8;8])
+    ensures out@==spec_u64_to_le_bytes(w),
+{
+    proof {header(w);}
+    let b=[byte(w,0),byte(w,1),byte(w,2),byte(w,3),byte(w,4),byte(w,5),byte(w,6),byte(w,7)];
+    assert(b@ =~= spec_u64_to_le_bytes(w));
+    b
+}
+
+pub(super) proof fn shape(bits:u8,b:[u8;8],s:Map<u8,Stage>)
+    requires repr(bits,b,s),
+    ensures snapshot(b),
+{}
+
 pub(super) closed spec fn removal(b:[u8;8],after:[u8;8],id:u8)->bool {
     valid(after) && exists|i:int| 0<=i<len(b) && raw_id(b[i])==id
         && contents(after)==#[trigger] contents(b).remove(i)

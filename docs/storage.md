@@ -1650,3 +1650,31 @@ it derives permanent physical emptiness and current values of both
 atomic histories, including the all-free mask. The runtime must still
 supply a run of these cuts, pointer-exchange witnesses and fairness.
 Removing seal persistence fails verification.
+
+### B115. Executing weak FIFO observation
+
+All successful FIFO updates preserve the set of valid historical
+images. [The observation client](../crates/verus-memory/irc11/box_observe.rs)
+runs PAtomicWeakU64::load with the production Acquire ordering and
+decodes the result into eight bytes with the proven little-endian
+projection. Every observed word is structurally valid. A stale seal
+implies a current seal, while a stale open word alone grants no rights.
+Removing the historical image invariant breaks the observation proof.
+
+### B116. Close observation through both seal operations
+
+The [shutdown client](../crates/verus-memory/irc11/box_shutdown.rs)
+uses the production close macro. It executes a weak Acquire FIFO load,
+attempts the AcqRel seal when needed, and runs the release OR even on
+the already-closed path. The first flag agrees with the winning FIFO
+transition. CAS failure leaves the machine intact for retry. Making
+the OR exclusive to the first closer fails verification.
+
+### B117. Executing weak mask observation
+
+The [admission client](../crates/verus-memory/irc11/box_admit.rs)
+executes a Relaxed mask load and the production candidate check.
+An observed empty or sealed mask returns without changing ownership.
+A successful CAS repairs the connection to the current mask even after
+an older observation. A sealed observation implies a current seal.
+Removing the historical open-mask property breaks this last proof.

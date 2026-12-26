@@ -70,7 +70,7 @@ fn restore<T>(a:&PAtomicWeakU8,id:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracke
         covered(old(b),old(p).hist().get(last).unwrap().1),
         old(vs)@.contains(d.take.end),packed::repr(current&127,word,old(b).ledger.auth@),
     ensures a.loc()==final(p).loc(),frontier(*final(p),base,last+1,current|(1u8<<id)),
-        covered(final(b),final(p).hist().get(last+1).unwrap().1),
+        covered(final(b),final(p).hist().get(last+1).unwrap().1),prior(*old(p),*final(p),last+1),
         ready(final(b)),final(b).layout==old(b).layout,isolated(old(b),final(b),id),
         closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id)),
         packed::repr((current|(1u8<<id))&127,word,final(b).ledger.auth@),
@@ -90,6 +90,7 @@ fn restore<T>(a:&PAtomicWeakU8,id:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracke
     let value=recycle_slot::<T>(mask,id,Ghost(word),Tracked(b),Tracked(d),Ghost(r));
     proof {
         extend(r,base,last,current);
+        prior_cuts(r);
         retain_free(old(b),b,id,r);
         let mid=r.op.intermediate_thread_view;
         ThreadView::contains_strict_contains(r.end,mid);

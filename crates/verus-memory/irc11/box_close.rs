@@ -22,13 +22,13 @@ proof fn forward<T,V>(b:&Board<T>,c:Rmw<V>)
     }
 }
 
-fn seal_mask<T>(a:&PAtomicWeakU8,Tracked(s):Tracked<&mut Machine<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
-    requires live(old(s)),a.loc()==old(s).b.layout.mask,old(s).word[7]>=8,
+fn seal_mask<T>(a:&PAtomicWeakU8,seal:u8,Tracked(s):Tracked<&mut Machine<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    requires seal==128,live(old(s)),a.loc()==old(s).b.layout.mask,old(s).word[7]>=8,
     ensures follows(*old(s),*final(s),None),
         live(final(s)),final(s).b==old(s).b,final(s).word==old(s).word,final(s).fifo==old(s).fifo,
         final(s).bits>=128,final(s).bits==old(s).bits|128u8,final(s).mask.last==old(s).mask.last+1,
 {
-    let (prev,Ghost(r))=set_bits(a,128,Tracked(&mut s.mask.p),Tracked(vs),
+    let (prev,Ghost(r))=set_bits(a,seal,Tracked(&mut s.mask.p),Tracked(vs),
         Ghost(s.mask.base),Ghost(s.mask.last),Ghost(s.bits));
     proof {
         extend(r,s.mask.base,s.mask.last,s.bits);
@@ -67,6 +67,9 @@ fn seal_tickets<T>(a:&PAtomicWeakU64,before:[u8;8],Tracked(s):Tracked<&mut Machi
         assert(packed::repr(s.bits&127,before,s.b.ledger.auth@));
         s.fifo.last=s.fifo.last+1;
         s.word=after;
+        prior_cuts(c);
+        packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
+        remember(&old(s).fifo,&s.fifo,before,s.word);
     }
     Ok(())
 }

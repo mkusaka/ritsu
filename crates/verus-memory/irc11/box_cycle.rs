@@ -44,6 +44,7 @@ fn release_slot<T>(a:&PAtomicWeakU8,id:u8,Tracked(s):Tracked<&mut Machine<T>>,
         assert(before>=128u8 ==> (before|(1u8<<id))>=128u8) by(bit_vector);
         s.mask.last=s.mask.last+1;
         s.bits=s.bits|(1u8<<id);
+        if s.bits<128 {extend_open(&old(s).mask,&s.mask,s.bits);}
         preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
     }
     result

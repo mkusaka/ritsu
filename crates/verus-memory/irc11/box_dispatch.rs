@@ -33,6 +33,8 @@ fn send<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(s):Tracked<&
         if let Ok(after)=result {
             s.fifo.last=s.fifo.last+1;
             s.word=after;
+            packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
+            remember(&old(s).fifo,&s.fifo,old(s).word,s.word);
             preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
         }
     }
@@ -73,6 +75,8 @@ fn receive_slot<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,
             assert(s.b.ledger.auth@[id]==Phase::Claimed);
             s.fifo.last=s.fifo.last+1;
             s.word=*after;
+            packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
+            remember(&old(s).fifo,&s.fifo,old(s).word,s.word);
             preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
         }
     }

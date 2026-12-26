@@ -1245,7 +1245,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/box_close.rs
-    sed -i 's/set_bits(a,128,/set_bits(a,0,/' "$tmp/irc11/box_close.rs"
+    sed -i 's/set_bits(a,seal,/set_bits(a,0,/' "$tmp/irc11/box_close.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_close.rs" --verify-root --verify-function seal_mask >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
@@ -1265,4 +1265,43 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: each machine cut must preserve the mask seal.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_observe.rs
+    sed -i 's/ready(\&m.b) \&\& archive(\&m.fifo,m.word\[7\]>=8)/ready(\&m.b)/' "$tmp/irc11/box_machine.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_observe.rs" --verify-root --verify-function observe >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(image(s.fifo.p.hist().get(t)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a stale FIFO observation requires a valid history image.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_shutdown.rs
+    sed -i 's/let _ = \$seal;/if first { let _ = $seal; }/' "$tmp/src/transport_close.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_shutdown.rs" --verify-root --verify-function close_once >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'Ok(first)=>closing' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a second closer must also complete the mask seal.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_admit.rs
+    sed -i '/m.bits<128 ==> open_mask/d' "$tmp/irc11/box_machine.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_admit.rs" --verify-root --verify-function admit >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.mask.p.hist().get(ld.timestamp)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a sealed mask observation needs a persistent history.'
 fi

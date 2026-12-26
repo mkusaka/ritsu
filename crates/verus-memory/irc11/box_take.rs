@@ -14,7 +14,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
         match out {
             Ok(Some((after,id,r)))=> {
                 &&& head==spec_u64_from_le_bytes(before@) && (before[7]>=8)==(after[7]>=8)
-                &&& frontier(*final(p),base,last+1,spec_u64_from_le_bytes(after@))
+                &&& advances(*old(p),*final(p),base,last+1,after)
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& held(&final(b).ledger,&r@,id,Phase::Claimed)
                 &&& packed::repr(bits,after,final(b).ledger.auth@)
@@ -41,6 +41,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
     };
     proof {
         extend(c,base,last,head);
+        prior_cuts(c);
         packed::confirm(before,after,id,bits,b.ledger.auth@);
         assert(aligned(&b.ledger,b.cells,b.layout,id));
     }
