@@ -61,7 +61,7 @@ a reset. A callback already claimed can wake its previous owner. Timeout
 and deadline prefer a ready operation. Intervals are a separate policy.
 The reactor and timer thread are lazy process-wide services. Both isolate
 individual wake panics. They assume callbacks return, thread creation
-succeeds for timers and the OS wait service remains live. Explicit restart,
+succeeds for timers and the OS wait service remains live. Busy shutdown,
 fork handling and per-runtime service shutdown are open.
 
 ## Shared byte interfaces and resource ownership
@@ -407,3 +407,32 @@ Cells are p50 / p99 in microseconds.
 Both Ritsu builds had a median of zero measured exchange allocations
 after warmup. Single-CPU medians still trail smol. Keep the optional
 path off by default given the mixed tail results.
+
+### Idle timer shutdown
+
+`io::shutdown_idle_timer()` returns true after joining an idle worker.
+A missing worker, a registered deadline or a call from the active
+worker returns false. The call can block on an already detached wake.
+Never join while holding a lock required by that callback. Concurrent
+registration may start a replacement even before the join returns.
+Timer stamps and the examined monotonic frontier survive replacement.
+
+The worker identity and registration are protected by the deadline
+mutex. The old worker checks its identity on every locked turn, including
+after returning from a callback. A shutdown broadcasts under the lock
+before registration can publish a successor. [Clock ownership](../crates/ritsu/proofs/clock_owner.rs)
+checks both lock orders and the no-self-join rule. Loom covers queue
+ownership, and the real thread test checks cancellation, self-join and
+repeated concurrent restart under Miri. Thread identity, monotonic time,
+condition variable delivery, mutex fairness and callback return remain
+assumptions. This API is process-wide and independent of executor drop.
+
+[Clock comparison](../perf/clock-shutdown.csv) pairs the new clock with
+the 1df282db baseline on shared CPUs 7–8 (AMD EPYC 9V74, stable 1.101.0).
+Eight pairs alternate order. The CSV gives each process median and
+maximum over 12 batches after warmup. Across the 96 batches of 1,024,
+Ritsu register, refresh and cancel medians changed from 92.7 / 47.9 /
+60.7 to 92.2 / 50.6 / 60.0 ns per timer. Smol in the latter runs measured
+102.6 / 25.2 / 71.8 ns. With 64 timers Ritsu measured 71.3 / 34.3 / 32.8
+and smol 46.2 / 25.5 / 11.3 ns. Keep the explicit shutdown path and
+track refresh cost. These measurements do not include join latency.

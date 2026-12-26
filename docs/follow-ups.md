@@ -59,3 +59,5 @@
   before promotion. Evaluate the one-CPU gap against smol separately.
 - Extend the serial cursor witness to concurrent positional requests and
   independent descriptor clones. Keep filesystem offset semantics external.
+- Repeat deadline refresh and cancellation cost on isolated hosts after
+  idle join support. Separate lock and B-tree lookup time from scheduling.

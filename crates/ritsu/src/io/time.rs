@@ -10,11 +10,14 @@ use std::{
 include!("timer_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 timer_steps!(rust_items);
+include!("clock_owner.rs");
+clock_owner!(rust_items);
 include!("deadline_steps.rs");
 deadline_steps!(rust_items);
 type Key = (Instant, u64);
 #[derive(Default)]
 struct Deadlines {
+    worker: Option<std::thread::JoinHandle<()>>,
     high: u64,
     examined: Option<Instant>,
     waiting: Option<Instant>,
@@ -27,18 +30,40 @@ struct Clock {
 }
 fn clock() -> &'static Clock {
     static CLOCK: OnceLock<Clock> = OnceLock::new();
-    CLOCK.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("ritsu-timers".into())
-            .spawn(|| clock().run())
-            .expect("cannot start timer thread");
-        Clock::default()
-    })
+    CLOCK.get_or_init(Clock::default)
 }
+
+/// Join the shared timer worker when no deadlines are registered.
+/// Returns false if absent, busy or called from the worker. A concurrent
+/// registration can start a new worker before this function returns.
+/// Do not hold locks needed by an outstanding wake callback while joining.
+pub fn shutdown_idle_timer() -> std::io::Result<bool> {
+    let clock = clock();
+    let worker = {
+        let mut state = clock.state.lock().unwrap();
+        let me = std::thread::current().id();
+        let on_worker = state.worker.as_ref().is_some_and(|w| w.thread().id() == me);
+        let empty = state.queue.is_empty();
+        let Some(worker) = detach_worker(&mut state.worker, empty, on_worker) else {
+            return Ok(false);
+        };
+        state.waiting = None;
+        // Notify before unlocking so the old waiter cannot steal a
+        // notification intended for a replacement.
+        clock.changed.notify_all();
+        worker
+    };
+    worker
+        .join()
+        .map_err(|_| std::io::Error::other("timer worker panicked"))?;
+    Ok(true)
+}
+
 impl Clock {
     fn run(&self) {
+        let me = std::thread::current().id();
         let mut state = self.state.lock().unwrap();
-        loop {
+        while drives_clock(state.worker.as_ref().map(|w| w.thread().id() == me)) {
             let now = Instant::now();
             state.examined = Some(now);
             let (wait, wake) = check_clock(&mut state.queue, now);
@@ -129,6 +154,20 @@ impl Future for Timer {
         }
         let next = cx.waker().clone();
         let mut state = driver.state.lock().unwrap();
+        if state.worker.is_none() {
+            // The worker must acquire this lock before taking its first
+            // deadline. Publish its identity and the entry together.
+            match std::thread::Builder::new()
+                .name("ritsu-timers".into())
+                .spawn(move || driver.run())
+            {
+                Ok(worker) => state.worker = Some(worker),
+                Err(error) => {
+                    drop(state);
+                    panic!("cannot start timer thread: {error}");
+                }
+            }
+        }
         let key = if let Some(key) = self.key {
             key
         } else {

@@ -15,7 +15,7 @@ use std::{
     task::Poll,
     time::Duration,
 };
-pub use time::Timer;
+pub use time::{shutdown_idle_timer, Timer};
 
 pub async fn sleep(duration: Duration) {
     Timer::after(duration).await;

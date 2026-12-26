@@ -112,3 +112,14 @@ fi
 echo 'Rejected a timer taking precedence over a ready value'
 "$verus" "${tla_args[@]}" "$root/temporal/join_set.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/stall.rs"
+
+cp crates/ritsu/src/io/race_steps.rs "$tmp/clock/src/io/"
+cp crates/ritsu/proofs/clock_owner.rs "$tmp/clock/proofs/"
+sed 's/if empty \&\& !on_worker/if !on_worker/' crates/ritsu/src/io/clock_owner.rs >"$tmp/clock/src/io/clock_owner.rs"
+if "$verus" "$tmp/clock/proofs/clock_owner.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures if $e' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected shutdown with live timer registrations'

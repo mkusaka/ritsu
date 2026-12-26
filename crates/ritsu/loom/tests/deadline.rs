@@ -100,3 +100,36 @@ fn ready_value_wins_while_driver_detaches_or_cancels() {
         assert!(queue.lock().unwrap().is_empty());
     });
 }
+
+include!("../../src/io/clock_owner.rs");
+clock_owner!(items);
+
+#[test]
+fn old_clock_cannot_take_a_successor_deadline() {
+    loom::model(|| {
+        let shared = Arc::new(Mutex::new((Some(1u8), BTreeMap::new())));
+        let registrar = shared.clone();
+        let caller = thread::spawn(move || {
+            let mut s = registrar.lock().unwrap();
+            s.0.get_or_insert(2);
+            update_timer(&mut s.1, (1u64, 1u64), 7u8, false);
+        });
+        let retired = {
+            let mut s = shared.lock().unwrap();
+            let empty = s.1.is_empty();
+            detach_worker(&mut s.0, empty, false)
+        };
+        caller.join().unwrap();
+        let mut s = shared.lock().unwrap();
+        let old_active = drives_clock(s.0.map(|id| id == 1));
+        assert_eq!(old_active, retired.is_none());
+        let mut delivered = Vec::new();
+        for id in [1, 2] {
+            if drives_clock(s.0.map(|current| current == id)) {
+                delivered.push((id, check_clock(&mut s.1, 1).1.unwrap()));
+            }
+        }
+        assert_eq!(delivered, [(if old_active { 1 } else { 2 }, 7)]);
+        assert!(s.1.is_empty());
+    });
+}

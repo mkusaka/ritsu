@@ -968,3 +968,7 @@ passed on 1df282db. The next file-gate proof derives a two-miss bound
 under explicit history premises. The [reaper proof](uring.md#disconnect-during-handoff)
 verified 53 items with imports. The disconnected closure regression
 passed in stable, Ohm, Miri and the separate Loom queue model.
+
+Idle timers can now be joined and restarted. Clock ownership checked
+17 Verus items and the busy shutdown mutation was rejected. Five deadline
+Loom cases and the real worker race under strict Miri passed.
