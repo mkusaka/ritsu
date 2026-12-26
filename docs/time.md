@@ -80,3 +80,45 @@ async function such as `sleep` creates its timer on its first poll.
 Without the feature, a timer has no clock field and `io::now()` is
 `Instant::now()`. With it, every timer stores one extra pointer and creating
 one reads a thread local.
+
+## Storage
+
+Pending timers live in a `BTreeMap` ordered by deadline and registration
+number. `verus-memory` also has a `TimingWheel`, which `ritsu::io` does not use.
+The [comparison](../perf/src/bin/timer_storage.rs) covers both, plus whole
+timers including the lock. It spreads deadlines over one minute. The wheel has
+65,536 buckets of 1 ms.
+
+Three runs of 20 rounds alternated the variants (Apple M1 Max, stable 1.100.1).
+The load average was above 300 on 10 cores, so most samples include preemption
+and the medians are unreliable. The table gives the range of the three
+per-run minima in ns per timer. The [CSV](../perf/timer-storage.csv) has the
+quartiles and maxima.
+
+| Timers | Operation | Map | Wheel | Whole timer |
+| --- | --- | --- | --- | --- |
+| 1,000 | Register | 78 | 22–25 | 92–94 |
+| 1,000 | Reset | 153 | 29–31 | 176–178 |
+| 1,000 | Cancel | 69 | 7 | 78 |
+| 1,000 | Expire all at once | 29 | 9 | |
+| 1,000 | Expire one deadline at a time | 31 | 503–508 | |
+| 100,000 | Register | 131–137 | 54–63 | 154–160 |
+| 100,000 | Reset | 270–311 | 79–92 | 363–389 |
+| 100,000 | Cancel | 120–141 | 16–18 | 133–164 |
+| 100,000 | Expire all at once | 35–38 | 19–23 | |
+| 100,000 | Expire one deadline at a time | 40–43 | 42–51 | |
+
+The wheel is faster to register, reset and cancel, and the map takes most of
+the time of a whole timer. The wheel cannot replace the map as it is:
+
+- It cannot report its next deadline. The timer thread would have to wake on
+  every tick, which is what the one-at-a-time rows measure.
+- It rejects deadlines beyond one turn, here 65 seconds. Longer ones need an
+  overflow structure or more levels.
+- It rounds deadlines up to a tick, so timers fire up to 1 ms later.
+- It holds 4.3 MB for 1,000 timers, against 59 KB for the map. With 100,000
+  timers it holds 18.9 MB against 6.2 MB.
+
+The storage therefore stays a map. A next-deadline query over the occupancy
+bits and a second level would make the comparison fair. Contention on the
+timer lock and wakeup latency were not measured.
