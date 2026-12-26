@@ -3,8 +3,12 @@ use crate::{
     wire::Wire,
 };
 use ritsu::io::{AsyncRead, AsyncWrite};
-use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, ServerConfig};
-use std::{io, sync::Arc};
+use rustls::{
+    pki_types::ServerName,
+    server::{Accepted, AcceptedAlert, ClientHello},
+    ClientConfig, ClientConnection, ServerConfig,
+};
+use std::{future::poll_fn, io, sync::Arc};
 
 /// Opens client connections with a shared configuration.
 #[derive(Clone, Debug)]
@@ -68,6 +72,79 @@ impl Acceptor {
         stream.handshake().await?;
         Ok(stream)
     }
+}
+
+/// A server connection that has received its `ClientHello` and waits for a
+/// configuration. Dropping it closes the stream without an alert.
+pub struct Accepting<S> {
+    wire: Wire<S>,
+    accepted: Accepted,
+}
+
+impl<S> std::fmt::Debug for Accepting<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accepting")
+            .field("client_hello", &self.accepted.client_hello())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + 'static> Accepting<S> {
+    /// Read the `ClientHello` without answering it. rustls bounds its size.
+    /// Malformed input is answered with an alert and returned as `InvalidData`.
+    ///
+    /// Use a timeout, as for [`Connector::connect`]. Dropping the future drops
+    /// the stream.
+    pub async fn read(stream: S) -> io::Result<Self> {
+        let mut wire = Wire::new(stream);
+        let mut acceptor = rustls::server::Acceptor::default();
+        loop {
+            let mut input = wire.receive().await?;
+            let count = acceptor.read_tls(&mut input)?;
+            wire.consume(count);
+            match acceptor.accept() {
+                Ok(Some(accepted)) => return Ok(Self { wire, accepted }),
+                Ok(None) if count == 0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "peer closed the connection before its ClientHello",
+                    ))
+                }
+                Ok(None) => (),
+                Err(rejection) => return Err(reject(&mut wire, rejection).await),
+            }
+        }
+    }
+
+    /// What the client asked for, such as its SNI host name and ALPN offers.
+    /// None of it is authenticated yet.
+    pub fn client_hello(&self) -> ClientHello<'_> {
+        self.accepted.client_hello()
+    }
+
+    /// Continue as [`Acceptor::accept`] with the chosen configuration.
+    pub async fn accept(mut self, config: Arc<ServerConfig>) -> io::Result<TlsStream<S>> {
+        refuse_early_data(&config)?;
+        match self.accepted.into_connection(config) {
+            Ok(conn) => {
+                let mut stream = TlsStream::new(self.wire, conn.into());
+                stream.handshake().await?;
+                Ok(stream)
+            }
+            Err(rejection) => Err(reject(&mut self.wire, rejection).await),
+        }
+    }
+}
+
+/// Send the alert. The handshake error matters more than a failure to do so.
+async fn reject<S: AsyncRead + AsyncWrite + 'static>(
+    wire: &mut Wire<S>,
+    (error, mut alert): (rustls::Error, AcceptedAlert),
+) -> io::Error {
+    if wire.start(|buffer| alert.write_all(buffer)).is_ok() {
+        poll_fn(|cx| wire.poll_idle(cx)).await;
+    }
+    tls_error(error)
 }
 
 fn refuse_early_data(config: &ServerConfig) -> io::Result<()> {

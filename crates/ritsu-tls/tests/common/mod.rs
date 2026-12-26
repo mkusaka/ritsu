@@ -6,7 +6,7 @@ use ritsu::{
     LocalExecutor,
 };
 use rustls::{
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
     ClientConfig, RootCertStore, ServerConfig,
 };
 use std::{
@@ -50,33 +50,21 @@ impl Authority {
     }
 
     pub fn client(&self) -> ClientConfig {
-        ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(self.roots())
-            .with_no_client_auth()
+        ritsu_tls::client_config(self.roots()).unwrap()
     }
 
-    pub fn server(&self, host: &str) -> ServerConfig {
+    pub fn identity(&self, host: &str) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
         let key = KeyPair::generate().unwrap();
         let params = CertificateParams::new([host.to_owned()]).unwrap();
         let certificate = params.signed_by(&key, &self.0).unwrap();
-        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate.der().clone()], key)
-            .unwrap()
+        let key = PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+        (vec![certificate.der().clone()], key)
     }
-}
 
-#[allow(deprecated)] // ring lacks post-quantum support, which is irrelevant here.
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    #[cfg(feature = "aws-lc-rs")]
-    return Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    #[cfg(not(feature = "aws-lc-rs"))]
-    return Arc::new(rustls::crypto::ring::default_provider());
+    pub fn server(&self, host: &str) -> ServerConfig {
+        let (chain, key) = self.identity(host);
+        ritsu_tls::server_config(chain, key).unwrap()
+    }
 }
 
 /// How one end of the pipe makes progress.

@@ -11,9 +11,20 @@
 
 pub use rustls;
 
+#[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
+mod config;
 mod handshake;
 mod stream;
 mod wire;
 
-pub use handshake::{Acceptor, Connector};
+#[cfg(all(
+    feature = "platform-verifier",
+    any(feature = "aws-lc-rs", feature = "ring")
+))]
+pub use config::platform_client_config;
+#[cfg(all(feature = "webpki-roots", any(feature = "aws-lc-rs", feature = "ring")))]
+pub use config::webpki_client_config;
+#[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
+pub use config::{client_config, crypto_provider, server_config};
+pub use handshake::{Accepting, Acceptor, Connector};
 pub use stream::TlsStream;

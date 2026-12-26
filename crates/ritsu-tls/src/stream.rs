@@ -1,6 +1,6 @@
 use crate::wire::Wire;
 use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
-use rustls::Connection;
+use rustls::{pki_types::CertificateDer, Connection, ProtocolVersion};
 use std::{
     fmt,
     future::poll_fn,
@@ -226,6 +226,32 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
     /// accepted prefix. `Transfer` retains its exact length.
     pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
         Transfer::new(src).write_all(self).await
+    }
+
+    /// The application protocol selected by ALPN, if both sides offered one.
+    /// Set the offers in `alpn_protocols` of either configuration.
+    pub fn alpn_protocol(&self) -> Option<&[u8]> {
+        self.conn.alpn_protocol()
+    }
+
+    /// The peer's certificate chain, starting with its own certificate. A
+    /// server only has one if its configuration requests client certificates.
+    pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
+        self.conn.peer_certificates()
+    }
+
+    /// The host name that a client requested by SNI. Always `None` on the
+    /// client side.
+    pub fn server_name(&self) -> Option<&str> {
+        match &self.conn {
+            Connection::Server(conn) => conn.server_name(),
+            Connection::Client(_) => None,
+        }
+    }
+
+    /// The negotiated TLS version.
+    pub fn protocol_version(&self) -> Option<ProtocolVersion> {
+        self.conn.protocol_version()
     }
 
     /// The inner stream, or `None` while records are being sent. It is always

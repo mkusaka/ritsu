@@ -12,10 +12,16 @@ aws-lc-rs = ["rustls/aws_lc_rs", "rustls/prefer-post-quantum"]
 # rustls has deprecated its default provider for that reason.
 ring = ["rustls/ring"]
 tls12 = ["rustls/tls12"]
+# Mozilla's roots compiled into the program.
+webpki-roots = ["dep:webpki-roots"]
+# The operating system's trust store and policy.
+platform-verifier = ["dep:rustls-platform-verifier"]
 
 [dependencies]
 ritsu = { path = "../ritsu" }
 rustls = { version = "0.23.49", default-features = false, features = ["std"] }
+rustls-platform-verifier = { version = "0.7", optional = true }
+webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
