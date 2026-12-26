@@ -1017,3 +1017,32 @@ retirement without queue debt. It does not verify the unsafe pin
 projection, foreign poll code or standard Arc allocation. The Miri
 pinned payload check now includes atomic slots with separate signals,
 as well as embedded wakes and the ticket stealing path.
+
+### Last strong and weak fences
+
+`worker_arc.rs` consumes the empty payload permission after two
+release sequences. Every prior release, even across Relaxed increments,
+reaches the last releaser through the standard acquire fence. The
+implicit weak release carries that view to the final weak fence, so
+reclamation sees the worker cleanup. Neither zero count admits another
+adjacent successful reference operation. Omitting the acquire fence
+fails to establish the view. The reusable lemma lives in
+`verus-memory/proofs/support/release_fence.rs`.
+
+This is conditional on well-formed Arc-style counter histories with
+positive counts before each operation and no overflow. The implicit
+weak release must follow the strong fence. The argument does not
+model uniqueness sentinels, prove the Rust standard library's Arc
+implementation or require external holders to release their handles.
+
+`worker_count.rs` also executes the vstd weak-memory
+`fetch_sub_wrapping(1, Release)` and acquire fence. Dense modification
+history fixes the returned count, so a stale positive count cannot
+justify a second release. Nonfinal drops extend that history without
+acquiring storage rights. When the worker holds both last rights, the
+actual strong fence feeds the implicit weak release directly. If weak
+handles survive, the empty storage stays with a deferred right recording
+the implicit release. Its eventual last weak drop must contain that
+release in its history and acquires the cleanup view before reclamation.
+This projection assumes exactly one owned count for each drop and
+retains the Arc implementation boundary above.
