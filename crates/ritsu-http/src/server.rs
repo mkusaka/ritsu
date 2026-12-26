@@ -1,0 +1,669 @@
+//! One server connection. Requests are handled strictly in order.
+use crate::{
+    proto::{
+        encode_chunk, encode_interim, encode_last_chunk, encode_response, http_date, BodyDecoder,
+        BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError,
+        RequestHead, RequestParser, Status, Version,
+    },
+    transport::{guarded, race, Either, Transport},
+    Error,
+};
+use ritsu::{
+    io::{timeout, AsyncRead, AsyncWrite},
+    primitives::Notify,
+    sync::CancellationToken,
+};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+/// Limits for one server connection. Durations too long to represent as a
+/// deadline never expire.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// Parser limits.
+    pub limits: Limits,
+    /// Longest wait for the first byte of a request.
+    pub idle_timeout: Duration,
+    /// Longest time from the first byte of a request to the end of its head.
+    pub header_timeout: Duration,
+    /// Longest wait for each piece of a request body. This does not bound
+    /// a slow but steady body. Wrap the handler to bound the whole request.
+    pub body_timeout: Duration,
+    /// Longest wait for each partial write to make progress.
+    pub write_timeout: Duration,
+    /// Unread request body bytes discarded to keep a connection usable.
+    /// A connection with more unread data is closed instead.
+    pub max_drain_bytes: u64,
+    /// Longest time spent discarding input, before either the next request
+    /// or closing. Closing with unread input could destroy the response.
+    pub drain_timeout: Duration,
+}
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            idle_timeout: Duration::from_secs(60),
+            header_timeout: Duration::from_secs(10),
+            body_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(30),
+            max_drain_bytes: 64 * 1024,
+            drain_timeout: Duration::from_secs(1),
+        }
+    }
+}
+
+/// A complete response with a body in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    /// A final status, so not 1xx.
+    pub status: Status,
+    /// Fields other than those describing the connection or body length.
+    pub headers: Headers,
+    /// Sent with Content-Length. Must be empty for 204, 205 and 304.
+    pub body: Vec<u8>,
+}
+impl Response {
+    /// A response without fields or body.
+    pub fn new(status: Status) -> Self {
+        Self {
+            status,
+            headers: Headers::new(),
+            body: Vec::new(),
+        }
+    }
+
+    /// A UTF-8 plain text response.
+    pub fn text(status: Status, body: impl Into<String>) -> Self {
+        let mut response = Self::new(status).body(body.into());
+        let added = response
+            .headers
+            .append("Content-Type", "text/plain; charset=utf-8");
+        debug_assert!(added.is_ok());
+        response
+    }
+
+    /// Add a header field.
+    pub fn header(mut self, name: &str, value: impl AsRef<[u8]>) -> Result<Self, InvalidHeader> {
+        self.headers.append(name, value)?;
+        Ok(self)
+    }
+
+    /// Replace the body.
+    pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sending {
+    NotStarted,
+    Fixed(u64),
+    Chunked,
+    UntilClose,
+    /// The head is sent and the body is not allowed on the wire.
+    Discard,
+    Complete,
+}
+
+/// Connection state lent to the handler for one exchange.
+struct Core<S> {
+    io: Transport<S>,
+    config: ServerConfig,
+    shutdown: CancellationToken,
+    body: BodyDecoder,
+    version: Version,
+    head_only: bool,
+    keep_alive: bool,
+    /// The client waits for permission before sending its body.
+    expect: bool,
+    sending: Sending,
+    /// The end of the response is the end of the stream.
+    until_close: bool,
+    /// Response to send if reading the request caused the handler to fail.
+    failure: Option<Status>,
+    /// The peer can no longer receive a response.
+    gone: bool,
+    /// Input has no known boundary.
+    lost: bool,
+}
+
+impl<S: AsyncRead + AsyncWrite> Core<S> {
+    fn new(stream: S, config: ServerConfig, shutdown: CancellationToken) -> Self {
+        Self {
+            io: Transport::new(stream),
+            body: BodyDecoder::new(Framing::Length(0), config.limits),
+            config,
+            shutdown,
+            version: Version::Http11,
+            head_only: false,
+            keep_alive: false,
+            expect: false,
+            sending: Sending::Complete,
+            until_close: false,
+            failure: None,
+            gone: false,
+            lost: false,
+        }
+    }
+
+    /// Return None on a clean end between requests.
+    async fn next_head(
+        &mut self,
+        parser: &mut RequestParser,
+    ) -> Result<Option<RequestHead>, Error> {
+        if self.io.buffered().is_empty() {
+            let shutdown = self.shutdown.clone();
+            let first = timeout(self.config.idle_timeout, self.io.fill());
+            match race(first, shutdown.cancelled()).await {
+                Either::Left(Ok(Ok(count))) if count > 0 => (),
+                _ => return Ok(None),
+            }
+        }
+        let limit = self.config.header_timeout;
+        let head = async {
+            loop {
+                let (used, head) = parser.parse(self.io.buffered())?;
+                self.io.consume(used);
+                if head.is_some() {
+                    return Ok(head);
+                }
+                if self.io.fill().await? == 0 {
+                    return match parser.is_partial() {
+                        true => Err(Error::UnexpectedEof),
+                        false => Ok(None),
+                    };
+                }
+            }
+        };
+        timeout(limit, head)
+            .await
+            .unwrap_or(Err(Error::Timeout("request head")))
+    }
+
+    /// Reset per-request state for this head.
+    fn prepare(&mut self, head: &RequestHead) {
+        self.body = BodyDecoder::new(head.framing, self.config.limits);
+        self.version = head.version;
+        self.head_only = head.method == Method::Head;
+        self.keep_alive = head.wants_keep_alive();
+        self.expect = head.version == Version::Http11
+            && head.headers.contains("expect")
+            && !self.body.is_done();
+        self.sending = Sending::NotStarted;
+        self.failure = None;
+    }
+
+    async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        if self.expect {
+            if self.sending != Sending::NotStarted {
+                return Err(Error::InvalidState(
+                    "the response started before the client could send its body",
+                ));
+            }
+            self.expect = false;
+            // A client that already began does not need permission.
+            if self.io.buffered().is_empty() {
+                encode_interim(&mut self.io.out, Status::CONTINUE);
+                self.io.flush(self.config.write_timeout).await?;
+            }
+        }
+        let limit = self.config.body_timeout;
+        let result = self.io.read_body(&mut self.body, dst, limit).await;
+        if let Err(error) = &result {
+            match error {
+                Error::Parse(error) => self.reject(error.status()),
+                Error::Timeout(_) => self.reject(Status::REQUEST_TIMEOUT),
+                _ => self.gone = true,
+            }
+            self.keep_alive = false;
+        }
+        result
+    }
+
+    /// Choose the response in case the handler gives up on this request.
+    fn reject(&mut self, status: Status) {
+        self.failure = Some(status);
+        self.keep_alive = false;
+    }
+
+    /// Whether the connection can survive this exchange, judged when the
+    /// response head is written.
+    fn may_continue(&self) -> bool {
+        // Nobody knows whether a client still waiting for permission will
+        // send its body after seeing a final response.
+        self.keep_alive
+            && !self.expect
+            && !self.shutdown.is_cancelled()
+            && self.body.remaining().unwrap_or(0) <= self.config.max_drain_bytes
+    }
+
+    /// Queue the response head. No length means a streamed body.
+    fn begin(
+        &mut self,
+        status: Status,
+        mut headers: Headers,
+        length: Option<u64>,
+    ) -> Result<(), Error> {
+        if self.sending != Sending::NotStarted {
+            return Err(Error::InvalidState("the response has already started"));
+        }
+        if status.is_informational() {
+            return Err(Error::InvalidState("a response needs a final status"));
+        }
+        let empty = status.is_bodiless() || status == Status::RESET_CONTENT;
+        if empty && length != Some(0) {
+            return Err(Error::InvalidState("this status does not allow a body"));
+        }
+        let mut keep_alive = self.may_continue();
+        let (framing, sending) = match length {
+            _ if status.is_bodiless() => (BodyLength::None, Sending::Discard),
+            Some(length) => (BodyLength::Fixed(length), Sending::Fixed(length)),
+            None if self.version == Version::Http11 => (BodyLength::Chunked, Sending::Chunked),
+            None => {
+                keep_alive = false;
+                (BodyLength::None, Sending::UntilClose)
+            }
+        };
+        let connection = match (keep_alive, self.version) {
+            (false, _) => Some("close"),
+            (true, Version::Http10) => Some("keep-alive"),
+            (true, Version::Http11) => None,
+        };
+        if !headers.contains("date") {
+            headers.append("Date", http_date(SystemTime::now()))?;
+        }
+        encode_response(&mut self.io.out, status, &headers, framing, connection)?;
+        self.keep_alive = keep_alive;
+        self.until_close = sending == Sending::UntilClose;
+        self.sending = match self.head_only {
+            true => Sending::Discard,
+            false => sending,
+        };
+        Ok(())
+    }
+
+    async fn respond(&mut self, response: Response) -> Result<(), Error> {
+        let Response {
+            status,
+            headers,
+            body,
+        } = response;
+        self.begin(status, headers, Some(body.len() as u64))?;
+        let body = match self.sending {
+            Sending::Discard => &[],
+            _ => &body[..],
+        };
+        self.io.send(body, self.config.write_timeout).await?;
+        self.sending = Sending::Complete;
+        Ok(())
+    }
+
+    async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        let limit = self.config.write_timeout;
+        match &mut self.sending {
+            Sending::NotStarted => Err(Error::InvalidState("the response has not started")),
+            Sending::Complete => Err(Error::InvalidState("the response is complete")),
+            Sending::Discard => Ok(()),
+            Sending::UntilClose => self.io.send(data, limit).await,
+            Sending::Chunked => {
+                encode_chunk(&mut self.io.out, data);
+                self.io.flush(limit).await
+            }
+            Sending::Fixed(left) => {
+                *left = left
+                    .checked_sub(data.len() as u64)
+                    .ok_or(Error::InvalidState("the body exceeds its length"))?;
+                self.io.send(data, limit).await
+            }
+        }
+    }
+
+    async fn finish(&mut self, trailers: &Headers) -> Result<(), Error> {
+        match self.sending {
+            Sending::NotStarted => {
+                return Err(Error::InvalidState("the response has not started"));
+            }
+            Sending::Fixed(1..) => {
+                return Err(Error::InvalidState("the body is shorter than its length"));
+            }
+            Sending::Chunked => {
+                encode_last_chunk(&mut self.io.out, trailers)?;
+                self.io.flush(self.config.write_timeout).await?;
+            }
+            Sending::Fixed(0) | Sending::UntilClose | Sending::Discard | Sending::Complete => (),
+        }
+        self.sending = Sending::Complete;
+        Ok(())
+    }
+
+    /// Conclude an exchange. Returns true if another request may follow.
+    async fn conclude(&mut self, clean: bool) -> bool {
+        if self.sending == Sending::NotStarted {
+            let status = self.failure.unwrap_or(Status::INTERNAL_SERVER_ERROR);
+            self.refuse(status).await;
+        } else if clean {
+            // Any failure leaves the response visibly truncated.
+            let _ = self.finish(&Headers::new()).await;
+        }
+        if self.gone || self.io.is_broken() || self.sending != Sending::Complete {
+            return false;
+        }
+        if clean && self.keep_alive && self.drain().await {
+            return true;
+        }
+        if !self.until_close {
+            self.linger().await;
+        }
+        false
+    }
+
+    /// Send an error response that ends the connection, if still possible.
+    async fn refuse(&mut self, status: Status) {
+        self.keep_alive = false;
+        if !self.gone && !self.io.is_broken() {
+            let _ = self.respond(Response::text(status, status.reason())).await;
+        }
+    }
+
+    /// Discard the rest of the request body within the configured bounds.
+    async fn drain(&mut self) -> bool {
+        let mut left = self.config.max_drain_bytes;
+        let drained = timeout(self.config.drain_timeout, async {
+            loop {
+                let (used, event) = self.body.decode(self.io.buffered(), usize::MAX)?;
+                let size = match event {
+                    BodyEvent::End => {
+                        self.io.consume(used);
+                        return Ok(true);
+                    }
+                    BodyEvent::Data(data) => data.len() as u64,
+                    BodyEvent::NeedInput => 0,
+                };
+                let more = event == BodyEvent::NeedInput;
+                self.io.consume(used);
+                match left.checked_sub(size) {
+                    Some(rest) => left = rest,
+                    None => return Ok(false),
+                }
+                if more && self.io.fill().await? == 0 {
+                    return Ok::<_, Error>(false);
+                }
+            }
+        });
+        matches!(drained.await, Ok(Ok(true)))
+    }
+
+    /// Give the peer time to read the response before a close with unread
+    /// input resets the stream. Without a half close, a peer that waits for
+    /// the end of the stream sees it only after this timeout.
+    async fn linger(&mut self) {
+        if self.body.is_done() && self.io.buffered().is_empty() && !self.lost {
+            return;
+        }
+        let _ = timeout(self.config.drain_timeout, async {
+            loop {
+                self.io.consume(self.io.buffered().len());
+                if !matches!(self.io.fill().await, Ok(1..)) {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+}
+
+/// Where a finished exchange leaves the connection state.
+struct Desk<S> {
+    core: Mutex<Option<Box<Core<S>>>>,
+    returned: Notify,
+}
+impl<S> Desk<S> {
+    async fn collect(&self) -> Box<Core<S>> {
+        loop {
+            if let Some(core) = self.core.lock().unwrap().take() {
+                return core;
+            }
+            self.returned.notified().await;
+        }
+    }
+}
+
+/// A request together with the right to answer it.
+///
+/// The connection waits until the exchange is dropped, then sends any
+/// missing end of the response and continues with the next request. Reads
+/// and writes may alternate freely, so a handler can stream a response
+/// while it consumes the request.
+///
+/// Dropping a pending read keeps the exchange usable. Dropping a pending
+/// write leaves an unknown prefix on the wire, so later writes fail and the
+/// connection closes.
+pub struct Exchange<S> {
+    core: Option<Box<Core<S>>>,
+    desk: Arc<Desk<S>>,
+    head: RequestHead,
+    peer: Option<SocketAddr>,
+}
+
+impl<S> Drop for Exchange<S> {
+    fn drop(&mut self) {
+        *self.desk.core.lock().unwrap() = self.core.take();
+        self.desk.returned.notify_one();
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite> Exchange<S> {
+    fn core(&mut self) -> &mut Core<S> {
+        self.core.as_mut().expect("present until drop")
+    }
+
+    /// The request line and header fields.
+    pub fn request(&self) -> &RequestHead {
+        &self.head
+    }
+
+    /// Address of the client, if the server was told.
+    pub fn peer(&self) -> Option<SocketAddr> {
+        self.peer
+    }
+
+    /// Cancelled when the server begins to shut down. Long responses should
+    /// observe it and finish early.
+    pub fn shutdown_token(&self) -> CancellationToken {
+        let core = self.core.as_ref().expect("present until drop");
+        core.shutdown.clone()
+    }
+
+    /// Close the connection after this exchange. Announced to the client if
+    /// called before the response starts.
+    pub fn close(&mut self) {
+        self.core().keep_alive = false;
+    }
+
+    /// Read a piece of the request body. Zero means the end, or an empty
+    /// destination. The first read permits a client waiting for
+    /// `100 Continue` to send its body.
+    pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        self.core().read(dst).await
+    }
+
+    /// Read the rest of the request body into memory. A longer body fails
+    /// with [Error::BodyTooLarge], before any read if its length is known.
+    /// Cancellation loses the bytes already read.
+    pub async fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
+        let core = self.core();
+        let mut body = Vec::new();
+        let known = core.body.remaining().unwrap_or(0);
+        let mut fits = known <= limit as u64;
+        let mut piece = [0; 4096];
+        while fits {
+            let count = core.read(&mut piece).await?;
+            if count == 0 {
+                return Ok(body);
+            }
+            body.extend_from_slice(&piece[..count]);
+            fits = body.len() <= limit;
+        }
+        core.reject(Status::CONTENT_TOO_LARGE);
+        Err(Error::BodyTooLarge)
+    }
+
+    /// Trailer fields, once a chunked request body has been read to its end.
+    pub fn trailers(&self) -> Option<&Headers> {
+        self.core.as_ref()?.body.trailers()
+    }
+
+    /// Send a complete response. The body is omitted for HEAD, keeping its
+    /// Content-Length. An invalid response fails without sending anything,
+    /// so another one can replace it.
+    pub async fn respond(&mut self, response: Response) -> Result<(), Error> {
+        self.core().respond(response).await
+    }
+
+    /// Send a response head, then continue with [write](Self::write) and
+    /// [finish](Self::finish). A known length must match exactly. Without
+    /// one, the body is chunked, or delimited by closing for HTTP/1.0.
+    pub async fn start(
+        &mut self,
+        status: Status,
+        headers: Headers,
+        length: Option<u64>,
+    ) -> Result<(), Error> {
+        let core = self.core();
+        core.begin(status, headers, length)?;
+        core.io.flush(core.config.write_timeout).await
+    }
+
+    /// Send a piece of the response body. It is ignored for HEAD.
+    pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.core().write(data).await
+    }
+
+    /// Complete a started response. Returning Ok from the handler does the
+    /// same. Returning an error instead leaves the response truncated and
+    /// closes the connection.
+    pub async fn finish(&mut self) -> Result<(), Error> {
+        self.core().finish(&Headers::new()).await
+    }
+
+    /// As [finish](Self::finish), with trailer fields. They are omitted if
+    /// the response is not chunked.
+    pub async fn finish_with_trailers(&mut self, trailers: &Headers) -> Result<(), Error> {
+        self.core().finish(trailers).await
+    }
+}
+
+/// A connection ready to serve requests.
+///
+/// The stream must tolerate a dropped pending read, as Ritsu sockets do.
+/// Since the stream has neither flush nor half close, writes must reach the
+/// peer without further calls.
+pub struct ServerConnection<S> {
+    core: Box<Core<S>>,
+    peer: Option<SocketAddr>,
+}
+
+impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
+    /// Wrap an accepted stream.
+    pub fn new(stream: S, config: ServerConfig) -> Self {
+        Self {
+            core: Box::new(Core::new(stream, config, CancellationToken::new())),
+            peer: None,
+        }
+    }
+
+    /// Report this address from [Exchange::peer].
+    pub fn peer(mut self, peer: SocketAddr) -> Self {
+        self.peer = Some(peer);
+        self
+    }
+
+    /// Stop gracefully once this token is cancelled. An idle connection
+    /// closes at once. A request in progress completes first.
+    pub fn shutdown(mut self, token: CancellationToken) -> Self {
+        self.core.shutdown = token;
+        self
+    }
+
+    /// Serve requests until the connection ends.
+    ///
+    /// A handler that fails or panics before responding causes an error
+    /// response. Either way the connection then closes and the failure is
+    /// returned here. Dropping this future drops the running handler and
+    /// closes the stream without completing a response.
+    pub async fn run<H, F>(self, handler: &H) -> Result<(), Error>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
+        let Self { mut core, peer } = self;
+        let mut parser = RequestParser::new(core.config.limits);
+        let desk = Arc::new(Desk {
+            core: Mutex::new(None),
+            returned: Notify::new(),
+        });
+        loop {
+            let head = match core.next_head(&mut parser).await {
+                Ok(Some(head)) => head,
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    let status = match &error {
+                        Error::Parse(error) => ParseError::status(*error),
+                        Error::Timeout(_) => Status::REQUEST_TIMEOUT,
+                        _ => return Err(error),
+                    };
+                    core.sending = Sending::NotStarted;
+                    core.head_only = false;
+                    core.lost = true;
+                    core.failure = Some(status);
+                    core.conclude(false).await;
+                    return Err(error);
+                }
+            };
+            core.prepare(&head);
+            let unknown = |value: &[u8]| !value.eq_ignore_ascii_case(b"100-continue");
+            let refusal = if head.method == Method::Connect {
+                // Bytes after CONNECT could be tunnel data.
+                core.lost = true;
+                Some(Status::NOT_IMPLEMENTED)
+            } else if core.expect && head.headers.get_all("expect").any(unknown) {
+                Some(Status::EXPECTATION_FAILED)
+            } else {
+                None
+            };
+            if refusal.is_some() {
+                core.failure = refusal;
+                core.conclude(false).await;
+                return Ok(());
+            }
+            let exchange = Exchange {
+                core: Some(core),
+                desk: desk.clone(),
+                head,
+                peer,
+            };
+            let outcome = guarded(async { handler(exchange).await }).await;
+            core = desk.collect().await;
+            let failure = match outcome {
+                Some(Ok(())) => None,
+                Some(Err(error)) => Some(error),
+                None => Some(Error::HandlerPanicked),
+            };
+            let more = core.conclude(failure.is_none()).await;
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+}

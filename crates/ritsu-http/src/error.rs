@@ -1,0 +1,76 @@
+//! Errors shared by the server and the client.
+use crate::proto::{InvalidHeader, ParseError};
+use std::{fmt, io};
+
+/// A failed operation on an HTTP connection.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The byte stream failed.
+    Io(io::Error),
+    /// The peer sent a message this crate refuses to interpret.
+    Parse(ParseError),
+    /// The application supplied an invalid outgoing field.
+    Header(InvalidHeader),
+    /// The named wait exceeded its configured limit.
+    Timeout(&'static str),
+    /// The peer closed the stream inside a message or before a response.
+    UnexpectedEof,
+    /// A body exceeded the limit given to read it.
+    BodyTooLarge,
+    /// The call is not valid in the current state of the exchange.
+    InvalidState(&'static str),
+    /// The request handler panicked.
+    HandlerPanicked,
+    /// Any other failure chosen by a handler.
+    Other(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl Error {
+    /// Wrap an application error.
+    pub fn other(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "stream failed: {error}"),
+            Self::Parse(error) => error.fmt(f),
+            Self::Header(error) => error.fmt(f),
+            Self::Timeout(what) => write!(f, "timed out: {what}"),
+            Self::UnexpectedEof => f.write_str("unexpected end of stream"),
+            Self::BodyTooLarge => f.write_str("body exceeds the limit"),
+            Self::InvalidState(what) => f.write_str(what),
+            Self::HandlerPanicked => f.write_str("request handler panicked"),
+            Self::Other(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Parse(error) => Some(error),
+            Self::Header(error) => Some(error),
+            Self::Other(error) => Some(&**error),
+            _ => None,
+        }
+    }
+}
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+impl From<ParseError> for Error {
+    fn from(error: ParseError) -> Self {
+        Self::Parse(error)
+    }
+}
+impl From<InvalidHeader> for Error {
+    fn from(error: InvalidHeader) -> Self {
+        Self::Header(error)
+    }
+}

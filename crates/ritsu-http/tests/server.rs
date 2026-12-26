@@ -1,0 +1,500 @@
+//! Server connections over scripted streams, without sockets.
+mod common;
+use common::{within, Output, Script, Step};
+use ritsu::sync::CancellationToken;
+use ritsu_http::{
+    proto::{Headers, ParseError, Status},
+    Error, Exchange, Response, ServerConfig, ServerConnection,
+};
+use std::{
+    future::{pending, Future},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+fn config() -> ServerConfig {
+    ServerConfig {
+        max_drain_bytes: 8,
+        drain_timeout: Duration::from_millis(20),
+        ..ServerConfig::default()
+    }
+}
+
+fn run<F: Future<Output = Result<(), Error>>>(
+    (script, output): (Script, Output),
+    config: ServerConfig,
+    handler: impl Fn(Exchange<Script>) -> F,
+) -> (String, Result<(), Error>) {
+    let result = within(ServerConnection::new(script, config).run(&handler));
+    (output.text(), result)
+}
+
+async fn echo(mut exchange: Exchange<Script>) -> Result<(), Error> {
+    let body = exchange.read_to_end(1024).await?;
+    let target = exchange.request().target.clone();
+    let text = format!("{target}:{}", String::from_utf8(body).unwrap());
+    exchange.respond(Response::new(Status::OK).body(text)).await
+}
+
+/// Answer without looking at the request body.
+async fn ignore(mut exchange: Exchange<Script>) -> Result<(), Error> {
+    exchange.respond(Response::new(Status::OK).body("ok")).await
+}
+
+fn ok(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+fn last(body: &str) -> String {
+    ok(body).replace("Content-Length", "Connection: close\r\nContent-Length")
+}
+
+#[test]
+fn pipelined_requests_answer_in_order_for_every_split() {
+    let input = "GET /1 HTTP/1.1\r\nHost: a\r\n\r\n\
+        POST /2 HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc\
+        POST /3 HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nde\r\n0\r\n\r\n\
+        GET /4 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n\
+        GET /never HTTP/1.1\r\nHost: a\r\n\r\n";
+    let expected = ok("/1:") + &ok("/2:abc") + &ok("/3:de") + &last("/4:");
+    for at in 1..input.len() {
+        let (a, b) = input.split_at(at);
+        let (mut script, output) = Script::new([Step::Data(a.into()), Step::Data(b.into())]);
+        script.write_size = at;
+        let (text, result) = run((script, output), config(), echo);
+        assert_eq!(text, expected, "{at}");
+        result.unwrap();
+    }
+}
+
+#[test]
+fn unread_bodies_are_drained_or_close_the_connection() {
+    let request = |n: usize| {
+        let body = "x".repeat(n);
+        format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {n}\r\n\r\n{body}")
+    };
+    let next = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (text, _) = run(Script::text(&(request(8) + next)), config(), ignore);
+    assert_eq!(text, ok("ok").repeat(2));
+    // Known to be too long, so the close is announced.
+    let (text, _) = run(Script::text(&(request(9) + next)), config(), ignore);
+    assert_eq!(text, last("ok"));
+    // Discovered only while draining. Unread bytes never become a request.
+    let chunked = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n";
+    let (text, _) = run(Script::text(&(chunked.to_owned() + next)), config(), ignore);
+    assert_eq!(text, ok("ok"));
+    // The body never arrives.
+    let (script, output) = Script::new([
+        Step::Data(request(5).trim_end_matches('x').into()),
+        Step::Stall,
+    ]);
+    let (text, result) = run((script, output), config(), ignore);
+    assert_eq!(text, ok("ok"));
+    result.unwrap();
+}
+
+#[test]
+fn continue_is_sent_only_when_the_body_is_wanted() {
+    let head = "POST /a HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";
+    let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+    let script = Script::new([
+        Step::Data(head.into()),
+        Step::After("100 Continue", b"hi".to_vec()),
+    ]);
+    assert_eq!(
+        run(script, config(), echo).0,
+        interim.to_owned() + &ok("/a:hi")
+    );
+    // The client did not wait.
+    let eager = Script::text(&format!("{head}hi"));
+    assert_eq!(run(eager, config(), echo).0, ok("/a:hi"));
+    // A final response instead. Whether a body follows is unknown.
+    let refused = Script::text(&format!("{head}GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+    assert_eq!(run(refused, config(), ignore).0, last("ok"));
+    // An oversized body is refused before asking for it.
+    let huge = head.replace(": 2", ": 2000");
+    let (text, result) = run(Script::text(&huge), config(), echo);
+    assert!(text.starts_with("HTTP/1.1 413 ") && !text.contains("100 Continue"));
+    assert!(matches!(result, Err(Error::BodyTooLarge)));
+    // HTTP/1.0 has no interim responses.
+    let old = Script::text(&(head.replace("HTTP/1.1", "HTTP/1.0") + "hi"));
+    assert_eq!(run(old, config(), echo).0, last("/a:hi"));
+    let other = Script::text(&head.replace("100-continue", "magic"));
+    assert!(run(other, config(), echo).0.starts_with("HTTP/1.1 417 "));
+}
+
+#[test]
+fn bodiless_responses_keep_the_connection_in_step() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        match exchange.request().path() {
+            "/204" => exchange.respond(Response::new(Status::NO_CONTENT)).await,
+            "/304" => exchange.respond(Response::new(Status::NOT_MODIFIED)).await,
+            "/205" => exchange.respond(Response::new(Status::RESET_CONTENT)).await,
+            "/stream" => {
+                exchange.start(Status::OK, Headers::new(), None).await?;
+                exchange.write(b"hidden").await
+            }
+            _ => {
+                exchange
+                    .respond(Response::new(Status::OK).body("body"))
+                    .await
+            }
+        }
+    };
+    let get = |method: &str, path: &str| format!("{method} {path} HTTP/1.1\r\nHost: a\r\n\r\n");
+    let input = get("HEAD", "/")
+        + &get("HEAD", "/stream")
+        + &get("GET", "/204")
+        + &get("GET", "/304")
+        + &get("GET", "/205")
+        + &get("GET", "/");
+    let (text, result) = run(Script::text(&input), config(), handler);
+    assert_eq!(
+        text,
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n\
+         HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+         HTTP/1.1 204 No Content\r\n\r\n\
+         HTTP/1.1 304 Not Modified\r\n\r\n\
+         HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n"
+            .to_owned()
+            + &ok("body")
+    );
+    result.unwrap();
+}
+
+#[test]
+fn streaming_interleaves_reads_and_writes() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        exchange.start(Status::OK, Headers::new(), None).await?;
+        let mut piece = [0; 4];
+        loop {
+            match exchange.read(&mut piece).await? {
+                0 => break,
+                n => exchange.write(&piece[..n]).await?,
+            }
+        }
+        assert_eq!(exchange.trailers().unwrap().get_str("sum"), Some("7"));
+        let mut trailers = Headers::new();
+        trailers.append("Total", "7")?;
+        exchange.finish_with_trailers(&trailers).await
+    };
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n";
+    let script = Script::new([
+        Step::Data(head.into()),
+        // The client sends the rest only after the first echo.
+        Step::After("abcd", b"3\r\nefg\r\n0\r\nSum: 7\r\n\r\n".to_vec()),
+    ]);
+    let (text, result) = run(script, config(), handler);
+    result.unwrap();
+    assert_eq!(
+        text,
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+         4\r\nabcd\r\n3\r\nefg\r\n0\r\nTotal: 7\r\n\r\n"
+    );
+}
+
+#[test]
+fn old_clients_get_close_delimited_streams_and_optional_keep_alive() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        if exchange.request().path() == "/fixed" {
+            return ignore(exchange).await;
+        }
+        exchange.start(Status::OK, Headers::new(), None).await?;
+        exchange.write(b"plain").await
+    };
+    let input = "GET /fixed HTTP/1.0\r\nConnection: keep-alive\r\n\r\n\
+        GET /stream HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /fixed HTTP/1.0\r\n\r\n";
+    let (text, _) = run(Script::text(input), config(), handler);
+    assert_eq!(
+        text,
+        ok("ok").replace("Content-Length", "Connection: keep-alive\r\nContent-Length")
+            + "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nplain"
+    );
+    let (text, _) = run(
+        Script::text("GET /fixed HTTP/1.0\r\n\r\nGET"),
+        config(),
+        handler,
+    );
+    assert_eq!(text, last("ok"));
+}
+
+#[test]
+fn malformed_requests_get_one_error_and_no_further_service() {
+    let good = "GET /1 HTTP/1.1\r\nHost: a\r\n\r\n";
+    let calls = AtomicUsize::new(0);
+    let handler = |exchange| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        echo(exchange)
+    };
+    let bad =
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let (text, result) = run(
+        Script::text(&format!("{good}{bad}{good}")),
+        config(),
+        handler,
+    );
+    assert!(text.starts_with(&(ok("/1:") + "HTTP/1.1 400 Bad Request\r\n")));
+    assert!(text.contains("Connection: close"));
+    assert_eq!(
+        (
+            text.matches("HTTP/1.1").count(),
+            calls.load(Ordering::Relaxed)
+        ),
+        (2, 1)
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Parse(ParseError::AmbiguousLength))
+    ));
+    // Found inside the body, where the handler sees it first.
+    let bad = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+    let (text, result) = run(Script::text(&format!("{bad}{good}")), config(), echo);
+    assert!(text.starts_with("HTTP/1.1 400 ") && text.matches("HTTP/1.1").count() == 1);
+    assert!(matches!(
+        result,
+        Err(Error::Parse(ParseError::InvalidChunkSize))
+    ));
+    // The same error behind a handler that ignores the body.
+    let (text, _) = run(Script::text(&format!("{bad}{good}")), config(), ignore);
+    assert_eq!(text, ok("ok"));
+    let connect = "CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n";
+    let (text, _) = run(Script::text(&format!("{connect}{good}")), config(), echo);
+    assert!(text.starts_with("HTTP/1.1 501 ") && text.matches("HTTP/1.1").count() == 1);
+}
+
+#[test]
+fn each_wait_has_its_own_timeout() {
+    let short = Duration::from_millis(20);
+    let stalled = |text: &str| Script::new([Step::Data(text.into()), Step::Stall]);
+    let mut idle = config();
+    idle.idle_timeout = short;
+    let (text, result) = run(stalled("GET /1 HTTP/1.1\r\nHost: a\r\n\r\n"), idle, echo);
+    assert_eq!(text, ok("/1:"));
+    result.unwrap();
+
+    let mut header = config();
+    header.header_timeout = short;
+    let (text, result) = run(stalled("GET / HTTP/1.1\r\nHost"), header, echo);
+    assert!(text.starts_with("HTTP/1.1 408 "));
+    assert!(matches!(result, Err(Error::Timeout(_))));
+
+    let mut body = config();
+    body.body_timeout = short;
+    let request = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab";
+    let (text, result) = run(stalled(request), body, echo);
+    assert!(text.starts_with("HTTP/1.1 408 "));
+    assert!(matches!(result, Err(Error::Timeout(_))));
+
+    let mut write = config();
+    write.write_timeout = short;
+    let (mut script, output) = Script::text("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+    script.write_size = 0;
+    let (text, result) = run((script, output), write, echo);
+    assert_eq!(text, "");
+    assert!(matches!(result, Err(Error::Timeout(_))));
+}
+
+#[test]
+fn truncated_or_reset_input_ends_without_a_response() {
+    for text in [
+        "GET / HTTP/1.1\r\nHost",
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab",
+    ] {
+        let (text, result) = run(Script::text(text), config(), echo);
+        assert_eq!(text, "");
+        assert!(matches!(result, Err(Error::UnexpectedEof)));
+    }
+    let script = Script::new([Step::Data(b"GET".to_vec()), Step::Reset]);
+    assert!(matches!(run(script, config(), echo).1, Err(Error::Io(_))));
+    run(Script::text(""), config(), echo).1.unwrap();
+    run(Script::text("\r\n"), config(), echo).1.unwrap();
+}
+
+#[test]
+fn failing_and_panicking_handlers_only_end_their_connection() {
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(2);
+    let error = |text: &str| {
+        assert!(text.starts_with("HTTP/1.1 500 ") && text.contains("Connection: close"));
+        assert_eq!(text.matches("HTTP/1.1").count(), 1);
+    };
+    let (text, result) = run(Script::text(&input), config(), |_| async {
+        Err(Error::other("private detail"))
+    });
+    error(&text);
+    assert!(!text.contains("private"));
+    assert!(matches!(result, Err(Error::Other(_))));
+    // No response at all.
+    let (text, _) = run(Script::text(&input), config(), |_| async { Ok(()) });
+    error(&text);
+
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("destructor");
+        }
+    }
+    let (text, result) = run(Script::text(&input), config(), |exchange| async move {
+        let _exchange = exchange;
+        std::panic::panic_any(Bomb);
+    });
+    error(&text);
+    assert!(matches!(result, Err(Error::HandlerPanicked)));
+    let (text, _) = run(
+        Script::text(&input),
+        config(),
+        |_| -> std::future::Ready<Result<(), Error>> { panic!("before the future") },
+    );
+    error(&text);
+    // A started response stays visibly incomplete.
+    let (text, _) = run(Script::text(&input), config(), |mut exchange| async move {
+        exchange.start(Status::OK, Headers::new(), None).await?;
+        exchange.write(b"part").await?;
+        panic!("midway");
+    });
+    assert!(text.ends_with("4\r\npart\r\n"));
+}
+
+#[test]
+fn misuse_is_reported_and_an_invalid_response_can_be_replaced() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        let mut managed = Response::new(Status::OK);
+        managed.headers.append("Content-Length", "9")?;
+        assert!(matches!(
+            exchange.respond(managed).await,
+            Err(Error::Header(_))
+        ));
+        let invalid = [
+            Response::new(Status::CONTINUE),
+            Response::new(Status::NO_CONTENT).body("x"),
+        ];
+        for response in invalid {
+            let result = exchange.respond(response).await;
+            assert!(matches!(result, Err(Error::InvalidState(_))));
+        }
+        assert!(exchange.write(b"x").await.is_err() && exchange.finish().await.is_err());
+        exchange.start(Status::OK, Headers::new(), Some(3)).await?;
+        assert!(exchange
+            .start(Status::OK, Headers::new(), None)
+            .await
+            .is_err());
+        assert!(exchange.finish().await.is_err());
+        assert!(exchange.write(b"four").await.is_err());
+        exchange.write(b"abc").await?;
+        exchange.finish().await?;
+        assert!(exchange.write(b"x").await.is_err());
+        Ok(())
+    };
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(2);
+    let (text, result) = run(Script::text(&input), config(), handler);
+    result.unwrap();
+    assert_eq!(text, ok("abc").repeat(2));
+    // A short fixed body cannot be followed by another response.
+    let (text, _) = run(Script::text(&input), config(), |mut exchange| async move {
+        exchange.start(Status::OK, Headers::new(), Some(3)).await?;
+        exchange.write(b"ab").await
+    });
+    assert_eq!(text, ok("abc").trim_end_matches('c'));
+}
+
+#[test]
+fn cancelled_reads_resume_and_cancelled_writes_close() {
+    let short = Duration::from_millis(5);
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n";
+    let script = Script::new([
+        Step::Data(format!("{head}ab").into()),
+        Step::After("go", b"cd".to_vec()),
+    ]);
+    let (text, result) = run(script, config(), |mut exchange| async move {
+        let mut bytes = [0; 4];
+        assert_eq!(exchange.read(&mut bytes).await?, 2);
+        let pending = ritsu::io::timeout(short, exchange.read(&mut bytes[2..])).await;
+        assert!(pending.is_err());
+        exchange.start(Status::OK, Headers::new(), Some(6)).await?;
+        exchange.write(b"go").await?;
+        assert_eq!(exchange.read(&mut bytes[2..]).await?, 2);
+        exchange.write(&bytes).await
+    });
+    result.unwrap();
+    assert_eq!(text, ok("goabcd"));
+
+    let (mut script, output) = Script::text("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+    script.write_size = 0;
+    let (text, result) = run((script, output), config(), |mut exchange| async move {
+        let response = Response::new(Status::OK);
+        assert!(ritsu::io::timeout(short, exchange.respond(response))
+            .await
+            .is_err());
+        assert!(exchange.write(b"x").await.is_err());
+        Ok(())
+    });
+    result.unwrap();
+    assert_eq!(text, "");
+}
+
+#[test]
+fn shutdown_closes_idle_connections_and_finishes_active_ones() {
+    let request = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    // Cancelled while idle after one response.
+    let token = CancellationToken::new();
+    let (script, output) = Script::new([Step::Data(request.into()), Step::Stall]);
+    let executor = ritsu::LocalExecutor::new();
+    let connection = ServerConnection::new(script, config()).shutdown(token.clone());
+    let served = executor.spawn_local(async move { connection.run(&ignore).await });
+    executor.run_until(async {
+        while output.text().is_empty() {
+            ritsu::coop::yield_now().await;
+        }
+        token.cancel();
+        let result = ritsu::io::timeout(Duration::from_secs(30), served).await;
+        result.unwrap().unwrap().unwrap();
+    });
+    assert_eq!(output.text(), ok("ok"));
+    // Cancelled inside a handler with another request already buffered.
+    let token = CancellationToken::new();
+    let (script, output) = Script::text(&request.repeat(2));
+    let connection = ServerConnection::new(script, config()).shutdown(token.clone());
+    let handler = |mut exchange: Exchange<Script>| {
+        token.cancel();
+        async move {
+            assert!(exchange.shutdown_token().is_cancelled());
+            exchange.respond(Response::new(Status::OK).body("ok")).await
+        }
+    };
+    within(connection.run(&handler)).unwrap();
+    assert_eq!(output.text(), last("ok"));
+}
+
+#[test]
+fn dropping_the_connection_drops_the_handler() {
+    struct Count<'a>(&'a AtomicUsize);
+    impl Drop for Count<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let drops = AtomicUsize::new(0);
+    let (script, output) = Script::text("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+    let handler = |exchange: Exchange<Script>| {
+        let count = Count(&drops);
+        async move {
+            let _held = (exchange, count);
+            pending().await
+        }
+    };
+    within(async {
+        let serving = ServerConnection::new(script, config()).run(&handler);
+        let limit = Duration::from_millis(5);
+        assert!(ritsu::io::timeout(limit, serving).await.is_err());
+    });
+    assert_eq!((drops.load(Ordering::Relaxed), output.text().len()), (1, 0));
+}
+
+#[test]
+fn a_connection_future_can_move_between_threads() {
+    fn assert_send<T: Send>(_: &T) {}
+    let (script, _) = Script::text("");
+    let serving = async move { ServerConnection::new(script, config()).run(&echo).await };
+    assert_send(&serving);
+}

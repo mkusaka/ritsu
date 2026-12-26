@@ -29,3 +29,38 @@ library alone writes the connection and framing fields.
 Only `ritsu`. The types of the `http` crate were considered. They would need
 conversions around the limits and the managed fields here, so an adapter can
 be added when a client needs one.
+
+## Server connections
+
+`ServerConnection` serves any stream with Ritsu's `AsyncRead` and `AsyncWrite`.
+A handler is an async function that takes an `Exchange` by value:
+
+```rust
+use ritsu_http::{proto::Status, Error, Exchange, Response};
+use ritsu::io::{AsyncRead, AsyncWrite};
+
+async fn hello<S: AsyncRead + AsyncWrite>(mut exchange: Exchange<S>) -> Result<(), Error> {
+    let body = exchange.read_to_end(64 * 1024).await?;
+    let text = format!("received {} bytes\n", body.len());
+    exchange.respond(Response::text(Status::OK, text)).await
+}
+```
+
+The exchange owns the connection while the handler runs, so reads and writes
+can alternate without splitting the stream. Dropping it returns the
+connection. Requests on one connection are handled strictly in order.
+
+| Situation | Behavior |
+| --- | --- |
+| Request body left unread | Discard up to `max_drain_bytes`, otherwise close |
+| `Expect: 100-continue` | Permission is sent on the first read. A response without a read closes the connection |
+| HTTP/1.0 | Close by default, honor `keep-alive`, never send chunks or interim responses |
+| Malformed request | One error response, then close |
+| Handler fails or panics before responding | 500, or the status matching a failed body read, then close |
+| Handler fails after starting a response | Truncate the response and close |
+| Shutdown token cancelled | Idle connections close, active ones finish their response first |
+| CONNECT, upgrades | 501, and ignored |
+
+Timeouts cover the wait for a request, the whole head, each body read and
+each write. A client that sends its body slowly but steadily is bounded only
+by a timeout around the handler.

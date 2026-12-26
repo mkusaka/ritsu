@@ -1,0 +1,202 @@
+//! A buffered stream shared by both roles, and small future helpers.
+use crate::{
+    proto::{BodyDecoder, BodyEvent},
+    Error,
+};
+use ritsu::{
+    coop::checkpoint,
+    io::{timeout, AsyncRead, AsyncWrite},
+};
+use std::{
+    future::{poll_fn, Future},
+    io,
+    panic::{catch_unwind, AssertUnwindSafe},
+    pin::pin,
+    task::Poll,
+    time::Duration,
+};
+
+const BUFFER: usize = 8 * 1024;
+
+/// One stream with its over-read input and its unsent output.
+pub(crate) struct Transport<S> {
+    stream: S,
+    input: Box<[u8]>,
+    start: usize,
+    end: usize,
+    pub out: Vec<u8>,
+    // Set during a write. If the write fails or is cancelled, an unknown
+    // prefix is on the wire and nothing may follow it.
+    broken: bool,
+}
+
+impl<S: AsyncRead + AsyncWrite> Transport<S> {
+    pub fn new(stream: S) -> Self {
+        Self {
+            stream,
+            input: vec![0; BUFFER].into(),
+            start: 0,
+            end: 0,
+            out: Vec::new(),
+            broken: false,
+        }
+    }
+
+    pub fn buffered(&self) -> &[u8] {
+        &self.input[self.start..self.end]
+    }
+
+    pub fn consume(&mut self, count: usize) {
+        self.start += count;
+        debug_assert!(self.start <= self.end);
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Read more input once the buffer is empty. Zero is the end of the
+    /// stream. Cancellation loses nothing if the stream's own read does not.
+    pub async fn fill(&mut self) -> io::Result<usize> {
+        debug_assert!(self.buffered().is_empty());
+        self.start = 0;
+        self.end = 0;
+        loop {
+            checkpoint().await;
+            match self.stream.read(&mut self.input).await {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Ok(n) if n > self.input.len() => return Err(io::ErrorKind::InvalidData.into()),
+                Ok(n) => {
+                    self.end = n;
+                    return Ok(n);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Send the pending output. The limit applies to each partial write.
+    pub async fn flush(&mut self, limit: Duration) -> Result<(), Error> {
+        let mut out = std::mem::take(&mut self.out);
+        self.write(&out, limit).await?;
+        // Keep the allocation unless a large message inflated it.
+        if out.capacity() <= 4 * BUFFER {
+            out.clear();
+            self.out = out;
+        }
+        Ok(())
+    }
+
+    /// Send the pending output followed by this data.
+    pub async fn send(&mut self, data: &[u8], limit: Duration) -> Result<(), Error> {
+        if data.len() <= BUFFER {
+            self.out.extend_from_slice(data);
+            return self.flush(limit).await;
+        }
+        self.flush(limit).await?;
+        self.write(data, limit).await
+    }
+
+    async fn write(&mut self, mut data: &[u8], limit: Duration) -> Result<(), Error> {
+        if self.broken {
+            return Err(Error::InvalidState("an earlier write was interrupted"));
+        }
+        self.broken = true;
+        while !data.is_empty() {
+            checkpoint().await;
+            let written = match timeout(limit, self.stream.write(data)).await {
+                Err(_) => return Err(Error::Timeout("write")),
+                Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(result) => result?,
+            };
+            if written == 0 {
+                return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+            }
+            data = data
+                .get(written..)
+                .ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
+        }
+        self.broken = false;
+        Ok(())
+    }
+
+    /// Decode from buffered input only. None means more input is needed.
+    /// Zero bytes in a nonempty destination means the end of the body.
+    pub fn take_body(
+        &mut self,
+        body: &mut BodyDecoder,
+        dst: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        let (used, event) = body.decode(&self.input[self.start..self.end], dst.len())?;
+        let result = match event {
+            BodyEvent::Data(data) => {
+                dst[..data.len()].copy_from_slice(data);
+                Some(data.len())
+            }
+            BodyEvent::End => Some(0),
+            BodyEvent::NeedInput => None,
+        };
+        self.consume(used);
+        Ok(result)
+    }
+
+    /// Read a piece of the body. The limit applies to each read.
+    pub async fn read_body(
+        &mut self,
+        body: &mut BodyDecoder,
+        dst: &mut [u8],
+        limit: Duration,
+    ) -> Result<usize, Error> {
+        loop {
+            if let Some(count) = self.take_body(body, dst)? {
+                return Ok(count);
+            }
+            let filled = timeout(limit, self.fill()).await;
+            if filled.map_err(|_| Error::Timeout("body"))?? == 0 && !body.end_input() {
+                return Err(Error::UnexpectedEof);
+            }
+        }
+    }
+}
+
+pub(crate) enum Either<A, B> {
+    Left(A),
+    Right(B),
+}
+
+/// Wait for either future, preferring the first. The other one is dropped.
+pub(crate) async fn race<A: Future, B: Future>(a: A, b: B) -> Either<A::Output, B::Output> {
+    let mut a = pin!(a);
+    let mut b = pin!(b);
+    poll_fn(|cx| {
+        if let Poll::Ready(value) = a.as_mut().poll(cx) {
+            return Poll::Ready(Either::Left(value));
+        }
+        b.as_mut().poll(cx).map(Either::Right)
+    })
+    .await
+}
+
+/// Run a future to completion and destroy it. None reports a panic.
+pub(crate) async fn guarded<F: Future>(future: F) -> Option<F::Output> {
+    let mut future = Box::pin(future);
+    let output = poll_fn(
+        |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(poll) => poll.map(Some),
+            Err(payload) => {
+                discard(payload);
+                Poll::Ready(None)
+            }
+        },
+    )
+    .await;
+    discard(future);
+    output
+}
+
+/// Drop a value whose destructor may panic, even with a hostile payload.
+fn discard<T>(value: T) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+        std::mem::forget(payload);
+    }
+}
