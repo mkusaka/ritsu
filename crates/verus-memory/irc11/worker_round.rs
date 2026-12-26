@@ -122,17 +122,20 @@ spec fn admitted(r:Round,capacity:usize,set:Set<usize>,free:Seq<usize>,live:usiz
     &&& free.last()<capacity && free.last()==r.shard as int*7+r.byte
 }
 
-fn round_trip<T>(job:&mut Option<T>,free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
-        current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,value:bool,
-        Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>)->(out:(usize,T,bool))
-    requires old(job).is_some(),admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
-        head==r.f.q[r.last].previous,take==Ok(head),previous==r.finish.previous,
-    ensures final(free)@==old(free)@,*final(live)==*old(live),*final(count)==*old(count),
-        out.0==old(free)@.last(),out.0<capacity,
-        final(job).is_none(),out.1==old(job).unwrap(),out.2==allowed(value),
+fn receive_first(free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
+        current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,
+        Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>)->(slot:usize)
+    requires admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
+        head==r.f.q[r.last].previous,take==Ok(head),
+    ensures slot==old(free)@.last(),slot<capacity,slot as int/7==r.shard,
+        final(free)@==old(free)@.drop_last(),final(free)@.no_duplicates(),
+        *final(live)==*old(live)+1,*final(count)==*old(count)+1,
+        roster(set.insert(slot),r.shard,capacity,final(free)@),!set.contains(slot),
+        set.insert(slot).len()==*final(count),
         source(r.f.q,carries_byte(r.byte),0,r.last),
         r.f.frames[0].post[r.byte as int].generation==r.retired.generation,
-        !r.retired.draining,r.finish.start.contains(r.initial.gate.end),
+        safe(r.after_begin,false),!r.after_begin.owed,!r.retired.draining,
+        r.finish.start.contains(r.initial.gate.end),
 {
     let ghost f=r.f;
     let ghost j=r.last;
@@ -165,6 +168,25 @@ fn round_trip<T>(job:&mut Option<T>,free:&mut Vec<usize>,live:&mut usize,count:&
         assert(!released);
     }
     on_dequeue(count,released);
+    assert(!set.contains(slot));
+    slot
+}
+
+fn round_trip<T>(job:&mut Option<T>,free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
+        current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,value:bool,
+        Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>)->(out:(usize,T,bool))
+    requires old(job).is_some(),admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
+        head==r.f.q[r.last].previous,take==Ok(head),previous==r.finish.previous,
+    ensures final(free)@==old(free)@,*final(live)==*old(live),*final(count)==*old(count),
+        out.0==old(free)@.last(),out.0<capacity,
+        final(job).is_none(),out.1==old(job).unwrap(),out.2==allowed(value),
+        source(r.f.q,carries_byte(r.byte),0,r.last),
+        r.f.frames[0].post[r.byte as int].generation==r.retired.generation,
+        !r.retired.draining,r.finish.start.contains(r.initial.gate.end),
+{
+    let ghost id=old(free)@.last();
+    let slot=receive_first(free,live,count,capacity,current,put,head,take,Ghost(set),Ghost(r));
+    let (shard,_)=routes::locate(slot);
     let poll=observed_poll(value);
     let owned=take_job(job,false).unwrap();
     let debt=guard_finish(previous,slot,capacity,shard,live,free,count,Ghost(set.insert(id)),

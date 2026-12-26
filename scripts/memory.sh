@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_late.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_lease.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -230,3 +230,21 @@ if "$IRC11_VERUS" --cfg orphan_job_control --verify-root --verify-function take_
     exit 1
 fi
 echo "iRC11 rejected orphaning a terminal job."
+
+model=crates/verus-memory/irc11/worker_remote.rs
+if "$IRC11_VERUS" --cfg discard_observed_control --verify-only-module reply --verify-function consume "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.3==!abandon' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected discarding an observed result."
+
+model=crates/verus-memory/irc11/worker_lease.rs
+if "$IRC11_VERUS" --cfg weak_lease_control --verify-root --verify-function lease_visible "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures q[k].end.contains(clean)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a lease missing the prior cleanup."

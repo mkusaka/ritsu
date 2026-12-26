@@ -1,6 +1,16 @@
 // Included by the executor and by Loom with its instrumented atomics.
 include!("../ticket_route.rs");
 include!("lane_steps.rs");
+include!("lease_steps.rs");
+macro_rules! lease_order_constants {
+    ($load:ident,$claim:ident,$miss:ident,$release:ident) => {
+        const LEASE_LOAD: Ordering = Ordering::$load;
+        const LEASE_CLAIM: Ordering = Ordering::$claim;
+        const LEASE_MISS: Ordering = Ordering::$miss;
+        const LEASE_RELEASE: Ordering = Ordering::$release;
+    };
+}
+lease_orders!(lease_order_constants);
 macro_rules! seat_items { ($($i:item)*) => { $($i)* }; }
 ticket_route!(seat_items);
 lane_steps!(seat_items);
@@ -27,9 +37,9 @@ pub(super) struct Lease {
 impl Lease {
     fn claim(lanes: &Arc<Vec<Lane>>, lane: usize) -> Option<Self> {
         let seats = &lanes[lane].free;
-        let mut old = seats.load(Ordering::Relaxed);
+        let mut old = seats.load(LEASE_LOAD);
         while let Some((index, next)) = IndexQueue::reserve_mask(old) {
-            match seats.compare_exchange(old, next, Ordering::Acquire, Ordering::Relaxed) {
+            match seats.compare_exchange(old, next, LEASE_CLAIM, LEASE_MISS) {
                 Ok(_) => {
                     return Some(Self {
                         lanes: lanes.clone(),
@@ -46,7 +56,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let (lane, index) = locate(self.position);
         let bit = IndexQueue::release_mask(index);
-        let old = self.lanes[lane].free.fetch_or(bit, Ordering::Release);
+        let old = self.lanes[lane].free.fetch_or(bit, LEASE_RELEASE);
         debug_assert_eq!(old & bit, 0);
     }
 }

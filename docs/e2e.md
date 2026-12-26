@@ -697,3 +697,38 @@ owner edits to its free vector. The existing lost-drain, premature-reuse
 and region-count controls exercise its component contracts. Loom forces
 the gap between claim and publication, then races an old wake against
 reuse of the first slot in a partial block.
+
+### First inline receipt on a worker
+
+[The remote client](../crates/verus-memory/irc11/worker_remote.rs)
+places the inline worker transitions after the winning receipt and
+before the slot guard retires. Disarming remote control before the first
+registration leaves no captured waker and suppresses the user poll. The
+initial ticket still delivers service. The client returns the admission
+credit and consumes the receipt once, preserving the selected parent.
+A successful payload goes to the observer or to disposal on abandonment
+or cleanup failure. The [shared outcome](../crates/verus-async/proofs/shared/remote_outcome.rs)
+checks publication, withdrawal, observation and receipt transfer for
+generic result, handle and parent types.
+
+The projected mutex operations are serialized. This case takes the
+poll outcome and in-place destruction status as inputs, with withdrawal
+after publication, and excludes a pending poll or a new wake during
+cleanup. It models removal of the admission credit separately from the
+atomic side effects of dropping it.
+
+### Reusing admission credits
+
+The [lease client](../crates/verus-memory/irc11/worker_lease.rs)
+uses the worker's actual ordering constants, mask selection and bit
+release. A successful reservation identifies its lane and index.
+Given exclusive return rights, that bit stays clear until retirement
+through unrelated successful RMWs. The release restores exactly that
+bit. A subsequent matching claim acquires cleanup visibility across
+intervening mask updates. A shared origin lemma recovers the most
+recent matching transition. Weakening the worker's Acquire to Relaxed
+fails `--cfg weak_lease_control`.
+
+The owner task slot and admission lease can have different physical
+indices. The mask trace assumes no other producer releases the owned
+bit. It does not prove that every Rust execution supplies such a trace.

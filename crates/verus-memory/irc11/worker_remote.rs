@@ -1,0 +1,87 @@
+// A first dispatch may enter Inline::poll but skip the user future
+// because its separate remote receipt has already been disarmed.
+include!("worker_late.rs");
+mod reply {
+    include!("../../verus-async/proofs/remote.rs");
+    include!("../../verus-async/proofs/shared/receipt.rs");
+    include!("../../ritsu/proofs/shared/inline_steps.rs");
+    include!("../../verus-async/proofs/shared/remote_outcome.rs");
+    verus! {
+    pub fn first_poll<C,T,H>(credit:&mut Option<C>,receipt:&mut Option<H>,byte:u8,
+            value:Option<T>,early:bool,abandoned:bool,clean:bool,parent:Option<usize>)
+            ->(out:(C,H,bool,Option<T>,Option<T>,Option<usize>))
+        requires old(credit).is_some(),old(receipt).is_some(),early ==> value.is_none(),
+        ensures final(credit).is_none(),final(receipt).is_none(),
+            out.0==old(credit).unwrap(),out.1==old(receipt).unwrap(),out.2==!early,
+            out.3==if !abandoned && clean {value} else {None},
+            out.4==if abandoned || !clean {value} else {None},
+            out.5==parent,
+    {
+        let mut worker=Some(None::<u8>);
+        let mut slot=Slot::<Option<T>,usize>::Waiting(parent);
+        if early {
+            let captured=disarm(&mut worker);
+            assert(captured.is_none());
+        }
+        let run=match worker_plan(&worker,false) {
+            Some(active)=>active,
+            None=>arm(&mut worker,byte).0,
+        };
+        let outcome=if run {value} else {None};
+        let (released,result)=settle_inline(credit,Some(outcome)).unwrap();
+        let (deliver,reject)=after_cleanup(result,None,clean);
+        let old=disarm(&mut worker);
+        assert(old==if run {Some(byte)} else {None});
+        let (finished,owner,wake,observed)=consume(&mut slot,receipt,deliver,abandoned);
+        let discarded=if clean {None} else {reject.unwrap()};
+        if observed {
+            (released,owner,run,finished,discarded,wake)
+        } else {
+            (released,owner,run,None,if clean {finished} else {discarded},wake)
+        }
+    }
+    }
+}
+
+verus! {
+// Ticket AbortHandle and RemoteTask::abort are different paths. The
+// ticket gate permits this poll. Remote control may reject the first
+// registration, in which case no user poll runs.
+fn remote_round<C,H,T>(lease:C,handle:H,value:Option<T>,parent:Option<usize>,
+        early:bool,abandoned:bool,clean:bool,free:&mut Vec<usize>,live:&mut usize,
+        count:&mut usize,capacity:usize,current:u64,put:Result<u64,u64>,
+        head:u64,take:Result<u64,u64>,previous:u8,Ghost(set):Ghost<Set<usize>>,
+        Ghost(r):Ghost<Round>)->(out:(C,H,bool,Option<T>,Option<T>,Option<usize>))
+    requires admitted(r,capacity,set,old(free)@,*old(live),*old(count),current,put),
+        head==r.f.q[r.last].previous,take==Ok(head),previous==r.finish.previous,
+        early ==> value.is_none(),
+    ensures final(free)@==old(free)@,*final(live)==*old(live),*final(count)==*old(count),
+        r.f.frames[0].post[r.byte as int].generation==r.retired.generation,
+        !r.retired.draining,r.finish.start.contains(r.initial.gate.end),
+        out.0==lease,out.1==handle,out.2==!early,
+        out.3==if !abandoned && clean {value} else {None},
+        out.4==if abandoned || !clean {value} else {None},
+        out.5==parent,
+{
+    let ghost id=old(free)@.last();
+    let mut job=Some(*free.last().unwrap());
+    let mut credit=Some(lease);
+    let mut receipt=Some(handle);
+    let slot=receive_first(free,live,count,capacity,current,put,head,take,Ghost(set),Ghost(r));
+    let (shard,byte)=routes::locate(slot);
+    let enter=observed_poll(false);
+    assert(enter);
+    let resolution=reply::first_poll(&mut credit,&mut receipt,byte,value,early,abandoned,clean,parent);
+    assert(credit.is_none() && receipt.is_none());
+    let retired=take_job(&mut job,false).unwrap();
+    assert(retired==slot && job.is_none());
+    let debt=guard_finish(previous,slot,capacity,shard,live,free,count,Ghost(set.insert(id)),
+        Ghost(r.after_begin),Ghost(r.retired),Ghost(r.finish),Ghost(false));
+    proof {
+        assert(!debt);
+        assert(free@ =~= old(free)@);
+        assert(set.insert(id).remove(id) =~= set);
+    }
+    resolution
+}
+}
