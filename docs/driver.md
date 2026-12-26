@@ -61,6 +61,12 @@ An early return is always allowed, because every caller checks its queues
 again. If another thread ever takes an interrupt from the queue, it must send
 it again.
 
+The token belongs to the driver, not to the thread. User code that runs on a
+worker between its last scan and the sleep, such as a waker, can consume the
+thread's park token but never this one. Without a driver the worker restores
+the thread token after such a callback. Both modes are in the Loom model of
+the atomic worker.
+
 A waker holds the token strongly and the queue weakly. Keeping a waker does
 not keep a descriptor open.
 
@@ -86,6 +92,17 @@ the same wait queues. Adding reports readiness that already exists, so an
 event lost with the old registration shows up in the new one. A failed move
 is returned from the read or write. The old registration is unchanged and the
 call can be repeated.
+
+On macOS a queue identifies a registration by its descriptor number, and each
+queue keeps its own table of numbers:
+
+| Case | Result |
+| --- | --- |
+| Wrapper leaked with a borrowed descriptor | Its number stays reserved in its current queue only, and is released once the descriptor is closed and the number registers there again |
+| Socket moves into a queue where a leaked wrapper had its number | The closed owner is evicted first. If it is still open, the move fails with AlreadyExists |
+| Evicted wrapper dropped or moved later | It leaves the new owner of the number alone |
+
+A user's `as_fd` always runs before a registration takes any lock.
 
 The order of a wait is subscribe, check the home, try the operation again.
 
@@ -152,7 +169,8 @@ came first, so the notification of 2 reaches it.
 | All stress suites | `RITSU_STRESS_IO=worker cargo +stable test -p ritsu-stress` |
 
 Nine deliberate faults in the code or the models, such as a skipped interrupt, eviction or relief, each
-failed at least one model or test. There is no Verus proof of this protocol.
+failed at least one model or test. There is no Verus proof of this protocol. `scripts/drive-proof.py` checks that
+without a driver the workers still sleep exactly as in the park proof.
 
 ## Measurement
 

@@ -158,6 +158,40 @@ def check_visits(source):
         split(compact, re.sub(r'\s+', '', fragment))
 
 
+def check_sleeper(helpers, runtime):
+    """Pin the two ways to sleep.
+
+    Without a driver, park and pass are exactly thread::park and nothing, so
+    the token of the proof is the thread's. With a driver the token belongs to
+    the poller, which only the worker loop holds. No callback can consume it,
+    so callbacks that run in pass or park need no restoration.
+    """
+    compact, exact = helpers['compact'], helpers['exact']
+    sleeper = compact((runtime / 'sleeper.rs').read_text())
+    exact(sleeper, 'fn unpark(', """
+        match self {
+            Self::Thread(thread) => thread.unpark(),
+            Self::Driver(parker) => parker.unpark(),
+        }
+    """)
+    exact(sleeper, 'fn park(', """
+        match &mut self.poller {
+            Some(poller) => poller.park(),
+            None => thread::park(),
+        }
+    """)
+    exact(sleeper, 'fn pass(', """
+        if let Some(poller) = &mut self.poller {
+            poller.turn();
+        }
+    """)
+    split(sleeper, 'structSleeper{poller:Option<Poller>,_attending:Attending,}')
+    # The only consumers of a private token.
+    worker = compact((ROOT / 'crates/ritsu/src/io/worker.rs').read_text())
+    split(worker, 'token.prepare()')
+    split(worker, 'token.resume()')
+
+
 def project_ticket_park(helpers, runtime, template):
     """Check that neither callback path can reach the ticket worker park."""
     compact, body = helpers['compact'], helpers['body']
@@ -188,6 +222,7 @@ def project_ticket_park(helpers, runtime, template):
                 }
             }
         }
+        sleeper.pass();
         let saturated = executor.available() == 0;
     """))
     if not ending.endswith('}'):
@@ -195,7 +230,7 @@ def project_ticket_park(helpers, runtime, template):
     steps = substitute(ending[:-1], 'ifexecutor.try_tick()', 'if tick')
     steps = substitute(steps, 'executor.available()!=0', 'open_after')
     steps = substitute(steps, 'continue;', 'return (false,rescan);')
-    steps = substitute(steps, 'if!rescan{thread::park();}', 'if !rescan{return (true,rescan);}')
+    steps = substitute(steps, 'if!rescan{sleeper.park();}', 'if !rescan{return (true,rescan);}')
     return substitute(substitute(template, '/*MORE*/', choice), '// TICKET_PARK', steps)
 
 
@@ -204,6 +239,7 @@ def project_park():
     helpers = runpy.run_path(str(ROOT / 'scripts/observer-cuts.py'))
     compact, body, exact = (helpers[k] for k in ('compact', 'body', 'exact'))
     runtime = ROOT / 'crates/ritsu/src/runtime'
+    check_sleeper(helpers, runtime)
     idle = compact((runtime / 'idle.rs').read_text())
     seat = compact((runtime / 'seat.rs').read_text())
     source = compact(SOURCE)
@@ -229,7 +265,7 @@ def project_park():
             else {assert!(executor.try_spawn_inline(job));}
         }}
         if armed {
-            thread::park();
+            sleeper.park();
             owner.0.idle.leave();
             armed = false;
             turns = 0;
