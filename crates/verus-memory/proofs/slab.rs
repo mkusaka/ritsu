@@ -173,7 +173,7 @@ mod physical {
 
 verus! {
 fn lease_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,
-    ticket:Tracked<Group>,key:Identity,trace:Vec<bool>)
+    ticket:Tracked<Group>,key:Identity,trace:Option<Vec<bool>>)
     ->(out:Option<Identity>)
     requires live(counter,old(g)),held(old(g),&ticket@), ticket@.key()!=0,
         key==old(g).key,
@@ -184,7 +184,12 @@ fn lease_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,
         final(g).count.value()+1==old(g).count.value(),
         out==if final(g).count.value()==0 {Some(key)} else {None},
 {
-    let Tracked(returned)=physical::hold(ticket,trace);
+    // A scoped claim never puts its ticket into an escaping group.
+    // Both paths consume exactly the original right before removal.
+    let Tracked(returned)=match trace {
+        Some(copies)=>physical::hold(ticket,copies),
+        None=>ticket,
+    };
     proof { zero_excludes_group(counter,g,&returned); }
     let observed=counter.load(Tracked(&g.count));
     match release_group(counter,Tracked(&mut *g),observed,Tracked(returned),key) {
@@ -199,7 +204,7 @@ verus! {
 // clones. Retirement can run before or after the group's last release.
 fn retire_entry<T>(arena:usize,slots:&mut Vec<Cell<T>>,free:&mut Option<usize>,
     value:T,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>,
-    early:bool,trace:Vec<bool>)
+    early:bool,trace:Option<Vec<bool>>)
     ->(result:T)
     requires state(old(slots)@,*old(free),chain,active),
         old(free).is_none() ==> old(slots).len()<usize::MAX,

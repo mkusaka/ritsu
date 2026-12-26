@@ -275,3 +275,27 @@ fn grow_wrapped_full_deque_transfers_each_box_once() {
         }
     }
 }
+
+#[test]
+fn scoped_last_release_after_nested_retirement_and_unwind() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let drops = Arc::new(AtomicUsize::new(0));
+    let slab = ConcurrentSlab::new();
+    let key = slab.insert(Probe(drops.clone()));
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        slab.with(key, |outer| {
+            slab.with(key, |inner| {
+                assert!(std::ptr::eq(outer, inner));
+                assert!(slab.retire(key));
+                assert_eq!(slab.occupied(), 1);
+            })
+            .unwrap();
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(slab.occupied(), 1);
+            panic!("release the final scoped group");
+        });
+    }));
+    assert!(failed.is_err());
+    assert_eq!(slab.occupied(), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}

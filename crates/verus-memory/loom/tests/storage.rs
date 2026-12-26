@@ -171,3 +171,27 @@ fn racing_active_drops_leave_no_stranded_anchor() {
         assert!(handle.upgrade().is_none());
     });
 }
+
+#[test]
+fn scoped_borrow_covers_retire_and_last_group() {
+    loom::model(|| {
+        let slab = Arc::new(ConcurrentSlab::new());
+        let key = slab.insert(42);
+        let peer = slab.clone();
+        let read = loom::thread::spawn(move || {
+            peer.with(key, |value| {
+                loom::thread::yield_now();
+                assert_eq!(peer.occupied(), 1);
+                *value
+            })
+        });
+        assert!(slab.retire(key));
+        if let Some(value) = read.join().unwrap() {
+            assert_eq!(value, 42);
+        }
+        assert_eq!(slab.occupied(), 0);
+        let next = slab.insert(11);
+        assert_ne!(key, next);
+        assert!(slab.with(key, |_| ()).is_none());
+    });
+}

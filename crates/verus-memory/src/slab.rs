@@ -3,6 +3,7 @@ use super::sync::{
     Mutex,
 };
 use super::{Arena, Key, Strong};
+use std::borrow::Borrow;
 include!("count_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
@@ -72,26 +73,33 @@ impl<T> ConcurrentSlab<T> {
     /// Each independent acquisition owns one logical credit. All its
     /// clones share the credit until the last member of the group drops.
     pub fn acquire(&self, key: Key) -> Option<Lease<T>> {
-        self.claim(key).map(|group| Lease(Strong::new(group)))
+        self.claim(key, Strong::clone)
+            .map(|group| Lease(Strong::new(group)))
     }
     /// Hold a scoped credit without a separate group allocation. The
     /// callback may retire or reacquire the same entry without deadlock.
     pub fn with<R>(&self, key: Key, f: impl FnOnce(&T) -> R) -> Option<R> {
-        let claim = self.claim(key)?;
+        // This borrow covers the guard's release even if the callback
+        // unwinds. Only escaping leases need an owned arena credit.
+        let claim = self.claim(key, |arena| arena)?;
         Some(f(&claim.node.value))
     }
-    fn claim(&self, key: Key) -> Option<Claim<T>> {
+    fn claim<'a, A: Borrow<Shared<T>>>(
+        &'a self,
+        key: Key,
+        hold: impl FnOnce(&'a Shared<T>) -> A,
+    ) -> Option<Claim<T, A>> {
         let arena = self.0.lock().unwrap();
         let entry = arena.get(key)?;
         if entry.retired {
             return None;
         }
-        entry.node.retain();
-        Some(Claim {
-            key,
-            node: entry.node.clone(),
-            arena: self.0.clone(),
-        })
+        // Acquire physical handles first. No fallible clone remains
+        // after recording the logical group.
+        let arena = hold(&self.0);
+        let node = entry.node.clone();
+        node.retain();
+        Some(Claim { key, node, arena })
     }
     pub fn retire(&self, key: Key) -> bool {
         let mut arena = self.0.lock().unwrap();
@@ -117,9 +125,9 @@ impl<T> ConcurrentSlab<T> {
 /// Immutable access to one specific allocation. Holds the slab alive.
 pub struct Lease<T>(Strong<Claim<T>>);
 
-struct Claim<T> {
+struct Claim<T, A: Borrow<Shared<T>> = Shared<T>> {
     key: Key,
-    arena: Shared<T>,
+    arena: A,
     node: Strong<Node<T>>,
 }
 impl<T> Clone for Lease<T> {
@@ -133,10 +141,10 @@ impl<T> std::ops::Deref for Lease<T> {
         &self.0.node.value
     }
 }
-impl<T> Drop for Claim<T> {
+impl<T, A: Borrow<Shared<T>>> Drop for Claim<T, A> {
     fn drop(&mut self) {
         if let Some(key) = self.node.release(self.key) {
-            let removed = self.arena.lock().unwrap().remove(key);
+            let removed = self.arena.borrow().lock().unwrap().remove(key);
             debug_assert!(removed.is_some());
             drop(removed);
         }

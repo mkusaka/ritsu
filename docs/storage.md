@@ -10,7 +10,7 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | [Shared push and pop bodies](../crates/verus-memory/proofs/ring.rs) refine generic FIFO sequences across wrap, full rejection and zero capacity. The initial slice must contain only empty slots. Tests compare wrapped histories to the standard deque. |
 | StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Cost is linear in the suffix length. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | [The shared push and unlink proof](../crates/verus-memory/proofs/links.rs) checks the live and reusable chains, movable subsequence and all unaffected payloads. External locking remains trusted. Tests compare 100,000 operations with VecDeque under reuse. |
-| [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. Vec allocation and weak-memory refinement remain trusted. |
+| [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. [The Relaxed ID proof](../crates/verus-memory/irc11/arena.rs) checks uniqueness and exhaustion. Vec allocation and the atomic wrapper remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
 
@@ -21,13 +21,29 @@ group reference under the arena lock with a checked Relaxed CAS loop.
 Lease clones share a group through Strong. Each group drop and retirement
 performs a checked AcqRel decrement. A scoped `with` callback owns a
 single stack claim, releases the lock before user code, and skips group
-allocation. Returning or unwinding releases the scoped claim. Only the
+allocation. It borrows the arena through the callback while retaining
+the node. Escaping leases continue to own both. All fallible physical
+clones precede recording a new logical group. Returning or unwinding
+releases the scoped claim. Only the
 thread observing one previous reference can recycle the index. A lease
 keeps its arena alive. Dropping the final arena releases non-retired
 values as well. Payload destructors execute outside the mutex. Keeping
 one lease may retain unrelated storage. This policy trades retention for
 a simple lifetime argument. There is no bound on how long a user keeps a
 lease.
+
+[The slab iRC11 client](../crates/verus-memory/irc11/slab.rs) relates
+the logical group counter to the separate node count. From retirement,
+only successful decrements may enter the group modification order.
+The shared decrement and release decisions return the key exactly at
+zero. Retries observing the retired suffix are bounded by its starting
+debt. The entry's physical release can itself destroy the node or pass
+ownership to a delayed final release. In both cases destruction observes
+the earlier claim through the logical and physical release sequences.
+This uses contiguous histories, correctly paired claims and program
+order from the zero transition to the entry release. A control dropping
+acquire from the logical zero transition loses this path. Other physical
+synchronization paths can exist independently.
 
 ### Physical release and unsafe contract
 
@@ -180,6 +196,18 @@ or after the final group. It assumes the returned CAS count is correct,
 that each group executes its destructor once and that an authorized
 removal names the intended cell. It does not verify allocator internals.
 
+[Scoped borrowing samples](../perf/slab_borrow.csv) compare the previous
+arena clone with the borrowed path on CPU 5. Build the library and
+`perf/src/bin/storage.rs` with stable rustc, edition 2021 and `-O`. Run
+old, new, new, old, discarding sample zero from each process. Across
+22 retained samples per version, 32,768 scoped insert/read/retire cycles
+moved from a median 1,821 to 1,547 microseconds. The standard control
+moved from 1,549 to 1,565. An owned lease still costs more for this
+workload (1,919 versus 1,567). The SC witness checks both direct scoped
+group release and return from a physical lease group. Rust borrow checking
+enforces the scoped arena lifetime. Loom races scoped read with retirement.
+Miri exercises nested callbacks retiring the entry before outer unwind.
+
 ## Inductive cell partition
 
 The [partition proof](../crates/verus-memory/proofs/partition.rs) checks
@@ -277,6 +305,17 @@ value and assumes that previously observed history entries persist.
 The pinned iRC11 executable wrapper supplies the expected word instead
 of the returned word in its failure postcondition. The relation-level
 proof therefore does not certify that wrapper.
+
+The generic retry lemmas apply to other atomic value types. For the
+[arena ID counter](../crates/verus-memory/irc11/arena.rs), every successful
+Relaxed RMW inserts exactly one increasing value into a contiguous
+timestamp history. The shared grant decision returns the zero-based
+modification index. The first observed maximum is terminal. A caller
+that keeps executing its own retries must eventually succeed or exhaust
+the counter, since consecutive failures strictly increase the observed
+value. This argument uses retained histories, strong CAS, and the
+single allocation counter for all issued keys. It does not publish arena
+payloads or require an acquire operation for ID uniqueness.
 
 ## Bounded affinity and closure
 

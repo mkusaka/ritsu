@@ -327,7 +327,7 @@ echo 'Negative control passed: unused ticket lanes must remain canonical.'
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     retry=crates/verus-memory/irc11/retry.rs
-    "$IRC11_VERUS" "$retry"
+    "$IRC11_VERUS" crates/verus-memory/irc11/arena.rs
     if "$IRC11_VERUS" --cfg retry_relaxed_control "$retry" >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'xs[j].end.contains(cuts[publish].start)' "$tmp/log"; then
@@ -335,4 +335,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: failed CAS acquisition retains publication.'
+    slab=crates/verus-memory/irc11/slab.rs
+    "$IRC11_VERUS" "$slab"
+    if "$IRC11_VERUS" --cfg slab_relaxed_control "$slab" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'nodes[destroy].end.contains(observed)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: group retirement transfers the claim view.'
 fi
