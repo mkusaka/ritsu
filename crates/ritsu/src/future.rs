@@ -171,7 +171,7 @@ where
     let mut children: FutureSet<_> = input.into_iter().collect();
     let mut outputs = crate::runtime::Collected((0..children.len()).map(|_| None).collect());
     while let Some((key, output)) = children.next_with_key().await {
-        outputs.0[key.0 as usize] = Some(output?);
+        assert!(store_result(&mut outputs.0[key.0 as usize], output?));
     }
     Ok(outputs.into_vec().into_iter().map(Option::unwrap).collect())
 }

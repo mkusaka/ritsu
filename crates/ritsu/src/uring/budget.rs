@@ -82,10 +82,10 @@ impl RingBudget {
 
 impl Progress {
     pub(super) fn settle(&mut self) {
-        let pending = self.details.map_or(0, |d| d.status.unresolved);
-        if let Some(charge) = release_charge(&mut self.charge, self.exited, pending) {
-            charge.refund();
-        }
+        let pending = self.details.map(|d| d.status.unresolved);
+        let _ = settle_charge(&mut self.charge, self.exited, pending, |charge| {
+            charge.refund()
+        });
     }
 }
 

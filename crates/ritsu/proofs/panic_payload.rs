@@ -392,3 +392,77 @@ fn group_prefix<T,P,D:Fn(ResultSlot<T,P>)>(mut ids:VecDeque<u64>,mut jobs:VecDeq
     (returned,retired,ids)
 }
 }
+
+mod sparse {
+    include!("../proofs/window.rs");
+}
+
+verus! {
+// A position occurs only once in the sequence of successful child polls.
+// Positions never reached (pending, failed or not yet admitted) are empty.
+spec fn distinct_slots<T>(jobs:Seq<(usize,T)>, n:nat)->bool {
+    &&& forall|i:int| 0<=i<jobs.len() ==> #[trigger] jobs[i].0<n
+    &&& forall|i:int,j:int| 0<=i<j<jobs.len() ==> #[trigger] jobs[i].0!=#[trigger] jobs[j].0
+}
+
+spec fn filled<T>(slots:Seq<Option<T>>,jobs:Seq<(usize,T)>,done:int)->bool {
+    &&& forall|i:int| 0<=i<done ==> #[trigger] slots[jobs[i].0 as int]==Some(jobs[i].1)
+    &&& forall|k:int| 0<=k<slots.len() && (#[trigger] slots[k]).is_some() ==>
+        exists|i:int| 0<=i<done && #[trigger] jobs[i].0==k
+}
+
+fn indexed<T,D:Fn(Option<T>)>(mut slots:Vec<Option<T>>, mut jobs:VecDeque<(usize,T)>,
+    limit:usize,complete:bool,dispose:D)
+    ->(out:(Option<Vec<Option<T>>>,Ghost<Seq<Option<T>>>))
+    requires
+        forall|v:Option<T>| #[trigger] dispose.requires((v,)),
+        forall|i:int| 0<=i<slots@.len() ==> (#[trigger] slots@[i]).is_none(),
+        distinct_slots(jobs@,slots@.len()),limit<=jobs@.len(),
+        complete ==> limit==jobs@.len() && forall|k:int| #![trigger slots@[k]] 0<=k<slots@.len() ==>
+            exists|i:int| 0<=i<limit && #[trigger] jobs@[i].0==k,
+    ensures
+        complete ==> out.0.is_some() && out.1@.len()==0 &&
+            out.0.unwrap()@.len()==slots@.len() && filled(out.0.unwrap()@,jobs@,limit as int) &&
+            forall|k:int| 0<=k<slots@.len() ==> #[trigger] out.0.unwrap()@[k].is_some(),
+        !complete ==> out.0.is_none() && out.1@.len()==slots@.len() &&
+            filled(out.1@,jobs@,limit as int),
+        forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() ==> dispose.ensures((out.1@[i],),()),
+{
+    let ghost all=jobs@;
+    let ghost n=slots@.len();
+    let ghost original_slots=slots@;
+    let mut done=0usize;
+    while done<limit
+        invariant
+            done<=limit<=all.len(),distinct_slots(all,n),slots@.len()==n,
+            jobs@==all.subrange(done as int,all.len() as int),filled(slots@,all,done as int),
+        decreases limit-done,
+    {
+        let ghost prior=slots@;
+        let (k,v)=take_ready(&mut jobs).unwrap();
+        assert((k,v)==all[done as int]);
+        assert(prior[k as int].is_none()) by {
+            assert forall|i:int| 0<=i<done implies #[trigger] all[i].0!=k by {}
+        }
+        sparse::complete(&mut slots,k,v);
+        assert forall|i:int| 0<=i<done+1 implies #[trigger] slots@[all[i].0 as int]==Some(all[i].1) by {
+            if i<done {assert(all[i].0!=k);}
+        }
+        assert forall|p:int| 0<=p<n && slots@[p].is_some() implies
+            exists|i:int| 0<=i<done+1 && #[trigger] all[i].0==p by {
+            if p==k {assert(all[done as int].0==p);}
+            else {assert(prior[p].is_some());}
+        }
+        done+=1;
+        assert(jobs@ =~= all.subrange(done as int,all.len() as int));
+    }
+    if complete {
+        assert forall|k:int| 0<=k<n implies slots@[k].is_some() by {
+            assert(original_slots[k].is_none());
+            let i=choose|i:int| 0<=i<limit && #[trigger] all[i].0==k;
+            assert(slots@[all[i].0 as int]==Some(all[i].1));
+        }
+    }
+    leave_group(slots,complete,dispose)
+}
+}

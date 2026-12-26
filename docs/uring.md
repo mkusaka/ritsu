@@ -897,3 +897,11 @@ An error result from enter cannot substitute for observing the new head.
 A mutation entering unconditionally fails the call precondition. The
 existing empty-SQ check at marker insertion is essential. Linux must
 still report accurate SQ depth and obey the single-submitter contract.
+
+The shared settlement body now converts a missing report to the normal
+zero-work case and consumes a charge through a single refund callback.
+The Verus caller links the callback to the checked slot addition. Loom
+uses the same body with a competing reservation and separate exit and
+retirement threads. Two controls suppress a refund or collapse a live
+report to zero. This still assumes a faithful report and that an owner
+entering recovery publishes the first report before normal exit.

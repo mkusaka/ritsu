@@ -1945,3 +1945,20 @@ cross-platform checks are separate gates.
   changed pool and budget coverage gaps. A full proof rerun uses
   an immutable snapshot after an upstream script update interrupted
   the earlier shell during its final dispatch.
+
+### Retirement callbacks and first dispatch
+
+- Linked the charged ring reservation to a single refund callback.
+  The framed proof passed 168 results. Five mutations failed, including
+  suppression of the callback and substitution of a zero live count.
+  All four budget tests passed strict-provenance Tree Borrows Miri.
+- The admission-to-first-receipt iRC11 client passed 669 checks and
+  rejected three mutations. Shipment, continued activity and installation
+  order remain premises. Strong borrow checks now cover retirement of a
+  predecessor while a successor is borrowed.
+- Checked indexed result placement and disposal for distinct keys.
+  Sixteen source controls failed as intended. The preceding immutable
+  snapshot passed the E2E and buffer control scripts.
+- Passed 877 stable, 763 Ohm and 220 Loom tests, Clippy and rustdoc.
+  Twelve tests remain ignored upstream and two pathname cases were
+  filtered only on this local host.

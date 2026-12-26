@@ -107,3 +107,31 @@ returns the ordered outcomes. An abandoned collection sends precisely
 the completed prefix to isolated disposal and leaves the remaining
 handle identifiers available for cancellation. This proof assumes
 terminal poll inputs and the completion queue's budget service premise.
+
+## Sparse outputs and cancellation
+
+**Feasibility.** Indexed joins can reuse the executable window store
+and the collected-vector teardown proof. Model a finite trace of
+distinct admitted keys in completion order and cancel at any prefix.
+The proof boundary is the allocation of the slot vector, the set's
+delivery of a key at most once, and the unwrapping iterator after
+successful transfer. No ordering of child completions is required.
+
+The indexed client now checks an arbitrary completion prefix against
+the production slot store and collection drain. On abandonment each
+occupied position reaches its own disposal invocation in input order.
+Empty positions deliver `None`. On success every position contains the
+unique value returned for its key and the drain is empty. The slots are
+modeled at their final admitted length, since later pushes only append
+empty slots. Callback termination and unwind containment remain contracts.
+
+[Source checks](../scripts/future-cuts.py) connect the guard and transfer
+sites in indexed joins, pair joins, stream collection, chunking and
+supervision. The checks detect selected statement changes. They do not
+verify Rust drop glue or the complete bodies of these combinators.
+[Regression tests](../crates/ritsu/tests/abandoned.rs) exercise cancellation,
+sibling failure and supervisor restart with panicking destructors.
+The supervisor keeps its existing child destructor failure precedence
+and retires the displaced error separately. A failed restart attempt's
+payload is isolated on replacement or cancellation. Successful handoff
+leaves the caller responsible for the final report or vector.

@@ -132,3 +132,71 @@ if __name__ == "__main__":
             continue
         raise ValueError("source drift control unexpectedly succeeded")
     print("FutureSet and Shared cuts matched, eight source mutations rejected")
+
+
+def check_retirement(runtime, future, stream, supervisor):
+    """Check the sites that hand completed outputs to the verified loop."""
+    ordered(body(runtime, "impl<T> Drop for Collected<T>"),
+            "retire_collected(take_collected(&mut self.0), discard);")
+    ordered(body(runtime, "impl<T> Collected<T>"),
+            "take_collected(&mut self.0)")
+    ordered(body(runtime, "fn discard<T>("), "let _=isolated(||drop(value));")
+    ordered(body(future, "fn buffered<"),
+            "let mut results=crate::runtime::Collected(Vec::new());",
+            "let key=active.push(next);",
+            "results.0.push(None);",
+            "let Some((key,value))=active.next_with_key().await",
+            "assert!(store_result(&mut results.0[key.0 as usize],value));",
+            "results.into_vec().into_iter().map(Option::unwrap).collect()")
+    ordered(body(future, "fn try_join_all<"),
+            "let mut outputs=crate::runtime::Collected((0..children.len()).map(|_|None).collect());",
+            "while let Some((key,output))=children.next_with_key().await{",
+            "assert!(store_result(&mut outputs.0[key.0 as usize],output?));",
+            "Ok(outputs.into_vec().into_iter().map(Option::unwrap).collect())")
+    ordered(body(future, "fn try_join<"),
+            "let (mut a,mut b)=(Member(None),Member(None));",
+            "a.0=Some(out?);", "b.0=Some(out?);",
+            "Poll::Ready(Ok((a.0.take().unwrap(),b.0.take().unwrap())))")
+    for signature in ("impl<S: Stream> Future for Collect<S>",
+                      "impl<S: Stream> Stream for Chunks<S>"):
+        method = body(stream, signature)
+        if ("Some(item)=>this.items.0.push(item)," not in method or
+                method.count("std::mem::take(&mutthis.items.0)") != 1):
+            raise ValueError(f"untracked stream retirement: {signature}")
+    if stream.count("items:crate::runtime::Collected<S::Item>,") != 2:
+        raise ValueError("partial stream results need separate disposal")
+    ordered(body(supervisor, "fn contained<"),
+            "let mut child=Member(Some(child));",
+            "drop(child.release())", "drop(Member(Some(result)));",
+            "Err(Failure::Panic(payload))")
+    ordered(body(supervisor, "fn supervise<"),
+            "let mut last=Member(None);", "drop(Member(last.0.replace(result)));",
+            "report.last=last.0.take();")
+    ordered(body(supervisor, "fn run("),
+            "let mut reports=crate::runtime::Collected(Vec::with_capacity(self.children.len()));",
+            "return reports.into_vec();", "reports.0.push((key,report));",
+            "if failed{self.token.cancel();}")
+
+
+if __name__ == "__main__":
+    sites = [source(f"crates/ritsu/src/{name}.rs")
+             for name in ("runtime", "future", "stream", "supervisor")]
+    check_retirement(*sites)
+    for index, operation in [
+        (0, "retire_collected(take_collected(&mutself.0),discard);"),
+        (1, "results.0[key.0asusize]"),
+        (1, "outputs.0[key.0asusize]"),
+        (1, "Member(None)"),
+        (2, "items:crate::runtime::Collected<S::Item>,"),
+        (3, "drop(Member(Some(result)));"),
+        (3, "drop(Member(last.0.replace(result)));"),
+        (3, "reports.0.push((key,report));"),
+    ]:
+        mutated = sites.copy()
+        mutated[index] = mutated[index].replace(operation, "", 1)
+        try:
+            check_retirement(*mutated)
+        except ValueError:
+            continue
+        raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
+    print("Output retirement cuts matched, eight source mutations rejected")

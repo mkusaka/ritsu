@@ -262,3 +262,14 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/flight_settlemen
     exit 1
 fi
 echo 'Rejected ignoring neighboring live descriptors and buffers at settlement.'
+
+for mutation in 's/Some(n)=>n,None=>0/Some(_)=>0,None=>0/' 's/Some(refund(ticket))/None/'; do
+    sed "$mutation" crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
+    if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq '$r.ensures' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected settlement mutation $mutation"
+done

@@ -515,9 +515,9 @@ fn replacement_capacity_requires_exit_and_terminal_retirement() {
                     s.2 = 0;
                 }
                 let (charge, exited, pending) = &mut *s;
-                if let Some(n) = release_charge(charge, *exited, *pending) {
+                let _ = settle_charge(charge, *exited, Some(*pending), |n| {
                     refund_slots(&mut free.lock().unwrap(), n);
-                }
+                });
             }));
         }
         let admitted = take_slots(&mut free.lock().unwrap(), 2);

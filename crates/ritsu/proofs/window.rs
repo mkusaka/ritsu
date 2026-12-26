@@ -15,7 +15,7 @@ macro_rules! check {
 window_steps!(check);
 
 verus! {
-fn complete<T>(slots:&mut Vec<Option<T>>,i:usize,value:T)
+pub fn complete<T>(slots:&mut Vec<Option<T>>,i:usize,value:T)
     requires i<old(slots)@.len(), old(slots)@[i as int].is_none(),
     ensures final(slots)@ == old(slots)@.update(i as int,Some(value)),
 {
