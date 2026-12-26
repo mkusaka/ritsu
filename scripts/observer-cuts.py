@@ -100,6 +100,31 @@ def check(source, registration):
     """)
 
 
+def check_park(word, public):
+    parker = body(public, "impl Parker")
+    exact(parker, "fn park(", "self.0.park();")
+    exact(parker, "fn park_timeout(", """
+        if self.0.claim(){return true;}
+        let guard=self.0.sleeping.lock().unwrap();
+        let (_guard,_)=self.0.changed.wait_timeout_while(guard,duration,|_|self.0.waiting()).unwrap();
+        self.0.finish()
+    """)
+    exact(body(public, "impl Unparker"), "fn unpark(", "self.0.wake();")
+    state = body(word, "impl ParkState")
+    exact(state, "fn park(", """
+        if self.claim(){return;}
+        let mut guard=self.sleeping.lock().unwrap();
+        while self.waiting(){guard=self.changed.wait(guard).unwrap();}
+        let ready=self.finish();
+        debug_assert!(ready);
+    """)
+    exact(state, "fn wake(", "if self.advertise(){self.notify_registered();}")
+    exact(state, "fn notify_registered(", """
+        let _guard=self.sleeping.lock().unwrap();
+        self.changed.notify_one();
+    """)
+
+
 def main(root):
     src = root / "crates/ritsu/src"
     sources = [compact((src / file).read_text()) for file in
@@ -123,6 +148,21 @@ def main(root):
             continue
         raise ValueError(f"missed observer mutation: {operation}")
     print(f"Observer and listener cuts matched, {len(controls)} source mutations rejected")
+    park = [compact((src / "primitives" / name).read_text()) for name in ("park.rs", "signals.rs")]
+    check_park(*park)
+    for index, operation in [
+        (0, "let_guard=self.sleeping.lock().unwrap();"), (0, "self.advertise()"),
+        (0, "whileself.waiting()"), (1, "self.0.claim()"), (1, "self.0.waiting()"),
+        (1, "self.0.finish()"),
+    ]:
+        changed = park.copy()
+        changed[index] = changed[index].replace(operation, "")
+        try:
+            check_park(*changed)
+        except ValueError:
+            continue
+        raise ValueError(f"missed park mutation: {operation}")
+    print("Parker cuts matched, six source mutations rejected")
 
 
 if __name__ == "__main__":

@@ -113,3 +113,63 @@ fn old_notification_cannot_consume_the_next_generation() {
         assert_eq!(p.signal.load(Ordering::Acquire), IDLE);
     });
 }
+
+#[test]
+fn timeout_or_next_park_acquires_publication_without_join() {
+    loom::model(|| {
+        let p = Arc::new(ParkState::default());
+        let message = Arc::new(AtomicUsize::new(0));
+        assert!(!p.claim());
+        let producer = {
+            let other = p.clone();
+            let value = message.clone();
+            thread::spawn(move || {
+                value.store(42, Ordering::Relaxed);
+                other.wake();
+            })
+        };
+        // An expired OS wait returns with the sleep guard held. Only
+        // finish decides whether this park has consumed the release.
+        let got = {
+            let _guard = p.sleeping.lock().unwrap();
+            p.finish()
+        };
+        if !got {
+            p.park();
+        }
+        // Joining first would hide a missing acquisition in this path.
+        assert_eq!(message.load(Ordering::Relaxed), 42);
+        producer.join().unwrap();
+        assert_eq!(p.signal.load(Ordering::Relaxed), IDLE);
+    });
+}
+
+#[test]
+fn coalescing_while_the_sleep_guard_is_held_preserves_publication() {
+    loom::model(|| {
+        let p = Arc::new(ParkState::default());
+        let message = Arc::new(AtomicUsize::new(0));
+        assert!(!p.claim());
+        let guard = p.sleeping.lock().unwrap();
+        let producer = {
+            let other = p.clone();
+            let value = message.clone();
+            thread::spawn(move || {
+                value.store(42, Ordering::Relaxed);
+                other.wake();
+            })
+        };
+        // Publish a second signal before the timeout swap. If it merges,
+        // the peer's notification is still blocked on the sleeping mutex.
+        let notify = p.advertise();
+        assert!(p.finish());
+        if !notify {
+            assert_eq!(message.load(Ordering::Relaxed), 42);
+        }
+        drop(guard);
+        if notify {
+            p.notify_registered();
+        }
+        producer.join().unwrap();
+    });
+}

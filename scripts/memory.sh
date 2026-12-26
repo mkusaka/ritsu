@@ -625,3 +625,12 @@ if "$IRC11_VERUS" --cfg release_before_move_control --verify-root --verify-funct
     exit 1
 fi
 echo 'Rejected returning a failed admission lease before moving out its body.'
+
+model=crates/verus-memory/irc11/park.rs
+if "$IRC11_VERUS" --cfg timeout_ignores_signal_control --verify-root --verify-function timed_handoff "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.0==early,out.1==!out.0' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected a timeout reporting failure after consuming a racing signal.'

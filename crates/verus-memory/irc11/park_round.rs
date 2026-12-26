@@ -32,7 +32,7 @@ fn register(cell:&PAtomicWeakU8,Tracked(pt):Tracked<&mut AtomicPointsTo<u8>>,
         Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>)->(out:Ghost<Round>)
     requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,IDLE),
     ensures cell.loc()==final(pt).loc(),out@.current(*final(pt)),
-        out@.consumer==final(vs)@,out@.sends.len()==0,out@.registered==last+1,
+        out@.consumer==final(vs)@,out@.sends.len()==0,out@.registered==last+1,out@.base==base,
         final(vs)@.contains(old(vs)@),
 {
     let (got,_,Ghost(c))=apply(cell,Op::Claim,Tracked(pt),Tracked(vs),Tracked(rel),
@@ -50,10 +50,11 @@ fn raise(cell:&PAtomicWeakU8,Tracked(pt):Tracked<&mut AtomicPointsTo<u8>>,
         Ghost(r):Ghost<Round>)->(out:(bool,Ghost<Round>))
     requires cell.loc()==old(pt).loc(),r.current(*old(pt)),
     ensures cell.loc()==final(pt).loc(),out.1@.current(*final(pt)),
-        out.0==(r.sends.len()==0),out.1@.registered==r.registered,
+        out.0==(r.sends.len()==0),out.1@.registered==r.registered,out.1@.base==r.base,
         out.1@.consumer==r.consumer,out.1@.sends.len()==r.sends.len()+1,
         out.1@.sends[0].end==if out.0 {final(vs)@} else {r.sends[0].end},
         out.1@.sends.last().start==old(vs)@,
+        forall|j:int| 0<=j<r.sends.len() ==> #[trigger] out.1@.sends[j]==r.sends[j],
 {
     let (notify,Ghost(q))=publish_after(cell,Tracked(pt),Tracked(vs),Tracked(rel),
         Ghost(r.base),Ghost(r.last()),Ghost(r.word()),Ghost(r.sends));

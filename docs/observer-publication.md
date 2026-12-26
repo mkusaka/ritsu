@@ -35,3 +35,36 @@ such as retiring before releasing a guard, losing an overflow batch
 or bypassing panic preservation. These checks compare selected Rust
 statements after removing comments and whitespace. They complement
 the proofs and do not establish mutex implementation correctness.
+
+## Parker timeout races
+
+**Feasibility.** The weak-memory Parker client can compose the timeout
+swap with a concurrent signal before or after that swap and a subsequent
+fast claim. With a single consumer, one publisher and no intervening
+signal this decides exactly which wait consumes the release. A timeout
+does not imply that the swap found an empty word. Clock behavior and
+the platform sleep remain external.
+
+The [weak-memory cut](../crates/verus-memory/irc11/park_lock.rs)
+now verifies the two orderings of the timed wait's final swap and a
+single racing release. A release arriving first leaves a notification
+for that generation and the timed call returns success. If the swap
+wins, the later signal can be prepaid to the next claim. In either
+case the successful consumer acquires the publisher's view and the
+token is spent once. A negative control rejects treating OS expiry
+as failure after consuming a signal.
+
+[Loom](../crates/ritsu/loom/tests/parker.rs) also checks a late release
+that may arrive after the next consumer registers, and a second release
+coalescing with a publisher blocked on the sleep mutex. Visibility is
+checked before joining the producer to avoid a false synchronization
+edge. Wall-clock expiry is an input in these tests.
+
+The delayed-release case covers a signal issued after the next waiter
+enrolls. Each empty expiry and re-enrollment advances the word by two
+modifications. New notifications refer only to that later enrollment.
+When the sleep guard transfers the current producer view, the next
+predicate inspection cannot go back to sleep. Even a second producer
+coalescing after notification, without its own mutex transfer, contributes
+its view to the consumer's final acquisition. Six source controls check
+the runtime's registration, guard and terminal-swap paths.
