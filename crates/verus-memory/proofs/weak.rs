@@ -71,8 +71,8 @@ fn clone_or_upgrade<T>(p:&Pair<T>,Tracked(r):Tracked<&mut Rights>,upgrade:bool)
     let m=p.anchor.load(Tracked(&r.anchor));
     let next=retained(n).unwrap();
     let inc=retained(m).unwrap();
-    let granted=p.payload.compare_exchange(Tracked(&mut r.payload),n,next);
     let held=p.anchor.compare_exchange(Tracked(&mut r.anchor),m,inc);
+    let granted=p.payload.compare_exchange(Tracked(&mut r.payload),n,next);
     assert(granted==Ok::<usize,usize>(n) && held==Ok::<usize,usize>(m));
     proof {r.active=r.active+1;}
     true
@@ -157,5 +157,41 @@ fn retained_weak<T>(value:T,n:usize)->(out:T)
     let freed=drop_weak(&p,Tracked(&mut r));
     assert(freed);
     payload
+}
+}
+
+include!("../src/anchor_steps.rs");
+macro_rules! check_anchor {
+    (fn shared_release($n:ident:usize)->Option<usize> $body:block) => {
+        verus! {
+            fn shared_release($n:usize)->(out:Option<usize>)
+                ensures out.is_some()==($n>2),
+                    out.is_some() ==> out.unwrap()+1==$n && out.unwrap()>=2,
+            $body
+        }
+    };
+}
+anchor_steps!(check_anchor);
+
+verus! {
+// A stale snapshot cannot consume the owner's credit. The count cut
+// that does succeed must leave at least one other active owner.
+fn fast_drop<T>(p:&Pair<T>,Tracked(r):Tracked<&mut Rights>,seen:usize)->(done:bool)
+    requires balanced(p,old(r)),old(r).active>0,
+    ensures balanced(p,final(r)),final(r).weak==old(r).weak,
+        done ==> final(r).active+1==old(r).active && final(r).active>0,
+        !done ==> final(r).active==old(r).active,
+        done==(seen==old(r).payload.value() && seen>2),
+{
+    if let Some(next)=shared_release(seen) {
+        if p.payload.compare_exchange(Tracked(&mut r.payload),seen,next).is_ok() {
+            let other=p.anchor.fetch_sub(Tracked(&mut r.anchor),1);
+            let free=owns_allocation(other);
+            assert(!free);
+            proof {r.active=(r.active-1) as nat;}
+            return true;
+        }
+    }
+    false
 }
 }

@@ -10,7 +10,7 @@ type Anchor<T> = Strong<Mutex<Option<Strong<T>>>>;
 /// Shared ownership with explicit downgrade support.
 ///
 /// Two allocations keep ordinary Strong users free of weak-count state.
-/// Dereference and cloning need no lock. Upgrade and owner destruction
+/// Dereference and cloning need no lock. Upgrade and final detachment
 /// serialize on the anchor. No access exposes its internal Strong.
 pub struct StrongWithWeak<T> {
     owner: Option<Strong<T>>,
@@ -41,8 +41,8 @@ impl<T> StrongWithWeak<T> {
 impl<T> Clone for StrongWithWeak<T> {
     fn clone(&self) -> Self {
         Self {
-            owner: self.owner.clone(),
             anchor: self.anchor.clone(),
+            owner: self.owner.clone(),
         }
     }
 }
@@ -56,14 +56,18 @@ impl<T> Deref for StrongWithWeak<T> {
 
 impl<T> Drop for StrongWithWeak<T> {
     fn drop(&mut self) {
+        let owner = self.owner.take().expect("active owner");
+        let Err(owner) = owner.release_if_shared() else {
+            return;
+        };
         let mut slot = self
             .anchor
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        // The anchor retains the payload during this decrement. All active
-        // decrements are serialized. A concurrent clone needs a live owner,
-        // so it cannot add a credit if only the anchor is left.
-        drop(self.owner.take());
+        // The anchor retains the payload during the decrement. Concurrent
+        // fast releases leave at least two credits. Only the locked path
+        // can reach one, at which point no clone source remains.
+        drop(owner);
         let count = slot.as_ref().expect("active anchor").strong_count();
         let last = detach_last(&mut slot, count);
         drop(slot);
@@ -80,10 +84,14 @@ impl<T> Weak<T> {
             .anchor
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let owner = slot.as_ref()?.clone();
+        let payload = slot.as_ref()?;
+        // Reserve the anchor first. If its count is exhausted, unwinding
+        // must not leave a temporary payload credit visible to fast drops.
+        let anchor = self.anchor.clone();
+        let owner = payload.clone();
         Some(StrongWithWeak {
             owner: Some(owner),
-            anchor: self.anchor.clone(),
+            anchor,
         })
     }
 }

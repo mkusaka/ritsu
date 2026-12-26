@@ -269,3 +269,14 @@ if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: a live owner prevents weak detachment.'
+
+# A bypass at two would strand the anchor with zero active owners.
+cp crates/verus-memory/src/weak_steps.rs "$tmp/src/"
+sed -i 's/previous > 2/previous > 1/' "$tmp/src/anchor_steps.rs"
+if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures out.is_some()==($n>2)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the last owner must close the anchor.'

@@ -158,3 +158,16 @@ fn weak_upgrade_and_last_release_never_resurrect() {
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
     });
 }
+
+#[test]
+fn racing_active_drops_leave_no_stranded_anchor() {
+    loom::model(|| {
+        let owner = weak::StrongWithWeak::new(7usize);
+        let handle = owner.downgrade();
+        let copy = owner.clone();
+        let remote = thread::spawn(move || drop(copy));
+        drop(owner);
+        remote.join().unwrap();
+        assert!(handle.upgrade().is_none());
+    });
+}

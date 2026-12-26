@@ -520,7 +520,11 @@ upgrade without changing the layout of Strong. Ordinary Strong users
 still allocate once. A weak-capable owner allocates the payload and a
 separate shared anchor. Every owner retains both. A weak handle retains
 only the anchor. Its mutex protects the optional payload credit during
-upgrade and owner destruction. The last active owner clears that credit
+upgrade and final detachment. A nonfinal drop can bypass the mutex with
+a single CAS if at least two physical credits will remain. On success
+the CAS has consumed that owner's credit, so the handle skips its ordinary
+destructor. A stale CAS returns the handle to the serialized path.
+The last active owner clears the anchor credit
 and unlocks before destroying the payload. This allows a payload's own
 destructor to try upgrading an embedded weak reference. No new unsafe
 code is needed. Weak reference cycles do not retain payloads. Strong
@@ -539,6 +543,8 @@ borrowed data, reentrant drop and panic during destruction.
 Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin weak`.
 Each of 12 alternating samples after warmup measures 16,384 attempts.
 A successful attempt drops the temporary owner before continuing.
-Median nanoseconds per live upgrade were 18.06 for StrongWithWeak and
-4.52 for std Arc. Expired attempts measured 4.33 and 0.81 respectively.
+Median nanoseconds per live upgrade were 14.45 for StrongWithWeak and
+4.51 for std Arc. Expired attempts measured 4.39 and 0.54 respectively.
+The [earlier serialized release](../perf/weak_serialized.csv) measured
+18.06 ns per live upgrade versus 4.52 ns for std Arc.
 Keep the weak-capable extension opt-in while evaluating faster designs.

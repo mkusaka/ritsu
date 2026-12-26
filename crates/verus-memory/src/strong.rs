@@ -9,6 +9,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 strong_steps!(rust_items);
+include!("anchor_steps.rs");
+anchor_steps!(rust_items);
 
 struct Allocation<T> {
     owners: AtomicUsize,
@@ -42,6 +44,25 @@ impl<T> Strong<T> {
     /// Momentary count of all physical credits. Concurrent owners may change it.
     pub fn strong_count(&self) -> usize {
         self.allocation().owners.load(Ordering::Acquire)
+    }
+
+    /// Consume one physical credit only when at least two will remain.
+    /// On failure the caller still owns the original credit.
+    pub(super) fn release_if_shared(self) -> Result<(), Self> {
+        let owners = &self.allocation().owners;
+        let previous = owners.load(Ordering::Relaxed);
+        if let Some(next) = shared_release(previous) {
+            if owners
+                .compare_exchange(previous, next, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                // The CAS already consumed this handle. Running Drop would
+                // debit it twice. Never dereference the allocation again.
+                std::mem::forget(self);
+                return Ok(());
+            }
+        }
+        Err(self)
     }
 
     pub fn new(value: T) -> Self {
