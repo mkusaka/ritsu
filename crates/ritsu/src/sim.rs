@@ -17,10 +17,28 @@ struct Timeline {
     timers: BTreeMap<Key, Sender<()>>,
 }
 
-/// Monotonic virtual time measured in application-defined ticks.
+/// Virtual time in application-defined ticks. It advances only through
+/// [`Clock::advance`]. Clones share the same time.
+///
+/// ```
+/// use ritsu::{sim::Clock, LocalExecutor};
+///
+/// let clock = Clock::default();
+/// let ex = LocalExecutor::new();
+/// let remote = clock.clone();
+/// let task = ex.spawn_local(async move {
+///     remote.sleep(10).await;
+///     remote.now()
+/// });
+/// while ex.tick() {}
+/// clock.advance(10);
+/// assert_eq!(ex.run_until(task), Ok(10));
+/// ```
 #[derive(Clone, Default)]
 pub struct Clock(Arc<Mutex<Timeline>>);
 
+/// A future for a virtual deadline. The deadline is fixed when it is created,
+/// not when first polled. Dropping it removes the timer.
 pub struct Sleep {
     clock: Clock,
     key: Key,
@@ -28,19 +46,23 @@ pub struct Sleep {
 }
 
 impl Clock {
+    /// The current tick, starting at zero.
     pub fn now(&self) -> u64 {
         self.0.lock().unwrap().now
     }
 
+    /// Wait until this many ticks after now, saturating at `u64::MAX`.
     pub fn sleep(&self, ticks: u64) -> Sleep {
         self.register(|now| now.saturating_add(ticks))
     }
 
+    /// Wait until an absolute tick. Completes at once if it has passed.
     pub fn sleep_until(&self, due: u64) -> Sleep {
         self.register(|_| due)
     }
 
-    /// Repeating virtual deadlines, with the same policy as io::Interval.
+    /// Create repeating deadlines, with the same late-tick policies as
+    /// [`crate::io::Interval`].
     pub fn interval_at(&self, first: u64, period: std::num::NonZeroU64) -> Interval {
         Interval {
             clock: self.clone(),
@@ -68,7 +90,8 @@ impl Clock {
         }
     }
 
-    /// Remove expired entries under the lock and notify outside it.
+    /// Move time forward and complete expired sleeps in deadline order. Sleeps with
+    /// the same deadline complete in creation order. Time saturates at `u64::MAX`.
     pub fn advance(&self, ticks: u64) {
         let mut state = self.0.lock().unwrap();
         state.now = state.now.saturating_add(ticks);
@@ -87,6 +110,7 @@ impl Clock {
     }
 }
 
+/// Repeating virtual deadlines, created by [`Clock::interval_at`].
 pub struct Interval {
     clock: Clock,
     next: Option<u64>,
@@ -94,15 +118,21 @@ pub struct Interval {
     policy: crate::io::MissedTick,
 }
 impl Interval {
+    /// Choose what happens when a tick is observed late.
     pub fn set_policy(&mut self, policy: crate::io::MissedTick) {
         self.policy = policy;
     }
+    /// The next scheduled tick, or None after overflow.
     pub fn deadline(&self) -> Option<u64> {
         self.next
     }
+    /// Schedule the next tick at an absolute time.
     pub fn reset_at(&mut self, first: u64) {
         self.next = Some(first);
     }
+    /// Wait for the next deadline and return it. Returns None once the following
+    /// deadline would overflow, until [`Interval::reset_at`]. Dropping a pending
+    /// tick keeps its deadline for the next call.
     pub async fn tick(&mut self) -> Option<u64> {
         crate::coop::checkpoint().await;
         let due = self.next?;
@@ -131,13 +161,16 @@ impl Drop for Sleep {
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Identifies one prepared operation, unique within the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Id(u64);
 
-/// An owned buffer and whether a cancellation request preceded completion.
+/// The outcome of a simulated operation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Completion<T> {
+    /// The buffer given to [`Driver::prepare`].
     pub buffer: T,
+    /// Whether cancellation was requested before completion.
     pub cancelled: bool,
 }
 
@@ -148,7 +181,8 @@ struct Entry<T> {
     cancelled: bool,
 }
 
-/// Single-owner simulator. A driver teardown represents quiescence.
+/// Simulates completion I/O, where a submitted operation owns its buffer until
+/// it completes. Dropping the driver closes all outstanding receivers.
 pub struct Driver<T>(BTreeMap<Id, Entry<T>>);
 impl<T> Default for Driver<T> {
     fn default() -> Self {
@@ -157,6 +191,8 @@ impl<T> Default for Driver<T> {
 }
 
 impl<T> Driver<T> {
+    /// Register an operation that is not submitted yet. Dropping the receiver does
+    /// not cancel it.
     pub fn prepare(&mut self, buffer: T) -> (Id, Receiver<Completion<T>>) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = Id(NEXT
@@ -174,13 +210,17 @@ impl<T> Driver<T> {
         );
         (id, rx)
     }
+    /// Mark an operation as in progress. Returns false if it is unknown or already
+    /// submitted.
     pub fn submit(&mut self, id: Id) -> bool {
         let Some(entry) = self.0.get_mut(&id) else {
             return false;
         };
         !std::mem::replace(&mut entry.submitted, true)
     }
-    /// A submitted operation retains its buffer until the driver acknowledges it.
+    /// Request cancellation. An operation that is not submitted completes at once.
+    /// A submitted one keeps its buffer until [`Driver::complete`]. Returns false if
+    /// it is unknown or already cancelled.
     pub fn cancel(&mut self, id: Id) -> bool {
         let Some(entry) = self.0.get_mut(&id) else {
             return false;
@@ -193,6 +233,8 @@ impl<T> Driver<T> {
         }
         true
     }
+    /// Finish a submitted operation and return its buffer to the receiver. Returns
+    /// false if it is unknown or not submitted.
     pub fn complete(&mut self, id: Id) -> bool {
         if !self.0.get(&id).is_some_and(|e| e.submitted) {
             return false;

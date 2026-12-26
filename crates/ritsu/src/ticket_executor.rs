@@ -185,6 +185,7 @@ impl Default for TicketExecutor {
 }
 
 impl TicketExecutor {
+    /// Create an executor with seven task slots.
     pub fn new() -> Self {
         Self::default()
     }
@@ -203,6 +204,7 @@ impl TicketExecutor {
         }
     }
 
+    /// Total number of task slots.
     pub fn capacity(&self) -> usize {
         self.slots.len()
     }
