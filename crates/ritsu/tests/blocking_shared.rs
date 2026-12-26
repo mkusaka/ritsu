@@ -17,9 +17,10 @@ mod backends;
 
 const LONG: Duration = Duration::from_secs(60);
 
-struct Hostile;
+struct Hostile(mpsc::Sender<thread::ThreadId>);
 impl Drop for Hostile {
     fn drop(&mut self) {
+        let _ = self.0.send(thread::current().id());
         panic!("payload cleanup");
     }
 }
@@ -47,15 +48,28 @@ fn it_serves_every_executor_and_returns_panics() {
 
     for start in backends::ALL {
         let rt = start(2, 4).unwrap();
-        let task = rt.spawn(async {
-            // Dropped without an observer, on the pool.
-            let abandoned = async {
-                let _ = blocking::spawn(|| Hostile).await;
+        let (retired, dropped) = mpsc::channel();
+        let task = rt.spawn(async move {
+            // Hold the result until the race has dropped its receiver.
+            let (started, running) = ritsu::oneshot::channel();
+            let (release, gate) = mpsc::channel();
+            let abandoned = async move {
+                blocking::spawn(move || {
+                    started.send(thread::current().id()).unwrap();
+                    gate.recv_timeout(LONG).unwrap();
+                    Hostile(retired)
+                })
+                .await
+                .unwrap();
+                unreachable!("the producer is still gated");
             };
-            ritsu::future::race(abandoned, async {}).await;
-            blocking::spawn(|| 42).await.unwrap()
+            let worker = ritsu::future::race(abandoned, async { running.await.unwrap() }).await;
+            release.send(()).unwrap();
+            (worker, blocking::spawn(|| 42).await.unwrap())
         });
-        assert_eq!(rt.block_on(task.unwrap()), Ok(42));
+        let (worker, answer) = rt.block_on(task.unwrap()).unwrap();
+        assert_eq!(answer, 42);
+        assert_eq!(dropped.recv_timeout(LONG).unwrap(), worker);
     }
 }
 
