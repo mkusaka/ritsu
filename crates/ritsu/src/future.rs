@@ -295,3 +295,40 @@ macro_rules! select {
         $crate::select!(@handle won; $($branches)+)
     }};
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Waker;
+
+    #[test]
+    fn removed_children_leave_the_ready_queue() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut set = FutureSet::new();
+        for _ in 0..100 {
+            let key = set.push(std::future::ready(()));
+            drop(set.remove(key));
+            assert_eq!(set.poll_next(&mut cx), Poll::Ready(None));
+        }
+        assert_eq!(set.queued(), 0);
+        // With live siblings and no polls, stale entries stay bounded.
+        for _ in 0..10 {
+            set.push(std::future::ready(()));
+        }
+        for _ in 0..100 {
+            let key = set.push(std::future::ready(()));
+            drop(set.remove(key));
+        }
+        assert!(set.queued() <= 2 * set.len() + 1, "{}", set.queued());
+        // A wake after completion queues nothing that would stay.
+        let waker = std::cell::RefCell::new(None);
+        let mut late = FutureSet::new();
+        late.push(poll_fn(|cx| {
+            *waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Ready(())
+        }));
+        assert_eq!(late.poll_next(&mut cx), Poll::Ready(Some(())));
+        waker.borrow_mut().take().unwrap().wake();
+        assert_eq!(late.queued(), 0);
+    }
+}

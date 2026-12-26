@@ -48,6 +48,11 @@ impl ReadyQueue {
     fn pop(&self) -> Option<Arc<Child>> {
         self.0.lock().unwrap().children.pop_front()
     }
+    /// Forget entries of children that are gone.
+    fn retain(&self, live: impl Fn(Key) -> bool) {
+        let mut woken = self.0.lock().unwrap();
+        woken.children.retain(|child| live(child.key));
+    }
     fn unpop(&self, child: Arc<Child>) {
         self.0.lock().unwrap().children.push_front(child);
     }
@@ -55,7 +60,8 @@ impl ReadyQueue {
 
 struct Child {
     key: Key,
-    // True while the child is in the queue. At most one entry exists.
+    // True while the child is in the queue, so at most one entry exists.
+    // Stays true after the child left the set, so late wakes do nothing.
     queued: AtomicBool,
     // Weak because the queue owns children. A late wake must not keep an
     // abandoned set alive.
@@ -118,6 +124,7 @@ impl<T> Drop for Member<T> {
 
 struct Entry<F> {
     future: Member<Pin<Box<F>>>,
+    child: Arc<Child>,
     waker: Waker,
 }
 
@@ -132,6 +139,8 @@ pub struct FutureSet<F> {
     children: BTreeMap<u64, Entry<F>>,
     next: u64,
     queue: Arc<ReadyQueue>,
+    // Queue entries of children that already left the set.
+    stale: usize,
 }
 
 impl<F> Default for FutureSet<F> {
@@ -139,6 +148,7 @@ impl<F> Default for FutureSet<F> {
         Self {
             children: BTreeMap::new(),
             next: 0,
+            stale: 0,
             queue: Arc::default(),
         }
     }
@@ -157,6 +167,10 @@ impl<F> FutureSet<F> {
     pub fn is_empty(&self) -> bool {
         self.children.is_empty()
     }
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> usize {
+        self.queue.0.lock().unwrap().children.len()
+    }
     pub(super) fn first_key(&self) -> Option<Key> {
         self.children.first_key_value().map(|(key, _)| Key(*key))
     }
@@ -172,6 +186,7 @@ impl<F> FutureSet<F> {
         let entry = Entry {
             future: Member(Some(Box::pin(future))),
             waker: Waker::from(child.clone()),
+            child: child.clone(),
         };
         registry_put(&mut self.children, key.0, entry);
         self.queue.0.lock().unwrap().children.push_back(child);
@@ -180,7 +195,21 @@ impl<F> FutureSet<F> {
     /// Take an unfinished child out of the set. Drop it to cancel it, or
     /// poll it elsewhere. Returns None if it completed or was removed.
     pub fn remove(&mut self, key: Key) -> Option<Pin<Box<F>>> {
-        registry_pull(&mut self.children, key.0).map(|entry| entry.future.release())
+        let Entry { future, child, .. } = registry_pull(&mut self.children, key.0)?;
+        self.retire(&child);
+        Some(future.release())
+    }
+    /// Stop wakes of a child that left the set. Stale queue entries are
+    /// pruned once they outnumber the children, at constant amortized cost.
+    fn retire(&mut self, child: &Child) {
+        if child.queued.swap(true, Ordering::AcqRel) {
+            self.stale += 1;
+            if self.stale > self.children.len() {
+                self.queue
+                    .retain(|key| registry_live(&self.children, key.0));
+                self.stale = 0;
+            }
+        }
     }
 }
 
@@ -205,6 +234,9 @@ impl<F: Future> FutureSet<F> {
     /// executor, one call polls at most as many children as the set holds.
     pub fn poll_next_with_key(&mut self, cx: &mut Context<'_>) -> Poll<Option<(Key, F::Output)>> {
         if self.is_empty() {
+            // A child that panicked can leave an entry behind.
+            self.queue.retain(|_| false);
+            self.stale = 0;
             return Poll::Ready(None);
         }
         // Register before looking for work so a concurrent wake is seen.
@@ -212,6 +244,7 @@ impl<F: Future> FutureSet<F> {
         let mut quota = self.len();
         while let Some(child) = self.queue.pop() {
             if !registry_live(&self.children, child.key.0) {
+                self.stale = self.stale.saturating_sub(1);
                 continue; // Removed while queued.
             }
             if quota == 0 {
@@ -227,6 +260,7 @@ impl<F: Future> FutureSet<F> {
                 return Poll::Pending;
             }
             let child = probe.child.take().unwrap();
+            drop(probe);
             quota -= 1;
             // Clear the flag first. A wake during the poll queues it again.
             child.queued.swap(false, Ordering::AcqRel);
@@ -241,9 +275,11 @@ impl<F: Future> FutureSet<F> {
                     registry_put(&mut self.children, child.key.0, entry);
                 }
                 Poll::Ready(output) => {
-                    // Preserve an ordinary completion destructor panic.
-                    // Its displaced output must then be disposed separately.
+                    // Account for the child first: its destructor may panic
+                    // or wake it again. Preserve an ordinary completion
+                    // panic and dispose of the displaced output separately.
                     let ready = Member(Some(output));
+                    self.retire(&child);
                     drop(entry.future.release());
                     return Poll::Ready(Some((child.key, ready.release())));
                 }
