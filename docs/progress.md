@@ -2045,3 +2045,24 @@ cross-platform checks are separate gates.
   commands still run their full suites. Fixed a stream test pinning lint
   and replaced an executable branch on ghost membership with the real
   refresh result. The corrected revision is under verification.
+
+### Guarded callbacks, physical credits and parallel checks
+
+- [Stable on eb2e756f](https://github.com/mkusaka/ritsu/actions/runs/52024114107/job/160855003947)
+  passed 851 tests with 12 skipped. The extra diagnostics and compatibility
+  runs passed 5 and 9. This covers observer replacement during unwind and
+  terminal self-wake in Shared with one hostile observer and one sibling.
+- The memory client links equal allocation addresses to separate counted
+  rights and follows a weak owner through rollback. The index progress
+  root passed 194 obligations. The memory Miri suite passed 37 tests.
+  The [Loom and proof suites](https://github.com/mkusaka/ritsu/actions/runs/52024114107)
+  use separate queues from each Miri suite. End-to-end weak-memory
+  refinement of scheduler admission remains open.
+- The WaitQueue temporal client checks owner withdrawal before and after
+  detach, including ordered callback failures. Guarded delivery and
+  deferred socket refresh source controls passed on `068c4446`. Miri
+  checked the committed hand-poll result with a panicking old observer.
+- [The TLS repeat](https://github.com/mkusaka/ritsu/actions/runs/52023508477)
+  passed 20 runs per transport. Split elapsed times ranged from 0.19 to
+  0.20 seconds, unsplit from 0.21 to 0.26. The earlier combined timeout
+  remains unexplained.

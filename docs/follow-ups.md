@@ -2,6 +2,12 @@
 
 ## Correctness and evidence
 
+- [The combined alternating TLS echo](https://github.com/mkusaka/ritsu/actions/runs/52022365002/job/160849875488)
+  timed out after 120 seconds on `3a41ef8a`. Keep the two transport
+  cases separate and keep the 20 ms direction deadlines. If it recurs,
+  sample both transfer cursors and the pending transport owner. The
+  isolated repetitions on `068c4446` do not identify the cause.
+
 - Connect the verified join, retirement and turn operations to physical queue storage, poll leases and shutdown. Check destructor ordering, observer callbacks and detached results under unwinding.
 - Discharge the temporal proof’s delivery, publication and service assumptions for a concrete worker. Account for wake coalescing, cancellation and lock contention.
 - Keep the mutex publication path until an optimized implementation establishes the iRC11 premises, lifetime and reclamation for real allocations. Audit the experimental verifier before making it a release gate.

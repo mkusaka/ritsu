@@ -147,6 +147,43 @@ mod tests {
     }
 
     #[test]
+    fn every_exit_cut_preserves_other_reservations_and_refunds_once() {
+        // Include duplicate reports both before and after retirement.
+        for exit_at in 0..=6 {
+            let budget = RingBudget::new(5);
+            let other = budget.reserve(2).unwrap();
+            let (recovery, guard, terminal) = pending(&budget);
+            let mut owner = Some(guard);
+            for i in 0..=6 {
+                if exit_at == i {
+                    drop(owner.take());
+                }
+                let done = i >= 3;
+                let status = if done {
+                    terminal
+                } else {
+                    RecoveryStatus {
+                        unresolved: 1,
+                        retired_by_drain: 0,
+                        ..terminal
+                    }
+                };
+                recovery.observe(status, Some(i > 0));
+                let released = done && i >= exit_at;
+                assert_eq!(budget.available(), if released { 3 } else { 0 });
+                assert_eq!(recovery.snapshot(), Some(status));
+            }
+            let replacement = budget.reserve(3).unwrap();
+            recovery.report(terminal);
+            assert_eq!(budget.available(), 0);
+            other.refund();
+            assert_eq!(budget.available(), 2);
+            replacement.refund();
+            assert_eq!(budget.available(), 5);
+        }
+    }
+
+    #[test]
     fn racing_retirement_and_exit_refund_once() {
         let budget = RingBudget::new(3);
         let (recovery, guard, terminal) = pending(&budget);
