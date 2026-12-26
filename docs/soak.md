@@ -341,3 +341,29 @@ to run at the same instant or keep the table full after the first release.
 The report requires equal lane counts and exactly two requests per wave.
 The single-lane fixture still checks closure of the original descriptor
 before releasing any fillers.
+
+## Paired same-process descriptor pressure
+
+The [paired run](https://github.com/mkusaka/ritsu/actions/runs/52007087128/job/160800472649)
+overlapped two Linux processes. Within the descriptor-exhaustion process,
+each pair combines a delayed write and a write with hidden data and first
+drain completions under the same descriptor limit. A separate process runs
+six fault lanes concurrently. The lost and delayed notifications are test
+injections. The writes, descriptor exhaustion and kernel rings are real.
+Both processes checked their own endpoint counts. This does not establish
+a maximum lifetime when every terminal witness is lost.
+
+### 8,697 six-lane waves over 1,800,034 ms
+
+P50 / p95 / p99 / max in ms were 206 / 207 / 207 / 213. 0 waves reached the ten-second bin.
+
+| Path | Requests | Reaper max (ms) | Spawn denied max (ms) |
+| --- | ---: | ---: | ---: |
+| Data and first drain missing | 34,788 | 211 | 213 |
+| Data delayed until first scan | 17,394 | 112 | 109 |
+
+FDs 6 to 6. Threads 2 to 2.
+
+### Descriptor exhaustion during the six-lane workload
+
+8,697 pairs of delayed and double-loss writes. 17,394 recoveries in 1,800,018 ms, maximum 213 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.

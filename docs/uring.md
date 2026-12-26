@@ -876,3 +876,12 @@ owner under exclusive access. The mixed-loss fixture holds the reaper
 behind a gate while three completions are missing and the other five
 have been processed. It checks that replacement is refused before release
 and succeeds once the terminal drain is observed.
+
+The [last-flight composition](../crates/ritsu/proofs/flight_settlement.rs)
+checks the final occupied slot after all peers have retired. Without
+withdrawal or a terminal witness, the same descriptor and loan remain
+live, the free list and waiters are unchanged and the driver reservation
+remains charged even after exit. Otherwise the returned storage is clear
+and a reservation can be refunded only after exit. This projection assumes
+exclusive observation and an accurate exit flag. It does not prove kernel
+completion, mutex behavior or the correspondence of every earlier slot.
