@@ -1,0 +1,56 @@
+name: Weak memory
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/weak-memory.yml'
+      - 'scripts/memory.sh'
+      - 'scripts/bootstrap.sh'
+      - 'crates/verus-memory/**'
+      - 'crates/ritsu/src/**'
+permissions:
+  contents: read
+# Finish the current verification before testing the newest pending revision.
+concurrency:
+  group: weak-memory-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  irc11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
+      IRC11_VERUS: ${{ github.workspace }}/.tools/weak/source/target-verus/debug/verus
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: WITH_OHM=0 bash scripts/bootstrap.sh
+      - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,rustc-dev,llvm-tools
+      - uses: actions/cache@v4
+        id: verifier
+        with:
+          path: .tools/weak/source/target-verus/debug
+          key: weak-v1-ubuntu24-${{ runner.arch }}-${{ env.VERUS_REV }}-${{ hashFiles('scripts/bootstrap.sh') }}
+      - name: Build pinned Verus with weak memory
+        if: steps.verifier.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -eo pipefail
+          curl -fsSL --retry 3 "https://codeload.github.com/verus-lang/verus/tar.gz/$VERUS_REV" -o .tools/weak.tgz
+          echo 'ade53cc12c0ea869696ea5dd78afed8fef06ff8cf171903cca372816f6b3840f  .tools/weak.tgz' | sha256sum -c -
+          mkdir -p .tools/weak
+          tar xzf .tools/weak.tgz --strip-components=1 -C .tools/weak
+          cp .tools/verus-x86-linux/z3 .tools/weak/source/
+          cd .tools/weak/source
+          source ../tools/activate
+          vargo build --vstd-weak-memory
+      - name: Verify visibility and negative controls
+        run: |
+          test -x "$IRC11_VERUS"
+          bash scripts/memory.sh
+          bash crates/verus-memory/check-controls.sh

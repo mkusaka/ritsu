@@ -367,3 +367,27 @@ had a lower median of 105,989 µs and maximum of 107,394 µs, including
 setup and verification. The 160-second and 30-second native workloads
 completed 1,032,312 and 194,976 file operations with seven descriptors
 at both endpoints. This revision predates the spawn-denial fixture.
+
+### Submission extent and allocation identity
+
+Both file backends use the same offset and signed completion bounds.
+The ring [submission plan](../crates/ritsu/proofs/submission.rs) checks
+the actual base pointer, initialized extent, direction, token and offset
+before the unsafe push. The executable witness uses a fully consumed
+batch and a typed array allocation. It checks provenance and size against
+the deallocation permission, allows a read to replace a prefix, and either
+frees storage after a matching terminal witness or retains it with the
+same pointer. The negative control rejects replacing the extent with zero.
+
+The driver obtains a pointer from mutable initialized storage before
+handing it to the plan. The mapping from Vec or a pooled loan to the
+typed proof allocation, descriptor validity, opcode builders, SQ push and
+Linux access order still require trust. The proof does not model physical
+DMA or derive the kernel completion guarantee.
+
+[Concurrent reaper denial on ada2bfe2](https://github.com/mkusaka/ritsu/actions/runs/51984249549/job/160727551789)
+passed 61 native tests. Four lanes ran 32 ordinary stalled operations
+(lower median 106,257 µs, maximum 107,902 µs) and 32 with injected
+thread creation refusal (106,025 and 106,440 µs). Each checked storage
+identity and no replay. The separate short native workloads each ended
+with seven open descriptors, matching their starting count.

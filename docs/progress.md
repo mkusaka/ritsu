@@ -950,3 +950,9 @@ the deterministic retry test under Miri. Default Event and embedded
 readiness showed zero median exchange allocations. Single-CPU latency
 remains open. [Native recovery](uring.md) now has 32 concurrent fault
 measurements from 7d6c0df9.
+
+Shared submission bounds and the SQ plan now connect the typed allocation
+to terminal recovery. Verus verified 35 items and the zero-length mutation
+failed. Miri passed 13 synthetic cases. The normal models suite skips
+iRC11 without an explicit binary. A separate weak-memory workflow now
+requires that verifier and both sets of controls.

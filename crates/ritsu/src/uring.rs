@@ -1,5 +1,6 @@
 //! Optional Linux completion I/O for owned, positional file operations.
 //! A dedicated thread drives one ring. No caller-side Tokio runtime is needed.
+use crate::files::supported;
 use crate::oneshot;
 use crate::primitives::Semaphore;
 use std::{
@@ -164,7 +165,7 @@ impl Handle {
         offset: u64,
     ) -> Result<Operation<B>, Rejected<B>> {
         let buffer = buffer.pack();
-        if offset > i64::MAX as u64 || buffer.len() > i32::MAX as usize {
+        if !supported(offset, buffer.len()) {
             return Err(Rejected {
                 error: io::ErrorKind::InvalidInput.into(),
                 file,

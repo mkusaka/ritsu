@@ -13,6 +13,8 @@ generation_steps!(rust_items);
 count_steps!(rust_items);
 include!("../freeze_steps.rs");
 freeze_steps!(rust_items);
+include!("../submission_steps.rs");
+submission_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -67,17 +69,19 @@ impl Flight {
     fn publish(&mut self, ring: &mut IoUring) -> io::Result<()> {
         let (file, bytes) = &mut *self.data;
         let fd = types::Fd(file.as_raw_fd());
-        let len = u32::try_from(bytes.len()).unwrap();
-        let entry = if self.write {
-            opcode::Write::new(fd, bytes.as_ptr(), len)
-                .offset(self.offset)
+        let len = bytes.len();
+        let entry = plan(bytes.as_mut_ptr(), len, self.offset, self.token, self.write)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let entry = if entry.write {
+            opcode::Write::new(fd, entry.base, entry.len)
+                .offset(entry.offset)
                 .build()
         } else {
-            opcode::Read::new(fd, bytes.as_mut_ptr(), len)
-                .offset(self.offset)
+            opcode::Read::new(fd, entry.base, entry.len)
+                .offset(entry.offset)
                 .build()
         }
-        .user_data(self.token);
+        .user_data(entry.token);
         // SAFETY: one single-shot operation over initialized bytes. The
         // batch retains the file and Vec without accessing its allocation
         // until the final CQE or a successful drain. Interrupts keep the
@@ -461,6 +465,24 @@ pub(super) fn drive(
 mod tests {
     use super::*;
     use crate::LocalExecutor;
+    #[test]
+    fn submission_uses_only_the_initialized_extent() {
+        let mut bytes = Vec::with_capacity(64);
+        bytes.resize(5, 1u8);
+        let p = bytes.as_mut_ptr();
+        for write in [false, true] {
+            let e = plan(p, bytes.len(), i64::MAX as u64, 77, write).unwrap();
+            assert_eq!(
+                (e.base, e.len, e.offset, e.token, e.write),
+                (p, 5, i64::MAX as u64, 77, write)
+            );
+            assert!(plan(p, 0, 0, 77, write).is_none());
+            assert!(plan(p, i32::MAX as usize + 1, 0, 77, write).is_none());
+            assert!(plan(p, 5, i64::MAX as u64 + 1, 77, write).is_none());
+            assert!(plan(p, 5, 0, u64::MAX, write).is_none());
+        }
+    }
+
     #[test]
     fn reordered_completion_returns_each_buffer_once() {
         let (handle, rx) = Handle::pair(2);

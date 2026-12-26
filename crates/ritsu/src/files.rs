@@ -19,6 +19,8 @@ macro_rules! items {
     ($($i:item)*) => { $($i)* };
 }
 file_policy!(items);
+include!("submission_steps.rs");
+submission_bounds!(items);
 include!("buffer_steps.rs");
 buffer_steps!(items);
 
@@ -356,7 +358,7 @@ impl Handle {
                     });
             }
         };
-        if offset > i64::MAX as u64 || buffer.len() > i32::MAX as usize {
+        if !supported(offset, buffer.len()) {
             return Err(Rejected {
                 error: io::ErrorKind::InvalidInput.into(),
                 file,
