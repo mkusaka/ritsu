@@ -67,6 +67,7 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
+      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features inline-readiness --bin network
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files

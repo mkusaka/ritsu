@@ -1565,3 +1565,23 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - Local integration passed 452 stable, 394 Ohm, 47 memory and 157
   runtime Loom tests, temporal and E2E controls, Clippy and rustdoc
   before integrating the concurrent kqueue and workspace updates.
+
+## 2026-12-27 — Reentrant retirement, parked workers and recovery
+
+- Integrated upstream kqueue, workflow quoting and workspace changes.
+  The first weak-memory sweep exposed a stale tuple shape in strong_retire.
+  The corrected owner and callback path passed 67 checks at that root.
+  The broader mutation sweep is a separate gate.
+- A119–120 connect permit peer service and local writer retirement.
+  C144–148 distinguish genuine parked intervals from demanded epochs.
+  These results still assume service for enabled work.
+- D123–124 bind mixed recovery losses to an outstanding-flight scan.
+  Settlement controls reject ignoring a live flight. The parallel Linux
+  descriptor-pressure soak remains a separate check.
+- Local integration passed 454 stable, 396 Ohm, 47 memory Loom and 157
+  runtime Loom tests, Clippy, rustdoc and ring and synchronization controls.
+- The new worker_tcp comparison completed 81 rows on a loaded Linux guest.
+  Fixed and embedded medians were 30.81 and 30.96 microseconds. Split
+  Tokio rose from 26.36 to 32.31 microseconds with a dedicated I/O thread.
+  Shared Tokio reached 4.97 microseconds with migration allowed. The
+  distinction matters for placement. Quiet-host replication remains open.

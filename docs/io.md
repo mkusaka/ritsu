@@ -626,3 +626,26 @@ a nonempty read and account for arbitrary positive prefixes. A finite
 trace ending without EOF stays incomplete. Each accepted positive read
 strictly reduces the allowance. Actual peer service, scheduling, clock
 delivery and descriptor shutdown remain external.
+
+## Cross-worker TCP controls
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin worker_tcp`.
+Every row verifies 256 warmup and 4,096 measured eight-byte exchanges on
+one TCP_NODELAY loopback connection. All nine rows rotate through each
+position. Report medians of the nine per-row percentiles. Allocations
+cover the process during measurement and can include peer teardown.
+
+- Fixed, atomic and embedded use Ritsu spawn_on with separate owners.
+- Split uses two Tokio current-thread runtimes on distinct OS threads.
+  Shared uses two workers in one Tokio runtime. Tasks may migrate or
+  share a worker. Shared is a deployment comparison, not fixed placement.
+- Native uses Ritsu sockets and its separate epoll thread. Tokio uses
+  sockets registered with the executing runtime. Dedicated registers
+  both Tokio sockets on a third thread driving only I/O. This control
+  isolates the cost of moving readiness away from the polling threads.
+  Tokio loops on readiness and try_read/try_write. Ritsu uses read_exact
+  and write_all. Setup and registration precede warmup.
+
+Record host load and CPU placement. The CI sample checks operation on
+Linux but cannot certify isolation. Do not choose a wake layout based on
+a comparison of fixed placement against freely migrating tasks alone.
