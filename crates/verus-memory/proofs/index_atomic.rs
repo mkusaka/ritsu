@@ -44,9 +44,8 @@ fn claim_attempt(
                     && matched(now,after,id,steal) && len(after)+1==len(now),
         },
 {
-    let (after,result)=if steal {thief(seen)} else {owner(seen)};
+    let (after,result,next)=if steal {thief_equivalent(seen)} else {owner_equivalent(seen)};
     let current=u64_from_le_bytes(&seen);
-    let next=u64_from_le_bytes(&after);
     proof {
         if current==next { injective(seen,after); }
         if result.is_some() {
@@ -114,9 +113,8 @@ fn publish_attempt(
         },
 {
     let ghost witness=if seen==now {(bits,slots)} else {previous};
-    let (after,result)=publish_index(seen,id,local,Ghost(witness.0),Ghost(witness.1));
+    let (after,result,next)=publish_index(seen,id,local,Ghost(witness.0),Ghost(witness.1));
     let current=u64_from_le_bytes(&seen);
-    let next=u64_from_le_bytes(&after);
     proof {
         if current==next { injective(seen,after); }
         if current==encoded(now) { injective(seen,now); }
@@ -150,7 +148,7 @@ fn close_attempt(
         match out {
             Err(actual) => actual==encoded(now) && actual!=encoded(seen)
                 && final(perm).value()==actual,
-            Ok(false) => final(perm).value()==encoded(now) && closed(now),
+            Ok(false) => final(perm).value()==encoded(now) && closed(now) && closed(seen),
             Ok(true) => seen==now && !closed(now)
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots) && closed(after) && ids(after)==ids(now),

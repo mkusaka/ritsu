@@ -290,3 +290,26 @@ if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >
     exit 1
 fi
 echo 'Negative control passed: a steal preserves lower pinned tickets.'
+
+# A successful claim must install the verified packed replacement.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i '0,/cell.compare_exchange(permission,current,next)/s//cell.compare_exchange(permission,current,current)/' "$tmp/proofs/index_atomic.rs"
+if "$verus" "$tmp/proofs/index_atomic.rs" --verify-root --verify-function claim_attempt >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'encoded(after)==perm.value()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a successful CAS must consume the claimed ticket.'
+
+# A losing attempt must retry with the winner's word.
+cp crates/verus-memory/proofs/index_atomic.rs "$tmp/proofs/"
+"$verus" crates/verus-memory/proofs/index_retry.rs
+sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
+if "$verus" "$tmp/proofs/index_retry.rs" --verify-root --verify-function claim_until_quiet >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'current==encoded(now)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: every stale claim must refresh its word.'

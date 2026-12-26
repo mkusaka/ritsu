@@ -13,3 +13,18 @@ macro_rules! index_attempt {
         }
     };
 }
+
+// Carry the winning word into the next iteration. The candidate and
+// its proposed reply belong to the old iteration and are discarded.
+#[allow(unused_macros)]
+macro_rules! refresh_word {
+    ($current:ident, $attempt:expr) => {
+        match $attempt {
+            Ok(answer) => Some(answer),
+            Err(winner) => {
+                $current = winner;
+                None
+            }
+        }
+    };
+}

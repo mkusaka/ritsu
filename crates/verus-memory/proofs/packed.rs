@@ -88,8 +88,14 @@ proof fn header(w:u64)
     assert((w>>56)==(((w>>56)&255) as u8) as u64) by(bit_vector);
 }
 
-fn offer_equivalent(b:[u8;8],id:u8,local:bool)
+fn offer_equivalent(b:[u8;8],id:u8,local:bool)->(out:([u8;8],bool,u64))
     requires valid(b),
+    ensures valid(out.0), closed(out.0)==closed(b),
+        out.2==spec_u64_from_le_bytes(out.0@),
+        out.1==(!closed(b) && id<128 && len(b)<7),
+        !out.1 ==> out.0==b,
+        out.1 ==> contents(out.0)==contents(b).push(if local {(id+128) as u8} else {id}),
+        out.1 ==> len(out.0)==len(b)+1,
 {
     let word=u64_from_le_bytes(&b);
     let reference=offer(b,id,local);
@@ -118,12 +124,20 @@ fn offer_equivalent(b:[u8;8],id:u8,local:bool)
         word_roundtrip(fast.0,reference.0);
         assert(fast.0==spec_u64_from_le_bytes(reference.0@));
     }
+    (reference.0,fast.1,fast.0)
 }
 }
 
 verus! {
-fn owner_equivalent(b:[u8;8])
+fn owner_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
     requires valid(b),
+    ensures valid(out.0), closed(out.0)==closed(b),
+        out.2==spec_u64_from_le_bytes(out.0@),
+        out.1.is_none()==(len(b)==0),
+        out.1.is_none() ==> out.0==b,
+        out.1.is_some() ==> contents(b)==seq![b[0]]+contents(out.0)
+            && out.1.unwrap()<128
+            && (b[0]==out.1.unwrap() || b[0]==out.1.unwrap()+128),
 {
     let word=u64_from_le_bytes(&b);
     let reference=owner(b);
@@ -158,6 +172,7 @@ fn owner_equivalent(b:[u8;8])
         assert(fast.0==spec_u64_from_le_bytes(reference.0@));
         assert(fast.1==reference.1);
     }
+    (reference.0,fast.1,fast.0)
 }
 }
 
@@ -208,8 +223,13 @@ macro_rules! splice_checked {
 splice_steps!(splice_checked);
 
 verus! {
-fn thief_equivalent(b:[u8;8])
+fn thief_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
     requires valid(b),
+    ensures valid(out.0), closed(out.0)==closed(b),
+        out.2==spec_u64_from_le_bytes(out.0@),
+        out.1.is_none() ==> out.0==b && blocked(b),
+        out.1.is_some() ==> exists|i:usize| #[trigger] chosen(b,i)
+            && out.1==Some(b[i as int]) && contents(out.0)==contents(b).remove(i as int),
 {
     let word=u64_from_le_bytes(&b);
     proof { word_roundtrip(word,b); }
@@ -248,5 +268,6 @@ fn thief_equivalent(b:[u8;8])
         assert(fast.0==spec_u64_from_le_bytes(reference.0@));
         assert(fast.1==reference.1);
     }
+    (reference.0,fast.1,fast.0)
 }
 }

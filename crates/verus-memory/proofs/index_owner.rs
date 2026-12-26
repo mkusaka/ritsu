@@ -1,5 +1,5 @@
 // Strip affinity and close bits to reuse the six-phase cell partition.
-include!("index.rs");
+include!("packed.rs");
 verus! {
 spec fn raw_id(x:u8) -> u8 { if x>=128 {(x-128) as u8} else {x} }
 spec fn plain(b:[u8;8])->[u8;8] {
@@ -45,16 +45,16 @@ fn closed_cut(b:[u8;8], Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase>>
 // The submitter still owns a rejected box. Only close can defeat
 // publication after the cell has been initialized.
 fn publish_index(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(slots):Ghost<Map<u8,Phase>>)
-    ->(out:([u8;8],bool))
+    ->(out:([u8;8],bool,u64))
     requires live_word(bits,b,slots), id<7, slots[id] == Phase::Initialized,
-    ensures out.1 == !closed(b),
+    ensures out.1 == !closed(b),out.2==spec_u64_from_le_bytes(out.0@),
         out.1 ==> len(out.0)==len(b)+1,
         out.1 ==> contents(out.0)==contents(b).push(if local {(id+128) as u8} else {id}),
         out.1 ==> !closed(out.0) && (local || !blocked(out.0)),
         out.1 ==> live_word(bits,out.0,slots.insert(id,Phase::Published)),
         !out.1 ==> out.0 == b && live_word(bits,b,slots.insert(id,Phase::Returned)),
 {
-    let result = offer(b,id,local);
+    let result = offer_equivalent(b,id,local);
     proof {
         let all = set![0u8,1u8,2u8,3u8,4u8,5u8,6u8];
         let existing = ids(b).to_set();

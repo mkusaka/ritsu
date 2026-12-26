@@ -112,15 +112,15 @@ impl IndexQueue {
         let mut current = self.0.load(Ordering::Acquire);
         loop {
             let (next, result) = step(current);
-            match index_attempt!(
+            let attempt = index_attempt!(
                 current,
                 next,
                 result,
                 self.0
                     .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-            ) {
-                Ok(response) => return response,
-                Err(actual) => current = actual,
+            );
+            if let Some(answer) = refresh_word!(current, attempt) {
+                return answer;
             }
         }
     }

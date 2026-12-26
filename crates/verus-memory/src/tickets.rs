@@ -59,15 +59,15 @@ impl Word {
         loop {
             let before = current.to_le_bytes();
             let next = step(current);
-            match index_attempt!(
+            let attempt = index_attempt!(
                 current,
                 next,
                 before,
                 self.0
                     .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-            ) {
-                Ok(snapshot) => return snapshot,
-                Err(actual) => current = actual,
+            );
+            if let Some(answer) = refresh_word!(current, attempt) {
+                return answer;
             }
         }
     }

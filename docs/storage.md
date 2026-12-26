@@ -288,12 +288,24 @@ It checks successful claims at arbitrary positions and rejected publication.
 The negative control permits stealing a pinned first ticket and must fail.
 [CAS refinement](../crates/verus-memory/proofs/index_atomic.rs) checks one publisher, owner,
 thief or closer iteration with arbitrary interference. Closure is assumed monotone,
-and an unpublished slot stays reserved by the publisher. The proof shares the commit branch
-with Rust and uses vstd's SC atomic and byte conversion contracts. A stale
+and an unpublished slot stays reserved by the publisher. Publication, owner pop and steal feed the
+production packed replacement and reply directly into the shared CAS
+branch. The reference array witnesses the slot partition. This flows into
+[the atomic runtime proof](../crates/ritsu/proofs/atomic_pool.rs).
+A control that returns the claimed ID but writes back the unchanged word
+must fail. The proof uses vstd's SC atomic and byte conversion contracts. A stale
 CAS must return the competing word with no ticket. An equal-word ABA claims
 the current occupant at the CAS. A mutation that leaks a ticket on failed
-CAS must be rejected. Repeated loop progress, AcqRel refinement and Rust's
-byte conversions still need a complete connection to this proof.
+CAS must be rejected. [The retry proof](../crates/verus-memory/proofs/index_retry.rs) executes a
+finite schedule of arbitrary valid snapshots followed by a quiet attempt.
+The production branch refreshes from every failed CAS. Each retry
+witnesses a different word, so unchanged words, including equal-word
+ABA, must settle using current ownership. A rejected attempt may instead
+linearize at the snapshot. Publication retains its initialized slot
+through interference. Close is monotone. The environment swap in this
+harness summarizes other workers and assumes valid slot partitions.
+No bound on interference or per-thread starvation is established.
+Full AcqRel refinement and Rust byte conversion contracts remain open.
 
 [Raw data](../perf/affinity.csv) from the [arbitration benchmark](../perf/src/bin/affinity.rs)
 measure one thread filling seven slots, stealing odd IDs in reverse,
