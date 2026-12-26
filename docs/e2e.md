@@ -288,3 +288,21 @@ both rights have been accounted for. It reuses verus-memory's checked
 reference-count decisions with SC vstd atomics. Standard Arc internals,
 its weaker orderings, arbitrary overlapping upgrades, actual destructor
 code and OS scheduling remain trusted or unmodeled.
+
+## Peer admission and competing notifications
+
+The stolen-task witness now starts the peer's final scan before or after
+the actual publication CAS. Registration may precede publication, follow
+it, or follow both notification checks. If the scan saw no movable ticket,
+one publisher must claim the unpark obligation. A competing owner or peer
+can take the obligation between the eligibility read and the thief's CAS.
+Two publishers cannot claim the same registration. On resumption the
+production victim selection finds the same source word before the steal
+and receipt-lifetime proof continues.
+
+The witness uses SC cuts, a destination with physical and admission room,
+a movable job with no intervening claimant and no preferred local work.
+Loom exercises the production fences in the competing case. The proof
+still assumes delivery of claimed park tokens and scheduling of awakened
+workers. The busy-scan bound applies only while the worker retains room
+and continues to take ticks without local arrivals.

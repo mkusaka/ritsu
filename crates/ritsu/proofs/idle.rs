@@ -86,7 +86,7 @@ fn last_credit(early:bool)->(retry:bool)
 
 // Conditional service bound for a physically available worker without
 // local arrivals. A sleeping worker always scans before parking.
-fn until_scan(initial:u8,armed:bool)->(out:u8)
+pub fn until_scan(initial:u8,armed:bool)->(out:u8)
     requires initial<32,
     ensures out<=31, armed ==> out==0,
 {
@@ -104,3 +104,29 @@ fn until_scan(initial:u8,armed:bool)->(out:u8)
 }
 }
 fn main(){}
+
+verus! {
+pub fn register_available(marker:&PAtomicU8, Tracked(perm):Tracked<&mut PermissionU8>)
+    requires old(perm).id()==marker.id(),
+    ensures final(perm).id()==marker.id(),final(perm).value()==1,
+{
+    marker.store(Tracked(perm),registration(true));
+}
+
+// A thief's interest load can become stale if a second publisher takes
+// the same unpark obligation. Neither publisher may return it twice.
+pub fn compete(marker:&PAtomicU8,Tracked(perm):Tracked<&mut PermissionU8>,other:bool,peer:bool)
+    ->(out:(bool,bool))
+    requires old(perm).id()==marker.id(), old(perm).value()<=1,
+    ensures final(perm).id()==marker.id(),final(perm).value()==0,
+        (out.0||out.1)==(old(perm).value()==1),!(out.0&&out.1),
+{
+    let seen=marker.load(Tracked(perm));
+    let eligible=interested(seen,true);
+    let competing=if other {signal(marker,Tracked(perm),peer)} else {false};
+    let chosen=if eligible {
+        marker.compare_exchange(Tracked(perm),AVAILABLE,ACTIVE).is_ok()
+    } else {false};
+    (chosen,competing)
+}
+}

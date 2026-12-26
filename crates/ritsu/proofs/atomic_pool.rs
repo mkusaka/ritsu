@@ -1,5 +1,6 @@
 // A complete successful steal from one lane. Includes the queue CAS,
 // source and destination masks, exclusive slot handoff and reply.
+mod sleep { include!("idle.rs"); }
 mod control { include!("control.rs"); }
 mod worker {
     include!("inline.rs");
@@ -28,9 +29,10 @@ macro_rules! checked_handoff {
 handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
-    lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool)
+    lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool,
+    phase:u8, competing:bool, peer:bool, turns:u8)
     -> (out:(u8,u8,Option<T>,Option<T>))
-    requires 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
+    requires phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
@@ -54,11 +56,33 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
     let ghost staged = reserved.insert(id,Phase::Initialized);
     let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
+    // The thief has room, no local job and reaches its last scan.
+    // 0 scans before publication, 1 registers first but scans later,
+    // 2 registers after publication, 3 registers after both signals.
+    let (marker,Tracked(mut idle))=PAtomicU8::new(0);
+    if phase<=1 {
+        sleep::register_available(&marker,Tracked(&mut idle));
+    }
+    if phase==0 {
+        let initial_scan=snapshot(queue.load(Tracked(&tickets)));
+        proof { injective(initial_scan,empty); }
+        let absent=victim(initial_scan);
+        assert(absent.is_none());
+    }
     let ghost previous=(free.value(),staged);
     let accepted=publish_attempt(&queue,Tracked(&mut tickets),empty,id,false,Ghost(previous),
         Ghost(empty),Ghost(free.value()),Ghost(staged)).unwrap();
     assert(accepted);
+    if phase==2 {
+        sleep::register_available(&marker,Tracked(&mut idle));
+    }
+    let (won,other)=sleep::compete(&marker,Tracked(&mut idle),competing,peer);
+    if phase==3 {
+        sleep::register_available(&marker,Tracked(&mut idle));
+    }
     let ghost published=staged.insert(id,Phase::Published);
+    let delay=sleep::until_scan(turns,phase!=0);
+    assert(delay<=31);
     let word=snapshot(queue.load(Tracked(&tickets)));
     proof {
         let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
@@ -68,6 +92,9 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
         assert(len(word)==1 && !blocked(word));
     }
 
+    let found=victim(word);
+    assert(found.is_some());
+    assert((phase!=0 && found.is_some()) || won || other);
     let (target,Tracked(mut available))=PAtomicU8::new(destination);
     let (index,remaining)=reserve_mask(destination).unwrap();
     proof {selection(destination);}

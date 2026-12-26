@@ -194,4 +194,32 @@ mod wakeup {
             assert!(available || retry || unpark);
         });
     }
+
+    #[test]
+    fn concurrent_owner_and_peer_publication_claim_one_unpark_or_leave_visible_work() {
+        loom::model(|| {
+            let queue = Arc::new(IndexQueue::new());
+            let idle = Arc::new(Idle::default());
+            let target = idle.clone();
+            let admission = queue.clone();
+            let peer = thread::spawn(move || {
+                admission.try_push(0).unwrap();
+                Idle::published();
+                target.should_signal(true)
+            });
+            let owner = idle.clone();
+            let local = thread::spawn(move || {
+                Idle::published();
+                owner.should_signal(false)
+            });
+            idle.arm(true);
+            let found = queue.has_movable();
+            let notified = peer.join().unwrap();
+            let local_wake = local.join().unwrap();
+            assert!(!(notified && local_wake));
+            assert!(found || notified || local_wake);
+            assert_eq!(queue.try_steal(), Some(0));
+            assert_eq!(queue.try_pop(), None);
+        });
+    }
 }
