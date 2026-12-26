@@ -14,11 +14,14 @@ spec fn source<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,i:int,j:int)->bool {
 
 // Keep the projection step independent of the memory model's linkage
 // quantifiers. This lemma also works when several RMW types are in scope.
+#[verifier::spinoff_prover]
 proof fn extend_source<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,i:int,j:int)
     requires source(q,present,i,j-1),j<q.len(),
         present(q[j-1].previous),present(q[j-1].next),
     ensures source(q,present,i,j),
 {
+    assert(0<=i<j<q.len());
+    assert(granted(q[i],present));
     assert forall|k:int|i<k<j implies present(#[trigger] q[k].previous) && present(q[k].next) by {
         if k<j-1 {
             assert(present(q[k].previous));

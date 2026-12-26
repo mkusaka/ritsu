@@ -870,8 +870,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=deliver
-    for child in rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=join
+    for child in owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -879,7 +879,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_deliver.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_join.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -1034,7 +1034,6 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_drain.rs
     sed -i 's/while i<7/while i<6/' "$tmp/irc11/box_drain.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_drain.rs" --verify-root --verify-function teardown >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1412,4 +1411,64 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: delivery acquires the exact claim before taking the box.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/while cells.len()>0/while cells.len()>1/' "$tmp/irc11/box_destroy.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_destroy.rs" --verify-root --verify-function dispose_empty >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out.2==7' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: teardown consumes all seven cell permissions.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/PAtomicWeakU8::new(127)/PAtomicWeakU8::new(126)/' "$tmp/irc11/box_build.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_build.rs" --verify-root --verify-function create >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'made(&out.0,&out.1@)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: creation starts with all seven credits.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/&&& forall.*fair(r,i)/d' "$tmp/irc11/box_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retire.rs" --verify-root --verify-function quiescence >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'eventually_empty(r,s)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: retirement depends on service of all outstanding rights.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/raw\[id as usize\]=ptr;/raw[id as usize]=core::ptr::null_mut::<T>();/' "$tmp/irc11/box_owned.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_owned.rs" --verify-root --verify-function extract_all >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+       ! grep -Fq 'raw@[i as int]==current' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: destruction uses the pointer from the matching physical slot.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/ \&\& v.contains(msg(\&s.fifo))//' "$tmp/irc11/box_join.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_join.rs" --verify-root --verify-function joined_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ThreadView::contains_trans(v,msg(&s.fifo),end)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: retirement of published payloads needs visibility of the FIFO frontier.'
 fi

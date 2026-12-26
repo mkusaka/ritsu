@@ -1780,3 +1780,55 @@ the exact selected cell. It covers the owner and both thief policies.
 Unrelated board actions preserve the cell and its event. The consumer
 then obtains the payload recorded at the CAS, even if the FIFO has
 changed since. Omitting the acquire edge from the winner fails.
+
+### B128. Exclusive disposal after fair drain
+
+[Empty disposal](../crates/verus-memory/irc11/box_destroy.rs)
+consumes both weak atomic permissions. Each into_inner returns the
+frontier value proved by the combined machine. The mask is fully free
+and sealed. The FIFO is closed and logically empty, even if unused
+bytes contain prior indices. The proof then consumes each of the seven
+pointer permissions and observes null. Leaving one behind fails. This
+path requires exclusive access after drain. B96 covers dropping a
+nonempty queue separately.
+
+### B129. Executable creation and permission separation
+
+[Creation](../crates/verus-memory/irc11/box_build.rs) initializes both
+weak histories and the seven null pointer mirrors. Mutual exclusion
+of the seven cell permissions proves their identities pairwise
+distinct. Assembly then establishes the machine invariant and its
+initial capacity, with the constructor's actual timestamps and views.
+Disjoint locations across unlike permission types remain a layout
+premise. Starting one credit short fails verification.
+
+### B130. Fair drainage reaches the physical retirement contract
+
+[Retirement](../crates/verus-memory/irc11/box_retire.rs) proves a
+persistent disposal condition on a fixed physical layout from a fair
+closed history. Given that condition and exclusive access to the
+machine and all seven pointer permissions, the executable client
+returns the exact terminal words after consuming the permissions.
+Removing the service assumption fails. The proof does not infer
+return of exclusive access from the progress of the service loop.
+
+### B131. Exclusive destruction with pending work
+
+[Owned destruction](../crates/verus-memory/irc11/box_owned.rs)
+takes both atomic words and all seven pointer mirrors. It obtains the
+pointer array from the cell permissions and proves agreement with the
+previous values of the supplied weak swaps, including never-used
+cells. The linked teardown client consumes one raw allocation per
+published slot and returns each destructor input in physical order.
+Replacing the recovered pointers with null fails. This verifies
+the ownership projection. Actual user destructors and unwinding
+remain outside it.
+
+### B132. Visibility at exclusive queue destruction
+
+[Joined destruction](../crates/verus-memory/irc11/box_join.rs)
+derives the visibility of each prior cell event from a common owner
+view over both atomic frontiers and the return of all seven lease
+rights. Free slots use the mask message. Published slots use the
+FIFO message. Omitting the FIFO frontier fails. Individual pointer
+RMWs still come from the weak exchange relation.

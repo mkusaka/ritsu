@@ -1,7 +1,7 @@
 // Exclusive destruction has no external reservations, unpublished
 // values or in-flight claims. Every swap is destructive, even on a
 // never-used cell. Collect the values to witness individual Drop inputs.
-include!("box_board.rs");
+include!("box_retire.rs");
 
 verus! {
 spec fn expected<T>(b:&Board<T>,id:u8)->Option<T> {
@@ -10,10 +10,10 @@ spec fn expected<T>(b:&Board<T>,id:u8)->Option<T> {
     } else {None}
 }
 
-spec fn final_swap<T>(b:&Board<T>,id:u8,p:*mut T,t:Rmw<*mut T>)->bool {
+spec fn destructive<T>(b:&Board<T>,id:u8,t:Rmw<*mut T>)->bool {
     &&& id<7 && pooled(b.ledger.auth@[id])
     &&& valid(t) && t.order==exchange() && t.before.loc()==b.layout.slots[id]
-    &&& t.previous==p && t.next==ptr_null_mut::<T>()
+    &&& t.next==ptr_null_mut::<T>()
     &&& if b.cells.dom().contains(id) {
         t.before==b.cells[id].last.after && t.start.contains(b.cells[id].last.end)
     } else {
@@ -21,9 +21,13 @@ spec fn final_swap<T>(b:&Board<T>,id:u8,p:*mut T,t:Rmw<*mut T>)->bool {
     }
 }
 
+spec fn final_swap<T>(b:&Board<T>,id:u8,p:*mut T,t:Rmw<*mut T>)->bool {
+    destructive(b,id,t) && t.previous==p
+}
+
 proof fn classify<T>(b:&Board<T>,id:u8,p:*mut T,t:Rmw<*mut T>)
-    requires ready(b),final_swap(b,id,p,t),
-    ensures (p.addr()!=0)==expected(b,id).is_some(),
+    requires ready(b),destructive(b,id,t),p==t.previous,
+    ensures p==current(b,id),(p.addr()!=0)==expected(b,id).is_some(),
         (p.addr()!=0)==(b.ledger.auth@[id]==Phase::Published),
         p.addr()!=0 ==> b.cells.dom().contains(id) && b.cells[id].value.is_some()
             && occupied(&b.cells[id].value.unwrap()) && adjacent(b.cells[id].value.unwrap().put,t),
@@ -38,10 +42,14 @@ proof fn classify<T>(b:&Board<T>,id:u8,p:*mut T,t:Rmw<*mut T>)
     }
 }
 
+spec fn matches_raw<T>(b:&Board<T>,raw:[*mut T;7],swaps:Map<u8,Rmw<*mut T>>)->bool {
+    forall|id:u8|id<7 ==> #[trigger] swaps.dom().contains(id)
+        && final_swap(b,id,raw@[id as int],swaps[id])
+}
+
 fn teardown<T>(raw:[*mut T;7],Tracked(b):Tracked<Board<T>>,Ghost(swaps):Ghost<Map<u8,Rmw<*mut T>>>)
     ->(out:Vec<Option<T>>)
-    requires ready(&b),forall|id:u8|id<7 ==> #[trigger] swaps.dom().contains(id)
-        && final_swap(&b,id,raw@[id as int],swaps[id]),
+    requires ready(&b),matches_raw(&b,raw,swaps),
     ensures out.len()==7,forall|i:int|0<=i<7 ==> #[trigger] out@[i]==expected(&b,i as u8),
         forall|id:u8|id<7 && expected(&b,id).is_some() ==>
             (#[trigger] swaps[id]).end.contains(b.cells[id].value.unwrap().initialized),
@@ -53,8 +61,7 @@ fn teardown<T>(raw:[*mut T;7],Tracked(b):Tracked<Board<T>>,Ghost(swaps):Ghost<Ma
     let mut i=0usize;
     while i<7
         invariant i<=7,out.len()==i,ready(&board),
-            forall|id:u8|id<7 ==> #[trigger] swaps.dom().contains(id)
-                && final_swap(&board,id,raw@[id as int],swaps[id]),
+            matches_raw(&board,raw,swaps),
             forall|id:u8|i<=id<7 && #[trigger] board.cells.dom().contains(id)
                 ==> cells.dom().contains(id) && cells[id]==board.cells[id],
             forall|id:u8|id<i && expected(&board,id).is_some() ==>

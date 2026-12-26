@@ -20,17 +20,30 @@ spec fn mirrors<T>(q:&Physical<T>,p:Pointers<T>,b:&Board<T>)->bool {
     q.cells.len()==7 && forall|k:u8|k<7 ==> #[trigger] points(q,p,b,k)
 }
 
-fn pointers<T>(Tracked(s):Tracked<&Machine<T>>)->(out:(Physical<T>,Tracked<Pointers<T>>))
-    requires live(s),s.b.cells.dom().is_empty(),
-    ensures mirrors(&out.0,out.1@,&s.b),
+spec fn blank<T>(cells:Seq<PCell<*mut T>>,p:Pointers<T>,id:u8)->bool {
+    p.dom().contains(id) && p[id].id()==cells[id as int].id() && *p[id].value()==ptr_null_mut::<T>()
+}
+spec fn clear_prefix<T>(cells:Seq<PCell<*mut T>>,p:Pointers<T>)->bool {
+    forall|i:u8|i<cells.len() ==> #[trigger] blank(cells,p,i)
+}
+
+proof fn add_cell<T>(cells:Seq<PCell<*mut T>>,p:Pointers<T>,id:u8,c:PCell<*mut T>,r:PermissionPtr<T>)
+    requires clear_prefix(cells,p),cells.len()==id,r.id()==c.id(),*r.value()==ptr_null_mut::<T>(),
+    ensures clear_prefix(cells.push(c),p.insert(id,r)),
+{
+    assert forall|i:u8| i<cells.push(c).len() implies #[trigger] blank(cells.push(c),p.insert(id,r),i) by {
+        if i!=id {assert(blank(cells,p,i));}
+    }
+}
+
+fn pointers<T>()->(out:(Physical<T>,Tracked<Pointers<T>>))
+    ensures out.0.cells.len()==7,clear_prefix(out.0.cells@,out.1@),
 {
     let mut cells=Vec::<PCell<*mut T>>::new();
     let tracked mut tokens=Map::<u8,PermissionPtr<T>>::tracked_empty();
     while cells.len()<7
         invariant cells.len()<=7,
-            forall|i:u8| i<cells.len() ==> #[trigger] tokens.dom().contains(i)
-                && tokens[i].id()==cells[i as int].id()
-                && *tokens[i].value()==ptr_null_mut::<T>(),
+            clear_prefix(cells@,tokens),
         decreases 7-cells.len(),
     {
         let ghost prior=tokens;
@@ -39,27 +52,12 @@ fn pointers<T>(Tracked(s):Tracked<&Machine<T>>)->(out:(Physical<T>,Tracked<Point
         let (cell,Tracked(p))=PCell::new(core::ptr::null_mut::<T>());
         cells.push(cell);
         proof {
+            add_cell(old_cells,prior,id,cell,p);
             tokens.tracked_insert(id,p);
-            assert forall|i:u8| i<cells.len() implies #[trigger] tokens.dom().contains(i)
-                && tokens[i].id()==cells[i as int].id()
-                && *tokens[i].value()==ptr_null_mut::<T>() by {
-                if i!=id {
-                    assert(i<old_cells.len());
-                    assert(prior.dom().contains(i));
-                    assert(tokens[i]==prior[i]);
-                    assert(cells[i as int]==old_cells[i as int]);
-                } else {
-                    assert(tokens[id]==p);
-                    assert(cells[id as int]==cell);
-                }
-            }
+            assert(tokens==prior.insert(id,p));
         }
     }
     let q=Physical{cells};
-    assert forall|i:u8| i<7 implies #[trigger] points(&q,tokens,&s.b,i) by {
-        assert(tokens.dom().contains(i));
-        assert(!s.b.cells.dom().contains(i));
-    }
     (q,Tracked(tokens))
 }
 
