@@ -63,6 +63,9 @@ pub(crate) struct Tickets {
 }
 
 impl Tickets {
+    pub(crate) fn watermark(&self) -> Ticket {
+        self.next
+    }
     pub(crate) fn len(&self) -> usize {
         self.pending.len()
     }

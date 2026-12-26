@@ -7,6 +7,8 @@ pub use crate::primitives::{
     AtomicWaker, AutoResetEvent, Event, ManualResetEvent, Notify, OwnedPermit, Semaphore,
     VersionedEvent, WaitQueue,
 };
+mod initialization;
+pub use initialization::{Condvar, OnceCell, OnceLock};
 mod groups;
 pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
 mod locks;

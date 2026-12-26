@@ -711,3 +711,35 @@ registration storage and removal of redundant lock acquisitions need
 profiling before changing the verified registration path. The latch and
 worker costs have no matched external baseline here. Only the isolated
 performance workspace enables Tokio synchronization.
+
+## Once initialization and condition variables
+
+`sync::OnceCell` and its `sync::OnceLock` alias offer shared asynchronous
+initialization. Construction is constant and notification state is lazy.
+One FIFO permit serializes initializers. Callers recheck after acquiring
+it. Failure, unwinding or cancellation releases the turn without publishing.
+`wait` observes publication without participating in initialization.
+Recursive initialization of the same cell can deadlock. Exclusive
+`take` also resets the notification state. The standard library OnceLock
+stores the published value and the lazily created coordination state.
+Only the waiting and initialization protocol is native.
+
+`sync::Condvar` registers a ticket before releasing its Mutex guard.
+A selected wait retains its cancellation right until it has reacquired
+the same mutex. Dropping during reacquisition forwards a selected single
+notification. Broadcast records the next unused ticket and detaches the
+batch. Cancellation of an earlier ticket cannot wake a post-broadcast
+arrival. Notifications do not buffer. Check the predicate with
+`wait_while` because a competing caller may change it before reacquisition.
+
+The [initialization client](../crates/ritsu/proofs/initialization.rs)
+checks gate recheck after success or abandonment using the executable
+semaphore cuts, as well as condition cancellation and generation
+isolation (43 items including imports). Ignoring the broadcast boundary
+fails the redirection contract. [Loom](../crates/ritsu/loom/tests/initialization.rs)
+checks a locked publication model and the actual map operations.
+[Public tests](../crates/ritsu/tests/initialization.rs) also run under
+Miri. They cover panic, cancellation, contention across drivers, predicate
+loops and notification forwarding. The proof assumes standard library
+storage, serialization and fair delivery. No bounded time guarantee or
+independent performance result follows from the checks.

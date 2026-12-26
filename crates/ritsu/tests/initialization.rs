@@ -1,0 +1,137 @@
+use ritsu::{
+    sync::{Condvar, Mutex, OnceCell, OnceLock},
+    LocalExecutor,
+};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Waker},
+};
+
+fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn cancelled_initializer_returns_the_turn_and_publication_survives_refill() {
+    let mut cell = OnceCell::new();
+    {
+        let mut observer = std::pin::pin!(cell.wait());
+        assert!(poll(observer.as_mut()).is_pending());
+        let mut contender = std::pin::pin!(cell.get_or_init(|| async { 42 }));
+        {
+            let mut first = std::pin::pin!(cell.get_or_init(std::future::pending));
+            assert!(poll(first.as_mut()).is_pending());
+            assert!(poll(contender.as_mut()).is_pending());
+        }
+        assert_eq!(poll(contender.as_mut()), Poll::Ready(&42));
+        assert_eq!(poll(observer.as_mut()), Poll::Ready(&42));
+        assert_eq!(poll(std::pin::pin!(cell.set(10))), Poll::Ready(Err(10)));
+    }
+    assert_eq!(cell.take(), Some(42));
+    assert!(poll(std::pin::pin!(cell.wait())).is_pending());
+    assert_eq!(poll(std::pin::pin!(cell.set(8))), Poll::Ready(Ok(())));
+    *cell.get_mut().unwrap() += 1;
+    assert_eq!(cell.into_inner(), Some(9));
+}
+
+#[test]
+fn failure_and_panic_do_not_initialize() {
+    let cell = OnceLock::<usize>::new();
+    let ex = LocalExecutor::new();
+    assert_eq!(
+        ex.run_until(cell.get_or_try_init(|| async { Err("retry") })),
+        Err("retry")
+    );
+    let result = std::panic::catch_unwind(|| {
+        let _ = poll(std::pin::pin!(
+            cell.get_or_init(|| async { panic!("test unwind") })
+        ));
+    });
+    assert!(result.is_err());
+    assert!(cell.get().is_none());
+    assert_eq!(*ex.run_until(cell.get_or_init(|| async { 5 })), 5);
+    assert_eq!(
+        *ex.run_until(cell.get_or_init(|| async { panic!("duplicate") })),
+        5
+    );
+}
+
+#[test]
+fn a_single_initializer_wins_on_independent_drivers() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cell = Arc::new(OnceCell::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let cell = cell.clone();
+            let calls = calls.clone();
+            scope.spawn(move || {
+                let value = LocalExecutor::new().run_until(cell.get_or_init(|| async {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    ritsu::coop::yield_now().await;
+                    10usize
+                }));
+                assert_eq!(*value, 10);
+            });
+        }
+    });
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn cancellation_during_reacquire_forwards_a_single_wake() {
+    let lock = Mutex::new(1);
+    let cv = Condvar::new();
+    assert!(!cv.notify_one());
+    let mut first = Box::pin(cv.wait(lock.try_lock().unwrap()));
+    assert!(poll(first.as_mut()).is_pending());
+    let mut second = std::pin::pin!(cv.wait(lock.try_lock().unwrap()));
+    assert!(poll(second.as_mut()).is_pending());
+    let mut held = lock.try_lock().unwrap();
+    *held = 42;
+    assert!(cv.notify_one());
+    assert!(poll(first.as_mut()).is_pending());
+    drop(first);
+    assert!(poll(second.as_mut()).is_pending());
+    drop(held);
+    let Poll::Ready(guard) = poll(second.as_mut()) else {
+        panic!()
+    };
+    assert_eq!(*guard, 42);
+    assert!(!cv.notify_one());
+}
+
+#[test]
+fn cancelling_a_broadcast_recipient_cannot_release_a_future_waiter() {
+    let lock = Mutex::new(0);
+    let cv = Condvar::new();
+    let mut old = Box::pin(cv.wait(lock.try_lock().unwrap()));
+    assert!(poll(old.as_mut()).is_pending());
+    assert_eq!(cv.notify_all(), 1);
+    let mut new = std::pin::pin!(cv.wait(lock.try_lock().unwrap()));
+    assert!(poll(new.as_mut()).is_pending());
+    drop(old);
+    assert!(poll(new.as_mut()).is_pending());
+    assert_eq!(cv.notify_all(), 1);
+    assert!(poll(new.as_mut()).is_ready());
+}
+
+#[test]
+fn repeated_notifications_recheck_the_predicate() {
+    let lock = Mutex::new(0usize);
+    let cv = Condvar::new();
+    let mut result = std::pin::pin!(cv.wait_while(lock.try_lock().unwrap(), |value| *value < 2));
+    for n in 1..=2 {
+        assert!(poll(result.as_mut()).is_pending());
+        *lock.try_lock().unwrap() = n;
+        assert!(cv.notify_one());
+    }
+    let Poll::Ready(value) = poll(result.as_mut()) else {
+        panic!()
+    };
+    assert_eq!(*value, 2);
+}

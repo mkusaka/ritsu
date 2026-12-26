@@ -129,6 +129,11 @@ pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
     value: Option<T>,
 }
+impl<'a, T> MutexGuard<'a, T> {
+    pub(super) fn source(&self) -> &'a Mutex<T> {
+        self.lock
+    }
+}
 impl<T> Deref for MutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
