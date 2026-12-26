@@ -2,11 +2,12 @@
 use super::readiness::{
     detach, directions, is_stop, lookup, may_stop, next_token, publish, Interest,
 };
+use super::worker::{Home, Watch};
 use rustix::{
     buffer::spare_capacity,
     event::{
         epoll::{self, EventFlags as Flags},
-        poll, PollFd, PollFlags, Timespec,
+        eventfd, poll, EventfdFlags, PollFd, PollFlags, Timespec,
     },
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
     io::Errno,
@@ -17,11 +18,15 @@ use std::{
     io,
     net::{SocketAddr, TcpListener, TcpStream},
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::{SocketAddr as LocalAddr, UnixListener, UnixStream},
     },
     path::Path,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
+    time::Duration,
 };
 
 #[derive(Default)]
@@ -29,10 +34,17 @@ struct Table {
     high: u64,
     live: HashMap<u64, Weak<Interest>>,
 }
-struct Reactor {
+pub(super) type Events = Vec<epoll::Event>;
+/// The token of a registration.
+pub(super) type Key = u64;
+pub(super) struct Reactor {
     epoll: OwnedFd,
     table: Mutex<Table>,
     failure: OnceLock<Errno>,
+    // Only created for drivers and shutdown. Never read. See `interrupt`.
+    signal: OnceLock<OwnedFd>,
+    stopping: AtomicBool,
+    pub(super) watch: Watch,
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -44,8 +56,7 @@ static REACTOR: Mutex<Option<Running>> = Mutex::new(None);
 /// concurrent registration can start a successor before this returns.
 /// Returns false if it is busy, absent or called from the driver itself.
 pub fn shutdown_idle_reactor() -> io::Result<bool> {
-    use rustix::event::{eventfd, EventfdFlags};
-    let (running, signal) = {
+    let running = {
         let mut shared = REACTOR.lock().unwrap();
         let Some(current) = shared.as_ref() else {
             return Ok(false);
@@ -60,27 +71,18 @@ pub fn shutdown_idle_reactor() -> io::Result<bool> {
         ) {
             return Ok(false);
         }
-        // Token zero is reserved. This one-off eventfd imposes no cost
-        // on active reactors. Keep it open until the worker has exited.
-        let signal = eventfd(1, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-        epoll::add(
-            &reactor.epoll,
-            &signal,
-            epoll::EventData::new_u64(0),
-            Flags::IN,
-        )?;
-        (shared.take().unwrap(), signal)
+        reactor.stop()?;
+        shared.take().unwrap()
     };
     running
         .worker
         .join()
         .map_err(|_| io::Error::other("epoll worker panicked"))?;
-    drop(signal);
     Ok(true)
 }
 
 impl Reactor {
-    fn get() -> io::Result<Arc<Self>> {
+    pub(super) fn get() -> io::Result<Arc<Self>> {
         let mut shared = REACTOR.lock().unwrap();
         if let Some(Running { reactor, .. }) = shared.as_ref() {
             if reactor.failure.get().is_none() {
@@ -98,14 +100,57 @@ impl Reactor {
         });
         Ok(reactor)
     }
-    fn create() -> io::Result<Arc<Self>> {
+    pub(super) fn create() -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             epoll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
             table: Mutex::default(),
             failure: OnceLock::new(),
+            signal: OnceLock::new(),
+            stopping: AtomicBool::new(false),
+            watch: Watch::default(),
         }))
     }
-    fn fail(&self, error: Errno) {
+    pub(super) fn stop(&self) -> io::Result<()> {
+        self.enable_interrupt()?;
+        self.stopping.store(true, Ordering::Release);
+        self.interrupt();
+        Ok(())
+    }
+    pub(super) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+    /// Install the eventfd behind `interrupt`. Safe to repeat. Token zero is
+    /// reserved for it.
+    pub(super) fn enable_interrupt(&self) -> io::Result<()> {
+        if self.signal.get().is_none() {
+            let signal = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+            let data = epoll::EventData::new_u64(0);
+            epoll::add(&self.epoll, &signal, data, Flags::IN | Flags::ET)?;
+            // Closing a second one after a race also removes it from epoll.
+            let _ = self.signal.set(signal);
+        }
+        Ok(())
+    }
+    /// Make one wait return, now or in the future. Every write is a new edge,
+    /// so nobody has to read the counter.
+    pub(super) fn interrupt(&self) {
+        let signal = self.signal.get().expect("interrupt not installed");
+        loop {
+            match rustix::io::write(signal, &1u64.to_ne_bytes()) {
+                Ok(_) => return,
+                Err(Errno::INTR) => (),
+                // The counter is full after 2^64 writes. Reset it.
+                Err(Errno::AGAIN) => {
+                    let _ = rustix::io::read(signal, &mut [0; 8]);
+                }
+                Err(error) => panic!("cannot signal an eventfd: {error}"),
+            }
+        }
+    }
+    pub(super) fn failed(&self) -> bool {
+        self.failure.get().is_some()
+    }
+    pub(super) fn fail(&self, error: Errno) {
         let live = {
             let mut table = self.table.lock().unwrap();
             // Commit terminal failure under the same lock as registration.
@@ -115,28 +160,40 @@ impl Reactor {
             std::mem::take(&mut table.live)
         };
         for interest in live.into_values().filter_map(|entry| entry.upgrade()) {
-            interest.readers.notify_guarded();
-            interest.writers.notify_guarded();
+            interest.fail(error);
         }
     }
-    fn run(&self) {
-        let mut events = Vec::with_capacity(256);
-        loop {
-            match epoll::wait(&self.epoll, spare_capacity(&mut events), None) {
-                Ok(_) => (),
-                Err(Errno::INTR) => continue,
-                Err(e) => return self.fail(e),
-            }
-            if !self.dispatch(&mut events) {
-                return;
-            }
+    /// Everything registered at one moment.
+    pub(super) fn interests(&self) -> Vec<Arc<Interest>> {
+        let table = self.table.lock().unwrap();
+        table.live.values().filter_map(Weak::upgrade).collect()
+    }
+    /// Replace the contents of the buffer. A signal ends the wait early.
+    pub(super) fn wait(
+        &self,
+        events: &mut Events,
+        limit: Option<Duration>,
+    ) -> rustix::io::Result<()> {
+        events.clear();
+        // Whole milliseconds, so that old kernels need no newer system call.
+        // The caller's limits are short and never need to be exact.
+        let limit = limit.map(|limit| Timespec {
+            tv_sec: limit.as_secs() as _,
+            tv_nsec: (limit.subsec_nanos().div_ceil(1_000_000).min(999) * 1_000_000) as _,
+        });
+        match epoll::wait(&self.epoll, spare_capacity(events), limit.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(error) => Err(error),
         }
     }
-    fn dispatch(&self, events: &mut Vec<epoll::Event>) -> bool {
+    /// Notify the waits. Returns true if there was an interrupt.
+    pub(super) fn dispatch(&self, events: &mut Events) -> bool {
+        let mut interrupted = false;
         for event in events.drain(..) {
             let id = event.data.u64();
             if is_stop(id) {
-                return false;
+                interrupted = true;
+                continue;
             }
             let Some(interest) =
                 lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
@@ -156,7 +213,32 @@ impl Reactor {
                 interest.writers.notify_guarded();
             }
         }
-        true
+        interrupted
+    }
+
+    /// Takes a borrowed descriptor, so that a user's as_fd runs before this
+    /// locks the table.
+    pub(super) fn insert(&self, fd: BorrowedFd<'_>, interest: &Arc<Interest>) -> io::Result<Key> {
+        let mut table = self.table.lock().unwrap();
+        if let Some(error) = self.failure.get() {
+            return Err((*error).into());
+        }
+        let token =
+            next_token(table.high).ok_or_else(|| io::Error::other("epoll token exhaustion"))?;
+        table.high = token;
+        epoll::add(
+            &self.epoll,
+            fd,
+            epoll::EventData::new_u64(token),
+            Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
+        )?;
+        publish(&mut table.live, token, Arc::downgrade(interest));
+        Ok(token)
+    }
+
+    pub(super) fn remove(&self, fd: BorrowedFd<'_>, token: Key) {
+        detach(&mut self.table.lock().unwrap().live, token);
+        let _ = epoll::delete(&self.epoll, fd);
     }
 }
 
@@ -168,8 +250,7 @@ mod parked;
 pub struct Async<T: AsFd> {
     // Present until into_inner or drop takes it.
     fd: Option<T>,
-    reactor: Arc<Reactor>,
-    token: u64,
+    home: Home,
     interest: Arc<Interest>,
 }
 impl<T: AsFd> Drop for Async<T> {
@@ -185,40 +266,28 @@ impl<T: AsFd> Async<T> {
         if !flags.contains(OFlags::NONBLOCK) {
             fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
         }
-        Self::register(fd, Reactor::get()?)
-    }
-    fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
-        // User code. It may use the reactor, so call it before locking.
-        let descriptor = fd.as_fd();
-        let token = {
-            let mut table = reactor.table.lock().unwrap();
-            if let Some(error) = reactor.failure.get() {
-                return Err((*error).into());
-            }
-            let token =
-                next_token(table.high).ok_or_else(|| io::Error::other("epoll token exhaustion"))?;
-            table.high = token;
-            epoll::add(
-                &reactor.epoll,
-                descriptor,
-                epoll::EventData::new_u64(token),
-                Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
-            )?;
-            publish(&mut table.live, token, Arc::downgrade(&interest));
-            token
-        };
+        let home = Home::nearest(fd.as_fd(), &interest)?;
         Ok(Self {
             fd: Some(fd),
-            reactor,
-            token,
+            home,
             interest,
         })
     }
+    #[cfg(test)]
+    fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
+        let interest = Arc::new(Interest::default());
+        let key = reactor.insert(fd.as_fd(), &interest)?;
+        Ok(Self {
+            fd: Some(fd),
+            home: Home::fixed(reactor, key),
+            interest,
+        })
+    }
+
     fn deregister(&mut self) -> Option<T> {
         let fd = self.fd.take()?;
-        detach(&mut self.reactor.table.lock().unwrap().live, self.token);
-        let _ = epoll::delete(&self.reactor.epoll, &fd);
+        self.home.remove(fd.as_fd());
         Some(fd)
     }
 
@@ -237,8 +306,12 @@ impl<T: AsFd> Async<T> {
         &self.interest
     }
 
-    pub(super) fn failure(&self) -> &OnceLock<Errno> {
-        &self.reactor.failure
+    pub(super) fn shared_interest(&self) -> &Arc<Interest> {
+        &self.interest
+    }
+
+    pub(super) fn home(&self) -> &Home {
+        &self.home
     }
 }
 /// A nonblocking socket that is closed on exec.

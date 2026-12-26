@@ -1,6 +1,10 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
 use crate::blocking::isolated;
+use crate::io::{
+    worker::{attend, Driver, Parker, Poller},
+    IoDriver,
+};
 use crate::state::{
     apply, join, receipt::registration_plan, remote::withdraw, retire, Effect, Event, State,
 };
@@ -54,6 +58,8 @@ struct Queue {
     ready: Mutex<Ready>,
     available: Condvar,
     announced: AtomicBool,
+    // Set if the owner sleeps in its own readiness queue.
+    parker: Option<Arc<Parker>>,
     #[cfg(all(test, target_os = "linux"))]
     interrupt: Option<Waker>,
 }
@@ -86,6 +92,9 @@ impl Queue {
             root.wake_by_ref();
             return;
         }
+        if let Some(parker) = &self.parker {
+            return parker.unpark();
+        }
         self.available.notify_one();
     }
 
@@ -95,7 +104,7 @@ impl Queue {
         }
     }
 
-    fn wait(&self, budget: u16, misses: &mut u16) -> Dispatch {
+    fn wait(&self, budget: u16, misses: &mut u16, mut poller: Option<&mut Poller>) -> Dispatch {
         let mut checked = false;
         let mut ready = self.ready.lock().unwrap();
         loop {
@@ -132,7 +141,16 @@ impl Queue {
                         }
                     }
                     ready.mode = OwnerWait::Parked;
-                    ready = self.available.wait(ready).unwrap();
+                    ready = match poller.as_deref_mut() {
+                        // A publisher that sees Parked from here on leaves
+                        // a notification, which ends or prevents the sleep.
+                        Some(poller) => {
+                            drop(ready);
+                            poller.park();
+                            self.ready.lock().unwrap()
+                        }
+                        None => self.available.wait(ready).unwrap(),
+                    };
                     ready.mode = OwnerWait::Running;
                 }
             }
@@ -424,12 +442,43 @@ pub struct LocalExecutor {
     jobs: RefCell<Registry>,
     recycler: Rc<Recycler>,
     driving: Cell<bool>,
+    poller: Option<RefCell<Poller>>,
 }
 
 impl LocalExecutor {
     /// Create an empty executor on the current thread.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty executor that waits for sockets as selected.
+    ///
+    /// With [`IoDriver::Worker`], [`Self::run_until`] waits for the sockets
+    /// of its tasks itself. [`Self::tick`] alone does not, so sockets used
+    /// there stay with the reactor thread. If the setup fails, the executor
+    /// uses the reactor thread. See [`Self::polls_io`].
+    pub fn with_io_driver(driver: IoDriver) -> Self {
+        Self::with_driver(match driver {
+            IoDriver::Worker => Driver::new().ok(),
+            IoDriver::ReactorThread => None,
+        })
+    }
+
+    pub(crate) fn with_driver(driver: Option<Driver>) -> Self {
+        let poller = driver.map(Poller::new);
+        Self {
+            queue: Arc::new(Queue {
+                parker: poller.as_ref().map(|p| p.parker().clone()),
+                ..Queue::default()
+            }),
+            poller: poller.map(RefCell::new),
+            ..Self::default()
+        }
+    }
+
+    /// Whether [`Self::run_until`] waits for sockets on the calling thread.
+    pub fn polls_io(&self) -> bool {
+        self.poller.is_some()
     }
 
     // The private Linux fixture only drives this queue via tick().
@@ -553,12 +602,18 @@ impl LocalExecutor {
             }
         }
         let _reset = Reset(&self.driving);
+        let mut poller = self.poller.as_ref().map(RefCell::borrow_mut);
+        // Released after the root future, also on unwind.
+        let _attending = attend(poller.as_deref());
         let waker = Waker::from(self.queue.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            match self.queue.wait(budget, &mut misses) {
+            if let Some(poller) = &mut poller {
+                poller.turn();
+            }
+            match self.queue.wait(budget, &mut misses, poller.as_deref_mut()) {
                 Dispatch::Task(signal) => self.dispatch(signal),
                 Dispatch::Root => {
                     if let Poll::Ready(value) =

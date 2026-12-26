@@ -53,6 +53,16 @@ impl Direction {
 pub(super) struct Interest {
     pub(super) readers: Direction,
     pub(super) writers: Direction,
+    // Set before the last notification when the driver has failed.
+    pub(super) failure: OnceLock<Errno>,
+}
+
+impl Interest {
+    pub(super) fn fail(&self, error: Errno) {
+        let _ = self.failure.set(error);
+        self.readers.notify_guarded();
+        self.writers.notify_guarded();
+    }
 }
 
 /// One operation on a registered descriptor.
@@ -156,7 +166,25 @@ impl<T: AsFd> Async<T> {
         Attempt {
             fd: self.get_ref(),
             source,
-            failure: self.failure(),
+            failure: &self.interest().failure,
+        }
+    }
+
+    // The retry loop subscribes after the first attempt that would block and
+    // then tries again. Check the home in between, on every later attempt. A
+    // subscription kept from an earlier poll needs the check at once.
+    fn at_home<'a, R>(
+        &'a self,
+        mut subscribed: bool,
+        mut op: impl FnMut(&T) -> io::Result<R> + 'a,
+    ) -> impl FnMut(&T) -> io::Result<R> + 'a {
+        let home = self.home();
+        let interest = self.shared_interest();
+        move |fd| {
+            if std::mem::replace(&mut subscribed, true) {
+                home.settle(fd.as_fd(), interest)?;
+            }
+            op(fd)
         }
     }
 
@@ -164,11 +192,13 @@ impl<T: AsFd> Async<T> {
     /// Interrupted calls are retried. Cancellation removes the wait. The
     /// operation never runs while suspended, so no completed result is lost.
     pub async fn read_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        let op = self.at_home(false, op);
         self.attempt(&self.interest().readers).run(op).await
     }
 
     /// Like [read_with](Self::read_with), waiting for write readiness.
     pub async fn write_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        let op = self.at_home(false, op);
         self.attempt(&self.interest().writers).run(op).await
     }
 
@@ -183,6 +213,7 @@ impl<T: AsFd> Async<T> {
         cx: &mut Context<'_>,
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
+        let op = self.at_home(state.read.is_some(), op);
         self.attempt(&self.interest().readers)
             .poll(&mut state.read, cx, op)
     }
@@ -194,6 +225,7 @@ impl<T: AsFd> Async<T> {
         cx: &mut Context<'_>,
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
+        let op = self.at_home(state.write.is_some(), op);
         self.attempt(&self.interest().writers)
             .poll(&mut state.write, cx, op)
     }

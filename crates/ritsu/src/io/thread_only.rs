@@ -1,0 +1,40 @@
+//! Targets without a native queue always use the reactor thread.
+use std::{io, sync::Arc};
+
+pub(crate) enum Driver {}
+impl Driver {
+    pub(crate) fn new() -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub(crate) fn parker(&self) -> &Arc<Parker> {
+        match *self {}
+    }
+}
+
+pub(crate) enum Parker {}
+impl Parker {
+    pub(crate) fn unpark(&self) {
+        match *self {}
+    }
+}
+
+pub(crate) enum Poller {}
+impl Poller {
+    pub(crate) fn new(driver: Driver) -> Self {
+        match driver {}
+    }
+    pub(crate) fn parker(&self) -> &Arc<Parker> {
+        match *self {}
+    }
+    pub(crate) fn park(&mut self) {
+        match *self {}
+    }
+    pub(crate) fn turn(&mut self) {
+        match *self {}
+    }
+}
+
+pub(crate) struct Attending;
+pub(crate) fn attend(_: Option<&Poller>) -> Attending {
+    Attending
+}

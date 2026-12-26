@@ -2,16 +2,17 @@
 //! lane. A claimed bit remains unavailable through task retirement.
 use super::{
     reply::{Handle, Observer},
+    sleeper::{Sleeper, Unparker},
     Inline, SpawnError, SpawnErrorKind, Vacancy,
 };
-use crate::ticket_executor::TicketExecutor;
+use crate::{io::worker::Driver, ticket_executor::TicketExecutor};
 use std::{
     future::Future,
     sync::{
         atomic::{fence, AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
-    thread::{self, Thread},
+    thread,
 };
 use verus_memory::{AtomicSlot, IndexQueue};
 
@@ -91,7 +92,7 @@ pub(super) struct Inbox {
     slots: Slots,
     capacity: usize,
     wake_limit: usize,
-    owner: OnceLock<Thread>,
+    owner: OnceLock<Unparker>,
     hint: AtomicUsize,
     published: AtomicBool,
     // Refuse new jobs. The worker keeps serving those it has.
@@ -133,8 +134,8 @@ impl Inbox {
             idle: Idle::default(),
         }
     }
-    pub(super) fn bind(&self, thread: Thread) {
-        self.owner.set(thread).expect("one owner per inbox");
+    pub(super) fn bind(&self, owner: Unparker) {
+        assert!(self.owner.set(owner).is_ok(), "one owner per inbox");
     }
     fn signal(&self, thief: bool) -> bool {
         if self.idle.should_signal(thief) {
@@ -323,9 +324,10 @@ impl Drop for Owner<'_> {
     }
 }
 
-pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
+pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize, driver: Option<Driver>) {
     let owner = Owner(&pool[id]);
-    let mut executor = TicketExecutor::with_capacity(capacity);
+    let mut sleeper = Sleeper::new(driver);
+    let mut executor = TicketExecutor::woken_by(capacity, sleeper.unparker());
     let mut lane = 0;
     let mut victim = ((id + 1) % pool.len(), 0);
     let mut armed = false;
@@ -381,13 +383,16 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
             // steal. That path leaves a token, so this returns and rescans.
             // Otherwise no user code ran since the failed tick, and a racing
             // ready ticket left its own token.
-            thread::park();
+            // The token of a driver is private. No callback can consume it,
+            // so there a signal is still pending without the restoration.
+            sleeper.park();
             owner.0.idle.leave();
             armed = false;
             turns = 0;
             warm = false;
             continue;
         }
+        sleeper.pass();
         if executor.try_tick() {
             turns = next_turn(turns);
             warm |= turns == 0;
@@ -487,7 +492,7 @@ mod tests {
             let copies = vec![late.clone(); 7];
             assert_eq!(old_storage.storage_count(), embedded * 8);
             let retained = current.storage_count();
-            std::thread::scope(|scope| {
+            thread::scope(|scope| {
                 scope.spawn(move || {
                     for old in copies {
                         old.wake();

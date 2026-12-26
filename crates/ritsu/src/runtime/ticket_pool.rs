@@ -1,14 +1,15 @@
 //! Admission runs on the same thread as the ticket executor. The thread
 //! park token doubles as a notification for published tickets and rescans.
+// The included handshake calls the type it unparks Thread.
+use super::sleeper::{Sleeper, Unparker as Thread};
 use super::{dispatch, Dispatch, Owner, Spawner};
-use crate::ticket_executor::TicketExecutor;
+use crate::{io::worker::Driver, ticket_executor::TicketExecutor};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     task::{Wake, Waker},
-    thread::{self, Thread},
 };
 
 include!("rescan.rs");
@@ -23,11 +24,12 @@ impl Wake for Rescan {
     }
 }
 
-pub(super) fn drive(owner: Owner, id: usize, pool: Spawner) {
-    let mut executor = TicketExecutor::with_capacity(pool.capacity);
+pub(super) fn drive(owner: Owner, id: usize, pool: Spawner, driver: Option<Driver>) {
+    let mut sleeper = Sleeper::new(driver);
+    let mut executor = TicketExecutor::woken_by(pool.capacity, sleeper.unparker());
     let signal = Arc::new(Rescan {
         requested: AtomicBool::new(false),
-        owner: thread::current(),
+        owner: sleeper.unparker(),
     });
     let waiter = Waker::from(signal.clone());
     let mut rescan = true;
@@ -49,6 +51,7 @@ pub(super) fn drive(owner: Owner, id: usize, pool: Spawner) {
                 }
             }
         }
+        sleeper.pass();
         let saturated = executor.available() == 0;
         if executor.try_tick() {
             // A reservation can be released while the physical slot is
@@ -59,7 +62,7 @@ pub(super) fn drive(owner: Owner, id: usize, pool: Spawner) {
         // No user code between the final checks and park. Both publishers
         // leave a park token if they race this transition.
         if !rescan {
-            thread::park();
+            sleeper.park();
         }
     }
 }

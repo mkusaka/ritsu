@@ -4,6 +4,7 @@
 use super::readiness::{
     directions, is_stop, lookup, may_stop, next_token, publish, reserve_fd, retire_filter, Interest,
 };
+use super::worker::{Home, Watch};
 use rustix::{
     buffer::{spare_capacity, Buffer},
     event::{
@@ -20,11 +21,14 @@ use std::{
     mem::MaybeUninit,
     net::{SocketAddr, TcpListener, TcpStream},
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::net::{SocketAddr as LocalAddr, UnixListener, UnixStream},
     },
     path::Path,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
     time::Duration,
 };
 
@@ -57,10 +61,15 @@ impl Table {
         }
     }
 }
-struct Reactor {
+pub(super) type Events = Vec<Event>;
+/// The token of a registration and the descriptor number it reserves.
+pub(super) type Key = (u64, RawFd);
+pub(super) struct Reactor {
     queue: OwnedFd,
     table: Mutex<Table>,
     failure: OnceLock<Errno>,
+    stopping: AtomicBool,
+    pub(super) watch: Watch,
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -137,7 +146,7 @@ pub fn shutdown_idle_reactor() -> io::Result<bool> {
 }
 
 impl Reactor {
-    fn get() -> io::Result<Arc<Self>> {
+    pub(super) fn get() -> io::Result<Arc<Self>> {
         let mut shared = REACTOR.lock().unwrap();
         if let Some(Running { reactor, .. }) = shared.as_ref() {
             if reactor.failure.get().is_none() {
@@ -155,38 +164,56 @@ impl Reactor {
         });
         Ok(reactor)
     }
-    fn create() -> io::Result<Arc<Self>> {
+    pub(super) fn create() -> io::Result<Arc<Self>> {
         let queue = kqueue::kqueue()?;
         fcntl_setfd(&queue, FdFlags::CLOEXEC)?;
         Ok(Arc::new(Self {
             queue,
             table: Mutex::default(),
             failure: OnceLock::new(),
+            stopping: AtomicBool::new(false),
+            watch: Watch::default(),
         }))
     }
-    /// Token zero is reserved for this user event.
-    fn stop(&self) -> io::Result<()> {
-        let event = |flags, action| {
-            let filter = Filter::User {
-                ident: 0,
-                flags: action,
-                user_flags: kqueue::UserDefinedFlags::new(0),
-            };
-            Event::new(filter, flags, token_data(0))
+    pub(super) fn stop(&self) -> io::Result<()> {
+        self.enable_interrupt()?;
+        self.stopping.store(true, Ordering::Release);
+        self.interrupt();
+        Ok(())
+    }
+    pub(super) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+    /// Install the user event behind `interrupt`. Safe to repeat. Token zero
+    /// is reserved for it.
+    pub(super) fn enable_interrupt(&self) -> io::Result<()> {
+        self.user_event(Flags::ADD | Flags::CLEAR, kqueue::UserFlags::NOINPUT)
+            .map_err(Into::into)
+    }
+    /// Make one wait return, now or in the future.
+    pub(super) fn interrupt(&self) {
+        self.user_event(Flags::empty(), kqueue::UserFlags::TRIGGER)
+            .expect("trigger an installed user event");
+    }
+    fn user_event(&self, flags: Flags, action: kqueue::UserFlags) -> rustix::io::Result<()> {
+        let filter = Filter::User {
+            ident: 0,
+            flags: action,
+            user_flags: kqueue::UserDefinedFlags::new(0),
         };
-        let changes = [
-            event(Flags::ADD | Flags::CLEAR, kqueue::UserFlags::NOINPUT),
-            event(Flags::empty(), kqueue::UserFlags::TRIGGER),
-        ];
+        let change = [Event::new(filter, flags, token_data(0))];
         let mut none: [Event; 0] = [];
         loop {
-            match kevent(&self.queue, &changes, &mut none, Some(Duration::ZERO)) {
+            match kevent(&self.queue, &change, &mut none, Some(Duration::ZERO)) {
                 Err(Errno::INTR) => continue,
-                result => return result.map(drop).map_err(Into::into),
+                result => return result.map(drop),
             }
         }
     }
-    fn fail(&self, error: Errno) {
+    pub(super) fn failed(&self) -> bool {
+        self.failure.get().is_some()
+    }
+    pub(super) fn fail(&self, error: Errno) {
         let live = {
             let mut table = self.table.lock().unwrap();
             // Commit terminal failure under the same lock as registration.
@@ -196,42 +223,115 @@ impl Reactor {
             std::mem::take(&mut table.live)
         };
         for interest in live.into_values().filter_map(|entry| entry.upgrade()) {
-            interest.readers.notify_guarded();
-            interest.writers.notify_guarded();
+            interest.fail(error);
         }
     }
-    fn run(&self) {
-        let mut events = Vec::with_capacity(256);
-        loop {
-            match kevent(&self.queue, &[], spare_capacity(&mut events), None) {
-                Ok(_) => (),
-                Err(Errno::INTR) => continue,
-                Err(e) => return self.fail(e),
+    /// Everything registered at one moment.
+    pub(super) fn interests(&self) -> Vec<Arc<Interest>> {
+        let table = self.table.lock().unwrap();
+        table.live.values().filter_map(Weak::upgrade).collect()
+    }
+    /// Replace the contents of the buffer. A signal ends the wait early.
+    pub(super) fn wait(
+        &self,
+        events: &mut Events,
+        limit: Option<Duration>,
+    ) -> rustix::io::Result<()> {
+        events.clear();
+        match kevent(&self.queue, &[], spare_capacity(events), limit) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+    /// Notify the waits. Returns true if there was an interrupt.
+    pub(super) fn dispatch(&self, events: &mut Events) -> bool {
+        let mut interrupted = false;
+        for event in events.drain(..) {
+            let id = event.udata().addr() as u64;
+            if is_stop(id) {
+                interrupted = true;
+                continue;
             }
-            for event in events.drain(..) {
-                let id = event.udata().addr() as u64;
-                if is_stop(id) {
-                    return;
-                }
-                let Some(interest) =
-                    lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
-                else {
-                    continue;
-                };
-                let filter = event.filter();
-                let (read, write) = directions(
-                    matches!(filter, Filter::Read(_)),
-                    matches!(filter, Filter::Write(_)),
-                    event.flags().intersects(Flags::EOF | Flags::ERROR),
-                );
-                if read {
-                    interest.readers.notify_guarded();
-                }
-                if write {
-                    interest.writers.notify_guarded();
-                }
+            let Some(interest) =
+                lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
+            else {
+                continue;
+            };
+            let filter = event.filter();
+            let (read, write) = directions(
+                matches!(filter, Filter::Read(_)),
+                matches!(filter, Filter::Write(_)),
+                event.flags().intersects(Flags::EOF | Flags::ERROR),
+            );
+            if read {
+                interest.readers.notify_guarded();
+            }
+            if write {
+                interest.writers.notify_guarded();
             }
         }
+        interrupted
+    }
+
+    pub(super) fn insert(&self, fd: BorrowedFd<'_>, interest: &Arc<Interest>) -> io::Result<Key> {
+        self.insert_with(fd.as_raw_fd(), interest, change)
+    }
+
+    fn insert_with(
+        &self,
+        raw: RawFd,
+        interest: &Arc<Interest>,
+        update: impl Fn(&OwnedFd, RawFd, Flags, u64) -> rustix::io::Result<[i64; 2]>,
+    ) -> io::Result<Key> {
+        let mut table = self.table.lock().unwrap();
+        if let Some(error) = self.failure.get() {
+            return Err((*error).into());
+        }
+        let token =
+            next_token(table.high).ok_or_else(|| io::Error::other("kqueue token exhaustion"))?;
+        table.evict_closed(&self.queue, raw);
+        if !reserve_fd(&mut table.descriptors, raw) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        table.high = token;
+        let result = update(&self.queue, raw, Flags::ADD | Flags::CLEAR, token)
+            .map_err(io::Error::from)
+            .and_then(|codes| {
+                // A pipe without a peer can report EPIPE immediately.
+                let broken = i64::from(Errno::PIPE.raw_os_error());
+                match codes.into_iter().find(|&e| e != 0 && e != broken) {
+                    Some(code) => Err(io::Error::from_raw_os_error(code as i32)),
+                    None => Ok(()),
+                }
+            });
+        if let Err(error) = result {
+            // Even a failed syscall can have applied one of the changes.
+            let Table {
+                live, descriptors, ..
+            } = &mut *table;
+            retire_filter(live, descriptors, token, raw, |_, _, key, fd| {
+                let _ = update(&self.queue, fd, Flags::DELETE, key);
+            });
+            return Err(error);
+        }
+        publish(&mut table.live, token, Arc::downgrade(interest));
+        table.owners.insert(raw, token);
+        Ok((token, raw))
+    }
+
+    pub(super) fn remove(&self, _: BorrowedFd<'_>, (token, raw): Key) {
+        // Keep the number reserved until its filters are gone.
+        let mut table = self.table.lock().unwrap();
+        if table.owners.get(&raw) != Some(&token) {
+            return; // evicted, and the number may have a new owner
+        }
+        table.owners.remove(&raw);
+        let Table {
+            live, descriptors, ..
+        } = &mut *table;
+        retire_filter(live, descriptors, token, raw, |_, _, key, raw| {
+            let _ = change(&self.queue, raw, Flags::DELETE, key);
+        });
     }
 }
 
@@ -242,9 +342,7 @@ impl Reactor {
 pub struct Async<T: AsFd> {
     // Present until into_inner or drop takes it.
     fd: Option<T>,
-    raw: RawFd,
-    reactor: Arc<Reactor>,
-    token: u64,
+    home: Home,
     interest: Arc<Interest>,
 }
 impl<T: AsFd> Drop for Async<T> {
@@ -257,77 +355,37 @@ impl<T: AsFd> Async<T> {
     /// change status flags through another alias of the open file.
     pub fn new(fd: T) -> io::Result<Self> {
         nonblocking(&fd)?;
-        Self::register(fd, Reactor::get()?)
+        let interest = Arc::new(Interest::default());
+        let home = Home::nearest(fd.as_fd(), &interest)?;
+        Ok(Self {
+            fd: Some(fd),
+            home,
+            interest,
+        })
     }
+    #[cfg(test)]
     fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
         Self::register_with(fd, reactor, change)
     }
 
+    #[cfg(test)]
     fn register_with(
         fd: T,
         reactor: Arc<Reactor>,
         update: impl Fn(&OwnedFd, RawFd, Flags, u64) -> rustix::io::Result<[i64; 2]>,
     ) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
-        let raw = fd.as_fd().as_raw_fd();
-        let token = {
-            let mut table = reactor.table.lock().unwrap();
-            if let Some(error) = reactor.failure.get() {
-                return Err((*error).into());
-            }
-            let token = next_token(table.high)
-                .ok_or_else(|| io::Error::other("kqueue token exhaustion"))?;
-            table.evict_closed(&reactor.queue, raw);
-            if !reserve_fd(&mut table.descriptors, raw) {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            table.high = token;
-            let result = update(&reactor.queue, raw, Flags::ADD | Flags::CLEAR, token)
-                .map_err(io::Error::from)
-                .and_then(|codes| {
-                    // A pipe without a peer can report EPIPE immediately.
-                    let broken = i64::from(Errno::PIPE.raw_os_error());
-                    match codes.into_iter().find(|&e| e != 0 && e != broken) {
-                        Some(code) => Err(io::Error::from_raw_os_error(code as i32)),
-                        None => Ok(()),
-                    }
-                });
-            if let Err(error) = result {
-                // Even a failed syscall can have applied one of the changes.
-                let Table {
-                    live, descriptors, ..
-                } = &mut *table;
-                retire_filter(live, descriptors, token, raw, |_, _, key, fd| {
-                    let _ = update(&reactor.queue, fd, Flags::DELETE, key);
-                });
-                return Err(error);
-            }
-            publish(&mut table.live, token, Arc::downgrade(&interest));
-            table.owners.insert(raw, token);
-            token
-        };
+        let key = reactor.insert_with(fd.as_fd().as_raw_fd(), &interest, update)?;
         Ok(Self {
             fd: Some(fd),
-            raw,
-            reactor,
-            token,
+            home: Home::fixed(reactor, key),
             interest,
         })
     }
+
     fn deregister(&mut self) -> Option<T> {
         let fd = self.fd.take()?;
-        // Keep the number reserved until its filters are gone.
-        let mut table = self.reactor.table.lock().unwrap();
-        if table.owners.get(&self.raw) != Some(&self.token) {
-            return Some(fd); // evicted, and the number may have a new owner
-        }
-        table.owners.remove(&self.raw);
-        let Table {
-            live, descriptors, ..
-        } = &mut *table;
-        retire_filter(live, descriptors, self.token, self.raw, |_, _, key, raw| {
-            let _ = change(&self.reactor.queue, raw, Flags::DELETE, key);
-        });
+        self.home.remove(fd.as_fd());
         Some(fd)
     }
 
@@ -346,8 +404,12 @@ impl<T: AsFd> Async<T> {
         &self.interest
     }
 
-    pub(super) fn failure(&self) -> &OnceLock<Errno> {
-        &self.reactor.failure
+    pub(super) fn shared_interest(&self) -> &Arc<Interest> {
+        &self.interest
+    }
+
+    pub(super) fn home(&self) -> &Home {
+        &self.home
     }
 }
 fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
@@ -481,7 +543,7 @@ mod tests {
             let spent = table.high;
             drop(table);
             let retry = Async::register(&a, reactor.clone()).unwrap();
-            assert!(retry.token > spent);
+            assert!(retry.home.key().0 > spent);
             drop(retry);
         }
     }

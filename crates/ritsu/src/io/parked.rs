@@ -71,18 +71,10 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
         Mode::Interruptible | Mode::Local => unreachable!(),
         Mode::Shared => ex.run_until(job).unwrap(),
         Mode::Dedicated => {
-            use rustix::event::{eventfd, EventfdFlags};
-            let stop = eventfd(1, EventfdFlags::CLOEXEC).unwrap();
             let worker = driver.clone();
             let handle = thread::spawn(move || worker.run());
             let times = ex.run_until(job).unwrap();
-            epoll::add(
-                &driver.epoll,
-                &stop,
-                epoll::EventData::new_u64(0),
-                Flags::IN,
-            )
-            .unwrap();
+            driver.stop().unwrap();
             handle.join().unwrap();
             times
         }
@@ -103,7 +95,7 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
                     }
                 }
                 assert!(!events.is_empty(), "no socket event within five seconds");
-                assert!(driver.dispatch(&mut events));
+                assert!(!driver.dispatch(&mut events));
             }
             ex.run_until(job).unwrap()
         }
@@ -269,7 +261,7 @@ fn drive_attached<F: Future>(driver: &Reactor, fd: Arc<OwnedFd>, future: F) -> F
             }
             false
         });
-        assert!(driver.dispatch(&mut events));
+        assert!(!driver.dispatch(&mut events));
     }
 }
 

@@ -1,6 +1,6 @@
 //! Experimental, bounded, single-owner scheduler with remote byte-ticket wakes.
 //! Local futures may be !Send. Remote embedded signals require a Send payload.
-use crate::oneshot;
+use crate::{oneshot, runtime::sleeper::Unparker};
 use std::{
     future::Future,
     pin::Pin,
@@ -9,7 +9,7 @@ use std::{
         Arc,
     },
     task::{Context, Wake, Waker},
-    thread::{self, Thread},
+    thread,
 };
 pub use tickets::CAPACITY;
 use verus_memory::tickets::{self, SendError};
@@ -39,7 +39,7 @@ pub(crate) struct Signal {
     slot: u8,
     offset: u8,
     block: Arc<Block>,
-    owner: Thread,
+    owner: Unparker,
     gate: Gate,
     aborted: AtomicBool,
 }
@@ -52,13 +52,13 @@ impl Wake for Signal {
     }
 }
 impl Signal {
-    fn new(shards: &Words, shard: usize, slot: u8) -> Self {
+    fn new(shards: &Words, shard: usize, slot: u8, owner: Unparker) -> Self {
         let (block, offset) = shards.route(shard);
         Self {
             slot,
             offset,
             block,
-            owner: thread::current(),
+            owner,
             gate: Gate::new(),
             aborted: AtomicBool::new(false),
         }
@@ -177,6 +177,7 @@ impl Drop for PollGuard<'_> {
 pub struct TicketExecutor {
     slots: Box<[Slot]>,
     shards: Words,
+    owner: Unparker,
     cursor: usize,
     extent: usize,
     last: usize,
@@ -198,8 +199,14 @@ impl TicketExecutor {
 
     /// Preallocate exactly this many task slots. Zero rejects every spawn.
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::woken_by(capacity, Unparker::Thread(thread::current()))
+    }
+
+    /// A worker that sleeps in its own way. It must not call `run`.
+    pub(crate) fn woken_by(capacity: usize, owner: Unparker) -> Self {
         let shards = Words::new(capacity.div_ceil(CAPACITY));
         Self {
+            owner,
             slots: (0..capacity).map(|_| Slot::default()).collect(),
             shards,
             cursor: 0,
@@ -282,7 +289,7 @@ impl TicketExecutor {
         debug_assert!(!self.slots[id].draining);
         let (shard, slot) = locate(id);
         self.extent = extend(self.extent, shard);
-        job.bind(Signal::new(&self.shards, shard, slot));
+        job.bind(Signal::new(&self.shards, shard, slot, self.owner.clone()));
         self.live += 1;
         claim_region(self.shards.occupied(id));
         let slot = &mut self.slots[id];
@@ -310,7 +317,10 @@ impl TicketExecutor {
                 reset_route(&mut unique.gate, unique.aborted.get_mut(), Gate::new());
                 Some(previous)
             })
-            .unwrap_or_else(|| Arc::new(Signal::new(&self.shards, shard, slot)));
+            .unwrap_or_else(|| {
+                let owner = self.owner.clone();
+                Arc::new(Signal::new(&self.shards, shard, slot, owner))
+            });
         self.live += 1;
         claim_region(self.shards.occupied(id));
         let slot = &mut self.slots[id];

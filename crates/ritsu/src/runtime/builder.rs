@@ -1,4 +1,5 @@
 use super::Runtime;
+use crate::io::IoDriver;
 use std::{io, thread};
 
 const DEFAULT_CAPACITY: usize = 1024;
@@ -68,6 +69,7 @@ pub struct RuntimeBuilder {
     pub(super) embedded: usize,
     pub(super) name: String,
     pub(super) backend: ExperimentalBackend,
+    pub(super) io: IoDriver,
 }
 
 impl Default for RuntimeBuilder {
@@ -88,6 +90,7 @@ impl RuntimeBuilder {
             embedded: DEFAULT_EMBEDDED,
             name: "ritsu".into(),
             backend: ExperimentalBackend::default(),
+            io: IoDriver::default(),
         }
     }
 
@@ -134,6 +137,18 @@ impl RuntimeBuilder {
     /// compatibility promise.
     pub fn experimental_backend(mut self, backend: ExperimentalBackend) -> Self {
         self.backend = backend;
+        self
+    }
+
+    /// Choose which thread waits for sockets. With [`IoDriver::Worker`] each
+    /// worker does while it is idle, and so does the thread that calls
+    /// [`Runtime::block_on`]. Works with every backend. The default is the
+    /// process-wide reactor thread.
+    ///
+    /// Workers that cannot set this up use the reactor thread without an
+    /// error. See [`Runtime::polling_workers`].
+    pub fn io_driver(mut self, driver: IoDriver) -> Self {
+        self.io = driver;
         self
     }
 

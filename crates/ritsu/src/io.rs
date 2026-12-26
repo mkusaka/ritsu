@@ -8,9 +8,16 @@ mod driver;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/fallback.rs"]
 mod driver;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod parker;
 mod polling;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod readiness;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod worker;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[path = "io/thread_only.rs"]
+pub(crate) mod worker;
 // The former macOS driver. Kept as a test fixture for its shared proofs.
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod portable;
@@ -29,6 +36,32 @@ use std::{
     time::Duration,
 };
 pub use time::{now, shutdown_idle_timer, Timer};
+
+/// Which thread waits for socket readiness.
+///
+/// Select it with [`RuntimeBuilder::io_driver`](crate::runtime::RuntimeBuilder::io_driver)
+/// or [`LocalExecutor::with_io_driver`](crate::LocalExecutor::with_io_driver).
+/// The choice does not affect which sockets can be used where. Timers run on
+/// their own thread in both modes.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IoDriver {
+    /// One reactor thread for the whole process. It wakes the thread that
+    /// runs the task.
+    #[default]
+    ReactorThread,
+    /// Each executor thread waits for the sockets of its own tasks while it
+    /// has nothing to run. This saves a thread switch per event.
+    ///
+    /// A socket belongs to the thread that creates it and follows its task to
+    /// another thread once. Used from more threads, it falls back to the
+    /// reactor thread. A task that blocks its thread delays events that
+    /// others expect on sockets of that thread by about 20 ms.
+    ///
+    /// Experimental. Linux and macOS only. A thread that cannot create its
+    /// queue, and every thread on other targets, uses the reactor thread.
+    Worker,
+}
 #[cfg(feature = "test-clock")]
 pub use time::{AutoAdvanceHold, TestClock};
 

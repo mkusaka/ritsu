@@ -1,11 +1,16 @@
 //! Fixed-owner workers with bounded admission and cooperative shutdown.
 
-use crate::LocalExecutor;
+use crate::{
+    io::{worker::Driver, IoDriver},
+    LocalExecutor,
+};
 mod builder;
 mod context;
 mod join_error;
 mod reply;
 mod shutdown;
+#[cfg(target_has_atomic = "64")]
+pub(crate) mod sleeper;
 mod spawn_error;
 mod vacancy;
 pub use builder::{ExperimentalBackend, RuntimeBuilder};
@@ -803,8 +808,8 @@ fn dispatch(
     }
 }
 
-fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
-    let executor = LocalExecutor::new();
+fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>) {
+    let executor = LocalExecutor::with_driver(driver);
     executor.run_until(poll_fn(|cx| {
         match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {
             Dispatch::Stop => return Poll::Ready(()),
@@ -831,6 +836,8 @@ pub struct Runtime {
     spawner: Spawner,
     threads: Vec<JoinHandle<()>>,
     exits: Arc<shutdown::Exits>,
+    io: IoDriver,
+    polling: usize,
 }
 
 impl Runtime {
@@ -864,6 +871,7 @@ impl Runtime {
             capacity,
             stealing,
             backend,
+            io,
             ..
         } = config;
         // Atomic workers own their own admission table. Do not also
@@ -923,6 +931,8 @@ impl Runtime {
             },
             threads: Vec::with_capacity(workers),
             exits: shutdown::Exits::new(workers),
+            io,
+            polling: 0,
         };
         for id in 0..workers {
             let owner = runtime
@@ -932,6 +942,14 @@ impl Runtime {
                 .map(|shard| Owner(shard.clone(), id, runtime.spawner.directory.clone()));
             let pool = runtime.spawner.clone();
             let exits = runtime.exits.clone();
+            // Fall back to the reactor thread, one worker at a time.
+            let driver = match io {
+                IoDriver::Worker => Driver::new().ok(),
+                IoDriver::ReactorThread => None,
+            };
+            runtime.polling += usize::from(driver.is_some());
+            #[cfg(target_has_atomic = "64")]
+            let parker = driver.as_ref().map(Driver::parker).cloned();
             let worker = thread::Builder::new()
                 .name(format!("{}-{id}", config.name))
                 .spawn(move || {
@@ -940,24 +958,33 @@ impl Runtime {
                     // Outlives every task, so destructors can use it too.
                     let _context = context::enter(pool.clone());
                     match backend {
-                        Backend::Mutex => drive(owner.unwrap(), id, stealing.then_some(pool)),
+                        Backend::Mutex => {
+                            drive(owner.unwrap(), id, stealing.then_some(pool), driver)
+                        }
                         #[cfg(target_has_atomic = "64")]
                         Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => {
-                            atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, capacity);
+                            atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, capacity, driver);
                         }
                         #[cfg(target_has_atomic = "64")]
                         Backend::Ticket | Backend::Inline => {
-                            ticket_pool::drive(owner.unwrap(), id, pool)
+                            ticket_pool::drive(owner.unwrap(), id, pool, driver)
                         }
                     }
                 })?;
             #[cfg(target_has_atomic = "64")]
             if let Some(pool) = &runtime.spawner.atomic {
-                pool[id].bind(worker.thread().clone());
+                pool[id].bind(sleeper::Unparker::choose(parker.as_ref(), worker.thread()));
             }
             runtime.threads.push(worker);
         }
         Ok(runtime)
+    }
+
+    /// Number of workers that wait for their own sockets. This is lower than
+    /// the number of workers if [`IoDriver::Worker`] was requested and some
+    /// could not set it up, and zero for the default driver.
+    pub fn polling_workers(&self) -> usize {
+        self.polling
     }
 
     /// Return a clonable submission endpoint for arbitrary threads.
@@ -1001,7 +1028,7 @@ impl Runtime {
             "Runtime::block_on called on a worker of the same runtime"
         );
         let _context = context::enter(self.spawner());
-        LocalExecutor::new().run_until(future)
+        LocalExecutor::with_io_driver(self.io).run_until(future)
     }
 
     /// Create a collection of owned children, joined as they finish.
