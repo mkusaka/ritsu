@@ -20,6 +20,8 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 cursor_steps!(rust_items);
 cursor_lease!();
 cursor_result!(rust_items);
+include!("position_steps.rs");
+position_steps!(rust_items);
 
 /// Reserve independent workers for potentially blocking path operations.
 pub struct FileSystem(Pool);
@@ -165,12 +167,9 @@ impl File<'_> {
     /// Wait for earlier cursor work then drop this handle. A separate
     /// positional submission retains its own duplicate until completion.
     pub async fn close(self) -> io::Result<()> {
-        let _permit = self.serial.acquire().await;
+        let permit = self.serial.acquire().await;
         self.owner
-            .run(move || {
-                drop(self.file);
-                Ok(())
-            })
+            .run(move || release_cursor(self.file, permit, Ok(())))
             .await
     }
     /// Wait for capacity and read once at the current cursor. The outer
@@ -281,14 +280,12 @@ impl File<'_> {
         offset: u64,
         write: bool,
     ) -> Result<Operation<B>, PositionError<B>> {
-        let file = match self.file.try_clone() {
-            Ok(f) => f,
-            Err(error) => return Err(PositionError { error, buffer }),
-        };
+        let (file, buffer) = attach(self.file.try_clone(), buffer)
+            .map_err(|(error, buffer)| PositionError { error, buffer })?;
         let result = driver.submit(file, buffer, offset, write);
         result.map_err(|e| PositionError {
             error: e.error,
-            buffer: e.buffer,
+            buffer: release_descriptor(e.file, e.buffer),
         })
     }
 }

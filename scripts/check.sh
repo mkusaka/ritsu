@@ -26,6 +26,7 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features uring monitor_tests
     # Only the synthetic descriptor fixture needs access to /dev/null.
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
+    MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test fs independent_loans
     ;;
   compact)
     bash scripts/dependencies.sh

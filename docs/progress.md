@@ -937,3 +937,9 @@ dropped before recovery. The new regression checks permit and buffer
 counts before reaping. Stable and Ohm passed 18 local cases each,
 strict-provenance Miri passed 12 and the swapped-drop mutation failed
 the linear permission check. Native quota injection is gated separately.
+
+The [positional duplicate witness](fs.md#positional-duplicates-across-close)
+verified 38 items including dependencies. Miri exercised a legitimate
+short read. The regression checks only the returned prefix. The worker
+now holds the cursor permit through explicit close. Wake and abort
+visibility have separate iRC11 controls under scripts/memory.sh.

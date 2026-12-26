@@ -144,3 +144,20 @@ the target remains live, fair releases, callback delivery and repoll.
 The [runtime test](../crates/ritsu/src/fs.rs) removes both a queued and
 a selected predecessor and checks the original destination and read
 offset. The argument does not verify file contents or CPU scheduling.
+
+### Positional duplicates across close
+
+[Descriptor ownership](../crates/ritsu/proofs/position.rs) checks the
+shared pairing of a clone result with a loan. An unsuccessful clone
+returns that loan. A rejection or normal completion releases the
+duplicate before returning the loan. Two independent duplicate rights
+can outlive the cursor and its serial permit, with either completion
+order. The worker handling explicit close now owns the serial permit
+through the ordered release even when the caller cancels after admission.
+
+The [manual driver test](../crates/ritsu/tests/fs.rs) closes the cursor
+before servicing two reads and collects the replies in reverse order.
+It checks allocation identities, initialized prefixes and pool counts.
+A single read may be short. Descriptor duplication, actual file contents,
+drop behavior and OS offset isolation are assumptions. This argument
+does not establish ordering for conflicting writes.

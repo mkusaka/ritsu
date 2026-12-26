@@ -35,7 +35,7 @@ impl Request {
         let (buffer, write) = match route_buffer(reply.start(), matches!(kind, Kind::Write), buffer)
         {
             Transfer::Cancelled(buffer) => {
-                drop(file);
+                let buffer = crate::fs::release_descriptor(file, buffer);
                 reply.complete(Completion {
                     buffer,
                     result: Err(io::ErrorKind::Interrupted.into()),
@@ -43,7 +43,7 @@ impl Request {
                 return None;
             }
             Transfer::Empty(buffer) => {
-                drop(file);
+                let buffer = crate::fs::release_descriptor(file, buffer);
                 reply.complete(Completion {
                     buffer,
                     result: Ok(0),
@@ -88,7 +88,7 @@ impl Flight {
     }
     fn finish(self, result: io::Result<usize>) {
         let (file, buffer) = ManuallyDrop::into_inner(self.data);
-        drop(file);
+        let buffer = crate::fs::release_descriptor(file, buffer);
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         if let Some(reply) = self.reply {
             isolate(|| reply.complete(Completion { result, buffer }));

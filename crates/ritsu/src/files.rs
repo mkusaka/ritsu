@@ -263,7 +263,7 @@ impl Request {
                 (buffer, result)
             }
         };
-        drop(file);
+        let buffer = crate::fs::release_descriptor(file, buffer);
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         reply.complete(Completion { result, buffer });
     }

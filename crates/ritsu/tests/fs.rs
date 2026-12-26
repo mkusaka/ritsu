@@ -148,3 +148,43 @@ fn cursor_loan_survives_short_read_eof_and_syscall_error() -> io::Result<()> {
     fs.shutdown();
     result
 }
+
+#[test]
+fn independent_loans_outlive_cursor_close() -> io::Result<()> {
+    let root = Scratch::new("duplicates");
+    let fs = FileSystem::new(1, 4)?;
+    let mut driver = Driver::new(Policy::Manual, 2)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let file = fs.create(root.0.join("bytes")).await?;
+        file.write_all(b"abcd".to_vec()).await?;
+        let pool = ritsu::io::BufferPool::new(2, 2)?;
+        let a = pool.try_acquire().unwrap();
+        let b = pool.try_acquire().unwrap();
+        let ids = [a.as_ptr(), b.as_ptr()];
+        let first = file.read_pooled(&driver.handle(), a, 2).unwrap();
+        let second = file.read_pooled(&driver.handle(), b, 0).unwrap();
+        file.close().await?;
+        assert_eq!(pool.available(), 0);
+        assert!(driver.step()?);
+        assert!(driver.step()?);
+        let y = second.await?;
+        let ny = y.result?;
+        assert!((1..=2).contains(&ny));
+        assert_eq!(y.buffer.as_ptr(), ids[1]);
+        assert_eq!(&y.buffer[..ny], &b"ab"[..ny]);
+        drop(y.buffer);
+        assert_eq!(pool.available(), 1);
+        let x = first.await?;
+        let nx = x.result?;
+        assert!((1..=2).contains(&nx));
+        assert_eq!(x.buffer.as_ptr(), ids[0]);
+        assert_eq!(&x.buffer[..nx], &b"cd"[..nx]);
+        drop(x.buffer);
+        assert_eq!(pool.available(), 2);
+        Ok(())
+    });
+    fs.shutdown();
+    driver.shutdown()?;
+    result
+}

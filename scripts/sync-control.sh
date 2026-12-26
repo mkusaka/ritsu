@@ -181,3 +181,25 @@ if "$verus" "$tmp/proofs/freeze.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected dropping kernel-owned flights on queue closure'
+
+cp crates/ritsu/src/fs_steps.rs "$tmp/src/"
+cp crates/ritsu/proofs/position.rs "$tmp/proofs/"
+sed 's/drop(file)/drop(loan)/;s/^                loan$/                file/' \
+    crates/ritsu/src/position_steps.rs >"$tmp/src/position_steps.rs"
+if "$verus" "$tmp/proofs/position.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '$close.into_inner(Tracked(right))' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected dropping a positional loan instead of its descriptor'
+
+cp crates/ritsu/proofs/inline_event.rs "$tmp/proofs/"
+sed 's/ \&\& tail.is_empty()//' crates/ritsu/src/primitives/inline_event_steps.rs >"$tmp/src/primitives/inline_event_steps.rs"
+if "$verus" "$tmp/proofs/inline_event.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'fifo(' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected an inline observer jumping ahead of the overflow queue'
