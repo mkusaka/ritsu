@@ -545,7 +545,8 @@ fn connect_any_takes_the_first_that_answers() {
 fn vanishing_peers() {
     stress("vanishing_peers", |rng| {
         // At most six clients with five connections each.
-        let door = Door::open(rng.chance(1) && allow_tcp(30));
+        let tcp = rng.chance(1) && allow_tcp(30);
+        let door = Door::open(tcp);
         let dialer = door.dialer();
         let clients: Vec<_> = (0..rng.range(1, 6))
             .map(|id| {
@@ -556,7 +557,20 @@ fn vanishing_peers() {
                     block_on(async {
                         for _ in 0..rng.range(1, 5) {
                             note(|| format!("client {id} connects"));
-                            let Ok(mut stream) = dialer.connect().await else {
+                            let connect = dialer.connect();
+                            let result = if tcp {
+                                connect.await
+                            } else {
+                                // While a Unix listener closes, macOS can
+                                // report a connection that never becomes
+                                // writable. That also happens without ritsu.
+                                let limit = Duration::from_secs(2);
+                                match io::timeout(limit, connect).await {
+                                    Ok(result) => result,
+                                    Err(_) => continue,
+                                }
+                            };
+                            let Ok(mut stream) = result else {
                                 note(|| format!("client {id} was refused"));
                                 continue;
                             };
