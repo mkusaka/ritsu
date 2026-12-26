@@ -1827,7 +1827,28 @@ mod tests {
         assert_eq!(missing.iter().filter(|lost| **lost).count(), 3);
         file.write_all_at(&[9; 4096], 0)?;
         let monitor = Recovery::default();
-        recover(ring, batch, true, monitor.clone());
+        // Stop the reaper before it can submit a marker. The exiting
+        // owner must not make room for a replacement ring yet.
+        let budget = RingBudget::new(8);
+        monitor.0.status.lock().unwrap().charge = Some(Box::new(budget.reserve(8)?));
+        let exit = ExitGuard {
+            recovery: monitor.clone(),
+            result: Err(io::ErrorKind::TimedOut),
+        };
+        let (resume, gate) = std::sync::mpsc::channel();
+        recover_with(ring, batch, true, monitor.clone(), |work| {
+            spawn_reaper(Box::new(move || {
+                gate.recv().unwrap();
+                work();
+            }))
+        });
+        drop(exit);
+        assert_eq!(monitor.snapshot().unwrap().unresolved, 3);
+        assert_eq!(budget.available(), 0);
+        assert!(
+            matches!(budget.open(1, None, Staging::Eager), Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+        );
+        resume.send(()).unwrap();
         let ex = LocalExecutor::new();
         for (i, op) in operations.into_iter().enumerate() {
             let result = ex.run_until(op);
@@ -1846,6 +1867,11 @@ mod tests {
             .unwrap();
         assert_eq!((state.batch, state.consumed, state.unresolved), (8, 8, 0));
         assert!(state.deferred && state.drain_armed);
+        assert_eq!(budget.available(), 8);
+        let replacement = budget.open(8, None, Staging::OnDemand)?;
+        assert_eq!(budget.available(), 0);
+        replacement.shutdown()?;
+        assert_eq!(budget.available(), 8);
         assert_eq!(pool.available(), 8);
         assert_eq!(handle.permits.available_permits(), 8);
         let mut data = [0; 4096];

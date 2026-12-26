@@ -41,7 +41,7 @@ impl RingBudget {
         *self.0.lock().unwrap()
     }
 
-    fn reserve(&self, slots: usize) -> io::Result<Charge> {
+    pub(super) fn reserve(&self, slots: usize) -> io::Result<Charge> {
         if !(1..=256).contains(&slots) {
             return Err(io::ErrorKind::InvalidInput.into());
         }

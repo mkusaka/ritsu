@@ -868,3 +868,11 @@ Loom interleaves a replacement with owner exit and the last completion.
 Miri exercises lost witnesses, setup errors, unwind and concurrent release.
 The actual mutex, driver start handshake, OS and recovery reports are
 trusted at this boundary.
+
+The [batch projection](../crates/ritsu/proofs/ring_settlement.rs)
+connects the production outstanding scan to that accounting. Any occupied
+slot prevents a refund. This assumes the scan is the one used by the
+owner under exclusive access. The mixed-loss fixture holds the reaper
+behind a gate while three completions are missing and the other five
+have been processed. It checks that replacement is refused before release
+and succeeds once the terminal drain is observed.

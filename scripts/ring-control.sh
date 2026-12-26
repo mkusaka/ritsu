@@ -246,3 +246,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/
     exit 1
 fi
 echo 'Rejected refunding a ring reservation before both terminal conditions.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.rs --cfg ignore_live_control --verify-root --verify-function batch >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final(charge)==*old(charge)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected ignoring a live flight during ring budget settlement.'
