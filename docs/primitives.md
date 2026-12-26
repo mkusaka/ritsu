@@ -44,8 +44,8 @@ implies free is strictly below the machine maximum, even at maximum capacity.
 Notify also uses the decision after checking for a buffered signal, but
 the fixed-capacity invariant applies only to the semaphore.
 
-The count proof assumes accurate counts and exclusive ownership of the
-returned credit. The [map client](../crates/ritsu/proofs/credit.rs) below
+The count proof uses the [holder client](../crates/ritsu/proofs/holders.rs)
+to derive counts for concrete handle registries. The [map client](../crates/ritsu/proofs/credit.rs) below
 proves persistence of zero free credits while waiters exist. Rust destruction,
 lock synchronization and notification delivery remain open. The
 [tests](../crates/ritsu/tests/primitives.rs) exercise replacement, withdrawal,
@@ -1290,3 +1290,33 @@ on five CPUs at that capacity was slower than both references with one
 producer. Profile lock contention for this workload before changing
 scheduling. Capacity-one results fluctuate with placement and adaptive
 probing. These samples do not establish a production latency bound.
+
+## Semaphore ownership through delivery and retirement
+
+The [lease client](../crates/ritsu/proofs/lease.rs) connects the
+[production pool-reference moves](../crates/ritsu/src/primitives/lease_steps.rs)
+to ticket and free-count changes. A pending acquisition keeps its pool
+reference. A granted one clears the future and arms a temporary owner
+before observer disposal. Normal return transfers the same reference into
+the permit and disarms rollback. If disposal unwinds first, the armed guard
+returns the credit. Moving a pending future's reference fails verification.
+
+The [holder client](../crates/ritsu/proofs/holders.rs) derives the live set
+and held count from two concrete witness maps for future owners and
+temporary or exposed permit owners. These maps add no runtime storage.
+Fresh polling, re-polling, immediate acquisition, cancellation and release
+preserve capacity. A draining client releases all owners, then cancels all
+remaining futures including those that already hold grants. Each iteration
+removes a handle. At exit the pending map is empty and free equals capacity.
+A linear resource witness recovers the original pool handle after release.
+The client verifies 49 items with imports.
+
+The proof assumes non-reused active owner keys and accurate correspondence
+between witness slots and Rust handles, including invocation of destructors.
+The selected rollback witness uses consecutive critical sections. The holder
+invariant permits intervening operations while the grant is staged. Loom
+races rollback with cancellation and checks the final grant. A native and
+Miri unit test injects unwind into an armed delivery and checks that the next
+waiter receives exactly one permit. Leaking a permit can still prevent
+drainage. This proof applies to a fixed-capacity semaphore. Notify uses
+separate coalescing accounting.

@@ -155,3 +155,41 @@ fn combined_inventory_forwards_or_releases_exactly_once() {
         assert!(locked.0.q.is_empty() && locked.1.is_empty());
     })
 }
+
+include!("../../src/primitives/lease_steps.rs");
+lease_steps!(run);
+
+#[test]
+fn staged_rollback_and_cancellation_forward_to_the_last_live_ticket() {
+    loom::model(|| {
+        let mut pool = State::default();
+        let mut first = None;
+        let mut second = None;
+        let mut third = None;
+        assert!(!pool.poll(&mut first, 1));
+        assert!(!pool.poll(&mut second, 2));
+        assert!(!pool.poll(&mut third, 3));
+        assert_eq!(pool.release(false), Some((0, 1)));
+        let mut source = Some(1);
+        let mut delivery = stage_lease(&mut source, pool.poll(&mut first, 11));
+        assert!(source.is_none() && first.is_none());
+        let shared = Arc::new(Mutex::new(pool));
+        let other = shared.clone();
+        let cancel = thread::spawn(move || other.lock().unwrap().cancel(&mut second, false));
+        let rollback = shared.lock().unwrap().release(false);
+        assert_eq!(delivery.take(), Some(1));
+        let forwarding = cancel.join().unwrap();
+        assert!(matches!(
+            (rollback, forwarding),
+            (Some((1, 2)), Some((2, 3))) | (Some((2, 3)), None)
+        ));
+        let mut state = shared.lock().unwrap();
+        let mut source = Some(3);
+        let mut delivery = stage_lease(&mut source, state.poll(&mut third, 33));
+        assert_eq!(commit_lease(&mut delivery), 3);
+        assert!(delivery.is_none() && source.is_none());
+        assert!(state.q.is_empty() && third.is_none());
+        assert!(state.release(false).is_none());
+        assert_eq!(state.free, 1);
+    });
+}

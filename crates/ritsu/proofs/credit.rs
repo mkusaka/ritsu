@@ -128,6 +128,11 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
         balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
             *final(free),if out.0 { held+1 } else {held},cap),
+        old(ticket).is_none() ==> (out.0==(*old(free)>0)),
+        *final(free)+(if old(ticket).is_none() && out.0 {1int}else{0int})==*old(free),
+        *final(next)==*old(next)+(if old(ticket).is_none() && !out.0 {1int}else{0int}),
+        !out.0 ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(*old(next))},
+        out.0 ==> final(q)@==old(q)@ && out.1==Some(wake),
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0{

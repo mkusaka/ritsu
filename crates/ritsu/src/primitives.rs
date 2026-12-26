@@ -44,6 +44,8 @@ include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
 include!("primitives/credit_steps.rs");
 credit_steps!(rust_items);
+include!("primitives/lease_steps.rs");
+lease_steps!(rust_items);
 include!("primitives/mutex_steps.rs");
 macro_rules! mutex_items {
     ($($i:item)*) => { $(#[inline] $i)* };
@@ -355,7 +357,7 @@ impl Acquire {
                 .unwrap();
             if take_signal(&mut state.free) {
                 drop(state);
-                return Poll::Ready(this.pool.take().unwrap());
+                return Poll::Ready(commit_lease(&mut this.pool));
             }
         }
         let next = cx.waker().clone();
@@ -374,13 +376,13 @@ impl Acquire {
             Some(next),
         );
         drop(state);
-        if !ready {
-            drop(old);
-            return Poll::Pending;
-        }
-        let mut delivery = Delivery(this.pool.take());
+        let mut delivery = Delivery(stage_lease(&mut this.pool, ready));
         drop(old);
-        Poll::Ready(delivery.0.take().unwrap())
+        if ready {
+            Poll::Ready(commit_lease(&mut delivery.0))
+        } else {
+            Poll::Pending
+        }
     }
 }
 
@@ -429,5 +431,48 @@ impl Tickets {
     ) -> (Option<Waker>, Option<Waker>) {
         let (old, wake) = cancel_credit(&mut self.pending, ticket, free, false);
         (old.flatten(), wake.and_then(|(_, w)| w))
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_drop_returns_a_credit_before_exposing_an_owned_permit() {
+        let semaphore = Semaphore::new(1);
+        let permit = semaphore.try_acquire().unwrap();
+        let mut waiter = semaphore.acquire();
+        let mut peer = semaphore.acquire();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut waiter).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut peer).poll(&mut cx).is_pending());
+        drop(permit);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Inject unwind exactly between the grant and the disarm.
+            let mut state = semaphore.0.lock().unwrap();
+            let Pool { free, queue, .. } = &mut *state;
+            let (ready, retired) = poll_credit(
+                &mut queue.pending,
+                &mut queue.next,
+                &mut waiter.ticket,
+                free,
+                Some(Waker::noop().clone()),
+            );
+            drop(state);
+            let _delivery = Delivery(stage_lease(&mut waiter.pool, ready));
+            drop(retired);
+            panic!("observer disposal");
+        }));
+        assert!(failed.is_err());
+        assert!(waiter.pool.is_none() && waiter.ticket.is_none());
+        drop(waiter);
+        assert_eq!(semaphore.available_permits(), 0);
+        let Poll::Ready(credit) = Pin::new(&mut peer).poll(&mut cx) else {
+            panic!("failed to transfer the staged credit")
+        };
+        drop(peer);
+        drop(credit);
+        assert_eq!(semaphore.available_permits(), 1);
     }
 }
