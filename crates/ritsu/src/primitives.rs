@@ -214,10 +214,10 @@ impl Event {
         let (head, tail) = self.0.lock().unwrap().batch();
         let count = usize::from(head.is_some()) + tail.len();
         if let Some((_, Some(waker))) = head {
-            let _ = crate::blocking::isolated(|| waker.wake());
+            wake_committed(waker);
         }
         for waker in tail.into_values().flatten() {
-            let _ = crate::blocking::isolated(|| waker.wake());
+            wake_committed(waker);
         }
         count
     }
@@ -240,6 +240,20 @@ impl Event {
             );
         }
         count
+    }
+}
+
+// Once the peer owns a committed value, a callback must not unwind past
+// its return path. Keep every callback outside the resource lock.
+#[inline]
+pub(crate) fn wake_committed(waker: Waker) {
+    let _ = crate::blocking::isolated(|| waker.wake());
+}
+
+#[inline]
+pub(crate) fn retire_committed(observer: Option<Waker>) {
+    if let Some(waker) = observer {
+        let _ = crate::blocking::isolated(|| drop(waker));
     }
 }
 

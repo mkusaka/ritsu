@@ -1,6 +1,6 @@
 //! Single-use asynchronous handoff. The payload and observer share one
 //! mutex, so publication never races a second lock for notification.
-use crate::primitives::AtomicWaker;
+use crate::primitives::{retire_committed, wake_committed, AtomicWaker};
 use std::{
     future::Future,
     pin::Pin,
@@ -40,7 +40,7 @@ fn deliver(observer: Option<Waker>) {
     if let Some(observer) = observer {
         // A hostile callback must not turn abandonment during unwind
         // into a double panic or kill a shared worker.
-        let _ = crate::blocking::isolated(|| observer.wake());
+        wake_committed(observer);
     }
 }
 
@@ -79,8 +79,6 @@ impl<T> Future for Receiver<T> {
         let (slot, waiting) = &mut *state;
         let (result, prior, cleanup) = poll_once(slot, waiting, next);
         drop(state);
-        drop(prior);
-        drop(cleanup);
         let result = match result {
             Err(TryTakeError::Empty) => return Poll::Pending,
             Err(TryTakeError::Closed) => Err(Closed),
@@ -88,6 +86,8 @@ impl<T> Future for Receiver<T> {
         };
         // The terminal take already closed the slot and retired the waker.
         self.0 = None;
+        retire_committed(prior);
+        retire_committed(cleanup);
         Poll::Ready(result)
     }
 }

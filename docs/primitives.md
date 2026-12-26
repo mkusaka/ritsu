@@ -1770,3 +1770,23 @@ queue. This falls inside the warmed benchmark's measurement region.
 Repeated revision waits took 1.219 ms versus 1.228 ms before this change.
 Repeated watch waits took 1.246 ms versus 1.223 ms. The small timing
 differences on one host do not establish a sustained handoff improvement.
+
+### Callback failures after a transfer
+
+A successful FIFO pop removes a value before it wakes a blocked writer.
+Allowing that writer's callback to unwind through the receiver would
+destroy the value without returning it. FIFO sends and receives now
+isolate each post-commit wake on unwind builds. The same rule protects
+blocking and batch delivery, rendezvous matches, pipe byte counts and
+unused waker destruction on terminal paths. Callback execution and
+destruction stay outside collection locks. One-shot publication and
+internal deferred broadcasts share this wake helper.
+
+The [commit tests](../crates/ritsu/tests/committed.rs) force a panic in
+the selected peer, then repoll it manually. They check payload identity,
+FIFO and rendezvous results, and exact bytes transferred by the pipe.
+A failing waker can still prevent the scheduler from repolling its task.
+This change does not promise liveness with a broken executor. Explicit
+FIFO close retains its separate policy of draining every observer and
+resuming the first panic. User payload destructors retain ordinary Rust
+panic semantics.

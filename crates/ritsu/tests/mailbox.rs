@@ -86,13 +86,14 @@ fn cancelled_receive_leaves_next_item_for_successor() {
 
 #[test]
 fn concurrent_producers_preserve_order_and_last_drop_closes() {
+    const COUNT: usize = if cfg!(miri) { 4 } else { 256 };
     let (tx, mut rx) = channel();
     std::thread::scope(|scope| {
         for id in 0..4 {
             let tx = tx.clone();
             scope.spawn(move || {
                 LocalExecutor::new().run_until(async move {
-                    for n in 0..256 {
+                    for n in 0..COUNT {
                         tx.send((id, n)).await.unwrap();
                     }
                 })
@@ -105,7 +106,7 @@ fn concurrent_producers_preserve_order_and_last_drop_closes() {
                 assert_eq!(n, next[id]);
                 next[id] += 1;
             }
-            assert_eq!(next, [256; 4]);
+            assert_eq!(next, [COUNT; 4]);
         });
     });
 }

@@ -5,7 +5,7 @@ mod fanout;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
-use crate::primitives::{wake_batch, Tickets};
+use crate::primitives::{retire_committed, wake_batch, wake_committed, Tickets};
 pub use fanout::{broadcast, watch};
 use std::{
     collections::VecDeque,
@@ -307,10 +307,15 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
             )
         );
         drop(state);
-        drop(old);
         match result {
-            Some(result) => Poll::Ready(result),
-            None => Poll::Pending,
+            Some(result) => {
+                retire_committed(old.flatten());
+                Poll::Ready(result)
+            }
+            None => {
+                drop(old);
+                Poll::Pending
+            }
         }
     }
 }
@@ -342,7 +347,7 @@ impl<T> Future for Subscription<'_, T, (), false> {
         match result {
             Ok((value, writer)) => {
                 if let Some(wake) = writer {
-                    wake.wake();
+                    wake_committed(wake);
                 }
                 Poll::Ready(Ok(value))
             }
@@ -387,10 +392,11 @@ impl WakeSet {
         if self.sleeping {
             available.notify_one();
         }
-        match (self.writer, self.reader) {
-            (Some(first), Some(second)) => wake_batch([first, second]),
-            (Some(wake), None) | (None, Some(wake)) => wake.wake(),
-            (None, None) => {}
+        if let Some(wake) = self.writer {
+            wake_committed(wake);
+        }
+        if let Some(wake) = self.reader {
+            wake_committed(wake);
         }
     }
 }
@@ -457,7 +463,7 @@ impl<T> Consumers<T> {
         let shared = &self.shared;
         let (value, writer) = shared.pop(&mut shared.state.lock().unwrap())?;
         if let Some(wake) = writer {
-            wake.wake();
+            wake_committed(wake);
         }
         Ok(value)
     }
@@ -475,7 +481,7 @@ impl<T> Consumers<T> {
         let (value, writer) = shared.pop(&mut state).map_err(|_| RecvError)?;
         drop(state);
         if let Some(wake) = writer {
-            wake.wake();
+            wake_committed(wake);
         }
         Ok(value)
     }
@@ -497,7 +503,7 @@ impl<T> Consumers<T> {
         };
         drop(state);
         if let Some(wake) = writer {
-            wake.wake();
+            wake_committed(wake);
         }
         Ok(())
     }

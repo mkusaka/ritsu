@@ -3,6 +3,7 @@
 //! leaves all bytes untouched. Dropping the writer allows buffered data
 //! to drain before EOF. Dropping the reader signals a broken pipe.
 use crate::io::{AsyncRead, AsyncWrite, Transfer};
+use crate::primitives::{retire_committed, wake_committed};
 use std::{
     future::poll_fn,
     io,
@@ -116,9 +117,10 @@ impl<const WRITE: bool> Half<WRITE> {
             };
             drop(ring);
             if let Some(peer) = peer {
-                peer.wake();
+                wake_committed(peer);
             }
-            drop(old);
+            retire_committed(old);
+            retire_committed(Some(next));
             Poll::Ready(result)
         })
         .await

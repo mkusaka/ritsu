@@ -3,7 +3,7 @@
 //! Dropping an unmatched future withdraws it. Dropping a matched receive
 //! discards its private delivery without changing the sender's success.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
-use crate::primitives::wake_batch;
+use crate::primitives::{retire_committed, wake_batch, wake_committed};
 use std::{
     collections::BTreeMap,
     future::poll_fn,
@@ -132,7 +132,7 @@ impl<T> Sender<T> {
         } = &mut *state;
         let observer = deliver(readers, delivered, value).map_err(TrySendError::Full)?;
         drop(state);
-        observer.wake();
+        wake_committed(observer);
         Ok(())
     }
     pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
@@ -157,11 +157,16 @@ impl<T> Sender<T> {
             if let Some(id) = wait.ticket {
                 if !offers.contains_key(&id) {
                     wait.ticket = None;
+                    drop(state);
+                    retire_committed(Some(wake));
                     return Poll::Ready(Ok(()));
                 }
                 if *closed {
                     wait.ticket = None;
-                    return Poll::Ready(Err(SendError(withdraw(offers, id).unwrap())));
+                    let value = withdraw(offers, id).unwrap();
+                    drop(state);
+                    retire_committed(Some(wake));
+                    return Poll::Ready(Err(SendError(value)));
                 }
                 let old = refresh(writers, id, wake).unwrap();
                 drop(state);
@@ -170,12 +175,15 @@ impl<T> Sender<T> {
             }
             let value = value.take().unwrap();
             if *closed {
+                drop(state);
+                retire_committed(Some(wake));
                 return Poll::Ready(Err(SendError(value)));
             }
             match deliver(readers, delivered, value) {
                 Ok(observer) => {
                     drop(state);
-                    observer.wake();
+                    wake_committed(observer);
+                    retire_committed(Some(wake));
                     Poll::Ready(Ok(()))
                 }
                 Err(value) => {
@@ -202,7 +210,7 @@ impl<T> Receiver<T> {
         } = &mut *state;
         let (observer, value) = accept(writers, offers).ok_or(TryRecvError::Empty)?;
         drop(state);
-        observer.wake();
+        wake_committed(observer);
         Ok(value)
     }
     pub async fn recv(&self) -> Result<T, RecvError> {
@@ -226,10 +234,14 @@ impl<T> Receiver<T> {
             if let Some(id) = wait.ticket {
                 if let Some(value) = withdraw(delivered, id) {
                     wait.ticket = None;
+                    drop(state);
+                    retire_committed(Some(wake));
                     return Poll::Ready(Ok(value));
                 }
                 if *closed {
                     wait.ticket = None;
+                    drop(state);
+                    retire_committed(Some(wake));
                     return Poll::Ready(Err(RecvError));
                 }
                 let old = refresh(readers, id, wake).unwrap();
@@ -238,11 +250,14 @@ impl<T> Receiver<T> {
                 return Poll::Pending;
             }
             if *closed {
+                drop(state);
+                retire_committed(Some(wake));
                 return Poll::Ready(Err(RecvError));
             }
             if let Some((observer, value)) = accept(writers, offers) {
                 drop(state);
-                observer.wake();
+                wake_committed(observer);
+                retire_committed(Some(wake));
                 Poll::Ready(Ok(value))
             } else {
                 wait.ticket = Some(book(readers, next, wake));
