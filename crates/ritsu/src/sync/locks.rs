@@ -11,6 +11,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 lock_steps!(rust_items);
+include!("guard_steps.rs");
+guard_steps!(rust_items);
 use verus_async::waiter::{claim, register};
 include!("drain_steps.rs");
 drain_steps!(rust_items);
@@ -149,7 +151,7 @@ impl<T> Drop for MutexGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
         let mut state = self.lock.0.lock().unwrap();
-        restore(&mut state.data, self.value.take().unwrap());
+        restore_guard(&mut state.data, &mut self.value);
         if state.queue.is_empty() {
             return;
         }
@@ -330,9 +332,6 @@ impl<T> DerefMut for RwLockWriteGuard<'_, T> {
 impl<T> Drop for RwLockWriteGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
-        restore(
-            &mut self.lock.data.lock().unwrap().value,
-            self.value.take().unwrap(),
-        );
+        restore_guard(&mut self.lock.data.lock().unwrap().value, &mut self.value);
     }
 }

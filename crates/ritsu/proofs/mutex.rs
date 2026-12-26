@@ -213,16 +213,17 @@ macro_rules! restore_client {
     }
 }
 lock_steps!(restore_client);
+include!("shared/guard_restore.rs");
 
 verus! {
-fn return_guard<T,W>(slot:&mut Option<T>,value:T,q:&mut BTreeMap<u128,W>,
+fn return_owned_guard<T,W>(slot:&mut Option<T>,guard:&mut Option<T>,q:&mut BTreeMap<u128,W>,
     reserved:&mut bool,next:u128,Ghost(live):Ghost<Set<u128>>) -> (out:Option<(u128,W)>)
-    requires old(slot).is_none(), btree_map_wf(old(q)), valid(old(q)@,live,next,false,*old(reserved)),
-    ensures *final(slot)==Some(value), btree_map_wf(final(q)),
+    requires old(guard).is_some(),old(slot).is_none(), btree_map_wf(old(q)), valid(old(q)@,live,next,false,*old(reserved)),
+    ensures *final(slot)==*old(guard),final(guard).is_none(), btree_map_wf(final(q)),
         valid(final(q)@,live,next,true,*final(reserved)),
         selected(old(q)@,final(q)@,out),
 {
-    restore(slot,value);
+    restore_guard(slot,guard);
     if q.is_empty() {
         assert(key_obeys_cmp_spec::<u128>());
         assert(q@ =~= Map::<u128,W>::empty());
@@ -235,6 +236,17 @@ fn return_guard<T,W>(slot:&mut Option<T>,value:T,q:&mut BTreeMap<u128,W>,
         handoff(old(q)@,q@,out,next);
     }
     out
+}
+
+fn return_guard<T,W>(slot:&mut Option<T>,value:T,q:&mut BTreeMap<u128,W>,
+    reserved:&mut bool,next:u128,Ghost(live):Ghost<Set<u128>>) -> (out:Option<(u128,W)>)
+    requires old(slot).is_none(), btree_map_wf(old(q)), valid(old(q)@,live,next,false,*old(reserved)),
+    ensures *final(slot)==Some(value), btree_map_wf(final(q)),
+        valid(final(q)@,live,next,true,*final(reserved)),
+        selected(old(q)@,final(q)@,out),
+{
+    let mut guard=Some(value);
+    return_owned_guard(slot,&mut guard,q,reserved,next,Ghost(live))
 }
 
 // Linear payload travels through a guard, cancellation forwarding,

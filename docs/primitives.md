@@ -1320,3 +1320,52 @@ Miri unit test injects unwind into an armed delivery and checks that the next
 waiter receives exactly one permit. Leaking a permit can still prevent
 drainage. This proof applies to a fixed-capacity semaphore. Notify uses
 separate coalescing accounting.
+
+## Mutex guard histories
+
+The [guard client](../crates/ritsu/proofs/guard.rs) checks arbitrary finite
+sequences of try-lock, polling, cancellation, mutation and guard release.
+An executable map indexes the live future rights. The protected resource
+is placed in exactly one of the mutex slot and the current guard. The
+[production return body](../crates/ritsu/src/sync/guard_steps.rs) empties
+the guard before handoff. Returning without restoring the payload breaks
+the contract. A linear permission authorizes replacement only through the
+guard, and discharged values followed by the final value reproduce the
+sequence of accepted writes starting with the initial payload.
+
+The client returns any final guard and cancels each surviving future.
+After finite cleanup no reservation remains and the linear permission
+is consumed to recover the last payload. The check covers 38 items with
+imports. It assumes faithful future keys, serial queue cuts and actual
+guard destruction. Requests to poll a missing ticket or advance after
+ticket exhaustion are excluded. The native and Miri unwind tests mutate
+the guard, fail a callback, cancel the selected future and check the
+successor's payload. Loom uses the same return body during the race with
+cancellation and late registration.
+
+## Composed RwLock turnstile
+
+The [turnstile client](../crates/ritsu/proofs/turnstile.rs) instantiates
+the semaphore holder proof at capacity one. An active reader or writer
+owns the sole gate slot. A concurrent acquisition may queue, refresh or
+cancel while a writer drains prior readers, but cannot acquire another
+slot. A successful turn carries its original read or write request.
+
+The client checks arbitrary finite interleavings of gate polls, immediate
+attempts, cancellations, reader admission, physical reader release, delayed
+reports, writer registration, mutation and release. A pending observer
+requires a live writer turn. Admission to mutation requires a sole
+physical reference and exclusive ownership of the protected value.
+Reader and writer release restore the gate only after their respective
+admission or cleanup steps. Writer destruction uses the same checked
+return body as Mutex. Cleanup consumes the final base reference and
+the linear permission for the protected value. Prematurely returning
+the gate while a registered writer waits violates the loop invariant.
+
+The 77 checked items include the imported semaphore and drain witnesses.
+The physical count is a shadow atomic. The client assumes faithful Arc
+lifetime events, representable counts and serialized critical sections.
+It checks safety through the gate. The independent FIFO and drain
+progress theorems require fair release, reader retirement and repoll.
+Native and Miri tests cancel a waiting writer, admit a queued reader,
+drain two readers, then unwind the next writer with a failing callback.

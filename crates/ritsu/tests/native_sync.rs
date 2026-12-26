@@ -547,3 +547,99 @@ fn blocking_batch_single_receivers_preserve_final_fifo() {
     assert_eq!(out.pop_front(), Some(7));
     assert_eq!(rx.recv_batch_blocking(&mut out), Err(channel::RecvError));
 }
+
+#[test]
+fn guard_restores_mutations_before_failed_notification_and_cancellation() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("selected observer");
+        }
+    }
+    for unwind in [false, true] {
+        let lock = Mutex::new(Vec::from([1]));
+        let mut guard = lock.try_lock().unwrap();
+        let mut first = Box::pin(lock.lock());
+        let mut second = std::pin::pin!(lock.lock());
+        let bad = Waker::from(Arc::new(Fail));
+        assert!(first
+            .as_mut()
+            .poll(&mut Context::from_waker(&bad))
+            .is_pending());
+        assert!(once(second.as_mut()).is_pending());
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            guard.push(2);
+            if unwind {
+                panic!("guard owner");
+            }
+            drop(guard);
+        }))
+        .unwrap_err();
+        let message = if unwind {
+            "guard owner"
+        } else {
+            "selected observer"
+        };
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&message));
+        assert!(lock.try_lock().is_none());
+        drop(first);
+        assert!(lock.try_lock().is_none());
+        let Poll::Ready(mut successor) = once(second.as_mut()) else {
+            panic!("cancelled reservation was not forwarded")
+        };
+        assert_eq!(&*successor, &[1, 2]);
+        successor.push(3);
+        drop(successor);
+        assert_eq!(&*lock.try_lock().unwrap(), &[1, 2, 3]);
+    }
+}
+
+#[test]
+fn writer_cancellation_then_unwind_preserves_gate_and_payload() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("reader callback");
+        }
+    }
+    let lock = RwLock::new(String::from("before"));
+    let initial = lock.try_read().unwrap();
+    let mut abandoned = Box::pin(lock.write());
+    let mut queued = std::pin::pin!(lock.read());
+    let mut writer = std::pin::pin!(lock.write());
+    assert!(once(abandoned.as_mut()).is_pending());
+    assert!(once(queued.as_mut()).is_pending());
+    assert!(once(writer.as_mut()).is_pending());
+    drop(abandoned);
+    assert!(lock.try_read().is_none());
+    let Poll::Ready(next) = once(queued.as_mut()) else {
+        panic!("reader was bypassed")
+    };
+    assert!(once(writer.as_mut()).is_pending());
+    drop(initial);
+    assert!(once(writer.as_mut()).is_pending());
+    assert_eq!(*next, "before");
+    drop(next);
+    let Poll::Ready(mut guard) = once(writer.as_mut()) else {
+        panic!("writer still waiting")
+    };
+    let waker = Waker::from(Arc::new(Fail));
+    let mut reader = std::pin::pin!(lock.read());
+    assert!(reader
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        guard.push_str(" and after");
+        panic!("owner");
+    }))
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"owner"));
+    assert!(lock.try_write().is_none());
+    let Poll::Ready(last) = once(reader.as_mut()) else {
+        panic!("missing read grant")
+    };
+    assert_eq!(*last, "before and after");
+    drop(last);
+    assert_eq!(*lock.try_write().unwrap(), "before and after");
+}

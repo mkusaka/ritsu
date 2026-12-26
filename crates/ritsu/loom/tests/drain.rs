@@ -11,6 +11,8 @@ macro_rules! run {
 waiter_transitions!(run);
 lock_steps!(run);
 drain_steps!(run);
+include!("../../src/sync/guard_steps.rs");
+guard_steps!(run);
 
 #[test]
 fn releasing_arc_before_reporting_cannot_admit_writer_early() {
@@ -39,7 +41,9 @@ fn releasing_arc_before_reporting_cannot_admit_writer_early() {
                 assert_eq!(old, Some(7));
                 let owner = reserve(data, *refs).unwrap();
                 assert_eq!(Arc::strong_count(&owner), 1);
-                restore(data, owner);
+                let mut guard = Some(owner);
+                restore_guard(data, &mut guard);
+                assert!(guard.is_none());
             } else {
                 assert!(old.is_none());
                 assert!(reserve(data, *refs).is_none());

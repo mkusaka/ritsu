@@ -13,6 +13,15 @@ wait_steps!(run);
 ticket_map!(run);
 grant_steps!(run);
 mutex_steps!(run);
+include!("../../src/sync/lock_steps.rs");
+include!("../../src/sync/guard_steps.rs");
+macro_rules! restore_only {
+    ($take:item $restore:item $exclusive:item) => {
+        $restore
+    };
+}
+lock_steps!(restore_only);
+guard_steps!(run);
 
 #[derive(Default)]
 struct State {
@@ -52,7 +61,9 @@ fn cancellation_and_late_registration_cannot_steal_the_value() {
                 reserved,
                 ..
             } = &mut *live;
-            *value = Some(42);
+            let mut guard = Some(42);
+            restore_guard(value, &mut guard);
+            assert!(guard.is_none());
             select_lock(queue, reserved)
         });
         let cancelling = shared.clone();
