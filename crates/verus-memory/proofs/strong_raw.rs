@@ -65,7 +65,7 @@ fn retain_raw<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Physical<T>>,seen:
 {
     let header=ptr_ref(p as *const Allocation<T>,Tracked(&s.body));
     let permission=Tracked(&mut s.count);
-    retain_attempt!(seen,next,header.owners.compare_exchange(permission,seen,next))
+    owner_cas!(retain header.owners,seen,[permission])
 }
 }
 
@@ -81,6 +81,19 @@ fn invoke<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,value:T,finish:F,Tracked(free
     finish(value)
 }
 
+struct Owner<T> { ptr:*mut Allocation<T> }
+impl<T> Owner<T> {
+    fn as_ptr(&self)->(out:*mut Allocation<T>)
+        ensures out==self.ptr,
+    {self.ptr}
+    fn allocation<'a>(&self,Tracked(body):Tracked<&'a PointsTo<Allocation<T>>>)->(out:&'a Allocation<T>)
+        requires body.ptr()==self.ptr,body.is_init(),
+        ensures *out==body.value(),
+    {
+        ptr_ref(self.ptr as *const Allocation<T>,Tracked(body))
+    }
+}
+
 // The finalizer receives the payload before deallocation. Non-final
 // callers retain the exact live allocation and its deallocator token.
 fn release_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physical<T>>,finish:F)
@@ -93,11 +106,12 @@ fn release_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physi
     },
 {
     let tracked mut s=s;
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(&s.body));
-    let previous=header.owners.fetch_sub(Tracked(&mut s.count),1);
-    if !owns_allocation(previous) {return Err(Tracked(s));}
-    assert(s.count.value()==0);
-    Ok(finalize_raw(p,Tracked(s),finish))
+    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(&s.body))],
+        [verus_exec_expr!(Tracked(&mut s.count))],previous=>previous,
+        verus_exec_expr!({
+            assert(s.count.value()==0);
+            Ok(finalize_raw(p,Tracked(s),finish))
+        }),verus_exec_expr!(Err(Tracked(s))))
 }
 
 fn finalize_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physical<T>>,finish:F)

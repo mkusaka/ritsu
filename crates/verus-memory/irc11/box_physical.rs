@@ -92,7 +92,7 @@ fn install_ptr<T>(q:&Physical<T>,id:u8,ptr:*mut T,Tracked(p):Tracked<&mut Pointe
     assert(aligned(&s.b.ledger,s.b.cells,s.b.layout,id));
     let tracked mut perm=p.tracked_remove(id);
     let grant=Tracked(&mut perm);
-    let (previous,vacant)=box_install!(q.cells[id as usize].replace(grant,ptr));
+    let (previous,vacant)=box_install!(box_swap!(put q.cells[id as usize],ptr,weak grant));
     assert(vacant);
     let tracked token=place_slot(s,id,r,raw,put,base,initial,initialized);
     proof {
@@ -125,7 +125,7 @@ fn remove_ptr<T>(q:&Physical<T>,id:u8,Tracked(p):Tracked<&mut Pointers<T>>,
     assert(points(q,*p,&s.b,id));
     assert(aligned(&s.b.ledger,s.b.cells,s.b.layout,id));
     let tracked mut perm=p.tracked_remove(id);
-    let previous=q.cells[id as usize].replace(Tracked(&mut perm),core::ptr::null_mut::<T>());
+    let previous=box_swap!(take q.cells[id as usize],T,weak verus_exec_expr!(Tracked(&mut perm)));
     let tracked d=detach_slot(s,id,token,take);
     proof {
         p.tracked_insert(id,perm);

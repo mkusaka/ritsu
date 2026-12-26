@@ -64,7 +64,7 @@ impl<T> Strong<T> {
         if release_attempt!(
             previous,
             next,
-            owners.compare_exchange(previous, next, RELEASE, OBSERVE)
+            owner_cas!(release owners, previous, next, [])
         ) {
             // The CAS already consumed this handle. Running Drop would
             // debit it twice. Never dereference the allocation again.
@@ -86,6 +86,10 @@ impl<T> Strong<T> {
         }
     }
 
+    fn as_ptr(&self) -> *mut Allocation<T> {
+        self.ptr.as_ptr()
+    }
+
     #[allow(unsafe_code)]
     fn allocation(&self) -> &Allocation<T> {
         // SAFETY: construction grants one credit. Cloning first obtains
@@ -100,11 +104,7 @@ impl<T> Clone for Strong<T> {
         let count = &self.allocation().owners;
         let mut previous = count.load(OBSERVE);
         loop {
-            let result = retain_attempt!(
-                previous,
-                next,
-                count.compare_exchange(previous, next, RETAIN, OBSERVE)
-            );
+            let result = owner_cas!(retain count, previous, []);
             if refresh_word!(previous, result.expect("strong count exhausted")).is_some() {
                 return Self {
                     ptr: self.ptr,
@@ -126,14 +126,15 @@ impl<T> Drop for Strong<T> {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         // No access through the allocation reference after this RMW.
-        let previous = self.allocation().owners.fetch_sub(1, RELEASE);
-        if owns_allocation(previous) {
+        release_owner!(
+            self,
+            raw,
             // SAFETY: only the 1 -> 0 transition can arrive here. No
             // outstanding credit can now reach the box and no handle
             // can be created from zero. All preceding release RMWs are
             // observed via their release sequences. Reconstruct exactly
             // the sized allocation from new, using the same provenance.
-            unsafe { drop(Box::from_raw(self.ptr.as_ptr())) };
-        }
+            unsafe { drop(Box::from_raw(raw)) },
+        );
     }
 }

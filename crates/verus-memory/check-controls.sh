@@ -51,7 +51,7 @@ echo 'Negative control passed: early physical deallocation rejected.'
 
 # Loading without clearing would let another consumer reconstruct the box.
 cp crates/verus-memory/src/box_steps.rs "$tmp/src/"
-sed -i 's/let claimed = cell.swap(Tracked(\&mut slot), empty);/let claimed = cell.load(Tracked(\&slot));/' "$tmp/proofs/cell.rs"
+sed -i 's/let claimed = box_swap!(take cell,T,sc .*;/let claimed = cell.load(Tracked(\&slot));/' "$tmp/proofs/cell.rs"
 "$verus" crates/verus-memory/proofs/cell.rs
 if "$verus" "$tmp/proofs/cell.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -99,7 +99,7 @@ echo 'Negative control passed: the last slot credit must be restored.'
 
 # A load leaves stale pointer state in a cell the mask already marks free.
 cp crates/verus-memory/proofs/index_lifetime.rs "$tmp/proofs/"
-sed -i 's/let p=q.cells\[id as usize\].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/let p=q.cells[id as usize].load(Tracked(\&cell));/' "$tmp/proofs/index_history.rs"
+sed -i 's/let p=box_swap!(take q.cells\[id as usize\],T,sc .*;/let p=q.cells[id as usize].load(Tracked(\&cell));/' "$tmp/proofs/index_history.rs"
 if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function extract >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'correct_cell(q,r,i)' "$tmp/log"; then
@@ -110,7 +110,7 @@ echo 'Negative control passed: every released slot must be empty.'
 
 # A producer cannot publish a credit whose staged pointer is absent.
 cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
-sed -i 's/let empty=q.cells\[id as usize\].swap(Tracked(\&mut cell),p);/let empty=q.cells[id as usize].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/' "$tmp/proofs/index_overlap.rs"
+sed -i 's/let empty=box_swap!(put q.cells\[id as usize\],p,sc .*;/let empty=q.cells[id as usize].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/' "$tmp/proofs/index_overlap.rs"
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'bound(q,r,i)' "$tmp/log"; then
@@ -1361,7 +1361,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/replace(Tracked(\&mut perm),core::ptr::null_mut::<T>())/replace(Tracked(\&mut perm),core::ptr::null_mut::<T>().with_addr(1))/' "$tmp/irc11/box_physical.rs"
+    sed -i 's/null_mut::<\$t>()/null_mut::<$t>().with_addr(1)/' "$tmp/src/box_extract.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_physical.rs" --verify-root --verify-function remove_ptr >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'mirror_step(q,&old(s).b,&s.b' "$tmp/log"; then
@@ -2385,4 +2385,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: terminal credit reconciliation requires a drain.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/\.owners, 1, RELEASE,/.owners, 2, RELEASE,/' "$tmp/src/strong_layout.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_drop.rs" --verify-root --verify-function release >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'contiguous(c,s.base,s.last,s.n,release_order())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: each finalizer attempt debits exactly one owner.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/\$previous, next, RETAIN/\$previous, \$previous, RETAIN/' "$tmp/src/strong_layout.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_create.rs" --verify-root --verify-function retain >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'contiguous(c,s.base,s.last,s.n,retain_order())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a successful retain CAS must install the increment.'
 fi

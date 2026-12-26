@@ -201,8 +201,8 @@ fn a_failed_attempt_keeps_its_place() {
             let rt = start(1, 1).unwrap();
             let held = Held::new(&rt);
             let (first, second) = (Arc::<Parent>::default(), Arc::<Parent>::default());
-            let mut a = Box::pin(rt.spawn_wait(async { 1 }));
-            let mut b = Box::pin(rt.spawn_wait(async { 2 }));
+            let mut a = std::pin::pin!(rt.spawn_wait(async { 1 }));
+            let mut b = std::pin::pin!(rt.spawn_wait(async { 2 }));
             assert!(first.poll(a.as_mut()).is_pending());
             assert!(second.poll(b.as_mut()).is_pending());
             held.finish();

@@ -57,6 +57,25 @@ mod drive {
         Some(t)
     }
     }
+    verus! {
+    fn local_busy(s:BusyFrame,draining:bool,hinted:bool,took_peer:bool,
+                  Ghost(end):Ghost<int>)->(out:Option<BusyFrame>)
+        requires s.turn<32,!s.draining,
+            took_peer ==> s.turn==1 && draining && s.warm,
+        ensures out.is_some() ==> tick(s,out.unwrap()) && !out.unwrap().draining,
+            s.turn==0 && !s.visited ==> out.is_none(),
+            s.visited ==> out.is_some(),
+    {
+        let full=scan_peers(false,s.turn);
+        let preferred=prefer_peer(false,s.turn,draining,s.warm);
+        if !s.visited && !(preferred && took_peer) && scan_local(full,draining,hinted) {
+            return None;
+        }
+        let turn=next_turn(s.turn);
+        Some(BusyFrame{turn,warm:s.warm || turn==0,visited:false,end:Ghost(end),..s})
+    }
+    }
+
 }
 
 mod cursor {
@@ -96,6 +115,22 @@ mod cursor {
         BusyFrame{peer,lane,visited:true,end:Ghost(end),..s}
     }
     }
+    verus! {
+    fn owner_visit(s:BusyFrame,r:Ring,Ghost(end):Ghost<int>)->(out:BusyFrame)
+        requires super::owner_frame(s,r),
+        ensures super::owner_frame(out,r),probe(s,out,r),
+    {
+        let lane=super::routes::advance(s.lane,r.lanes);
+        let next=BusyFrame{lane,visited:true,end:Ghost(end),..s};
+        proof {
+            bounded(s,r);
+            bounded(next,r);
+            if s.lane!=r.goal {assert(gap(next,r)<gap(s,r));}
+        }
+        next
+    }
+    }
+
 }
 
 verus! {
@@ -225,5 +260,105 @@ proof fn busy_service(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,fs:Seq<BusyFrame>,r:Ring
         range_service(fs.last(),r,priority_count(ops,i,j));
     }
     seven_priority_claims(q,ops,i,j,id);
+}
+}
+
+// Reuse the victim clock for a single owner's local lane rotation.
+// The virtual ring has one worker. The real draining flag and hints
+// may speed up local scans and are erased from this clock. Every turn
+// zero still scans locally, regardless of them.
+verus! {
+spec fn owner_ring(lanes:usize,goal:usize)->Ring {
+    Ring{workers:1,lanes,target:0,goal}
+}
+spec fn owner_frame(s:BusyFrame,r:Ring)->bool {
+    in_ring(s,r) && r.workers==1 && !s.draining
+}
+
+spec fn head_mark(m:Mutation)->Mutation {
+    match m {
+        Mutation::Remove(i,_)=>Mutation::Remove(i,i==0 || cfg!(count_tail_head_control)),
+        _=>m,
+    }
+}
+spec fn heads(ops:Seq<Mutation>)->Seq<Mutation> {
+    Seq::new(ops.len(),|k:int|head_mark(ops[k]))
+}
+spec fn owner_schedule(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,i:int,j:int,id:u8)->bool {
+    &&& chain(q,i,j) && ops.len()==q.len() && (id<7 || 128<=id<135)
+    &&& ops[i]==Mutation::Append(id)
+    &&& forall|k:int|i<=k<=j ==> #[trigger] row_step(q[k].previous,q[k].next,ops[k])
+}
+
+proof fn shifted_head(a:u64,b:u64,m:Mutation,id:u8,n:int)->(out:int)
+    requires row_step(a,b,m),0<=n<rows(a).len(),rows(a)[n]==id,!took(a,m,id),
+    ensures 0<=out<rows(b).len(),rows(b)[out]==id,out<=n,
+        priority(head_mark(m)) ==> out<n,
+{
+    match m {
+        Mutation::Keep | Mutation::Append(_)=>n,
+        Mutation::Remove(pos,_)=>{
+            rows(a).remove_ensures(pos);
+            assert(pos!=n);
+            if pos<n {n-1} else {n}
+        }
+    }
+}
+
+proof fn owner_waiting(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,i:int,j:int,id:u8)->(n:int)
+    requires owner_schedule(q,ops,i,j,id),
+        forall|k:int|i<k<=j ==> !(#[trigger] took(q[k].previous,ops[k],id)),
+    ensures 0<=n<rows(q[j].next).len(),rows(q[j].next)[n]==id,
+        n+priority_count(heads(ops),i,j)<=rows(q[i].previous).len()<7,
+    decreases j-i,
+{
+    reveal(linked);
+    let step=ops[j];
+    let old=rows(q[j].previous);
+    assert(row_step(q[j].previous,q[j].next,step));
+    assert(heads(ops)[j]==head_mark(step));
+    if i==j {
+        old.len() as int
+    } else {
+        let prev=owner_waiting(q,ops,i,j-1,id);
+        link(q[j-1],q[j]);
+        shifted_head(q[j].previous,q[j].next,step,id,prev)
+    }
+}
+
+// An owner hit uses the actual packed edit. Its proof marks only
+// index zero as a head claim, even if it carries the pinned bit.
+fn owner_probe(b:[u8;8],Ghost(p):Ghost<pick::Board>)->(out:(u64,Option<u8>))
+    requires pick::live(b,p),
+    ensures ({
+        let w=vstd::bytes::spec_u64_from_le_bytes(b@);
+        &&& out.1.is_none()==(rows(w).len()==0)
+        &&& out.1.is_some() ==> row_step(w,out.0,Mutation::Remove(0,false))
+            && priority(head_mark(Mutation::Remove(0,false)))
+            && (b[0]==out.1.unwrap() || b[0]==out.1.unwrap()+128)
+    }),
+{
+    pick::owner_edit(b,false,Ghost(p))
+}
+
+proof fn local_service(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,fs:Seq<BusyFrame>,r:Ring,id:u8)
+    requires r.workers==1,fs.len()>0,!fs[0].visited,in_ring(fs[0],r),
+        0<=fs[0].end@<=fs.last().end@<ops.len(),
+        owner_schedule(q,ops,fs[0].end@,fs.last().end@,id),
+        forall|j:int|0<j<fs.len() ==> 0<=#[trigger] fs[j].end@<=fs.last().end@
+            && ((forall|k:int|fs[0].end@<k<=fs[j].end@ ==> !#[trigger] took(q[k].previous,ops[k],id))
+            ==> occasion(heads(ops),fs[j-1],fs[j],r)),
+        observed_ticks(fs,fs.len()-1)>=238*r.lanes,
+    ensures exists|k:int|fs[0].end@<k<=fs.last().end@ && #[trigger] took(q[k].previous,ops[k],id),
+{
+    let i=fs[0].end@;
+    let j=fs.last().end@;
+    if exists|k:int|i<k<=j && #[trigger] took(q[k].previous,ops[k],id) {return;}
+    assert forall|k:int|0<k<fs.len() implies #[trigger] occasion(heads(ops),fs[k-1],fs[k],r) by {
+        assert(fs[k].end@<=j);
+    }
+    prefix_ticks(heads(ops),fs,r,fs.len()-1);
+    owner_waiting(q,ops,i,j,id);
+    range_service(fs.last(),r,priority_count(heads(ops),i,j));
 }
 }

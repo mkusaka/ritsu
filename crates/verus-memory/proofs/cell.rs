@@ -27,7 +27,7 @@ fn retrieve<T>(ptr:*mut T, bits:u8, Tracked(owned):Tracked<&PointsTo<T>>)
     proof { selection(bits); }
     let (index, remaining) = select(bits);
     let grant=Tracked(&mut slot);
-    let (before,vacant)=box_install!(cell.swap(grant,ptr));
+    let (before,vacant)=box_install!(box_swap!(put cell,ptr,sc grant));
     assert(vacant);
     assert(before == empty);
     let ticket = append([0u8;8], index);
@@ -35,9 +35,9 @@ fn retrieve<T>(ptr:*mut T, bits:u8, Tracked(owned):Tracked<&PointsTo<T>>)
     assert(contents(ticket)[0] == ticket@[0]);
     let drained = remove(ticket);
     assert(ticket[0] == index && drained[7] == 0);
-    let claimed = cell.swap(Tracked(&mut slot), empty);
+    let claimed = box_swap!(take cell,T,sc verus_exec_expr!(Tracked(&mut slot)));
     assert(claimed == ptr);
-    let duplicate = cell.swap(Tracked(&mut slot), empty);
+    let duplicate = box_swap!(take cell,T,sc verus_exec_expr!(Tracked(&mut slot)));
     assert(duplicate == empty);
     let next=box_extract!(duplicate,duplicate);
     assert(next.is_none());

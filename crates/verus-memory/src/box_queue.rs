@@ -48,13 +48,13 @@ impl<T> Cell<T> {
     }
 
     fn store(&self, value: Box<T>) {
-        let (_, vacant) = box_install!(self.value.swap(Box::into_raw(value), EXCHANGE));
+        let (_, vacant) = box_install!(box_swap!(put self.value, Box::into_raw(value)));
         assert!(vacant, "slot must be reserved exclusively");
     }
 
     #[allow(unsafe_code)]
     fn take(&self) -> Option<Box<T>> {
-        let value = self.value.swap(ptr::null_mut(), EXCHANGE);
+        let value = box_swap!(take self.value, T);
         // SAFETY: the only non-null writes are Box::into_raw above. No
         // reference is kept, the pointer never escapes, and only this
         // destructive swap may reconstruct the box. The AcqRel exchange

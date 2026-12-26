@@ -1,6 +1,7 @@
 // Establish the raw pool invariant from allocation. No observation
 // about the value returned on CAS failure is used by this client.
 include!("strong_drop.rs");
+include!("../src/commit.rs");
 use vstd::raw_ptr::{allocate,ptr_mut_write};
 use vstd::layout::layout_for_type_is_valid;
 include!("../src/strong_steps.rs");
@@ -81,13 +82,14 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     let view=Tracked(&mut *vs);
     let fence=Tracked(rel);
     let permission=Tracked(&mut s.count);
-    let operation=retain_attempt!(seen,next,header.owners.compare_exchange(
-        seen,next,RETAIN,OBSERVE,view,fence,permission));
+    let operation=owner_cas!(retain header.owners,seen,[view,fence,permission]);
     let (result,Tracked(acq),Ghost(op))=match operation {
         None=>{assert(seen==usize::MAX); return None;},
         Some(result)=>result,
     };
-    if result.is_err() {return None;}
+    let mut previous=seen;
+    if refresh_word!(previous,result).is_none() {return None;}
+    assert(previous==seen);
     proof {
         let c=Cut{before:old(s).count,after:s.count,start:old(vs)@,end:vs@,release:rel@,
             acquire:acq@,previous:seen,next:(seen+1) as usize,op};

@@ -89,7 +89,7 @@ fn store_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         assert(bound(q,r,id));
     }
     let tracked mut cell=r.cells.tracked_remove(id);
-    let empty=q.cells[id as usize].swap(Tracked(&mut cell),p);
+    let empty=box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell)));
     assert(empty==core::ptr::null_mut::<T>());
     proof {
         pointer_cut(r.bits.value(),plain(r.bytes),r.slots,id,Phase::Initialized);
@@ -224,7 +224,7 @@ fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     }
     let tracked mut cell=r.cells.tracked_remove(id);
     let tracked payload=r.owned.tracked_remove(id);
-    let p=q.cells[id as usize].swap(Tracked(&mut cell),core::ptr::null_mut::<T>());
+    let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
     proof {
         payload.is_nonnull();
         assert(p.addr()!=0);

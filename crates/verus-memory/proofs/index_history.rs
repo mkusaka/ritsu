@@ -111,7 +111,7 @@ fn insert<T>(
     let ghost before=r.slots;
     proof { assert(correct_cell(q,old(r),id)); }
     let tracked mut cell=r.cells.tracked_remove(id);
-    let previous=q.cells[id as usize].swap(Tracked(&mut cell),p);
+    let previous=box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell)));
     assert(previous==core::ptr::null_mut::<T>());
     proof {
         pointer_cut(r.bits.value(),plain(b),before.insert(id,Phase::Reserved),id,Phase::Initialized);
@@ -139,7 +139,7 @@ fn insert<T>(
         }
         Ok(id)
     } else {
-        let reclaimed=q.cells[id as usize].swap(Tracked(&mut cell),core::ptr::null_mut::<T>());
+        let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
         assert(reclaimed==p);
         proof { r.slots=r.slots.insert(id,Phase::Returned); }
         release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots));
@@ -198,7 +198,7 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
     }
     let tracked mut cell=r.cells.tracked_remove(id);
     let tracked payload=r.owned.tracked_remove(id);
-    let p=q.cells[id as usize].swap(Tracked(&mut cell),core::ptr::null_mut::<T>());
+    let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
     proof {
         payload.is_nonnull();
         assert(payload.ptr()==p && p.addr()!=0);

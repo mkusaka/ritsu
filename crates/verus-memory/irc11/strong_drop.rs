@@ -124,6 +124,21 @@ fn invoke<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,value:T,finish:F,Tracked(free
     finish(value)
 }
 
+// NonNull::as_ptr is projected as the identity on a valid typed pointer.
+// The shared borrow must be backed by this handle's actual credit.
+struct Owner<T> { ptr:*mut Allocation<T> }
+impl<T> Owner<T> {
+    fn as_ptr(&self)->(out:*mut Allocation<T>)
+        ensures out==self.ptr,
+    {self.ptr}
+    fn allocation<'a>(&self,Tracked(h):Tracked<&'a Share<T>>)->(out:&'a Allocation<T>)
+        requires h.resource().ptr()==self.ptr,h.resource().is_init(),
+        ensures *out==h.resource().value(),
+    {
+        ptr_ref(self.ptr as *const Allocation<T>,Tracked(h.borrow()))
+    }
+}
+
 fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
     Tracked(h):Tracked<Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,finish:F)
     ->(out:Result<R,Tracked<Pool<T>>>)
@@ -141,39 +156,43 @@ fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
 {
     let tracked mut s=s;
     proof {h.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
     let ghost before=s.count;
     let tracked rel=ReleaseViewSeen::new();
-    let (previous,Tracked(acq),Ghost(op))=header.owners.fetch_sub_wrapping(
-        1,RELEASE,Tracked(&mut *vs),Tracked(rel),Tracked(&mut s.count));
-    proof {
-        let c=Cut{before,after:s.count,start:old(vs)@,end:vs@,release:rel@,acquire:acq@,
-            previous,next:vstd::wrapping::usize_specs::wrapping_sub(previous,1),op};
-        contiguous(c,s.base,s.last,s.n,release_order());
-        imported(c);
-        assert(c.next+1==s.n);
-        assert forall|v:ThreadView| #[trigger] s.seen.contains(v) implies vs@.contains(v) by {
-            ThreadView::contains_trans(vs@,op.load_message_view,v);
-        }
-        assert forall|v:ThreadView| #[trigger] s.seen.insert(old(vs)@).contains(v)
-            implies op.store_message_view.contains(v) by {
-            ThreadView::contains_trans(op.store_message_view,vs@,v);
-        }
-        s.seen=s.seen.insert(old(vs)@);
-        s.n=c.next;
-        s.last=s.last+1;
-        s.credit.combine(h);
-    }
-    if !owns_allocation(previous) {return Err(Tracked(s));}
-    assert(s.n==0 && s.credit.frac()==1 as real);
-    let tracked (mut body,_)=s.credit.take_resource();
-    let allocation=ptr_mut_read(p,Tracked(&mut body));
-    let result=invoke(p,allocation.value,finish,Tracked(&s.free),Tracked(&*vs),Ghost(s.seen));
-    let size=core::mem::size_of::<Allocation<T>>();
-    let align=core::mem::align_of::<Allocation<T>>();
-    let tracked bytes=body.into_raw();
-    deallocate(p as *mut u8,size,align,Tracked(bytes),Tracked(s.free));
-    Ok(result)
+    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(&h))],
+        [verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),
+            verus_exec_expr!(Tracked(&mut s.count))],
+        receipt=>verus_exec_expr!({
+            let (previous,Tracked(acq),Ghost(op))=receipt;
+            proof {
+                let c=Cut{before,after:s.count,start:old(vs)@,end:vs@,release:rel@,acquire:acq@,
+                    previous,next:vstd::wrapping::usize_specs::wrapping_sub(previous,1),op};
+                contiguous(c,s.base,s.last,s.n,release_order());
+                imported(c);
+                assert(c.next+1==s.n);
+                assert forall|v:ThreadView| #[trigger] s.seen.contains(v) implies vs@.contains(v) by {
+                    ThreadView::contains_trans(vs@,op.load_message_view,v);
+                }
+                assert forall|v:ThreadView| #[trigger] s.seen.insert(old(vs)@).contains(v)
+                    implies op.store_message_view.contains(v) by {
+                    ThreadView::contains_trans(op.store_message_view,vs@,v);
+                }
+                s.seen=s.seen.insert(old(vs)@);
+                s.n=c.next;
+                s.last=s.last+1;
+                s.credit.combine(h);
+            }
+            previous
+        }),verus_exec_expr!({
+            assert(s.n==0 && s.credit.frac()==1 as real);
+            let tracked (mut body,_)=s.credit.take_resource();
+            let allocation=ptr_mut_read(p,Tracked(&mut body));
+            let result=invoke(p,allocation.value,finish,Tracked(&s.free),Tracked(&*vs),Ghost(s.seen));
+            let size=core::mem::size_of::<Allocation<T>>();
+            let align=core::mem::align_of::<Allocation<T>>();
+            let tracked bytes=body.into_raw();
+            deallocate(p as *mut u8,size,align,Tracked(bytes),Tracked(s.free));
+            Ok(result)
+        }),verus_exec_expr!(Err(Tracked(s))))
 }
 }
 

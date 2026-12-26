@@ -2696,3 +2696,44 @@ All 63 obligations and five controls passed. The final drain is a test
 client operation. Runtime shutdown may instead discard a closed inbox,
 and this proof does not cover joining the current worker or justify
 that thread progress is guaranteed.
+
+### B211. One owner for the decrement and the final raw pointer
+
+The prior physical proof duplicated the destructor's RMW. The feasible
+boundary is the code selecting the owner, pointer, count, decrement and
+finalizer branch. Rust's NonNull and Box contracts still supply pointer
+conversion, allocation and compiler drop glue. [The shared body](../crates/verus-memory/src/strong_layout.rs)
+now binds the pointer before the last possible access to the header.
+The Rust, SC and iRC11 projections use that same owner. The weak proof
+checks that the permission authorizing the borrow covers this pointer.
+Changing the debit to two fails, as does freeing before the callback.
+
+The SC raw client passed 15 obligations and the weak drop and full cycle
+passed 32 and 93. The 25 native tests and 14 Loom cases passed. Strict
+provenance Miri passed the three strong storage cases with both borrow
+models, plus six unit and five weak cases with Tree Borrows. There is no
+new unsafe site. The safety inventory records the new name of the raw
+operand at the existing reconstruction.
+
+### B212. Shared checked retain and fast debit
+
+The executable CAS adapter now shares the proposed increment and both
+orderings with Rust. The fast debit also uses it. The weak retain uses
+the production result refresh branch but does not claim that the pinned
+wrapper returns the correct failed value. Replacing the proposed retain
+with its original count fails the new control. The SC raw, weak cycle
+and failed-observation replay clients passed 15, 93 and 66 obligations.
+The B211 native, Miri and Loom suites passed again.
+
+### B213. Shared destructive BoxQueue exchange
+
+The pinned weak library lacks an executable AtomicPtr. The feasible
+step here is to share the actual new pointer and null sentinel with
+both the SC atomic and weak exclusive-cell projections. [The exchange
+adapter](../crates/verus-memory/src/box_extract.rs) now supplies both.
+The SC cell and progress clients passed 24 and 104 obligations and
+the weak physical client passed 248. Six controls reject faults in
+destructive reads, publication, vacancy and recovery. Eight native
+BoxQueue tests passed under both strict Miri borrow modes, and nine
+Loom cases passed. Relating the PCell exchange to the weak pointer
+event and converting the raw pointer back to Box remain assumptions.

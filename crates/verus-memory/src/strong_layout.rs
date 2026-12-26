@@ -10,3 +10,55 @@ macro_rules! strong_layout {
         }
     };
 }
+
+// One owner supplies both the counted header and the pointer passed to
+// the finalizer. Verus adds a borrow permission, atomic resources and
+// a projection from the weak-atomic result to the previous count.
+macro_rules! release_owner {
+    (@debit $counter:expr, $n:literal, $order:ident, []) => {
+        $counter.fetch_sub($n, $order)
+    };
+    (@debit $counter:expr, $n:literal, $order:ident, [$count:expr]) => {
+        $counter.fetch_sub($count, $n)
+    };
+    (@debit $counter:expr, $n:literal, $order:ident, [$view:expr, $rel:expr, $count:expr]) => {
+        $counter.fetch_sub_wrapping($n, $order, $view, $rel, $count)
+    };
+    ($owner:expr, $raw:ident, $last:expr $(,)?) => {
+        release_owner!($owner, $raw, [], [], previous => previous, $last, ())
+    };
+    ($owner:expr, $raw:ident, [$($loan:expr),*], [$($permission:expr),*],
+        $receipt:ident => $previous:expr, $last:expr, $other:expr) => {{
+        let owner = $owner;
+        let $raw = owner.as_ptr();
+        let $receipt = release_owner!(@debit owner.allocation($($loan),*).owners, 1, RELEASE, [$($permission),*]);
+        if owns_allocation($previous) {
+            $last
+        } else {
+            $other
+        }
+    }};
+}
+
+// A failed retain and a failed fast debit observe with the same order.
+// The SC projection uses a leading permission instead of ordering
+// arguments. The weak projection adds three trailing permissions.
+#[allow(unused_macros)] // Drop-only clients only exercise release_owner.
+macro_rules! owner_cas {
+    (retain $owners:expr, $previous:expr, $permissions:tt) => {
+        retain_attempt!(
+            $previous,
+            next,
+            owner_cas!(@apply $owners, $previous, next, RETAIN, $permissions)
+        )
+    };
+    (release $owners:expr, $previous:expr, $next:expr, $permissions:tt) => {
+        owner_cas!(@apply $owners, $previous, $next, RELEASE, $permissions)
+    };
+    (@apply $owners:expr, $previous:expr, $next:expr, $order:ident, [$count:expr]) => {
+        $owners.compare_exchange($count, $previous, $next)
+    };
+    (@apply $owners:expr, $previous:expr, $next:expr, $order:ident, [$($arg:expr),*]) => {
+        $owners.compare_exchange($previous, $next, $order, OBSERVE $(, $arg)*)
+    };
+}

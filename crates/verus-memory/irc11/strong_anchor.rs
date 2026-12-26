@@ -24,8 +24,8 @@ fn fast_cas<T>(header:&Allocation<T>,previous:usize,next:usize,Tracked(s):Tracke
     let ghost start=vs@;
     let tracked rel=ReleaseViewSeen::new();
 
-    let (result,Tracked(acq),Ghost(op))=header.owners.compare_exchange(
-        previous,next,RELEASE,OBSERVE,Tracked(&mut *vs),Tracked(rel),Tracked(&mut s.count));
+    let (result,Tracked(acq),Ghost(op))=owner_cas!(release header.owners,previous,next,[
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut s.count))]);
     if result.is_ok() {
         proof {
             let c=Cut{before:old(s).count,after:s.count,start,end:vs@,release:rel@,

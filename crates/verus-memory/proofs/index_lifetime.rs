@@ -1,6 +1,7 @@
 // Compose one full ownership path with real vstd atomics. The environment
 // can close after storage. Otherwise the owner or a thief wins the claim.
 include!("index_atomic.rs");
+include!("../src/box_extract.rs");
 use vstd::atomic::PAtomicPtr;
 use vstd::raw_ptr::{allocate,deallocate,ptr_mut_read,ptr_mut_write};
 use vstd::layout::layout_for_type_is_valid;
@@ -43,7 +44,7 @@ fn lifecycle<T>(value:T, close:bool, steal:bool)->(out:(T,bool))
     let attempt=reserve_attempt(&mask,Tracked(&mut bits),seen,Ghost(b),Ghost(initial));
     let id=attempt.unwrap().unwrap();
     let ghost reserved=initial.insert(id,Phase::Reserved);
-    let old=cell.swap(Tracked(&mut slot),ptr);
+    let old=box_swap!(put cell,ptr,sc verus_exec_expr!(Tracked(&mut slot)));
     assert(old==empty);
     proof { pointer_cut(bits.value(),plain(b),reserved,id,Phase::Initialized); }
     let ghost prepared=reserved.insert(id,Phase::Initialized);
@@ -82,7 +83,7 @@ fn lifecycle<T>(value:T, close:bool, steal:bool)->(out:(T,bool))
         assert(result==Some(id));
     }
     let end=snapshot(queue.load(Tracked(&word)));
-    let claimed=cell.swap(Tracked(&mut slot),empty);
+    let claimed=box_swap!(take cell,T,sc verus_exec_expr!(Tracked(&mut slot)));
     assert(claimed==ptr);
     proof {
         if sent {
