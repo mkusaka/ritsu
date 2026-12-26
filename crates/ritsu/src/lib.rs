@@ -25,6 +25,7 @@ use std::sync::atomic;
 pub mod channel;
 pub mod coop;
 pub mod fs;
+pub mod future;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
 pub mod primitives;
