@@ -176,6 +176,28 @@ fn owner_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
 }
 }
 
+include!("../src/oldest_steps.rs");
+verus! {
+spec fn oldest_chosen(b:[u8;8],i:usize)->bool {
+    !closed(b) && i<len(b) && b[i as int]<128 &&
+        forall|k:int|0<=k<i ==> #[trigger] b[k]>=128
+}
+spec fn selected(b:[u8;8],i:usize,oldest:bool)->bool {
+    if oldest {oldest_chosen(b,i)} else {chosen(b,i)}
+}
+}
+macro_rules! check_oldest {
+    (fn oldest_movable($b:ident:[u8;8])->Option<usize> $body:block) => {
+        verus! {
+            fn oldest_movable($b:[u8;8])->(out:Option<usize>)
+                requires valid($b),
+                ensures match out {Some(i)=>oldest_chosen($b,i),None=>blocked($b)},
+            $body
+        }
+    }
+}
+oldest_steps!(check_oldest);
+
 include!("../src/splice_steps.rs");
 verus! {
 spec fn spliced(w:u64,i:usize)->u64 {
@@ -200,18 +222,22 @@ proof fn splice_bit(w:u64,i:usize,k:u64)
 }
 }
 macro_rules! splice_checked {
-    (fn steal_word($w:ident:u64,$b:ident:[u8;8])->(u64,Option<u8>) $steal:block) => {
+    (fn steal_word($w:ident:u64,$b:ident:[u8;8],$o:ident:bool)->(u64,Option<u8>) $steal:block) => {
         verus! {
-            fn steal_word($w:u64,$b:[u8;8])->(out:(u64,Option<u8>))
+            fn steal_word($w:u64,$b:[u8;8],$o:bool)->(out:(u64,Option<u8>))
                 requires valid($b), spec_u64_to_le_bytes($w)==$b@,
                 ensures
                     if out.1.is_none() {blocked($b) && out.0==$w}
-                    else {exists |i:usize| #[trigger] chosen($b,i)
+                    else {exists |i:usize| #[trigger] selected($b,i,$o)
                         && out.1==Some($b[i as int]) && out.0==spliced($w,i)},
             {
                 proof {
                     header($w);
-                    assert forall |i:usize| chosen($b,i) implies (1u64 << (i*8) as usize)>0 by {
+                    assert forall |i:usize| $o && #[trigger] oldest_chosen($b,i)
+                        implies selected($b,i,$o) by {}
+                    assert forall |i:usize| !$o && #[trigger] chosen($b,i)
+                        implies selected($b,i,$o) by {}
+                    assert forall |i:usize| selected($b,i,$o) implies (1u64 << (i*8) as usize)>0 by {
                         assert((1u64 << (i*8))>0) by(bit_vector) requires i<7usize;
                     }
                 }
@@ -234,11 +260,11 @@ fn thief_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
     let word=u64_from_le_bytes(&b);
     proof { word_roundtrip(word,b); }
     let reference=thief(b);
-    let fast=steal_word(word,b);
+    let fast=steal_word(word,b,false);
     proof {
         header(word);
         if fast.1.is_some() {
-            let i=choose |i:usize| #[trigger] chosen(b,i)
+            let i=choose |i:usize| #[trigger] selected(b,i,false)
                 && fast.1==Some(b[i as int]) && fast.0==spliced(word,i);
             assert(!blocked(b));
             assert(reference.1.is_some());
@@ -269,5 +295,47 @@ fn thief_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
         assert(fast.1==reference.1);
     }
     (reference.0,fast.1,fast.0)
+}
+}
+
+verus! {
+// The oldest policy uses the same packed splice, but no array reference
+// implementation is needed. Recover the abstract suffix from the bits.
+fn oldest_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
+    requires valid(b),
+    ensures valid(out.0),closed(out.0)==closed(b),
+        out.2==spec_u64_from_le_bytes(out.0@),
+        out.1.is_none() ==> out.0==b && blocked(b),
+        out.1.is_some() ==> exists|i:usize| #[trigger] oldest_chosen(b,i)
+            && out.1==Some(b[i as int]) && contents(out.0)==contents(b).remove(i as int),
+{
+    let word=u64_from_le_bytes(&b);
+    proof {word_roundtrip(word,b);header(word);}
+    let (next,result)=steal_word(word,b,true);
+    if result.is_none() {return (b,None,next);}
+    let v=u64_to_le_bytes(next);
+    let after=[v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]];
+    proof {
+        let i=choose |i:usize| #[trigger] selected(b,i,true)
+            && result==Some(b[i as int]) && next==spliced(word,i);
+        assert(oldest_chosen(b,i));
+        header(next);
+        splice_bit(word,i,0);
+        assert(after@ =~= v@);
+        word_roundtrip(next,after);
+        assert(after[7]+1==b[7]);
+        contents(b).remove_ensures(i as int);
+        assert(contents(after) =~= contents(b).remove(i as int)) by {
+            assert forall |k:int|0<=k<len(after) implies
+                #[trigger] contents(after)[k]==contents(b).remove(i as int)[k] by {
+                unpack(next,k as u64);
+                unpack(word,k as u64);
+                unpack(word,(k+1) as u64);
+                splice_bit(word,i,k as u64);
+                if k<i {assert(after[k]==b[k]);} else {assert(after[k]==b[k+1]);}
+            }
+        }
+    }
+    (after,result,next)
 }
 }

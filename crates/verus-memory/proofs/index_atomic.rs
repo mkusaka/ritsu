@@ -223,3 +223,59 @@ fn release_slot(
     let _=return_cut(previous,id,Ghost(plain(now)),Ghost(slots));
 }
 }
+
+verus! {
+spec fn matched_oldest(b:[u8;8],after:[u8;8],id:u8)->bool {
+    &&& closed(after)==closed(b)
+    &&& exists|i:usize| #[trigger] oldest_chosen(b,i) && b[i as int]==id
+        && contents(after)==contents(b).remove(i as int)
+}
+
+fn oldest_attempt(
+    cell:&PAtomicU64, Tracked(perm):Tracked<&mut PermissionU64>,
+    seen:[u8;8], Ghost(now):Ghost<[u8;8]>,
+    Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase>>,
+)->(out:Result<Option<u8>,u64>)
+    requires valid(seen), live_word(bits,now,slots),
+        old(perm).id()==cell.id(),old(perm).value()==encoded(now),
+    ensures final(perm).id()==cell.id(),
+        match out {
+            Err(actual)=>actual==encoded(now) && actual!=encoded(seen)
+                && final(perm).value()==actual,
+            Ok(None)=>final(perm).value()==encoded(now) && blocked(seen),
+            Ok(Some(id))=>seen==now && id<7 && slots[id]==Phase::Published
+                && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
+                    && live_word(bits,after,slots.insert(id,Phase::Claimed))
+                    && matched_oldest(now,after,id) && len(after)+1==len(now),
+        },
+{
+    let (after,result,next)=oldest_equivalent(seen);
+    let current=u64_from_le_bytes(&seen);
+    proof {
+        if current==next {injective(seen,after);}
+        if result.is_some() {
+            let i=choose|i:usize| #[trigger] oldest_chosen(seen,i)
+                && result==Some(seen[i as int])
+                && contents(after)==contents(seen).remove(i as int);
+            contents(seen).remove_ensures(i as int);
+            if current==encoded(now) {
+                injective(seen,now);
+                remove_index(bits,now,slots,after,i as int);
+                assert(raw_id(seen[i as int])==result.unwrap());
+            }
+            assert(len(after)+1==len(seen));
+            assert(current!=next);
+        }
+    }
+    let permission=Tracked(perm);
+    let outcome=index_attempt!(current,next,result,cell.compare_exchange(permission,current,next));
+    proof {
+        if let Ok(Some(id))=outcome {
+            assert(encoded(after)==perm.value());
+            assert(live_word(bits,after,slots.insert(id,Phase::Claimed)));
+            assert(matched_oldest(now,after,id));
+        }
+    }
+    outcome
+}
+}

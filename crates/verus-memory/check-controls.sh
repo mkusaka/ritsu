@@ -380,3 +380,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: weakening the production CAS failure order breaks observation.'
 fi
+
+# A priority thief must not pick the newest eligible ticket.
+sed -i 's/if oldest { oldest_movable(b) }/if oldest { victim(b) }/' "$tmp/src/splice_steps.rs"
+if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'selected($b,i,$o)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a priority probe must choose the oldest movable ticket.'

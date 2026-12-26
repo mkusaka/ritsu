@@ -21,6 +21,8 @@ include!("index_steps.rs");
 index_steps!(rust_items);
 include!("packed_steps.rs");
 packed_steps!(rust_items);
+include!("oldest_steps.rs");
+oldest_steps!(rust_items);
 include!("splice_steps.rs");
 splice_steps!(rust_items);
 include!("box_steps.rs");
@@ -156,7 +158,11 @@ impl IndexQueue {
     }
     /// Take the newest movable ticket. Never steal after closure.
     pub fn try_steal(&self) -> Option<u8> {
-        self.apply_word(|word| steal_word(word, word.to_le_bytes()))
+        self.apply_word(|word| steal_word(word, word.to_le_bytes(), false))
+    }
+    /// Claim the oldest movable ticket before closure, skipping pinned work.
+    pub fn try_steal_oldest(&self) -> Option<u8> {
+        self.apply_word(|word| steal_word(word, word.to_le_bytes(), true))
     }
     /// Stop publication and stealing. Returns true on the first close.
     /// Work already claimed still belongs to the successful caller.
@@ -235,6 +241,12 @@ impl<T> BoxQueue<T> {
     /// Claim the newest movable payload before closure.
     pub fn try_steal(&self) -> Option<Box<T>> {
         self.fifo.try_steal().map(|i| self.release(i as usize))
+    }
+    /// Claim the oldest movable payload before closure.
+    pub fn try_steal_oldest(&self) -> Option<Box<T>> {
+        self.fifo
+            .try_steal_oldest()
+            .map(|i| self.release(i as usize))
     }
     /// Stop publishing and stealing. Remaining boxes may be drained by try_pop.
     pub fn close(&self) -> bool {

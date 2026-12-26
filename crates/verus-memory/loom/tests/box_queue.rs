@@ -122,3 +122,22 @@ fn stale_candidate_after_same_word_slot_reuse() {
         assert!(q.is_empty());
     });
 }
+
+#[test]
+fn priority_and_newest_claim_opposite_ends_without_moving_pins() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push_local(Box::new(0)).unwrap();
+        q.try_push(Box::new(1)).unwrap();
+        q.try_push_local(Box::new(2)).unwrap();
+        q.try_push(Box::new(3)).unwrap();
+        let peer = q.clone();
+        let oldest = thread::spawn(move || peer.try_steal_oldest());
+        assert_eq!(q.try_steal(), Some(Box::new(3)));
+        assert_eq!(oldest.join().unwrap(), Some(Box::new(1)));
+        assert!(q.try_steal_oldest().is_none());
+        assert_eq!(q.try_pop(), Some(Box::new(0)));
+        assert_eq!(q.try_pop(), Some(Box::new(2)));
+        assert!(q.is_empty());
+    });
+}

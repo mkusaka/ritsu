@@ -353,6 +353,14 @@ closing, popping the oldest ticket and stealing the newest movable ticket
 all replace the complete word with one successful CAS. Each failed strong
 CAS observes a competing change. Closure forbids further publication and
 stealing while permitting local drains. A snapshot grants no claim.
+IndexQueue and BoxQueue provide `try_steal_oldest` for priority probes.
+It skips pinned prefixes, leaves the order of surviving tickets intact
+and stops at closure. Ordinary stealing still prefers the newest movable
+ticket. Both policies share the packed removal operation. The oldest
+[selection](../crates/verus-memory/src/oldest_steps.rs), CAS replacement
+and retry checks use the same ownership partition as regular stealing.
+Loom races both policies while pinned tickets separate the movable ones.
+
 IndexQueue allows repeated values. Clients using IDs as unique slot keys
 must separately reserve and reclaim them. BoxQueue provides that discipline
 for boxes, including reclaiming an initialized box on rejected publication.

@@ -3,8 +3,9 @@
 macro_rules! splice_steps {
     ($emit:ident) => {
         $emit! {
-            fn steal_word(word: u64, b: [u8; 8]) -> (u64, Option<u8>) {
-                match victim(b) {
+            fn steal_word(word: u64, b: [u8; 8], oldest: bool) -> (u64, Option<u8>) {
+                let selected = if oldest { oldest_movable(b) } else { victim(b) };
+                match selected {
                     None => (word, None),
                     Some(i) => {
                         let lower = (1u64 << (i * 8)) - 1;

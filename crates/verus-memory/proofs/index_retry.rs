@@ -13,7 +13,7 @@ spec fn target(i:int,n:nat)->int { if i+1<n {i+1} else {i} }
 
 fn claim_until_quiet(
     cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
-    words:&Vec<[u8;8]>,Ghost(views):Ghost<Seq<SlotState>>,steal:bool,
+    words:&Vec<[u8;8]>,Ghost(views):Ghost<Seq<SlotState>>,steal:bool,oldest:bool,
 )->(out:(usize,Option<u8>))
     requires states(words@,views),old(p).id()==cell.id(),old(p).value()==encoded(words@[0]),
     ensures final(p).id()==cell.id(),out.0<words.len(),
@@ -24,11 +24,11 @@ fn claim_until_quiet(
             let v=views[j];
             match out.1 {
                 None=>final(p).value()==encoded(words@[j]) &&
-                    (if steal {blocked(words@[i])} else {len(words@[i])==0}),
+                    (if steal || oldest {blocked(words@[i])} else {len(words@[i])==0}),
                 Some(id)=>words@[i]==words@[j] && id<7 && v.1[id]==Phase::Published
                     && exists|after:[u8;8]| #[trigger] encoded(after)==final(p).value()
                         && live_word(v.0,after,v.1.insert(id,Phase::Claimed))
-                        && matched(words@[j],after,id,steal),
+                        && (if oldest {matched_oldest(words@[j],after,id)} else {matched(words@[j],after,id,steal)}),
             }
         }),
 {
@@ -50,8 +50,11 @@ fn claim_until_quiet(
             // production store to the queue.
             let _=cell.swap(Tracked(&mut *p),u64_from_le_bytes(&now));
         }
-        let attempt=claim_attempt(cell,Tracked(&mut *p),seen,steal,
-            Ghost(now),Ghost(v.0),Ghost(v.1));
+        let attempt=if oldest {
+            oldest_attempt(cell,Tracked(&mut *p),seen,Ghost(now),Ghost(v.0),Ghost(v.1))
+        } else {
+            claim_attempt(cell,Tracked(&mut *p),seen,steal,Ghost(now),Ghost(v.0),Ghost(v.1))
+        };
         if let Some(answer)=refresh_word!(current,attempt) {
             return (i,answer);
         }

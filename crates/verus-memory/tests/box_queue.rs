@@ -123,6 +123,14 @@ fn arbitrary_affinity_histories_match_a_reference_deque() {
                     assert_eq!(raw.try_pop(), expected);
                     assert_eq!(boxed.try_pop().map(|b| *b), expected);
                 }
+                6 => {
+                    let expected = reference
+                        .iter()
+                        .position(|entry| !entry.1)
+                        .map(|i| reference.remove(i).unwrap().0);
+                    assert_eq!(raw.try_steal_oldest(), expected);
+                    assert_eq!(boxed.try_steal_oldest().map(|b| *b), expected);
+                }
                 _ => {
                     let expected = reference
                         .iter()
@@ -143,6 +151,7 @@ fn arbitrary_affinity_histories_match_a_reference_deque() {
         assert!(raw.is_closed() && boxed.is_closed());
         assert!(!raw.has_movable());
         assert!(raw.try_steal().is_none() && boxed.try_steal().is_none());
+        assert!(raw.try_steal_oldest().is_none() && boxed.try_steal_oldest().is_none());
         assert!(raw.try_push(1).is_err());
         let rejected = Box::new(2u8);
         let ptr = std::ptr::from_ref(rejected.as_ref());
