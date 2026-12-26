@@ -149,3 +149,73 @@ fn drain_inline<T>(q:&mut Inline<T>)->(out:Vec<T>)
     values
 }
 }
+
+verus! {
+// The last producer keeps the exact rejected value or extends the
+// drain by one. The previous occupants can have repeated equal values.
+fn last_offer<T>(q:&mut Inline<T>,value:T,local:bool)->(out:(Option<T>,Vec<T>))
+    requires ready(old(q)) || sealed_inline(old(q)),
+    ensures sealed_inline(final(q)),final(q).bits@.value()==255,len(final(q).bytes@)==0,
+        forall|k:int|0<=k<7 ==> #[trigger] final(q).cells@[k].value().is_none(),
+        forall|i:int|0<=i<len(old(q).bytes@) ==> #[trigger] out.1@[i]==original_inline(old(q),i),
+        if !closed(old(q).bytes@) && 0<old(q).bits@.value()<128 {
+            out.0.is_none() && out.1.len()==len(old(q).bytes@)+1
+                && out.1@[len(old(q).bytes@) as int]==value
+        } else {
+            out.0==Some(value) && out.1.len()==len(old(q).bytes@)
+        },
+{
+    let offered=insert(&mut *q,value,local);
+    let ghost before=old(q).bytes@;
+    let ghost after=q.bytes@;
+    let ghost n=len(before) as int;
+    proof {
+        projection(before);
+        projection(after);
+    }
+    let rejected=match offered {
+        Ok(id)=>{
+            proof {
+                assert(len(after)==n+1);
+                assert(ids(after)[n]==raw_id(contents(after)[n]));
+                assert(ids(after)[n]==id);
+                assert(original_inline(q,n)==value);
+                assert forall|i:int|0<=i<n implies #[trigger] original_inline(q,i)==original_inline(old(q),i) by {
+                    assert(contents(after)[i]==contents(before)[i]);
+                    assert(ids(after)[i]==ids(before)[i]);
+                    let k=ids(before)[i];
+                    assert(ids(before).to_set().contains(k));
+                    assert(k<7);
+                    assert(old(q).phases@[k]==Phase::Published);
+                    assert(matches_slot(old(q),k));
+                    assert(k!=id);
+                    assert(q.cells@[k as int].value()==old(q).cells@[k as int].value());
+                }
+            }
+            None
+        },
+        Err(v)=>{
+            proof {
+                assert forall|i:int|0<=i<n implies #[trigger] original_inline(q,i)==original_inline(old(q),i) by {
+                    let k=ids(before)[i];
+                    assert(ids(before).to_set().contains(k));
+                    assert(k<7);
+                    assert(q.cells@[k as int].value()==old(q).cells@[k as int].value());
+                }
+            }
+            Some(v)
+        }
+    };
+    let ghost queued=*q;
+    let items=drain_inline(&mut *q);
+    proof {
+        assert forall|i:int|0<=i<n implies #[trigger] items@[i]==original_inline(old(q),i) by {
+            assert(items@[i]==original_inline(&queued,i));
+        }
+        if items.len()>n {
+            assert(items@[n]==original_inline(&queued,n));
+        }
+    }
+    (rejected,items)
+}
+}

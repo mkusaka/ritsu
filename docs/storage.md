@@ -3248,3 +3248,38 @@ leased exchange. It checks the returned vector against the initial
 slot values in ticket order, including pinned work. The terminal state
 has seven empty cells, no tickets and mask 255. Service of outstanding
 leases belongs to the separate conditional progress theorem.
+
+### B262. Inline helper closure under Loom
+
+The test pauses the first closer immediately after the FIFO seal. A
+helper then races the high-bit update against a rejected inline push
+and the return of a pinned owner's credit. It checks both low-bit
+patterns, excludes both thief policies and ends at mask 255. All
+observations of private fields are confined to the Loom fixture.
+
+### B263. Sparse physical reuse with equal payloads
+
+The native inline test covers all 128 initial pin layouts. It steals
+each movable value in order, then returns another credit of the same
+allocation to the resulting hole as pinned work. Sealed owner delivery
+is compared with a reference deque by allocation identity. Each release
+must leave a single external credit. Miri runs five boundary patterns.
+
+### B264. Inline admission after close
+
+The quiescent insert contract can distinguish an exhausted mask, a
+closed FIFO with a reusable slot and a physically sealed mask. Only an
+open FIFO with a free credit can accept a value. With the seal present
+the shared selector yields no index, the entire cell vector and mask
+are unchanged, and the original value is returned. The earlier closed
+FIFO case still performs physical placement and rollback.
+
+### B265. Final producer and owner drain
+
+The SC client `last_offer` passes an arbitrary value through inline
+admission before closing and emptying an arbitrary quiescent backlog.
+The preexisting payload prefix survives at the same FIFO positions. A
+successful producer contributes exactly one last item, including when
+pinned. Rejection returns the input separately and adds no ticket. Both
+paths recover all seven cells. This sequential composition assumes no
+in-flight private reservation at entry.

@@ -102,3 +102,45 @@ fn multiple_publishers_thieves_and_reuse() {
     });
     assert!(q.is_empty());
 }
+
+#[test]
+fn sealed_inline_drain_preserves_order_after_sparse_reuse() {
+    use std::collections::VecDeque;
+    use verus_memory::Strong;
+
+    for pins in 0u8..128 {
+        if cfg!(miri) && ![0, 1, 0x2a, 0x55, 0x7f].contains(&pins) {
+            continue;
+        }
+        let queue = InlineQueue::new();
+        let mut expected = VecDeque::new();
+        for slot in 0..7 {
+            let value = Strong::new(0usize);
+            let pinned = pins & (1 << slot) != 0;
+            if pinned {
+                assert!(queue.try_push_local(value.clone()).is_ok());
+            } else {
+                assert!(queue.try_push(value.clone()).is_ok());
+            }
+            expected.push_back((value, pinned));
+        }
+        while let Some(i) = expected.iter().position(|(_, pinned)| !*pinned) {
+            let (original, _) = expected.remove(i).unwrap();
+            let taken = queue.try_steal_oldest().unwrap();
+            assert!(std::ptr::eq(&*original, &*taken));
+            drop(taken);
+            assert_eq!(original.strong_count(), 1);
+            // Reuse a hole with a clone of the same allocation, now pinned.
+            assert!(queue.try_push_local(original.clone()).is_ok());
+            expected.push_back((original, true));
+        }
+        assert!(queue.close());
+        for (original, _) in expected {
+            let taken = queue.try_pop().unwrap();
+            assert!(std::ptr::eq(&*original, &*taken));
+            drop(taken);
+            assert_eq!(original.strong_count(), 1);
+        }
+        assert!(queue.is_empty());
+    }
+}

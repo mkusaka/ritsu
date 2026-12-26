@@ -64,8 +64,12 @@ fn new_inline<T>()->(q:Inline<T>)
 }
 
 fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
-    requires ready(old(q)),
-    ensures ready(final(q)),closed(final(q).bytes@)==closed(old(q).bytes@),
+    requires ready(old(q)) || sealed_inline(old(q)),
+    ensures ready(old(q)) ==> ready(final(q)),
+        sealed_inline(old(q)) ==> sealed_inline(final(q)) && final(q).cells@==old(q).cells@
+            && final(q).bits@.value()==old(q).bits@.value() && out==Err(value),
+        closed(final(q).bytes@)==closed(old(q).bytes@),
+        out.is_ok()==(!closed(old(q).bytes@) && 0<old(q).bits@.value()<128),
         match out {
             Err(v)=>v==value && final(q).bytes@==old(q).bytes@ &&
                 (forall|i:int|0<=i<7 ==> #[trigger] final(q).cells@[i].value()==old(q).cells@[i].value()),
@@ -75,9 +79,15 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
                 && (forall|i:int|0<=i<7 && i!=id ==> #[trigger] final(q).cells@[i].value()==old(q).cells@[i].value()),
         },
 {
+    let bits=q.mask.load(Tracked(q.bits.borrow()));
+    if bits>=128 {
+        let selected=reserve_mask(bits);
+        assert(selected.is_none());
+        return Err(value);
+    }
+    assert(ready(q));
     let b=snapshot(q.fifo.load(Tracked(q.word.borrow())));
     proof {injective(b,q.bytes@);}
-    let bits=q.mask.load(Tracked(q.bits.borrow()));
     let ticket=reserve_attempt(&q.mask,Tracked(q.bits.borrow_mut()),bits,Ghost(b),Ghost(q.phases@)).unwrap();
     let id=match ticket {
         Some(k)=>k,
