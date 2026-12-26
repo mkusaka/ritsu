@@ -930,3 +930,10 @@ Added terminal retirement accounting and a concurrent native stall
 fixture. The retirement proof verified 25 items. Local Miri passed 11
 portable cases including a mixed CQE and drain with a panicking waiter.
 Actual concurrent drain timings require the strict Linux job.
+
+A failed owner could keep unsubmitted queued requests alive throughout
+a synchronous recovery. The native receiver is now uniquely owned and
+dropped before recovery. The new regression checks permit and buffer
+counts before reaping. Stable and Ohm passed 18 local cases each,
+strict-provenance Miri passed 12 and the swapped-drop mutation failed
+the linear permission check. Native quota injection is gated separately.

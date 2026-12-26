@@ -11,6 +11,8 @@ fence_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
 count_steps!(rust_items);
+include!("../freeze_steps.rs");
+freeze_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -220,7 +222,24 @@ impl Recovery {
     }
 }
 
-fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, recovery: Recovery) {
+type Reaper = Box<dyn FnOnce() + Send>;
+fn spawn_reaper(work: Reaper) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("ritsu-cq-reaper".into())
+        .spawn(work)
+}
+
+fn recover(ring: IoUring, batch: Vec<Option<Flight>>, entered: bool, recovery: Recovery) {
+    recover_with(ring, batch, entered, recovery, spawn_reaper);
+}
+
+fn recover_with(
+    mut ring: IoUring,
+    mut batch: Vec<Option<Flight>>,
+    entered: bool,
+    recovery: Recovery,
+    spawn: impl FnOnce(Reaper) -> io::Result<thread::JoinHandle<()>>,
+) {
     use std::time::{Duration, Instant};
     // With no SQPOLL, the kernel consumes SQEs synchronously during
     // enter. The freshly borrowed SQ loads its head with Acquire. All
@@ -256,7 +275,7 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, rec
     if !pending_prefix(&batch, consumed) {
         return;
     }
-    let _ = defer(ring, batch, consumed, recovery);
+    let _ = defer(ring, batch, consumed, recovery, spawn);
 }
 
 // An empty frozen SQ is essential. A marker behind an unentered suffix
@@ -331,6 +350,7 @@ fn defer(
     mut batch: Vec<Option<Flight>>,
     consumed: usize,
     recovery: Recovery,
+    spawn: impl FnOnce(Reaper) -> io::Result<thread::JoinHandle<()>>,
 ) -> io::Result<thread::JoinHandle<()>> {
     recovery.record(&batch, consumed, true, false, 0);
     // Disconnect observers now, before moving the ring to the reaper.
@@ -371,11 +391,7 @@ fn defer(
                 );
             }
         },
-        |work| {
-            thread::Builder::new()
-                .name("ritsu-cq-reaper".into())
-                .spawn(work)
-        },
+        spawn,
     )
 }
 
@@ -408,7 +424,7 @@ where
 
 pub(super) fn drive(
     mut ring: IoUring,
-    inbox: Arc<Inbox<Request>>,
+    inbox: Inbox<Request>,
     capacity: usize,
     recovery: Recovery,
     stall_ns: Option<u64>,
@@ -431,8 +447,8 @@ pub(super) fn drive(
         }))
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
         if let Err(err) = result {
-            inbox.close();
-            recover(ring, batch, entered, recovery);
+            let frozen = freeze(inbox, batch);
+            recover(ring, frozen, entered, recovery);
             return Err(err);
         }
         // Every successful batch used an epoch below u64::MAX / 256.
@@ -734,7 +750,7 @@ mod tests {
         assert_eq!(ring.submit()?, 1);
         // Force the late-CQE path without relying on filesystem timing.
         let monitor = Recovery::default();
-        let reaper = defer(ring, vec![Some(job)], 1, monitor.clone())?;
+        let reaper = defer(ring, vec![Some(job)], 1, monitor.clone(), spawn_reaper)?;
         let out = LocalExecutor::new().run_until(op);
         assert_eq!(out.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(handle.permits.available_permits(), 1);
@@ -744,6 +760,38 @@ mod tests {
         assert_eq!(status.unresolved, 0);
         assert_ne!(std::fs::read_link(fd).ok(), Some(original));
         Ok(())
+    }
+
+    #[test]
+    fn failed_owner_rejects_queue_before_any_reaping() {
+        let (handle, inbox) = Handle::pair(2);
+        let pool = crate::io::BufferPool::new(2, 8).unwrap();
+        let read = || {
+            handle
+                .read_pooled(
+                    File::open("/dev/null").unwrap(),
+                    pool.try_acquire().unwrap(),
+                    0,
+                )
+                .unwrap()
+        };
+        let first = read();
+        let job = inbox.try_recv().unwrap().prepare(0).unwrap();
+        let queued = read();
+        let mut batch = freeze(inbox, [Some(job)]);
+        assert!(handle.tx.is_closed());
+        assert_eq!(pool.available(), 1);
+        assert_eq!(handle.permits.available_permits(), 1);
+        let ex = LocalExecutor::new();
+        assert_eq!(
+            ex.run_until(queued).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert!(!first.cancel());
+        complete(&mut batch, 0, 0).unwrap();
+        drop(ex.run_until(first).unwrap());
+        assert_eq!(pool.available(), 2);
+        assert_eq!(handle.permits.available_permits(), 2);
     }
 
     #[test]
@@ -788,7 +836,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn native_stalled_completion_enters_recovery() -> io::Result<()> {
-        stalled_write(0)
+        stalled_write(0, false)
     }
 
     #[cfg(not(miri))]
@@ -797,35 +845,37 @@ mod tests {
         if std::env::var_os("RITSU_REQUIRE_URING").is_none() {
             return Ok(());
         }
-        let workers: Vec<_> = (1..=4)
-            .map(|lane| {
-                thread::spawn(move || {
-                    let mut samples = Vec::new();
-                    for _ in 0..8 {
-                        let start = std::time::Instant::now();
-                        stalled_write(lane)?;
-                        samples.push(start.elapsed().as_micros());
-                    }
-                    Ok::<_, io::Error>(samples)
+        for denied in [false, true] {
+            let workers: Vec<_> = (1..=4)
+                .map(|lane| {
+                    thread::spawn(move || {
+                        let mut samples = Vec::new();
+                        for _ in 0..8 {
+                            let start = std::time::Instant::now();
+                            stalled_write(lane, denied)?;
+                            samples.push(start.elapsed().as_micros());
+                        }
+                        Ok::<_, io::Error>(samples)
+                    })
                 })
-            })
-            .collect();
-        let mut times = Vec::new();
-        for worker in workers {
-            times.extend(worker.join().unwrap()?);
+                .collect();
+            let mut times = Vec::new();
+            for worker in workers {
+                times.extend(worker.join().unwrap()?);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "native_stall spawn_denied={denied} lanes=4 samples={} p50_us={} max_us={}",
+                times.len(),
+                times[15],
+                times[31]
+            );
         }
-        times.sort_unstable();
-        eprintln!(
-            "native_stall lanes=4 samples={} p50_us={} max_us={}",
-            times.len(),
-            times[15],
-            times[31]
-        );
         Ok(())
     }
 
     #[cfg(not(miri))]
-    fn stalled_write(lane: usize) -> io::Result<()> {
+    fn stalled_write(lane: usize, denied: bool) -> io::Result<()> {
         use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
@@ -867,7 +917,17 @@ mod tests {
         }
         assert!(pool.try_acquire().is_none());
         let monitor = Recovery::default();
-        recover(ring, vec![Some(job)], true, monitor.clone());
+        if denied {
+            let mut attempted = false;
+            recover_with(ring, vec![Some(job)], true, monitor.clone(), |_| {
+                attempted = true;
+                Err(io::ErrorKind::WouldBlock.into())
+            });
+            assert!(attempted);
+            assert_eq!(monitor.snapshot().unwrap().unresolved, 0);
+        } else {
+            recover(ring, vec![Some(job)], true, monitor.clone());
+        }
         let ex = LocalExecutor::new();
         assert!(ex.run_until(op).is_err());
         let final_state = ex

@@ -318,3 +318,37 @@ fn snapshot_never_counts_a_drained_slot_twice() {
         assert_eq!(snapshot(), done);
     });
 }
+
+include!("../../src/freeze_steps.rs");
+freeze_steps!(items);
+
+#[test]
+fn queue_loss_is_visible_before_inline_reaping() {
+    use atomic::{AtomicBool, Ordering};
+    struct Credit(Arc<AtomicBool>);
+    impl Drop for Credit {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    loom::model(|| {
+        let rejected = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
+        let queued = Credit(rejected.clone());
+        let flight = Credit(released.clone());
+        let published = Arc::new(AtomicBool::new(false));
+        let snapshot = published.clone();
+        let owner = thread::spawn(move || {
+            let pending = freeze(queued, flight);
+            snapshot.store(true, Ordering::Release);
+            drop(pending);
+        });
+        // Model the release/acquire edge of the recovery snapshot lock.
+        if published.load(Ordering::Acquire) {
+            assert!(rejected.load(Ordering::Relaxed));
+        }
+        owner.join().unwrap();
+        assert!(rejected.load(Ordering::Relaxed));
+        assert!(released.load(Ordering::Relaxed));
+    });
+}

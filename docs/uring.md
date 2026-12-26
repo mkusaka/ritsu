@@ -344,3 +344,19 @@ The strict native job measures 32 complete injected failures across
 four lanes. Timings include ring setup, the deliberately lost write
 completion, stall detection, cancellation, reaping, reacquisition and
 the no-replay check. They are not isolated kernel latency measurements.
+
+### Reaper creation failure
+
+The ring owner holds the only inbox by value. It drops that inbox before
+entering recovery, closing admission and rejecting every queued request
+even when the current thread must reap a frozen batch indefinitely.
+[The freeze check](../crates/ritsu/proofs/freeze.rs) consumes a separate
+queue permission while preserving the payload and its initialized
+permission. The real channel destructor and callbacks remain trusted.
+
+The strict concurrent fixture repeats its 32 failures with the reaper
+spawn function returning WouldBlock. It checks that spawn was attempted,
+retirement happened on return, storage came back exactly once and the
+later write survived. This models thread quota denial after ring creation.
+It does not measure OS-wide exhaustion or promise a finite inline drain
+if the marker or a required completion never arrives.

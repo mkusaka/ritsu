@@ -96,14 +96,14 @@ pub struct Handle {
 }
 
 impl Handle {
-    fn pair(capacity: usize) -> (Self, Arc<Inbox<Request>>) {
+    fn pair(capacity: usize) -> (Self, Inbox<Request>) {
         let (tx, rx) = crate::channel::bounded(capacity);
         (
             Self {
                 tx,
                 permits: Arc::new(Semaphore::new(capacity)),
             },
-            Arc::new(Inbox(rx)),
+            Inbox(rx),
         )
     }
 
@@ -454,15 +454,13 @@ mod tests {
         let queued = handle.read_at(file(), vec![2], 0).unwrap();
         let cancelled = handle.write_at(file(), vec![3], 0).unwrap();
         assert!(cancelled.cancel());
-        let other = inbox.clone();
-        drop(inbox);
-        let request = other.try_recv().unwrap();
+        let request = inbox.try_recv().unwrap();
         assert!(request.reply.start());
         assert_eq!(handle.permits.available_permits(), 0);
         // Simulate the ring task vanishing during a pending operation.
         drop(request);
         assert_eq!(handle.permits.available_permits(), 1);
-        drop(other);
+        drop(inbox);
         assert_eq!(handle.permits.available_permits(), 3);
         assert!(handle.tx.is_closed());
         let ex = LocalExecutor::new();

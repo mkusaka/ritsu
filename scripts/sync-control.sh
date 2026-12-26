@@ -170,3 +170,14 @@ if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected double counting drained flights as data completions'
+
+cp crates/ritsu/proofs/freeze.rs "$tmp/proofs/"
+sed 's/drop(inbox)/drop(flights)/;s/^                flights$/                inbox/' \
+    crates/ritsu/src/freeze_steps.rs >"$tmp/src/freeze_steps.rs"
+if "$verus" "$tmp/proofs/freeze.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '$released.into_inner(Tracked(q_right))' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected dropping kernel-owned flights on queue closure'
