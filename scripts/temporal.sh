@@ -156,3 +156,19 @@ if "$verus" "${tla_args[@]}" "$tmp/skipped_drain.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo "Rejected retaining a flight after observing its terminal drain."
+
+"$verus" "${tla_args[@]}" "$root/temporal/victim_service.rs"
+if "$verus" "${tla_args[@]}" --cfg skip_priority_control --verify-root --verify-function descent "$root/temporal/idle_scan.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'pass(peer)(s,t) ==> rank(peer,t)<rank(peer,s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping a priority scan under available service.'
+if "$verus" "${tla_args[@]}" --cfg lost_visit_control --verify-root --verify-function advancing "$root/temporal/victim_service.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 's.visits>0 ==> effort(t)<effort(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a worker pass that loses a visit.'

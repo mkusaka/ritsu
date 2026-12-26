@@ -216,3 +216,41 @@ from the finite proof lift to this model. Reusing a turn number on
 Pending breaks the service invariant. This theorem gives repeated
 service conditional on wakes and returning polls, even for tasks
 that never produce a result.
+
+## Recurring inbox and peer scans
+
+`temporal/idle_scan.rs` counts local and peer scans separately, with
+arbitrary hints, steal results and local arrivals. For either counter,
+each count eventually increases under weak fairness of worker passes.
+The executable projection replays the shared registration, preference,
+scan and turn functions. A full pass won by a local job leaves draining
+set, so after warmup the next turn offers peers first. The proof fails
+if this priority attempt can be skipped. A failed availability recheck
+may stutter. A park always follows both scans in this projection.
+
+The projection assumes a non-closing multi-worker pool with physical
+room at each scan, a consumable ticket on admission and eventual return
+from polls and parks. It allows arbitrary delays between passes without
+guaranteeing service if capacity refresh retries are the only activity.
+The rank starts at most 69 in either case. This counts passes before
+the next scan, not individual victim visits or transfer successes.
+
+## From peer scans to removal
+
+`temporal/victim_service.rs` composes the worker-pass rank with a
+cursor distance and the position of one movable occurrence. A steal
+call advances the victim cursor at least once, even if it skips self.
+At a matching priority visit, a successful oldest claim either removes
+the occurrence or reduces its position. Earlier visits can return on
+other steals. The cursor still advances, and packed lane updates cannot
+move the occurrence right. The checked visit uses the worker's actual
+cursor and first probe and the same row decoder and update predicate as
+the iRC11 worker proof. Removal ends the obligation before byte reuse.
+
+Under the scan assumptions above, and provided matching visits have a
+destination lease and complete an oldest removal while the occurrence
+survives, eventual removal follows. At most seven full cursor circuits
+are needed. This is conditional on successful priority service at that
+pair. It does not establish destination capacity or individual CAS
+fairness. A mutation allowing a peer scan to skip cursor progress fails
+the combined rank proof.

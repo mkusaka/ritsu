@@ -3,11 +3,8 @@ include!("worker_abort.rs");
 include!("../proofs/support/history_origin.rs");
 mod bytes {
     include!("../proofs/words.rs");
+    include!("worker_rows.rs");
     verus! {
-    pub open spec fn rows(word:u64)->Seq<u8> {
-        let b=spec_u64_to_le_bytes(word);
-        b.subrange(0, if b[7]<8 {b[7] as int} else {b[7]-8})
-    }
     proof fn identity(b:[u8;8])
         requires valid(b),
         ensures rows(enc(b))==contents(b),
