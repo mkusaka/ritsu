@@ -26,7 +26,7 @@ spec fn safe<T,W>(q:&Channel<PPtr<T>,W>,r:&Rights<T>)->bool {
 
 fn start<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Rights<T>>))
     requires limit>0,
-    ensures safe(&out.0,&out.1@),
+    ensures safe(&out.0,&out.1@),!out.0.closed,out.0.fifo@.len()==0,
         out.0.log@.rl==Map::<u128,nat>::empty(),out.0.log@.wl==Map::<u128,nat>::empty(),
         out.0.log@.private==Map::<nat,PPtr<T>>::empty(),
 {

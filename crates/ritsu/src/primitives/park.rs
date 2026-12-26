@@ -12,22 +12,21 @@ struct ParkState {
     changed: Condvar,
 }
 
+include!("park_atomic.rs");
+macro_rules! runtime_atomics {
+    ($(fn $name:ident($word:ident) $body:block)*) => {
+        $(
+            #[inline]
+            fn $name(&self) -> bool {
+                let $word = &self.signal;
+                $body
+            }
+        )*
+    };
+}
+
 impl ParkState {
-    fn claim(&self) -> bool {
-        // Only one owner can call park at a time. On the slow path,
-        // register WAITING before inspecting the condition under the lock.
-        consumed(self.signal.fetch_sub(1, Ordering::Acquire))
-    }
-
-    fn waiting(&self) -> bool {
-        self.signal.load(Ordering::Acquire) == WAITING
-    }
-
-    fn finish(&self) -> bool {
-        // A wake racing a timeout is either consumed here or buffered
-        // by a subsequent swap. A timed-out waiter cannot lose the token.
-        consumed(self.signal.swap(IDLE, Ordering::Acquire))
-    }
+    park_atomic!(runtime_atomics);
 
     fn park(&self) {
         if self.claim() {
@@ -41,12 +40,14 @@ impl ParkState {
         debug_assert!(ready);
     }
 
+    fn notify_registered(&self) {
+        let _guard = self.sleeping.lock().unwrap();
+        self.changed.notify_one();
+    }
+
     fn wake(&self) {
-        // Always publish, including coalesced signals. Synchronize with
-        // the consumer's final check before parking only if necessary.
-        if must_notify(self.signal.swap(SIGNAL, Ordering::Release)) {
-            let _guard = self.sleeping.lock().unwrap();
-            self.changed.notify_one();
+        if self.advertise() {
+            self.notify_registered();
         }
     }
 }

@@ -2189,3 +2189,45 @@ The close operation projects directly to the existing shutdown service
 theorem. The new Loom race delays notify_one until after notify_all,
 an intervening receive and retirement of the last sleeper. Neither
 receipt confers ownership of the message.
+
+Each blocking enrollment now owns an affine identity until its thread
+resumes. A recheck consumes that identity before choosing another
+enrollment, a single read or a batch swap. The ready paths use the
+same FIFO permissions as the asynchronous operations and project to
+terminal service after closure. Keeping a stale identity across
+resumption failed the registry equality. The Condvar and its choice
+of thread remain trusted. Ready counts do not identify a particular
+scheduled thread and give no per-thread starvation bound.
+
+An executable witness combines these cuts from channel creation through
+shutdown. A sleeper enrolls before a send. Another receiver may take the
+payload before close. The broadcast lets the original thread finish a
+batch read, then the first sender finally notifies the empty wait set.
+All signal and enrollment receipts settle, and the value appears exactly
+once across the competing single receive and the returned batch.
+
+### Parker across multiple waits
+
+[The cycle invariant](../crates/verus-async/temporal/park_cycles.rs)
+maintains one atomic permission across parks, a count of unmerged
+publications and consumptions, and one affine notification receipt per
+publish that observed WAITING. A stale notification can make a new
+waiter recheck, but it cannot consume a token or discharge a newer
+notification. A mutation clearing the current debt on any notification
+failed the invariant. All generations are ghost state.
+
+The runtime separates the release swap from the locked notification
+so Loom can delay the latter across two claims. The temporal witness
+covers stale notification before and after a new release, including a
+coalesced repeat. The atomic permission proof uses SC cuts. The separate
+iRC11 visibility proof, Condvar semantics and callback scheduling
+remain distinct parts of the argument.
+
+The four [production atomic expressions](../crates/ritsu/src/primitives/park_atomic.rs)
+are now shared with the temporal permission client. Its checked word
+requires an Acquire claim, waiting load and final swap and a Release
+advertisement. CI weakens each expression independently and checks
+that the corresponding operation violates its precondition. Another
+control rejects using an old receipt to clear the current debt.
+These checks detect ordering drift without asserting that every
+weaker instruction admits a counterexample on hardware.

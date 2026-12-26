@@ -3,6 +3,7 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 include!("../../ritsu/proofs/parker.rs");
+include!("park_atomic.rs");
 
 verus! {
 enum Stage { Inspect, Armed, Sleeping, Returned }
@@ -99,39 +100,28 @@ spec fn signal_word(s:Park)->u8 {
     if s.stage==Stage::Returned {IDLE} else if s.signal {SIGNAL} else {WAITING}
 }
 
-fn claim_cut(word:&PAtomicU8,Tracked(perm):Tracked<&mut vstd::atomic::PermissionU8>)->(ready:bool)
-    requires word.id()==old(perm).id(),old(perm).value()==IDLE || old(perm).value()==SIGNAL,
-    ensures word.id()==final(perm).id(),ready==(old(perm).value()==SIGNAL),
-        final(perm).value()==if ready {IDLE} else {WAITING},
-{
-    let previous=word.fetch_sub_wrapping(Tracked(perm),1);
-    consumed(previous)
-}
-
-fn publish_cut(word:&PAtomicU8,Tracked(perm):Tracked<&mut vstd::atomic::PermissionU8>,Ghost(s):Ghost<Park>)
+fn publish_cut(word:&mut Word,Ghost(s):Ghost<Park>)
     ->(owes:bool)
-    requires word.id()==old(perm).id(),old(perm).value()==signal_word(s),valid(s),s.stage!=Stage::Returned,
-    ensures word.id()==final(perm).id(),owes==!s.signal,
+    requires old(word).inv(),old(word).value()==signal_word(s),valid(s),s.stage!=Stage::Returned,
+    ensures final(word).inv(),final(word).cell.id()==old(word).cell.id(),owes==!s.signal,
         ({
             let t=Park{signal:true,debt:s.debt || owes,..s};
-            advertise(s,t) && valid(t) && final(perm).value()==signal_word(t) && ready(s.stage)(t)
+            advertise(s,t) && valid(t) && final(word).value()==signal_word(t) && ready(s.stage)(t)
         }),
 {
-    let previous=word.swap(Tracked(perm),SIGNAL);
-    must_notify(previous)
+    advertise_word(word)
 }
 
-fn finish_cut(word:&PAtomicU8,Tracked(perm):Tracked<&mut vstd::atomic::PermissionU8>,Ghost(s):Ghost<Park>)
+fn finish_cut(word:&mut Word,Ghost(s):Ghost<Park>)
     ->(got:bool)
-    requires word.id()==old(perm).id(),old(perm).value()==signal_word(s),ready(Stage::Inspect)(s),
-    ensures word.id()==final(perm).id(),got==s.signal,!got ==> s.expired,
+    requires old(word).inv(),old(word).value()==signal_word(s),ready(Stage::Inspect)(s),
+    ensures final(word).inv(),final(word).cell.id()==old(word).cell.id(),got==s.signal,!got ==> s.expired,
         ({
             let t=Park{stage:Stage::Returned,signal:false,debt:false,..s};
-            finish()(s,t) && done()(t) && final(perm).value()==signal_word(t)
+            finish()(s,t) && done()(t) && final(word).value()==signal_word(t)
         }),
 {
-    let previous=word.swap(Tracked(perm),IDLE);
-    consumed(previous)
+    finish_word(word)
 }
 }
 
@@ -139,9 +129,9 @@ verus! {
 // The sleeping mutex protects the load-to-enrollment interval. A wake
 // after this load cannot retire its obligation until the wait releases
 // that mutex. A timeout event can still race the final signal swap.
-fn inspect_cut(word:&PAtomicU8,Tracked(perm):Tracked<&vstd::atomic::PermissionU8>,Ghost(s):Ghost<Park>)
+fn inspect_cut(word:&Word,Ghost(s):Ghost<Park>)
     ->(wait:bool)
-    requires word.id()==perm.id(),perm.value()==signal_word(s),
+    requires word.inv(),word.value()==signal_word(s),
         valid(s),s.stage==Stage::Inspect,!s.expired,
     ensures wait==!s.signal, !wait ==> ready(Stage::Inspect)(s),
         wait ==> ({
@@ -149,7 +139,7 @@ fn inspect_cut(word:&PAtomicU8,Tracked(perm):Tracked<&vstd::atomic::PermissionU8
             next()(s,t) && valid(t)
         }),
 {
-    word.load(Tracked(perm))==WAITING
+    waiting_word(word)
 }
 
 proof fn notify_exclusion(s:Park,t:Park)
@@ -157,3 +147,4 @@ proof fn notify_exclusion(s:Park,t:Park)
     ensures !notify(s,t),
 {}
 }
+include!("park_cycles.rs");

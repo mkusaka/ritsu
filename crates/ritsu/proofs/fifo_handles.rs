@@ -168,7 +168,7 @@ fn begin_reader<T,W>(q:&Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
 fn launch<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Session<T>>))
     requires limit>0,
     ensures out.0.readers@.is_empty(),out.0.writers@.is_empty(),coupled(&out.0,&out.1@),
-        out.1@.reads.live@.is_empty(),out.1@.writes.live@.is_empty(),
+        out.1@.reads.live@.is_empty(),out.1@.writes.live@.is_empty(),!out.0.closed,out.0.fifo@.len()==0,
 {
     let (q,Tracked(rights))=start(limit);
     let tracked s=Session{writes:fresh_registry(),reads:fresh_registry(),rights};
@@ -180,7 +180,7 @@ fn begin_writer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T
     ->(out:(Suspended<PPtr<T>,true>,Tracked<Token<PPtr<T>>>))
     requires coupled(old(q),old(s)),
     ensures old(q).readers@==final(q).readers@,old(q).writers@==final(q).writers@,
-        out.1@.key()==old(s).writes.next,final(s).rights.fifo==old(s).rights.fifo,
+        out.1@.key()==old(s).writes.next,final(s).rights.fifo==old(s).rights.fifo,out.0.role.ticket.is_none(),
         final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next+1,
         final(s).writes.live@.dom()==old(s).writes.live@.dom().insert(old(s).writes.next),

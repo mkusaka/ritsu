@@ -80,3 +80,36 @@ fn coalesced_release_preserves_earlier_publishers_view() {
         producer.join().unwrap();
     });
 }
+
+#[test]
+fn old_notification_cannot_consume_the_next_generation() {
+    loom::model(|| {
+        let p = Arc::new(ParkState::default());
+        assert!(!p.claim());
+        assert!(p.advertise());
+        {
+            let _guard = p.sleeping.lock().unwrap();
+            assert!(p.finish());
+        }
+        assert!(!p.claim());
+        // The first notifier was delayed between swap and lock. Its
+        // notify may now reach the second park, which must recheck.
+        let other = p.clone();
+        let value = Arc::new(AtomicUsize::new(0));
+        let source = value.clone();
+        let notifier = thread::spawn(move || {
+            other.notify_registered();
+            source.store(17, Ordering::Relaxed);
+            other.wake();
+        });
+        let mut guard = p.sleeping.lock().unwrap();
+        while p.waiting() {
+            guard = p.changed.wait(guard).unwrap();
+        }
+        assert!(p.finish());
+        assert_eq!(value.load(Ordering::Relaxed), 17);
+        drop(guard);
+        notifier.join().unwrap();
+        assert_eq!(p.signal.load(Ordering::Acquire), IDLE);
+    });
+}
