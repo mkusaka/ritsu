@@ -9,3 +9,17 @@ macro_rules! guard_steps {
         }
     };
 }
+
+// Guard access and direct lock access require an occupied slot.
+// The public exclusive accessors retain their normal panic behavior
+// if a forgotten guard permanently removed the value.
+#[allow(unused_macros)]
+macro_rules! guard_access {
+    ($emit:ident) => {
+        $emit! {
+            fn view_slot<T>(slot:&Option<T>)->&T {slot.as_ref().unwrap()}
+            fn edit_slot<T>(slot:&mut Option<T>)->&mut T {slot.as_mut().unwrap()}
+            fn take_slot<T>(slot:Option<T>)->T {slot.unwrap()}
+        }
+    };
+}

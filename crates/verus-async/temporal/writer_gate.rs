@@ -11,6 +11,7 @@ spec fn gate_step(g:Gate,t:Gate,notice:Option<(u128,u128)>)->bool {
     &&& forall|k:u128| #[trigger] t.queue().contains_key(k) ==> t.queue()[k]==g.queue()[k]
     &&& forall|k:u128| #[trigger] g.queue().contains_key(k) ==>
         writer_service()(at_gate(g,k),at_gate(t,k))
+        && event(at_gate(g,k),at_gate(t,k),Input::GateRelease)
         && (!t.queue().contains_key(k) ==> notice==Some((k,g.queue()[k])))
 }
 
@@ -46,6 +47,7 @@ impl<T,W> Turnstile<T,W> {
             final(self).gate.owner()==old(self).gate.owner(),
             final(self).gate.calls().contains_pair(ticket,Turn::Write),
             ticket==old(self).gate.fresh(),final(self).gate.fresh()==ticket+1,
+            final(self).writer==old(self).writer,final(self).observer==old(self).observer,
             final(self).gate.calls()==old(self).gate.calls().insert(ticket,Turn::Write),
             final(self).gate.queue()==old(self).gate.queue().insert(ticket,wake),
             at_gate(final(self).gate,ticket)==Writer::Gate(Wait::Queued(old(self).gate.queue().dom().len())),
@@ -89,6 +91,7 @@ impl<T,W> Turnstile<T,W> {
             !final(self).returns@@.contains_key(()),final(self).observer.is_none(),
             final(self).readers==old(self).readers,final(self).data==old(self).data,
             writer_service()(at_gate(old(self).gate,k),Writer::Gate(Wait::Observed)),
+            event(at_gate(old(self).gate,k),Writer::Gate(Wait::Observed),Input::PollTicket),
     {
         self.gate.selected_writer(k,wake)
     }
@@ -123,6 +126,8 @@ impl<T,W> Turnstile<T,W> {
             out.0.is_some() ==> out.1.is_none() && out.0==Some(old(self).gate.queue()[id]),
             forall|k:u128| k!=id && #[trigger] old(self).gate.queue().contains_key(k) ==> {
                 &&& writer_next()(at_gate(old(self).gate,k),at_gate(final(self).gate,k))
+                &&& event(at_gate(old(self).gate,k),at_gate(final(self).gate,k),
+                    if out.0.is_none() {Input::ForwardSelected} else {Input::Other})
                 &&& out.0.is_none() ==> writer_service()(at_gate(old(self).gate,k),at_gate(final(self).gate,k))
                 &&& !final(self).gate.queue().contains_key(k) ==> out.1==Some((k,old(self).gate.queue()[k]))
             },
@@ -222,5 +227,40 @@ fn gate_to_payload<T,W>(mut t:Turnstile<T,W>,old_wake:W,refresh:W,last:W,new_val
     assert(observer.is_none());
     let _=t.writer_handoff(permit);
     (previous,t.consume(),a,b,c)
+}
+}
+
+verus! {
+// The last reader has already detached the writer's observer. Its
+// callback destroys the waiting writer and polls the successor before
+// returning. The detached observer remains independently owned.
+fn cancel_in_notice<T,W>(mut t:Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,
+        wake:W,new_value:T)->(out:(W,T,T))
+    requires t.inv(),t.issued(reader@,true),t.refs==2,
+        t.gate.owner()==Some(Turn::Write),t.writer.is_none(),t.observer.is_none(),
+        !t.returns@@.contains_key(()),t.gate.queue().is_empty(),t.gate.fresh()<u128::MAX,
+    ensures out==(wake,t.data@.value(),new_value),
+{
+    let (ptr,owner)=PPtr::new(wake);
+    let (ready,prior)=t.poll_writer(ptr);
+    assert(!ready && prior.is_none());
+    let next=t.join_writer(71);
+    let debt=t.release(reader);
+    let detached=t.finish(debt).unwrap();
+    assert(detached==ptr && t.readers@@.is_empty());
+    let (removed,permit)=t.clean_writer();
+    assert(removed.is_none());
+    assert(at_gate(t.gate,next)==Writer::Gate(Wait::Queued(0)));
+    let selected=t.writer_handoff(permit);
+    assert(selected==Some((next,71)));
+    let _=t.accept_writer(next,72);
+    let granted=t.first_probe();
+    assert(granted);
+    let previous=t.replace(new_value);
+    let (removed,permit)=t.clean_writer();
+    assert(removed.is_none());
+    let _=t.writer_handoff(permit);
+    let current=t.consume();
+    (detached.into_inner(owner),previous,current)
 }
 }

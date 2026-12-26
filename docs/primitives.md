@@ -2284,3 +2284,31 @@ then replaces the payload, returns the gate and extracts the new value.
 Keeping the stale gate observer failed the forwarding assertion.
 A public API regression reenters try_read and try_write from both
 wake callbacks and checks that neither can bypass the writer.
+
+A second witness holds the final reader's detached observer through
+cancellation of its target and a full successor write. The observer
+permission survives until after extraction of the new payload. A Miri
+regression uses a real Wake callback to cancel the drain and poll
+the successor synchronously before returning.
+
+[The input-based progress theorem](../crates/verus-async/temporal/writer_inputs.rs)
+labels the gate release or selected withdrawal, target poll, admission
+probe, reader release and report, and final writer poll. It requires
+weak fairness of the relevant operation for each stage, without asking
+the scheduler to predict a lower rank. Each relevant cut of a live
+target proves that decrease. Counting unrelated actions as service
+failed verification. The theorem excludes cancellation or unwinding
+of the target and still requires timely release by preceding owners.
+
+### Guard and direct payload access
+
+Mutex and RwLock use shared bodies for viewing an occupied slot,
+editing its value and consuming the slot. The mutable reference
+contract tracks the final value through the end of the borrow.
+Mutex permissions follow a guard update, release, get_mut update and
+into_inner. The reader proof follows a snapshot through the separate
+Arc release and report, then permits direct mutation and extraction.
+Miri checks the identity and last reference of non-Copy payloads.
+Arc uniqueness checks, the absence of escaped weak handles and the
+Rust borrow discipline remain trusted. The direct access results
+assume that a guard has not been forgotten.

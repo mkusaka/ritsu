@@ -98,3 +98,4 @@ proof fn eventual_exclusive(model:TempPred<Wait>,physical:usize,reports:usize)
 include!("writer.rs");
 include!("reader_tokens.rs");
 include!("writer_gate.rs");
+include!("writer_inputs.rs");

@@ -83,6 +83,7 @@ impl<T,W> Turnstile<T,W> {
     fn release(&mut self,Tracked(handle):Tracked<Reader<T>>)->(out:Tracked<Reader<T>>)
         requires old(self).inv(),old(self).issued(handle,true),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,false),out@.key()==handle.key(),
+            event(old(self).progress(),final(self).progress(),Input::ReleaseSnapshot),
             final(self).writer==old(self).writer,
             final(self).data==old(self).data,
             out@.value().1==handle.value().1,final(self).readers@.id()==old(self).readers@.id(),
@@ -110,6 +111,7 @@ impl<T,W> Turnstile<T,W> {
     fn finish(&mut self,Tracked(debt):Tracked<Reader<T>>)->(out:Option<W>)
         requires old(self).inv(),old(self).issued(debt,false),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@.id()==old(self).readers@.id(),
+            event(old(self).progress(),final(self).progress(),Input::Report),
             final(self).writer==old(self).writer,
             final(self).data==old(self).data,
             final(self).readers@@==old(self).readers@@.remove(debt.key()),
@@ -199,6 +201,7 @@ impl<T,W> Turnstile<T,W> {
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),
             old(self).writer.is_none(),old(self).observer.is_none(),!old(self).returns@@.contains_key(()),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            event(Writer::Gate(Wait::Observed),final(self).progress(),Input::Probe),
             final(self).refs==old(self).refs,
             final(self).data==old(self).data,
             writer_service()(Writer::Gate(Wait::Observed),final(self).progress()),
@@ -212,6 +215,7 @@ impl<T,W> Turnstile<T,W> {
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),old(self).writer.is_none(),
             !old(self).returns@@.contains_key(()),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            event(old(self).progress(),final(self).progress(),Input::PollDrain),
             final(self).refs==old(self).refs,
             final(self).data==old(self).data,
             writer_next()(old(self).progress(),final(self).progress()),
@@ -232,7 +236,9 @@ impl<T,W> Turnstile<T,W> {
             final(self).readers@@.is_empty(),final(self).strong@.value()==1,
     {
         assert(self.readers@@.is_empty());
-        self.writer.unwrap().replace(Tracked(self.data.borrow_mut()),value)
+        assert(self.strong@.value()==1);
+        let p=*edit_slot(&mut self.writer);
+        exchange_value(p.borrow_mut(Tracked(self.data.borrow_mut())),value)
     }
 
     // Restore or claim under the data mutex. Dropping the permit is a
@@ -267,11 +273,30 @@ impl<T,W> Turnstile<T,W> {
         self.gate.release();
     }
 
+    fn snapshot(&self,Tracked(reader):Tracked<&Reader<T>>)->(out:&T)
+        requires self.inv(),self.issued(*reader,true),
+        ensures *out==reader.value().1,self.strong@.value()>1,
+    {
+        self.check_snapshot(Tracked(reader));
+        let p=*view_slot(&self.slot);
+        p.borrow(Tracked(self.data.borrow()))
+    }
+
+    fn replace_exclusive(&mut self,new:T)->(out:T)
+        requires old(self).inv(),old(self).gate.owner().is_none(),old(self).readers@@.is_empty(),
+        ensures final(self).inv(),final(self).gate==old(self).gate,final(self).readers==old(self).readers,
+            final(self).strong@.value()==1,out==old(self).data@.value(),final(self).data@.value()==new,
+    {
+        assert(self.strong@.value()==1);
+        let p=*edit_slot(&mut self.slot);
+        exchange_value(p.borrow_mut(Tracked(self.data.borrow_mut())),new)
+    }
+
     fn consume(self)->(out:T)
         requires self.inv(),self.gate.owner().is_none(),self.readers@@.is_empty(),
         ensures self.strong@.value()==1,out==self.data@.value(),
     {
-        self.slot.unwrap().into_inner(self.data)
+        take_slot(self.slot).into_inner(self.data)
     }
 }
 
@@ -280,5 +305,22 @@ proof fn reader_or_report<T>(tracked a:&mut Reader<T>,tracked b:&Reader<T>)
     ensures old(a)@==final(a)@,old(a).id()==final(a).id(),old(a).key()!=b.key(),
 {
     a.disjoint(b);
+}
+}
+
+verus! {
+fn snapshot_to_direct<T>(a:T,b:T)->(out:(T,T))
+    ensures out==(a,b),
+{
+    let mut m=Turnstile::<T,()>::new(a);
+    let ticket=m.admit();
+    let viewed=m.snapshot(Tracked(ticket.borrow()));
+    assert(*viewed==a);
+    let debt=m.release(ticket);
+    assert(m.strong@.value()==1 && m.refs==2);
+    let _=m.finish(debt);
+    assert(m.readers@@.is_empty());
+    let previous=m.replace_exclusive(b);
+    (previous,m.consume())
 }
 }

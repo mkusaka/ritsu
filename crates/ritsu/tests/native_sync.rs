@@ -13,7 +13,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-fn once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+fn once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Poll<F::Output> {
     future
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
@@ -976,4 +976,73 @@ fn selected_writer_cancellation_forwards_the_refreshed_gate_and_final_reader_wak
     *writer = 7;
     drop(writer);
     assert_eq!(*lock.try_read().unwrap(), 7);
+}
+
+#[test]
+fn last_reader_callback_can_cancel_a_drain_and_run_its_successor() {
+    type Writer = Pin<Box<dyn Future<Output = ()> + Send>>;
+    struct Reenter {
+        waiting: std::sync::Mutex<Option<(Writer, Writer)>>,
+        calls: AtomicUsize,
+    }
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            let (abandon, mut successor) = self.waiting.lock().unwrap().take().unwrap();
+            drop(abandon);
+            assert!(once(successor.as_mut()).is_ready());
+            self.calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let lock = Arc::new(RwLock::new(1));
+    let reader = lock.try_read().unwrap();
+    let callback = Arc::new(Reenter {
+        waiting: std::sync::Mutex::new(None),
+        calls: AtomicUsize::new(0),
+    });
+    let make_writer = |value| -> Writer {
+        let lock = lock.clone();
+        Box::pin(async move { *lock.write().await = value })
+    };
+    let mut first = make_writer(2);
+    let wake = Waker::from(callback.clone());
+    assert!(first
+        .as_mut()
+        .poll(&mut Context::from_waker(&wake))
+        .is_pending());
+    let mut next = make_writer(3);
+    assert!(once(next.as_mut()).is_pending());
+    *callback.waiting.lock().unwrap() = Some((first, next));
+    drop(wake);
+    drop(reader);
+    assert_eq!(callback.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::strong_count(&callback), 1);
+    assert_eq!(*lock.try_write().unwrap(), 3);
+}
+
+#[test]
+fn exclusive_lock_access_recovers_the_unique_payload_after_guards() {
+    let original = Arc::new(0);
+    let update = Arc::new(1);
+    let mut lock = Mutex::new(original.clone());
+    {
+        let mut guard = lock.try_lock().unwrap();
+        assert!(Arc::ptr_eq(&guard, &original));
+        *guard = update.clone();
+    }
+    assert!(Arc::ptr_eq(lock.get_mut(), &update));
+    *lock.get_mut() = original.clone();
+    let mut shared = RwLock::new(lock.into_inner());
+    {
+        let first = shared.try_read().unwrap();
+        let second = shared.try_read().unwrap();
+        assert!(Arc::ptr_eq(&first, &original));
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+    *shared.try_write().unwrap() = update.clone();
+    assert!(Arc::ptr_eq(shared.get_mut(), &update));
+    *shared.get_mut() = original.clone();
+    assert!(Arc::ptr_eq(&shared.into_inner(), &original));
+    assert_eq!(Arc::strong_count(&original), 1);
+    assert_eq!(Arc::strong_count(&update), 1);
 }

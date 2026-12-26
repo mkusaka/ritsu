@@ -47,6 +47,17 @@ spec fn serve(w:Wait)->Wait {
     }
 }
 
+proof fn writer_descent(s:Writer,t:Writer)
+    requires writer_service()(s,t),
+    ensures remaining(t)<remaining(s) || remaining(t)==0,
+{
+    match (s,t) {
+        (Writer::Gate(a),Writer::Gate(b))=>{assert(weight(a)>weight(b));}
+        (Writer::Readers(a),Writer::Readers(b))=>{assert(weight(a)>weight(b) || weight(b)==0);}
+        _=>{}
+    }
+}
+
 // Weak fairness of the active phase requires continued FIFO service,
 // repoll of a selected target, a drain check after admission, retirement
 // of existing readers and final writer repoll. No target cancellation.
@@ -58,11 +69,7 @@ proof fn eventual_writer(model:TempPred<Writer>,bound:nat)
 {
     assert forall|s:Writer,t:Writer| #[trigger] writer_service()(s,t) implies
         remaining(t)<remaining(s) || remaining(t)==0 by {
-        match (s,t) {
-            (Writer::Gate(a),Writer::Gate(b))=>{assert(weight(a)>weight(b));}
-            (Writer::Readers(a),Writer::Readers(b))=>{assert(weight(a)>weight(b) || weight(b)==0);}
-            _=>{}
-        }
+        writer_descent(s,t);
     }
     assert forall|s:Writer| #[trigger] enabled(writer_service())(s) by {
         let t=match s {

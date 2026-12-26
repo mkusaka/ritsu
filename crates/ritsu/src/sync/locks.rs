@@ -13,6 +13,7 @@ macro_rules! rust_items {
 lock_steps!(rust_items);
 include!("guard_steps.rs");
 guard_steps!(rust_items);
+guard_access!(rust_items);
 use verus_async::waiter::{claim, register};
 include!("drain_steps.rs");
 drain_steps!(rust_items);
@@ -55,10 +56,10 @@ impl<T> Mutex<T> {
         })
     }
     pub fn into_inner(self) -> T {
-        self.0.into_inner().unwrap().data.unwrap()
+        take_slot(self.0.into_inner().unwrap().data)
     }
     pub fn get_mut(&mut self) -> &mut T {
-        self.0.get_mut().unwrap().data.as_mut().unwrap()
+        edit_slot(&mut self.0.get_mut().unwrap().data)
     }
 }
 impl<T: Default> Default for Mutex<T> {
@@ -139,12 +140,12 @@ impl<'a, T> MutexGuard<'a, T> {
 impl<T> Deref for MutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value.as_ref().unwrap()
+        view_slot(&self.value)
     }
 }
 impl<T> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.value.as_mut().unwrap()
+        edit_slot(&mut self.value)
     }
 }
 impl<T> Drop for MutexGuard<'_, T> {
@@ -236,7 +237,7 @@ impl<T> RwLock<T> {
     // guard releases the data mutex before dropping its gate permit.
     fn reader(&self) -> RwLockReadGuard<'_, T> {
         let mut state = self.data.lock().unwrap();
-        let shared = state.value.as_ref().unwrap().clone();
+        let shared = view_slot(&state.value).clone();
         add_reader(&mut state.references);
         drop(state);
         RwLockReadGuard {
@@ -280,10 +281,10 @@ impl<T> RwLock<T> {
         }
     }
     pub fn get_mut(&mut self) -> &mut T {
-        Arc::get_mut(self.data.get_mut().unwrap().value.as_mut().unwrap()).unwrap()
+        Arc::get_mut(edit_slot(&mut self.data.get_mut().unwrap().value)).unwrap()
     }
     pub fn into_inner(self) -> T {
-        Arc::into_inner(self.data.into_inner().unwrap().value.unwrap()).unwrap()
+        Arc::into_inner(take_slot(self.data.into_inner().unwrap().value)).unwrap()
     }
 }
 impl<T: Default> Default for RwLock<T> {
@@ -299,7 +300,7 @@ pub struct RwLockReadGuard<'a, T> {
 impl<T> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value.as_ref().unwrap()
+        view_slot(&self.value).as_ref()
     }
 }
 impl<T> Drop for RwLockReadGuard<'_, T> {
@@ -327,12 +328,12 @@ pub struct RwLockWriteGuard<'a, T> {
 impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.value.as_ref().unwrap()
+        view_slot(&self.value).as_ref()
     }
 }
 impl<T> DerefMut for RwLockWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        Arc::get_mut(self.value.as_mut().unwrap()).unwrap()
+        Arc::get_mut(edit_slot(&mut self.value)).unwrap()
     }
 }
 impl<T> Drop for RwLockWriteGuard<'_, T> {

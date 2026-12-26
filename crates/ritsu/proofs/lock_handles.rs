@@ -45,12 +45,30 @@ impl<T> Held<T> {
         self.lease@.id()==m.lease@.id() && paired(self.value,Some(self.owner@))
     }
 
+    fn view(&self)->(out:&T)
+        requires paired(self.value,Some(self.owner@)),
+        ensures *out==self.owner@.value(),
+    {
+        let p=*view_slot(&self.value);
+        p.borrow(Tracked(self.owner.borrow()))
+    }
+
+    fn edit(&mut self)->(out:&mut T)
+        requires paired(old(self).value,Some(old(self).owner@)),
+        ensures paired(final(self).value,Some(final(self).owner@)),
+            final(self).lease==old(self).lease,
+            *out==old(self).owner@.value(),*final(out)==final(self).owner@.value(),
+    {
+        let p=*edit_slot(&mut self.value);
+        p.borrow_mut(Tracked(self.owner.borrow_mut()))
+    }
+
     fn replace(&mut self,new:T)->(out:T)
         requires paired(old(self).value,Some(old(self).owner@)),
         ensures paired(final(self).value,Some(final(self).owner@)),final(self).lease@==old(self).lease@,
             final(self).owner@.value()==new,out==old(self).owner@.value(),
     {
-        self.value.unwrap().replace(Tracked(self.owner.borrow_mut()),new)
+        exchange_value(self.edit(),new)
     }
 }
 
@@ -196,12 +214,25 @@ impl<T,W> Protected<T,W> {
         out
     }
 
+    fn replace_exclusive(&mut self,new:T)->(out:T)
+        requires old(self).inv(),old(self).live@@.is_empty(),!old(self).lease@@.contains_key(()),
+        ensures final(self).inv(),same_mutex(old(self),final(self)),
+            final(self).live==old(self).live,final(self).lease==old(self).lease,
+            out==old(self).owner@.unwrap().value(),final(self).owner@.unwrap().value()==new,
+    {
+        let p=*edit_slot(&mut self.value);
+        let tracked mut owner=self.owner.borrow_mut().tracked_take();
+        let out=exchange_value(p.borrow_mut(Tracked(&mut owner)),new);
+        proof {*self.owner.borrow_mut()=Some(owner);}
+        out
+    }
+
     fn into_inner(self)->(out:T)
         requires self.inv(),self.live@@.is_empty(),!self.lease@@.contains_key(()),
         ensures out==self.owner@.unwrap().value(),!self.reserved,self.queue@.is_empty(),
     {
         let tracked owner=self.owner.get().tracked_unwrap();
-        self.value.unwrap().into_inner(Tracked(owner))
+        take_slot(self.value).into_inner(Tracked(owner))
     }
 }
 
@@ -216,5 +247,23 @@ proof fn unique_pending(tracked a:&mut WaitToken,tracked b:&WaitToken)
     ensures old(a)@==final(a)@,old(a).id()==final(a).id(),old(a).key()!=b.key(),
 {
     a.disjoint(b);
+}
+}
+
+verus! {
+// Mutations made through a guard and later through the exclusive
+// lock reference affect the same payload across guard destruction.
+fn exclusive_access<T>(a:T,b:T,c:T)->(out:(T,T,T))
+    ensures out==(a,b,c),
+{
+    let mut m=Protected::<T,()>::new(a);
+    assert(!m.reserved);
+    let mut guard=m.try_lock().unwrap();
+    let view=guard.view();
+    assert(*view==a);
+    let first=guard.replace(b);
+    let _=m.unlock(guard);
+    let second=m.replace_exclusive(c);
+    (first,second,m.into_inner())
 }
 }
