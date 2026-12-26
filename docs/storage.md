@@ -3229,3 +3229,12 @@ placement, rejection and consumption. They check the previous value
 and the published tag together. The independent public CAS proof and
 concurrent leased proof remain in place. The exclusive argument cannot
 by itself justify the absence of an overlapping BUSY caller in Rust.
+
+### B260. Inline owner claims after physical mask closure
+
+The existing two-word close proof is independent of payload storage.
+The inline client applies it to the packed FIFO and physical free mask,
+preserving all cell values and ticket order. It can start after a
+suspended closer has changed only the FIFO. The same leased extraction
+now accepts either mask form. Credit return uses one unconditional
+fetch-or and preserves the high bit without an extra worker load.

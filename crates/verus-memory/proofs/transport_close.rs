@@ -62,6 +62,18 @@ fn return_after_close(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,i
     ensures final(bits).id()==mask.id(),final(bits).value()>=128,
         live_word(low(final(bits).value()),now,slots.insert(id,Phase::Free)),
 {
+    return_credit(mask,Tracked(bits),id,Ghost(now),Ghost(slots));
+}
+
+// One unconditional fetch_or for both mask forms. No worker has to
+// read the seal separately before returning a credit.
+fn return_credit(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,id:u8,
+    Ghost(now):Ghost<[u8;8]>,Ghost(slots):Ghost<Map<u8,Phase>>)
+    requires old(bits).id()==mask.id(),live_word(low(old(bits).value()),now,slots),
+        id<7,slots[id]==Phase::Returned,
+    ensures final(bits).id()==mask.id(),(final(bits).value()>=128)==(old(bits).value()>=128),
+        live_word(low(final(bits).value()),now,slots.insert(id,Phase::Free)),
+{
     let prior=mask.fetch_or(Tracked(bits),released(id));
     proof {projection_mask(prior,id);}
     let returned=prior & 127;

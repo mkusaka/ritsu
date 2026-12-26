@@ -1,7 +1,7 @@
 // A quiescent operation owns the array of slot permissions. Claims and
 // publication call the packed CAS proof. Each individual transfer calls
 // the exclusive AtomicSlot proof, including the close rollback path.
-include!("index_lifetime.rs");
+include!("transport_close.rs");
 mod slot {include!("exclusive_slot.rs");}
 use slot::AtomicSlot;
 
@@ -21,11 +21,17 @@ spec fn matches_slot<T>(q:&Inline<T>,i:u8)->bool {
     &&& q.phases@[i]==if cell.value().is_some() {Phase::Published} else {Phase::Free}
 }
 spec fn ready<T>(q:&Inline<T>)->bool {
+    ready_mask(q,q.bits@.value())
+}
+spec fn sealed_inline<T>(q:&Inline<T>)->bool {
+    q.bits@.value()>=128 && closed(q.bytes@) && ready_mask(q,low(q.bits@.value()))
+}
+spec fn ready_mask<T>(q:&Inline<T>,mask:u8)->bool {
     &&& q.word@.id()==q.fifo.id()
     &&& q.bits@.id()==q.mask.id()
     &&& q.word@.value()==encoded(q.bytes@)
     &&& q.cells.len()==7
-    &&& live_word(q.bits@.value(),q.bytes@,q.phases@)
+    &&& live_word(mask,q.bytes@,q.phases@)
     &&& forall |i:u8|i<7 ==> #[trigger] matches_slot(q,i)
 }
 
@@ -120,8 +126,10 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
 
 verus! {
 fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
-    requires ready(old(q)),
-    ensures ready(final(q)),closed(final(q).bytes@)==closed(old(q).bytes@),
+    requires ready(old(q)) || sealed_inline(old(q)),
+    ensures ready(old(q)) ==> ready(final(q)),
+        sealed_inline(old(q)) ==> sealed_inline(final(q)),
+        closed(final(q).bytes@)==closed(old(q).bytes@),
         match out {
             None=>final(q).bytes@==old(q).bytes@ && final(q).cells@==old(q).cells@
                 && (if steal || oldest {blocked(old(q).bytes@)} else {len(old(q).bytes@)==0}),
@@ -135,7 +143,8 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
 {
     let b=snapshot(q.fifo.load(Tracked(q.word.borrow())));
     proof {injective(b,q.bytes@);}
-    let ghost bits=q.bits@.value();
+    proof {projection_mask(q.bits@.value(),0);}
+    let ghost bits=low(q.bits@.value());
     let ghost phases=q.phases@;
     let ticket=if oldest {
         oldest_attempt(&q.fifo,Tracked(q.word.borrow_mut()),b,Ghost(b),Ghost(bits),Ghost(phases)).unwrap()
@@ -166,8 +175,9 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
     let Ok(Some(value))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
     let ghost returned=claimed.insert(id,Phase::Returned);
     proof {pointer_cut(bits,plain(actual),claimed,id,Phase::Returned);}
-    release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(actual),Ghost(returned));
+    return_credit(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(actual),Ghost(returned));
     proof {
+        projection_mask(q.bits@.value(),id);
         q.bytes=Ghost(actual);
         q.phases=Ghost(returned.insert(id,Phase::Free));
         assert forall |i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
@@ -175,5 +185,31 @@ fn extract<T>(q:&mut Inline<T>,steal:bool,oldest:bool)->(out:Option<(u8,T)>)
         }
     }
     Some((id,value))
+}
+}
+
+verus! {
+// The two-word close handles both a new closure and a suspended peer
+// that sealed only the FIFO. Repeated helper calls leave admission shut.
+fn close_inline<T>(q:&mut Inline<T>)->(first:bool)
+    requires ready(old(q)) || sealed_inline(old(q)),
+    ensures sealed_inline(final(q)),first==!closed(old(q).bytes@),
+        final(q).cells@==old(q).cells@,ids(final(q).bytes@)==ids(old(q).bytes@),
+        low(final(q).bits@.value())==low(old(q).bits@.value()),
+{
+    proof {projection_mask(q.bits@.value(),0);}
+    let ghost now=q.bytes@;
+    let ghost phases=q.phases@;
+    let first=close_both(&q.fifo,&q.mask,Tracked(q.word.borrow_mut()),Tracked(q.bits.borrow_mut()),
+        Ghost(now),Ghost(phases));
+    proof {
+        let b=choose|after:[u8;8]| #[trigger] encoded(after)==q.word@.value() && closed(after)
+            && live_word(low(q.bits@.value()),after,phases) && ids(now)==ids(after);
+        q.bytes=Ghost(b);
+        assert forall|i:u8|i<7 implies #[trigger] matches_slot(q,i) by {
+            assert(matches_slot(old(q),i));
+        }
+    }
+    first
 }
 }
