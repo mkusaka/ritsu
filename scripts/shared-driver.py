@@ -102,13 +102,13 @@ def proof_cuts(source, proof):
         if compact(actual) != compact(expected):
             raise ValueError(f"relay proof drift in {name}")
 
-    # The library minimum-key query is replaced by a supplied member.
+    # Use the checked ordered-key iterator for the library minimum.
     # The verifier receives the effectful map lookup before the guard.
     priority = "self.waiting.contains_key(&id)"
     cached = "let registered=match self.driver {Some(id)=>" + priority + ",None=>false,};"
     selector = rust("select").replace(priority, "registered")
     selector = selector.replace("*self.waiting.first_key_value()?.0",
-                                "match first {Some(k)=>k,None=>return None}")
+                                "match minimum(&self.waiting) {Some(k)=>k,None=>return None}")
     checked("select", cached + selector)
     lock = "letmutobservers=self.0.lock().unwrap();"
     subscribe = rust("subscribe").split(lock)[1]
@@ -126,10 +126,10 @@ def proof_cuts(source, proof):
     wake = rust("wake_by_ref").split(lock)[1].split("};ifletSome(next)")[0]
     wake = wake.replace("return;", "returnNone;").replace("observers.", "self.")
     wake = wake.replace("std::mem::replace(&mutself.notified,true)", "swap_bit(&mutself.notified,true)")
-    checked("signal", wake.replace("self.select()", "self.select(first)"))
+    checked("signal", wake)
     leave = rust("leave").split(lock)[1].split("};retire_observer")[0]
     leave = leave.replace("old", "removed").replace("observers.", "self.")
-    checked("leave", leave.replace("self.select()", "self.select(first)"))
+    checked("leave", leave)
     drain = rust("wake_all").split("run_batch(batch,")[0]
     checked("detach", drain.replace("letbatch=std::mem::take(&mutself.0.lock().unwrap().waiting);",
                                    "letmutbatch=BTreeMap::new();std::mem::swap(&mutself.waiting,&mutbatch);batch"))

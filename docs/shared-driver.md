@@ -77,14 +77,15 @@ the notification exactly when another registration is present.
 arbitrary callback values and map sizes. The source checker compares
 five normalized executable bodies with the current Rust. It moves
 the driver's membership query out of the match guard, lowers Boolean
-take and replace to a checked two-assignment helper, and passes in a fallback member instead
-of relying on a minimum-key specification. Any present member works
-for this safety claim. An additional mutation removes selection from
+take and replace to a checked two-assignment helper, and projects the
+fallback through the same minimum-key iterator as waiting spawns.
+The key-order argument uses the standard iterator specification. An additional mutation removes selection from
 the checked body.
 
-The proof requires serialized access, a distinct busy registrant,
-and a valid fallback when needed. It does not prove minimum-key order,
-eventual service, callback invocation or the combined mutex protocol.
+The proof requires serialized access and a distinct busy registrant.
+It checks driver priority and the minimum remaining key when that
+driver is absent. Callback invocation and the combined mutex protocol
+remain assumptions.
 The older wake-all liveness argument still does not apply here.
 
 ## Final owner cleanup

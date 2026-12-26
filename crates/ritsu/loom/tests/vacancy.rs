@@ -206,7 +206,10 @@ fn a_reentrant_global_claim_cannot_suppress_a_pinned_handoff() {
         assert!(!survivor.attempt(&slots));
         slots.release(&global);
         pinned.offered();
-        assert_eq!(survivor.parent.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(
+            survivor.parent.0.load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
         assert!(survivor.attempt(&slots));
         assert!(!slots.claim());
     });

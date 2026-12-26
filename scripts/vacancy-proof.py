@@ -95,7 +95,9 @@ def project():
     step = change(step, 'rejected.reclaim()', 'rejected') + '}'
 
     protocol = (ROOT / 'crates/verus-async/proofs/shared/vacancy.rs').read_text()
+    minimum = (ROOT / 'crates/verus-async/proofs/shared/first_waiter.rs').read_text()
     code = change(TEMPLATE, '// SHUTDOWN', protocol)
+    code = change(code, '// CHECKED_MINIMUM', minimum)
     check(SPAWN,
           'shard.vacancy.released();shard.pinned.offered();',
           'drop((src,dst));local.vacancy.released();remote.pinned.offered();return Some(entry);',

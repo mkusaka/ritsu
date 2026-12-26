@@ -53,13 +53,6 @@ fn cancel<W>(queue:&mut Queue<W>,ticket:Option<u64>)->(out:(Option<W>,bool))
     // CANCEL
 }
 
-spec fn first<W>(m:Map<u64,W>,key:Option<u64>)->bool {
-    match key {
-        Some(k)=>m.contains_key(k) && forall|j:u64| #[trigger] m.contains_key(j) ==> k<=j,
-        None=>m==Map::<u64,W>::empty(),
-    }
-}
-
 // Project std pop_first to the minimum key and its removal, both
 // under the same lock. The key ordering is a standard library premise.
 fn forward<W>(queue:&mut Queue<W>,due:bool,key:Option<u64>)->(out:Option<(u64,W)>)
@@ -431,44 +424,7 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
 }
 }
 
-use vstd::std_specs::iter::IteratorSpec;
-use vstd::laws_cmp::obeys_cmp;
-verus! {
-// Lower pop_first() to a key scan and removal in the same critical
-// section. The iterator contract fixes the smallest numeric ticket.
-fn minimum<W>(parked:&BTreeMap<u64,W>)->(out:Option<u64>)
-    requires btree_map_wf(parked),
-    ensures first(parked@,out),
-{
-    let mut keys=parked.keys();
-    let ghost ks=keys.remaining();
-    proof {
-        assert(key_obeys_cmp_spec::<u64>());
-        assert(ks.unref().to_set()==parked@.dom());
-        assert(increasing_seq(ks));
-        assert(obeys_cmp::<u64>());
-        if ks.len()>0 {
-            assert(ks.unref().to_set().contains(ks.unref()[0]));
-            assert forall|j:u64| #[trigger] parked@.contains_key(j) implies *ks[0]<=j by {
-                assert(ks.unref().contains(j));
-                let i=choose|i:int|0<=i<ks.unref().len() && ks.unref()[i]==j;
-                assert(*ks[i]==j);
-                if i>0 {
-                    assert(<&u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&ks[0],&ks[i]) is Less);
-                    assert(<u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(ks[0],ks[i]) is Less);
-                }
-            }
-        } else {
-            assert(ks.unref() =~= Seq::<u64>::empty());
-            assert(parked@ =~= Map::<u64,W>::empty());
-        }
-    }
-    match keys.next() {
-        Some(k)=>Some(*k),
-        None=>None,
-    }
-}
-}
+// CHECKED_MINIMUM
 
 verus! {
 // The global and pinned maps need not share any ticket or cut index.

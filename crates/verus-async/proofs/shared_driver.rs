@@ -1,20 +1,14 @@
 // The two production locks provide exclusive access to this state.
-// W is an owned callback. The minimum-key library lookup is represented
-// by any present fallback when no registered driver has priority.
+// W is an owned callback. Both wait queues share the same checked
+// minimum-key iterator when no registered driver has priority.
 use std::collections::BTreeMap;
 use vstd::prelude::*;
-use vstd::std_specs::btree::btree_map_wf;
+use vstd::std_specs::btree::*;
+include!("shared/first_waiter.rs");
 
 verus! {
 spec fn empty<W>(m:Map<u64,W>)->bool {
     forall|k:u64| #[trigger] m.contains_key(k) ==> false
-}
-
-spec fn candidate<W>(m:Map<u64,W>,first:Option<u64>)->bool {
-    match first {
-        Some(k)=>m.contains_key(k),
-        None=>empty(m),
-    }
 }
 
 fn swap_bit(bit:&mut bool,next:bool)->(previous:bool)
@@ -57,11 +51,14 @@ impl<W> Observers<W> {
         Self{waiting:BTreeMap::new(),notified:true,driver:None,selected:None}
     }
 
-    fn select(&mut self,first:Option<u64>)->(out:Option<W>)
+    fn select(&mut self)->(out:Option<W>)
         requires btree_map_wf(&old(self).waiting),old(self).notified,old(self).selected.is_none(),
-            candidate(old(self).waiting@,first),
         ensures final(self).valid(),final(self).notified,final(self).driver==old(self).driver,
             out.is_some()==final(self).selected.is_some(),
+            match old(self).driver {
+                Some(k) if old(self).waiting@.contains_key(k)=>final(self).selected==Some(k),
+                _=>first(old(self).waiting@,final(self).selected),
+            },
             match final(self).selected {
                 Some(k)=>old(self).waiting@.contains_pair(k,out.unwrap())
                     && final(self).waiting@==old(self).waiting@.remove(k),
@@ -76,7 +73,7 @@ impl<W> Observers<W> {
         };
         let id=match self.driver {
             Some(id) if registered=>id,
-            _=>match first {Some(k)=>k,None=>return None},
+            _=>match minimum(&self.waiting) {Some(k)=>k,None=>return None},
         };
         self.selected=Some(id);
         self.waiting.remove(&id)
@@ -108,8 +105,8 @@ impl<W> Observers<W> {
         self.waiting.insert(id,waker)
     }
 
-    fn signal(&mut self,first:Option<u64>)->(out:Option<W>)
-        requires old(self).valid(),candidate(old(self).waiting@,first),
+    fn signal(&mut self)->(out:Option<W>)
+        requires old(self).valid(),
         ensures final(self).valid(),final(self).notified,
             old(self).notified ==> out.is_none() && final(self).selected==old(self).selected
                 && final(self).waiting@==old(self).waiting@,
@@ -120,11 +117,11 @@ impl<W> Observers<W> {
         if swap_bit(&mut self.notified,true) {
             return None;
         }
-        self.select(first)
+        self.select()
     }
 
-    fn leave(&mut self,id:u64,first:Option<u64>)->(out:(Option<W>,Option<W>))
-        requires old(self).valid(),candidate(old(self).waiting@.remove(id),first),
+    fn leave(&mut self,id:u64)->(out:(Option<W>,Option<W>))
+        requires old(self).valid(),
         ensures final(self).valid(),final(self).notified==old(self).notified,
             !final(self).waiting@.contains_key(id),final(self).selected!=Some(id),
             out.0==if old(self).waiting@.contains_key(id) {Some(old(self).waiting@[id])} else {None},
@@ -136,7 +133,7 @@ impl<W> Observers<W> {
         let owes=self.notified && self.selected==Some(id);
         let next=if owes {
             self.selected=None;
-            self.select(first)
+            self.select()
         } else {
             None
         };

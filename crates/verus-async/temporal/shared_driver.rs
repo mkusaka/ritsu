@@ -60,11 +60,10 @@ fn subscribe(next:&mut u64,Ghost(s):Ghost<Duty>)->(out:(u64,Ghost<Duty>))
     (id,Ghost(t))
 }
 
-fn selected_turn<W>(relay:&mut Observers<W>,id:u64,incoming:Option<W>,first:Option<u64>,
+fn selected_turn<W>(relay:&mut Observers<W>,id:u64,incoming:Option<W>,
         Ghost(s):Ghost<Duty>)->(out:(Option<W>,Option<W>,Ghost<Duty>))
     requires old(relay).valid(),old(relay).selected==Some(id),
         accounted(s),s.phase==Phase::Assigned,s.live>0,
-        candidate(old(relay).waiting@.remove(id),first),
     ensures final(relay).valid(),serve()(s,out.2@),score(out.2@)<score(s),
         incoming.is_some() ==> out.2@.phase==Phase::Claimed && final(relay).active(id),
         incoming.is_none() ==> final(relay).selected!=Some(id),
@@ -80,7 +79,7 @@ fn selected_turn<W>(relay:&mut Observers<W>,id:u64,incoming:Option<W>,first:Opti
             (prior,None,Ghost(t))
         },
         None=>{
-            let (prior,next)=relay.leave(id,first);
+            let (prior,next)=relay.leave(id);
             let ghost stage=if next.is_some() {Phase::Assigned} else {Phase::Vacant};
             let ghost t=Duty{phase:stage,live:(s.live-1) as nat,..s};
             proof {service_reduces(s,t);}
@@ -92,16 +91,16 @@ fn selected_turn<W>(relay:&mut Observers<W>,id:u64,incoming:Option<W>,first:Opti
 
 // Wake on a polling driver selects that same ID. A repeated wake may
 // coalesce with an existing assignment. Either way Pending retains it.
-fn busy_signal<W>(relay:&mut Observers<W>,owner:u64,first:Option<u64>,finished:bool,
+fn busy_signal<W>(relay:&mut Observers<W>,owner:u64,finished:bool,
         Ghost(s):Ghost<Duty>)->(out:(Option<W>,Ghost<Duty>))
-    requires old(relay).valid(),old(relay).active(owner),candidate(old(relay).waiting@,first),
+    requires old(relay).valid(),old(relay).active(owner),
         accounted(s),s.phase==Phase::Busy,
     ensures final(relay).valid(),final(relay).notified,final(relay).selected==Some(owner),
         out.0.is_some()==!old(relay).notified,
         serve()(s,out.1@),score(out.1@)<score(s),
         out.1@.phase==if finished {Phase::Finished} else {Phase::Assigned},
 {
-    let wake=relay.signal(first);
+    let wake=relay.signal();
     let ghost t=Duty{phase:if finished {Phase::Finished} else {Phase::Assigned},..s};
     proof {
         if !old(relay).notified {
