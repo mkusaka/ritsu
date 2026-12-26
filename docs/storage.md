@@ -2658,3 +2658,17 @@ rustc +stable --edition 2021 -O perf/src/bin/returns.rs -o target/returns
 taskset -c 7 target/returns
 taskset -c 7,8 target/returns handoff
 ```
+
+### B208. Reservation identity and worker transfer
+
+The [credit client](../crates/verus-memory/irc11/worker_credits.rs)
+uses one nonduplicable map point per outstanding job. The cardinality
+of that map plus the pending count equals the locked live count.
+Consuming the point bounds the publication increment without a separate
+overflow premise. After the destination drain, saturation returns the
+unspent source point. A successful transfer consumes it, issues the
+destination point, applies the shared live-count transfer and returns the
+job's credit only to the destination. All 58 obligations and three
+controls passed, including the missing-consumption mutation. Eight
+remote Loom cases passed. Matching a Rust job to its point and locking
+both inboxes remain caller obligations.

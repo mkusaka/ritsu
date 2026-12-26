@@ -153,3 +153,12 @@ if "$verus" --cfg duplicate_lease_control --verify-root \
     exit 1
 fi
 echo 'Rejected retaining the source job after swapping its lease.'
+
+if "$verus" --cfg ignore_destination_close_control --verify-root \
+   --verify-function install_steal crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'let q=moved(p,g.key(),destination' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected delivering a stolen job after observing destination shutdown.'

@@ -182,13 +182,14 @@ proof fn installation(p:Pool,s:Seat,t:Seat,rejected:bool)
 }
 
 verus! {
-enum Operation { Abort, Begin, Suspend, Destroy }
+enum Operation { Abort, Begin, Suspend, Reject, Destroy }
 spec fn runnable(p:Pool,s:Seat,name:nat,a:Operation)->bool {
     let j=p.jobs[s];
     &&& p.jobs.contains_key(s) && j.serial==name
     &&& match a {
         Operation::Abort=>true,
         Operation::Begin=>j.mode==Mode::Installed && !j.aborted,
+        Operation::Reject=>j.mode==Mode::Installed,
         Operation::Suspend=>j.mode==Mode::Polling,
         Operation::Destroy=>phase(p,s)==Phase::Returned,
     }
@@ -198,6 +199,7 @@ spec fn lifecycle(p:Pool,s:Seat,a:Operation)->Pool {
     Pool{jobs:match a {
         Operation::Abort=>p.jobs.insert(s,Job{aborted:true,..j}),
         Operation::Begin=>p.jobs.insert(s,Job{mode:Mode::Polling,..j}),
+        Operation::Reject=>p.jobs.insert(s,Job{mode:Mode::Discard,..j}),
         Operation::Suspend=>p.jobs.insert(s,Job{mode:Mode::Installed,..j}),
         Operation::Destroy=>p.jobs.remove(s),
     },..p}
@@ -541,6 +543,305 @@ proof fn prefix(states:Seq<Pool>,events:Seq<Cut>,n:nat)
     if n>0 {
         prefix(states,events,(n-1) as nat);
         inductive(states[n-1],states[n as int],events[n-1]);
+    }
+}
+}
+
+mod cell {include!("../../verus-memory/proofs/exclusive_slot.rs");}
+use cell::AtomicSlot;
+include!("support/slot_handoff.rs");
+use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
+verus! {
+type ClaimMap=Map<Seat,(nat,Seat)>;
+type Authority=GhostMapAuth<Seat,(nat,Seat)>;
+type Grant=GhostPointsTo<Seat,(nat,Seat)>;
+
+spec fn authorized(p:Pool,m:ClaimMap)->bool {
+    &&& consistent(p)
+    &&& forall|s:Seat| #[trigger] m.contains_key(s) ==> (
+        p.jobs.contains_key(s) && p.jobs[s].serial==m[s].0
+        && can_install(p,s,m[s].1,false) && s.row.worker!=m[s].1.row.worker)
+    &&& forall|s:Seat,t:Seat| m.contains_key(s) && m.contains_key(t)
+        && #[trigger] m[s].1==#[trigger] m[t].1 ==> s==t
+}
+
+spec fn spare(p:Pool,m:ClaimMap,t:Seat)->bool {
+    &&& configured(p,t) && phase(p,t)==Phase::Reserved
+    &&& forall|a:Seat| #[trigger] m.contains_key(a) ==> m[a].1!=t
+}
+
+proof fn register_claim(tracked ledger:&mut Authority,p:Pool,s:Seat,t:Seat,w:[u8;8])
+    ->(tracked g:Grant)
+    requires authorized(p,old(ledger)@),spare(p,old(ledger)@,t),s.row.worker!=t.row.worker,
+        configured(p,s),phase(p,s)==Phase::Published,
+        consistent(changed_word(p,s,Phase::Claimed,w)),
+    ensures final(ledger).id()==old(ledger).id(),g.id()==final(ledger).id(),
+        g.key()==s,g.value()==(p.jobs[s].serial,t),
+        final(ledger)@==old(ledger)@.insert(s,g.value()),
+        authorized(changed_word(p,s,Phase::Claimed,w),final(ledger)@),
+{
+    let q=changed_word(p,s,Phase::Claimed,w);
+    assert(linked_job(p,s));
+    assert(!ledger@.contains_key(s));
+    let tracked grant=ledger.insert(s,(p.jobs[s].serial,t));
+    assert forall|a:Seat| #[trigger] ledger@.contains_key(a) implies (
+        q.jobs.contains_key(a) && q.jobs[a].serial==ledger@[a].0
+        && can_install(q,a,ledger@[a].1,false) && a.row.worker!=ledger@[a].1.row.worker) by {
+        if a!=s {
+            assert(old(ledger)@.contains_key(a));
+            assert(phase(q,a)==phase(p,a));
+            let b=ledger@[a].1;
+            assert(b!=s);
+            assert(phase(q,b)==phase(p,b));
+        }
+    }
+    assert forall|a:Seat,b:Seat| ledger@.contains_key(a) && ledger@.contains_key(b)
+        && #[trigger] ledger@[a].1==#[trigger] ledger@[b].1 implies a==b by {
+        if a!=s {assert(old(ledger)@.contains_key(a));}
+        if b!=s {assert(old(ledger)@.contains_key(b));}
+    }
+    grant
+}
+
+proof fn winner_distinct(tracked first:&mut Grant,tracked other:&Grant)
+    requires old(first).id()==other.id(),
+    ensures final(first).id()==old(first).id(),final(first)@==old(first)@,
+        final(first).key()!=other.key(),
+{first.disjoint(other);}
+
+fn win_steal(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        row:Row,seen:[u8;8],priority:bool,t:Seat,
+        Ghost(p):Ghost<Pool>,Tracked(ledger):Tracked<&mut Authority>)
+    ->(out:(Result<Option<u8>,u64>,Tracked<Option<Grant>>))
+    requires authorized(p,old(ledger)@),spare(p,old(ledger)@,t),
+        row.worker!=t.row.worker,p.rows.contains_key(row),valid(seen),
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[row].word),
+    ensures final(word).id()==queue.id(),final(ledger).id()==old(ledger).id(),
+        match out.0 {
+            Ok(Some(k))=>{
+                let s=Seat{row,index:k};
+                let g=out.1@.unwrap();
+                &&& out.1@.is_some() && g.id()==final(ledger).id()
+                &&& g.key()==s && g.value()==(p.jobs[s].serial,t)
+                &&& !closed(seen) && seen==p.rows[row].word
+                &&& exists|i:usize| #[trigger] selected(seen,i,priority)
+                    && seen[i as int]==k && k<128
+                &&& exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+                    && authorized(changed_word(p,s,Phase::Claimed,w),final(ledger)@)
+            },
+            _=>out.1@.is_none() && final(word).value()==old(word).value()
+                && final(ledger)@==old(ledger)@,
+        },
+{
+    let result=claim_lane(queue,Tracked(word),row,seen,true,priority,Ghost(p));
+    let tracked mut token=None;
+    proof {
+        if let Ok(Some(k))=result {
+            let s=Seat{row,index:k};
+            let w=choose|w:[u8;8]| #[trigger] encoded(w)==word.value()
+                && consistent(changed_word(p,s,Phase::Claimed,w))
+                && if priority {matched_oldest(seen,w,k)} else {matched(seen,w,k,true)};
+            token=Some(register_claim(ledger,p,s,t,w));
+            if priority {
+                let i=choose|i:usize| #[trigger] oldest_chosen(seen,i) && seen[i as int]==k
+                    && contents(w)==contents(seen).remove(i as int);
+                assert(selected(seen,i,priority));
+            } else {
+                let i=choose|i:usize| #[trigger] chosen(seen,i) && seen[i as int]==k
+                    && contents(w)==contents(seen).remove(i as int);
+                assert(selected(seen,i,priority));
+            }
+        }
+    }
+    (result,Tracked(token))
+}
+}
+
+verus! {
+spec fn moved(p:Pool,s:Seat,t:Seat,free:u8,stopped:bool)->Pool {
+    let x=install(p,s,t,false);
+    let y=cut(x,s,updated(x.rows[s.row],s.index,Phase::Free,free,x.rows[s.row].word));
+    if stopped {lifecycle(y,t,Operation::Reject)} else {y}
+}
+proof fn consume_claim(tracked ledger:&mut Authority,tracked g:Grant,p:Pool,q:Pool,s:Seat,t:Seat)
+    requires authorized(p,old(ledger)@),old(ledger).id()==g.id(),g.key()==s,g.value().1==t,
+        consistent(q),
+        forall|a:Seat| a!=s && a!=t ==> (#[trigger] phase(q,a)==phase(p,a)
+            && configured(p,a)==configured(q,a) && p.jobs.contains_key(a)==q.jobs.contains_key(a)
+            && (p.jobs.contains_key(a) ==> p.jobs[a]==q.jobs[a])),
+    ensures final(ledger).id()==old(ledger).id(),final(ledger)@==old(ledger)@.remove(s),
+        authorized(q,final(ledger)@),!final(ledger)@.contains_key(s),
+{
+    g.agree(ledger);
+    ledger.delete_points_to(g);
+    assert forall|a:Seat| #[trigger] ledger@.contains_key(a) implies (
+        q.jobs.contains_key(a) && q.jobs[a].serial==ledger@[a].0
+        && can_install(q,a,ledger@[a].1,false) && a.row.worker!=ledger@[a].1.row.worker) by {
+        assert(old(ledger)@.contains_key(a));
+        let b=ledger@[a].1;
+        assert(b!=t);
+        assert(a!=t && b!=s);
+        assert(phase(q,a)==phase(p,a));
+        assert(phase(q,b)==phase(p,b));
+    }
+}
+
+fn stage_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,payload:T,
+    Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Reserved,!p.issued.contains(name),
+        old(slot).wf(),old(slot).value().is_none(),
+    ensures final(slot).wf(),final(slot).value()==Some((s,Ghost(name),payload)),
+        consistent(stage(p,s,name)),stage(p,s,name).jobs[s].serial==name,
+{
+    proof {staging(p,s,name);}
+    stage_slot(slot,(s,Ghost(name),payload));
+}
+
+// A delayed winner supplies the actual token from win_steal. The source
+// may already be closed. The destination can independently reject at
+// its post-transfer close check, retaining cleanup but no permission to poll.
+fn install_steal<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,destination:Seat,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        stopped:bool,Ghost(p):Ghost<Pool>,Tracked(ledger):Tracked<&mut Authority>,
+        Tracked(g):Tracked<Grant>)
+    ->(out:Result<Option<(Seat,Ghost<nat>,T)>,Option<(Seat,Ghost<nat>,T)>>)
+    requires authorized(p,old(ledger)@),old(ledger).id()==g.id(),g.value().1==destination,
+        old(slot).wf(),old(slot).value().is_some(),old(slot).value().unwrap().0==g.key(),
+        old(slot).value().unwrap().1@==g.value().0,
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[g.key().row].free,
+        p.rows.contains_key(Row{worker:destination.row.worker,lane:0}),
+        stopped==closed(p.rows[Row{worker:destination.row.worker,lane:0}].word),
+    ensures final(slot).wf(),final(slot).value().is_none(),final(bits).id()==mask.id(),
+        final(ledger).id()==old(ledger).id(),final(ledger)@==old(ledger)@.remove(g.key()),
+        ({
+            let q=moved(p,g.key(),destination,final(bits).value(),stopped);
+            let prior=old(slot).value().unwrap();
+            let delivered=Some((destination,prior.1,prior.2));
+            &&& out==if stopped {Err(delivered)} else {Ok(delivered)}
+            &&& authorized(q,final(ledger)@)
+            &&& phase(q,g.key())==Phase::Free && !q.jobs.contains_key(g.key())
+            &&& q.jobs[destination].serial==g.value().0
+            &&& runnable(q,destination,g.value().0,Operation::Begin)==(!stopped && !p.jobs[g.key()].aborted)
+        }),
+{
+    proof {g.agree(ledger);}
+    let (mut current,name,body)=take_slot(slot);
+    let source=change_owner(&mut current,destination,Ghost(p));
+    let ghost x=install(p,source,destination,false);
+    return_lane(mask,Tracked(bits),source,Ghost(x));
+    proof {
+        let y=moved(p,source,destination,bits.value(),false);
+        if stopped {owner_operation(y,destination,name@,Operation::Reject);}
+        let q=moved(p,source,destination,bits.value(),stopped);
+        assert forall|a:Seat| a!=source && a!=destination implies (#[trigger] phase(q,a)==phase(p,a)
+            && configured(p,a)==configured(q,a) && p.jobs.contains_key(a)==q.jobs.contains_key(a)
+            && (p.jobs.contains_key(a) ==> p.jobs[a]==q.jobs[a])) by {}
+        consume_claim(ledger,g,p,q,source,destination);
+    }
+    accept_claim(Some((current,name,body)),stopped && !cfg!(ignore_destination_close_control))
+}
+}
+
+verus! {
+spec fn touches(action:Cut,s:Seat)->bool {
+    match action {
+        Cut::Change(a,_) | Cut::Stage(a,_)=>a==s,
+        Cut::Transfer(a,b,_)=>a==s || b==s,
+        Cut::Worker(a,_,op)=>a==s && op!=Operation::Abort,
+        _=>false,
+    }
+}
+
+spec fn independent(m:ClaimMap,action:Cut)->bool {
+    forall|a:Seat| #[trigger] m.contains_key(a) ==> !touches(action,a) && !touches(action,m[a].1)
+}
+
+proof fn preserve_grant(p:Pool,q:Pool,action:Cut,m:ClaimMap)
+    requires authorized(p,m),follows(p,q,action),independent(m,action),
+    ensures authorized(q,m),forall|a:Seat| #[trigger] m.contains_key(a) ==>
+        (p.jobs[a].aborted ==> q.jobs[a].aborted),
+{
+    inductive(p,q,action);
+    assert forall|a:Seat| #[trigger] m.contains_key(a) implies (
+        q.jobs.contains_key(a) && q.jobs[a].serial==m[a].0
+        && can_install(q,a,m[a].1,false) && a.row.worker!=m[a].1.row.worker
+        && (p.jobs[a].aborted ==> q.jobs[a].aborted)) by {
+        let b=m[a].1;
+        match action {
+            Cut::Change(s,l)=>{assert(phase(q,a)==phase(p,a));assert(phase(q,b)==phase(p,b));},
+            Cut::Worker(_,_,_)=>{},
+            Cut::Transfer(_,_,_)=>{},
+            Cut::Seal(_,_)=>{},
+            _=>{},
+        }
+    }
+}
+
+proof fn delayed(states:Seq<Pool>,events:Seq<Cut>,n:nat,
+    tracked ledger:&Authority,tracked grant:&Grant)
+    requires states.len()==events.len()+1,n<=events.len(),authorized(states[0],ledger@),
+        steps(states,events),ledger.id()==grant.id(),
+        forall|i:int|0<=i<events.len() ==> independent(ledger@,#[trigger] events[i]),
+    ensures ({
+        let q=states[n as int];
+        let s=grant.key();
+        &&& authorized(q,ledger@)
+        &&& can_install(q,s,grant.value().1,false)
+        &&& q.jobs[s].serial==grant.value().0
+        &&& states[0].jobs[s].aborted ==> q.jobs[s].aborted
+        &&& forall|r:Row| #[trigger] states[0].rows.contains_key(r) ==>
+            q.rows.contains_key(r) && (closed(states[0].rows[r].word) ==> closed(q.rows[r].word))
+    }),
+    decreases n,
+{
+    grant.agree(ledger);
+    if n>0 {
+        delayed(states,events,(n-1) as nat,ledger,grant);
+        preserve_grant(states[n-1],states[n as int],events[n-1],ledger@);
+        inductive(states[n-1],states[n as int],events[n-1]);
+    }
+}
+}
+
+verus! {
+// The payload is owned by the cell across CAS retries. On closure only
+// this producer can extract it. The returned discard job retains its
+// seat until poll_exit(None, ...) runs the cleanup path.
+fn offer_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        seen:[u8;8],local:bool,Ghost(p):Ghost<Pool>,Ghost(before):Ghost<Lane>)
+    ->(out:Result<Option<(Seat,Ghost<nat>,T)>,u64>)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Initialized,
+        good(before),before.word==seen,before.phase[s.index]==Phase::Initialized,
+        closed(seen) ==> closed(p.rows[s.row].word),
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[s.row].word),
+        old(slot).wf(),old(slot).value().is_some(),old(slot).value().unwrap().0==s,
+        p.jobs.contains_key(s),old(slot).value().unwrap().1@==p.jobs[s].serial,
+    ensures final(word).id()==queue.id(),final(slot).wf(),
+        match out {
+            Ok(Some(payload))=>{
+                let q=install(p,s,s,true);
+                let name=payload.1@;
+                &&& old(slot).value()==Some(payload) && final(slot).value().is_none()
+                &&& final(word).value()==old(word).value() && closed(p.rows[s.row].word)
+                &&& consistent(q) && q.rows[s.row].free==p.rows[s.row].free
+                &&& runnable(q,s,name,Operation::Destroy)
+                &&& !runnable(q,s,name,Operation::Begin) && q.jobs[s].mode==Mode::Discard
+            },
+            Ok(None)=>final(slot).value()==old(slot).value()
+                && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+                    && consistent(changed_word(p,s,Phase::Published,w))
+                    && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
+            Err(_)=>final(slot).value()==old(slot).value() && final(word).value()==old(word).value(),
+        },
+{
+    match publish_lane(queue,Tracked(word),s,seen,local,Ghost(p),Ghost(before)) {
+        Ok(false)=>{
+            proof {installation(p,s,s,true);}
+            Ok(Some(take_slot(slot)))
+        },
+        Ok(true)=>Ok(None),
+        Err(new)=>Err(new),
     }
 }
 }

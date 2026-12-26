@@ -5,6 +5,14 @@ include!("../proofs/support/history_dense.rs");
 include!("../../ritsu/src/runtime/return_handshake.rs");
 mod math {
 include!("../../ritsu/proofs/returns.rs");
+verus! {
+pub(super) fn transfer(source:&mut usize,dest:&mut usize)
+    requires *old(source)>0,*old(dest)<usize::MAX,
+    ensures *final(source)+1==*old(source),*final(dest)==*old(dest)+1,
+{
+    transfer_live(source,dest);
+}
+}
 }
 use vstd::thread_view::{ViewSeen,ReleaseViewSeen};
 verus! {

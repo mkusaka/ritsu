@@ -2334,7 +2334,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
-    "$IRC11_VERUS" crates/verus-memory/irc11/worker_returns.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/worker_credits.rs
     dir="$tmp/credits/crates"
     mkdir -p "$dir"/{verus-memory,ritsu/src/runtime,ritsu/proofs,verus-async}
     cp -r crates/verus-memory/{irc11,proofs} "$dir/verus-memory"
@@ -2358,4 +2358,13 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: delayed publication requires another scanner turn.'
+    cp crates/verus-memory/irc11/worker_returns.rs "$dir/verus-memory/irc11"
+    sed -i '/proof {consume(c,h);}/d' "$dir/verus-memory/irc11/worker_credits.rs"
+    if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-root --verify-function return_credit >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'balance(final(c),final(s),live)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: publication must consume the unique return right.'
 fi

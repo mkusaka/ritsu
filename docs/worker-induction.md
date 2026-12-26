@@ -93,7 +93,7 @@ preserves the physical mask. Rejected publication cannot authorize a poll.
 
 The finite-prefix theorem permits any ordering of these logical cuts.
 For ownership safety it overapproximates which claimed job the scheduler
-may choose. Matching a specific thief to its claim, thread delivery and
+may choose. Thread delivery and
 complete implementation refinement are additional obligations. In
 particular, the SC atomic clients and separate iRC11 histories are
 distinct checks. This is not a complete weak-memory execution proof.
@@ -105,3 +105,44 @@ distinct checks. This is not a complete weak-memory execution proof.
 
 The control keeps both jobs after a transfer. The uniqueness assertion
 must fail.
+
+## Claim authority decision
+
+The source selection and transfer gap can be checked with an affine
+map token. Key it by the claimed seat, record the current job serial and
+the selected destination, and consume the token on extraction. A second
+claim must not use that seat while the token is live. The producer and
+thief still rely on the allocator and Rust ownership to associate the
+logical seat with the physical cell. This proof adds no production
+metadata.
+
+`win_steal` issues a tracked claim only for a successful steal CAS.
+`delayed` keeps its serial and both seats fixed over any finite sequence
+of other operations that leave the pair alone, including seals and aborts
+of the claimed task. The claim can span other transitions on the same
+row. `install_steal` removes the exact typed job with the production slot
+helper, swaps credit, returns the source bit and spends the claim.
+The production acceptance check returns the job for destruction if the
+destination stopped. An intervening abort also excludes a fresh Begin.
+The control `ignore_destination_close_control` must violate that contract.
+The proof requires the physical cell to match the claim, the mask to
+match its source row and the observed close bit to come from destination
+lane zero. The proof does not instrument the production worker to carry
+these tokens or derive every observation from a common weak-memory trace.
+
+## Rollback decision
+
+The same typed cell can cover the failed-publication case. Check the
+actual CAS result, remove the initialized value once on rejection,
+retire the matching job and only then return the bit. The contract should
+also show that retries and successful publication leave the payload
+intact. The caller's ultimate destruction or recovery of the rejected
+future depends on the Rust API and remains separate.
+
+`offer_physical` now checks all three branches. A retry or successful
+publication preserves the staged payload. A closed queue leaves its
+word unchanged, transfers exactly the original payload to the producer,
+and empties the cell. This is a discard job with no Begin right. The
+mask still owns its credit, ready for the cleanup-only branch of
+`poll_exit` above. This cut checks ownership up to that boundary. The
+Rust destructor and its unwinding behavior are outside this proof.

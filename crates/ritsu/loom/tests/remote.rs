@@ -192,3 +192,29 @@ fn repeated_return_or_rescan_reuses_the_same_gate() {
         }
     });
 }
+
+#[test]
+fn transfer_racing_both_shards_returns_the_moved_credit_only_to_destination() {
+    loom::model(|| {
+        let source = Arc::new(Returns::default());
+        let destination = Arc::new(Returns::default());
+        let a = source.clone();
+        let b = destination.clone();
+        let prior = thread::spawn(move || {
+            assert!(!a.publish());
+            assert!(!b.publish());
+        });
+        // One queued movable reservation and one outstanding return
+        // at the source, plus one outstanding return at the destination.
+        let (mut src, mut dst) = (2, 1);
+        destination.drain(&mut dst);
+        assert!(dst < 2);
+        transfer_live(&mut src, &mut dst);
+        assert!(!destination.publish());
+        destination.drain(&mut dst);
+        prior.join().unwrap();
+        source.drain(&mut src);
+        destination.drain(&mut dst);
+        assert_eq!((src, dst), (0, 0));
+    });
+}
