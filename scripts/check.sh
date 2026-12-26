@@ -11,6 +11,7 @@ case "${1:-all}" in
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
+    cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable test --workspace --doc --locked
     cargo +stable run --locked --example hello -p ritsu
     cargo +stable run --locked --example roundtrip -p ritsu

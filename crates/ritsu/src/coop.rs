@@ -25,6 +25,8 @@ pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
             LEFT.set(self.0);
         }
     }
+    #[cfg(feature = "diagnostics")]
+    crate::diagnostics::POLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _guard = Reset(LEFT.replace(Some(DEFAULT_BUDGET)));
     poll()
 }
@@ -48,6 +50,8 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     let (next, park) = verus_async::budget::charge(left);
     LEFT.set(Some(next));
     if park {
+        #[cfg(feature = "diagnostics")]
+        crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         cx.waker().wake_by_ref();
         Poll::Pending
     } else {
@@ -60,6 +64,8 @@ pub async fn yield_now() {
     let mut first = true;
     poll_fn(|cx| {
         if std::mem::take(&mut first) {
+            #[cfg(feature = "diagnostics")]
+            crate::diagnostics::EXPLICIT_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             cx.waker().wake_by_ref();
             Poll::Pending
         } else {

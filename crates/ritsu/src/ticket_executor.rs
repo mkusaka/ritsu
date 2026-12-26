@@ -75,7 +75,11 @@ impl Signal {
     #[inline]
     fn publish_claim(&self) {
         match self.block[self.offset as usize].try_send(self.slot) {
-            Ok(()) => self.owner.unpark(),
+            Ok(()) => {
+                #[cfg(feature = "diagnostics")]
+                crate::diagnostics::TICKET_POSTS.fetch_add(1, Ordering::Relaxed);
+                self.owner.unpark();
+            }
             Err(SendError::Closed(_)) => {} // executor teardown
             Err(SendError::Full(_)) => unreachable!("one ticket per occupied slot"),
         }
@@ -148,6 +152,8 @@ impl Drop for PollGuard<'_> {
     fn drop(&mut self) {
         let slot = &mut self.owner.slots[self.id];
         if let Some(job) = take_job(&mut slot.job, self.pending) {
+            #[cfg(feature = "diagnostics")]
+            crate::diagnostics::TICKET_RETIREMENTS.fetch_add(1, Ordering::Relaxed);
             slot.draining = job.signal(&slot.routed, slot.embedded).gate.retire();
             finish_slot(
                 self.id,
@@ -299,6 +305,8 @@ impl TicketExecutor {
             .take()
             .and_then(|mut previous| {
                 let unique = Arc::get_mut(&mut previous)?;
+                #[cfg(feature = "diagnostics")]
+                crate::diagnostics::SIGNAL_REUSES.fetch_add(1, Ordering::Relaxed);
                 reset_route(&mut unique.gate, unique.aborted.get_mut(), Gate::new());
                 Some(previous)
             })

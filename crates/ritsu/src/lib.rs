@@ -28,6 +28,8 @@ mod uring_state;
 use std::sync::atomic;
 pub mod channel;
 pub mod coop;
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 pub mod fs;
 pub mod future;
 #[cfg(target_has_atomic = "64")]

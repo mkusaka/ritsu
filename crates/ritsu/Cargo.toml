@@ -17,6 +17,7 @@ harness = false
 [features]
 macros = ["dep:ritsu-macros"]
 compact = []
+diagnostics = []
 inline-readiness = []
 uring = ["dep:io-uring"]
 
