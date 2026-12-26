@@ -578,15 +578,15 @@ fi
 # A successful producer must move the slot from Reserved to Initialized.
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
-    client=budget
-    for child in repair reclaim single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer lease board finish api exec phase history; do
+    client=mask_end
+    for child in mask_bound retry_end ceiling budget repair reclaim single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer lease board finish api exec phase history; do
         if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
             echo "Missing inline proof include from $client to $child" >&2
             exit 1
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/inline_budget.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_mask_end.rs
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -878,8 +878,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=retry_end
-    for child in retry_bound late_push drain_return release_progress drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=mask_end
+    for child in mask_bound retry_end ceiling retry_bound late_push drain_return release_progress drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -1615,10 +1615,10 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/if failed_at(a,i+1) && retry::refresh((a.reply)(i),(a.reply)(i+1)) {/if failed_at(a,i+1) {/' "$tmp/irc11/box_retry_end.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/box_retry_end.rs" --verify-root --verify-function end_of_losses >"$tmp/log" 2>&1 ||
+    sed -i 's/if eligible(i+1) && retry::refresh(xs(i),xs(i+1)) {/if eligible(i+1) {/' "$tmp/proofs/support/retry_suffix.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retry_end.rs" --verify-root --verify-function last_failure >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
-       ! grep -Fq 'retry::fresh((a.reply)(i),(a.reply)(i+1))' "$tmp/log"; then
+       ! grep -Fq 'retry::fresh(xs(i),xs(i+1))' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -1963,14 +1963,14 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/limit-=1/limit-=0/' "$tmp/irc11/inline_budget.rs"
+    sed -i 's/ensures out.is_ok(),match out/ensures match out/' "$tmp/irc11/inline_repair.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_budget.rs" --verify-root --verify-function bounded >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'decreases not satisfied' "$tmp/log" ||
-       ! grep -Fq 'loop' "$tmp/log"; then
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(repaired.is_ok())' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
-    echo 'Negative control passed: recovery must debit every continuation from its retry budget.'
+    echo 'Negative control passed: a single repair requires final extraction success.'
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
@@ -1983,4 +1983,52 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a leased swap requires the previous tag view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/),retry::losses(xs,0,j),/),/' "$tmp/irc11/inline_ceiling.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_ceiling.rs" --verify-root --verify-function finite_losses >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'retry::bounded(xs,0,j)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a finite FIFO retry bound requires consecutive refreshed losses.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/ && xs(k).points==s(index(k)).fifo.p//' "$tmp/irc11/inline_retry_end.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_retry_end.rs" --verify-root --verify-function end_of_losses >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s(j).fifo.p.hist().contains_timestamp(xs(k).op.load_timestamp))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed CAS must belong to the actual inline FIFO history.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,xs(k).actual<128,/,/' "$tmp/irc11/inline_mask_bound.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_mask_bound.rs" --verify-root --verify-function mask_limit >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'xs(k).op.load_timestamp<s(0).mask.last' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: only unsealed observations must precede the closed mask cutoff.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/if mask_reply(s,index,xs,last+1) && retry::refresh(xs(last),xs(last+1)) {/if mask_reply(s,index,xs,last+1) {/' "$tmp/irc11/inline_mask_end.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_mask_end.rs" --verify-root --verify-function mask_end >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'retry::fresh(xs(last),xs(last+1))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the final failed mask comparison must use the preceding observed byte.'
 fi

@@ -33,6 +33,7 @@ fn stage<T>(q:&Inline<T>,value:T,Tracked(s):Tracked<&mut State<T>>,Tracked(vs):T
         fully_sealed(old(s)) ==> *final(s)==*old(s),
         out.0>=128 ==> out.2 is Unavailable,
         final(s).bytes==old(s).bytes,final(s).fifo==old(s).fifo,
+        !(out.2 is Retained),
         match out.2 {
             Admission::Unavailable(x)=>x==value && *final(s)==*old(s) && (out.0==0 || out.0>=128)
                 && (out.0>=128 ==> old(s).bits>=128),

@@ -1,6 +1,7 @@
 // Witness an end to every chain of consecutive unsuccessful FIFO CAS
 // refreshes, including when successive observations use different cuts.
 include!("box_retry_bound.rs");
+include!("../proofs/support/retry_suffix.rs");
 verus! {
 type Miss=retry::Attempt<u64>;
 struct Attempts<T> {
@@ -41,16 +42,15 @@ proof fn end_of_losses<T>(a:&Attempts<T>,i:nat)->(last:nat)
     ensures i<=last<=i+remaining(a,i),failed_at(a,last),
         !failed_at(a,last+1) || !retry::refresh((a.reply)(last),(a.reply)(last+1)),
         (a.reply)(last).end.contains((a.reply)(i).start),
-    decreases remaining(a,i),
 {
-    if failed_at(a,i+1) && retry::refresh((a.reply)(i),(a.reply)(i+1)) {
-        valid_rank(a,i);
-        valid_rank(a,i+1);
-        retry::fresh((a.reply)(i),(a.reply)(i+1));
-        let last=end_of_losses(a,i+1);
-        ThreadView::contains_trans((a.reply)(last).end,(a.reply)(i+1).start,(a.reply)(i).end);
-        ThreadView::contains_trans((a.reply)(last).end,(a.reply)(i).end,(a.reply)(i).start);
-        last
-    } else {i}
+    let start=(a.s)(0);
+    let limit=(start.fifo.last+start.word[7]-8) as nat;
+    let eligible=|k:nat|failed_at(a,k);
+    assert forall|k:nat| #[trigger] eligible(k) implies retry::missed((a.reply)(k))
+        && (a.reply)(k).op.load_timestamp<=limit by {
+        valid_rank(a,k);
+    }
+    valid_rank(a,i);
+    last_failure(a.reply,eligible,limit,i)
 }
 }

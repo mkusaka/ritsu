@@ -20,7 +20,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
     requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,source_phase(next.is_some())),
         old(vs)@.contains(old(s).table.seats[id].view),
         next.is_none() ==> old(vs)@.contains(floor(old(s),id)),
-    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
+    ensures out.is_ok(),coherent(q,final(s)),progress(old(s),final(s)),final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
         final(s).bits==old(s).bits,final(s).bytes==old(s).bytes,final(vs)@.contains(old(vs)@),
         unchanged(&old(s).table,&final(s).table,id),
         match out {

@@ -56,6 +56,7 @@ fn close_mask<T>(q:&Inline<T>,seal:u8,Tracked(s):Tracked<&mut State<T>>,Tracked(
         Ghost(s.mask.base),Ghost(s.mask.last),Ghost(s.bits));
     proof {
         extend(c,s.mask.base,s.mask.last,s.bits);
+        prior_cuts(c);
         s.mask.last=s.mask.last+1;
         s.bits=prev|128u8;
         assert(prev|128u8>=128u8 && (prev|128u8)&127u8==prev&127u8) by(bit_vector);

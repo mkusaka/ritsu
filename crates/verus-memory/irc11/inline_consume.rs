@@ -8,7 +8,7 @@ fn consume_slot<T>(q:&Inline<T>,id:u8,Tracked(s):Tracked<&mut State<T>>,
     requires coherent(q,old(s)),held(&old(s).table.ledger,&t,id,Phase::Claimed),
         old(vs)@.contains(old(s).table.seats[id].view),
         old(vs)@.contains(floor(old(s),id)),
-    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).bytes==old(s).bytes,final(s).fifo==old(s).fifo,
+    ensures out.is_ok(),coherent(q,final(s)),progress(old(s),final(s)),final(s).bytes==old(s).bytes,final(s).fifo==old(s).fifo,
         (final(s).bits>=128)==(old(s).bits>=128),
         match out {
             Ok(x)=>{

@@ -17,6 +17,7 @@ fn offer<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
         fully_sealed(old(s)) ==> !(out.2 is Posted),
         old(s).fifo.base<=out.1@<=old(s).fifo.last,
         old(s).fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
+        !(out.2 is Retained),
         match out.2 {
             Offer::Posted=>out.0==old(s).bytes && ticket(id)(spec_u64_from_le_bytes(final(s).bytes@))
                 && cost(final(s))==cost(old(s))

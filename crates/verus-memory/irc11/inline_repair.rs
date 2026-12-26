@@ -1,6 +1,6 @@
 // Exclusive recovery of an interrupted cycle. Successful recovery
-// consumes every cell. Only a conservative tag CAS failure can still
-// require another attempt, with the original value and views intact.
+// consumes every cell. The leased swap eliminates any residual
+// private interruption, including during the rollback path.
 include!("inline_reclaim.rs");
 verus! {
 proof fn unstage<T>(q:&Inline<T>,id:u8,tracked s:&mut State<T>,tracked t:&mut Lease,v:ThreadView,value:T)
@@ -17,7 +17,7 @@ fn finish_lease<T>(q:Inline<T>,id:u8,Tracked(s):Tracked<State<T>>,
     Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<ViewSeen>,Ghost(value):Ghost<T>)
     ->(out:Result<T,Pending<T>>)
     requires coherent(&q,&s),cost(&s)==2,retained(&s,id,&t,vs@,value),
-    ensures match out {
+    ensures out.is_ok(),match out {
         Ok(x)=>x==value,
         Err(p)=>valid_pending(p,value) && cost(&p.1@)==2,
     },
@@ -38,7 +38,7 @@ fn repair_reserved<T>(q:Inline<T>,id:u8,x:T,Tracked(s):Tracked<State<T>>,
     ->(out:Result<T,Pending<T>>)
     requires coherent(&q,&s),cost(&s)==4,held(&s.table.ledger,&t,id,Phase::Reserved),
         vs@.contains(s.table.seats[id].view),
-    ensures match out {
+    ensures out.is_ok(),match out {
         Ok(y)=>y==x,
         Err(p)=>valid_pending(p,x) && (cost(&p.1@)==2 || cost(&p.1@)==4),
     },
@@ -61,7 +61,7 @@ fn repair_reserved<T>(q:Inline<T>,id:u8,x:T,Tracked(s):Tracked<State<T>>,
 }
 fn repair<T>(pending:Pending<T>,Ghost(value):Ghost<T>)->(out:Result<T,Pending<T>>)
     requires valid_pending(pending,value),
-    ensures match out {
+    ensures out.is_ok(),match out {
         Ok(x)=>x==value,
         Err(p)=>valid_pending(p,value) && cost(&p.1@)<=cost(&pending.1@)
             && (cost(&p.1@)==2 || cost(&p.1@)==4),

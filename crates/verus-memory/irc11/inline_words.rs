@@ -29,7 +29,10 @@ spec fn stationary<T>(a:&State<T>,b:&State<T>)->bool {
     a.table==b.table && a.bytes==b.bytes && a.bits==b.bits && a.fifo==b.fifo
 }
 spec fn progress<T>(a:&State<T>,b:&State<T>)->bool {
-    fully_sealed(a) ==> fully_sealed(b) && (stationary(a,b) || cost(b)<cost(a))
+    &&& fully_sealed(a) ==> fully_sealed(b) && (stationary(a,b) || cost(b)<cost(a))
+    &&& a.bytes[7]>=8 ==> b.bytes[7]>=8 && a.bytes[7]+a.fifo.last==b.bytes[7]+b.fifo.last
+    &&& a.bits>=128 ==> b.bits>=128 && (b.mask==a.mask
+        || (b.mask.last==a.mask.last+1 && prior(a.mask.p,b.mask.p,b.mask.last)))
 }
 spec fn shared<T>(t:&Table<T>,v:ThreadView,p:Phase)->bool {
     forall|i:u8|i<7 && #[trigger] t.ledger.auth@[i]==p ==> v.contains(t.seats[i].view)

@@ -2226,12 +2226,9 @@ production retry policy.
 
 ### B174. Budgeted recovery
 
-[A finite client](../crates/verus-memory/irc11/inline_budget.rs)
-composes creation, dispatch, disposal and interrupted repair. Its
-positive retry budget bounds continuations independently of service.
-Exhaustion can leave only a private reservation or extraction with
-the exact value and corresponding access rights. A control that stops
-debiting the retry budget fails the termination check.
+The original finite client composed creation, dispatch, disposal and interrupted repair. Its positive retry budget bounded continuations independently of service.
+Exhaustion could leave only a private reservation or extraction. B176
+supersedes this fallback for the private swap path.
 
 ### B175. Private leased swaps
 
@@ -2263,3 +2260,52 @@ with two and 2846/2298/1699 with four (32 samples each). Same-owner
 round trips were 15.0/15.5 ns (48 samples). Control times varied
 substantially across builds. These results do not establish a speedup
 or justify switching the default scheduler.
+
+### B176. Single repair suffices
+
+[The strengthened end-to-end client](../crates/verus-memory/irc11/inline_budget.rs)
+passes an arbitrary value through a fresh queue and recovers that same
+value, with storage consumed, in at most one exclusive repair. Successful
+ticket claims and private rollbacks necessarily complete their payload
+transfer. The proof carries the successful leased swap through every
+private result, including retry after failed word comparisons. Removing
+the final extraction guarantee fails verification. Word CAS loss remains
+possible and this exclusive proof gives no bound on concurrent retries.
+
+### B177. Capacity bound from FIFO closure
+
+[The sealed FIFO proof](../crates/verus-memory/irc11/inline_ceiling.rs)
+starts before the mask need be sealed. Each subsequent FIFO write
+removes one ticket, so its timestamp plus the encoded count stays
+constant. This bounds the length of consecutive failed comparisons
+that refresh from actual returned values. Mask activity and repeated
+close calls do not increase that bound. As for the boxed queue, actual
+failure values use the separate iRC11 failure relation.
+
+### B178. Shared terminal retry proof
+
+[Both queue transports](../crates/verus-memory/proofs/support/retry_suffix.rs)
+now reuse the same decreasing rank for consecutive failed comparisons.
+[The inline client](../crates/verus-memory/irc11/inline_retry_end.rs)
+attaches each observation to an actual FIFO history cut. A later
+failure may see a longer history, but its timestamp must strictly
+advance and cannot exceed the sealed ceiling. Removing either the
+observed history or refresh link fails verification.
+
+### B179. Persistent inline mask closure
+
+[The mask suffix proof](../crates/verus-memory/irc11/inline_mask_bound.rs)
+uses the same states as the executing inline client. Once a seal is
+present, later mask writes preserve its prefix and cannot publish an
+open byte. Even with arbitrarily many later releases and repeated
+closures, each open failed comparison must observe a timestamp before
+the selected seal. A closed reply has no such bound.
+
+### B180. Finite reservation retries after closure
+
+[The mask client](../crates/verus-memory/irc11/inline_mask_end.rs)
+uses the generic terminal retry proof for the open replies and accounts
+for at most one later comparison. A zero or sealed result cannot start
+a new reservation. Losing the final observed-byte link breaks the
+bound. This excludes infinite refreshed failure chains, without
+assuming the entire mask history has a final timestamp.

@@ -1,5 +1,5 @@
-// Observe, choose, claim, extract and recycle. A retained lease is the
-// conservative error branch of the pinned vstd weak CAS contract.
+// Observe, choose, claim, extract and recycle. The leased swap rules
+// out a private failure after successful ticket removal.
 include!("inline_close.rs");
 verus! {
 enum Dispatch<T> {
@@ -16,6 +16,7 @@ fn dispatch<T>(q:&Inline<T>,peer:bool,oldest:bool,
         old(s).fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
         !past(&old(s).fifo,Some(old(vs)@),out.1@),
         out.1@==old(s).fifo.last ==> out.0==old(s).bytes,
+        !(out.2 is Retained),
         match out.2 {
             Dispatch::Idle=>packed::idle(out.0,peer) && *final(s)==*old(s),
             Dispatch::Lost(x)=>x!=spec_u64_from_le_bytes(out.0@) && *final(s)==*old(s),

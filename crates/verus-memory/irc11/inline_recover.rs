@@ -6,7 +6,7 @@ fn recover_claim<T>(q:&Inline<T>,id:u8,Tracked(s):Tracked<&mut State<T>>,
     Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(value):Ghost<T>)
     ->(out:Result<T,Tracked<Lease>>)
     requires coherent(q,old(s)),retained(old(s),id,&t,old(vs)@,value),
-    ensures coherent(q,final(s)),
+    ensures out.is_ok(),coherent(q,final(s)),
         match out {
             Ok(x)=>x==value && final(s).table.ledger.auth@[id]==Phase::Free
                 && cost(final(s))+2==cost(old(s)),

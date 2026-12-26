@@ -1,29 +1,16 @@
-// Budgeted single-item recovery: no fairness assumption is needed
-// for the caller to get the original item or a resumable pending state.
+// The private swap makes one repair sufficient even if a word CAS
+// fails. No fairness assumption or unbounded retry loop is required.
 include!("inline_repair.rs");
 verus! {
-fn bounded<T>(value:T,local:bool,mut limit:usize)->(out:Result<T,Pending<T>>)
-    requires limit>0,
-    ensures match out {
-        Ok(x)=>x==value,
-        Err(p)=>valid_pending(p,value) && (cost(&p.1@)==2 || cost(&p.1@)==4),
-    },
+fn bounded<T>(value:T,local:bool)->(out:T)
+    ensures out==value,
 {
-    let mut pending=match queue_roundtrip(value,local) {
-        Ok((x,_))=>return Ok(x),
+    let pending=match queue_roundtrip(value,local) {
+        Ok((x,_))=>return x,
         Err(p)=>p,
     };
-    loop
-        invariant limit>0,valid_pending(pending,value),
-        decreases limit,
-    {
-        let next=repair(pending,Ghost(value));
-        if limit==1 {return next;}
-        pending=match next {
-            Ok(x)=>return Ok(x),
-            Err(p)=>p,
-        };
-        limit-=1;
-    }
+    let repaired=repair(pending,Ghost(value));
+    assert(repaired.is_ok());
+    match repaired {Ok(x)=>x,Err(_)=>unreachable!()}
 }
 }
