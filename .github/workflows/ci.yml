@@ -29,13 +29,16 @@ jobs:
           - comparison
           - compact
           - uring
-          - miri
+          - miri-memory
+          - miri-tasks
+          - miri-sync
+          - miri-io
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
-      - if: matrix.suite == 'miri'
+      - if: startsWith(matrix.suite, 'miri-')
         run: rustup toolchain install nightly --profile minimal --component miri
       - run: bash scripts/check.sh ${{ matrix.suite }}

@@ -25,14 +25,25 @@ case "${1:-all}" in
     cargo +stable run --locked --example counter -p ritsu
     ;;
   miri)
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test ticket_executor delayed_result_callbacks
+    for suite in miri-memory miri-tasks miri-sync miri-io; do bash "$0" "$suite"; done
+    ;;
+  miri-memory)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test inline_queue --test storage --test weak --test atomic_slot
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor --test committed --test mailbox --test future_set --test stream --test task_local --test supervisor --test time
+    ;;
+  miri-tasks)
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test ticket_executor delayed_result_callbacks
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
+    ;;
+  miri-sync)
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor --test committed --test mailbox --test future_set --test stream --test task_local --test supervisor --test time
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib blocking::drain_tests
+    ;;
+  miri-io)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness edge::tests
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib committed_poll_survives_panicking_observer_retirement
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness attempt_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib files::tests
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib blocking::drain_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib repeated_immediate_edges
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test readiness expiration_drops_pending_once
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test transfer --test clock_shutdown
@@ -130,5 +141,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison compact; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [miri|fast|stable|compact|uring|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|compact|uring|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
 esac
