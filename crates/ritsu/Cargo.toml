@@ -19,10 +19,14 @@ macros = ["dep:ritsu-macros"]
 compact = []
 diagnostics = []
 inline-readiness = []
+signal = ["dep:signal-hook"]
 uring = ["dep:io-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring = { version = "0.6.4", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.4", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net", "time"] }
