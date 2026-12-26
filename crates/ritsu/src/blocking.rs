@@ -68,27 +68,30 @@ impl Pool {
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Receiver<T>, Rejected> {
-        let (tx, rx) = channel();
+        let (job, rx) = pack(f);
         self.tx
             .as_ref()
             .unwrap()
-            .try_send(Box::new(move || {
-                // Keep the sender outside the job's unwind. Its notification
-                // may itself panic when the receiver registered a custom waker.
-                match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
-                    Ok((sender, value)) => {
-                        let _ = sender.send(value);
-                    }
-                    Err((sender, payload)) => {
-                        let _ = isolated(|| drop(sender));
-                        dispose(payload);
-                    }
-                }
-            }))
+            .try_send(job)
             .map_err(|err| match err {
                 TrySendError::Full(_) => Rejected::Full,
                 TrySendError::Closed(_) => Rejected::Closed,
             })?;
+        Ok(rx)
+    }
+    /// Wait for queue capacity. Before admission, cancellation drops the
+    /// closure. After admission the worker owns it until it returns.
+    pub async fn submit_wait<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Receiver<T>, Rejected> {
+        let (job, rx) = pack(f);
+        self.tx
+            .as_ref()
+            .unwrap()
+            .send(job)
+            .await
+            .map_err(|_| Rejected::Closed)?;
         Ok(rx)
     }
     pub fn read(
@@ -111,4 +114,24 @@ impl Pool {
             let _ = h.join();
         }
     }
+}
+
+fn pack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (Job, Receiver<T>) {
+    let (tx, rx) = channel();
+    (
+        Box::new(move || {
+            // Keep the sender outside the job's unwind. Its notification
+            // may itself panic when the receiver registered a custom waker.
+            match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
+                Ok((sender, value)) => {
+                    let _ = sender.send(value);
+                }
+                Err((sender, payload)) => {
+                    let _ = isolated(|| drop(sender));
+                    dispose(payload);
+                }
+            }
+        }),
+        rx,
+    )
 }

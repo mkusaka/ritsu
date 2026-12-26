@@ -116,3 +116,35 @@ fn vectored_and_positioned_io_preserve_cursor() -> io::Result<()> {
     fs.shutdown();
     result
 }
+
+#[test]
+fn cursor_loan_survives_short_read_eof_and_syscall_error() -> io::Result<()> {
+    let root = Scratch::new("loan");
+    let fs = FileSystem::new(1, 1)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let path = root.0.join("bytes");
+        let file = fs.create(&path).await?;
+        let bytes = b"abc".to_vec();
+        let id = bytes.as_ptr();
+        let (bytes, n) = file.write_owned(bytes).await?;
+        assert_eq!(n?, 3);
+        assert_eq!(id, bytes.as_ptr());
+        file.close().await?;
+        let file = fs.open(&path).await?;
+        let buf = vec![9; 8];
+        let id = buf.as_ptr();
+        let (buf, n) = file.read_owned(buf).await?;
+        assert_eq!(n?, 3);
+        assert_eq!(&buf[..3], b"abc");
+        assert_eq!(&buf[3..], &[9; 5]);
+        let (buf, n) = file.read_owned(buf).await?;
+        assert_eq!(n?, 0);
+        let (buf, n) = file.write_owned(buf).await?;
+        assert!(n.is_err());
+        assert_eq!(buf.as_ptr(), id);
+        file.close().await
+    });
+    fs.shutdown();
+    result
+}

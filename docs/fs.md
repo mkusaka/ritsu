@@ -64,3 +64,45 @@ checks the returned allocation address, EOF, half-close, restored pool
 capacity and the entire destination. Require a ring on supported Linux
 with `RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --test byte_stream`.
 Without that flag the setup policy is automatic.
+
+## Owned cursor buffers
+
+`read_owned` and `write_owned` wait for queue capacity using
+`Pool::submit_wait`. A pending submission owns the closure and the
+cursor lease. Dropping that future before admission releases both.
+After admission, the worker keeps them even if the observer leaves.
+The outer error reports dispatch or lost response and carries no loan.
+A completed syscall returns the original vector and an inner result,
+including short counts, EOF and OS errors. Use only the reported read
+prefix. These operations accept the full initialized vector. They have
+no implicit 64 KiB staging limit.
+
+[The client](../crates/ritsu/proofs/owned_cursor.rs) checks the production
+count validation and reply transfer using a tracked pointer for an arbitrary
+post-syscall vector. It follows the owner through a delivered or abandoned
+reply. Syscall behavior, cursor ordering in the filesystem, queue fairness
+and automatic destruction remain external. Loom checks worker release
+before reply observation and the overlap mutation. The saturation test
+checks withdrawal before admission.
+
+### Matched cursor comparison
+
+Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin cursor`.
+On shared Linux AMD EPYC 9V74 with nine visible CPUs and Rust 1.101.0,
+one warmup and seven measured rounds rotated through the same local
+executor and cached file. Each round checked 256 cycles of seek, 4 KiB
+read, seek, 4 KiB write and flush. No durable sync was requested.
+[Raw measurements](../perf/cursor.csv) include process-wide allocation
+requests. Values below are medians across rounds.
+
+| API | p50 µs | p99 µs | Allocations/cycle | Requested bytes/cycle |
+| --- | ---: | ---: | ---: | ---: |
+| Ritsu borrowed | 101.68 | 236.33 | 12 | 8,664 |
+| Ritsu owned | 99.18 | 198.36 | 10 | 560 |
+| Smol | 138.99 | 381.22 | 10 | 16,777,960 |
+
+Smol's blocking adapter requests large pipe buffers when switching
+directions. Requested bytes measure allocation traffic, not physical
+memory use. This seek-heavy workload does not characterize sequential
+streaming. Retain borrowed calls for convenience and prefer owned
+buffers for repeated operations with reusable storage.

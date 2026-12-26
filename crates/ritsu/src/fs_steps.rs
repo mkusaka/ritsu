@@ -30,3 +30,18 @@ macro_rules! cursor_lease {
         }
     }
 }
+
+// Preserve the loan even on a short operation or a syscall error.
+macro_rules! cursor_result {
+    ($emit:ident) => {
+        $emit! {
+            fn finish_cursor<B,E>(owner:B,requested:usize,result:Result<usize,E>)->(B,Result<Option<usize>,E>){
+                let count=match result {
+                    Ok(n)=>Ok(check_count(requested,n)),
+                    Err(error)=>Err(error),
+                };
+                (owner,count)
+            }
+        }
+    };
+}

@@ -716,3 +716,20 @@ proving eventual reaper service remain open.
 - C. Timer registration and cancellation recheck the advertised sleep.
   [Paired samples](../perf/clock-pairs.csv) show cheaper cancellation and
   slightly higher registration cost. The due-set argument assumes service.
+
+### Cursor loans and worker interference
+
+- A. [Message comparisons](../perf/messages.csv) cover the byte pipe
+  and reply channels. Piper is confined to the benchmark workspace.
+- B. Packed owner claims refine the reference queue through CAS.
+  Finite interference still assumes slot initialization and monotone
+  closure. It does not guarantee fairness under unbounded conflicts.
+- C. The idle scan and movable word publication are composed with
+  competing claims, cleanup and weak release under SC assumptions.
+- D. [Owned file operations](fs.md) retain a caller-supplied vector
+  across completed syscalls, including short reads and errors. The
+  matched cycle reduces requested bytes from 8,664 to 560. Pre-admission
+  cancellation drops the closure. The syscall itself remains trusted.
+- A. One-shot publication and observer registration now use one mutex.
+  [Fused samples](../perf/messages-fused.csv) reduce pending handoff
+  time from 1.249 to 0.550 ms for 16,384 calls in this comparison.

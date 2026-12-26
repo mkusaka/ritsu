@@ -19,6 +19,7 @@ include!("fs_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 cursor_steps!(rust_items);
 cursor_lease!();
+cursor_result!(rust_items);
 
 /// Reserve independent workers for potentially blocking path operations.
 pub struct FileSystem(Pool);
@@ -171,6 +172,50 @@ impl File<'_> {
                 Ok(())
             })
             .await
+    }
+    /// Wait for capacity and read once at the current cursor. The outer
+    /// result reports dispatch failure. A completed syscall returns its
+    /// vector even on error. Cancellation relinquishes ownership.
+    pub async fn read_owned(&self, bytes: Vec<u8>) -> io::Result<(Vec<u8>, io::Result<usize>)> {
+        self.cursor_owned(bytes, false).await
+    }
+
+    /// Wait for capacity and write once. See read_owned for error semantics.
+    pub async fn write_owned(&self, bytes: Vec<u8>) -> io::Result<(Vec<u8>, io::Result<usize>)> {
+        self.cursor_owned(bytes, true).await
+    }
+
+    async fn cursor_owned(
+        &self,
+        mut bytes: Vec<u8>,
+        write: bool,
+    ) -> io::Result<(Vec<u8>, io::Result<usize>)> {
+        let requested = bytes.len();
+        let lease = CursorLease {
+            file: self.file.clone(),
+            permit: self.serial.acquire().await,
+        };
+        let reply = self
+            .owner
+            .0
+            .submit_wait(move || {
+                lease.execute(|file| {
+                    let mut f = file.as_ref();
+                    let result = if write {
+                        f.write(&bytes)
+                    } else {
+                        f.read(&mut bytes)
+                    };
+                    finish_cursor(bytes, requested, result)
+                })
+            })
+            .await
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        let (bytes, n) = reply.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok((
+            bytes,
+            n.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into())),
+        ))
     }
     pub async fn write_all(&self, bytes: Vec<u8>) -> io::Result<()> {
         self.run(move |mut f| f.write_all(&bytes)).await

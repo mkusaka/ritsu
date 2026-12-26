@@ -112,3 +112,14 @@ if "$verus" "$tmp/proofs/broken.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected leaving an empty reply pending after job failure'
+
+# The copy of src and proofs above includes all nested completion witnesses.
+sed "s|../../verus-memory/|$PWD/crates/verus-memory/|" crates/ritsu/proofs/blocking.rs >"$tmp/proofs/blocking.rs"
+sed 's/Ok(n)=>Ok(check_count(requested,n))/Ok(n)=>Ok(Some(n))/' crates/ritsu/src/fs_steps.rs >"$tmp/src/fs_steps.rs"
+if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.1==match $r' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a cursor result larger than its owned buffer'
