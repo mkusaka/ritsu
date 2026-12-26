@@ -945,3 +945,47 @@ fn shared_retires_panicking_child_before_poisoning_other_clones() {
             .contains("shared future panicked"));
     }
 }
+
+#[test]
+fn a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic() {
+    struct Hostile;
+    impl Wake for Hostile {
+        fn wake(self: Arc<Self>) {
+            panic!("observer");
+        }
+    }
+
+    for fails in [false, true] {
+        let relay = Rc::new(RefCell::new(None));
+        let saved = relay.clone();
+        let mut driver = shared(poll_fn(move |cx| {
+            if saved.borrow().is_none() {
+                *saved.borrow_mut() = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            // Select this driver during its final poll. Withdrawing the
+            // selected driver used to wake one clone before the batch.
+            cx.waker().wake_by_ref();
+            assert!(!fails, "child");
+            Poll::Ready(37)
+        }));
+        let mut hostile = driver.clone();
+        let mut last = driver.clone();
+        let (calls, observer) = counted();
+        assert!(poll(&mut driver, Waker::noop()).is_pending());
+        assert!(poll(&mut hostile, &Waker::from(Arc::new(Hostile))).is_pending());
+        assert!(poll(&mut last, &observer).is_pending());
+        relay.borrow().as_ref().unwrap().wake_by_ref();
+
+        let panic =
+            catch_unwind(AssertUnwindSafe(|| poll(&mut driver, Waker::noop()))).unwrap_err();
+        let expected = if fails { "child" } else { "observer" };
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&expected));
+        assert_eq!(calls.get(), 1);
+        if fails {
+            assert!(catch_unwind(AssertUnwindSafe(|| poll(&mut last, &observer))).is_err());
+        } else {
+            assert_eq!(poll(&mut last, &observer), Poll::Ready(37));
+        }
+    }
+}

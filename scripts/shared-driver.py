@@ -58,7 +58,7 @@ def cuts(text):
     """)
     exact("fn wake_all(", """
         let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
-        wake_batch(batch.into_values());
+        run_batch(batch, |(id, waker)| {if id != driver {waker.wake();}});
     """)
     exact("fn drop(", "self.core.relay.leave(self.id);")
     ordered(body(text, "fn shared<"), "notified: true,", "id: relay.subscribe(),")
@@ -74,7 +74,9 @@ def cuts(text):
             "Ok(Err(future)) => {core.publish(State::Idle(future));return Poll::Pending;}",
             "core.publish(State::Done(output.clone()));",
             "core.publish(State::Panicked);",
-            "core.relay.leave(self.id);core.relay.wake_all();")
+            "Ok(output) => {core.relay.wake_all(self.id);",
+            "Err(payload) => {let _ = crate::blocking::isolated(|| core.relay.wake_all(self.id));",
+            "resume_unwind(payload)")
 
 
 class State(NamedTuple):
@@ -112,9 +114,8 @@ def steps(s, fault):
         # Publication makes future polls terminal. At this cut callbacks
         # already taken out of waiting must be covered separately.
         others = (s.waiting | s.due) & ~s.driver
-        done = leave(s._replace(polling=False), s.driver, fault)
-        batch = 0 if fault == "skip-batch" else done.waiting
-        if others & ~(batch | done.due):
+        batch = 0 if fault == "skip-batch" else s.waiting & ~s.driver
+        if others & ~(batch | s.due):
             raise ValueError(f"missing terminal delivery at {s}")
     for bit in (1, 2, 4):
         if not (s.live & bit) or (s.polling and bit == s.driver):
@@ -149,7 +150,8 @@ def explore(fault=None):
 if __name__ == "__main__":
     source = compact((ROOT / "crates/ritsu/src/future/shared.rs").read_text())
     cuts(source)
-    for cut in ("observers.select()", "observers.selected=None;", "core.relay.drive(self.id,waker)"):
+    for cut in ("observers.select()", "observers.selected=None;", "core.relay.drive(self.id,waker)",
+                "run_batch(batch,", "crate::blocking::isolated("):
         try:
             cuts(source.replace(cut, ""))
         except ValueError:
@@ -162,4 +164,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"surviving mutation: {broken}")
-    print(f"Shared selected driver: {count} states, six mutations rejected")
+    print(f"Shared selected driver: {count} states, eight mutations rejected")

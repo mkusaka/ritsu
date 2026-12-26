@@ -62,8 +62,8 @@ mod primitives {
     pub fn wake_selected(waker: Waker) {
         waker.wake();
     }
-    pub fn wake_batch(wakers: impl IntoIterator<Item = Waker>) {
-        wakers.into_iter().for_each(Waker::wake);
+    pub fn run_batch<T>(items: impl IntoIterator<Item = T>, run: impl FnMut(T)) {
+        items.into_iter().for_each(run);
     }
 }
 mod blocking {

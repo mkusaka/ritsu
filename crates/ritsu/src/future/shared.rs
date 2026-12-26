@@ -1,7 +1,7 @@
 //! One computation with many observers.
 use super::set::Member;
 use super::sync::Mutex;
-use crate::primitives::{retire_observer, wake_batch, wake_selected};
+use crate::primitives::{retire_observer, run_batch, wake_selected};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -92,9 +92,16 @@ impl Relay {
         }
     }
     /// The future is finished. Every clone can make progress.
-    fn wake_all(&self) {
+    fn wake_all(&self, driver: u64) {
+        // A final self-wake may have selected the driver. There is no
+        // next turn to forward. Detach everyone before any callbacks,
+        // including the destruction of the driver's registration.
         let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
-        wake_batch(batch.into_values());
+        run_batch(batch, |(id, waker)| {
+            if id != driver {
+                waker.wake();
+            }
+        });
     }
 }
 impl Wake for Relay {
@@ -274,11 +281,16 @@ where
                 Err(payload)
             }
         };
-        core.relay.leave(self.id);
-        core.relay.wake_all();
         match output {
-            Ok(output) => Poll::Ready((*output).clone()),
-            Err(payload) => resume_unwind(payload),
+            Ok(output) => {
+                core.relay.wake_all(self.id);
+                Poll::Ready((*output).clone())
+            }
+            Err(payload) => {
+                // Finish every notification and preserve the child's panic.
+                let _ = crate::blocking::isolated(|| core.relay.wake_all(self.id));
+                resume_unwind(payload)
+            }
         }
     }
 }

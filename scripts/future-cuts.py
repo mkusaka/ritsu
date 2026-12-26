@@ -96,7 +96,9 @@ def check(child, shared, weak):
             "drop(child.release());Ok(Arc::new(output.release()))")
     ordered(shared.split(compact("core.publish(State::Done(output.clone()));"), 1)[-1],
             "Err(payload)=>{core.publish(State::Panicked);Err(payload)}",
-            "core.relay.leave(self.id);core.relay.wake_all();")
+            "Ok(output)=>{core.relay.wake_all(self.id);",
+            "Err(payload)=>{let _=crate::blocking::isolated(||core.relay.wake_all(self.id));",
+            "resume_unwind(payload)")
 
 
 if __name__ == "__main__":

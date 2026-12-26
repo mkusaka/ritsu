@@ -26,8 +26,9 @@ assumptions. The model can guide a later unbounded Verus proof.
 Run `python3 scripts/shared-driver.py` from the repository root. It uses
 the same normalized body extraction as the future set checks. The
 checker compares the relay, registration, drop and publication cuts,
-then explores the transitions until there are no unseen states. Three
-source controls remove selection, selected-ID clearing and drive.
+then explores the transitions until there are no unseen states. Five
+source controls remove selection, selected-ID clearing, drive, batch
+dispatch and panic isolation.
 Three model controls remove driver preference, forwarding on withdrawal
 and the terminal batch.
 
@@ -35,8 +36,8 @@ The model uses three distinct IDs available from the start. Not polling
 an ID until later represents delayed subscription. Each ID can be
 withdrawn once. A poll may be unsolicited. Each selected callback stays
 due until a poll or withdrawal, even when another clone takes the drive
-first. The terminal check evaluates leave and the waiter drain together
-at publication. Interleavings after publication and failures during
+first. The terminal check considers all non-driver registrations in one
+detached batch at publication. Interleavings after publication and failures during
 delivery are outside this check. This is bounded model checking and a
 source comparison, independent of the earlier wake-all proof.
 
@@ -46,3 +47,18 @@ with real Shared observers. Successive aborts suppress polling and
 transfer the pending turn. The survivor self-wakes inside its poll.
 The test counts the exact owner ticks through final publication to a
 second observer and then delivers old wakes after slot reuse.
+
+## Terminal self-wakes
+
+A final inner wake can select the current driver just before completion
+or panic. Forwarding that turn on withdrawal invoked an arbitrary
+observer before detaching the remaining waiters. An observer panic
+could skip the terminal batch and even replace a child's panic.
+Terminal publication now detaches the whole batch without forwarding
+a turn. Each callback runs under the existing batch unwind guard,
+including disposal of the driver's registration. On success the first
+callback panic propagates after all deliveries. On child failure the
+original panic takes priority. The regression
+`a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic`
+in `crates/ritsu/tests/future_set.rs` covers both outcomes. The model
+checks the delivery set. It assumes the unwind behavior of the guards.
