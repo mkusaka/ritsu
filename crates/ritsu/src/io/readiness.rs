@@ -1,0 +1,449 @@
+//! Wait registration and retries shared by the epoll and kqueue drivers.
+use super::{
+    driver::{check, Async},
+    polling::{PollState, Waiters},
+};
+#[cfg(not(feature = "inline-readiness"))]
+use crate::primitives::BorrowedEvent as Edge;
+use crate::{coop, primitives::Listener};
+#[cfg(feature = "inline-readiness")]
+#[path = "edge.rs"]
+mod edge;
+#[cfg(feature = "inline-readiness")]
+use edge::Edge;
+use rustix::{event::PollFlags, io::Errno};
+use std::{
+    fmt,
+    future::Future,
+    io,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
+    pin::Pin,
+    sync::OnceLock,
+    task::{ready, Context, Poll},
+};
+
+include!("readiness_steps.rs");
+// The shared bodies are private. Expose them to the sibling drivers.
+macro_rules! driver_items {
+    ($($(#[$attribute:meta])* fn $name:ident $(<$($generic:ident),*>)? ($($args:tt)*) $(-> $output:ty)? $body:block)*) => {
+        $($(#[$attribute])* pub(super) fn $name $(<$($generic),*>)? ($($args)*) $(-> $output)? $body)*
+    };
+}
+readiness_steps!(driver_items);
+registry_steps!(driver_items);
+shutdown_steps!(driver_items);
+
+/// Waiters for one direction of a descriptor.
+#[derive(Default)]
+pub(super) struct Direction {
+    // Futures borrow this queue and never allocate for it.
+    futures: Edge,
+    // Hand-written polls keep an owned listener between calls.
+    polls: Waiters,
+}
+
+impl Direction {
+    pub(super) fn notify_guarded(&self) {
+        self.futures.notify_guarded();
+        self.polls.notify_guarded();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Interest {
+    pub(super) readers: Direction,
+    pub(super) writers: Direction,
+}
+
+/// One operation on a registered descriptor.
+struct Attempt<'a, T> {
+    fd: &'a T,
+    source: &'a Direction,
+    failure: &'a OnceLock<Errno>,
+}
+
+impl<T> Attempt<'_, T> {
+    async fn run<R>(self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        coop::checkpoint().await;
+        let mut listener = None;
+        loop {
+            match op(self.fd) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    retry_interrupted(self.failure.get().copied())?;
+                    coop::checkpoint().await;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // Always recheck after subscription, even if the edge has already fired.
+                    // A failure before listen is caught by the recheck. A later
+                    // failure owns the notification, including before first poll.
+                    if let Some(wait) = retry_interest(&mut listener, self.failure.get().copied())?
+                    {
+                        wait.await;
+                        // A racing edge can settle every listener before
+                        // its first poll, even if a peer drains the socket.
+                        coop::checkpoint().await;
+                    } else {
+                        listener = Some(self.source.futures.listen());
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn poll<R>(
+        self,
+        slot: &mut Option<Listener>,
+        cx: &mut Context<'_>,
+        op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let result = ready!(self.poll_retry(slot, cx, op));
+        *slot = None;
+        Poll::Ready(result)
+    }
+
+    // The same decisions as run. The listener outlives a pending return, so
+    // an edge between two polls stays recorded in it.
+    fn poll_retry<R>(
+        self,
+        slot: &mut Option<Listener>,
+        cx: &mut Context<'_>,
+        mut op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        ready!(coop::poll_checkpoint(cx));
+        loop {
+            match op(self.fd) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    retry_interrupted(self.failure.get().copied())?;
+                    ready!(coop::poll_checkpoint(cx));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // A listener found here was registered before this attempt.
+                    if let Some(mut wait) = retry_interest(slot, self.failure.get().copied())? {
+                        if Pin::new(&mut wait).poll(cx).is_pending() {
+                            *slot = Some(wait);
+                            return Poll::Pending;
+                        }
+                        ready!(coop::poll_checkpoint(cx));
+                    } else {
+                        *slot = Some(self.source.polls.subscribe());
+                    }
+                }
+                result => return Poll::Ready(result),
+            }
+        }
+    }
+}
+
+impl<T: AsFd> Async<T> {
+    fn attempt<'a>(&'a self, source: &'a Direction) -> Attempt<'a, T> {
+        Attempt {
+            fd: self.get_ref(),
+            source,
+            failure: self.failure(),
+        }
+    }
+
+    /// Run a nonblocking read operation until it stops returning WouldBlock.
+    /// Interrupted calls are retried. Cancellation removes the wait. The
+    /// operation never runs while suspended, so no completed result is lost.
+    pub async fn read_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        self.attempt(&self.interest().readers).run(op).await
+    }
+
+    /// Like [read_with](Self::read_with), waiting for write readiness.
+    pub async fn write_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        self.attempt(&self.interest().writers).run(op).await
+    }
+
+    /// Poll form of [read_with](Self::read_with) for hand-written futures
+    /// and streams. The operation runs on every call that has cooperative
+    /// budget. Pending means it would block and the current waker is
+    /// registered in the state. Dropping the state cancels that wait.
+    pub fn poll_read_with<R>(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        self.attempt(&self.interest().readers)
+            .poll(&mut state.read, cx, op)
+    }
+
+    /// Like [poll_read_with](Self::poll_read_with), waiting for write readiness.
+    pub fn poll_write_with<R>(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        self.attempt(&self.interest().writers)
+            .poll(&mut state.write, cx, op)
+    }
+
+    /// Wait until a write attempt would not block. Another task can still
+    /// use up the readiness first.
+    pub async fn writable(&self) -> io::Result<()> {
+        self.write_with(|s| check(s, PollFlags::OUT)).await
+    }
+
+    /// Wait until a read attempt would not block. Another task can still
+    /// use up the readiness first.
+    pub async fn readable(&self) -> io::Result<()> {
+        self.read_with(|s| check(s, PollFlags::IN)).await
+    }
+}
+
+impl<T: AsFd> AsFd for Async<T> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.get_ref().as_fd()
+    }
+}
+
+impl<T: AsFd> AsRawFd for Async<T> {
+    fn as_raw_fd(&self) -> RawFd {
+        self.as_fd().as_raw_fd()
+    }
+}
+
+impl<T: AsFd + fmt::Debug> fmt::Debug for Async<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Async").field(self.get_ref()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{io::timeout, LocalExecutor};
+    use std::{
+        future::poll_fn,
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc, Arc,
+        },
+        task::{Wake, Waker},
+        time::Duration,
+    };
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    impl Count {
+        fn get(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    struct Signal(mpsc::Sender<()>);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+    fn blocked(_: &UnixStream) -> io::Result<()> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+    fn byte(mut fd: &UnixStream) -> io::Result<u8> {
+        let mut byte = [0];
+        fd.read_exact(&mut byte).map(|_| byte[0])
+    }
+
+    #[test]
+    fn state_survives_polls_and_replaces_the_waker() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let mut state = PollState::new();
+        let old = Arc::new(Count::default());
+        let waker = Waker::from(old.clone());
+        for _ in 0..3 {
+            let mut cx = Context::from_waker(&waker);
+            assert!(a.poll_read_with(&mut state, &mut cx, byte).is_pending());
+        }
+        assert_eq!(Arc::strong_count(&old), 3);
+        let (sent, woken) = mpsc::channel();
+        let current = Waker::from(Arc::new(Signal(sent)));
+        let mut cx = Context::from_waker(&current);
+        assert!(a.poll_read_with(&mut state, &mut cx, byte).is_pending());
+        assert_eq!(Arc::strong_count(&old), 2);
+        b.write_all(b"xy").unwrap();
+        woken.recv_timeout(LIMIT).unwrap();
+        for expected in *b"xy" {
+            assert!(matches!(
+                a.poll_read_with(&mut state, &mut cx, byte),
+                Poll::Ready(Ok(value)) if value == expected
+            ));
+            // A completed call leaves no registration behind.
+            assert!(state.read.is_none());
+        }
+        assert!(a.poll_read_with(&mut state, &mut cx, byte).is_pending());
+        drop(b);
+        woken.recv_timeout(LIMIT).unwrap();
+        assert!(matches!(
+            a.poll_read_with(&mut state, &mut cx, byte),
+            Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof
+        ));
+        assert_eq!(old.get(), 0);
+    }
+
+    #[test]
+    fn data_before_or_after_subscription_is_never_lost() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut state = PollState::new();
+        // Data arrives between the first attempt and the subscription.
+        let mut attempts = 0;
+        let result = a.poll_read_with(&mut state, &mut cx, |fd| {
+            attempts += 1;
+            if attempts == 1 {
+                b.write_all(b"e")?;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            byte(fd)
+        });
+        assert!(matches!(result, Poll::Ready(Ok(b'e'))));
+        assert_eq!(attempts, 2);
+        // An edge between two polls is remembered by the stored listener. The
+        // next poll must retry instead of trusting a wait on a consumed edge.
+        assert!(a.poll_read_with(&mut state, &mut cx, blocked).is_pending());
+        a.interest().readers.notify_guarded();
+        attempts = 0;
+        let result = a.poll_read_with(&mut state, &mut cx, |fd| {
+            attempts += 1;
+            blocked(fd)
+        });
+        assert!(result.is_pending());
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn directions_and_tasks_have_independent_wakeups() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let counts: [Arc<Count>; 4] = std::array::from_fn(|_| Arc::default());
+        let wakers = counts.each_ref().map(|count| Waker::from(count.clone()));
+        let mut contexts = wakers.each_ref().map(Context::from_waker);
+        let [first, second, writer, cancelled] = &mut contexts;
+        // Two readers and one writer. The writer shares a state with a reader.
+        let mut shared = PollState::new();
+        let mut other = PollState::new();
+        let mut dropped = PollState::new();
+        assert!(a.poll_read_with(&mut shared, first, blocked).is_pending());
+        assert!(a.poll_read_with(&mut other, second, blocked).is_pending());
+        assert!(a
+            .poll_read_with(&mut dropped, cancelled, blocked)
+            .is_pending());
+        assert!(a.poll_write_with(&mut shared, writer, blocked).is_pending());
+        drop(dropped);
+        assert_eq!(Arc::strong_count(&counts[3]), 2);
+        b.write_all(b"z").unwrap();
+        let deadline = std::time::Instant::now() + LIMIT;
+        while counts[0].get() == 0 || counts[1].get() == 0 {
+            assert!(std::time::Instant::now() < deadline, "lost a reader");
+            std::thread::yield_now();
+        }
+        assert_eq!(counts[3].get(), 0);
+        // The initial write edge may already have settled this listener.
+        a.interest().writers.notify_guarded();
+        assert!(counts[2].get() > 0);
+        assert!(a.poll_read_with(&mut shared, first, byte).is_ready());
+    }
+
+    #[test]
+    fn concurrent_reader_and_writer_make_progress() {
+        const TOTAL: usize = 1 << 20;
+        let (a, b) = UnixStream::pair().unwrap();
+        let a = Arc::new(Async::new(a).unwrap());
+        // The peer echoes and can block in either direction.
+        let echo = std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            loop {
+                let n = (&b).read(&mut bytes).unwrap();
+                if n == 0 {
+                    return;
+                }
+                (&b).write_all(&bytes[..n]).unwrap();
+            }
+        });
+        let ex = LocalExecutor::new();
+        let sender = a.clone();
+        let writer = ex.spawn_local(async move {
+            let mut state = PollState::new();
+            let mut left = TOTAL;
+            while left > 0 {
+                let bytes = [7; 4096];
+                let size = left.min(bytes.len());
+                left -= poll_fn(|cx| {
+                    sender.poll_write_with(&mut state, cx, |mut s| s.write(&bytes[..size]))
+                })
+                .await
+                .unwrap();
+            }
+        });
+        ex.run_until(timeout(LIMIT, async {
+            let mut state = PollState::new();
+            let mut left = TOTAL;
+            while left > 0 {
+                let mut bytes = [0; 1000];
+                let n = poll_fn(|cx| a.poll_read_with(&mut state, cx, |mut s| s.read(&mut bytes)))
+                    .await
+                    .unwrap();
+                assert!(n > 0 && bytes[..n].iter().all(|&b| b == 7));
+                left -= n;
+            }
+            writer.await.unwrap();
+        }))
+        .expect("a wakeup was lost");
+        drop(a);
+        echo.join().unwrap();
+    }
+
+    #[test]
+    fn interrupted_polls_and_exhausted_budget_retry_with_a_wake() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut state = PollState::new();
+        let mut attempts = 0;
+        let mut poll = || {
+            coop::scoped(|| {
+                a.poll_read_with(&mut state, &mut cx, |_| {
+                    attempts += 1;
+                    if attempts <= coop::DEFAULT_BUDGET {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(attempts)
+                })
+            })
+        };
+        assert!(poll().is_pending());
+        assert_eq!(count.get(), 1);
+        assert!(matches!(poll(), Poll::Ready(Ok(n)) if n == coop::DEFAULT_BUDGET + 1));
+    }
+
+    #[test]
+    fn into_inner_releases_the_registration_and_keeps_the_descriptor() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let number = a.as_raw_fd();
+        let mut a = a.into_inner().unwrap();
+        assert_eq!(a.as_raw_fd(), number);
+        b.write_all(b"k").unwrap();
+        assert_eq!(byte(&a).unwrap(), b'k');
+        a.write_all(b"r").unwrap();
+        // The same descriptor can register again.
+        let a = Async::new(a).unwrap();
+        b.write_all(b"n").unwrap();
+        let read = LocalExecutor::new().run_until(timeout(LIMIT, a.read_with(byte)));
+        assert_eq!(read.unwrap().unwrap(), b'n');
+    }
+}

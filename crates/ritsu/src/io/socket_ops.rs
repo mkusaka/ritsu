@@ -1,4 +1,4 @@
-fn check(fd: &impl AsFd, mask: PollFlags) -> io::Result<()> {
+pub(super) fn check(fd: &impl AsFd, mask: PollFlags) -> io::Result<()> {
     if poll(&mut [PollFd::new(fd, mask)], Some(&Timespec::default()))? == 0 {
         Err(io::ErrorKind::WouldBlock.into())
     } else {
@@ -25,10 +25,10 @@ impl Async<TcpStream> {
         };
         let stream = Self::new(connect(domain, &addr)?.into())?;
         stream.writable().await?;
-        if let Some(e) = stream.fd.take_error()? {
+        if let Some(e) = stream.get_ref().take_error()? {
             return Err(e);
         }
-        stream.fd.peer_addr()?;
+        stream.get_ref().peer_addr()?;
         Ok(stream)
     }
 }
@@ -37,10 +37,10 @@ impl Async<UnixStream> {
         let addr = net::SocketAddrUnix::new(path.as_ref())?;
         let stream = Self::new(connect(AddressFamily::UNIX, &addr)?.into())?;
         stream.writable().await?;
-        if let Some(e) = stream.fd.take_error()? {
+        if let Some(e) = stream.get_ref().take_error()? {
             return Err(e);
         }
-        stream.fd.peer_addr()?;
+        stream.get_ref().peer_addr()?;
         Ok(stream)
     }
 }

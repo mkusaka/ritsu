@@ -1,11 +1,7 @@
 //! Edge-triggered Linux readiness. The table never owns a user descriptor.
-#[cfg(not(feature = "inline-readiness"))]
-use crate::primitives::BorrowedEvent as Edge;
-#[cfg(feature = "inline-readiness")]
-#[path = "edge.rs"]
-mod edge;
-#[cfg(feature = "inline-readiness")]
-use edge::Edge;
+use super::readiness::{
+    detach, directions, is_stop, lookup, may_stop, next_token, publish, Interest,
+};
 use rustix::{
     buffer::spare_capacity,
     event::{
@@ -27,18 +23,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
-
-include!("readiness_steps.rs");
-macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
-readiness_steps!(rust_items);
-registry_steps!(rust_items);
-shutdown_steps!(rust_items);
-
-#[derive(Default)]
-struct Interest {
-    readers: Edge,
-    writers: Edge,
-}
 
 #[derive(Default)]
 struct Table {
@@ -182,15 +166,15 @@ mod parked;
 
 /// One registered nonblocking descriptor. Wrap only pollable resources.
 pub struct Async<T: AsFd> {
-    fd: T,
+    // Present until into_inner or drop takes it.
+    fd: Option<T>,
     reactor: Arc<Reactor>,
     token: u64,
     interest: Arc<Interest>,
 }
 impl<T: AsFd> Drop for Async<T> {
     fn drop(&mut self) {
-        detach(&mut self.reactor.table.lock().unwrap().live, self.token);
-        let _ = epoll::delete(&self.reactor.epoll, &self.fd);
+        drop(self.deregister());
     }
 }
 impl<T: AsFd> Async<T> {
@@ -223,59 +207,36 @@ impl<T: AsFd> Async<T> {
             token
         };
         Ok(Self {
-            fd,
+            fd: Some(fd),
             reactor,
             token,
             interest,
         })
     }
+    fn deregister(&mut self) -> Option<T> {
+        let fd = self.fd.take()?;
+        detach(&mut self.reactor.table.lock().unwrap().live, self.token);
+        let _ = epoll::delete(&self.reactor.epoll, &fd);
+        Some(fd)
+    }
+
+    /// Borrow the descriptor. Do not clear its nonblocking mode.
     pub fn get_ref(&self) -> &T {
-        &self.fd
+        self.fd.as_ref().expect("descriptor taken")
     }
-    async fn perform<R>(
-        &self,
-        source: &Edge,
-        mut op: impl FnMut(&T) -> io::Result<R>,
-    ) -> io::Result<R> {
-        crate::coop::checkpoint().await;
-        let mut listener = None;
-        loop {
-            match op(&self.fd) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    retry_interrupted(self.reactor.failure.get().copied())?;
-                    crate::coop::checkpoint().await;
-                    continue;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    // Always recheck after subscription, even if the edge has already fired.
-                    // A failure before listen is caught by the recheck. A later
-                    // failure owns the notification, including before first poll.
-                    if let Some(wait) =
-                        retry_interest(&mut listener, self.reactor.failure.get().copied())?
-                    {
-                        wait.await;
-                        // A racing edge can settle every listener before
-                        // its first poll, even if a peer drains the socket.
-                        crate::coop::checkpoint().await;
-                    } else {
-                        listener = Some(source.listen());
-                    }
-                }
-                result => return result,
-            }
-        }
+
+    /// Remove the registration and return the descriptor, which stays in
+    /// nonblocking mode. Waits kept in a PollState receive no more events.
+    pub fn into_inner(mut self) -> io::Result<T> {
+        Ok(self.deregister().expect("descriptor taken"))
     }
-    pub async fn read_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
-        self.perform(&self.interest.readers, op).await
+
+    pub(super) fn interest(&self) -> &Interest {
+        &self.interest
     }
-    pub async fn write_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
-        self.perform(&self.interest.writers, op).await
-    }
-    pub async fn writable(&self) -> io::Result<()> {
-        self.write_with(|s| check(s, PollFlags::OUT)).await
-    }
-    pub async fn readable(&self) -> io::Result<()> {
-        self.read_with(|s| check(s, PollFlags::IN)).await
+
+    pub(super) fn failure(&self) -> &OnceLock<Errno> {
+        &self.reactor.failure
     }
 }
 fn connect(domain: AddressFamily, addr: &impl net::addr::SocketAddrArg) -> io::Result<OwnedFd> {

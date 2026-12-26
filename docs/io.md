@@ -47,8 +47,8 @@ interrupted syscalls and subscribes before retrying a WouldBlock result.
 Only a second WouldBlock with a listener can suspend. Multiple readers may
 race for a byte. A wake does not reserve it.
 
-The Linux and macOS Async wrapper supports new, get_ref, read_with, write_with,
-readable and writable. It implements the operations used by Ritsu, not
+The Async wrapper supports new, get_ref, into_inner, read_with, write_with,
+readable, writable and [poll forms](#hand-written-polling). It implements the operations used by Ritsu, not
 the entire async-io API. Do not use it with regular files or modify the
 shared descriptor's nonblocking flag. Stream supports TCP peer and local
 addresses, NODELAY, half-close and vectored writes. Datagram supports
@@ -447,9 +447,9 @@ track refresh cost. These measurements do not include join latency.
 
 ## macOS readiness
 
-The macOS wrapper provides the Ritsu subset listed above. Code using
-other async-io methods through the former re-export must use that crate
-directly. Each wrapper registers its descriptor once with a shared kqueue
+The wrapper provides the Ritsu subset listed above on every target. Code
+using other async-io methods through the former re-export must use that
+crate directly. Each wrapper registers its descriptor once with a shared kqueue
 for edge-triggered reads and writes, following the epoll driver. An event
 looks up one token. Its cost does not depend on idle registrations.
 Drop deletes both filters before it releases the descriptor. Tokens are
@@ -797,3 +797,30 @@ since absolute timings changed significantly across runners.
 
 See the [subscription projection](readiness-loop.md) for the native
 retry loop and its connection to default listener storage.
+## Hand-written polling
+
+`Async::poll_read_with` and `poll_write_with` run a nonblocking operation
+from a hand-written Future or stream. The caller keeps a `PollState` between
+polls. It stores one registration per direction. A call that returns Pending
+has registered the current waker, replacing any earlier one. A completed call
+clears its registration. Dropping the state cancels both waits.
+
+Each call attempts the operation before it looks at the registration, then
+follows the same steps as read_with. A new registration is always followed by
+another attempt. A stored one was created before the current attempt, so an
+edge between two polls stays recorded in it. Reader and writer tasks wait on
+different queues. Every waiting state of a direction is notified, so several
+readers cannot take a wakeup from each other. They still compete for data.
+Use one state per concurrently polled task and descriptor.
+
+[Shared retries](../crates/ritsu/src/io/readiness.rs) now serve both native
+drivers. The first pending poll on a direction allocates its broadcast queue.
+Later pending polls clone the queue owner without allocating while one task
+waits. Descriptors that only use async methods never allocate it, but each
+event takes one more uncontended lock. That cost has not been measured.
+
+Targets without a native driver wrap async-io, which keeps one waker per
+direction. The wrapper registers a shared waker there and forwards it to every
+waiting state. Linux and macOS CI do not compile this file. It was exercised
+on macOS in a temporary copy with the native driver disabled. No other target
+has been built.

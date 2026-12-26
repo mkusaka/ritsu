@@ -1,0 +1,210 @@
+//! The same wrapper over async-io, for targets without a native driver.
+use super::polling::{PollState, Waiters};
+use crate::{coop, primitives::Listener};
+#[cfg(unix)]
+use std::os::{
+    fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
+    unix::net::{SocketAddr as LocalAddr, UnixListener, UnixStream},
+};
+use std::{
+    fmt,
+    future::Future,
+    io,
+    net::{SocketAddr, TcpListener, TcpStream},
+    pin::Pin,
+    sync::Arc,
+    task::{ready, Context, Poll, Wake, Waker},
+};
+
+/// async-io keeps one waker per direction. Register this one for every
+/// poll-based task, and let it reach all of their listeners.
+#[derive(Default)]
+struct Fanout(Waiters);
+impl Wake for Fanout {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_guarded();
+    }
+}
+
+/// One registered nonblocking descriptor. Wrap only pollable resources.
+pub struct Async<T> {
+    inner: async_io::Async<T>,
+    readers: Arc<Fanout>,
+    writers: Arc<Fanout>,
+}
+
+#[cfg(unix)]
+impl<T: AsFd> Async<T> {
+    /// Set nonblocking mode and register. Do not concurrently change
+    /// status flags through another alias of the open file.
+    pub fn new(fd: T) -> io::Result<Self> {
+        async_io::Async::new(fd).map(Self::wrap)
+    }
+}
+#[cfg(windows)]
+impl<T: std::os::windows::io::AsSocket> Async<T> {
+    /// Set nonblocking mode and register. Do not concurrently change
+    /// the mode through another alias of the socket.
+    pub fn new(socket: T) -> io::Result<Self> {
+        async_io::Async::new(socket).map(Self::wrap)
+    }
+}
+
+impl<T> Async<T> {
+    fn wrap(inner: async_io::Async<T>) -> Self {
+        Self {
+            inner,
+            readers: Arc::default(),
+            writers: Arc::default(),
+        }
+    }
+
+    /// Borrow the descriptor. Do not clear its nonblocking mode.
+    pub fn get_ref(&self) -> &T {
+        self.inner.get_ref()
+    }
+
+    /// Remove the registration and return the descriptor, which stays in
+    /// nonblocking mode. Waits kept in a PollState receive no more events.
+    pub fn into_inner(self) -> io::Result<T> {
+        self.inner.into_inner()
+    }
+
+    /// Run a nonblocking read operation until it stops returning WouldBlock.
+    /// Cancellation removes the wait. The operation never runs while suspended.
+    pub async fn read_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        self.inner.read_with(op).await
+    }
+
+    /// Like [read_with](Self::read_with), waiting for write readiness.
+    pub async fn write_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        self.inner.write_with(op).await
+    }
+
+    /// Poll form of [read_with](Self::read_with) for hand-written futures
+    /// and streams. The operation runs on every call that has cooperative
+    /// budget. Pending means it would block and the current waker is
+    /// registered in the state. Dropping the state cancels that wait.
+    pub fn poll_read_with<R>(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        mut op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let arm = |cx: &mut Context<'_>| self.inner.poll_readable(cx);
+        poll_attempt(&self.readers, &mut state.read, cx, arm, || {
+            op(self.get_ref())
+        })
+    }
+
+    /// Like [poll_read_with](Self::poll_read_with), waiting for write readiness.
+    pub fn poll_write_with<R>(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        mut op: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let arm = |cx: &mut Context<'_>| self.inner.poll_writable(cx);
+        poll_attempt(&self.writers, &mut state.write, cx, arm, || {
+            op(self.get_ref())
+        })
+    }
+
+    /// Wait until a write attempt would not block. Another task can still
+    /// use up the readiness first.
+    pub async fn writable(&self) -> io::Result<()> {
+        self.inner.writable().await
+    }
+
+    /// Wait until a read attempt would not block. Another task can still
+    /// use up the readiness first.
+    pub async fn readable(&self) -> io::Result<()> {
+        self.inner.readable().await
+    }
+}
+
+fn poll_attempt<R>(
+    source: &Arc<Fanout>,
+    slot: &mut Option<Listener>,
+    cx: &mut Context<'_>,
+    mut arm: impl FnMut(&mut Context<'_>) -> Poll<io::Result<()>>,
+    mut op: impl FnMut() -> io::Result<R>,
+) -> Poll<io::Result<R>> {
+    loop {
+        ready!(coop::poll_checkpoint(cx));
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+            result => {
+                *slot = None;
+                return Poll::Ready(result);
+            }
+        }
+        // Subscribe with the real waker before arming the shared interest.
+        // Arming is level-triggered, so data that has already arrived counts.
+        let wait = slot.get_or_insert_with(|| source.0.subscribe());
+        if Pin::new(wait).poll(cx).is_ready() {
+            *slot = None;
+            continue;
+        }
+        let shared = Waker::from(source.clone());
+        match arm(&mut Context::from_waker(&shared)) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => (),
+            Poll::Ready(Err(e)) => {
+                *slot = None;
+                return Poll::Ready(Err(e));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl<T: AsFd> AsFd for Async<T> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.get_ref().as_fd()
+    }
+}
+#[cfg(unix)]
+impl<T: AsFd> AsRawFd for Async<T> {
+    fn as_raw_fd(&self) -> RawFd {
+        self.as_fd().as_raw_fd()
+    }
+}
+impl<T: fmt::Debug> fmt::Debug for Async<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Async").field(self.get_ref()).finish()
+    }
+}
+
+impl Async<TcpListener> {
+    pub fn bind(addr: SocketAddr) -> io::Result<Self> {
+        async_io::Async::<TcpListener>::bind(addr).map(Self::wrap)
+    }
+    pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
+        let (stream, addr) = self.inner.accept().await?;
+        Ok((Async::wrap(stream), addr))
+    }
+}
+impl Async<TcpStream> {
+    pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
+        async_io::Async::<TcpStream>::connect(addr)
+            .await
+            .map(Self::wrap)
+    }
+}
+#[cfg(unix)]
+impl Async<UnixStream> {
+    pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
+        async_io::Async::<UnixStream>::connect(path)
+            .await
+            .map(Self::wrap)
+    }
+}
+#[cfg(unix)]
+impl Async<UnixListener> {
+    pub async fn accept(&self) -> io::Result<(Async<UnixStream>, LocalAddr)> {
+        let (stream, addr) = self.inner.accept().await?;
+        Ok((Async::wrap(stream), addr))
+    }
+}

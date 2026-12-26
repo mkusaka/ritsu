@@ -1,17 +1,23 @@
 //! Nonblocking readiness, monotonic deadlines and owned buffers.
 #[cfg(target_os = "macos")]
-mod kqueue;
+#[path = "io/kqueue.rs"]
+mod driver;
 #[cfg(target_os = "linux")]
-mod linux;
+#[path = "io/linux.rs"]
+mod driver;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[path = "io/fallback.rs"]
+mod driver;
+mod polling;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod readiness;
 // The former macOS driver. Kept as a test fixture for its shared proofs.
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod portable;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub use async_io::Async;
-#[cfg(target_os = "macos")]
-pub use kqueue::{shutdown_idle_reactor, Async};
-#[cfg(target_os = "linux")]
-pub use linux::{shutdown_idle_reactor, Async};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use driver::shutdown_idle_reactor;
+pub use driver::Async;
+pub use polling::PollState;
 mod interval;
 mod time;
 pub use interval::{Interval, MissedTick};
