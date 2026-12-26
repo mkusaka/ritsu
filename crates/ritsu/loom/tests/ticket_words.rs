@@ -399,3 +399,63 @@ mod storage {
         });
     }
 }
+
+#[test]
+fn foreign_reuse_in_the_same_word_can_pass_a_delayed_publisher() {
+    loom::model(|| {
+        let mut bank = Words::new(1);
+        let mut free = vec![1, 0];
+        let target = admit(&mut free).unwrap();
+        let mut live = 1;
+        claim_region(bank.occupied(target));
+        let gate = Arc::new(Gate::new());
+        let remote = gate.clone();
+        let (block, word) = bank.route(0);
+        let (claimed, held) = sync::mpsc::channel();
+        let (resume, retired) = sync::mpsc::channel();
+        let publisher = thread::spawn(move || {
+            assert!(remote.claim());
+            claimed.send(()).unwrap();
+            retired.recv().unwrap();
+            block[word as usize].try_send(0).unwrap();
+        });
+        held.recv().unwrap();
+        let mut waiting = gate.retire();
+        finish_slot(target, waiting, &mut live, &mut free);
+        assert!(waiting);
+        let first = admit(&mut free).unwrap();
+        assert_eq!(first, 1);
+        live += 1;
+        claim_region(bank.occupied(first));
+        bank.get(0).try_send(1).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(bank.get(0).try_recv(), Ok(1));
+        finish_slot(first, false, &mut live, &mut free);
+        release_region(bank.occupied(first));
+        assert_eq!(*bank.occupied(target), 1);
+
+        let other = admit(&mut free).unwrap();
+        assert_eq!(other, first);
+        live += 1;
+        claim_region(bank.occupied(other));
+        bank.get(0).try_send(1).unwrap();
+        publisher.join().unwrap();
+        for _ in 0..2 {
+            match bank.get(0).try_recv().unwrap() {
+                0 => {
+                    assert!(discard_stale(target, &mut waiting, &mut free));
+                    release_region(bank.occupied(target));
+                }
+                1 => {
+                    assert_eq!(live, 1);
+                    finish_slot(other, false, &mut live, &mut free);
+                    release_region(bank.occupied(other));
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert!(bank.empty_region(0) && live == 0 && !waiting);
+        free.sort_unstable();
+        assert_eq!(free, [0, 1]);
+    });
+}

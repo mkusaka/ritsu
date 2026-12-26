@@ -2,6 +2,8 @@
 // stale publication is outstanding. Ignore the order of foreign calls
 // to user futures. Reuse the shared stack, region and extent decisions.
 include!("worker_drain_scan.rs");
+include!("worker_footprint.rs");
+include!("worker_owed.rs");
 
 verus! {
 #[derive(Copy,Clone)]
@@ -34,6 +36,7 @@ fn activity(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&mut usiz
         free:&mut Vec<usize>,regions:&mut Vec<usize>,action:Activity,Ghost(used):Ghost<Set<usize>>)
         ->(out:Ghost<Set<usize>>)
     requires protected(cap,shards,target,*old(extent),*old(live),old(free)@,old(regions)@,used),
+        cfg!(drain_protected_control) || foreign(action,target),
     ensures protected(cap,shards,target,*final(extent),*final(live),final(free)@,final(regions)@,out@),
         *old(extent)<=*final(extent),
 {
@@ -49,7 +52,7 @@ fn activity(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&mut usiz
         Activity::Retire(id,_)=>id,
         Activity::Drain(id)=>id,
     };
-    if id>=cap || (id==target && !cfg!(drain_protected_control)) || free_member(free,id) {return Ghost(used);}
+    if id>=cap || free_member(free,id) {return Ghost(used);}
     assert(used.contains(id));
     match action {
         Activity::Retire(_,debt)=>{
@@ -84,6 +87,7 @@ fn replay_activity(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&m
         free:&mut Vec<usize>,regions:&mut Vec<usize>,actions:&Vec<Activity>,Ghost(initial):Ghost<Set<usize>>)
         ->(out:Ghost<Set<usize>>)
     requires protected(cap,shards,target,*old(extent),*old(live),old(free)@,old(regions)@,initial),
+        forall|k:int|0<=k<actions@.len() ==> foreign(#[trigger] actions@[k],target),
     ensures protected(cap,shards,target,*final(extent),*final(live),final(free)@,final(regions)@,out@),
         *old(extent)<=*final(extent),
 {
@@ -91,6 +95,7 @@ fn replay_activity(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&m
     let mut used=Ghost(initial);
     while i<actions.len()
         invariant i<=actions.len(),*old(extent)<=*extent,
+            forall|k:int|0<=k<actions@.len() ==> foreign(#[trigger] actions@[k],target),
             protected(cap,shards,target,*extent,*live,free@,regions@,used@),
         decreases actions.len()-i,
     {
@@ -112,6 +117,7 @@ fn delayed_activity(cap:usize,shards:usize,id:usize,extent:&mut usize,live:&mut 
         Ghost(start):Ghost<ThreadView>,Ghost(end):Ghost<ThreadView>,
         Ghost(ts):Ghost<nat>,Ghost(msg):Ghost<ThreadView>)->(out:Ghost<Set<usize>>)
     requires delayed(l),id as int%7==l.id,previous==l.close.previous,
+        forall|k:int|0<=k<actions@.len() ==> witnessed(#[trigger] actions@[k],id as int/7,l),
         head==l.f.q[l.take].previous,take==Ok(head),
         start.contains(l.f.q[l.put].end),load_acquire(l.f.q[l.take-1].after,start,end,head,ts,msg),
         partition(used,cap,old(free)@,old(regions)@),old(free)@.no_duplicates(),
@@ -130,6 +136,11 @@ fn delayed_activity(cap:usize,shards:usize,id:usize,extent:&mut usize,live:&mut 
     let ghost t=f.frames[l.put].pre[l.id as int];
     let mut waiting=retire_partition(cap,*extent,live,free,regions,id,previous,Ghost(used),
         Ghost(l.seat),Ghost(t),Ghost(l.close),Ghost(false));
+    proof {
+        assert forall|k:int|0<=k<actions@.len() implies foreign(#[trigger] actions@[k],id) by {
+            release_exclusion(l,id,actions@[k]);
+        }
+    }
     let Ghost(active)=replay_activity(cap,shards,id,extent,live,free,regions,actions,Ghost(used));
     proof {delayed_snapshot(l,id,free@,cap);}
     let position=if cursor<*extent {cursor} else {0usize};

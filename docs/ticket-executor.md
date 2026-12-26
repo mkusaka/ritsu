@@ -406,3 +406,15 @@ retires the task and fills then drains all 232 other seats twice,
 including self-wakes at retirement. The pending byte remains unavailable
 until the publisher continues. The next installation reuses its seat
 and ignores the old abort handle.
+
+For releases within the same word, `worker_footprint` and
+`worker_owed` derive exclusion of the protected seat. During a pause,
+the retiring gate keeps the byte owed through unrelated FIFO changes.
+After posting, the exposed stale byte stays resident until the matching
+pop. A gap for that seat permits notifications in both intervals.
+Another retirement or release cannot originate there. Same-word actions
+supply their gap or FIFO event as a witness, and different words have
+disjoint global identifiers. The projection allows repeated witnesses
+and does not require foreign operations to be globally ordered.
+Loom lets a neighboring seat finish and be immediately admitted again
+while the delayed sender races that second admission on the same word.
