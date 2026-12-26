@@ -19,17 +19,15 @@ internal failure and is not recovered.
 ## Proof boundary
 
 Run `verus proofs/publication.rs` from this directory with Verus and its
-matching vstd. The standalone model uses integer identities for payloads.
-Its open flag denotes eligibility to publish. Failed calls and empty reads
-are stuttering steps. The base and induction obligations target conservation
-of committed values, at most one take, stable committed identity, and
-terminal closure. The model assumes the event relation, including the value
-returned on a successful take.
+matching vstd. The proof harness checks the same generic Rust bodies for
+publish, take and close used by the mutex-backed slot. Each operation has
+an exact postcondition for its result and resulting slot. The refinement
+lemmas turn these postconditions into transitions of an abstract history
+that retains the original committed value and counts takes and discards.
 
-No refinement proof connects these events to Rust yet. The model does not
-verify Arc, Mutex, destructor execution, liveness, or relaxed atomics.
-The next implementation should preserve this contract and justify each
-publication and acquisition against the selected memory model.
+The proof assumes exclusive access while updating the slot. It does not
+verify Arc, Mutex, endpoint wiring, destructor execution, liveness or
+relaxed atomics.
 
 See [memory experiments](../../docs/memory.md) for Loom checks on this slot
 and the separate iRC11 message-passing lemma.

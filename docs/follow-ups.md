@@ -10,8 +10,8 @@
 
 ## Performance and usability
 
-- Measure the cost of separate signal, join and boxed future allocations. Try pooling with identity checks and destructor tests before considering unsafe storage.
+- Measure cold starts, mixed result types, large values and stale-waker cache misses. Local reuse currently retains up to 256 empty pairs. Consider a single-allocation cold path only with a pinning and lifetime argument.
 - Repeat p99.9 measurements on an isolated host. Collect CPU migrations and allocator overhead. Compare open-loop arrivals with the closed-loop remote wake probe.
-- Test skew on movable jobs before adding stealing. Preserve explicit worker placement. Evaluate a shared admission path separately from migration of previously polled tasks.
+- Measure peer notification and victim scan costs under balanced many-core loads. Consider targeted idle-worker notifications and a lock-free ready queue only with a park protocol and ordering proof. Keep started tasks on their owner.
 - Extend CI to other operating systems. Cache pinned tools and isolate the optional iRC11 build. The explicit Actions checkout ref can move between dispatch and checkout.
 - Review public error types, cooperative budgets, timer overflow behavior and documentation before publication. The crates remain unpublished.

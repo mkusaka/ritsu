@@ -208,3 +208,75 @@ fn nested_spawn_reserves_the_current_slot() {
     });
     assert_eq!(ex.run_until(parent), Ok(42));
 }
+
+#[test]
+fn joined_storage_never_keeps_payloads_or_confuses_output_types() {
+    let ex = LocalExecutor::new();
+    let marker = Rc::new(());
+    for i in 0..512 {
+        let value = marker.clone();
+        let task = ex.spawn_local(async move { value });
+        assert!(Rc::ptr_eq(&marker, &ex.run_until(task).unwrap()));
+        assert_eq!(Rc::strong_count(&marker), 1);
+        let other = ex.spawn_local(async move { i });
+        assert_eq!(ex.run_until(other), Ok(i));
+    }
+}
+
+#[test]
+fn cancelled_join_cannot_poison_a_later_task() {
+    let ex = LocalExecutor::new();
+    for i in 0..128 {
+        let task = ex.spawn_local(pending::<usize>());
+        assert!(ex.tick());
+        task.abort();
+        assert_eq!(ex.run_until(task), Err(Cancelled));
+        assert_eq!(ex.run_until(ex.spawn_local(async move { i })), Ok(i));
+        assert!(!ex.tick());
+    }
+}
+
+#[test]
+fn abandoning_a_join_releases_the_observer_before_the_next_tick() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Observer {
+        _sender: ritsu::oneshot::Sender<()>,
+    }
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            panic!("abandoned observer was woken");
+        }
+    }
+    for detach in [true, false] {
+        let ex = LocalExecutor::new();
+        let (tx, rx) = ritsu::oneshot::channel();
+        let observer = Arc::new(Observer { _sender: tx });
+        let weak = Arc::downgrade(&observer);
+        let waker = Waker::from(observer);
+        let completed = Rc::new(Cell::new(false));
+        let flag = completed.clone();
+        let mut task = ex.spawn_local(async move {
+            assert!(rx.await.is_err());
+            flag.set(true);
+        });
+        assert!(ex.tick());
+        assert!(Pin::new(&mut task)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        if detach {
+            task.detach();
+        } else {
+            drop(task);
+        }
+        assert!(weak.upgrade().is_none());
+        assert!(ex.tick());
+        assert_eq!(completed.get(), detach);
+        assert!(!ex.tick());
+    }
+}

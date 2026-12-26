@@ -155,3 +155,158 @@ fn panicking_poll_does_not_retire_worker() {
     let next = rt.spawn(async { 42 }).unwrap();
     assert_eq!(ex.run_until(next), Ok(42));
 }
+
+#[test]
+fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
+    let rt = Runtime::with_work_stealing(2, 2).unwrap();
+    let s = rt.spawner();
+    let ex = LocalExecutor::new();
+    let (start, started) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let blocker = s
+        .spawn_on(0, async move {
+            start.send(thread::current().id()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+        })
+        .unwrap();
+    let owner = started.recv_timeout(LIMIT).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let guard = ReportDrop(tx.clone());
+    let stolen = s
+        .spawn_preferred(0, async move {
+            tx.send(thread::current().id()).unwrap();
+            pending::<()>().await;
+            drop(guard);
+        })
+        .unwrap();
+    let thief = rx.recv_timeout(LIMIT).unwrap();
+    assert_ne!(owner, thief);
+    let fixed = s.spawn_on(0, async { thread::current().id() }).unwrap();
+    let other = s.spawn_on(1, pending::<()>()).unwrap();
+    assert!(matches!(s.spawn_on(1, async {}), Err(SpawnError::Full)));
+    stolen.abort();
+    assert_eq!(ex.run_until(stolen), Err(Cancelled));
+    assert_eq!(rx.try_recv().unwrap(), thief);
+    let check = s.spawn_on(1, async { thread::current().id() }).unwrap();
+    assert_eq!(ex.run_until(check), Ok(thief));
+    release.send(()).unwrap();
+    ex.run_until(blocker).unwrap();
+    assert_eq!(ex.run_until(fixed), Ok(owner));
+    rt.shutdown();
+    assert_eq!(ex.run_until(other), Err(Cancelled));
+}
+
+#[test]
+fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
+    let rt = Runtime::with_work_stealing(2, 2).unwrap();
+    let s = rt.spawner();
+    let ex = LocalExecutor::new();
+    let (start, started) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let blocker = s
+        .spawn_on(0, async move {
+            start.send(thread::current().id()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+        })
+        .unwrap();
+    let owner = started.recv_timeout(LIMIT).unwrap();
+    let first = s.spawn_on(1, pending::<()>()).unwrap();
+    let second = s.spawn_on(1, pending::<()>()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let guard = ReportDrop(tx.clone());
+    let stolen = s
+        .spawn_preferred(0, async move {
+            tx.send(thread::current().id()).unwrap();
+            pending::<()>().await;
+            drop(guard);
+        })
+        .unwrap();
+    first.abort();
+    assert_eq!(ex.run_until(first), Err(Cancelled));
+    let thief = rx.recv_timeout(LIMIT).unwrap();
+    assert_ne!(owner, thief);
+    release.send(()).unwrap();
+    ex.run_until(blocker).unwrap();
+    rt.shutdown();
+    assert_eq!(rx.try_recv().unwrap(), thief);
+    assert_eq!(ex.run_until(stolen), Err(Cancelled));
+    assert_eq!(ex.run_until(second), Err(Cancelled));
+    assert!(matches!(
+        s.spawn_preferred(0, async {}),
+        Err(SpawnError::Closed)
+    ));
+}
+
+#[test]
+fn cancellation_before_claim_skips_user_poll() {
+    let rt = Runtime::with_work_stealing(2, 2).unwrap();
+    let s = rt.spawner();
+    let ex = LocalExecutor::new();
+    let (tx, rx) = mpsc::channel();
+    let mut blockers = Vec::new();
+    for i in 0..2 {
+        let (release, gate) = mpsc::channel();
+        let signal = tx.clone();
+        let task = s
+            .spawn_on(i, async move {
+                signal.send(()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            })
+            .unwrap();
+        blockers.push((release, task));
+        rx.recv_timeout(LIMIT).unwrap();
+    }
+    let task = s
+        .spawn_preferred(0, async move {
+            tx.send(()).unwrap();
+        })
+        .unwrap();
+    task.abort();
+    for (release, blocker) in blockers.into_iter().rev() {
+        release.send(()).unwrap();
+        ex.run_until(blocker).unwrap();
+    }
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn concurrent_movable_submissions_survive_repeated_rescans() {
+    let rt = Runtime::with_work_stealing(4, 64).unwrap();
+    let producers: Vec<_> = (0..4)
+        .map(|producer| {
+            let s = rt.spawner();
+            thread::spawn(move || {
+                let ex = LocalExecutor::new();
+                for round in 0..16 {
+                    let tasks: Vec<_> = (0..16)
+                        .map(|index| {
+                            s.spawn(async move {
+                                let owner = thread::current().id();
+                                let mut first = true;
+                                poll_fn(|cx| {
+                                    if std::mem::take(&mut first) {
+                                        cx.waker().wake_by_ref();
+                                        Poll::Pending
+                                    } else {
+                                        Poll::Ready(())
+                                    }
+                                })
+                                .await;
+                                assert_eq!(thread::current().id(), owner);
+                                (producer, round, index)
+                            })
+                            .unwrap()
+                        })
+                        .collect();
+                    for (index, task) in tasks.into_iter().enumerate() {
+                        assert_eq!(ex.run_until(task), Ok((producer, round, index)));
+                    }
+                }
+            })
+        })
+        .collect();
+    for producer in producers {
+        producer.join().unwrap();
+    }
+}

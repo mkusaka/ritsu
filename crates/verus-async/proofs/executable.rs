@@ -5,7 +5,9 @@ include!("../src/machine.rs");
 macro_rules! check_step {
     ($s:item $e:item $a:item
      $(#[$attr:meta])* pub const fn step($state:ident: State, $event:ident: Event)
-         -> (State, Effect) $body:block) => {
+         -> (State, Effect) $body:block
+     $(#[$apply_attr:meta])* pub const fn apply($before:ident: State, $input:ident: Event)
+         -> (State, Effect, bool) $decision:block) => {
         verus! {
             $s
             $e
@@ -15,6 +17,15 @@ macro_rules! check_step {
             pub fn step($state: State, $event: Event) -> (result: (State, Effect))
                 ensures result == model($state, $event),
             $body
+
+            pub fn apply($before: State, $input: Event) -> (result: (State, Effect, bool))
+                ensures
+                    (result.0, result.1) == model($before, $input),
+                    result.2 <==> (
+                        ($before == State::Idle && ($input == Event::Wake || $input == Event::Cancel))
+                        || ($before == State::Notified && $input == Event::Pending)
+                    ),
+            $decision
         }
     }
 }
