@@ -1,6 +1,6 @@
 //! One constructor per worker backend, so a test can visit all of them.
 #![allow(dead_code)]
-use ritsu::{runtime::ExperimentalBackend as Backend, Runtime};
+use ritsu::{io::IoDriver, runtime::ExperimentalBackend as Backend, Runtime};
 use std::io;
 
 pub type Start = fn(usize, usize) -> io::Result<Runtime>;
@@ -20,6 +20,42 @@ pub const ALL: &[Start] = &[
     #[cfg(target_has_atomic = "64")]
     embedded,
 ];
+
+/// The same backends with workers that wait for their own sockets. Targets
+/// without that driver repeat the entries above.
+pub const POLLING: &[Start] = &[
+    |w, c| polling(w, c, false, Backend::Mutex),
+    |w, c| polling(w, c, true, Backend::Mutex),
+    #[cfg(target_has_atomic = "64")]
+    |w, c| polling(w, c, true, Backend::Ticket),
+    #[cfg(target_has_atomic = "64")]
+    |w, c| polling(w, c, true, Backend::Inline),
+    #[cfg(target_has_atomic = "64")]
+    |w, c| polling(w, c, true, Backend::Atomic),
+    #[cfg(target_has_atomic = "64")]
+    |w, c| polling(w, c, true, Backend::AtomicSlots),
+    #[cfg(target_has_atomic = "64")]
+    |w, c| polling(w, c, true, Backend::Embedded),
+];
+
+fn polling(
+    workers: usize,
+    capacity: usize,
+    stealing: bool,
+    backend: Backend,
+) -> io::Result<Runtime> {
+    let runtime = Runtime::builder()
+        .workers(workers)
+        .capacity(capacity)
+        .work_stealing(stealing)
+        .experimental_backend(backend)
+        .max_embedded_size(usize::MAX)
+        .io_driver(IoDriver::Worker)
+        .build()?;
+    let native = cfg!(any(target_os = "linux", target_os = "macos"));
+    assert_eq!(runtime.polling_workers(), if native { workers } else { 0 });
+    Ok(runtime)
+}
 
 fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
     Runtime::builder()

@@ -1,6 +1,9 @@
 //! The worker lease and the full admission deque with Loom atomics.
 #![allow(dead_code)]
 use loom::sync;
+use loom::sync::atomic;
+#[path = "../../src/io/parker.rs"]
+mod parker;
 mod queue {
     include!("../../../verus-memory/src/box_queue.rs");
 }
@@ -316,11 +319,11 @@ mod wakeup {
 
 // A waiter's callback runs inside Lease::drop on an armed worker.
 mod callback {
-    use super::queue::IndexQueue;
+    use super::{parker::Token, queue::IndexQueue};
     use loom::{
         sync::{
             atomic::{fence, AtomicU8, Ordering},
-            Arc, Mutex,
+            Arc, Condvar, Mutex,
         },
         thread::{self, Thread},
     };
@@ -373,9 +376,45 @@ mod callback {
         }
     }
 
+    // Sleeps on the thread token, or on the private token of a driver whose
+    // kernel queue keeps an interrupt until the owner takes it.
+    struct Sleeper {
+        driver: Option<(Token, Mutex<bool>, Condvar)>,
+    }
+    impl Sleeper {
+        fn new(driver: bool) -> Self {
+            let state = || (Token::new(), Mutex::new(false), Condvar::new());
+            Self {
+                driver: driver.then(state),
+            }
+        }
+        fn park(&self) {
+            let Some((token, interrupt, changed)) = &self.driver else {
+                return thread::park();
+            };
+            if token.prepare() {
+                let mut pending = interrupt.lock().unwrap();
+                while !std::mem::take(&mut *pending) {
+                    pending = changed.wait(pending).unwrap();
+                }
+                drop(pending);
+                token.resume();
+            }
+        }
+        fn unpark(&self, thread: &Thread) {
+            let Some((token, interrupt, changed)) = &self.driver else {
+                return thread.unpark();
+            };
+            if token.notify() {
+                *interrupt.lock().unwrap() = true;
+                changed.notify_one();
+            }
+        }
+    }
+
     // The worker arms, loses a steal, runs the callback and parks. Loom
     // reports a deadlock if the submission's signal is swallowed.
-    fn lost_steal(submit: impl Fn(&IndexQueue) + Send + Sync + 'static) {
+    fn lost_steal(driver: bool, submit: impl Fn(&IndexQueue) + Send + Sync + 'static) {
         let submit = std::sync::Arc::new(submit);
         let mut model = loom::model::Builder::new();
         model.preemption_bound = Some(3);
@@ -386,6 +425,8 @@ mod callback {
                 waiter: Mutex::new(Some(gate.clone())),
             });
             let idle = Arc::new(Idle::default());
+            let sleeper = Arc::new(Sleeper::new(driver));
+            let sleep = sleeper.clone();
             let (inbox, marker, submit) = (own.clone(), idle.clone(), submit.clone());
             // Only the worker receives tokens. Loom's own join would not
             // tolerate a stray one, so the submitter does the joining.
@@ -401,16 +442,19 @@ mod callback {
                         let lease = Lease::claim(&own, 0).unwrap();
                         assert!(source.try_steal().is_none());
                         drop(lease);
-                        Idle::restore_token();
+                        // A driver must not depend on the restoration.
+                        if !driver {
+                            Idle::restore_token();
+                        }
                     }
-                    thread::park();
+                    sleep.park();
                     idle.leave();
                 }
             });
             submit(&inbox[0].ready);
             Idle::published();
             if marker.should_signal(false) {
-                worker.thread().unpark();
+                sleeper.unpark(worker.thread());
             }
             gate.open();
             worker.join().unwrap();
@@ -419,13 +463,17 @@ mod callback {
 
     #[test]
     fn a_lost_steal_cannot_swallow_a_submission() {
-        lost_steal(|ready| ready.try_push_local(0).unwrap());
+        for driver in [false, true] {
+            lost_steal(driver, |ready| ready.try_push_local(0).unwrap());
+        }
     }
 
     #[test]
     fn a_lost_steal_cannot_swallow_closure() {
-        lost_steal(|ready| {
-            ready.close();
-        });
+        for driver in [false, true] {
+            lost_steal(driver, |ready| {
+                ready.close();
+            });
+        }
     }
 }

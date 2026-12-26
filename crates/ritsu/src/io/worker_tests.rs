@@ -373,3 +373,115 @@ fn an_escaped_waker_does_not_keep_the_queue() {
     wait_until(|| queue.upgrade().is_none());
     waker.wake();
 }
+
+#[test]
+fn descriptor_callbacks_run_outside_every_lock() {
+    // Uses the current queue and the shared one, so a held lock blocks it.
+    struct Probe(UnixStream);
+    impl AsFd for Probe {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            drop(pair());
+            let here = CURRENT.take();
+            drop(pair());
+            CURRENT.set(here);
+            self.0.as_fd()
+        }
+    }
+    let (send, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        // Register, move twice and deregister.
+        let probe = Async::new(Probe(a)).unwrap();
+        let mut homes = Vec::new();
+        for owner in [owner(), owner()] {
+            drive(&owner, async {
+                let mut read = Box::pin(probe.readable());
+                start(&mut read).await;
+                homes.push(probe.home().place.load(Ordering::SeqCst));
+                b.write_all(b"p").unwrap();
+                read.await.unwrap();
+            });
+            (&probe.get_ref().0).read_exact(&mut [0]).unwrap();
+        }
+        assert!(homes[0] > SETTLED && homes[1] == SETTLED);
+        drop(probe);
+        send.send(()).unwrap();
+    });
+    let finished = done.recv_timeout(LIMIT);
+    assert!(
+        finished.is_ok(),
+        "as_fd ran under a lock, or a check failed"
+    );
+    worker.join().unwrap();
+}
+
+// Only kqueue identifies a registration by its number.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_leaked_borrow_releases_its_number_in_every_queue() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    // Leak it where it was created, or after a move to the owner.
+    for moved in [false, true] {
+        let own = owner();
+        let (a, _b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let raw = a.as_raw_fd();
+        drive(&own, async {
+            let here = CURRENT.take();
+            if !moved {
+                CURRENT.set(here.clone());
+            }
+            let first = Async::new(&a).unwrap();
+            CURRENT.set(here);
+            start(&mut Box::pin(first.readable())).await;
+            assert!(place(&first) > SETTLED);
+            // Still open, so the number is taken in this queue.
+            let error = Async::new(&a).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            std::mem::forget(first);
+        });
+        let (c, mut d) = UnixStream::pair().unwrap();
+        let mut slot = OwnedFd::from(a);
+        rustix::io::dup2(&c, &mut slot).unwrap();
+        assert_eq!(slot.as_raw_fd(), raw);
+        let next = Async::new(UnixStream::from(slot)).unwrap();
+        // The move back into the queue of the leaked wrapper evicts it.
+        drive(&own, async {
+            let mut read = Box::pin(byte(&next));
+            start(&mut read).await;
+            assert!(place(&next) > SETTLED);
+            d.write_all(b"l").unwrap();
+            assert_eq!(read.await, b'l');
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_evicted_wrapper_cannot_remove_the_next_owner() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    let own = owner();
+    drive(&own, async {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let (c, mut d) = UnixStream::pair().unwrap();
+        let queue = current().unwrap();
+        let interest = Arc::new(Interest::default());
+        a.set_nonblocking(true).unwrap();
+        let old = queue.insert(a.as_fd(), &interest).unwrap();
+        let raw = a.as_raw_fd();
+        let mut slot = OwnedFd::from(a);
+        rustix::io::dup2(&c, &mut slot).unwrap();
+        assert_eq!(slot.as_raw_fd(), raw);
+        let next = Async::new(UnixStream::from(slot)).unwrap();
+        // The late drop of the evicted registration.
+        queue.remove(c.as_fd(), old);
+        assert_eq!(
+            Async::new(next.get_ref()).err().unwrap().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let mut read = Box::pin(byte(&next));
+        start(&mut read).await;
+        d.write_all(b"k").unwrap();
+        assert_eq!(read.await, b'k');
+    });
+}

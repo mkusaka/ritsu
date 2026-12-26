@@ -118,12 +118,23 @@ fn blocked_waker_leaves_worker_reachable(start: backends::Start, waiters: usize)
     joined.recv_timeout(LIMIT).expect("shutdown lost a worker");
 }
 
-#[test]
-fn a_waiter_callback_cannot_consume_the_wakeup_of_its_worker() {
+fn every(starts: &[backends::Start]) {
     let waiters = if cfg!(miri) { 8 } else { 2000 };
     // Each round loses the race only with some probability. The Loom model of
     // the atomic worker covers the interleaving itself.
-    for start in backends::ALL.iter().chain(backends::ALL) {
+    for start in starts.iter().chain(starts) {
         blocked_waker_leaves_worker_reachable(*start, waiters);
     }
+}
+
+#[test]
+fn a_waiter_callback_cannot_consume_the_wakeup_of_its_worker() {
+    every(backends::ALL);
+}
+
+// These workers sleep in a kernel queue, which Miri does not support.
+#[cfg_attr(miri, ignore)]
+#[test]
+fn a_waiter_callback_cannot_consume_the_wakeup_of_a_polling_worker() {
+    every(backends::POLLING);
 }
