@@ -637,3 +637,19 @@ fn time_spent_by_the_handler_is_not_charged_to_the_client() {
     result.unwrap();
     assert_eq!(text, ok("ok"));
 }
+
+#[test]
+fn the_default_configuration_rejects_a_trickled_body() {
+    let mut config = ServerConfig::default();
+    // Keep the default rate and shorten only the wait for this test.
+    let rate = config.min_body_rate.as_mut().expect("a rate by default");
+    rate.grace = Duration::from_millis(100);
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 200\r\n\r\n";
+    let script = Script::new([
+        Step::Data(head.into()),
+        Step::Drip(Duration::from_millis(10), vec![b'x'; 200]),
+    ]);
+    let (text, result) = run(script, config, echo);
+    assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+    assert!(matches!(result, Err(Error::Timeout(_))));
+}

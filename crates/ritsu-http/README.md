@@ -64,10 +64,23 @@ connection. Requests on one connection are handled strictly in order.
 | CONNECT | 501, then close |
 
 Timeouts cover the wait for a request, the whole head, each body read and
-each write. `body_total_timeout` and `min_body_rate` additionally bound a body
-that arrives slowly but steadily. Both count only time spent waiting for the
-client and are off by default. Set at least one on a server exposed to
-untrusted clients.
+each write. In addition, a request body must average 240 bytes per second after
+30 seconds of waiting. Only time spent waiting for the client counts.
+
+### Facing untrusted clients
+
+The defaults are meant for this case, so there is no separate preset. Set
+`min_body_rate` to `None` for interactive request bodies that pause, and
+`body_total_timeout` if all legitimate bodies are small. The following remain
+the responsibility of the application:
+
+- Pass a limit that fits the route to `read_to_end`, or count streamed bytes
+- Bound the time of a handler. The timeouts here only cover waiting for the
+  client
+- Limit connections and requests per client address. `max_connections` is shared
+  by all clients, so one address can use it up
+- Expect slow readers. `write_timeout` restarts with every accepted byte, so a
+  client that reads very slowly can hold a connection
 
 ## Upgrades
 

@@ -23,6 +23,11 @@ use std::{
 
 /// Limits for one server connection. Durations too long to represent as a
 /// deadline never expire.
+///
+/// The defaults suit a server that faces untrusted clients. No wait for a
+/// client is unlimited, and a request body cannot arrive arbitrarily slowly.
+/// A service whose clients pause inside a body must relax
+/// [min_body_rate](Self::min_body_rate).
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Parser limits.
@@ -35,11 +40,13 @@ pub struct ServerConfig {
     pub body_timeout: Duration,
     /// Longest total time spent waiting for one request body. Time between
     /// reads belongs to the handler and does not count. The default sets no
-    /// limit.
+    /// limit, because the right one depends on the size of legitimate bodies.
+    /// The minimum rate already bounds any body of limited size.
     pub body_total_timeout: Duration,
     /// Slowest acceptable request body, against clients that send just
-    /// enough to avoid the other timeouts. None by default. Do not set it
-    /// for bodies that legitimately pause, such as interactive streams.
+    /// enough to avoid the other timeouts. The default is
+    /// [BodyRate::default]. Use None for bodies that legitimately pause, such
+    /// as interactive streams.
     pub min_body_rate: Option<BodyRate>,
     /// Longest wait for each partial write to make progress.
     pub write_timeout: Duration,
@@ -59,6 +66,16 @@ pub struct BodyRate {
     /// Waiting time allowed in addition, for round trips and slow starts.
     pub grace: Duration,
 }
+/// 240 bytes per second after a grace period of 30 seconds. Even a poor
+/// mobile connection is much faster.
+impl Default for BodyRate {
+    fn default() -> Self {
+        Self {
+            bytes_per_second: 240,
+            grace: Duration::from_secs(30),
+        }
+    }
+}
 impl BodyRate {
     fn allowance(self, received: u64) -> Duration {
         let seconds = received as f64 / self.bytes_per_second as f64;
@@ -76,7 +93,7 @@ impl Default for ServerConfig {
             header_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(30),
             body_total_timeout: Duration::MAX,
-            min_body_rate: None,
+            min_body_rate: Some(BodyRate::default()),
             write_timeout: Duration::from_secs(30),
             max_drain_bytes: 64 * 1024,
             drain_timeout: Duration::from_secs(1),
