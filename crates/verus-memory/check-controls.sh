@@ -108,3 +108,15 @@ if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function extra
     exit 1
 fi
 echo 'Negative control passed: every released slot must be empty.'
+
+# A producer cannot publish a credit whose staged pointer is absent.
+cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
+sed -i 's/let empty=q.cells\[id as usize\].swap(Tracked(\&mut cell),p);/let empty=q.cells[id as usize].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/' "$tmp/proofs/index_overlap.rs"
+"$verus" crates/verus-memory/proofs/index_overlap.rs
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'bound(q,r,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a staged slot requires its owned pointer.'

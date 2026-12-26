@@ -381,3 +381,23 @@ mutation exposes a stale retirement. With the weak-memory verifier from
 Expect the destination's post-retirement visibility assertion to fail.
 The checks assume valid per-location histories and program-order edges.
 Establishing those premises for every Rust execution remains open.
+
+### Interleaving ownership at atomic cuts
+
+[Split-step SC contracts](../crates/verus-memory/proofs/index_overlap.rs)
+let the caller suspend between reservation, pointer storage, publication,
+claim, pointer clearing and mask release. A vstd authoritative map records
+all slot phases. The pool holds rights to free or published slots. Each
+other slot has an exclusive permission that follows its producer or
+consumer. The disjointness proof prevents two outstanding permissions for
+one ID. Initialization, claim and release each check that permission
+against the current map. A stale publication CAS returns the initialized
+permission for retry. A close rejection gives the producer the same claim
+needed to clear and retire any other slot.
+
+The proof allows arbitrary valid intervening steps between atomic cuts.
+The close bit is monotone. Once every private right returns to the pool,
+the quiescent FIFO drain theorem applies. The shared invariant must still
+be opened and closed around each atomic cut by the caller. These contracts
+leave Rust thread scheduling, eventual return of all private rights,
+compiler lowering of atomics and iRC11 composition open.
