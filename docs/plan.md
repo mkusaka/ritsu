@@ -144,7 +144,6 @@ filter deletion hook lets its precondition state the removal order.
 | --- | --- |
 | Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
 | Poll-based readiness, split halves, socket options, ecosystem adapters | crates/ritsu/src/io.rs, src/io, crates/ritsu-compat |
-| Signals, child processes, standard streams | crates/ritsu/src/signal.rs, process.rs, stdio.rs |
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
 | HTTP/1.1 and TLS | crates/ritsu-http, crates/ritsu-tls |
 | WebSocket | crates/ritsu-ws |
