@@ -111,3 +111,4 @@ if "$verus" "$tmp/clock/proofs/deadline.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a timer taking precedence over a ready value'
 "$verus" "${tla_args[@]}" "$root/temporal/join_set.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/stall.rs"

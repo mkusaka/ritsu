@@ -296,3 +296,25 @@ fn stalled_wait_does_not_retire_consumed_storage() {
         assert!(slot.lock().unwrap().is_none());
     });
 }
+
+partition_steps!(items);
+
+#[test]
+fn snapshot_never_counts_a_drained_slot_twice() {
+    use loom::sync::Mutex;
+    loom::model(|| {
+        // One withdrawn tail, one observed CQE and a final missing CQE.
+        let state = Arc::new(Mutex::new((1usize, 0usize)));
+        let owner = state.clone();
+        let reaper = thread::spawn(move || *owner.lock().unwrap() = (0, 1));
+        let snapshot = || {
+            let (pending, drained) = *state.lock().unwrap();
+            partition(3, 2, pending, drained)
+        };
+        let done = Some((1, 1, 1));
+        let observed = snapshot();
+        assert!(observed.is_none() || observed == done);
+        reaper.join().unwrap();
+        assert_eq!(snapshot(), done);
+    });
+}

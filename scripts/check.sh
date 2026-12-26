@@ -42,7 +42,7 @@ case "${1:-all}" in
   uring)
     python3 scripts/test-soak-report.py
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
-    RITSU_REQUIRE_DIRECT=1 RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
+    RITSU_REQUIRE_DIRECT=1 RITSU_REQUIRE_URING=1 cargo +stable nextest run --success-output immediate --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
     cargo +stable test --locked -p ritsu --example soak
     cargo +stable build --locked -p ritsu --features uring --example soak
     RITSU_TICKET_STEALING=1 RITSU_SOAK_SECONDS=160 RITSU_REQUIRE_URING=1 timeout 250s target/debug/examples/soak

@@ -133,3 +133,15 @@ use the shared Rust FIFO, join slot and receipt operations. Generation
 uniqueness, lock serialization, callback execution and preservation of
 the set across polls remain assumptions. The physical result permission
 is checked separately by `completed_member` in the included queue proof.
+
+### Completion wait progress
+
+[Bounded ring waits](../crates/verus-async/temporal/stall.rs) project a
+nonempty batch onto (active − 1) × limit + remaining nanoseconds. Expiry
+and a completed batch map to zero. Successful scans may renew the whole
+budget only after reducing the active count. Equal clock samples may
+stutter. Weak fairness of a decreasing step while positive assumes that
+the owner runs, kernel calls return and the clock advances on retries.
+The terminal self-loop makes zero absorbing. This proves exit to
+completion or recovery under those assumptions. The separate retirement
+theorem needs an actual witness for each outstanding slot.

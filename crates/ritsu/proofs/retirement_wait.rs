@@ -95,3 +95,21 @@ macro_rules! checked_count {
     };
 }
 count_steps!(checked_count);
+
+macro_rules! checked_partition {
+    (fn partition($b:ident:usize,$c:ident:usize,$p:ident:usize,$d:ident:usize)->Option<(usize,usize,usize)> $body:block) => {
+        verus! {
+            fn partition($b:usize,$c:usize,$p:usize,$d:usize)->(out:Option<(usize,usize,usize)>)
+                ensures
+                    out.is_some() <==> ($p==0 && $c<=$b && $d<=$c),
+                    out.is_some() ==> {
+                        let (tail,cq,drain)=out.unwrap();
+                        &&& tail+cq+drain==$b
+                        &&& cq+drain==$c
+                        &&& drain==$d
+                    },
+            $body
+        }
+    };
+}
+partition_steps!(checked_partition);

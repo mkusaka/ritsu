@@ -327,3 +327,20 @@ The clock, EXT_ARG implementation and Linux completion contract remain
 external. The strict native fixture consumes a write CQE without
 dispatching it, waits on the empty CQ, then checks actual recovery,
 pool identity and a later write that must survive without replay.
+
+### Recovery diagnostics
+
+`RecoveryStatus::retirement()` returns a partition only after all slots
+have left the driver. Unsubmitted entries were withdrawn. Data CQEs
+include completions observed before the failure. The remaining count
+covers payloads returned by a confirmed drain without a matching data
+CQE, which may have been delayed or lost. A marker never supplies an
+operation result. The new public status field affects struct literals.
+
+The shared partition calculation verifies conservation and rejects
+nonterminal reports. The CQE classification assumes the sole owner
+uses only the documented release paths. The kernel is outside Verus.
+The strict native job measures 32 complete injected failures across
+four lanes. Timings include ring setup, the deliberately lost write
+completion, stall detection, cancellation, reaping, reacquisition and
+the no-replay check. They are not isolated kernel latency measurements.

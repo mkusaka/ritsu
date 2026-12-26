@@ -161,3 +161,12 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected releasing the serial permit before the descriptor reference'
+
+sed 's/consumed-drained,drained/consumed,drained/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
+if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'partition_steps!(checked_partition)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected double counting drained flights as data completions'

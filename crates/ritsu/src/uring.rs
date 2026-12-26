@@ -18,6 +18,7 @@ macro_rules! report_item {
     };
 }
 report_steps!(report_item);
+partition_steps!(report_item);
 mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
@@ -233,6 +234,35 @@ pub struct RecoveryStatus {
     pub unresolved: usize,
     pub deferred: bool,
     pub drain_armed: bool,
+    /// Payloads retired by a successful drain without a matching data CQE.
+    /// A delayed CQE cannot be distinguished from a lost one.
+    pub retired_by_drain: usize,
+}
+
+/// Mutually exclusive retirement witnesses for one frozen batch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Retirement {
+    pub unsubmitted: usize,
+    /// Includes data completions observed before the failure.
+    pub completed_by_cqe: usize,
+    pub retired_by_drain: usize,
+}
+
+impl RecoveryStatus {
+    /// Return the final classification only after ownership has settled.
+    pub fn retirement(&self) -> Option<Retirement> {
+        let (unsubmitted, completed_by_cqe, retired_by_drain) = partition(
+            self.batch,
+            self.consumed,
+            self.unresolved,
+            self.retired_by_drain,
+        )?;
+        Some(Retirement {
+            unsubmitted,
+            completed_by_cqe,
+            retired_by_drain,
+        })
+    }
 }
 
 impl Recovery {
@@ -468,7 +498,9 @@ mod monitor_tests {
             unresolved: 2,
             deferred: true,
             drain_armed: false,
+            retired_by_drain: 0,
         };
+        assert_eq!(initial.retirement(), None);
         monitor.report(initial);
         let mut wait = std::pin::pin!(monitor.wait_for_retirement());
         assert!(wait.as_mut().poll(&mut cx).is_pending());

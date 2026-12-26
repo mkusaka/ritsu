@@ -925,3 +925,8 @@ against smol. The transfer progress check verified 21 items.
 The fourth [two-hour native run](soak.md#pooled-ticket-stealing-run)
 passed on 4a52a898. The endurance validator now rejects absent, duplicate
 and mismatched stall records when the workflow requires bounded waits.
+
+Added terminal retirement accounting and a concurrent native stall
+fixture. The retirement proof verified 25 items. Local Miri passed 11
+portable cases including a mixed CQE and drain with a panicking waiter.
+Actual concurrent drain timings require the strict Linux job.

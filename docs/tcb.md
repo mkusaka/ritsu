@@ -12,7 +12,7 @@ logic or generated code. Inspect safety comments on every change.
 | [Inline reply](../crates/ritsu/src/runtime/reply/inline.rs) | The future stays at a stable address from first pin through destruction. Only a successful poll owner can touch it. | [E2E](e2e.md) covers lifecycle and terminal rights. Pin projection, Arc layout and the raw pointer conversion need review. |
 | [Strong](../crates/verus-memory/src/strong.rs) | Every dereference holds a live credit. Only the last release reconstructs the box. Send and Sync require both bounds. | [Memory](memory.md) checks release visibility. The allocator, raw reconstruction and correspondence to all concurrent clones are trusted. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | A unique successful exchange receives the original box pointer, with matching type, layout and provenance. | [Storage](storage.md) includes packed CAS and ownership checks. The pointer cast, physical placement and concurrent histories still require review. |
-| [AtomicSlot](atomic-slot.md) | Only the successful BUSY claimant replaces the cell. No references escape. Publication precedes another claim. | SC ghost rights, exact transfer, Loom and Miri cover different aspects. The mapping from PCell to UnsafeCell and raw replacement remains trusted. A suspended claimant can delay progress. |
+| [AtomicSlot](atomic-slot.md) | Only the successful BUSY claimant replaces the cell. No references escape. Publication precedes another claim. | SC ghost rights, iRC11 handoff histories, exact transfer, Loom and Miri cover different aspects. The mapping from PCell to UnsafeCell and raw replacement remains trusted. A suspended claimant can delay progress. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
 ## External assumptions
@@ -44,3 +44,10 @@ logic or generated code. Inspect safety comments on every change.
   generation checks do not establish kernel event delivery.
 - Cursor checks interpret explicit file and permit drops using linear
   permissions. Actual destructor behavior, unwind and syscalls are trusted.
+- Linux registration uses F_GETFL and F_SETFL. The caller must exclude
+  concurrent flag changes through descriptor aliases. Idle shutdown relies
+  on the registry lock excluding new references, the live worker retaining
+  its Arc and a reserved epoll token waking the thread via eventfd.
+- Ring timeouts depend on monotonic samples and kernel EXT_ARG support.
+  Expiry grants no right to access memory. Terminal counters classify
+  already retired slots and are never an input to ownership transfer.

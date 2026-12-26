@@ -200,7 +200,14 @@ fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
 }
 
 impl Recovery {
-    fn record(&self, batch: &[Option<Flight>], consumed: usize, deferred: bool, drain_armed: bool) {
+    fn record(
+        &self,
+        batch: &[Option<Flight>],
+        consumed: usize,
+        deferred: bool,
+        drain_armed: bool,
+        retired_by_drain: usize,
+    ) {
         let unresolved = outstanding(batch);
         self.report(RecoveryStatus {
             batch: batch.len(),
@@ -208,6 +215,7 @@ impl Recovery {
             unresolved,
             deferred,
             drain_armed,
+            retired_by_drain,
         });
     }
 }
@@ -222,7 +230,7 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, rec
     } else {
         0
     };
-    recovery.record(&batch, consumed, false, false);
+    recovery.record(&batch, consumed, false, false, 0);
     drain_visible(&mut ring, &mut batch, consumed);
     if pending_prefix(&batch, consumed) {
         // Linux 6.0+. Unsupported, timed out and successful cancellation
@@ -244,7 +252,7 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, rec
     // No data SQE can be entered from here. The unsubmitted suffix is safe
     // to return, even if the consumed prefix needs a late CQE.
     release_tail(&mut batch, consumed);
-    recovery.record(&batch, consumed, false, false);
+    recovery.record(&batch, consumed, false, false, 0);
     if !pending_prefix(&batch, consumed) {
         return;
     }
@@ -286,7 +294,12 @@ fn submit_marker(
     marker_state(state, ring.submission().len())
 }
 
-fn reap_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize, armed: bool) {
+fn reap_visible(
+    ring: &mut IoUring,
+    batch: &mut [Option<Flight>],
+    consumed: usize,
+    armed: bool,
+) -> usize {
     let mut confirmed = false;
     for cqe in ring.completion() {
         if witnessed(armed, cqe.user_data(), cqe.result()) {
@@ -295,13 +308,14 @@ fn reap_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usiz
             let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
         }
     }
-    retire_drained(&mut batch[..consumed], confirmed);
+    retire_drained(&mut batch[..consumed], confirmed)
 }
 
-fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) {
+fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
     if !confirmed {
-        return;
+        return 0;
     }
+    let retired = outstanding(prefix);
     for slot in prefix {
         if let Some(flight) = after_drain(slot, confirmed) {
             // No result is inferred. Only the reaper, after disconnection,
@@ -309,6 +323,7 @@ fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) {
             isolate(|| drop(ManuallyDrop::into_inner(flight.data)));
         }
     }
+    retired
 }
 
 fn defer(
@@ -317,7 +332,7 @@ fn defer(
     consumed: usize,
     recovery: Recovery,
 ) -> io::Result<thread::JoinHandle<()>> {
-    recovery.record(&batch, consumed, true, false);
+    recovery.record(&batch, consumed, true, false, 0);
     // Disconnect observers now, before moving the ring to the reaper.
     // Closing a reply cannot release the allocation or descriptor.
     for entry in batch.iter_mut().flatten() {
@@ -330,24 +345,30 @@ fn defer(
         move || {
             drain_visible(&mut ring, &mut batch, consumed);
             if !pending_prefix(&batch, consumed) {
-                recovery.record(&batch, consumed, true, false);
+                recovery.record(&batch, consumed, true, false, 0);
                 return;
             }
             let mut marker = queue_marker(&mut ring, batch.len(), consumed);
             marker = submit_marker(&mut ring, marker, |r| r.submit());
-            recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed));
+            recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed), 0);
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
                 if matches!(marker, Marker::Queued) {
                     marker = submit_marker(&mut ring, marker, |r| r.submit());
                 }
-                reap_visible(
+                let retired = reap_visible(
                     &mut ring,
                     &mut batch,
                     consumed,
                     matches!(marker, Marker::Armed),
                 );
-                recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed));
+                recovery.record(
+                    &batch,
+                    consumed,
+                    true,
+                    matches!(marker, Marker::Armed),
+                    retired,
+                );
             }
         },
         |work| {
@@ -496,10 +517,12 @@ mod tests {
                     .as_mut()
                     .poll(&mut Context::from_waker(&waker))
                     .is_pending());
-                retire_drained(&mut batch, false);
+                assert_eq!(retire_drained(&mut batch, false), 0);
                 assert_eq!(pool.available(), 0);
                 if marker {
-                    retire_drained(&mut batch, true);
+                    complete(&mut batch, 0, 0).unwrap();
+                    assert_eq!(retire_drained(&mut batch, true), 1);
+                    assert_eq!(retire_drained(&mut batch, true), 0);
                 } else {
                     complete(&mut batch, 0, 0).unwrap();
                     complete(&mut batch, 1, 0).unwrap();
@@ -658,6 +681,14 @@ mod tests {
             assert_eq!(status.consumed, submitted as usize);
             assert_eq!(status.unresolved, 0);
             assert!(!status.deferred);
+            assert_eq!(
+                status.retirement(),
+                Some(Retirement {
+                    unsubmitted: 2 - status.consumed,
+                    completed_by_cqe: status.consumed,
+                    retired_by_drain: 0
+                })
+            );
             let owner = LocalExecutor::new();
             let mut actual = [0u8; 2];
             file.read_exact_at(&mut actual, 0)?;
@@ -757,6 +788,44 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn native_stalled_completion_enters_recovery() -> io::Result<()> {
+        stalled_write(0)
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_concurrent_stall_latency() -> io::Result<()> {
+        if std::env::var_os("RITSU_REQUIRE_URING").is_none() {
+            return Ok(());
+        }
+        let workers: Vec<_> = (1..=4)
+            .map(|lane| {
+                thread::spawn(move || {
+                    let mut samples = Vec::new();
+                    for _ in 0..8 {
+                        let start = std::time::Instant::now();
+                        stalled_write(lane)?;
+                        samples.push(start.elapsed().as_micros());
+                    }
+                    Ok::<_, io::Error>(samples)
+                })
+            })
+            .collect();
+        let mut times = Vec::new();
+        for worker in workers {
+            times.extend(worker.join().unwrap()?);
+        }
+        times.sort_unstable();
+        eprintln!(
+            "native_stall lanes=4 samples={} p50_us={} max_us={}",
+            times.len(),
+            times[15],
+            times[31]
+        );
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    fn stalled_write(lane: usize) -> io::Result<()> {
         use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
@@ -772,7 +841,7 @@ mod tests {
         {
             return Ok(());
         }
-        let path = std::env::temp_dir().join(format!("ritsu-stall-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ritsu-stall-{}-{lane}", std::process::id()));
         let file = File::create_new(&path)?;
         std::fs::remove_file(path)?;
         let (handle, rx) = Handle::pair(1);
@@ -810,6 +879,14 @@ mod tests {
             .unwrap();
         assert_eq!((final_state.consumed, final_state.unresolved), (1, 0));
         assert!(final_state.deferred && final_state.drain_armed);
+        assert_eq!(
+            final_state.retirement(),
+            Some(Retirement {
+                unsubmitted: 0,
+                completed_by_cqe: 0,
+                retired_by_drain: 1
+            })
+        );
         let returned = pool.try_acquire().unwrap();
         assert_eq!(returned.as_ptr(), address);
         let mut image = [0; 4];

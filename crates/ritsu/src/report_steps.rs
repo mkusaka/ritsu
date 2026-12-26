@@ -26,3 +26,15 @@ macro_rules! count_steps {
         }
     };
 }
+
+// Only terminal snapshots partition the entire frozen batch.
+macro_rules! partition_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn partition(batch:usize,consumed:usize,pending:usize,drained:usize)->Option<(usize,usize,usize)> {
+                if pending!=0 || consumed>batch || drained>consumed {None}
+                else {Some((batch-consumed,consumed-drained,drained))}
+            }
+        }
+    };
+}
