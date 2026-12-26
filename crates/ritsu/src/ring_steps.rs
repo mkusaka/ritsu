@@ -121,3 +121,19 @@ macro_rules! stage_steps {
         }
     };
 }
+
+// Keep the descriptor and the non-Copy loan paired through the entire
+// kernel-visible interval. Only terminal or unsubmitted flights thaw.
+#[allow(unused_macros)]
+macro_rules! flight_pair {
+    ($emit:ident) => {
+        $emit! {
+            fn hold_pair<F,B>(file:F,buffer:B)->ManuallyDrop<(F,B)> {
+                ManuallyDrop::new((file,buffer))
+            }
+            fn thaw_pair<F,B>(data:ManuallyDrop<(F,B)>)->(F,B) {
+                ManuallyDrop::into_inner(data)
+            }
+        }
+    };
+}

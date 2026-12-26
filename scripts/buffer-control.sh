@@ -172,3 +172,21 @@ for change in 's/None => Some(task)/None => None/' 's/{ None } else/{ Some(0) } 
     fi
     echo "Rejected Hyper registry mutation $change"
 done
+
+model=crates/ritsu/proofs/flight_descriptor.rs
+if "$verus" "$model" --cfg swap_pair_control --verify-root --verify-function reordered_close >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'release_descriptor(fd,y,second_right)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected consuming a peer descriptor permission after reversed CQ order.'
+
+model=crates/ritsu/proofs/native_subscription.rs
+if "$verus" "$model" --cfg lost_batch_control --verify-root --verify-function history >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+   ! grep -Fq 'captured==Some(latest)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing the current listener when detaching a notification batch.'

@@ -191,7 +191,7 @@ a possible post-I/O image and an upper bound on the modified prefix.
 The proof preserves the suffix under this premise. Even after a missing
 CQE, it cannot infer a successful read count. The proof does not derive
 that premise from Linux. It models one allocation with vstd and the shared
-decision functions. The actual Vec layout, ManuallyDrop, system calls,
+decision functions. The actual Vec layout, system calls,
 Rust atomics under weak memory and reaper progress are still trusted.
 
 ### Monitoring retirement after failure
@@ -840,9 +840,12 @@ suffix, exact data CQE or confirmed drain allows extraction, descriptor
 release and cleared storage return. A mutation that retires unresolved
 pairs is rejected. The production drain now calls the same descriptor
 release helper used by normal completion. The proof models File::drop
-with a linear permission and the owner with typed memory. ManuallyDrop
-extraction, actual OS descriptors and delivery of valid kernel events
-remain trusted.
+with a linear permission and the owner with typed memory. Both ordinary completion and drain share the verified
+ManuallyDrop constructor and extraction with this client. A reversed
+completion control fails if a peer descriptor permission is consumed.
+The proof uses the vstd view of ManuallyDrop. Calling extraction only
+at the intended sites, actual OS descriptors and delivery of valid
+kernel events remain trusted.
 
 ### Limiting replacement rings
 

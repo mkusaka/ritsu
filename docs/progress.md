@@ -1979,3 +1979,24 @@ cross-platform checks are separate gates.
   cases exposed stale observers on a budget-deferred re-poll. Exact seed
   replays passed after refreshing those observers. Longer stress testing
   continues before integration.
+
+### Batch ownership and readiness histories
+
+- The [paired 30-minute run](soak.md#paired-recovery-after-the-marker-enter-check)
+  passed both native preflights and checked 52,164 six-lane requests
+  plus 17,388 pressure recoveries. The interrupted backup run is separate.
+- Shared ManuallyDrop construction and extraction with the paired loan
+  proof (127 results). Swapping two descriptor permissions failed. All
+  14 owner tests passed strict Miri with Tree Borrows and file access.
+  Mutable dereference during SQ preparation remains outside this proof.
+- Checked all finite serializations of the default event operations
+  around a selected registration, including late cancellation after
+  detach (29 results). The lost-batch mutation fails.
+- The immutable pre-HTTP G90 proof pass completed 173 roots. Rechecked
+  this batch with 878 stable, 764 Ohm and 220 Loom tests. The Hyper
+  reuse test now waits for sender readiness and passed 100 consecutive
+  runs. The TLS integration then passed 67 all-feature stable and 57
+  Ohm tests plus Clippy, with ten direct coverage gaps recorded.
+- The extended cooperative prototype passed all 61 enabled stress cases
+  at eight seconds per model. Its integration and further combinator
+  changes await the parallel branch landing described in the plan.

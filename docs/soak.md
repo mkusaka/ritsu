@@ -422,3 +422,29 @@ Each revision varies by about a factor of two under concurrent build
 load. The pairwise direction changes. This host cannot resolve a
 regression or establish parity. Repeat on an isolated runner before
 drawing a throughput conclusion.
+
+## Paired recovery after the marker enter check
+
+The [Linux run](https://github.com/mkusaka/ritsu/actions/runs/52015673549/job/160828035678)
+passed both native preflights. An unentered tail did not replay its
+writes, and a missing data completion released its loan after a drain.
+The timed runs then used real rings and descriptor limits, with injected
+loss and delay. The report below was regenerated from the five terminal
+records with fault-report.py in paired mode. It predates the interrupted
+backup-enter fixture. Endpoint counts do not bound transient resource
+use or prove reclamation if all terminal witnesses are lost.
+
+### 8,694 six-lane waves over 1,800,127 ms
+
+P50 / p95 / p99 / max in ms were 207 / 207 / 207 / 214. 0 waves reached the ten-second bin.
+
+| Path | Requests | Reaper max (ms) | Spawn denied max (ms) |
+| --- | ---: | ---: | ---: |
+| Data and first drain missing | 34,776 | 212 | 213 |
+| Data delayed until first scan | 17,388 | 108 | 108 |
+
+FDs 6 to 6. Threads 2 to 2.
+
+### Descriptor exhaustion during the six-lane workload
+
+8,694 pairs of delayed and double-loss writes. 17,388 recoveries in 1,800,124 ms, maximum 212 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.

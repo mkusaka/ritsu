@@ -78,6 +78,8 @@ fn http1_client_and_server_over_loopback() {
                         .header(header::HOST, "localhost")
                         .body(Full::new(body.clone()))
                         .unwrap();
+                    // The driver may still be finishing the preceding response.
+                    sender.ready().await.unwrap();
                     let response = sender.send_request(request).await.unwrap();
                     assert!(response.status().is_success());
                     let received = response.into_body().collect().await.unwrap().to_bytes();

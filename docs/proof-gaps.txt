@@ -10,6 +10,16 @@ direct  crates/ritsu-stress/src/harness.rs new
 direct  crates/ritsu-stress/src/harness.rs note
 direct  crates/ritsu-stress/src/ledger.rs token
 direct  crates/ritsu-stress/src/probe.rs wake
+direct  crates/ritsu-tls/src/stream.rs handshake
+direct  crates/ritsu-tls/src/stream.rs poll_records
+direct  crates/ritsu-tls/src/stream.rs process
+direct  crates/ritsu-tls/src/stream.rs read
+direct  crates/ritsu-tls/src/transport.rs drop
+direct  crates/ritsu-tls/src/transport.rs drop
+direct  crates/ritsu-tls/src/transport.rs poll
+direct  crates/ritsu-tls/src/transport.rs wanted
+direct  crates/ritsu-tls/src/wire.rs finish
+direct  crates/ritsu-tls/src/wire.rs register
 direct  crates/ritsu/src/channel.rs try_recv
 direct  crates/ritsu/src/channel.rs try_send
 direct  crates/ritsu/src/channel_hint.rs publish

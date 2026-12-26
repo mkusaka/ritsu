@@ -64,3 +64,22 @@
 - Decide whether to retire the former macOS poll driver. It is now a test
   fixture for poll_owner, poll_failure and their Loom client. Then share the
   retry loop that the epoll and kqueue drivers currently duplicate.
+
+## Concurrent integration checks
+
+- On a budget-deferred re-poll, refresh or retire a previous observer
+  before yielding to the new one. Replays on a candidate that skipped
+  this step exposed stale wakes in nine seeded models. Examples include
+  actor_replies (4573217210587323162, 126 steps) and oneshot_model
+  (14333917862663711414, 34 steps). Refund only the reservation of a
+  pending attempt so a prefix of blocked children cannot starve a ready
+  sibling. Preserve any charge incurred by a reentrant callback.
+- Keep separate panic boundaries for dropping the final Shared waiter's
+  registered callback, its pending future and an unclaimed cached value.
+  Two failing destructors in the same unwind can abort the process.
+  Recheck this after the pending combinator integration.
+- AtomicWaker's Observer adapter currently calls wake directly on
+  publication and abandonment. Both can propagate a hostile callback
+  despite the Observer return contract. Two isolated regressions fail.
+  Dispatch the extracted observer through the existing guarded helper
+  and keep direct user calls to AtomicWaker::wake unchanged.

@@ -7,6 +7,7 @@ use std::{mem::ManuallyDrop, os::fd::AsRawFd};
 include!("../ring_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
+flight_pair!(rust_items);
 recovery_steps!(rust_items);
 fence_steps!(rust_items);
 include!("../drain_steps.rs");
@@ -65,7 +66,7 @@ impl Request {
             Transfer::Write(buffer) => (buffer, true),
         };
         Some(Flight {
-            data: ManuallyDrop::new((file, buffer)),
+            data: hold_pair(file, buffer),
             reply: Some(reply),
             offset,
             write,
@@ -100,7 +101,7 @@ impl Flight {
             .map_err(|_| io::Error::other("ring capacity invariant"))
     }
     fn finish(self, result: io::Result<usize>) {
-        let (file, buffer) = ManuallyDrop::into_inner(self.data);
+        let (file, buffer) = thaw_pair(self.data);
         let buffer = crate::fs::release_descriptor(file, buffer);
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         if let Some(reply) = self.reply {
@@ -375,7 +376,7 @@ fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
     // Only the disconnected reaper can dispose of a flight without a result.
     retire_prefix(prefix, confirmed, |flight| {
         isolate(|| {
-            let (file, buffer) = ManuallyDrop::into_inner(flight.data);
+            let (file, buffer) = thaw_pair(flight.data);
             drop(crate::fs::release_descriptor(file, buffer));
         });
     })
@@ -958,7 +959,7 @@ mod tests {
             assert!(after_drain(&mut batch[0], false).is_none());
             if marker {
                 let flight = after_drain(&mut batch[0], true).unwrap();
-                drop(ManuallyDrop::into_inner(flight.data));
+                drop(thaw_pair(flight.data));
             } else {
                 complete(&mut batch, 0, -5).unwrap();
             }

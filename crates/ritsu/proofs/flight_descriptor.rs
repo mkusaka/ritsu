@@ -24,18 +24,33 @@ macro_rules! descriptor_check {
 }
 position_steps!(descriptor_check);
 
+use std::mem::ManuallyDrop;
+macro_rules! checked_pair {
+    (fn hold_pair<F,B>($f:ident:F,$b:ident:B)->ManuallyDrop<(F,B)> $hold:block
+     fn thaw_pair<F,B>($d:ident:ManuallyDrop<(F,B)>)->(F,B) $thaw:block) => {
+        verus! {
+            fn hold_pair<F,B>($f:F,$b:B)->(out:ManuallyDrop<(F,B)>)
+                ensures out@==($f,$b),
+            $hold
+            fn thaw_pair<F,B>($d:ManuallyDrop<(F,B)>)->(out:(F,B))
+                ensures out==$d@,
+            $thaw
+        }
+    };
+}
+flight_pair!(checked_pair);
+
 verus! {
 struct Paired<F,T> {
-    file:PPtr<F>,
+    data:ManuallyDrop<(PPtr<F>,Loan<T>)>,
     right:Tracked<DescriptorRight<F>>,
-    loan:Loan<T>,
 }
 
 spec fn intact<F,T>(pair:Paired<F,T>,file:F,loan:Loan<T>)->bool {
-    &&& pair.right@.pptr()==pair.file
+    &&& pair.right@.pptr()==pair.data@.0
     &&& pair.right@.is_init()
     &&& pair.right@.value()==file
-    &&& pair.loan==loan
+    &&& pair.data@.1==loan
 }
 
 fn retire<F,T,W>(file:F,b:Loan<T>,n:usize,pending:usize,id:u64,
@@ -59,7 +74,7 @@ fn retire<F,T,W>(file:F,b:Loan<T>,n:usize,pending:usize,id:u64,
         },
 {
     let (fd,right)=PPtr::new(file);
-    let pair=Paired{file:fd,right,loan:b};
+    let pair=Paired{data:hold_pair(fd,b),right};
     let ghost value=pair;
     let mut slot=Some(freeze(pair));
     let released=match withdraw(&mut slot,data_index(id),consumed_prefix(n,pending)) {
@@ -70,8 +85,27 @@ fn retire<F,T,W>(file:F,b:Loan<T>,n:usize,pending:usize,id:u64,
         },
     };
     let back=release_payload(released,Ghost(value));
-    let (closed,loan)=release_descriptor(back.file,back.loan,back.right);
+    let (descriptor,buffer)=thaw_pair(back.data);
+    let (closed,loan)=release_descriptor(descriptor,buffer,back.right);
     let grant=cache::return_buffer(storage,loan.data,q,free,Ghost(s));
     Ok((closed,loan.owner,grant))
+}
+}
+
+// Distinct descriptor permissions cannot be exchanged even when the
+// two payloads and both descriptor values happen to be identical.
+verus! {
+fn reordered_close<F,B>(one:F,two:F,a:B,b:B)->(out:((F,B),(F,B)))
+    ensures out==((two,b),(one,a)),
+{
+    let (first,first_right)=PPtr::new(one);
+    let (second,second_right)=PPtr::new(two);
+    let left=hold_pair(first,a);
+    let right=hold_pair(second,b);
+    let (earlier,later)=if cfg!(swap_pair_control) {(left,right)} else {(right,left)};
+    let (fd,y)=thaw_pair(earlier);
+    let closed=release_descriptor(fd,y,second_right);
+    let (fd,x)=thaw_pair(later);
+    (closed,release_descriptor(fd,x,first_right))
 }
 }

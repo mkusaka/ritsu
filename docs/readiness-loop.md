@@ -40,3 +40,20 @@ link arbitrary concurrent queue histories to each individual syscall.
 The optional inline-readiness implementation, actual callback delivery,
 checkpoint scheduling, cancellation during suspension and mutex
 acquisition remain outside this projection.
+
+## Concurrent event histories
+
+The history client in native_subscription.rs starts from any valid head
+and overflow map with enough remaining ticket space. After reserving
+one listener it checks every finite serialization of enroll, poll,
+cancel, notify-one and notify-all. The selected ticket either remains
+active with the latest callback or its first removal captures exactly
+that callback. A stale poll after removal cannot affect a new occupant.
+The notification batch is inspected with a destructive lookup in the
+proof. Actual notifier traversal and callback invocation are separate
+obligations. The mutation losing the selected entry at detach violates
+the loop invariant.
+
+The event mutex is assumed to serialize these operations. This argument
+uses the default event queue. It does not model the optional inline
+backend, kernel event delivery, or scheduling after a wake.
