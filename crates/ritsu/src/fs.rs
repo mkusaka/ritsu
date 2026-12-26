@@ -7,13 +7,16 @@ use crate::{
     primitives::Semaphore,
 };
 use std::{
-    fs::{self, File as StdFile, Metadata, OpenOptions},
+    fs::{self, Metadata, OpenOptions},
     future::Future,
     io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod cursor;
+use cursor::Cursor;
 
 include!("fs_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
@@ -98,7 +101,7 @@ impl FileSystem {
         let file = self.run(move || opts.open(path)).await?;
         Ok(File {
             owner: self,
-            file: Arc::new(file),
+            file: Arc::new(Cursor::new(file)),
             serial: Semaphore::new(1),
         })
     }
@@ -185,7 +188,7 @@ pub trait AsyncSeek: Send {
 /// waits for its turn or for room in the queue has no effect.
 pub struct File<'a> {
     owner: &'a FileSystem,
-    file: Arc<StdFile>,
+    file: Arc<Cursor>,
     serial: Semaphore,
 }
 
@@ -212,7 +215,7 @@ impl<B: std::fmt::Debug> std::error::Error for PositionError<B> {
 impl File<'_> {
     async fn run<R: Send + 'static>(
         &self,
-        work: impl FnOnce(&StdFile) -> io::Result<R> + Send + 'static,
+        work: impl FnOnce(&Cursor) -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
         let lease = CursorLease {
             file: self.file.clone(),
@@ -229,20 +232,20 @@ impl File<'_> {
     }
     /// Ask the operating system to write data and metadata to storage.
     pub async fn sync_all(&self) -> io::Result<()> {
-        self.run(StdFile::sync_all).await
+        self.run(|f| f.file().sync_all()).await
     }
     /// Ask the operating system to write data to storage, possibly without all
     /// metadata.
     pub async fn sync_data(&self) -> io::Result<()> {
-        self.run(StdFile::sync_data).await
+        self.run(|f| f.file().sync_data()).await
     }
     /// Query the metadata of the open file.
     pub async fn metadata(&self) -> io::Result<Metadata> {
-        self.run(StdFile::metadata).await
+        self.run(|f| f.file().metadata()).await
     }
     /// Truncate or extend the file to `n` bytes.
     pub async fn set_len(&self, n: u64) -> io::Result<()> {
-        self.run(move |f| f.set_len(n)).await
+        self.run(move |f| f.file().set_len(n)).await
     }
     /// Wait for earlier cursor operations, then drop this handle.
     ///
@@ -333,10 +336,6 @@ impl File<'_> {
     /// Start a read at an absolute offset on a separate [driver](crate::files),
     /// without using the cursor.
     ///
-    /// Windows is an exception. The duplicate shares the cursor there and the
-    /// operation moves it, so do not combine it with cursor operations without
-    /// seeking first, and never run both at the same time.
-    ///
     /// The descriptor is duplicated in this call. An admission failure returns the
     /// buffer.
     pub fn read_at(
@@ -382,7 +381,7 @@ impl File<'_> {
         offset: u64,
         write: bool,
     ) -> Result<Operation<B>, PositionError<B>> {
-        let (file, buffer) = attach(self.file.try_clone(), buffer)
+        let (file, buffer) = attach(self.file.duplicate(), buffer)
             .map_err(|(error, buffer)| PositionError { error, buffer })?;
         let result = driver.submit(file, buffer, offset, write);
         result.map_err(|e| PositionError {
@@ -400,7 +399,7 @@ impl AsyncSeek for File<'_> {
 /// Bytes read at the cursor that their caller has not received. Dropping them
 /// moves the cursor back before the next cursor operation gets its turn.
 struct Unclaimed<P> {
-    file: Arc<StdFile>,
+    file: Arc<Cursor>,
     data: Vec<u8>,
     // Dropped last, after the cursor and the descriptor are settled.
     _turn: P,

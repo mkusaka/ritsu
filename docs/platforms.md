@@ -26,7 +26,7 @@ written. Look at its latest result before relying on that row.
 | `inline-readiness` feature | Tested | Tested | No effect | No effect |
 | Timers | Tested | Tested | Tested | Compiles |
 | `FileSystem` and blocking pools | Tested | Tested | Tested | Compiles |
-| Positional file driver | Tested | Tested | Tested, moves the cursor | Compiles |
+| Positional file driver | Tested | Tested | Tested | Compiles |
 | io_uring, `uring` feature | Tested, needs kernel support | No effect | No effect | No effect |
 | Signals | Feature `signal`, tested in CI | Feature `signal`, tested in CI | Not implemented | Not implemented |
 | Child processes | Feature `process`, tested in CI | Feature `process`, tested in CI | Not implemented | Not implemented |
@@ -49,10 +49,12 @@ on every target.
 
 ## Limits on Windows
 
-- **File cursor.** `File::read_at`, `File::write_at` and their pooled forms
-  move the cursor of the file, because Windows duplicates share it. Do not
-  run them at the same time as cursor operations, and seek before the next
-  one. On Unix the cursor stays in place.
+- **File cursor.** Windows moves the cursor on positional I/O, and duplicates
+  share it. `fs::File` therefore keeps its own cursor there, so positional
+  operations do not disturb sequential ones. Two cases remain. Operations
+  submitted directly to a `files` driver still move the cursor of the
+  `std::fs::File` passed in. After positional I/O on a file opened in append
+  mode, which is unsupported, the tracked cursor can be wrong.
 - **Local sockets.** `UnixStream` and `UnixListener` do not exist, so the
   tests that need them are skipped. They cover cancelled reads, half-close
   with vectored reads and some outcomes of `close_gracefully`.

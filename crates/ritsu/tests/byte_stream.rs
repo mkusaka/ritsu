@@ -1,7 +1,7 @@
 //! The same copier bridges a file cursor to TCP and TCP to a file cursor.
 use ritsu::{
     files::{Backend, Driver, Policy},
-    fs::{AsyncSeek, FileSystem},
+    fs::FileSystem,
     io::{timeout, AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, Stream},
     LocalExecutor,
 };
@@ -46,10 +46,6 @@ fn positioned_input_streams_over_loopback_then_round_trips() -> io::Result<()> {
                 .await?;
             assert_eq!(completion.result?, completion.buffer.len());
             assert_eq!(completion.buffer.as_ptr(), address);
-            if cfg!(windows) {
-                // Positional I/O moves the shared cursor there.
-                source.seek(io::SeekFrom::Start(0)).await?;
-            }
 
             let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
             let addr = listener.local_addr()?;

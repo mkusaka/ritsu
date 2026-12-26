@@ -96,10 +96,6 @@ fn vectored_and_positioned_io_preserve_cursor() -> io::Result<()> {
         assert_eq!(ptr, out.buffer.as_ptr());
         drop(out.buffer);
         assert_eq!(pool.available(), 1);
-        if cfg!(windows) {
-            // Positional I/O moves the shared cursor there.
-            file.seek(SeekFrom::Start(1)).await?;
-        }
         assert_eq!(file.seek(SeekFrom::Current(0)).await?, 1);
         let (n, parts) = file.read_vectored(vec![vec![0; 1], vec![0; 3]]).await?;
         assert!(n > 0);
@@ -260,4 +256,36 @@ fn a_drained_service_reports_broken_pipe() -> io::Result<()> {
     );
     fs.shutdown();
     Ok(())
+}
+
+#[test]
+fn concurrent_positional_reads_do_not_move_the_cursor() -> io::Result<()> {
+    let root = Scratch::new("race");
+    let fs = FileSystem::new(1, 4)?;
+    let driver = Driver::new(Policy::Blocking, 2)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let path = root.0.join("bytes");
+        let expected: Vec<u8> = (0..=255).cycle().take(4096).collect();
+        fs.write(&path, expected.clone()).await?;
+        let mut file = fs.open(&path).await?;
+        let mut seen = Vec::new();
+        let mut buffer = [0; 16];
+        loop {
+            let other = file
+                .read_at(&driver.handle(), vec![0; 64], 1024)
+                .map_err(|rejected| rejected.error)?;
+            let count = file.read(&mut buffer).await?;
+            assert_eq!(other.await?.result?, 64);
+            if count == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buffer[..count]);
+        }
+        assert_eq!(seen, expected);
+        file.close().await
+    });
+    driver.shutdown()?;
+    fs.shutdown();
+    result
 }
