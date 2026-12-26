@@ -1022,7 +1022,10 @@ fn a_panicked_child_cannot_take_the_next_parent_registration() {
 fn a_panicking_final_registration_does_not_abort_pending_child_cleanup() {
     struct Observer;
     impl Wake for Observer {
-        fn wake(self: Arc<Self>) {}
+        fn wake(self: Arc<Self>) {
+            // This registration is only retired, never selected.
+            drop(self);
+        }
     }
     impl Drop for Observer {
         fn drop(&mut self) {
