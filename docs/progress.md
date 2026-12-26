@@ -1376,3 +1376,30 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - Integrated checks passed 420 stable, 372 Ohm, 46 memory and 151
   runtime Loom tests, TCB, Clippy and rustdoc. The earlier a86e2ec0
   snapshot passed all top-level local Verus proof clients.
+
+## Observing owner completion
+
+- A108 transfers the registered callback argument to guard ownership.
+  B163–164 share a seven-cell terminal bijection. C110 distinguishes
+  receipts from different generations of the same packed word.
+- D100 publishes a stable result on native owner exit. An asynchronous
+  drain waits separately for frozen recovery. The owner client passed
+  37 checks and rejected an overwritten result. Two monitor tests passed
+  strict Miri. The Linux integration test still requires CI.
+- 422 stable, 372 Ohm, 46 memory and 152 runtime Loom tests passed with
+  Clippy, TCB, temporal, sync, E2E and rustdoc checks.
+
+## Cross-backend file drain
+
+- A109 extends the selected callback argument to free and reserved
+  signal credits. B165 shares the historical capacity bound between
+  inline and boxed transports. C111–114 decode ordered foreign
+  activity and exercise full-word reuse across three generations.
+- D101 adds asynchronous drain to the common file driver, preserving
+  synchronous join and manual semantics. The latch client passed
+  33 Verus checks and rejected a duplicate worker exit. Strict Miri
+  passed the worker unwind test. Loom checks failure visibility.
+- Integrated checks passed 426 stable, 376 Ohm, 46 memory and 153
+  runtime Loom tests, E2E, synchronization controls, rustdoc, TCB
+  and Clippy. The alternating native startup results are recorded
+  in perf/ring-alternating.csv and uring.md.

@@ -385,3 +385,52 @@ fn direct_io_on_supporting_filesystems() -> io::Result<()> {
     assert!(read.buffer.iter().all(|&v| v == 57));
     driver.shutdown()
 }
+
+#[test]
+fn manual_drain_leaves_step_available() -> io::Result<()> {
+    let mut driver = Driver::new(Policy::Manual, 1)?;
+    let ex = LocalExecutor::new();
+    assert_eq!(
+        ex.run_until(driver.drain()).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    let (_path, file) = scratch()?;
+    let op = driver.write_at(file, vec![4], 0).unwrap();
+    assert!(driver.step()?);
+    assert_eq!(ex.run_until(op)?.result?, 1);
+    driver.shutdown()
+}
+
+#[test]
+fn repeated_file_drain_closes_all_handles_and_preserves_replies() -> io::Result<()> {
+    for policy in [Policy::Blocking, Policy::Auto] {
+        let driver = Driver::new(policy, 8)?;
+        let handle = driver.handle();
+        let (_path, file) = scratch()?;
+        let mut ops = Vec::new();
+        for n in 0..8 {
+            ops.push(
+                handle
+                    .write_at(file.try_clone()?, vec![n], n as u64)
+                    .unwrap(),
+            );
+        }
+        let ex = LocalExecutor::new();
+        ex.run_until(driver.drain())?;
+        assert_eq!(
+            handle
+                .write_at(file, vec![8], 8)
+                .err()
+                .unwrap()
+                .error
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        ex.run_until(driver.drain())?;
+        driver.shutdown()?;
+        for op in ops {
+            assert_eq!(ex.run_until(op)?.result?, 1);
+        }
+    }
+    Ok(())
+}

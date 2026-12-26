@@ -74,3 +74,29 @@ fn cancellation_racing_last_arrival_removes_only_its_own_key() {
         assert_eq!(shared.lock().unwrap().is_empty(), leader);
     });
 }
+
+#[test]
+fn last_file_owner_publishes_prior_failure_before_zero() {
+    use loom::sync::atomic::{AtomicBool, Ordering};
+    loom::model(|| {
+        let count = Arc::new(Mutex::new(2usize));
+        let failed = Arc::new(AtomicBool::new(false));
+        let c = count.clone();
+        let f = failed.clone();
+        let a = thread::spawn(move || {
+            f.store(true, Ordering::Release);
+            let last = finish_work(&mut c.lock().unwrap());
+            if last {
+                assert!(f.load(Ordering::Acquire));
+            }
+            last
+        });
+        let last = finish_work(&mut count.lock().unwrap());
+        if last {
+            assert!(failed.load(Ordering::Acquire));
+        }
+        assert_ne!(a.join().unwrap(), last);
+        assert_eq!(*count.lock().unwrap(), 0);
+        assert!(failed.load(Ordering::Acquire));
+    });
+}

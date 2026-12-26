@@ -406,9 +406,30 @@ impl Handle {
     }
 }
 
+struct BlockingGroup {
+    remaining: crate::sync::CountdownLatch,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+struct FileWorker(Arc<BlockingGroup>);
+
+impl Drop for FileWorker {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0
+                .failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        // Observer callbacks may panic even during worker unwind.
+        isolate(|| {
+            self.0.remaining.count_down();
+        });
+    }
+}
+
 enum Owner {
     Manual(Arc<Inbox<Request>>),
-    Blocking(Vec<thread::JoinHandle<()>>),
+    Blocking(Vec<thread::JoinHandle<()>>, Arc<BlockingGroup>),
     #[cfg(all(target_os = "linux", feature = "uring"))]
     Native(Option<crate::uring::Driver>),
 }
@@ -447,19 +468,28 @@ impl Driver {
             Owner::Manual(rx)
         } else {
             let mut workers = Vec::new();
-            for id in 0..capacity.min(4) {
+            let count = capacity.min(4);
+            let group = Arc::new(BlockingGroup {
+                remaining: crate::sync::CountdownLatch::new(count),
+                failed: std::sync::atomic::AtomicBool::new(false),
+            });
+            for id in 0..count {
+                let worker = FileWorker(group.clone());
                 let inbox = rx.clone();
                 workers.push(
                     thread::Builder::new()
                         .name(format!("ritsu-file-{id}"))
                         .spawn(move || {
+                            // Release this receiver reference before advertising exit.
+                            let _worker = worker;
+                            let inbox = inbox;
                             while let Ok(request) = inbox.recv_blocking() {
                                 request.execute();
                             }
                         })?,
                 );
             }
-            Owner::Blocking(workers)
+            Owner::Blocking(workers, group)
         };
         Ok(Self { handle, owner })
     }
@@ -495,7 +525,7 @@ impl Driver {
     pub fn backend(&self) -> Backend {
         match self.owner {
             Owner::Manual(_) => Backend::Manual,
-            Owner::Blocking(_) => Backend::Blocking,
+            Owner::Blocking(..) => Backend::Blocking,
             #[cfg(all(target_os = "linux", feature = "uring"))]
             Owner::Native(_) => Backend::Native,
         }
@@ -527,6 +557,33 @@ impl Driver {
         }
     }
 
+    /// Close admission and wait asynchronously for all owner loops.
+    /// Native owners also wait for any reported recovery. Cancellation
+    /// leaves the service closed and another caller can resume waiting.
+    /// Use [Self::shutdown] for thread joins. Manual drivers return
+    /// Unsupported without closing because they need a synchronous caller.
+    pub async fn drain(&self) -> io::Result<()> {
+        match &self.owner {
+            Owner::Manual(_) => Err(io::ErrorKind::Unsupported.into()),
+            Owner::Blocking(workers, group) => {
+                if workers
+                    .iter()
+                    .any(|h| h.thread().id() == thread::current().id())
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.close();
+                group.remaining.wait().await;
+                if group.failed.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::Error::other("file worker panicked"));
+                }
+                Ok(())
+            }
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Owner::Native(ring) => ring.as_ref().unwrap().drain().await,
+        }
+    }
+
     /// Drain accepted work and join workers. Call outside the driver.
     pub fn shutdown(mut self) -> io::Result<()> {
         self.close();
@@ -537,7 +594,7 @@ impl Driver {
                 }
                 Ok(())
             }
-            Owner::Blocking(workers) => {
+            Owner::Blocking(workers, _) => {
                 if workers
                     .iter()
                     .any(|h| h.thread().id() == thread::current().id())
@@ -574,6 +631,28 @@ impl std::ops::Deref for Driver {
 #[cfg(test)]
 mod tests {
     use super::checked_buffer;
+
+    #[test]
+    fn failed_worker_sets_error_before_last_drain_wake() {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let group = Arc::new(BlockingGroup {
+            remaining: crate::sync::CountdownLatch::new(2),
+            failed: AtomicBool::new(false),
+        });
+        let error = FileWorker(group.clone());
+        let survivor = FileWorker(group.clone());
+        let task = thread::spawn(move || {
+            let _worker = error;
+            panic!("synthetic worker exit");
+        });
+        assert!(task.join().is_err());
+        assert!(group.failed.load(Ordering::Acquire));
+        assert_eq!(group.remaining.remaining(), 1);
+        drop(survivor);
+        crate::LocalExecutor::new().run_until(group.remaining.wait());
+        assert_eq!(group.remaining.remaining(), 0);
+    }
 
     #[test]
     fn malformed_count_never_exposes_spare_capacity_as_initialized() {

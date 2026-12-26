@@ -98,3 +98,19 @@ if "$verus" crates/ritsu/proofs/ticket_reuse.rs --verify-root --verify-function 
     exit 1
 fi
 echo 'Rejected resetting a ticket signal with a live alias.'
+
+if "$verus" crates/ritsu/proofs/owner_exit.rs --verify-root --verify-function enrolled_exit --cfg forget_exit_control >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures out.0==r' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected replacing the owner result after event detachment.'
+
+if "$verus" crates/ritsu/proofs/file_workers.rs --verify-root --verify-function owner_exit --cfg duplicate_exit_control >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final(left)==active.remove(id).len()' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected accounting for the same worker exit twice.'

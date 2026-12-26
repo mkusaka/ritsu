@@ -287,3 +287,21 @@ round with nearly unchanged total time. Blocking pooled had the
 lowest median total time at both depths. Preserve explicit backend
 and pool selection. The host was shared and these measurements do
 not isolate device latency, cold starts or cancellation cost.
+
+### Closing admission without blocking a runtime worker
+
+Use `driver.drain().await` for blocking and native owners, or wrap
+that future in `ritsu::io::timeout` to limit caller waiting. The first
+poll closes admission. Dropping a pending wait does not reopen it or
+discard accepted work. A later wait can resume observation. Native
+owners wait for reported recovery too. Manual drivers return Unsupported
+and keep accepting work so the caller can still step the queue. A
+worker cannot drain its own service.
+
+The blocking driver registers one completion right per worker. Each
+worker drops its inbox reference before reporting exit. Unwind marks
+failure before counting down. The last decrement wakes the waiters.
+The [worker client](../crates/ritsu/proofs/file_workers.rs) checks
+that result given one distinct right per worker and the receiver
+drop order. Loom checks failure visibility at the zero transition.
+Thread joins remain the responsibility of shutdown.
