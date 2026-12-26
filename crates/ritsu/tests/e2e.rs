@@ -151,3 +151,58 @@ fn selected_permit_withdrawal_then_mailbox_to_parent() {
         assert!(!ex.tick());
     }
 }
+
+#[test]
+fn pending_job_keeps_its_slot_across_reentrant_dispatch_and_growth() {
+    use std::rc::Rc;
+    let ex = Rc::new(LocalExecutor::new());
+    let owner = ex.clone();
+    let mut first = true;
+    let child = ex.spawn_local(poll_fn(move |cx| {
+        if std::mem::take(&mut first) {
+            for _ in 0..128 {
+                owner.spawn_local(async {}).detach();
+            }
+            cx.waker().wake_by_ref();
+            // The woken job cannot enter the queue until this poll returns.
+            for _ in 0..128 {
+                assert!(owner.tick());
+            }
+            assert!(!owner.tick());
+            Poll::Pending
+        } else {
+            Poll::Ready(72)
+        }
+    }));
+    assert!(ex.tick());
+    assert!(ex.tick());
+    assert_eq!(ex.run_until(child), Ok(72));
+    assert!(!ex.tick());
+}
+
+#[test]
+fn cancelled_pending_destructor_can_dispatch_another_task() {
+    use std::{cell::RefCell, rc::Rc};
+    struct Reenter(Rc<LocalExecutor>);
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            self.0.spawn_local(async {}).detach();
+            assert!(self.0.tick());
+        }
+    }
+    let ex = Rc::new(LocalExecutor::new());
+    let handle = Rc::new(RefCell::new(None::<ritsu::Task<()>>));
+    let active = handle.clone();
+    let guard = Reenter(ex.clone());
+    let child = ex.spawn_local(poll_fn(move |cx| {
+        let _keep = &guard;
+        cx.waker().wake_by_ref();
+        active.borrow().as_ref().unwrap().abort();
+        Poll::<()>::Pending
+    }));
+    *handle.borrow_mut() = Some(child);
+    assert!(ex.tick());
+    let task = handle.borrow_mut().take().unwrap();
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    assert!(!ex.tick());
+}

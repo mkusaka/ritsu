@@ -92,24 +92,113 @@ macro_rules! checks {
     ($t:item fn choose($r:ident: bool, $q:ident: bool) -> Turn $body:block) => {
         verus! {
             $t
-            fn select_turn($r: bool, $q: bool) -> (out: Turn)
+            fn choose($r: bool, $q: bool) -> (out: Turn)
                 ensures (out == Turn::Task) <==> (!$r && $q),
+                    (out == Turn::Root) <==> $r,
             $body
         }
     }
 }
 waiter_transitions!(checks);
 define_turn!(checks);
+use std::collections::VecDeque;
+include!("../src/dispatch_steps.rs");
+macro_rules! check_dispatch {
+    (fn enqueue_task<T>($tasks:ident: &mut VecDeque<T>, $signal:ident: T) $push:block
+     fn next_turn<T>($root:ident: bool, $q:ident: &mut VecDeque<T>) -> (Turn, Option<T>) $pop:block
+     fn take_job<T>($slot:ident: &mut Option<T>, $same:ident: bool) -> Option<T> $take:block
+     fn finish_pending<T>($at:ident: &mut Option<T>, $job:ident: T, $effect:ident: Effect) -> Option<T> $finish:block
+     fn release_index<T>($cell:ident: &Option<T>, $free:ident: &mut Vec<usize>, $id:ident: usize) $release:block) => {
+        verus! {
+            fn enqueue_task<T>($tasks: &mut VecDeque<T>, $signal: T)
+                ensures final($tasks)@ == old($tasks)@.push($signal),
+            $push
+
+            fn next_turn<T>($root: bool, $q: &mut VecDeque<T>) -> (out: (Turn, Option<T>))
+                ensures
+                    (out.0 == Turn::Root) <==> $root,
+                    (out.0 == Turn::Task) <==> (!$root && old($q)@.len() > 0),
+                    out.0 == Turn::Task ==> out.1 == Some(old($q)@[0])
+                        && final($q)@ == old($q)@.subrange(1, old($q)@.len() as int),
+                    out.0 != Turn::Task ==> out.1 == None::<T> && final($q)@ == old($q)@,
+            $pop
+
+            fn take_job<T>($slot: &mut Option<T>, $same: bool) -> (out: Option<T>)
+                ensures
+                    $same ==> out == *old($slot) && *final($slot) == None::<T>,
+                    !$same ==> out == None::<T> && *final($slot) == *old($slot),
+            $take
+
+            fn finish_pending<T>($at: &mut Option<T>, $job: T, $effect: Effect) -> (out: Option<T>)
+                requires *old($at) == None::<T>,
+                ensures
+                    $effect == Effect::Drop ==> out == Some($job) && *final($at) == None::<T>,
+                    $effect != Effect::Drop ==> out == None::<T> && *final($at) == Some($job),
+            $finish
+
+            fn release_index<T>($cell: &Option<T>, $free: &mut Vec<usize>, $id: usize)
+                ensures
+                    *$cell == None::<T> ==> final($free)@ == old($free)@.push($id),
+                    *$cell != None::<T> ==> final($free)@ == old($free)@,
+            $release
+        }
+    }
+}
+dispatch_steps!(check_dispatch);
+
 
 verus! {
-fn begin(state: State, ticket: bool) -> (next: State)
-    requires state == State::Queued, ticket,
-    ensures next == State::Running,
+// Project one live signal to index 0. Queue elements stand for Arc identities,
+// and the slot token stands for the owner-only Job. The identity predicate
+// supplied by dispatch is the result of Arc::ptr_eq in the runtime.
+fn lease(state: State, q: &mut VecDeque<usize>, slot: &mut Option<usize>)
+    -> (out: (State, usize))
+    requires
+        state == State::Queued || state == State::Terminal,
+        old(q)@ == seq![0usize],
+        *old(slot) == Some(0usize),
+    ensures
+        final(q)@.len() == 0,
+        *final(slot) == None::<usize>,
+        out.1 == 0,
+        state == State::Queued ==> out.0 == State::Running,
+        state == State::Terminal ==> out.0 == State::Terminal,
 {
-    let turn = select_turn(false, ticket);
+    let (turn, signal) = next_turn(false, q);
     assert(turn == Turn::Task);
+    let id = signal.unwrap();
+    let same = *slot == Some(id);
+    let job = take_job(slot, same).unwrap();
     let (next, effect, extra) = apply(state, Event::Begin);
-    assert(effect == Effect::Poll && !extra);
+    assert((effect == Effect::Poll) == (state == State::Queued) && !extra);
+    (next, job)
+}
+
+fn return_pending(state: State, job: usize, q: &mut VecDeque<usize>,
+                  slot: &mut Option<usize>, free: &mut Vec<usize>) -> (out: State)
+    requires
+        state == State::Running || state == State::Notified || state == State::Cancelling,
+        job == 0, old(q)@.len() == 0, *old(slot) == None::<usize>, old(free)@.len() == 0,
+    ensures
+        state == State::Running ==> out == State::Idle,
+        state == State::Notified ==> out == State::Queued,
+        state == State::Cancelling ==> out == State::Terminal,
+        out == State::Queued ==> final(q)@ == seq![0usize],
+        out != State::Queued ==> final(q)@.len() == 0,
+        out == State::Terminal ==> final(free)@ == seq![0usize] && *final(slot) == None::<usize>,
+        out != State::Terminal ==> final(free)@.len() == 0 && *final(slot) == Some(job),
+{
+    let (next, effect, publish) = apply(state, Event::Pending);
+    if publish {
+        enqueue_task(q, job);
+        assert(q@ =~= seq![0usize]);
+    }
+    let discarded = finish_pending(slot, job, effect);
+    assert((discarded == Some(job)) == (state == State::Cancelling));
+    release_index(&*slot, free, job);
+    if matches!(state, State::Cancelling) {
+        assert(free@ =~= seq![0usize]);
+    }
     next
 }
 
@@ -137,7 +226,14 @@ fn path<T>(value: Option<T>, timing: Timing, cancel_in_flight: bool)
     let ghost expected = value;
     let mut slot = channel::Cell::new();
     let mut waiter: Option<u8> = None;
-    let mut state = begin(State::Queued, true);
+    let mut queue = VecDeque::new();
+    let mut resident = Some(0usize);
+    let mut free = Vec::new();
+    enqueue_task(&mut queue, 0usize);
+    let (root, skipped) = next_turn(true, &mut queue);
+    assert(root == Turn::Root && skipped == None::<usize>);
+    assert(queue@ =~= seq![0usize]);
+    let (mut state, mut job) = lease(State::Queued, &mut queue, &mut resident);
     match timing {
         Timing::Early => {
             slot.resolve(value);
@@ -155,24 +251,28 @@ fn path<T>(value: Option<T>, timing: Timing, cancel_in_flight: bool)
             let _ = register(&mut waiter, 2);
             let pending = slot.register_check();
             assert(pending);
-            let (queued, inserted) = match timing {
+            let queued = match timing {
                 Timing::InPoll => {
                     slot.resolve(value);
                     let (s, _) = deliver(&mut waiter, state);
-                    let (q, _, ticket) = apply(s, Event::Pending);
-                    (q, ticket)
+                    return_pending(s, job, &mut queue, &mut resident, &mut free)
                 },
                 _ => {
-                    let (idle, _, extra) = apply(state, Event::Pending);
-                    assert(!extra);
+                    let idle = return_pending(state, job, &mut queue, &mut resident, &mut free);
                     slot.resolve(value);
-                    deliver(&mut waiter, idle)
+                    let (s, publish) = deliver(&mut waiter, idle);
+                    if publish {
+                        enqueue_task(&mut queue, 0usize);
+                    }
+                    assert(queue@ =~= seq![0usize]);
+                    s
                 },
             };
-            assert(inserted);
             let (coalesced, _, duplicate) = apply(queued, Event::Wake);
             assert(!duplicate);
-            state = begin(coalesced, inserted);
+            let (running, resumed) = lease(coalesced, &mut queue, &mut resident);
+            state = running;
+            job = resumed;
             let _ = register(&mut waiter, 2);
         },
     }
@@ -186,6 +286,9 @@ fn path<T>(value: Option<T>, timing: Timing, cancel_in_flight: bool)
     let joined = parent::join(Ok(result));
     let (done, effect, extra) = apply(state, Event::Ready);
     assert(done == State::Terminal && !extra && effect == Effect::Complete);
+    release_index(&resident, &mut free, job);
+    assert(free@ =~= seq![0usize]);
+    assert(queue@.len() == 0 && resident == None::<usize>);
     let terminal = retire(done);
     let (stale, _, duplicate) = apply(terminal, Event::Wake);
     assert(stale == State::Terminal && !duplicate);
@@ -198,37 +301,53 @@ fn withdrawal<T>(stop: Stop) -> (out:Result<Option<T>,()>)
     ensures out == Err(()),
 {
     let mut waiter: Option<u8> = None;
-    let state = match stop {
-        Stop::BeforePoll => {
-            let (s, _, extra) = apply(State::Queued, Event::Cancel);
-            assert(!extra);
-            let (done, effect, _) = apply(s, Event::Begin);
-            assert(effect != Effect::Poll);
-            done
+    let mut queue = VecDeque::new();
+    let mut resident = Some(0usize);
+    let mut free = Vec::new();
+    enqueue_task(&mut queue, 0usize);
+    assert(queue@ =~= seq![0usize]);
+    let mut state = State::Queued;
+    if matches!(stop, Stop::BeforePoll) {
+        let (s, _, extra) = apply(state, Event::Cancel);
+        assert(!extra);
+        state = s;
+    }
+    let (running, job) = lease(state, &mut queue, &mut resident);
+    let done = match stop {
+        Stop::BeforePoll | Stop::Panic => {
+            release_index(&resident, &mut free, job);
+            running
+        },
+        Stop::DuringPoll => {
+            let _ = register(&mut waiter, 2);
+            let (s, _, _) = apply(running, Event::Cancel);
+            return_pending(s, job, &mut queue, &mut resident, &mut free)
         },
         _ => {
-            let running = begin(State::Queued, true);
             let _ = register(&mut waiter, 2);
-            if matches!(stop, Stop::Panic) {
-                running
-            } else if matches!(stop, Stop::DuringPoll) {
-                let (s, _, _) = apply(running, Event::Cancel);
-                let (done, effect, _) = apply(s, Event::Pending);
-                assert(effect == Effect::Drop);
-                done
+            let idle = return_pending(running, job, &mut queue, &mut resident, &mut free);
+            if matches!(stop, Stop::Shutdown) {
+                // Whole registry destruction does not recycle any index.
+                idle
             } else {
-                let (idle, _, _) = apply(running, Event::Pending);
-                if matches!(stop, Stop::Shutdown) {
-                    idle
-                } else {
-                    let (s, _, extra) = apply(idle, Event::Cancel);
-                    assert(extra);
-                    s
-                }
+                let (s, _, extra) = apply(idle, Event::Cancel);
+                assert(extra);
+                enqueue_task(&mut queue, 0usize);
+                assert(queue@ =~= seq![0usize]);
+                let (terminal, removed) = lease(s, &mut queue, &mut resident);
+                release_index(&resident, &mut free, removed);
+                terminal
             }
         },
     };
-    let terminal = retire(state);
+    assert(queue@.len() == 0);
+    if matches!(stop, Stop::Shutdown) {
+        assert(resident == Some(0usize) && free@.len() == 0);
+    } else {
+        assert(resident == None::<usize>);
+        assert(free@ =~= seq![0usize]);
+    }
+    let terminal = retire(done);
     let _ = claim(&mut waiter);
     let (stale, effect, extra) = apply(terminal, Event::Wake);
     assert(stale == State::Terminal && !extra && effect == Effect::None);

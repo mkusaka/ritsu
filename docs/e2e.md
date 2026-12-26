@@ -21,8 +21,31 @@ owed, a duplicate wake creates none, and the next poll consumes the result.
 The withdrawal theorem covers queued abort, idle abort, deferred cancellation,
 shutdown of an idle owner and retirement during poll unwind before publication
 of a join result. It establishes a cancelled join and terminal wake exclusion.
-The missing-registration mutant must fail the delivery precondition. A syntax
-or dependency error fails the check.
+The missing-registration mutant must fail the delivery precondition.
+A second control deletes pending restoration in a private copy of the actual
+runtime step. It must fail the finish_pending postcondition. A syntax or
+dependency error fails the check.
+
+## Queue and owner lease
+
+The [production executor](../crates/ritsu/src/executor.rs) and this witness
+expand the same [dispatch bodies](../crates/ritsu/src/dispatch_steps.rs).
+Verus checks generic Rust VecDeque, Option and Vec operations against vstd
+collection contracts. For arbitrary element types, enqueue appends the exact
+signal. A ready root preserves the entire queue. A task turn removes exactly
+the front and preserves the suffix. Identity rejection leaves a job untouched.
+A matched dispatch takes the job, leaving an empty slot. A returning pending
+poll restores the job unless cancellation requires disposal. In that case
+the caller receives the job for destruction outside the registry borrow.
+Lease release appends an index to the free vector only for a vacant slot.
+
+The composed trace projects one generation to an index-zero token. It starts
+with an empty deque and free list, exercises root priority, and follows the
+actual dequeue and lease steps across poll, wake and cancellation. Successful
+completion, abort and modeled panic leave no queued signal and exactly one
+returned index. Shutdown destroys the idle registry without recycling.
+Tests also exercise a nested tick during a cancelled destructor and growth
+by 128 tasks while the first job has an outstanding lease.
 
 ## Transition ledger
 
@@ -30,7 +53,8 @@ or dependency error fails the check.
 | --- | --- | --- |
 | Publication to take | [Generic slot](../crates/verus-memory/src/transitions.rs) through the publication harness | Endpoint wiring, lock synchronization and correct choice of slot |
 | Register, claim and deliver | [Observer transfers](../crates/verus-async/src/waiter.rs) called by [one-shot](../crates/ritsu/src/oneshot.rs) and the witness | Exclusive access, identifier stands for a live waker, callbacks run outside guards |
-| Wake, turn and Begin | [Machine](../crates/verus-async/src/machine.rs), [turn](../crates/ritsu/src/turn.rs), path and begin | A ticket bit represents the one entry. The physical deque, mutex, parking and registry identity must implement it |
+| Wake, turn and Begin | [Machine](../crates/verus-async/src/machine.rs), [turn](../crates/ritsu/src/turn.rs), enqueue_task, next_turn and lease | Mutex serialization, queue selection, parking and eventual publication |
+| Slot to job and back | take_job, finish_pending, release_index and return_pending | Arc pointer identity, index bounds, exclusive reservation during reentry, invocation of Drop and the collection contracts |
 | Return and consume | [Join operations](../crates/verus-async/src/join.rs) under the rights harness | The caller supplies the actual receive result and invokes callbacks correctly |
 | Abort, panic and shutdown | Shared retire, withdrawal and [owner cleanup](join.md) | Owner withdrawal, unwinding, destructor order, external effects and final deallocation |
 

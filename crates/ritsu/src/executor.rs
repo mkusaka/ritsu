@@ -15,6 +15,8 @@ macro_rules! turn_items {
     ($($i:item)*) => { $($i)* };
 }
 define_turn!(turn_items);
+include!("dispatch_steps.rs");
+dispatch_steps!(turn_items);
 
 enum Dispatch {
     Root,
@@ -36,7 +38,7 @@ struct Queue {
 
 impl Queue {
     fn enqueue(&self, signal: Arc<Signal>) {
-        self.publish(|ready| ready.tasks.push_back(signal));
+        self.publish(|ready| enqueue_task(&mut ready.tasks, signal));
     }
 
     // Only the owner can wait. Test the flag under the same lock used by
@@ -54,12 +56,13 @@ impl Queue {
     fn wait(&self) -> Dispatch {
         let mut ready = self.ready.lock().unwrap();
         loop {
-            match choose(ready.root, !ready.tasks.is_empty()) {
+            let (turn, next) = next_turn(ready.root, &mut ready.tasks);
+            match turn {
                 Turn::Root => {
                     ready.root = false;
                     return Dispatch::Root;
                 }
-                Turn::Task => return Dispatch::Task(ready.tasks.pop_front().unwrap()),
+                Turn::Task => return Dispatch::Task(next.unwrap()),
                 Turn::Park => {
                     ready.parked = true;
                     ready = self.available.wait(ready).unwrap();
@@ -279,9 +282,8 @@ struct Lease<'a> {
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         let mut registry = self.registry.borrow_mut();
-        if registry.slots[self.index].is_none() {
-            registry.free.push(self.index);
-        }
+        let Registry { slots, free } = &mut *registry;
+        release_index(&slots[self.index], free, self.index);
     }
 }
 
@@ -344,7 +346,7 @@ impl LocalExecutor {
     /// Process one queued task or cancellation. Return false when idle.
     pub fn tick(&self) -> bool {
         // Never hold the queue lock or registry borrow across a poll or drop.
-        let next = self.queue.ready.lock().unwrap().tasks.pop_front();
+        let (_, next) = next_turn(false, &mut self.queue.ready.lock().unwrap().tasks);
         let Some(signal) = next else {
             return false;
         };
@@ -356,13 +358,13 @@ impl LocalExecutor {
         let mut job = {
             let mut registry = self.jobs.borrow_mut();
             let slot = &mut registry.slots[signal.id];
-            if !slot
+            let same = slot
                 .as_ref()
-                .is_some_and(|job| Arc::ptr_eq(&job.signal, &signal))
-            {
+                .is_some_and(|job| Arc::ptr_eq(&job.signal, &signal));
+            let Some(job) = take_job(slot, same) else {
                 return;
-            }
-            slot.take().unwrap()
+            };
+            job
         };
         let lease = Lease {
             registry: &self.jobs,
@@ -376,9 +378,11 @@ impl LocalExecutor {
                     job.signal.apply(Event::Ready);
                 }
                 Poll::Pending => {
-                    if job.signal.apply(Event::Pending) != Effect::Drop {
-                        self.jobs.borrow_mut().slots[lease.index] = Some(job);
-                    }
+                    let effect = job.signal.apply(Event::Pending);
+                    let discarded =
+                        finish_pending(&mut self.jobs.borrow_mut().slots[lease.index], job, effect);
+                    // A cancelled future can run arbitrary code in its destructor.
+                    drop(discarded);
                 }
             }
         }

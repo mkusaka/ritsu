@@ -192,3 +192,12 @@ capacities, typed results and round-robin service across seven-slot shards.
 Stable and Ohm passed eight scheduler tests, memory Loom passed thirteen
 and Verus checked five routing items. Global FIFO and lock-free results
 are outside this contract.
+
+## 2026-12-26 — E2E production queue and lease
+
+[Dispatch refinement](e2e.md) now runs the same enqueue, turn, take,
+restore and release operations in LocalExecutor and Verus. The harness
+checked 78 items including imports. Both missing registration and missing
+slot restoration failed at the expected obligations. Stable E2E and runtime
+tests passed 20/20, Ohm E2E passed 7/7. Pointer equality, synchronization,
+lease invocation and unbounded progress remain external assumptions.

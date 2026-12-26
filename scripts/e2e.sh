@@ -23,3 +23,18 @@ if ! grep -q 'precondition not satisfied' "$tmp/log" || ! grep -q 'deliver(&mut 
     exit 1
 fi
 echo 'Negative control passed: missing registration prevents wake delivery.'
+
+# Mutate the actual runtime step in a private copy. The shared production
+# source is never modified, even when checks run concurrently.
+steps=crates/ritsu/src/dispatch_steps.rs
+sed 's/\*slot = Some(job);/*slot = None;/' "$steps" >"$tmp/crates/ritsu/proofs/broken_steps.rs"
+sed 's|../src/dispatch_steps.rs|broken_steps.rs|' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1; then
+    echo "Lost pending job was accepted" >&2
+    exit 1
+fi
+if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn finish_pending<T>' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: omitting slot restoration loses a pending job.'
