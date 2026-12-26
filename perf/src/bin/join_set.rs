@@ -1,6 +1,6 @@
 //! Measure ordered abort and collection of pending tasks and already
 //! finished sets. Build the set outside the timed region.
-use ritsu::{Cancelled, LocalExecutor, Runtime};
+use ritsu::{Cancelled, JoinError, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, future::pending, time::Instant};
 #[global_allocator]
@@ -33,7 +33,7 @@ impl Scan {
     fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
         self.tasks.get(key).map(RemoteTask::abort_handle)
     }
-    async fn join_next(&mut self) -> Option<(Key, Result<usize, Cancelled>)> {
+    async fn join_next(&mut self) -> Option<(Key, Result<usize, JoinError>)> {
         if self.order.is_empty() {
             return None;
         }
@@ -88,7 +88,7 @@ fn main() {
                                 let (delivered, result) = set.join_next().await.unwrap();
                                 if aborted {
                                     assert_eq!(delivered, *key);
-                                    assert_eq!(result, Err(Cancelled));
+                                    assert_eq!(result, Err(Cancelled.into()));
                                 } else {
                                     let i = result.unwrap();
                                     assert_eq!(delivered, keys[i]);

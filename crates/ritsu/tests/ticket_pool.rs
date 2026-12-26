@@ -63,7 +63,7 @@ fn stolen_task_resumes_and_drops_on_the_thief() {
         assert_eq!(ex.run_until(task), Ok(thief));
         assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
         rt.shutdown();
-        assert_eq!(ex.run_until(fixed), Err(Cancelled));
+        assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
         wake.wake();
         assert!(matches!(pool.spawn(async {}), Err(SpawnError::Closed)));
     }
@@ -91,7 +91,7 @@ fn stale_ticket_drain_restarts_full_worker_admission() {
         assert_eq!(ex.run_until(job), Ok(i));
     }
     let failed = rt.spawn(async { panic!("poll failure") }).unwrap();
-    assert_eq!(ex.run_until(failed), Err(Cancelled));
+    assert!(ex.run_until(failed).unwrap_err().is_panic());
     assert_eq!(ex.run_until(rt.spawn(async { 7 }).unwrap()), Ok(7));
 }
 
@@ -123,15 +123,15 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
             })
             .unwrap();
         first.abort();
-        assert_eq!(ex.run_until(first), Err(Cancelled));
+        assert_eq!(ex.run_until(first), Err(Cancelled.into()));
         let thief = owner.recv_timeout(LIMIT).unwrap();
         assert_ne!(home, thief);
         unlock.send(()).unwrap();
         ex.run_until(blocker).unwrap();
         rt.shutdown();
         assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
-        assert_eq!(ex.run_until(movable), Err(Cancelled));
-        assert_eq!(ex.run_until(second), Err(Cancelled));
+        assert_eq!(ex.run_until(movable), Err(Cancelled.into()));
+        assert_eq!(ex.run_until(second), Err(Cancelled.into()));
     }
 }
 

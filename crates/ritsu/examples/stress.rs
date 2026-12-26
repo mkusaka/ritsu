@@ -91,7 +91,8 @@ fn cancel(runtime: &Runtime, ex: &LocalExecutor) -> u128 {
     group.abort_all();
     let results = ex.run_until(group.join_all());
     let elapsed = start.elapsed().as_nanos();
-    assert_eq!(results, vec![Err(Cancelled); WIDTH]);
+    assert_eq!(results.len(), WIDTH);
+    assert!(results.iter().all(|r| *r == Err(Cancelled.into())));
     elapsed
 }
 

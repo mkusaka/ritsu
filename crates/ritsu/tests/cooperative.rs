@@ -54,7 +54,10 @@ fn independent_abort_and_ready_order_survive_reuse() {
     assert_eq!(ex.run_until(group.join_next()), Some((b, Ok(7))));
     assert!(group.abort_handle(b).is_none());
     std::thread::spawn(move || cancel.abort()).join().unwrap();
-    assert_eq!(ex.run_until(group.join_next()), Some((a, Err(Cancelled))));
+    assert_eq!(
+        ex.run_until(group.join_next()),
+        Some((a, Err(Cancelled.into())))
+    );
     let next = group.spawn(async { 11 }).unwrap();
     assert_ne!(next, a);
     assert!(group.abort_handle(a).is_none());
@@ -119,7 +122,10 @@ fn abandoning_join_next_keeps_task_and_cancellation_right() {
     assert_eq!(group.len(), 1);
     group.abort_handle(id).unwrap().abort();
     let ex = LocalExecutor::new();
-    assert_eq!(ex.run_until(group.join_next()), Some((id, Err(Cancelled))));
+    assert_eq!(
+        ex.run_until(group.join_next()),
+        Some((id, Err(Cancelled.into())))
+    );
     assert!(group.is_empty());
     rt.shutdown();
 }

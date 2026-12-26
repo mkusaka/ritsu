@@ -72,7 +72,7 @@ fn abort_idle_task_drops_payload_on_owner_even_when_full() {
     assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
     task.abort();
     task.abort();
-    assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled));
+    assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled.into()));
     assert_eq!(rx.try_recv().unwrap(), id);
 }
 
@@ -83,7 +83,7 @@ fn shutdown_cancels_and_closes_all_submission_handles() {
     let task = rt.spawn(pending::<()>()).unwrap();
     rt.shutdown();
     assert!(matches!(submit.spawn(async {}), Err(SpawnError::Closed)));
-    assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled));
+    assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled.into()));
 }
 
 #[test]
@@ -102,7 +102,10 @@ fn group_joins_in_submission_order_and_aborts_remaining_children() {
     group.spawn(pending::<()>()).unwrap();
     group.spawn(pending::<()>()).unwrap();
     group.abort_all();
-    assert_eq!(ex.run_until(group.join_all()), vec![Err(Cancelled); 2]);
+    assert_eq!(
+        ex.run_until(group.join_all()),
+        [Err(Cancelled.into()), Err(Cancelled.into())]
+    );
 }
 
 #[test]
@@ -151,7 +154,8 @@ fn panicking_poll_does_not_retire_worker() {
     let rt = Runtime::new(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let task = rt.spawn(async { panic!("child panic") }).unwrap();
-    assert_eq!(ex.run_until(task), Err(Cancelled));
+    let error = ex.run_until(task).unwrap_err();
+    assert_eq!(error.into_panic().downcast_ref(), Some(&"child panic"));
     let next = rt.spawn(async { 42 }).unwrap();
     assert_eq!(ex.run_until(next), Ok(42));
 }
@@ -185,7 +189,7 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     let other = s.spawn_on(1, pending::<()>()).unwrap();
     assert!(matches!(s.spawn_on(1, async {}), Err(SpawnError::Full)));
     stolen.abort();
-    assert_eq!(ex.run_until(stolen), Err(Cancelled));
+    assert_eq!(ex.run_until(stolen), Err(Cancelled.into()));
     assert_eq!(rx.try_recv().unwrap(), thief);
     let check = s.spawn_on(1, async { thread::current().id() }).unwrap();
     assert_eq!(ex.run_until(check), Ok(thief));
@@ -193,7 +197,7 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     ex.run_until(blocker).unwrap();
     assert_eq!(ex.run_until(fixed), Ok(owner));
     rt.shutdown();
-    assert_eq!(ex.run_until(other), Err(Cancelled));
+    assert_eq!(ex.run_until(other), Err(Cancelled.into()));
 }
 
 #[test]
@@ -222,15 +226,15 @@ fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
         })
         .unwrap();
     first.abort();
-    assert_eq!(ex.run_until(first), Err(Cancelled));
+    assert_eq!(ex.run_until(first), Err(Cancelled.into()));
     let thief = rx.recv_timeout(LIMIT).unwrap();
     assert_ne!(owner, thief);
     release.send(()).unwrap();
     ex.run_until(blocker).unwrap();
     rt.shutdown();
     assert_eq!(rx.try_recv().unwrap(), thief);
-    assert_eq!(ex.run_until(stolen), Err(Cancelled));
-    assert_eq!(ex.run_until(second), Err(Cancelled));
+    assert_eq!(ex.run_until(stolen), Err(Cancelled.into()));
+    assert_eq!(ex.run_until(second), Err(Cancelled.into()));
     assert!(matches!(
         s.spawn_preferred(0, async {}),
         Err(SpawnError::Closed)
@@ -266,7 +270,7 @@ fn cancellation_before_claim_skips_user_poll() {
         release.send(()).unwrap();
         ex.run_until(blocker).unwrap();
     }
-    assert_eq!(ex.run_until(task), Err(Cancelled));
+    assert_eq!(ex.run_until(task), Err(Cancelled.into()));
     assert!(rx.try_recv().is_err());
 }
 

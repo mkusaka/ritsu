@@ -112,7 +112,7 @@ impl<T: Send + 'static> JoinSet<T> {
             task.abort();
         }
     }
-    pub async fn join_next(&mut self) -> Option<(Key, Result<T, Cancelled>)> {
+    pub async fn join_next(&mut self) -> Option<(Key, Result<T, JoinError>)> {
         while !self.tasks.is_empty() {
             crate::coop::checkpoint().await;
             // Pop a ready key without cloning the parent waker. On a

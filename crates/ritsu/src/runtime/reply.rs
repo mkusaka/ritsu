@@ -15,9 +15,10 @@ impl Observer for Waker {
     }
 }
 
+type Outcome<T> = Result<T, JoinError>;
 struct Pair<T, O> {
     worker: Option<Option<Waker>>,
-    result: Slot<Result<T, Cancelled>, O>,
+    result: Slot<Outcome<T>, O>,
 }
 type Shared<T, O> = Arc<Mutex<Pair<T, O>>>;
 trait Receipt<T, O>: Cancel + Send + Sync {
@@ -69,7 +70,7 @@ fn begin<T, O>(pair: &Mutex<Pair<T, O>>, cx: &Context<'_>) -> bool {
     drop(old);
     poll
 }
-fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Result<T, Cancelled>) {
+fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Outcome<T>) {
     let mut pair = shared.lock().unwrap();
     let Pair { worker, result } = &mut *pair;
     let (old, outcome) = resolve_pair(worker, result, value);
@@ -102,14 +103,14 @@ impl<T, O: Observer> Completion<T, O> {
     pub(super) fn begin(&self, cx: &Context<'_>) -> bool {
         begin(self.0.as_ref().unwrap(), cx)
     }
-    pub(super) fn resolve(&mut self, value: Result<T, Cancelled>) {
+    pub(super) fn resolve(&mut self, value: Outcome<T>) {
         let Some(shared) = self.0.take() else { return };
         resolve(&shared, value);
     }
 }
 impl<T, O: Observer> Drop for Completion<T, O> {
     fn drop(&mut self) {
-        self.resolve(Err(Cancelled));
+        self.resolve(Err(JoinError::cancelled()));
     }
 }
 
@@ -153,9 +154,9 @@ impl AbortHandle {
 impl<T, O> Handle<T, O> {
     // The set supplies a private callback factory. Already finished
     // children consume their result without allocating a callback.
-    pub(super) fn poll_member(&mut self, make: impl FnOnce() -> O) -> Poll<Result<T, Cancelled>> {
+    pub(super) fn poll_member(&mut self, make: impl FnOnce() -> O) -> Poll<Outcome<T>> {
         let Some(handle) = self.0.as_ref() else {
-            return Poll::Ready(Err(Cancelled));
+            return Poll::Ready(Err(JoinError::cancelled()));
         };
         let mut pair = handle.state().lock().unwrap();
         let observer = matches!(pair.result, Slot::Waiting(_)).then(make);
@@ -207,7 +208,7 @@ impl<T, O> Handle<T, O> {
     }
 }
 
-type Withdrawal<T, O> = (Option<Waker>, Slot<Result<T, Cancelled>, O>);
+type Withdrawal<T, O> = (Option<Waker>, Slot<Outcome<T>, O>);
 
 impl<T, O> Handle<T, O> {
     // Keep the withdrawal cut separate from callbacks. A captured
@@ -234,10 +235,10 @@ impl<T, O> Drop for Handle<T, O> {
     }
 }
 impl<T> Future for Handle<T, Waker> {
-    type Output = Result<T, Cancelled>;
+    type Output = Outcome<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(handle) = self.0.as_ref() else {
-            return Poll::Ready(Err(Cancelled));
+            return Poll::Ready(Err(JoinError::cancelled()));
         };
         let state = handle.state();
         let mut pair = state.lock().unwrap();
@@ -266,7 +267,7 @@ impl<T> Future for Handle<T, Waker> {
                 Poll::Pending
             }
             Slot::Finished(result) => Poll::Ready(result),
-            Slot::Taken => Poll::Ready(Err(Cancelled)),
+            Slot::Taken => Poll::Ready(Err(JoinError::cancelled())),
         }
     }
 }
@@ -287,7 +288,7 @@ impl<T> Drop for Borrowed<'_, T> {
     }
 }
 impl<T> Handle<T, Waker> {
-    pub(super) async fn wait(&mut self) -> Result<T, Cancelled> {
+    pub(super) async fn wait(&mut self) -> Outcome<T> {
         let wait = Borrowed { child: self };
         (&mut *wait.child).await
     }
@@ -339,7 +340,7 @@ mod tests {
         handle.abort_handle().abort();
         assert_eq!(
             Pin::new(&mut handle).poll(&mut cx),
-            Poll::Ready(Err(Cancelled))
+            Poll::Ready(Err(JoinError::cancelled()))
         );
     }
 

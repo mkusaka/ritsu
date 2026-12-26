@@ -139,7 +139,13 @@ pub enum Rejected {
 }
 
 pub(crate) fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(dispose)
+    caught(f).map_err(dispose)
+}
+
+// The caller owns the payload. Its destructor may itself panic, so discard
+// an unwanted payload under another isolated call.
+pub(crate) fn caught<T>(f: impl FnOnce() -> T) -> thread::Result<T> {
+    catch_unwind(AssertUnwindSafe(f))
 }
 
 impl Pool {

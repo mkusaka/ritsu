@@ -96,7 +96,8 @@ sample,fixed_ns,stealing_ns
 
 Dropping RemoteTask or calling abort disarms the worker registration. A poll
 already underway may complete. With unwinding enabled, a panic in a submitted
-future's poll or pinned destructor resolves the join as Cancelled. The
+future's poll or pinned destructor resolves the join with a
+[JoinError](#join-errors) carrying the panic payload. The
 separate allocation path uses PinnedDrop for unpolled jobs. Both layouts
 use Pin::set to replace the payload with None even if destruction unwinds.
 Capacity is returned before publication. The worker isolates the parent
@@ -110,14 +111,41 @@ result lock. This prevents independent destructor panics from unwinding
 through the rest of the collection. A result returned to the caller
 passes entirely into caller ownership.
 
-These guards cover separate unwinds in runtime-owned operations. Dropping
-a caught panic payload runs inside another guard. If that drop unwinds,
+These guards cover separate unwinds in runtime-owned operations. A caught
+panic payload belongs to the join result. If nobody observes that result,
+dropping the payload runs inside another guard. If that drop unwinds,
 the worker intentionally forgets non-string secondary payloads to avoid recursive
 destruction. Drops of returned results, process abort, overlapping panics during
 unwinding and blocking destructors remain outside the guarantee. The
 atomic transfer proof checks the shared result selection for either outcome
 of destruction through cancellation and withdrawal. It assumes Rust's
 unwind and replacement semantics and does not verify arbitrary destructors.
+
+### Join errors
+
+```rust
+use ritsu::{LocalExecutor, Runtime};
+
+let runtime = Runtime::new(1, 4).unwrap();
+let task = runtime.spawn(async { panic!("lost") }).unwrap();
+let error = LocalExecutor::new().run_until(task).unwrap_err();
+assert!(error.is_panic());
+assert_eq!(error.into_panic().downcast_ref(), Some(&"lost"));
+```
+
+RemoteTask, JoinSet and TaskGroup return a JoinError. is_cancelled covers
+abort, withdrawal and shutdown. is_panic covers an unwinding poll and an
+unwinding future destructor. When both unwind, the poll is reported and the
+second payload is dropped under isolation. A destructor failure replaces a
+value or a cancellation. into_panic and try_into_panic return the payload,
+for example to pass to std::panic::resume_unwind. The error is Send and Sync,
+and allocates only for a panic. The future is destroyed and its capacity
+returned before any of these results become visible. After an observer takes
+an error, its payload destructor runs wherever that observer drops it.
+
+A local Task differs. LocalExecutor does not catch child panics. They
+propagate out of tick or run_until on the owner thread, and the join handle
+then reports Cancelled.
 
 TaskGroup owns children with a common result type. Its borrowed join_next
 always waits for the oldest uncollected child. Dropping that wait releases
@@ -264,7 +292,7 @@ moves the payload. A private try_lock excludes overlapping access to a
 Send-only future. Its guard is unreachable from cancellation and receipt
 callbacks. Poll projects with as_pin_mut and terminal cleanup uses Pin::set
 to drop in place before returning capacity. A caught poll or payload drop
-panic reports cancellation. No scheduler or reply lock spans user polling
+panic is reported as a JoinError. No scheduler or reply lock spans user polling
 or payload destruction.
 
 The release remote binary samples admission of 256 ready jobs behind
@@ -404,7 +432,7 @@ A successful or cancelled join immediately returns its strong receipt.
 Keeping the completed handle no longer holds the allocation alive.
 A split weak handle can still retain storage and can safely request
 cancellation after observation. Polling a completed handle again returns
-Cancelled. A pending handle keeps its withdrawal right. An equal parent
+a cancelled JoinError. A pending handle keeps its withdrawal right. An equal parent
 waker remains installed, and a new registration clones outside the lock
 before rechecking the slot. This costs a second lock acquisition on
 initial registration or a waker change. Completion and repeated polls

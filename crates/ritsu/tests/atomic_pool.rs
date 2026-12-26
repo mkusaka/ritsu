@@ -61,7 +61,7 @@ fn partial_final_lane_preserves_capacity_and_owner_order() {
             .collect();
         rt.shutdown();
         for job in pending {
-            assert_eq!(ex.run_until(job), Err(Cancelled));
+            assert_eq!(ex.run_until(job), Err(Cancelled.into()));
         }
         assert!(matches!(pool.spawn(async {}), Err(SpawnError::Closed)));
     }
@@ -109,7 +109,7 @@ fn racing_submit_close_and_steal_destroy_every_payload_once() {
                     }
                     let ex = LocalExecutor::new();
                     for job in accepted {
-                        assert_eq!(ex.run_until(job), Err(Cancelled));
+                        assert_eq!(ex.run_until(job), Err(Cancelled.into()));
                     }
                 });
             }
@@ -232,7 +232,7 @@ fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
             assert_eq!(
                 ex.run_until(task),
                 if generation % 2 == 0 {
-                    Err(Cancelled)
+                    Err(Cancelled.into())
                 } else {
                     Ok(generation)
                 }
@@ -241,7 +241,7 @@ fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
         rt.shutdown();
         stale.unwrap().wake();
         for peer in peers {
-            assert_eq!(ex.run_until(peer), Err(Cancelled));
+            assert_eq!(ex.run_until(peer), Err(Cancelled.into()));
         }
     }
 }
@@ -297,7 +297,7 @@ fn movable_publication_skips_a_saturated_thief() {
         ex.run_until(home).unwrap();
         rt.shutdown();
         for task in saturated {
-            assert_eq!(ex.run_until(task), Err(Cancelled));
+            assert_eq!(ex.run_until(task), Err(Cancelled.into()));
         }
     }
 }

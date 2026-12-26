@@ -12,7 +12,7 @@ mod executor;
 pub use executor::{Cancelled, LocalExecutor, Task};
 pub mod oneshot;
 pub mod runtime;
-pub use runtime::Runtime;
+pub use runtime::{JoinError, Runtime};
 pub mod blocking;
 pub mod io;
 pub mod sim;

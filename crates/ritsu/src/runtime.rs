@@ -1,12 +1,18 @@
 //! Fixed-owner workers with bounded admission and cooperative shutdown.
 
-use crate::{Cancelled, LocalExecutor};
+use crate::LocalExecutor;
+mod join_error;
 mod reply;
+pub use join_error::JoinError;
+use join_error::Payload;
 pub use reply::AbortHandle;
 use reply::Observer;
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
+///
+/// Awaiting it returns the value or a [`JoinError`]. A panic in the task
+/// never reaches the awaiting thread unless the caller resumes it.
 pub type RemoteTask<T> = reply::Handle<T, Waker>;
-use crate::blocking::isolated;
+use crate::blocking::{caught, isolated};
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
@@ -62,8 +68,44 @@ cleanup_steps!(runtime_items);
 
 // Pin::set installs None even when dropping the old value unwinds. This
 // prevents the subsequent field drop from attempting a second destruction.
-fn destroy<F>(mut payload: Pin<&mut Option<F>>) -> bool {
-    isolated(|| payload.set(None)).is_ok()
+fn destroy<F>(mut payload: Pin<&mut Option<F>>) -> Result<(), Payload> {
+    caught(|| payload.set(None))
+}
+
+// Panics caught while finishing one task. The first is reported. A later
+// one, from destroying a future whose poll already panicked, is kept for
+// disposal after publication.
+#[derive(Default)]
+struct Panics {
+    caught: bool,
+    reported: Option<Payload>,
+    later: Option<Payload>,
+}
+impl Panics {
+    // Return whether an earlier panic already explains the result.
+    fn record(&mut self, payload: Payload) -> bool {
+        if std::mem::replace(&mut self.caught, true) {
+            self.later = Some(payload);
+            return true;
+        }
+        self.reported = Some(payload);
+        false
+    }
+
+    // A destructor failure replaces a value or a cancellation.
+    fn keeps_result(&mut self, destroyed: Result<(), Payload>) -> bool {
+        match destroyed {
+            Ok(()) => true,
+            Err(payload) => self.record(payload),
+        }
+    }
+
+    // Take the pending panic, if any. Each payload is reported once.
+    fn reason(&mut self) -> JoinError {
+        self.reported
+            .take()
+            .map_or_else(JoinError::cancelled, JoinError::panic)
+    }
 }
 
 fn discard<T>(value: T) {
@@ -110,13 +152,24 @@ struct Submitted<F: Future,O:Observer> {
 }
 
 impl<F: Future, O: Observer> PinnedDrop for Submitted<F, O> {
-    fn drop(this: Pin<&mut Self>) {
-        let payload = this.project().payload;
-        if payload.is_some() {
-            destroy(payload);
+    fn drop(mut this: Pin<&mut Self>) {
+        if this.as_mut().project().payload.is_some() {
+            this.settle(Panics::default(), None);
         }
     }
 }
+}
+impl<F: Future, O: Observer> Submitted<F, O> {
+    fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {
+        let this = self.project();
+        let outcome = value.ok_or_else(|| panics.reason());
+        let clean = panics.keeps_result(destroy(this.payload));
+        drop(this.reservation.take());
+        let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);
+        this.result.resolve(result);
+        discard(rejected);
+        discard(panics);
+    }
 }
 impl<F: Future + Send, O: Observer> Job for Submitted<F, O>
 where
@@ -130,24 +183,23 @@ where
 impl<F: Future, O: Observer> Future for Submitted<F, O> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let mut this = self.project();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut this = self.as_mut().project();
         if !this.result.begin(cx) {
             return Poll::Ready(());
         }
         let future = this.payload.as_mut().as_pin_mut().unwrap();
-        match isolated(|| future.poll(cx)) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Err(_) => Poll::Ready(()),
-            Ok(Poll::Ready(value)) => {
-                let clean = destroy(this.payload);
-                drop(this.reservation.take());
-                let (result, rejected) = after_cleanup(Ok(value), Err(Cancelled), clean);
-                this.result.resolve(result);
-                discard(rejected);
-                Poll::Ready(())
+        let mut panics = Panics::default();
+        let value = match caught(|| future.poll(cx)) {
+            Ok(Poll::Pending) => return Poll::Pending,
+            Ok(Poll::Ready(value)) => Some(value),
+            Err(payload) => {
+                panics.record(payload);
+                None
             }
-        }
+        };
+        self.settle(panics, value);
+        Poll::Ready(())
     }
 }
 
@@ -782,7 +834,7 @@ impl<T: Send + 'static> TaskGroup<T> {
 
     /// Wait for the oldest child, even when a later child has finished.
     /// Dropping this wait preserves the child and its result.
-    pub async fn join_next(&mut self) -> Option<Result<T, Cancelled>> {
+    pub async fn join_next(&mut self) -> Option<Result<T, JoinError>> {
         let child = self.children.front_mut()?;
         crate::coop::checkpoint().await;
         let result = child.wait().await;
@@ -794,7 +846,7 @@ impl<T: Send + 'static> TaskGroup<T> {
     }
 
     /// Wait for all remaining children and return results in submission order.
-    pub async fn join_all(mut self) -> Vec<Result<T, Cancelled>> {
+    pub async fn join_all(mut self) -> Vec<Result<T, JoinError>> {
         let mut results = Vec::with_capacity(self.len());
         while let Some(result) = self.join_next().await {
             results.push(result);

@@ -61,7 +61,10 @@ fn abandoned_join_removes_parent_then_abort_retains_key() {
         assert_eq!(Arc::strong_count(&two), 1);
         for key in keys.into_iter().rev() {
             set.abort_handle(key).unwrap().abort();
-            assert_eq!(ex.run_until(set.join_next()), Some((key, Err(Cancelled))));
+            assert_eq!(
+                ex.run_until(set.join_next()),
+                Some((key, Err(Cancelled.into())))
+            );
             assert!(set.abort_handle(key).is_none());
             let fresh = set.spawn(async { 42 }).unwrap();
             assert_ne!(key, fresh);
@@ -94,7 +97,7 @@ fn abort_all_and_shutdown_deliver_each_member_once() {
         set.abort_all();
         rt.shutdown();
         while let Some((key, value)) = ex.run_until(set.join_next()) {
-            assert_eq!(value, Err(Cancelled));
+            assert_eq!(value, Err(Cancelled.into()));
             let pos = keys.iter().position(|k| *k == key).unwrap();
             keys.swap_remove(pos);
         }
@@ -121,7 +124,7 @@ fn budget_yield_does_not_remove_a_key_before_poll() {
     set.abort_all();
     ex.run_until(async {
         while let Some((key, value)) = set.join_next().await {
-            assert_eq!(value, Err(Cancelled));
+            assert_eq!(value, Err(Cancelled.into()));
             let pos = keys.iter().position(|k| *k == key).unwrap();
             keys.swap_remove(pos);
         }
@@ -149,13 +152,13 @@ fn abandoned_ordered_wait_keeps_front_and_releases_parent() {
         assert_eq!(Arc::strong_count(&parent), 1);
         assert_eq!(group.len(), 2);
         group.abort_all();
-        assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled)));
+        assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled.into())));
         assert_eq!(parent.0.load(Ordering::Relaxed), 0);
         assert_eq!(group.len(), 1);
         group.spawn(async { 7 }).unwrap();
         assert!(matches!(
             ex.run_until(group.join_next()),
-            Some(Ok(42) | Err(Cancelled))
+            Some(Ok(42) | Err(_))
         ));
         assert_eq!(ex.run_until(group.join_all()), vec![Ok(7)]);
     }
@@ -179,7 +182,7 @@ fn already_completed_ordered_group_yields_before_next_child() {
     ex.run_until(async {
         for i in 0..count {
             let result = group.join_next().await.unwrap();
-            assert!(result == Ok(i) || result == Err(Cancelled));
+            assert!(result == Ok(i) || result == Err(Cancelled.into()));
         }
         assert_eq!(group.len(), 1);
         assert!(!flag.get());
@@ -204,7 +207,10 @@ fn compact_abort_handles_cancel_only_their_original_generation() {
             .is_pending());
         drop(next);
         set.compact_abort_handle(key).unwrap().abort();
-        assert_eq!(ex.run_until(set.join_next()), Some((key, Err(Cancelled))));
+        assert_eq!(
+            ex.run_until(set.join_next()),
+            Some((key, Err(Cancelled.into())))
+        );
         assert!(set.compact_abort_handle(key).is_none());
         let current = set.spawn(async { 42 }).unwrap();
         compact.abort();
@@ -214,7 +220,7 @@ fn compact_abort_handles_cancel_only_their_original_generation() {
         let direct = job.abort_handle();
         let relay = job.compact_abort_handle();
         direct.abort();
-        assert_eq!(ex.run_until(&mut job), Err(Cancelled));
+        assert_eq!(ex.run_until(&mut job), Err(Cancelled.into()));
         job.compact_abort_handle().abort();
         relay.abort();
         rt.shutdown();

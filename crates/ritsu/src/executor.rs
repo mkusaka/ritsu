@@ -209,7 +209,11 @@ impl Drop for Job {
     }
 }
 
-/// The executor discarded the task before it produced a result.
+/// The executor discarded the local task before it produced a result.
+///
+/// This includes a task that panicked. The panic itself propagates out of
+/// the executor call that polled the task. Tasks on a
+/// [`Runtime`](crate::Runtime) report [`JoinError`](crate::JoinError) instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cancelled;
 
@@ -304,6 +308,10 @@ impl Recycler {
 }
 
 /// A local join handle. Dropping it requests cancellation unless detached.
+///
+/// A panic in the task is not returned here. It unwinds through the
+/// [`LocalExecutor`] call that polled the task, and this handle then resolves
+/// to [`Cancelled`].
 #[must_use = "await or detach the task, otherwise it is cancelled"]
 pub struct Task<T> {
     parts: Option<Parts<T>>,

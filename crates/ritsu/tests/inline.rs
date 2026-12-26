@@ -93,7 +93,7 @@ fn stolen_pinned_send_only_payload_survives_remote_wake_and_abort() {
             assert_eq!(
                 result,
                 if abort {
-                    Err(Cancelled)
+                    Err(Cancelled.into())
                 } else {
                     Ok(Box::new(42))
                 }
@@ -141,7 +141,7 @@ fn never_started_and_withdrawn_release_once_without_polling() {
     abort.abort();
     unlock.send(()).unwrap();
     ex.run_until(held).unwrap();
-    assert_eq!(ex.run_until(job), Err(Cancelled));
+    assert_eq!(ex.run_until(job), Err(Cancelled.into()));
     assert_eq!(count.load(Ordering::Relaxed), 1);
     let token = Probe(count.clone());
     let task = rt
@@ -175,8 +175,9 @@ fn poll_or_payload_drop_panic_releases_capacity_once() {
     let rt = Runtime::with_inline_tasks(1, 1).unwrap();
     let ex = LocalExecutor::new();
     let task = rt.spawn(async { panic!("poll failed") }).unwrap();
-    assert_eq!(ex.run_until(task), Err(Cancelled));
-    assert_eq!(ex.run_until(rt.spawn(BadDrop).unwrap()), Err(Cancelled));
+    assert!(ex.run_until(task).unwrap_err().is_panic());
+    let task = rt.spawn(BadDrop).unwrap();
+    assert!(ex.run_until(task).unwrap_err().is_panic());
     assert_eq!(ex.run_until(rt.spawn(async { 3 }).unwrap()), Ok(3));
 }
 

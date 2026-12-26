@@ -466,7 +466,7 @@ mod tests {
             }
             let ex = LocalExecutor::new();
             for join in joins {
-                assert_eq!(ex.run_until(join), Err(Cancelled));
+                assert_eq!(ex.run_until(join), Err(Cancelled.into()));
             }
         }
     }
@@ -514,7 +514,7 @@ mod tests {
                     assert_eq!(Arc::strong_count(&marker), 1);
                     let ex = LocalExecutor::new();
                     for observer in observers {
-                        assert_eq!(ex.run_until(observer), Err(Cancelled));
+                        assert_eq!(ex.run_until(observer), Err(Cancelled.into()));
                     }
                     for (index, lane) in inbox.lanes.iter().enumerate() {
                         assert!(lane.ready.is_empty());
@@ -634,7 +634,7 @@ mod tests {
                 assert_eq!(inbox.lanes[1].free.load(Ordering::Acquire), 1);
                 assert_eq!(inbox.lanes[0].free.load(Ordering::Acquire), 0);
                 assert!(inbox.pop(&mut 0).is_none());
-                assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+                assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled.into()));
                 drop(held);
             }
         }
@@ -711,7 +711,8 @@ mod tests {
                 drop(ex);
                 assert_eq!(watch.dropped.load(Ordering::Acquire), 0);
                 assert_eq!(watch.observed.load(Ordering::Acquire), 1);
-                assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+                let error = LocalExecutor::new().run_until(join).unwrap_err();
+                assert_eq!(error.is_panic(), fail);
                 assert_eq!(weak.storage_count(), 0);
                 weak.abort();
             }
@@ -738,7 +739,7 @@ mod tests {
         };
         drop(discarded);
         assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 1);
-        assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+        assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled.into()));
     }
 
     #[test]
@@ -793,7 +794,7 @@ mod tests {
             // source position belongs to the replacement.
             assert_eq!(watch.observed.load(Ordering::Acquire), 1 | (126 << 1));
             assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 0);
-            assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+            assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled.into()));
             let mut executor = TicketExecutor::new();
             let current = pool[0].pop(&mut 0).unwrap();
             if current.embedded() {
@@ -843,6 +844,6 @@ mod tests {
         hot.abort();
         let ex = LocalExecutor::new();
         ex.run_until(next).unwrap();
-        assert_eq!(ex.run_until(hot), Err(Cancelled));
+        assert_eq!(ex.run_until(hot), Err(Cancelled.into()));
     }
 }

@@ -42,7 +42,7 @@ fn main() {
                 let ex = LocalExecutor::new();
                 ex.run_until(blocker).unwrap();
                 for task in queued {
-                    assert_eq!(ex.run_until(task), Err(Cancelled));
+                    assert_eq!(ex.run_until(task), Err(Cancelled.into()));
                 }
                 println!("{engine},{capacity},{round},{ns}");
             }

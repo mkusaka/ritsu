@@ -212,20 +212,26 @@ where
         // this sole projection uses as_pin_mut or in-place Pin::set. Dropping
         // the final Arc would also destroy a remaining payload in place.
         let mut pinned = unsafe { Pin::new_unchecked(&mut *body) };
+        let mut panics = Panics::default();
         let poll = cx.map(|cx| {
             let future = pinned.as_mut().as_pin_mut().expect("live worker");
-            isolated(|| future.poll(cx))
+            caught(|| future.poll(cx)).map_err(|payload| {
+                panics.record(payload);
+            })
         });
         // Pin::set drops the payload in place, including on cancellation.
         // With no way to poll again, even a panicking destructor must not
         // cause a second poll or prevent release of the admission credit.
         exit_steps!(
-            reservation, poll, Cancelled,
-            destroy: destroy(pinned),
+            reservation, poll, panics.reason(),
+            destroy: panics.keeps_result(destroy(pinned)),
             unlock: drop(body),
             release: |credit| drop(credit),
             resolve: |result| resolve(&self.control, result),
-            discard: |rejected| discard(rejected),
+            discard: |rejected| {
+                discard(rejected);
+                discard(panics);
+            },
         )
     }
 }

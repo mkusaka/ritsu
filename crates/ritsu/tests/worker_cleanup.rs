@@ -86,7 +86,8 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
         }
         Finish::Panic => {
             release.send(()).unwrap();
-            assert!(matches!(ex.run_until(task), Err(Cancelled)));
+            let error = ex.run_until(task).err().unwrap();
+            assert_eq!(error.to_string(), "task panicked: panic after transfer");
         }
         Finish::Withdraw => {
             use std::{
@@ -127,7 +128,7 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
     ex.run_until(blocker).unwrap();
     assert_eq!(ex.run_until(queued), Ok(source));
     rt.shutdown();
-    assert_eq!(ex.run_until(fixed), Err(Cancelled));
+    assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
 }
 
 #[test]
@@ -211,10 +212,11 @@ mod isolation {
             let task = rt.spawn(Payload(send, PhantomPinned)).unwrap();
             assert_eq!(received.recv_timeout(LIMIT).unwrap(), "payload");
             assert_eq!(received.recv_timeout(LIMIT).unwrap(), "output");
-            assert!(matches!(
-                LocalExecutor::new().run_until(task),
-                Err(Cancelled)
-            ));
+            let error = LocalExecutor::new().run_until(task).err().unwrap();
+            assert_eq!(
+                error.into_panic().downcast_ref(),
+                Some(&"faulty pinned destructor")
+            );
             assert!(received.try_recv().is_err());
         });
     }
@@ -233,7 +235,11 @@ mod isolation {
             let ex = LocalExecutor::new();
             ex.run_until(hold).unwrap();
             assert_eq!(received.recv_timeout(LIMIT).unwrap(), "payload");
-            assert!(matches!(ex.run_until(task), Err(Cancelled)));
+            let error = ex.run_until(task).err().unwrap();
+            assert_eq!(
+                error.into_panic().downcast_ref(),
+                Some(&"faulty pinned destructor")
+            );
             assert!(received.try_recv().is_err());
         });
     }
@@ -344,9 +350,12 @@ mod isolation {
             set.abort_all();
             task.abort();
             let ex = LocalExecutor::new();
-            assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled)));
-            assert_eq!(ex.run_until(set.join_next()).unwrap().1, Err(Cancelled));
-            assert_eq!(ex.run_until(task), Err(Cancelled));
+            assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled.into())));
+            assert_eq!(
+                ex.run_until(set.join_next()).unwrap().1,
+                Err(Cancelled.into())
+            );
+            assert_eq!(ex.run_until(task), Err(Cancelled.into()));
         });
     }
 
@@ -376,25 +385,131 @@ mod isolation {
         });
     }
 
-    #[test]
-    fn caught_panic_payload_may_itself_panic_during_drop() {
-        struct Fault(mpsc::Sender<()>);
-        impl Drop for Fault {
-            fn drop(&mut self) {
-                self.0.send(()).unwrap();
-                std::panic::panic_any(());
-            }
+    // Destroying the payload reports it, then panics with another payload.
+    struct Fault(mpsc::Sender<ThreadId>);
+    impl Drop for Fault {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+            std::panic::panic_any(());
         }
+    }
+
+    #[test]
+    fn hostile_panic_payload_reaches_the_observer_intact() {
         backends(1, |rt| {
             let (send, received) = mpsc::channel();
             let task = rt
                 .spawn(async move { std::panic::panic_any(Fault(send)) })
                 .unwrap();
-            received.recv_timeout(LIMIT).unwrap();
-            assert!(matches!(
-                LocalExecutor::new().run_until(task),
-                Err(Cancelled)
-            ));
+            let error = LocalExecutor::new().run_until(task).unwrap_err();
+            assert!(received.try_recv().is_err());
+            let fault = error.into_panic().downcast::<Fault>().unwrap();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(fault))).is_err()
+            );
+            assert_eq!(received.try_recv().unwrap(), thread::current().id());
+        });
+    }
+
+    #[test]
+    fn abandoned_hostile_panic_payload_is_isolated_on_either_side() {
+        // Withdrawn before the panic. The worker disposes of the payload.
+        backends(1, |rt| {
+            let (send, received) = mpsc::channel();
+            let (started, wait) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let task = rt
+                .spawn(async move {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                    std::panic::panic_any(Fault(send))
+                })
+                .unwrap();
+            wait.recv_timeout(LIMIT).unwrap();
+            drop(task);
+            release.send(()).unwrap();
+            assert_ne!(
+                received.recv_timeout(LIMIT).unwrap(),
+                thread::current().id()
+            );
+        });
+        // Published first. Dropping the handle, group or set disposes of it.
+        backends(4, |rt| {
+            let (send, received) = mpsc::channel();
+            let job = || {
+                let send = send.clone();
+                async move { std::panic::panic_any(Fault(send)) }
+            };
+            let task: ritsu::runtime::RemoteTask<()> = rt.spawn(job()).unwrap();
+            let mut group = rt.group::<()>();
+            let mut set = rt.join_set::<()>();
+            group.spawn(job()).unwrap();
+            set.spawn(job()).unwrap();
+            // Admission within one lane is FIFO, so all three are finished.
+            let barrier = rt.spawn(async {}).unwrap();
+            LocalExecutor::new().run_until(barrier).unwrap();
+            assert!(received.try_recv().is_err());
+            drop(task);
+            drop(group);
+            drop(set);
+            for _ in 0..3 {
+                assert_eq!(received.try_recv().unwrap(), thread::current().id());
+            }
+        });
+    }
+
+    #[test]
+    fn first_panic_wins_and_every_collection_reports_it() {
+        struct Twice;
+        impl Future for Twice {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+                panic!("poll")
+            }
+        }
+        impl Drop for Twice {
+            fn drop(&mut self) {
+                panic!("destructor")
+            }
+        }
+        backends(3, |rt| {
+            let ex = LocalExecutor::new();
+            let mut group = rt.group();
+            let mut set = rt.join_set();
+            let task = rt.spawn(Twice).unwrap();
+            group.spawn(Twice).unwrap();
+            set.spawn(Twice).unwrap();
+            for error in [
+                ex.run_until(task).unwrap_err(),
+                ex.run_until(group.join_next()).unwrap().unwrap_err(),
+                ex.run_until(set.join_next()).unwrap().1.unwrap_err(),
+            ] {
+                assert_eq!(error.into_panic().downcast_ref(), Some(&"poll"));
+            }
+        });
+    }
+
+    #[test]
+    fn join_error_is_portable_and_describes_its_cause() {
+        fn portable<T: std::error::Error + Send + Sync + 'static>(_: &T) {}
+        backends(1, |rt| {
+            let ex = LocalExecutor::new();
+            let task = rt.spawn(async { panic!("code {}", 7) }).unwrap();
+            let error = ex.run_until(task).unwrap_err();
+            portable(&error);
+            assert!(error.is_panic() && !error.is_cancelled());
+            assert_eq!(error.to_string(), "task panicked: code 7");
+            assert_eq!(format!("{error:?}"), "JoinError::Panic(\"code 7\")");
+            let task = rt.spawn(async { std::panic::panic_any(7u8) }).unwrap();
+            let error = ex.run_until(task).unwrap_err();
+            assert_eq!(error.to_string(), "task panicked");
+            assert_eq!(error.into_panic().downcast_ref(), Some(&7u8));
+            let task = rt.spawn(pending::<()>()).unwrap();
+            task.abort();
+            let error = ex.run_until(task).unwrap_err();
+            assert!(error.is_cancelled() && !error.is_panic());
+            assert_eq!(error.to_string(), "task was cancelled");
+            assert!(error.try_into_panic().unwrap_err().is_cancelled());
         });
     }
 }
