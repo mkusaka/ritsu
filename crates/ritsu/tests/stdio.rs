@@ -16,6 +16,10 @@ const ROLE: &str = "RITSU_STDIO_ROLE";
 const LIMIT: Duration = Duration::from_secs(60);
 
 fn start(role: &str) -> Child {
+    // macOS cannot create close-on-exec pipes atomically. A launch in another
+    // test thread could inherit this child's pipes and keep them open.
+    static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _launch = LAUNCH.lock().unwrap_or_else(|error| error.into_inner());
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "role", "--nocapture"])
         .env(ROLE, role)
