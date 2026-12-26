@@ -89,6 +89,27 @@ impl<'a, T> Lock<'a, T> {
     #[cold]
     fn contended(&mut self, cx: &mut Context<'_>) -> Poll<MutexGuard<'a, T>> {
         let this = self;
+        // A reserved waiter can take the payload without cloning or
+        // discarding a waker. If its observer changed, release the lock
+        // before cloning and let poll_lock recheck for a racing grant.
+        if this.ticket.is_some() {
+            let mut state = this.lock.0.lock().unwrap();
+            let State {
+                data,
+                reserved,
+                queue,
+            } = &mut *state;
+            let (value, prior) = queue.claim_lock(data, reserved, &mut this.ticket);
+            if prior.is_some_and(|old| old.will_wake(cx.waker())) {
+                return Poll::Pending;
+            }
+            if let Some(value) = value {
+                return Poll::Ready(MutexGuard {
+                    lock: this.lock,
+                    value: Some(value),
+                });
+            }
+        }
         let next = cx.waker().clone();
         let mut state = this.lock.0.lock().unwrap();
         let State {

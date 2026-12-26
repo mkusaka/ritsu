@@ -20,6 +20,8 @@ spec fn pending<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
 macro_rules! checked_mutex {
     (fn take_unreserved<T>($v:ident:&mut Option<T>, $busy:ident:bool)->Option<T> $try:block
      fn select_lock<W>($m:ident:&mut BTreeMap<u128,W>, $b:ident:&mut bool)->Option<(u128,W)> $select:block
+     fn claim_mutex<'a,T,W>($d:ident:&mut Option<T>, $f:ident:&mut bool, $c:ident:&'a BTreeMap<u128,W>,
+         $z:ident:&mut Option<u128>)->(Option<T>,Option<&'a W>) $claim:block
      fn poll_lock<T,W>($s:ident:&mut Option<T>, $r:ident:&mut bool, $q:ident:&mut BTreeMap<u128,W>,
         $n:ident:&mut u128, $t:ident:&mut Option<u128>, $w:ident:W)->(Option<T>,Option<W>) $poll:block
      fn cancel_lock<W>($a:ident:&mut BTreeMap<u128,W>, $h:ident:&mut bool,
@@ -34,6 +36,19 @@ macro_rules! checked_mutex {
                 ensures btree_map_wf(final($m)), selected(old($m)@,final($m)@,out),
                     *final($b)==out.is_some(),
             $select
+
+            fn claim_mutex<'a,T,W>($d:&mut Option<T>, $f:&mut bool, $c:&'a BTreeMap<u128,W>,
+                 $z:&mut Option<u128>)->(out:(Option<T>,Option<&'a W>))
+                requires btree_map_wf($c), *old($f) ==> old($d).is_some(),
+                ensures if pending($c@,*old($z)) {
+                    out.1.is_some() && *out.1.unwrap()==$c@[old($z).unwrap()]
+                } else {out.1.is_none()},
+                if *old($f) && old($z).is_some() && !pending($c@,*old($z)) {
+                    out.0==*old($d) && out.0.is_some() && final($d).is_none() && !*final($f) && final($z).is_none()
+                } else {
+                    out.0.is_none() && *final($d)==*old($d) && *final($f)==*old($f) && *final($z)==*old($z)
+                },
+            $claim
 
             fn poll_lock<T,W>($s:&mut Option<T>, $r:&mut bool, $q:&mut BTreeMap<u128,W>,
                 $n:&mut u128, $t:&mut Option<u128>, $w:W)->(out:(Option<T>,Option<W>))

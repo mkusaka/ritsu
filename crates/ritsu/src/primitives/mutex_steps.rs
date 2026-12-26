@@ -13,6 +13,21 @@ macro_rules! mutex_steps {
                 choice
             }
 
+            fn claim_mutex<'a,T,W>(slot: &mut Option<T>, reserved: &mut bool, queue: &'a BTreeMap<u128,W>,
+                                ticket: &mut Option<u128>) -> (Option<T>, Option<&'a W>) {
+                if let Some(id) = *ticket {
+                    if let Some(prior) = queue.get(&id) {
+                        return (None,Some(prior));
+                    }
+                    if *reserved {
+                        *ticket = None;
+                        *reserved = false;
+                        return (slot.take(),None);
+                    }
+                }
+                (None,None)
+            }
+
             fn poll_lock<T,W>(slot: &mut Option<T>, reserved: &mut bool, queue: &mut BTreeMap<u128,W>,
                          next: &mut u128, ticket: &mut Option<u128>, wake: W) -> (Option<T>,Option<W>) {
                 let unused = match *ticket {

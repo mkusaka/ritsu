@@ -580,6 +580,17 @@ impl RegisteredTickets {
         select_lock(&mut self.pending, reserved).map(|(_, w)| w)
     }
 
+    #[inline]
+    pub(crate) fn claim_lock<T>(
+        &self,
+        slot: &mut Option<T>,
+        reserved: &mut bool,
+        ticket: &mut Option<Ticket>,
+    ) -> (Option<T>, Option<&Waker>) {
+        claim_mutex(slot, reserved, &self.pending, ticket)
+    }
+
+    #[inline]
     pub(crate) fn poll_lock<T>(
         &mut self,
         slot: &mut Option<T>,

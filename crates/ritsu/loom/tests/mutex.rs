@@ -95,3 +95,63 @@ fn cancellation_and_late_registration_cannot_steal_the_value() {
         assert!(live.value.is_none());
     });
 }
+
+#[test]
+fn grant_before_probe_or_while_preparing_observer() {
+    loom::model(|| {
+        let mut state = State::default();
+        let mut head = None;
+        let mut next = None;
+        assert_eq!(state.poll(&mut head, 1), (None, None));
+        assert_eq!(state.poll(&mut next, 2), (None, None));
+        let queue = Arc::new(Mutex::new(state));
+        let other = queue.clone();
+        let release = thread::spawn(move || {
+            let mut state = other.lock().unwrap();
+            let State {
+                value,
+                reserved,
+                queue,
+                ..
+            } = &mut *state;
+            restore_guard(value, &mut Some(9));
+            select_lock(queue, reserved).unwrap()
+        });
+        let probe = |ticket: &mut Option<u128>| {
+            let mut state = queue.lock().unwrap();
+            let State {
+                value,
+                reserved,
+                queue,
+                ..
+            } = &mut *state;
+            let (result, prior) = claim_mutex(value, reserved, queue, ticket);
+            if let Some(prior) = prior {
+                assert_eq!(*prior, ticket.unwrap() as usize + 1);
+            }
+            result
+        };
+        // Non-selected successors cannot consume another ticket's grant.
+        assert_eq!(probe(&mut next), None);
+        assert_eq!(next, Some(1));
+        let (result, old) = match probe(&mut head) {
+            Some(v) => (Some(v), None),
+            None => queue.lock().unwrap().poll(&mut head, 3),
+        };
+        let (id, observer) = release.join().unwrap();
+        assert_eq!(id, 0);
+        match old {
+            None => assert_eq!((result, observer), (Some(9), 1)),
+            Some(1) => {
+                assert_eq!((result, observer), (None, 3));
+                assert_eq!(probe(&mut head), Some(9));
+            }
+            Some(3) => assert_eq!((result, observer), (Some(9), 1)),
+            _ => panic!("unexpected observer"),
+        }
+        assert!(head.is_none());
+        let state = queue.lock().unwrap();
+        assert!(!state.reserved && state.value.is_none());
+        assert_eq!(state.queue, BTreeMap::from([(1, 2)]));
+    });
+}

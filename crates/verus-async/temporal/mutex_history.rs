@@ -338,6 +338,10 @@ fn one_handoff<T,W,F,B:Fn(W)->Option<F>>(value:T,stale:W,fresh:W,recheck:W,
     let guard=q.try_lock().unwrap();
     let (id,Tracked(target))=enroll_history(&mut q,Tracked(&mut r),stale);
     let ghost initial=start_cut(r,id);
+    let mut ticket=Some(id);
+    let (miss,Tracked(same))=claim_history(&mut q,Tracked(&r),Ghost(initial),&mut ticket,Tracked(target));
+    assert(miss.is_none());
+    let tracked target=same.tracked_unwrap();
     let (pending,Tracked(h),previous)=repoll_history(&mut q,Tracked(&mut r),Ghost(initial),
         id,Tracked(target),fresh);
     assert(pending.is_none());
@@ -350,22 +354,65 @@ fn one_handoff<T,W,F,B:Fn(W)->Option<F>>(value:T,stale:W,fresh:W,recheck:W,
     assert(!r.contains_key(id));
     assert(selected.callback==Some(fresh) && wake==Some(fresh));
     let guarded=|_w:W| None::<F>;
+    let mut ticket=Some(id);
     let (result,unused,fault)=if poll_first {
-        let (g,_,unused)=repoll_history(&mut q,Tracked(&mut r),Ghost(selected),id,Tracked(h),recheck);
+        let (g,_)=claim_history(&mut q,Tracked(&r),Ghost(selected),&mut ticket,Tracked(h));
         assert(g.is_some());
         let ghost delivered=Cut{queue:r,last:Action::Poll,delivered:true,..selected};
         let fault=resolve_history(Ghost(delivered),wake.unwrap(),false,guarded,ordinary);
         assert(complete_cut()(resolved(delivered)));
-        (g.unwrap(),unused.unwrap(),fault)
+        (g.unwrap(),recheck,fault)
     } else {
         let fault=resolve_history(Ghost(selected),wake.unwrap(),false,guarded,ordinary);
-        let (g,_,unused)=repoll_history(&mut q,Tracked(&mut r),Ghost(resolved(selected)),id,Tracked(h),recheck);
+        let (g,_)=claim_history(&mut q,Tracked(&r),Ghost(resolved(selected)),&mut ticket,Tracked(h));
         assert(g.is_some());
         assert(complete_cut()(Cut{queue:r,last:Action::Poll,delivered:true,..resolved(selected)}));
-        (g.unwrap(),unused.unwrap(),fault)
+        (g.unwrap(),recheck,fault)
     };
     let _=unlock_registered(&mut q,Tracked(&mut r),result);
     assert(r.is_empty() && q.live@@.is_empty());
     (q.into_inner(),previous.unwrap(),unused,fault)
+}
+}
+
+verus! {
+// A repoll first probes under the state lock before cloning a Waker.
+// A miss keeps both the ticket and the exact observer. A hit transfers
+// the protected value without waiting for the detached callback.
+fn claim_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&WakeRights<W>>,
+    Ghost(s):Ghost<Cut<W>>,ticket:&mut Option<u128>,Tracked(target):Tracked<WaitToken>)
+    ->(out:(Option<Held<T>>,Tracked<Option<WaitToken>>))
+    requires current_cut(old(q),*r,s,target),*old(ticket)==Some(s.key),
+    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*r),
+        ticket_owner(&final(q).live@,*final(ticket),out.1@),
+        out.0.is_some()==!r.contains_key(s.key),
+        if let Some(g)=out.0 {
+            &&& g.belongs(final(q)) && Some(g.owner@)==old(q).owner@
+            &&& final(q).live@@.dom()==old(q).live@@.dom().remove(s.key)
+            &&& final(ticket).is_none() && out.1@.is_none()
+            &&& at_front(old(q).live@@.dom(),Some(s.key))
+            &&& history()(s,Cut{last:Action::Poll,delivered:true,..s})
+        } else {
+            &&& out.1@==Some(target) && *final(ticket)==*old(ticket)
+            &&& final(q).owner@==old(q).owner@ && final(q).live@@==old(q).live@@
+            &&& current_cut(final(q),*r,s,target)
+            &&& history()(s,Cut{last:Action::Other,..s})
+        },
+{
+    proof {
+        target.agree(q.live.borrow());
+        if !r.contains_key(s.key) {
+            selected_owner(q.queue@,q.live@@.dom(),q.next,q.value.is_some(),q.reserved,s.key);
+        }
+    }
+    let (value,prior)=claim_mutex(&mut q.value,&mut q.reserved,&q.queue,ticket);
+    assert(prior.is_some()==r.contains_key(s.key));
+    if let Some(p)=prior { assert(*p==r[s.key].pptr()); }
+    let tracked token=if value.is_some() {
+        q.live.borrow_mut().delete_points_to(target);
+        None
+    } else {Some(target)};
+    let held=transfer_guard(value,Tracked(q.owner.borrow_mut()),Tracked(q.lease.borrow_mut()));
+    (held,Tracked(token))
 }
 }

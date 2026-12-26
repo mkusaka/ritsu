@@ -2512,6 +2512,42 @@ ordinary queued repoll as service fails the decrease proof. The theorem
 does not assume that the rank decreases. It does assume these operations
 happen, so a forgotten guard, an unscheduled task or a blocked callback
 can prevent progress. A delivered guard means the poll has staged ownership.
-Returning it to the user requires normal disposal of the unused observer.
+If selection races observer cloning, returning it to the user requires
+normal disposal of that unused observer.
 Serialization, Waker adapters, Rust cleanup, and the embedding of all
 library calls into the projected histories remain obligations.
+
+### Mutex repoll without replacing the same observer
+
+Before cloning, a registered waiter probes the ticket map. A selected
+ticket consumes its reservation and moves out the payload. A queued
+ticket borrows its exact prior observer. On a positive `will_wake` match
+the poll can return pending immediately. Otherwise it unlocks, clones and
+rechecks through the original poll body. This adds a second lock operation
+when the observer changes. The shared probe and the handoff witness check
+the ownership transfer with no borrowed callback escaping the lock.
+Waker equivalence relies on the standard library. Loom exercises selection
+before the probe, between the probe and the refresh, and after refresh.
+
+Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin mutex_handoff`.
+The driver polls one waiter while a guard is held, releases the guard and
+requires immediate acquisition, a single wake of the final observer and
+a protected counter increase. The table reports median wall ns per handoff
+on one pinned CPU over four alternating runs per build, each with eight
+100,000-operation samples after warmup. The comparison engines were
+measured in the updated runs. CPU columns use 12 alternating invocations
+per version with `--native-only` and `RITSU_MUTEX_CASE` set to each named
+case, counting process user plus system time across all nine rounds.
+
+| Case | Previous | Current | Tokio | async-lock | Previous CPU | Current CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| plain | 53.67 | 53.35 | 52.56 | 106.08 | 60.92 | 57.19 |
+| once | 63.04 | 60.08 | 61.33 | 123.00 | 65.23 | 62.23 |
+| repeat (four) | 89.74 | 76.53 | 89.80 | 170.93 | 95.39 | 78.52 |
+| replace | 62.98 | 67.06 | 67.20 | 131.11 | 65.18 | 67.41 |
+
+The material gain is on repeated polls with the same observer. Changing
+observers costs more. The plain wall difference is within measurement
+noise. The first native entry allocates a tree node, reused thereafter.
+These samples exclude OS scheduling between peers and do not estimate
+cross-thread throughput.
