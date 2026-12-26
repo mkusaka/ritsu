@@ -751,6 +751,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ritsu-stress"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+]
+
+[[package]]
 name = "ritsu-tls"
 version = "0.1.0"
 dependencies = [

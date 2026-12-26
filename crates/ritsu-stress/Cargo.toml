@@ -1,0 +1,12 @@
+[package]
+name = "ritsu-stress"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Seeded stress and model tests for the public API of ritsu"
+
+[dependencies]
+ritsu = { path = "../ritsu" }
+
+[lints.rust]
+unsafe_code = "forbid"

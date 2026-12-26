@@ -1,0 +1,226 @@
+//! Seeds, time budgets, failure reports and the hang watchdog.
+
+use crate::Rng;
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    io::Write,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+    sync::{Arc, Mutex, MutexGuard, Once, PoisonError},
+    time::{Duration, Instant},
+};
+
+/// Panic payload of faults that a test injects on purpose. The panic hook
+/// does not print them.
+pub struct Injected;
+
+/// Panic on purpose.
+pub fn inject() -> ! {
+    std::panic::panic_any(Injected)
+}
+
+/// Lock even if a failed case poisoned the mutex.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+type Trace = Arc<Mutex<Vec<String>>>;
+
+struct Watched {
+    name: String,
+    seed: u64,
+    deadline: Instant,
+    trace: Trace,
+}
+
+static WATCHED: Mutex<BTreeMap<u64, Watched>> = Mutex::new(BTreeMap::new());
+static START: Once = Once::new();
+
+thread_local! {
+    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+fn setting<T: std::str::FromStr>(name: &str) -> Option<T> {
+    let text = std::env::var(name).ok()?;
+    match text.parse() {
+        Ok(value) => Some(value),
+        Err(_) => panic!("{name}={text} is not valid"),
+    }
+}
+
+/// Record one operation of the current case. The closure runs only when a
+/// seed is replayed. The trace is printed on failure or hang.
+pub fn note(text: impl FnOnce() -> String) {
+    TRACE.with(|trace| {
+        if let Some(trace) = &*trace.borrow() {
+            lock(trace).push(text());
+        }
+    });
+}
+
+/// The trace of the current case, to pass to a thread that it starts.
+#[derive(Clone)]
+pub struct Tracer(Option<Trace>);
+impl Tracer {
+    pub fn current() -> Self {
+        Self(TRACE.with(|trace| trace.borrow().clone()))
+    }
+    /// Let [`note`] on this thread add to the trace.
+    pub fn enter(&self) {
+        TRACE.with(|slot| slot.borrow_mut().clone_from(&self.0));
+    }
+}
+
+// Written straight to the descriptor. The capture of libtest would swallow
+// output of print macros when the process exits early.
+fn report(text: &str) {
+    let mut out = std::io::stderr().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+fn replay(name: &str, seed: u64) -> String {
+    format!("replay with RITSU_STRESS_SEED={seed} cargo +stable test -p ritsu-stress {name}\n")
+}
+
+fn tail(trace: &Trace) -> String {
+    let trace = lock(trace);
+    let skip = trace.len().saturating_sub(200);
+    let mut text = String::new();
+    for (index, line) in trace.iter().enumerate().skip(skip) {
+        text.push_str(&format!("  {index}: {line}\n"));
+    }
+    text
+}
+
+fn start() {
+    START.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let quiet = QUIET.try_with(Cell::get).unwrap_or(false);
+            if !quiet && !info.payload().is::<Injected>() {
+                previous(info);
+            }
+        }));
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let now = Instant::now();
+            let watched = lock(&WATCHED);
+            if let Some(hung) = watched.values().find(|case| case.deadline <= now) {
+                report(&format!(
+                    "\nritsu-stress: HANG in {} with seed {}\n{}{}",
+                    hung.name,
+                    hung.seed,
+                    replay(&hung.name, hung.seed),
+                    tail(&hung.trace),
+                ));
+                std::process::exit(101);
+            }
+        });
+    });
+}
+
+struct Watch(u64);
+impl Watch {
+    fn new(name: &str, seed: u64, trace: Trace) -> Self {
+        let limit = Duration::from_secs(setting("RITSU_STRESS_HANG_SECS").unwrap_or(120));
+        let mut watched = lock(&WATCHED);
+        let id = watched.last_key_value().map_or(0, |(id, _)| id + 1);
+        let case = Watched {
+            name: name.into(),
+            seed,
+            deadline: Instant::now() + limit,
+            trace,
+        };
+        watched.insert(id, case);
+        Self(id)
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        lock(&WATCHED).remove(&self.0);
+    }
+}
+
+fn attempt(name: &str, seed: u64, case: impl FnOnce(&mut Rng)) -> Result<(), Box<dyn Any + Send>> {
+    let traced = setting::<u64>("RITSU_STRESS_SEED").is_some();
+    let trace = Trace::default();
+    if traced {
+        TRACE.with(|slot| *slot.borrow_mut() = Some(trace.clone()));
+    }
+    let watch = Watch::new(name, seed, trace.clone());
+    let result = catch_unwind(AssertUnwindSafe(|| case(&mut Rng::new(seed))));
+    drop(watch);
+    TRACE.with(|slot| *slot.borrow_mut() = None);
+    if result.is_err() && !QUIET.with(Cell::get) {
+        report(&tail(&trace));
+    }
+    result
+}
+
+fn drive(name: &str, mut each: impl FnMut(u64)) {
+    start();
+    if let Some(seed) = setting("RITSU_STRESS_SEED") {
+        for _ in 0..setting("RITSU_STRESS_REPEAT").unwrap_or(1u64) {
+            each(seed);
+        }
+        return;
+    }
+    // The name separates the seeds of different tests.
+    let mut base: u64 = setting("RITSU_STRESS_BASE").unwrap_or(0);
+    for byte in name.bytes() {
+        base = (base ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut seeds = Rng::new(base);
+    let limit = Duration::from_secs_f64(setting("RITSU_STRESS_SECS").unwrap_or(0.5));
+    let begin = Instant::now();
+    let mut cases = 0u64;
+    loop {
+        each(seeds.next_u64());
+        cases += 1;
+        if begin.elapsed() >= limit {
+            break;
+        }
+    }
+    println!("{name}: {cases} cases in {:?}", begin.elapsed());
+}
+
+/// Run a case with threads for the time budget. A seed fixes the choices of
+/// the test but not the thread schedule, so replay it with
+/// `RITSU_STRESS_REPEAT`. `name` must be the name of the test function.
+pub fn stress(name: &str, case: impl Fn(&mut Rng)) {
+    drive(name, |seed| {
+        if let Err(payload) = attempt(name, seed, &case) {
+            report(&format!(
+                "\nritsu-stress: FAILED {name} with seed {seed}\n{}",
+                replay(name, seed)
+            ));
+            resume_unwind(payload);
+        }
+    });
+}
+
+/// Run a single-threaded case, which a seed reproduces exactly. The case gets
+/// a number of steps. After a failure the smallest failing number is searched
+/// and reported. Set `RITSU_STRESS_STEPS` to replay it.
+pub fn model(name: &str, max_steps: usize, case: impl Fn(&mut Rng, usize)) {
+    let fixed = setting::<usize>("RITSU_STRESS_STEPS");
+    drive(name, |seed| {
+        let steps = fixed.unwrap_or(max_steps);
+        let Err(payload) = attempt(name, seed, |rng| case(rng, steps)) else {
+            return;
+        };
+        QUIET.with(|quiet| quiet.set(true));
+        let least = (0..steps)
+            .find(|&n| attempt(name, seed, |rng| case(rng, n)).is_err())
+            .unwrap_or(steps);
+        QUIET.with(|quiet| quiet.set(false));
+        report(&format!(
+            "\nritsu-stress: FAILED {name} with seed {seed}, fails from {least} steps\nRITSU_STRESS_STEPS={least} {}",
+            replay(name, seed)
+        ));
+        resume_unwind(payload);
+    });
+}
