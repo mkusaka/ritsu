@@ -355,7 +355,7 @@ pub(super) fn drive(
     let mut batch = Vec::with_capacity(capacity);
     let mut epoch = 0u64;
     let mut incoming = std::collections::VecDeque::with_capacity(capacity);
-    while inbox.recv_batch(&mut incoming).is_ok() {
+    while inbox.recv_batch_blocking(&mut incoming).is_ok() {
         batch.clear();
         let mut entered = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

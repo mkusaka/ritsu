@@ -26,6 +26,8 @@ channel_steps!(rust_items);
 include!("retire_fifo.rs");
 include!("close_channel.rs");
 include!("sleeper_steps.rs");
+include!("batch_steps.rs");
+batch_steps!(rust_items);
 sleeper_steps!(rust_items);
 retire_fifo!(rust_items);
 include!("writer_steps.rs");
@@ -439,6 +441,28 @@ impl<T> Consumers<T> {
         }
         Ok(value)
     }
+    fn recv_batch_blocking(&self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
+        assert!(out.is_empty());
+        let shared = &self.shared;
+        let mut state = shared.wait_readable();
+        let before = state.queue.len();
+        if !detach_batch(&mut state.queue, out) {
+            return Err(RecvError);
+        }
+        if shared.limit == 1 {
+            shared.hint.publish(false);
+        }
+        let writer = if start_writer(before, shared.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(wake) = writer {
+            wake.wake();
+        }
+        Ok(())
+    }
 }
 
 impl<T> Sender<T> {
@@ -465,6 +489,16 @@ impl<T> Receiver<T> {
     /// For dedicated blocking workers. Never call from a cooperative poll.
     pub fn recv_blocking(&self) -> Result<T, RecvError> {
         self.0.recv_blocking()
+    }
+    /// Wait for at least one item and swap the entire FIFO into `out`.
+    /// Returns `RecvError` when closed and drained. The returned batch can
+    /// exceed the previous capacity of `out`. Drain it before the next call.
+    /// Use on a dedicated blocking thread, outside cooperative polls.
+    ///
+    /// # Panics
+    /// Panics if `out` is not empty.
+    pub fn recv_batch_blocking(&self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
+        self.0.recv_batch_blocking(out)
     }
 }
 
@@ -510,6 +544,16 @@ impl<T> SingleReceiver<T> {
     pub fn recv_blocking(&mut self) -> Result<T, RecvError> {
         self.0.recv_blocking()
     }
+    /// Wait for at least one item and swap the entire FIFO into `out`.
+    /// Returns `RecvError` when closed and drained. The returned batch can
+    /// exceed the previous capacity of `out`. Drain it before the next call.
+    /// Use on a dedicated blocking thread, outside cooperative polls.
+    ///
+    /// # Panics
+    /// Panics if `out` is not empty.
+    pub fn recv_batch_blocking(&mut self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
+        self.0.recv_batch_blocking(out)
+    }
     pub fn close(&self) -> bool {
         self.0.shared.close(false)
     }
@@ -543,38 +587,9 @@ pub mod mpmc {
     pub use super::{bounded, unbounded, Receiver, Sender};
 }
 
-#[cfg(all(target_os = "linux", feature = "uring"))]
+#[cfg(test)]
 mod batch {
     use super::*;
-    include!("batch_steps.rs");
-    batch_steps!(rust_items);
-    impl<T> Receiver<T> {
-        /// The ring worker exchanges two bounded queues. No user callback or
-        /// payload drop runs while holding the queue lock.
-        pub(crate) fn recv_batch(&self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
-            assert!(out.is_empty());
-            let shared = self.shared();
-            let mut state = shared.wait_readable();
-            let before = state.queue.len();
-            if !detach_batch(&mut state.queue, out) {
-                return Err(RecvError);
-            }
-            if shared.limit == 1 {
-                shared.hint.publish(false);
-            }
-            let writer = if start_writer(before, shared.limit) {
-                select(&mut state.writers)
-            } else {
-                None
-            };
-            drop(state);
-            if let Some(wake) = writer {
-                wake.wake();
-            }
-            Ok(())
-        }
-    }
-
     #[test]
     fn batch_and_single_receivers_leave_together_on_close() {
         let (tx, rx) = bounded(64);
@@ -589,7 +604,7 @@ mod batch {
             let batched = scope.spawn(|| {
                 let mut values = Vec::new();
                 let mut batch = VecDeque::new();
-                while rx.recv_batch(&mut batch).is_ok() {
+                while rx.recv_batch_blocking(&mut batch).is_ok() {
                     assert!(!batch.is_empty());
                     values.extend(batch.drain(..));
                 }

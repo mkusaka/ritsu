@@ -498,3 +498,52 @@ fn detached_observer_can_install_a_successor_from_wake_or_drop() {
         assert!(slot.take().is_none());
     }
 }
+
+#[test]
+fn blocking_batch_recycles_storage_and_retries_full_writers() {
+    let (tx, rx) = channel::bounded(2);
+    tx.try_send(1).unwrap();
+    tx.try_send(2).unwrap();
+    let mut third = std::pin::pin!(tx.send(3));
+    let mut fourth = std::pin::pin!(tx.send(4));
+    assert!(once(third.as_mut()).is_pending());
+    assert!(once(fourth.as_mut()).is_pending());
+    let mut out = std::collections::VecDeque::with_capacity(16);
+    let spare = out.capacity();
+    rx.recv_batch_blocking(&mut out).unwrap();
+    assert_eq!(out, [1, 2]);
+    assert_eq!(once(third.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(once(fourth.as_mut()), Poll::Ready(Ok(())));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rx.recv_batch_blocking(&mut out).unwrap();
+    }))
+    .is_err());
+    assert_eq!(out, [1, 2]);
+    out.clear();
+    tx.close();
+    rx.recv_batch_blocking(&mut out).unwrap();
+    assert_eq!(out, [3, 4]);
+    assert_eq!(out.capacity(), spare);
+    out.clear();
+    assert_eq!(rx.recv_batch_blocking(&mut out), Err(channel::RecvError));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn blocking_batch_single_receivers_preserve_final_fifo() {
+    let (mut tx, mut rx) = channel::spsc::unbounded();
+    let mut out = std::collections::VecDeque::new();
+    for i in 0..32 {
+        tx.try_send(i).unwrap();
+    }
+    drop(tx);
+    rx.recv_batch_blocking(&mut out).unwrap();
+    assert!(out.drain(..).eq(0..32));
+    assert_eq!(rx.recv_batch_blocking(&mut out), Err(channel::RecvError));
+    let (tx, mut rx) = channel::mpsc::bounded(1);
+    tx.try_send(7).unwrap();
+    drop(tx);
+    rx.recv_batch_blocking(&mut out).unwrap();
+    assert_eq!(out.pop_front(), Some(7));
+    assert_eq!(rx.recv_batch_blocking(&mut out), Err(channel::RecvError));
+}

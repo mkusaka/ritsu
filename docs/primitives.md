@@ -1241,7 +1241,52 @@ representable live thread count, and lock reacquisition. Individual
 open-channel service still depends on competition and thread scheduling.
 
 [Loom](../crates/ritsu/loom/tests/retry.rs) covers two condition-variable
-receivers, a sender, and close. A Linux unit test under the uring feature
+receivers, a sender, and close. A platform-independent unit test
 runs both production receive paths against one inbox without requiring a
 ring. It verifies that both sleepers exit and that each value is delivered
 once. Strict-provenance Miri also executes this test.
+
+## Batch receive and blocking worker comparison
+
+All channel topologies expose `recv_batch_blocking(&mut VecDeque<T>)`
+for dedicated threads. The call waits for readability and exchanges the
+entire FIFO with an empty caller buffer. A nonempty destination panics
+before acquiring the queue lock. Draining the returned deque allows both
+allocations to be reused. The size of the batch follows queue occupancy
+and may exceed the initial destination capacity. A closed queue with
+items still yields them before returning `RecvError`. The io_uring worker
+uses this same API.
+
+[Blocking receiver samples](../perf/src/bin/blocking_receivers.rs) use
+16,384 timestamped messages from one or four asynchronous producers.
+Each producer uses an independent LocalExecutor with the same cooperative
+driver across all channel implementations. The blocking receiver validates
+per-producer order. Timing includes the start barrier and ends at the final
+validated item. Allocations include first use of each queue and receiving
+buffer. Each timestamp precedes sending, so latency includes backpressure.
+Batch samples use the native swap, Tokio blocking_recv_many or async-channel
+blocking receive followed by try_recv up to capacity. The reference drain
+can include arrivals after its initial receive.
+
+Medians over eight rotating rounds after warmup on a shared AMD EPYC 9V74
+host with Rust 1.101.0 release and allocation instrumentation. The table
+shows capacity 64 with four producers. The [five-CPU run](../perf/blocking-receivers.csv)
+uses taskset on CPUs 0 through 4, and the [single-CPU run](../perf/blocking-receivers-one.csv)
+uses CPU 0. Raw rows include capacity one, one producer, p50 through p99.9,
+maxima and batch counts.
+
+| Worker | Five CPUs ms | p99 µs | Allocations | One CPU ms | p99 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ritsu single | 12.488 | 322.949 | 2 | 4.386 | 44.722 |
+| Ritsu batch | 5.195 | 32.084 | 3 | 3.389 | 37.471 |
+| Tokio single | 12.836 | 341.631 | 4 | 8.366 | 87.512 |
+| Tokio batch | 4.652 | 50.584 | 5.5 | 2.814 | 35.474 |
+| async-channel single | 9.859 | 207.961 | 1518.5 | 6.753 | 92.229 |
+| async-channel drain | 5.563 | 174.641 | 1249 | 5.957 | 69.605 |
+
+Keep batching explicit. With one producer and one CPU at capacity 64,
+Ritsu batch took 5.815 ms versus 5.325 ms single. Single-item transfer
+on five CPUs at that capacity was slower than both references with one
+producer. Profile lock contention for this workload before changing
+scheduling. Capacity-one results fluctuate with placement and adaptive
+probing. These samples do not establish a production latency bound.
