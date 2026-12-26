@@ -1885,3 +1885,24 @@ budget admission or cancelled and that ticket counters have headroom.
 The retry theorem for an open channel keeps its finite interference
 bound. A control that retained a serviced writer failed both the
 progress argument and the concrete removal correspondence.
+
+### Endpoint destruction and late commits
+
+[The group proof](../crates/ritsu/proofs/endpoint_groups.rs) couples
+counted endpoint membership to the same live future and payload
+registries. Each direction holds one destructor right. Cloning a shared
+endpoint issues a distinct member token. The final decrement transfers
+the destructor right and permits a delay before the shared queue lock
+is acquired. Single-sided wrappers keep a single member and require an
+exclusive borrow to start another call.
+
+The private producer and consumer groups now use one const-generic Drop
+body. Its [shared close expression](../crates/ritsu/src/channel/group_drop.rs)
+preserves accepted values on last producer drop. Last consumer drop
+returns the residual values in order, including any committed while the
+destructor was waiting. Reversing those roles failed the group proof.
+[Loom](../crates/ritsu/loom/tests/endpoint_groups.rs) runs the actual
+close expression and FIFO mutations with both direct and shared groups.
+The counter proof models the reference-count contract with SC atomic
+permissions. Rust borrow exclusivity, Arc internals and invocation of
+Drop remain trusted.

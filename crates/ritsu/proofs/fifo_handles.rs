@@ -152,7 +152,8 @@ spec fn coupled<T,W>(q:&Channel<PPtr<T>,W>,s:&Session<T>)->bool {
 fn begin_reader<T,W>(q:&Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
     ->(out:(Suspended<(),false>,Tracked<Token<()>>))
     requires coupled(q,old(s)),
-    ensures final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next+1,
+    ensures out.1@.key()==old(s).reads.next,final(s).rights.fifo==old(s).rights.fifo,
+        final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next+1,
         final(s).reads.live@.dom()==old(s).reads.live@.dom().insert(old(s).reads.next),
         coupled(q,final(s)),bound_token(&final(s).reads,&out.1@,&out.0),
         final(s).reads.live.id()==old(s).reads.live.id(),
@@ -176,7 +177,8 @@ fn launch<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Session<T>>))
 fn begin_writer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,value:T)
     ->(out:(Suspended<PPtr<T>,true>,Tracked<Token<PPtr<T>>>))
     requires coupled(old(q),old(s)),
-    ensures final(q).closed==old(q).closed,
+    ensures out.1@.key()==old(s).writes.next,final(s).rights.fifo==old(s).rights.fifo,
+        final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next+1,
         final(s).writes.live@.dom()==old(s).writes.live@.dom().insert(old(s).writes.next),
         coupled(final(q),final(s)),bound_token(&final(s).writes,&out.1@,&out.0),
@@ -327,6 +329,7 @@ fn close_session<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<
     ensures coupled(final(q),final(s)),final(q).closed,
         final(s).reads==old(s).reads,final(s).writes==old(s).writes,
         final(s).rights.private==old(s).rights.private,
+        !discard ==> final(s).rights.fifo==old(s).rights.fifo && out.1.is_none(),
         discard ==> final(s).rights.fifo.len()==0 && out.1.is_some() &&
             out.1.unwrap()@==view_values(old(s).rights.fifo),
 {

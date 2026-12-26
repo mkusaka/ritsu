@@ -143,20 +143,15 @@ impl<T> Shared<T> {
 // Only cloneable sides need another Arc to count their members. A
 // single endpoint owns the corresponding group directly. Both forms
 // run the same group destructor exactly once.
-struct Producers<T> {
+include!("channel/group_drop.rs");
+struct EndpointGroup<T, const SEND: bool> {
     shared: Arc<Shared<T>>,
 }
-struct Consumers<T> {
-    shared: Arc<Shared<T>>,
-}
-impl<T> Drop for Producers<T> {
+type Producers<T> = EndpointGroup<T, true>;
+type Consumers<T> = EndpointGroup<T, false>;
+impl<T, const SEND: bool> Drop for EndpointGroup<T, SEND> {
     fn drop(&mut self) {
-        self.shared.close(false);
-    }
-}
-impl<T> Drop for Consumers<T> {
-    fn drop(&mut self) {
-        self.shared.close(true);
+        final_endpoint!(self.shared, SEND);
     }
 }
 
