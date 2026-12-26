@@ -1,0 +1,757 @@
+mod common;
+use common::{pipe, run, End, Rng, Shape, TINY, WIDE};
+use ritsu::{
+    future::{join, race},
+    io::{sleep, timeout, AsyncRead, AsyncWrite, Transfer},
+};
+use ritsu_ws::{
+    accept, connect,
+    frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
+    handshake::{ClientRequest, HandshakeError, HeadError, Rejection, ServerOptions},
+    CloseCode, CloseFrame, Config, Error, Message, WebSocket,
+};
+use std::{num::NonZeroUsize, time::Duration};
+
+const LONG: Duration = Duration::from_secs(50);
+
+fn sockets(shape: Shape, config: &Config) -> (WebSocket<End>, WebSocket<End>) {
+    let (a, b) = pipe(shape);
+    (
+        WebSocket::new(a, Role::Client, config.clone(), vec![]),
+        WebSocket::new(b, Role::Server, config.clone(), vec![]),
+    )
+}
+
+fn text(value: &str) -> Message {
+    Message::Text(value.into())
+}
+fn status(code: CloseCode, reason: &str) -> CloseFrame {
+    CloseFrame::new(code, reason).unwrap()
+}
+
+/// A peer that works with frames directly.
+struct Peer<S> {
+    stream: S,
+    encoder: Encoder,
+    decoder: Decoder,
+}
+impl<S: AsyncRead + AsyncWrite> Peer<S> {
+    fn new(stream: S, role: Role) -> Self {
+        Self {
+            stream,
+            encoder: Encoder::new(role),
+            decoder: Decoder::new(role, Limits::default()),
+        }
+    }
+    fn frame(&mut self, fin: bool, opcode: Opcode, payload: &[u8], out: &mut Vec<u8>) {
+        // Every peer in these tests is a client.
+        let key = Some([1, 2, 3, 4]);
+        self.encoder.encode(fin, opcode, payload, key, out).unwrap();
+    }
+    async fn send(&mut self, opcode: Opcode, payload: &[u8]) {
+        let mut out = Vec::new();
+        self.frame(true, opcode, payload, &mut out);
+        self.raw(&out).await;
+    }
+    async fn raw(&mut self, bytes: &[u8]) {
+        Transfer::new(bytes)
+            .write_all(&mut self.stream)
+            .await
+            .unwrap();
+    }
+    /// Panics if the connection under test sends a malformed frame.
+    async fn next(&mut self) -> Option<Event> {
+        loop {
+            let mut byte = [0];
+            if self.stream.read(&mut byte).await.unwrap() == 0 {
+                assert!(self.decoder.is_idle(), "torn frame");
+                return None;
+            }
+            if let (_, Some(event)) = self.decoder.decode(&mut byte).unwrap() {
+                return Some(event);
+            }
+        }
+    }
+}
+
+fn raw_peer(shape: Shape, config: &Config) -> (Peer<End>, WebSocket<End>) {
+    let (a, b) = pipe(shape);
+    (
+        Peer::new(a, Role::Client),
+        WebSocket::new(b, Role::Server, config.clone(), vec![]),
+    )
+}
+
+#[test]
+fn messages_and_close_over_one_byte_streams() {
+    for fragment in [None, NonZeroUsize::new(1), NonZeroUsize::new(3)] {
+        let config = Config {
+            fragment_size: fragment,
+            ..Default::default()
+        };
+        let (mut client, mut server) = sockets(TINY, &config);
+        run(async {
+            let echo = async {
+                while let Some(message) = server.recv().await.unwrap() {
+                    server.send(&message).await.unwrap();
+                }
+                server
+            };
+            let talk = async {
+                for message in [
+                    text(""),
+                    text("a\u{20ac}\u{1f600}"),
+                    Message::Binary(vec![9; 300]),
+                    Message::Binary(vec![]),
+                ] {
+                    client.send(&message).await.unwrap();
+                    assert_eq!(client.recv().await.unwrap(), Some(message));
+                }
+                client
+                    .close(status(CloseCode::GOING_AWAY, "done"))
+                    .await
+                    .unwrap();
+                assert_eq!(client.recv().await.unwrap(), None);
+                assert!(matches!(client.send("late").await, Err(Error::Closed)));
+                assert_eq!(client.accepted(), 4);
+                client
+            };
+            let (mut server, client) = join(echo, talk).await;
+            let seen = server.peer_close().cloned();
+            assert_eq!(seen, Some(status(CloseCode::GOING_AWAY, "done")));
+            assert_eq!(client.peer_close(), Some(&CloseCode::GOING_AWAY.into()));
+            assert!(matches!(server.send("late").await, Err(Error::Closed)));
+        });
+    }
+}
+
+/// Everything the server does here is dropped after a few polls. The peer sees
+/// each frame exactly once, intact and in order.
+#[test]
+fn dropped_operations_neither_lose_nor_repeat_nor_tear_frames() {
+    for polls in 1..12 {
+        let config = Config {
+            fragment_size: NonZeroUsize::new(4),
+            write_buffer: 8,
+            ..Default::default()
+        };
+        let (mut peer, mut server) = raw_peer(TINY, &config);
+        let messages = ["first", "", "\u{1f600} second", "third message"].map(text);
+        run(async {
+            let serve = async {
+                let mut received = Vec::new();
+                while let Some(message) = dropping!(polls, server.recv()).unwrap() {
+                    // Alternate the explicit steps with the combined call.
+                    let before = server.accepted();
+                    if received.len() % 2 == 0 {
+                        dropping!(polls, server.ready()).unwrap();
+                        server.queue(&message).unwrap();
+                        dropping!(polls, server.flush()).unwrap();
+                    } else {
+                        loop {
+                            let sent = common::poll_times(polls, server.send(&message)).await;
+                            if server.accepted() > before {
+                                break;
+                            }
+                            assert!(sent.is_none());
+                            ritsu::coop::yield_now().await;
+                        }
+                        // The rest goes out with the next operation.
+                    }
+                    assert_eq!(server.accepted(), before + 1);
+                    received.push(message);
+                }
+                drop(server);
+                received
+            };
+            let talk = async {
+                let mut out = Vec::new();
+                for (index, message) in messages.iter().enumerate() {
+                    let Message::Text(text) = message else {
+                        unreachable!()
+                    };
+                    let (head, tail) = text.as_bytes().split_at(text.len() / 2);
+                    peer.frame(false, Opcode::Text, head, &mut out);
+                    peer.frame(true, Opcode::Ping, &[index as u8], &mut out);
+                    peer.frame(true, Opcode::Continuation, tail, &mut out);
+                }
+                peer.frame(true, Opcode::Close, b"\x03\xe8", &mut out);
+                let Peer {
+                    mut stream,
+                    encoder,
+                    decoder,
+                } = peer;
+                // Send and receive at once, like a peer with split halves.
+                let placeholder = pipe(TINY).0;
+                let End { reader, mut writer } = std::mem::replace(&mut stream, placeholder);
+                let mut peer = Peer {
+                    stream: Joined(reader),
+                    encoder,
+                    decoder,
+                };
+                let write = async {
+                    Transfer::new(&out[..])
+                        .write_all(&mut writer)
+                        .await
+                        .unwrap();
+                    writer
+                };
+                let read = async {
+                    let mut events = Vec::new();
+                    while let Some(event) = peer.next().await {
+                        events.push(event);
+                    }
+                    events
+                };
+                join(write, read).await.1
+            };
+            let (received, events) = join(serve, talk).await;
+            assert_eq!(received, messages);
+            let echoed: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Message(message) => Some(message.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(echoed, messages, "after {polls} polls");
+            // Later pings may replace unanswered ones, never reorder them.
+            let pongs: Vec<u8> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Pong(payload) => Some(payload[0]),
+                    _ => None,
+                })
+                .collect();
+            assert!(pongs.is_sorted_by(|a, b| a < b), "{pongs:?}");
+            let close = Event::Close(Some(CloseCode::NORMAL.into()));
+            assert_eq!(events.last(), Some(&close));
+        });
+    }
+}
+
+/// Reads from one half only.
+struct Joined(common::ReadEnd);
+impl AsyncRead for Joined {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+        self.0.read(dst).await
+    }
+}
+impl AsyncWrite for Joined {
+    async fn write<'a>(&'a mut self, _: &'a [u8]) -> std::io::Result<usize> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn random_cancellation_with_both_forms() {
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let shape = Shape {
+            capacity: 1 + rng.below(40),
+            step: 1 + rng.below(20),
+            stutter: rng.chance(2),
+        };
+        let config = Config {
+            fragment_size: NonZeroUsize::new(rng.below(30)),
+            read_buffer: 1 + rng.below(50),
+            write_buffer: 1 + rng.below(200),
+            ping_interval: rng.chance(2).then_some(Duration::from_millis(1)),
+            ..Default::default()
+        };
+        let (client, server) = sockets(shape, &config);
+        let messages = |rng: &mut Rng| -> Vec<Message> {
+            (0..12)
+                .map(|_| {
+                    let size = rng.below(120);
+                    if rng.chance(2) {
+                        Message::Text(rng.text(size))
+                    } else {
+                        Message::Binary(rng.bytes(size))
+                    }
+                })
+                .collect()
+        };
+        let (up, down) = (messages(&mut rng), messages(&mut rng));
+        let seeds = [(); 4].map(|_| rng.next());
+        run(async {
+            let (client_rx, client_tx) = client.into_split(End::split);
+            let (server_rx, server_tx) = server.into_split(End::split);
+            let send = |mut tx: ritsu_ws::Sender<common::WriteEnd>, list: Vec<Message>, seed| async move {
+                let mut rng = Rng::new(seed);
+                for message in &list {
+                    dropping!(1 + rng.below(9), tx.ready()).unwrap();
+                    tx.queue(message).unwrap();
+                    if rng.chance(2) {
+                        dropping!(1 + rng.below(9), tx.flush()).unwrap();
+                    } else {
+                        let polls = rng.below(5);
+                        let _ = common::poll_times(polls, tx.flush()).await;
+                    }
+                }
+                tx
+            };
+            let receive = |mut rx: ritsu_ws::Receiver<common::ReadEnd, common::WriteEnd>, seed| async move {
+                let mut rng = Rng::new(seed);
+                let mut list = Vec::new();
+                while let Some(message) = dropping!(1 + rng.below(9), rx.recv()).unwrap() {
+                    list.push(message);
+                }
+                (list, rx)
+            };
+            let sending = async {
+                let (mut a, mut b) = join(
+                    Box::pin(send(client_tx, up.clone(), seeds[0])),
+                    Box::pin(send(server_tx, down.clone(), seeds[1])),
+                )
+                .await;
+                // Dropped before they are written. The receivers complete them.
+                let _ = common::poll_times(1, a.close(None)).await;
+                let _ = common::poll_times(1, b.close(None)).await;
+            };
+            let receiving = join(
+                Box::pin(receive(server_rx, seeds[2])),
+                Box::pin(receive(client_rx, seeds[3])),
+            );
+            let (_, ((at_server, _a), (at_client, _b))) = join(sending, receiving).await;
+            assert!(at_server == up && at_client == down, "seed {seed}");
+        });
+    }
+}
+
+#[test]
+fn split_sides_exchange_large_messages_at_the_same_time() {
+    let shape = Shape {
+        capacity: 64,
+        step: 64,
+        stutter: false,
+    };
+    let (client, server) = sockets(shape, &Config::default());
+    let big = Message::Binary((0..200_000).map(|i| i as u8).collect());
+    run(async {
+        let side = |socket: WebSocket<End>| async {
+            let (mut rx, mut tx) = socket.into_split(End::split);
+            let send = async {
+                tx.send(&big).await.unwrap();
+                tx.close(CloseFrame::from(CloseCode::NORMAL)).await.unwrap();
+            };
+            let receive = async {
+                assert_eq!(rx.recv().await.unwrap().as_ref(), Some(&big));
+                assert_eq!(rx.recv().await.unwrap(), None);
+            };
+            join(send, receive).await;
+            // Keep the stream open until both sides are done.
+            (rx, tx)
+        };
+        join(Box::pin(side(client)), Box::pin(side(server))).await;
+    });
+}
+
+#[test]
+fn receiver_answers_pings_and_finishes_cancelled_sends_alone() {
+    let (mut peer, server) = raw_peer(TINY, &Config::default());
+    run(async {
+        let (mut rx, mut tx) = server.into_split(End::split);
+        // Enough polls for a part of the frame.
+        assert!(common::poll_times(5, tx.send("left behind"))
+            .await
+            .is_none());
+        assert_eq!(tx.accepted(), 1);
+        drop(tx);
+        let talk = async {
+            assert_eq!(peer.next().await, Some(Event::Message(text("left behind"))));
+            peer.send(Opcode::Ping, b"x").await;
+            assert_eq!(peer.next().await, Some(Event::Pong(b"x".into())));
+            peer.send(Opcode::Close, b"").await;
+            assert_eq!(peer.next().await, Some(Event::Close(None)));
+        };
+        let (last, ()) = join(rx.recv(), talk).await;
+        assert_eq!((last.unwrap(), rx.peer_close()), (None, None));
+    });
+}
+
+#[test]
+fn a_waiting_receiver_takes_over_a_cancelled_send() {
+    let (mut peer, server) = raw_peer(TINY, &Config::default());
+    run(async {
+        let (mut rx, mut tx) = server.into_split(End::split);
+        let cancel = async {
+            // The receive is already waiting and finds the writer in use.
+            ritsu::coop::yield_now().await;
+            assert!(common::poll_times(9, tx.send("left behind"))
+                .await
+                .is_none());
+            assert_eq!(peer.next().await, Some(Event::Message(text("left behind"))));
+            peer.send(Opcode::Close, b"").await;
+            assert_eq!(peer.next().await, Some(Event::Close(None)));
+        };
+        let (last, ()) = join(rx.recv(), cancel).await;
+        assert_eq!(last.unwrap(), None);
+    });
+}
+
+#[test]
+fn blocked_output_does_not_stop_input() {
+    let shape = Shape {
+        capacity: 16,
+        step: 16,
+        stutter: false,
+    };
+    let (mut peer, mut server) = raw_peer(shape, &Config::default());
+    let big = Message::Binary(vec![5; 5_000]);
+    run(async {
+        // The peer does not read, so this cannot finish.
+        let blocked = timeout(Duration::from_millis(5), server.send(&big)).await;
+        assert!(blocked.is_err() && server.accepted() == 1);
+        for index in 0..20 {
+            let (received, ()) = join(server.recv(), async {
+                peer.send(Opcode::Ping, &[index]).await;
+                peer.send(Opcode::Text, b"input").await;
+            })
+            .await;
+            assert_eq!(received.unwrap(), Some(text("input")));
+        }
+        let drain = async {
+            assert_eq!(peer.next().await, Some(Event::Message(big.clone())));
+            // Twenty pings left one answer.
+            assert_eq!(peer.next().await, Some(Event::Pong(vec![19])));
+        };
+        race(drain, async {
+            server.recv().await.unwrap();
+        })
+        .await;
+    });
+}
+
+#[test]
+fn admission_is_bounded_while_the_peer_does_not_read() {
+    let shape = Shape {
+        capacity: 1,
+        ..WIDE
+    };
+    let config = Config {
+        write_buffer: 100,
+        ..Default::default()
+    };
+    let (_peer, mut server) = raw_peer(shape, &config);
+    run(async {
+        let mut accepted = 0;
+        while timeout(Duration::from_millis(5), server.ready())
+            .await
+            .is_ok()
+        {
+            server.queue(&[0; 30][..]).unwrap();
+            accepted += 1;
+        }
+        // Frames of 32 bytes: 128 pass the mark. One byte is in flight.
+        assert_eq!((accepted, server.accepted()), (4, 4));
+        assert!(timeout(Duration::from_millis(5), server.send("x"))
+            .await
+            .is_err());
+        assert_eq!(server.accepted(), 4);
+    });
+}
+
+#[test]
+fn violations_are_reported_to_both_sides() {
+    let config = Config {
+        limits: Limits {
+            max_frame: 100,
+            max_message: 100,
+        },
+        ..Default::default()
+    };
+    for (bytes, error, code) in [
+        (
+            &b"\x81\x00"[..],
+            ProtocolError::Unmasked,
+            CloseCode::PROTOCOL,
+        ),
+        (
+            b"\x81\x81\0\0\0\0\xff",
+            ProtocolError::InvalidUtf8,
+            CloseCode::INVALID_DATA,
+        ),
+        (
+            b"\x82\xfe\x00\xc8\0\0\0\0",
+            ProtocolError::FrameTooBig,
+            CloseCode::TOO_BIG,
+        ),
+    ] {
+        let (mut peer, mut server) = raw_peer(WIDE, &config);
+        run(async {
+            peer.send(Opcode::Text, b"valid").await;
+            peer.raw(bytes).await;
+            assert_eq!(server.recv().await.unwrap(), Some(text("valid")));
+            for _ in 0..2 {
+                assert!(matches!(server.recv().await, Err(Error::Protocol(e)) if e == error));
+            }
+            assert!(matches!(server.send("x").await, Err(Error::Closed)));
+            drop(server);
+            assert_eq!(peer.next().await, Some(Event::Close(Some(code.into()))));
+            assert_eq!(peer.next().await, None);
+        });
+    }
+}
+
+#[test]
+fn closing_handshake() {
+    // Both sides start at the same time.
+    let (mut client, mut server) = sockets(WIDE, &Config::default());
+    run(async {
+        let (a, b) = join(
+            client.close(status(CloseCode::NORMAL, "a")),
+            server.close(status(CloseCode::GOING_AWAY, "b")),
+        )
+        .await;
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(client.peer_close().unwrap().reason(), "b");
+        assert_eq!(server.peer_close().unwrap().reason(), "a");
+    });
+
+    // Messages sent before the peer noticed are still received.
+    let (mut client, mut server) = sockets(WIDE, &Config::default());
+    run(async {
+        client.send("one").await.unwrap();
+        client.start_close(None);
+        client.flush().await.unwrap();
+        server.send("two").await.unwrap();
+        server.send("three").await.unwrap();
+        let close = async {
+            assert_eq!(server.recv().await.unwrap(), Some(text("one")));
+            assert_eq!(server.recv().await.unwrap(), None);
+            assert_eq!(server.peer_close(), None);
+        };
+        let receive = async {
+            assert_eq!(client.recv().await.unwrap(), Some(text("two")));
+            assert_eq!(client.recv().await.unwrap(), Some(text("three")));
+            assert_eq!(client.recv().await.unwrap(), None);
+        };
+        join(close, receive).await;
+    });
+}
+
+#[test]
+fn close_is_bounded_and_eof_is_not_a_close() {
+    let config = Config {
+        close_timeout: Duration::from_millis(20),
+        ..Default::default()
+    };
+    // Silent peer.
+    let (_peer, mut server) = raw_peer(WIDE, &config);
+    run(async {
+        assert!(matches!(server.close(None).await, Err(Error::CloseTimeout)));
+        assert!(matches!(server.recv().await, Err(Error::CloseTimeout)));
+    });
+    // A peer that keeps sending instead of closing.
+    let (mut peer, mut server) = raw_peer(WIDE, &config);
+    run(async {
+        let flood = async {
+            loop {
+                peer.send(Opcode::Text, b"more").await;
+                ritsu::coop::yield_now().await;
+            }
+        };
+        let close = async {
+            assert!(matches!(server.close(None).await, Err(Error::CloseTimeout)));
+        };
+        race(flood, close).await;
+    });
+    // A peer that closes but does not take the answer.
+    let blocked = Shape {
+        capacity: 8,
+        step: 8,
+        stutter: false,
+    };
+    let (mut peer, mut server) = raw_peer(blocked, &config);
+    run(async {
+        assert!(common::poll_times(3, server.send(&[0; 100][..]))
+            .await
+            .is_none());
+        peer.send(Opcode::Close, b"").await;
+        assert!(matches!(server.recv().await, Err(Error::CloseTimeout)));
+        assert_eq!(server.recv().await.unwrap(), None);
+    });
+    // EOF between and inside messages.
+    for prefix in [&b""[..], b"\x81", b"\x01\x81\0\0\0\0a"] {
+        let (mut peer, mut server) = raw_peer(WIDE, &config);
+        run(async {
+            peer.raw(prefix).await;
+            drop(peer);
+            assert!(matches!(server.recv().await, Err(Error::Eof)));
+        });
+    }
+    // The peer closed the stream right after its close frame.
+    let (mut peer, mut server) = raw_peer(WIDE, &config);
+    run(async {
+        peer.send(Opcode::Ping, b"").await;
+        peer.send(Opcode::Text, b"last").await;
+        peer.send(Opcode::Close, b"").await;
+        drop(peer);
+        assert_eq!(server.recv().await.unwrap(), Some(text("last")));
+        assert_eq!(server.recv().await.unwrap(), None);
+    });
+}
+
+#[test]
+fn keepalive() {
+    let ping = Config {
+        ping_interval: Some(Duration::from_millis(2)),
+        idle_timeout: Some(LONG),
+        ..Default::default()
+    };
+    // Pings go out during silence and a live peer answers them.
+    let (mut peer, mut server) = raw_peer(WIDE, &ping);
+    run(async {
+        let talk = async {
+            for _ in 0..5 {
+                assert_eq!(peer.next().await, Some(Event::Ping(vec![])));
+                peer.send(Opcode::Pong, b"").await;
+            }
+            peer.send(Opcode::Text, b"alive").await;
+        };
+        let (received, ()) = join(server.recv(), talk).await;
+        assert_eq!(received.unwrap(), Some(text("alive")));
+    });
+
+    let idle = Config {
+        ping_interval: Some(Duration::from_millis(2)),
+        idle_timeout: Some(Duration::from_millis(20)),
+        ..Default::default()
+    };
+    // A silent peer, which does not even read.
+    for shape in [
+        WIDE,
+        Shape {
+            capacity: 1,
+            ..WIDE
+        },
+    ] {
+        let (_peer, mut server) = raw_peer(shape, &idle);
+        run(async {
+            assert!(matches!(server.recv().await, Err(Error::IdleTimeout)));
+        });
+        let (_peer, server) = raw_peer(shape, &idle);
+        run(async {
+            let (mut rx, _tx) = server.into_split(End::split);
+            assert!(matches!(rx.recv().await, Err(Error::IdleTimeout)));
+        });
+    }
+
+    // Input that arrived while the application was busy counts, even after the
+    // limit and whatever budget is left.
+    let busy = Config {
+        idle_timeout: Some(Duration::from_millis(1)),
+        ..Default::default()
+    };
+    for spent in 0..=ritsu::coop::DEFAULT_BUDGET {
+        let (mut peer, mut server) = raw_peer(WIDE, &busy);
+        run(async {
+            peer.send(Opcode::Text, b"early").await;
+            sleep(Duration::from_millis(3)).await;
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                ritsu::coop::checkpoint().await;
+            }
+            assert_eq!(server.recv().await.unwrap(), Some(text("early")));
+        });
+    }
+}
+
+#[test]
+fn opening_handshake_over_streams() {
+    let options = || ServerOptions {
+        protocols: vec!["chat".into()],
+        ..Default::default()
+    };
+    for shape in [TINY, WIDE] {
+        let (a, b) = pipe(shape);
+        run(async {
+            let request = ClientRequest::new("example", "/x").protocol("chat");
+            let options = options();
+            let open = async {
+                let mut client = connect(a, &request, Config::default()).await?;
+                assert_eq!(client.recv().await?, Some(text("hello")));
+                Ok::<_, Error>(client)
+            };
+            let (client, server) = join(open, async {
+                let mut server = accept(b, &options, Config::default()).await?;
+                // Possibly in the same read as the response.
+                server.send("hello").await?;
+                Ok::<_, Error>(server)
+            })
+            .await;
+            let (client, server) = (client.unwrap(), server.unwrap());
+            assert_eq!(client.protocol(), Some("chat"));
+            assert_eq!(server.protocol(), Some("chat"));
+        });
+    }
+    // Refused origin.
+    let (a, b) = pipe(WIDE);
+    run(async {
+        let request = ClientRequest::new("example", "/x").origin("https://other");
+        let options = options();
+        let (client, server) = join(
+            connect(a, &request, Config::default()),
+            accept(b, &options, Config::default()),
+        )
+        .await;
+        assert!(matches!(server, Err(Error::Rejected(Rejection::Origin))));
+        let error = client.unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Handshake(HandshakeError::Status(403))
+        ));
+    });
+    // Malformed request, EOF, and frames sent together with the request.
+    let (mut a, b) = pipe(WIDE);
+    run(async {
+        Transfer::new(&b"BAD\r\n\r\n"[..])
+            .write_all(&mut a)
+            .await
+            .unwrap();
+        let result = accept(b, &options(), Config::default()).await;
+        assert!(matches!(result, Err(Error::Request(HeadError::StartLine))));
+        let mut answer = [0; 12];
+        Transfer::new(&mut answer[..])
+            .read_exact(&mut a)
+            .await
+            .unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 400");
+    });
+    let (a, b) = pipe(WIDE);
+    run(async {
+        drop(a);
+        let result = accept(b, &options(), Config::default()).await;
+        assert!(matches!(result, Err(Error::Eof)));
+    });
+    let (mut a, b) = pipe(WIDE);
+    run(async {
+        let handshake = ClientRequest::new("example", "/").start().unwrap();
+        let mut bytes = handshake.request().to_vec();
+        bytes.extend(b"\x81\x82\0\0\0\0hi");
+        Transfer::new(&bytes[..]).write_all(&mut a).await.unwrap();
+        let mut server = accept(b, &options(), Config::default()).await.unwrap();
+        assert_eq!(server.recv().await.unwrap(), Some(text("hi")));
+    });
+}
+
+#[test]
+fn futures_can_move_between_threads() {
+    fn send<T: Send>(_: T) {}
+    let (mut client, server) = sockets(WIDE, &Config::default());
+    send(client.recv());
+    send(client.send("x"));
+    send(client.close(None));
+    let (mut rx, mut tx) = server.into_split(End::split);
+    send(rx.recv());
+    send(tx.send("x"));
+    let request = ClientRequest::new("a", "/");
+    send(connect(pipe(WIDE).0, &request, Config::default()));
+    send(accept(
+        pipe(WIDE).0,
+        &ServerOptions::default(),
+        Config::default(),
+    ));
+}

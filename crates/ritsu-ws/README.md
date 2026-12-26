@@ -31,3 +31,48 @@ authentication are up to the caller, who sees the status code.
 
 Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 `getrandom`.
+
+## Connection
+
+```rust
+use ritsu::io::{timeout, Listener};
+use ritsu_ws::{accept, handshake::ServerOptions, Config};
+use std::time::Duration;
+
+async fn serve_one(listener: &Listener) -> Result<(), Box<dyn std::error::Error>> {
+    let (stream, _) = listener.accept().await?;
+    let options = ServerOptions::default();
+    let opening = accept(stream, &options, Config::default());
+    let mut socket = timeout(Duration::from_secs(10), opening)
+        .await
+        .map_err(|_| "handshake took too long")??;
+    while let Some(message) = socket.recv().await? {
+        socket.send(&message).await?;
+    }
+    Ok(())
+}
+```
+
+After an HTTP server has done the upgrade, use `WebSocket::new` with the stream
+and the bytes it read beyond the request head.
+
+**Progress.** Pings are answered, close frames returned and keepalive pings sent
+only while a receive is pending. `send` waits for the peer to read. To send and
+receive at the same time, divide the connection with
+`socket.into_split(|stream| ...)`, where the closure returns a reader and a
+writer. TLS streams cannot be divided. For them `recv` alternates between
+blocked output and input, so it never waits for the peer to read.
+
+**Cancellation.** Dropping `recv`, `send`, `flush` or `close` at any await point
+loses, repeats and tears no frame. A dropped `send` has accepted its message
+either as a whole or not at all. `accepted` tells which. `ready`, `queue` and
+`flush` are the same steps with an explicit point of acceptance. The stream must
+guarantee that a dropped pending read or write had no effect. Ritsu's sockets do.
+
+**Bounds.** `Config` limits received frames and messages, unsent output and the
+time of the closing handshake. Any number of pings costs one stored reply. The
+opening handshake has no time limit of its own.
+
+**Closing.** `close` sends a status, discards remaining messages and waits for
+the peer. `recv` returns `None` once both sides have closed. A stream that ends
+earlier is reported as `Error::Eof`, since data may be missing.
