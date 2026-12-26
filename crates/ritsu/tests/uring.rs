@@ -15,8 +15,8 @@ fn invalid_capacity_fails_before_setup() {
     }
 }
 
-fn temporary_file() -> io::Result<File> {
-    let path = std::env::temp_dir().join(format!("ritsu-uring-{}", std::process::id()));
+fn temporary_file(tag: &str) -> io::Result<File> {
+    let path = std::env::temp_dir().join(format!("ritsu-uring-{tag}-{}", std::process::id()));
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -26,8 +26,7 @@ fn temporary_file() -> io::Result<File> {
     Ok(file)
 }
 
-#[test]
-fn native_round_trip() -> io::Result<()> {
+fn driver() -> io::Result<Option<Driver>> {
     let driver = match Driver::new(8) {
         Ok(driver) => driver,
         Err(err)
@@ -37,11 +36,19 @@ fn native_round_trip() -> io::Result<()> {
             eprintln!(
                 "Skipping native io_uring: {err}. Set RITSU_REQUIRE_URING=1 to require setup."
             );
-            return Ok(());
+            return Ok(None);
         }
         Err(err) => return Err(err),
     };
-    let file = temporary_file()?;
+    Ok(Some(driver))
+}
+
+#[test]
+fn native_round_trip() -> io::Result<()> {
+    let Some(driver) = driver()? else {
+        return Ok(());
+    };
+    let file = temporary_file("roundtrip")?;
     let ex = LocalExecutor::new();
     let first = driver
         .write_at(file.try_clone()?, b"Rust".to_vec(), 0)
@@ -75,5 +82,62 @@ fn native_round_trip() -> io::Result<()> {
     let rejected = handle.read_at(file, vec![8], 0).err().unwrap();
     assert_eq!(rejected.error.kind(), io::ErrorKind::BrokenPipe);
     assert_eq!(rejected.buffer, [8]);
+    Ok(())
+}
+
+// Cross the driver depth many times. Each worker has a unique block, so this
+// exercises concurrent producers and offset isolation without write races.
+#[test]
+fn native_sharded_file() -> io::Result<()> {
+    use ritsu::{io::timeout, Runtime};
+    use std::{os::unix::fs::FileExt, time::Duration};
+    let Some(driver) = driver()? else {
+        return Ok(());
+    };
+    let file = temporary_file("sharded")?;
+    let runtime = Runtime::with_work_stealing(4, 16)?;
+    let mut group = runtime.group();
+    for shard in 0..8u8 {
+        let handle = driver.handle();
+        let target = file.try_clone()?;
+        group
+            .spawn(async move {
+                let offset = u64::from(shard) * 4096;
+                let mut buffer = vec![0; 4096];
+                for round in 0..16u8 {
+                    let byte = 16 * shard + round;
+                    buffer.fill(byte);
+                    let written = handle
+                        .write_at(target.try_clone()?, buffer, offset)
+                        .unwrap()
+                        .await?;
+                    assert_eq!(written.result?, 4096);
+                    buffer = written.buffer;
+                    buffer.fill(!byte);
+                    let read = handle
+                        .read_at(target.try_clone()?, buffer, offset)
+                        .unwrap()
+                        .await?;
+                    assert_eq!(read.result?, 4096);
+                    buffer = read.buffer;
+                    assert!(buffer.iter().all(|x| *x == byte));
+                }
+                Ok::<_, io::Error>(())
+            })
+            .unwrap();
+    }
+    let results = LocalExecutor::new()
+        .run_until(timeout(Duration::from_secs(30), group.join_all()))
+        .expect("file jobs timed out");
+    for task in results {
+        task.expect("worker cancelled")?;
+    }
+    runtime.shutdown();
+    driver.shutdown()?;
+    let mut buf = [0u8; 4096];
+    for shard in 0..8u8 {
+        file.read_exact_at(&mut buf, u64::from(shard) * 4096)?;
+        assert_eq!(buf, [16 * shard + 15; 4096]);
+    }
     Ok(())
 }

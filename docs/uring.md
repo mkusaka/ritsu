@@ -1,0 +1,73 @@
+# Linux io_uring file driver
+
+Enable `ritsu`'s optional `uring` feature on Linux. The default TCP and
+datagram reactor remains independent. Ritsu schedules the application and
+routes owned requests to one dedicated tokio-uring 0.5 driver thread.
+The calling thread needs no Tokio runtime. There is no implicit blocking
+fallback. An application can use `blocking::Pool` if setup is unavailable.
+
+```rust
+use ritsu::{uring::Driver, LocalExecutor};
+use std::{fs::File, io};
+
+fn read_prefix(file: File) -> io::Result<Vec<u8>> {
+    let driver = Driver::new(32)?;
+    let request = driver.read_at(file, vec![0; 4096], 0)
+        .map_err(|rejected| rejected.error)?;
+    let mut done = LocalExecutor::new().run_until(request)?;
+    driver.shutdown()?;
+    done.buffer.truncate(done.result?);
+    Ok(done.buffer)
+}
+```
+
+## Admission and ownership
+
+- Configure 1 through 256 slots. A short-lived setup probe checks kernel
+  permission before constructing the reactor. The running thread owns one
+  ring. A cloned `Handle` can submit from any application thread.
+- A permit covers both queued and executing requests. Admission never waits
+  for a free slot. Rejection returns the original file and buffer with
+  WouldBlock, BrokenPipe or InvalidInput. Use `File::try_clone` before
+  submission if the caller needs its own descriptor.
+- Each operation consumes a file descriptor, one vector and an absolute
+  byte offset. Read length and write length are the vector length, excluding
+  spare capacity. Requests reject offsets above i64::MAX and lengths above
+  i32::MAX. Empty requests complete with zero bytes. Use regular files,
+  avoid append mode and handle short operations. A successful write does
+  not guarantee persistence.
+- The worker races cancellation using the shared Gate. A successful cancel
+  prevents dispatch. Once dequeued, cancelled requests release the file
+  and return Interrupted with the unchanged vector. A failed cancel means
+  the request was previously cancelled, started or finished. Dropping an
+  Operation makes the same attempt and abandons the reply. No operation
+  requests kernel cancellation. The worker awaits completion and close even
+  if the receiver disappears. In particular a write can still take effect.
+- The inner result reports the byte count or the operation or close error.
+  A read may leave bytes beyond its returned count unchanged. The outer
+  error reports driver loss, in which case ownership of the buffer cannot
+  be recovered. Driver shutdown closes admission for all handles, drains
+  accepted jobs and joins the thread. Call it outside the ring thread and
+  avoid blocking an executor on slow storage. Dropping the driver closes
+  admission and leaves the thread to drain independently.
+
+## Validation
+
+Run on a host permitting io_uring setup and file operations.
+
+```sh
+RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring
+```
+
+The native test writes disjoint offsets to an unlinked scratch file, checks
+a read with excess vector capacity, EOF, a failed write and an abandoned
+request, and drains outstanding work through shutdown. Without the strict
+environment variable the test may skip kernel I/O for EPERM, EACCES or
+ENOSYS. Run with `cargo +stable test --locked -p ritsu --features uring --test uring -- --nocapture`
+to see the setup diagnostic. Deterministic tests exercise cancellation before
+dispatch, admission limits, returned resources, invalid arguments and loss
+of the completion sender without needing kernel support.
+
+The gate captures only the competition between cancellation and dispatch.
+File descriptors, channel internals, the semaphore, tokio-uring, its buffer
+contracts, the kernel and eventual completion remain trust boundaries.
