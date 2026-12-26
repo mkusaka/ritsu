@@ -421,7 +421,7 @@ allocation through a checked SC exchange, rejects duplicate claims and
 returns the corresponding linear deallocation permission. It does not
 verify the production AcqRel exchange or the native allocator.
 
-## 2026-12-27 — Returned credits, late CQEs and retry rights
+## 2026-12-26 — Returned credits, late CQEs and retry rights
 
 The [recovery endurance job](https://github.com/mkusaka/ritsu/actions/runs/51964389284)
 at f6c6434f passed its two native recovery tests before beginning a separate
@@ -438,3 +438,23 @@ The [memory suite](storage.md) now runs separate iRC11 publication, last
 release and queue-reuse clients when IRC11_VERUS is set. All three passed
 their positive and negative checks locally. CI uses the pinned regular
 Verus distribution for SC witnesses and keeps iRC11 optional.
+
+## 2026-12-26 — Integrated retry coverage
+
+[Channel retry coverage](primitives.md) now checks both sides of a
+bounded queue with arbitrary capacity. The 26 verified items include
+map imports. Interference includes cancellation and barging, with
+explicit ghost counts for selected futures. Connecting the counts to
+all future lifetimes and proving individual starvation freedom remain
+open. The related P1 VersionedEvent drains its final revision before
+closure and never wraps. Its comparison and general liveness are open.
+
+On the integrated sources, the stable and Ohm default suites passed
+156 tests each. Stable all features passed 181 tests. These counts include
+conditional native cases on a kernel denying ring setup. Verus checked
+36 standalone clients. Runtime Loom passed 35 tests and memory Loom 22.
+Miri checked 10 memory tests with Tree Borrows and strict provenance,
+plus three synthetic ring recovery cases. Clippy, rustdoc and the extended
+checks passed. Linux CI checks out the triggering SHA. The two-hour runs
+are separately scoped in [soak](soak.md). See the [component ledger](p0.md)
+for independent functionality, proof, comparison and trust gaps.

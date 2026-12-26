@@ -254,3 +254,32 @@ sync mutation check rejects publication of the maximum revision without
 closure. The observer map and revision state still require a joint
 unbounded concurrency refinement. Scheduling, Arc counts and callback
 completion remain trusted. No independent throughput comparison yet.
+
+## Channel retry coverage
+
+The [inductive client](../crates/ritsu/proofs/retry.rs) checks open queues
+of arbitrary occupancy against the shared B-tree operations. A retry is an
+outstanding opportunity to recheck the condition. It stays outstanding
+from selection through wake delivery and the following attempt. It never
+reserves a message or a slot.
+
+- If blocked writers remain while space is available, at least one writer
+  retry is outstanding. A newcomer can fill the last slot. A later pop
+  from full restarts service.
+- If blocked readers remain, each buffered message is covered by at least
+  one outstanding reader retry. An unrelated successful receive can leave
+  more retries than messages.
+- Withdrawal of a queued ticket transfers no opportunity. Cancelling a
+  selected operation forwards a retry when the condition still holds.
+  Closing detaches all registrations, making the open-queue premises
+  unnecessary.
+
+The proof checks local preservation through registration, payload count
+changes, withdrawal and closure. It assumes accurate occupancy, serialized
+cuts and an exact correspondence between live selected futures and the
+ghost retry count. Re-registering on a blocked condition needs no lower
+bound on prior retries. The coupling to arbitrary Rust future lifetimes,
+eventual callback delivery and individual starvation freedom remain open.
+The [Loom races](../crates/ritsu/loom/tests/retry.rs) use the FIFO and
+map bodies with three waiters, cancelling one while a newcomer competes
+with two queue operations.

@@ -15,6 +15,8 @@ macro_rules! rust_items {
 channel_steps!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
+include!("retry_steps.rs");
+retry_steps!(rust_items);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
@@ -190,12 +192,12 @@ impl<T> Subscription<'_, T> {
         }
     }
     fn ready(&self, state: &State<T>) -> bool {
-        state.closed
-            || if self.sending {
-                state.queue.len() < self.shared.limit
-            } else {
-                !state.queue.is_empty()
-            }
+        retry_ready(
+            self.sending,
+            state.closed,
+            state.queue.len(),
+            self.shared.limit,
+        )
     }
     async fn wait(&mut self) {
         std::future::poll_fn(|cx| {
@@ -235,7 +237,7 @@ impl<T> Drop for Subscription<'_, T> {
         let Some(id) = self.ticket else { return };
         let mut state = self.shared.state.lock().unwrap();
         let old = self.queue(&mut state).remove(id);
-        let forward = if old.is_none() && self.ready(&state) {
+        let forward = if transfer_retry(old.is_some(), self.ready(&state)) {
             select(self.queue(&mut state))
         } else {
             None

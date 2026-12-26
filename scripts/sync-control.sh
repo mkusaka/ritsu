@@ -45,3 +45,15 @@ if "$verus" "$tmp/proofs/versioned.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected an exhausted revision that remains open'
+# Restore both earlier mutations before testing the shared cancellation path.
+cp crates/ritsu/proofs/retry.rs "$tmp/proofs/"
+cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
+cp crates/ritsu/src/primitives/wait_steps.rs "$tmp/src/primitives/"
+sed 's/!removed && ready/removed \&\& ready/' crates/ritsu/src/retry_steps.rs >"$tmp/src/retry_steps.rs"
+if "$verus" "$tmp/proofs/retry.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'send == (!$r && $a)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected forwarding a pending retry instead of a selected retry'

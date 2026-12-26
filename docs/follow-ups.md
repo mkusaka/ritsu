@@ -42,3 +42,13 @@
   writers and quarantined slots. Never resubmit an ambiguous write by default.
 - Keep protocol work gated on bounded cancellation-safe stream contracts.
   Preserve over-read bytes through parser handoff and test partial writes.
+
+## Integration follow-ups
+
+- Benchmark VersionedEvent with many independent cursors and slow readers.
+- Separate retained control bytes from live output bytes when measuring weak
+  abort handles. Record escaped signal counts in ticket reuse measurements.
+- Preserve the full-inbox rejection allocation gate during any admission
+  redesign. A pending-credit counter alone does not make stealing lock-free.
+- Measure recovery latency under concurrent failures and quota exhaustion.
+  Track missing CQEs separately from delayed completions and setup denial.
