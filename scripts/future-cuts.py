@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check the production statements projected by the set and relay proofs."""
+"""Check the production statements projected by the future set proof.
+
+The relay theorem in future_service.rs describes an earlier version of Shared
+that woke every clone. It does not match shared.rs, so nothing is compared.
+See docs/future-service.md.
+"""
 import re
 from pathlib import Path
 
@@ -35,7 +40,7 @@ def ordered(text, *operations):
             raise ValueError(f"missing, bypassed or reordered: {operation}")
 
 
-def check(child, relay, weak):
+def check(child, shared, weak):
     wake = body(child, "fn wake_by_ref(")
     poll = body(child, "fn poll_next_with_key(")
     publish = re.fullmatch(
@@ -51,10 +56,10 @@ def check(child, relay, weak):
     if swaps != [publish[1], claim[0]]:
         raise ValueError("production and weak-atomic swaps differ")
     ordered(poll,
-            "if self.is_empty() {return Poll::Ready(None);}",
+            "if self.is_empty() {self.queue.retain(|_|false);self.stale=0;return Poll::Ready(None);}",
             "self.queue.register(cx.waker()); let mut quota=self.len();",
             "while let Some(child)=self.queue.pop(){",
-            "if !registry_live(&self.children,child.key.0){continue;}",
+            "if !registry_live(&self.children,child.key.0){self.stale=self.stale.saturating_sub(1);continue;}",
             "if quota==0 {self.queue.unpop(child);cx.waker().wake_by_ref();return Poll::Pending;}",
             "let mut probe=Probe{queue:&self.queue,child:Some(child),};",
             "if crate::coop::poll_checkpoint(cx).is_pending(){return Poll::Pending;}",
@@ -63,7 +68,7 @@ def check(child, relay, weak):
             "let mut entry=registry_pull(&mut self.children,child.key.0).unwrap();",
             "entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)",
             "Poll::Pending=>{registry_put(&mut self.children,child.key.0,entry);}",
-            "Poll::Ready(output)=>{let ready=Member(Some(output));"
+            "Poll::Ready(output)=>{let ready=Member(Some(output));self.retire(&child);"
             "drop(entry.future.release());return Poll::Ready(Some((child.key,ready.release())));}")
     if body(child, "impl Drop for Probe<'_>") != compact("""
         fn drop(&mut self) {
@@ -77,61 +82,45 @@ def check(child, relay, weak):
             "let key=Key(registry_next(&mut self.next).expect(", "queued:AtomicBool::new(true)",
             "registry_put(&mut self.children,key.0,entry);",
             "self.queue.0.lock().unwrap().children.push_back(child);")
-    ordered(body(relay, "fn wake_by_ref("),
-            "self.0.lock().unwrap().notified=true;self.wake_all();")
-    ordered(body(relay, "fn take_notified("),
-            "std::mem::take(&mut self.0.lock().unwrap().notified)")
-    ordered(body(relay, "fn is_notified("),
-            "self.0.lock().unwrap().notified")
-    ordered(body(relay, "fn register("),
-            "self.0.lock().unwrap().waiting.insert(id,next)")
     ordered(body(child, "fn remove("),
-            "registry_pull(&mut self.children,key.0).map(|entry|entry.future.release())")
-    ordered(body(relay, "fn wake_all("),
-            "let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);",
-            "wake_batch(batch.into_values());")
+            "let Entry{future,child,..}=registry_pull(&mut self.children,key.0)?;self.retire(&child);Some(future.release())")
+    ordered(body(child, "fn retire("),
+            "if child.queued.swap(true,Ordering::AcqRel){self.stale+=1;",
+            "self.queue.retain(|key|registry_live(&self.children,key.0));")
     ordered(body(child, "impl<T> Drop for Member<T>"),
             "if let Some(value)=self.0.take(){let _=crate::blocking::isolated(||drop(value));}")
-    ordered(body(relay, "impl<F: Future> Drop for Attempt<'_, F>"),
-            "if !self.settled {drop(Member(self.future.take()));",
-            "self.core.publish(State::Panicked);self.core.relay.wake_all();")
-    shared_poll = body(relay, "fn poll(")
-    ordered(shared_poll.split("Poll::Ready(output)=>{", 1)[-1],
-            "let output=Member(Some(output));drop(attempt.future.take());",
-            "let output=Arc::new(output.release());core.publish(State::Done(output.clone()));",
-            "attempt.settled=true;core.relay.unregister(self.id);core.relay.wake_all();")
-    ordered(shared_poll,
-            "core.relay.register(self.id,cx.waker());let mut state=core.state.lock().unwrap();",
-            "State::Polling=>return Poll::Pending,")
-    ordered(shared_poll.split("State::Idle(_)=>{", 1)[1],
-            "if !core.relay.take_notified(){return Poll::Pending;}",
-            "match std::mem::replace(&mut *state,State::Polling)",
-            "drop(state);", "match future.poll(&mut Context::from_waker(&waker)){",
-            "Poll::Pending=>{core.publish(State::Idle(attempt.future.take().unwrap()));",
-            "attempt.settled=true;if core.relay.is_notified(){core.relay.wake_all();}Poll::Pending")
+    # Disposal only. The wake protocol of Shared has no theorem at present.
+    ordered(shared.split(compact("catch_unwind(AssertUnwindSafe(move || {"), 1)[-1],
+            "let mut child=Member(Some(future));retire_observer(old);",
+            "Poll::Ready(output)=>{let output=Member(Some(output));",
+            "drop(child.release());Ok(Arc::new(output.release()))")
+    ordered(shared.split(compact("core.publish(State::Done(output.clone()));"), 1)[-1],
+            "Err(payload)=>{core.publish(State::Panicked);Err(payload)}",
+            "core.relay.leave(self.id);core.relay.wake_all();")
 
 
 if __name__ == "__main__":
     child = source("crates/ritsu/src/future/set.rs")
-    relay = source("crates/ritsu/src/future/shared.rs")
     weak = source("crates/verus-memory/irc11/future_gate.rs")
-    check(child, relay, weak)
-    for changed, other in [
-        (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), relay),
-        (child.replace("!registry_live", "registry_live"), relay),
-        (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), relay),
-        (child.replace("children.pop_front()", "children.pop_back()"), relay),
-        (child.replace("letchild=probe.child.take().unwrap();", ""), relay),
-        (child, relay.replace("ifcore.relay.is_notified()", "iffalse")),
-        (child, relay.replace("drop(Member(self.future.take()))", "drop(self.future.take())")),
-        (child, relay.replace("letoutput=Member(Some(output));", "")),
-    ]:
+    shared = source("crates/ritsu/src/future/shared.rs")
+    shared = body(shared, "fn poll(")
+    check(child, shared, weak)
+    controls = [
+        (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), shared),
+        (child.replace("if!registry_live", "ifregistry_live"), shared),
+        (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), shared),
+        (child.replace("children.pop_front()", "children.pop_back()"), shared),
+        (child.replace("letchild=probe.child.take().unwrap();", ""), shared),
+        (child, shared.replace("letmutchild=Member(Some(future));", "")),
+        (child, shared.replace("letoutput=Member(Some(output));", "")),
+    ]
+    for changed, other in controls:
         try:
             check(changed, other, weak)
         except ValueError:
             continue
         raise ValueError("source drift control unexpectedly succeeded")
-    print("FutureSet and Shared cuts matched, eight source mutations rejected")
+    print(f"FutureSet and Shared disposal cuts matched, {len(controls)} source mutations rejected")
 
 
 def check_retirement(runtime, future, stream, supervisor):
@@ -169,13 +158,16 @@ def check_retirement(runtime, future, stream, supervisor):
             "let mut child=Member(Some(child));",
             "drop(child.release())", "drop(Member(Some(result)));",
             "Err(Failure::Panic(payload))")
-    ordered(body(supervisor, "fn supervise<"),
-            "let mut last=Member(None);", "drop(Member(last.0.replace(result)));",
-            "report.last=last.0.take();")
+    if "last:Member<Result<(),Failure<E>>>," not in supervisor:
+        raise ValueError("the last result needs separate disposal")
+    ordered(body(supervisor, "fn record("),
+            "drop(Member(self.last.0.replace(end.result)));")
+    ordered(body(supervisor, "fn finish(mut self,"), "last:self.last.0.take(),")
     ordered(body(supervisor, "fn run("),
-            "let mut reports=crate::runtime::Collected(Vec::with_capacity(self.children.len()));",
-            "return reports.into_vec();", "reports.0.push((key,report));",
-            "if failed{self.token.cancel();}")
+            "let mut reports=crate::runtime::Collected(Vec::new());",
+            "reports.0.push((id,report))", "reports.into_vec()")
+    if "ended:crate::runtime::Collected<(ChildId,Report<E>)>," not in supervisor:
+        raise ValueError("undelivered reports need separate disposal")
 
 
 if __name__ == "__main__":
@@ -189,8 +181,8 @@ if __name__ == "__main__":
         (1, "Member(None)"),
         (2, "items:crate::runtime::Collected<S::Item>,"),
         (3, "drop(Member(Some(result)));"),
-        (3, "drop(Member(last.0.replace(result)));"),
-        (3, "reports.0.push((key,report));"),
+        (3, "drop(Member(self.last.0.replace(end.result)));"),
+        (3, "reports.0.push((id,report))"),
     ]:
         mutated = sites.copy()
         mutated[index] = mutated[index].replace(operation, "", 1)

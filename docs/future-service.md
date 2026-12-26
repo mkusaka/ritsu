@@ -33,6 +33,14 @@ finishing publication, reaching the child in FIFO order, receiving
 budget and returning from a poll. No claim is made for a permanently
 starved parent.
 
+**The relay theorem below no longer describes production.** It models the
+first version of Shared, where every wake was broadcast to all clones. A wake
+now selects one clone, and dropping a selected clone passes the turn on. The
+theorem and the relay case in the `future_service` Loom test must be adapted
+before they count as evidence for [shared.rs](../crates/ritsu/src/future/shared.rs).
+Until then its evidence is the [Loom test](../crates/ritsu/loom/tests/futures.rs)
+that compiles the production source, and Miri.
+
 A separate relay theorem follows a surviving observer. Its callback may
 be detached by a broadcast while another clone is polling. Registering
 again and seeing a busy state can consume this notification. The Pending
@@ -53,8 +61,8 @@ drift. Map and queue operations, Arc lifetime, mutex linearization and
 waker callbacks are still assumptions.
 
 Three negative controls reject polling a removed child, skipping the
-relay recheck and weakening the flag acquisition. The source check also
-rejects mutations of those statements. The [Loom
+relay recheck and weakening the flag acquisition. The source check covers
+FutureSet only and rejects mutations of the first and the last. The [Loom
 tests](../crates/ritsu/loom/tests/future_service.rs) explore coalescing
 against dequeue and busy observer registration against the relay drain.
 

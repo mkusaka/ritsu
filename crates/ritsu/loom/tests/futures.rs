@@ -56,11 +56,19 @@ mod primitives {
     pub fn retire_observer(waker: Option<Waker>) {
         drop(waker);
     }
+    pub fn retire_committed(waker: Option<Waker>) {
+        drop(waker);
+    }
     pub fn wake_selected(waker: Waker) {
         waker.wake();
     }
     pub fn wake_batch(wakers: impl IntoIterator<Item = Waker>) {
         wakers.into_iter().for_each(Waker::wake);
+    }
+}
+mod blocking {
+    pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, ()> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(drop)
     }
 }
 mod coop {
