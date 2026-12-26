@@ -166,7 +166,7 @@ impl Command {
 
     fn launch(&mut self, defaults: [fn() -> Stdio; 3]) -> io::Result<Child> {
         // Retry a background reaper that could not start earlier.
-        orphan::collect();
+        orphan::retry();
         let [stdin, stdout, stderr] = defaults;
         if !self.chosen[0] {
             self.inner.stdin(stdin());

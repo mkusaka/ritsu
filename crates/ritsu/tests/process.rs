@@ -214,6 +214,26 @@ fn a_dropped_child_keeps_running_and_is_reaped() {
 }
 
 #[test]
+fn many_dropped_children_are_all_reaped() {
+    let _guard = shared();
+    let mut inputs = Vec::new();
+    let mut orphans = Vec::new();
+    for _ in 0..32 {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        inputs.push(child.stdin.take());
+        orphans.push(child);
+    }
+    let processes: Vec<_> = orphans.iter().map(pid).collect();
+    // Exits race with the handover to the reaper.
+    let closing = thread::spawn(move || drop(inputs));
+    drop(orphans);
+    closing.join().unwrap();
+    for process in processes {
+        until_reaped(process);
+    }
+}
+
+#[test]
 fn kill_on_drop_covers_handles_and_cancelled_output() {
     let _guard = shared();
     let child = Command::new("sleep")

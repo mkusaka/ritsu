@@ -75,7 +75,8 @@ registered, or if it reports an exit that a tracer still has to collect.
 **Zombies.** A dropped child that still runs moves to a list owned by the
 `ritsu-reaper` thread. It sleeps until SIGCHLD, reaps by PID and ends when
 the list is empty. If the thread cannot start, the next launch or drop tries
-again. A child you keep without waiting for it stays a zombie after its
+again. A drop checks only its own child. Each wakeup of the thread checks all
+its children, outside any lock. A child you keep without waiting for it stays a zombie after its
 exit, as with the standard library.
 
 **PID reuse.** An unreaped PID cannot be recycled. After reaping, `id`

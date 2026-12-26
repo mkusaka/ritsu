@@ -10,13 +10,14 @@ use std::{
 };
 
 struct Orphans {
-    children: Vec<Child>,
-    /// A thread is responsible for every entry.
+    /// Not yet seen by the thread, which owns all others.
+    incoming: Vec<Child>,
+    /// The thread will look at `incoming` again.
     reaping: bool,
 }
 
 static ORPHANS: Mutex<Orphans> = Mutex::new(Orphans {
-    children: Vec::new(),
+    incoming: Vec::new(),
     reaping: false,
 });
 
@@ -24,17 +25,15 @@ fn lock() -> MutexGuard<'static, Orphans> {
     ORPHANS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl Orphans {
-    /// Reap by PID, never arbitrary children. An error means that the child
-    /// no longer exists.
-    fn sweep(&mut self) {
-        self.children
-            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-    }
+/// Reap by PID, never arbitrary children. An error means that the child no
+/// longer exists.
+fn alive(child: &mut Child) -> bool {
+    matches!(child.try_wait(), Ok(None))
+}
 
-    fn collect(&mut self) {
-        self.sweep();
-        if self.children.is_empty() || self.reaping {
+impl Orphans {
+    fn ensure_thread(&mut self) {
+        if self.incoming.is_empty() || self.reaping {
             return;
         }
         // Without a thread the entries stay here. The next launch or drop
@@ -46,18 +45,21 @@ impl Orphans {
     }
 }
 
-/// Take over the duty to reap a child. The sweep after insertion covers an
-/// exit whose signal the thread has already consumed. A later exit sends a
-/// new one.
-pub(super) fn adopt(child: Child) {
+/// Take over the duty to reap a child. Checks only this child, so dropping
+/// many costs the same for each. The check covers an exit whose signal the
+/// thread has already consumed. A later exit sends a new one, and the thread
+/// then finds the child under this lock.
+pub(super) fn adopt(mut child: Child) {
     let mut orphans = lock();
-    orphans.children.push(child);
-    orphans.collect();
+    if alive(&mut child) {
+        orphans.incoming.push(child);
+    }
+    orphans.ensure_thread();
 }
 
-/// Reap finished orphans and restart a missing thread.
-pub(super) fn collect() {
-    lock().collect();
+/// Restart a missing thread.
+pub(super) fn retry() {
+    lock().ensure_thread();
 }
 
 struct ExitSignals {
@@ -85,14 +87,20 @@ impl Drop for ExitSignals {
 /// not keep alive.
 fn reap() {
     let signals = ExitSignals::new();
+    let mut children = Vec::new();
     loop {
         {
             let mut orphans = lock();
-            orphans.sweep();
-            if orphans.children.is_empty() {
+            children.append(&mut orphans.incoming);
+            if children.is_empty() {
                 orphans.reaping = false;
                 return;
             }
+        }
+        // Outside the lock, so a drop never waits for this.
+        children.retain_mut(alive);
+        if children.is_empty() {
+            continue;
         }
         match &signals {
             Ok(signals) => {
