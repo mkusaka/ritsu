@@ -100,9 +100,9 @@ impl Drop for Probe<'_> {
 
 // Own one abandoned value at a time. A panic in a sibling destructor
 // cannot interrupt the rest of the set or replace a child's poll panic.
-struct Member<T>(Option<T>);
+pub(super) struct Member<T>(pub(super) Option<T>);
 impl<T> Member<T> {
-    fn release(mut self) -> T {
+    pub(super) fn release(mut self) -> T {
         self.0.take().unwrap()
     }
 }

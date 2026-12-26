@@ -68,3 +68,43 @@ cargo +stable nextest run --locked -p ritsu --test future_set
 
 Set `IRC11_VERUS` as described in [memory.md](memory.md) to enable
 the weak-atomic checks.
+
+## Child budget claims and cancellation
+
+**Feasibility.** The deque and child map have vstd specifications.
+A projected physical queue can therefore check the claim spanning a
+checkpoint, restoration at the front, coalescing across that interval,
+and rejection of a stale key. Model the flag exchange with an SC
+permission and retain the separate iRC11 and source checks above.
+Unwinding itself requires the runtime regression, including a
+panicking wake during budget exhaustion. The mutex, Arc and Rust Drop
+execution remain assumptions.
+
+The physical client checks pop, append, guard restoration and the
+membership-tested claim with a BTreeMap, VecDeque and a permission
+for the tracked child's flag. Unrelated arrivals extend the logical
+queue after any held claim. A coalescing wake still updates the
+requested epoch while the claim is held. A checked execution follows
+a linear payload permission through yield, a later peer, a wake inside
+a poll and the two possible endings. A second poll consumes the same
+payload, or removal owns the payload and the stale queue entry is skipped.
+
+An additional proof control rejects restoring at the tail. Source controls
+check the physical pop direction, requeue guard and disarm statement.
+The [regression](../crates/ritsu/tests/future_set.rs) reproduces a lost
+child when a cooperative yield callback panics before restoration.
+The scoped guard now restores the claim on both yield and unwind.
+These projections use keys in place of Arc handles and assume the
+corresponding operations run under their documented exclusive access.
+
+## Cleanup when polling fails
+
+The shared poller now isolates the future destructor while a poll
+panic is already unwinding. If a completed future instead fails during
+destruction, a separate guard isolates the unreturned output. Before
+the change, each case independently aborted a test process when the
+secondary destructor panicked. The regressions check that the original
+panic reaches the polling clone, that each destructor runs once, and
+that another clone observes the poisoned state. Two source mutations
+remove these guards. Rust unwinding, arbitrary user code and panic hooks
+remain outside the formal model.

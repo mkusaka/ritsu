@@ -253,3 +253,305 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
     leads_to_trans(model,start,p(0),lift_state(received(goal)));
 }
 }
+
+// One physical child queue at the owner cuts. The deque may contain
+// unrelated keys and late wakes of removed children. The claim in the
+// budget guard is still the first logical queue entry.
+use std::collections::{BTreeMap,VecDeque};
+use vstd::std_specs::btree::btree_map_wf;
+use vstd::atomic::{PAtomicBool,PermissionBool};
+
+verus! {
+struct ChildQueue {
+    ready:VecDeque<u64>,
+    guard:Option<u64>,
+    key:u64,
+    flag:PAtomicBool,
+    right:Tracked<PermissionBool>,
+    child:Ghost<Child>,
+}
+
+impl ChildQueue {
+    spec fn logical(&self)->Seq<u64> {
+        if let Some(k)=self.guard {seq![k]+self.ready@}else{self.ready@}
+    }
+    spec fn consistent(&self)->bool {
+        let s=self.child@;
+        let q=self.logical();
+        &&& valid(s) && self.flag.id()==self.right@.id() && self.right@.value()==s.queued
+        &&& (s.entry==Entry::Queued)==q.contains(self.key)
+        &&& forall|i:int,j:int| #![trigger q[i],q[j]]
+            0<=i<j<q.len() && q[i]==self.key ==> q[j]!=self.key
+        &&& s.entry!=Entry::Empty ==> s.queued
+    }
+    spec fn same(&self,before:&Self)->bool {
+        self.flag.id()==before.flag.id() && self.key==before.key
+    }
+
+    fn pop(&mut self)
+        requires old(self).consistent(),old(self).guard.is_none(),
+        ensures final(self).consistent(),final(self).same(old(self)),
+            final(self).logical()==old(self).logical(),final(self).child==old(self).child,
+            if old(self).ready@.len()>0 {
+                final(self).guard==Some(old(self).ready@[0])
+            } else {final(self).guard.is_none()},
+    {
+        self.guard=self.ready.pop_front();
+        assert(self.logical() =~= old(self).logical());
+    }
+
+    fn defer(&mut self)
+        requires old(self).consistent(),
+        ensures final(self).consistent(),final(self).same(old(self)),final(self).guard.is_none(),
+            final(self).ready@==old(self).logical(),final(self).child==old(self).child,
+    {
+        if let Some(child)=self.guard.take() {
+            if cfg!(defer_tail_control) {self.ready.push_back(child);}
+            else {self.ready.push_front(child);}
+        }
+    }
+
+    fn request(&mut self)->(already:bool)
+        requires old(self).consistent(),
+        ensures final(self).consistent(),final(self).same(old(self)),
+            final(self).guard==old(self).guard,final(self).ready@==old(self).ready@,
+            already==old(self).child@.queued,
+            final(self).child@==update(old(self).child@,Action::Wake),
+            final(self).child@.entry==if already {old(self).child@.entry}else{Entry::Owed},
+            old(self).guard==Some(old(self).key) ==> already,
+    {
+        let already=self.flag.swap(Tracked(self.right.borrow_mut()),true);
+        proof {
+            child_step(self.child@,Action::Wake);
+            self.child=Ghost(update(self.child@,Action::Wake));
+            if self.guard==Some(self.key) {assert(self.logical()[0]==self.key);}
+        }
+        already
+    }
+
+    fn append(&mut self,k:u64)
+        requires old(self).consistent(),k==old(self).key ==> old(self).child@.entry==Entry::Owed,
+        ensures final(self).consistent(),final(self).same(old(self)),
+            final(self).guard==old(self).guard,final(self).logical()==old(self).logical().push(k),
+            final(self).child@==if k==old(self).key {update(old(self).child@,Action::Publish)}
+                else {old(self).child@},
+    {
+        self.ready.push_back(k);
+        proof {
+            let q=old(self).logical();
+            assert(self.logical() =~= q.push(k));
+            if k==self.key {
+                child_step(self.child@,Action::Publish);
+                self.child=Ghost(update(self.child@,Action::Publish));
+                assert(!q.contains(k));
+                assert(self.logical()[q.len() as int]==k);
+            } else {
+                assert(self.logical().contains(self.key)==q.contains(self.key)) by {
+                    if self.logical().contains(self.key) {
+                        let i=choose|i:int|0<=i<self.logical().len() && self.logical()[i]==self.key;
+                        assert(i<q.len() && q[i]==self.key);
+                    }
+                    if q.contains(self.key) {
+                        let i=choose|i:int|0<=i<q.len() && q[i]==self.key;
+                        assert(self.logical()[i]==self.key);
+                    }
+                }
+            }
+            assert forall|i:int,j:int| #![trigger self.logical()[i],self.logical()[j]]
+                0<=i<j<self.logical().len() && self.logical()[i]==self.key implies self.logical()[j]!=self.key by {
+                assert(q[i]==self.key);
+                if j<q.len() {assert(q[j]!=self.key);}
+            }
+        }
+    }
+}
+}
+
+verus! {
+impl ChildQueue {
+    spec fn tracks<T>(&self,m:&BTreeMap<u64,T>)->bool {
+        self.consistent() && btree_map_wf(m) &&
+            m@.contains_key(self.key)==(self.child@.live && !self.child@.polling)
+    }
+
+    fn initial<T>(key:u64,v:T)->(out:(ChildQueue,BTreeMap<u64,T>))
+        ensures out.0.tracks(&out.1),out.0.guard.is_none(),out.0.key==key,
+            out.0.ready@==seq![key],out.1@.contains_pair(key,v),out.0.child@.requested==1,
+    {
+        let mut children=BTreeMap::new();
+        let mut ready=VecDeque::new();
+        let (flag,right)=PAtomicBool::new(true);
+        children.insert(key,v);
+        ready.push_back(key);
+        let child=Ghost(Child{live:true,polling:false,queued:true,entry:Entry::Queued,
+            requested:1,covered:0});
+        assert(ready@ =~= seq![key]);
+        assert(ready@[0]==key);
+        assert(ready@.contains(key));
+        (Self{ready,guard:None,key,flag,right,child},children)
+    }
+
+    // Membership is tested before clearing the queued bit. Stale
+    // notifications of a removed key do not start another poll.
+    fn claim_child<T>(&mut self,m:&mut BTreeMap<u64,T>)->(out:Option<T>)
+        requires old(self).tracks(old(m)),old(self).guard==Some(old(self).key),!old(self).child@.polling,
+        ensures final(self).tracks(final(m)),final(self).same(old(self)),
+            final(self).guard.is_none(),final(self).ready@==old(self).ready@,
+            final(m)@==old(m)@.remove(old(self).key),
+            if old(self).child@.live {
+                &&& out==Some(old(m)@[old(self).key])
+                &&& final(self).child@==update(old(self).child@,Action::Begin)
+                &&& final(self).child@.covered==old(self).child@.requested
+            } else {
+                out.is_none() && final(self).child@==update(old(self).child@,Action::Skip)
+            },
+    {
+        let k=self.guard.take().unwrap();
+        proof {
+            let q=old(self).logical();
+            assert(q[0]==k);
+            assert(q.contains(k));
+            assert(!self.ready@.contains(k)) by {
+                if self.ready@.contains(k) {
+                    let i=choose|i:int|0<=i<self.ready@.len() && self.ready@[i]==k;
+                    assert(q[i+1]==k);
+                }
+            }
+            assert forall|i:int,j:int| #![trigger self.ready@[i],self.ready@[j]]
+                0<=i<j<self.ready@.len() && self.ready@[i]==k implies self.ready@[j]!=k by {}
+        }
+        if !m.contains_key(&k) {
+            proof {
+                child_step(self.child@,Action::Skip);
+                self.child=Ghost(update(self.child@,Action::Skip));
+                assert(m@.remove(k) =~= m@);
+            }
+            return None;
+        }
+        let was=self.flag.swap(Tracked(self.right.borrow_mut()),false);
+        assert(was);
+        proof {
+            child_step(self.child@,Action::Begin);
+            self.child=Ghost(update(self.child@,Action::Begin));
+        }
+        m.remove(&k)
+    }
+
+    fn complete_child<T>(&mut self,m:&mut BTreeMap<u64,T>,entry:Option<T>)
+        requires old(self).tracks(old(m)),old(self).child@.polling,
+        ensures final(self).tracks(final(m)),final(self).same(old(self)),
+            final(self).logical()==old(self).logical(),final(self).guard==old(self).guard,
+            if let Some(v)=entry {
+                &&& final(m)@==old(m)@.insert(old(self).key,v)
+                &&& final(self).child@==update(old(self).child@,Action::Pending)
+                &&& old(self).child@.requested>old(self).child@.covered ==> final(self).child@.queued
+            } else {final(m)@==old(m)@ && final(self).child@==update(old(self).child@,Action::Finish)},
+    {
+        if let Some(v)=entry {
+            let prev=m.insert(self.key,v);
+            assert(prev.is_none());
+            proof {
+                child_step(self.child@,Action::Pending);
+                self.child=Ghost(update(self.child@,Action::Pending));
+            }
+        } else {
+            proof {
+                child_step(self.child@,Action::Finish);
+                self.child=Ghost(update(self.child@,Action::Finish));
+            }
+        }
+    }
+
+    fn remove_child<T>(&mut self,m:&mut BTreeMap<u64,T>)->(out:T)
+        requires old(self).tracks(old(m)),old(self).child@.live,!old(self).child@.polling,
+        ensures final(self).tracks(final(m)),final(self).same(old(self)),out==old(m)@[old(self).key],
+            final(m)@==old(m)@.remove(old(self).key),
+            final(self).child@==update(old(self).child@,Action::Remove),
+            final(self).logical()==old(self).logical(),final(self).guard==old(self).guard,
+    {
+        let removed=m.remove(&self.key).unwrap();
+        proof {
+            child_step(self.child@,Action::Remove);
+            self.child=Ghost(update(self.child@,Action::Remove));
+        }
+        removed
+    }
+}
+}
+
+verus! {
+impl ChildQueue {
+    // An earlier child may complete, be removed or wake again. A new
+    // publication by that child is represented separately by append.
+    fn pass_peer(&mut self)->(out:u64)
+        requires old(self).consistent(),old(self).guard.is_some(),old(self).guard!=Some(old(self).key),
+        ensures final(self).consistent(),final(self).same(old(self)),final(self).guard.is_none(),
+            out==old(self).guard.unwrap(),final(self).child==old(self).child,
+            final(self).logical()==old(self).logical().drop_first(),
+    {
+        let other=self.guard.take().unwrap();
+        proof {
+            let a=old(self).logical();
+            let b=self.logical();
+            assert(a[0]==other);
+            assert(b =~= a.drop_first());
+            if a.contains(self.key) {
+                let i=choose|i:int|0<=i<a.len() && a[i]==self.key;
+                assert(i>0 && b[i-1]==self.key);
+            }
+            if b.contains(self.key) {
+                let j=choose|j:int|0<=j<b.len() && b[j]==self.key;
+                assert(a[j+1]==self.key);
+            }
+            assert forall|i:int,j:int| #![trigger b[i],b[j]] 0<=i<j<b.len() && b[i]==self.key
+                implies b[j]!=self.key by {
+                assert(a[i+1]==self.key && a[j+1]!=self.key);
+            }
+        }
+        other
+    }
+}
+
+// A peer appends after the first pop. The parent then unwinds at the
+// checkpoint. The restored child is first, coalesces its wake and receives
+// a second wake inside the poll. Either remove before repoll or consume
+// the same pointer in a second poll. The stale key must be skipped.
+fn through_deferral<T>(value:T,remove:bool)->(out:T)
+    ensures out==value,
+{
+    let (ptr,owner)=vstd::simple_pptr::PPtr::new(value);
+    let (mut queue,mut children)=ChildQueue::initial(1,ptr);
+    queue.pop();
+    queue.append(2);
+    let already=queue.request();
+    assert(already);
+    queue.defer();
+    assert(queue.ready@ =~= seq![1u64,2u64]);
+    queue.pop();
+    let entry=queue.claim_child(&mut children).unwrap();
+    assert(entry==ptr);
+    let again=queue.request();
+    assert(!again);
+    queue.complete_child(&mut children,Some(entry));
+    queue.append(1);
+    assert(queue.ready@ =~= seq![2u64,1u64]);
+    queue.pop();
+    let _=queue.pass_peer();
+    assert(queue.ready@ =~= seq![1u64]);
+    let result=if remove {
+        let owned=queue.remove_child(&mut children);
+        queue.pop();
+        let stale=queue.claim_child(&mut children);
+        assert(stale.is_none());
+        owned
+    } else {
+        queue.pop();
+        let owned=queue.claim_child(&mut children).unwrap();
+        assert(queue.child@.covered==queue.child@.requested);
+        queue.complete_child(&mut children,None);
+        owned
+    };
+    assert(!queue.child@.live && !queue.child@.polling);
+    result.into_inner(owner)
+}
+}

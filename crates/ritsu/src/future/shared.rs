@@ -1,4 +1,5 @@
 //! One computation with many observers.
+use super::set::Member;
 use crate::primitives::{retire_observer, wake_batch};
 use std::{
     collections::BTreeMap,
@@ -87,7 +88,9 @@ struct Attempt<'a, F: Future> {
 impl<F: Future> Drop for Attempt<'_, F> {
     fn drop(&mut self) {
         if !self.settled {
-            drop(self.future.take());
+            // A poll failure is already unwinding. Isolate the child
+            // destructor before publishing the terminal state.
+            drop(Member(self.future.take()));
             self.core.publish(State::Panicked);
             self.core.relay.wake_all();
         }
@@ -213,8 +216,11 @@ where
                 Poll::Pending
             }
             Poll::Ready(output) => {
+                // If the completed child panics in Drop, the output
+                // is still unobserved. Preserve the destructor panic.
+                let output = Member(Some(output));
                 drop(attempt.future.take());
-                let output = Arc::new(output);
+                let output = Arc::new(output.release());
                 core.publish(State::Done(output.clone()));
                 attempt.settled = true;
                 core.relay.unregister(self.id);

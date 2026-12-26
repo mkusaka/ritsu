@@ -398,6 +398,13 @@ fi
 echo 'Rejected a sparse worker scan that never advances.'
 future_service="$root/temporal/future_service.rs"
 "$verus" "${tla_args[@]}" "$future_service"
+if "$verus" "${tla_args[@]}" --cfg defer_tail_control --verify-root --verify-function '*defer' "$future_service" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final(self).ready@==old(self).logical()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a deferred child restored behind a later publication.'
 for control in poll_removed_control:child_step skip_recheck_control:relay_step; do
     if "$verus" "${tla_args[@]}" --cfg "${control%:*}" --verify-root --verify-function "${control#*:}" "$future_service" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

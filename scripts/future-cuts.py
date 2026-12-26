@@ -71,6 +71,7 @@ def check(child, relay, weak):
         }
     """):
         raise ValueError("the budget guard must restore an unclaimed child")
+    ordered(body(child, "fn pop("), "self.0.lock().unwrap().children.pop_front()")
     ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
     ordered(body(child, "fn push("),
             "self.next=self.next.checked_add(1)", "queued:AtomicBool::new(true)",
@@ -89,7 +90,16 @@ def check(child, relay, weak):
     ordered(body(relay, "fn wake_all("),
             "let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);",
             "wake_batch(batch.into_values());")
+    ordered(body(child, "impl<T> Drop for Member<T>"),
+            "if let Some(value)=self.0.take(){let _=crate::blocking::isolated(||drop(value));}")
+    ordered(body(relay, "impl<F: Future> Drop for Attempt<'_, F>"),
+            "if !self.settled {drop(Member(self.future.take()));",
+            "self.core.publish(State::Panicked);self.core.relay.wake_all();")
     shared_poll = body(relay, "fn poll(")
+    ordered(shared_poll.split("Poll::Ready(output)=>{", 1)[-1],
+            "let output=Member(Some(output));drop(attempt.future.take());",
+            "let output=Arc::new(output.release());core.publish(State::Done(output.clone()));",
+            "attempt.settled=true;core.relay.unregister(self.id);core.relay.wake_all();")
     ordered(shared_poll,
             "core.relay.register(self.id,cx.waker());let mut state=core.state.lock().unwrap();",
             "State::Polling=>return Poll::Pending,")
@@ -110,12 +120,15 @@ if __name__ == "__main__":
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), relay),
         (child.replace("!self.children.contains_key", "self.children.contains_key"), relay),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), relay),
+        (child.replace("children.pop_front()", "children.pop_back()"), relay),
         (child.replace("letchild=probe.child.take().unwrap();", ""), relay),
         (child, relay.replace("ifcore.relay.is_notified()", "iffalse")),
+        (child, relay.replace("drop(Member(self.future.take()))", "drop(self.future.take())")),
+        (child, relay.replace("letoutput=Member(Some(output));", "")),
     ]:
         try:
             check(changed, other, weak)
         except ValueError:
             continue
         raise ValueError("source drift control unexpectedly succeeded")
-    print("FutureSet and Shared cuts matched, five source mutations rejected")
+    print("FutureSet and Shared cuts matched, eight source mutations rejected")

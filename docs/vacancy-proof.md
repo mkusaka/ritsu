@@ -134,3 +134,23 @@ a parked ticket removes only that ticket. Under weak fairness this
 sequence reaches a successful claim or runs out of waiters. The
 `lost_forward_control` mutation admits a cancellation without forwarding
 and breaks strict descent.
+
+## Handshake and delivery composition
+
+Treat the mutex operations as a history of maps. A target that did not
+cancel can disappear only by extraction or shutdown. Combine that
+invariant with the fence argument for one newly returned seat. If the
+slot stays available but the waiter reads zero, either an earlier cut
+took its waker or the current release must select a ticket no younger
+than the target. This strengthens the two-party argument without assuming
+that the map stays fixed between the atomic count read and the lock.
+
+`release_check` now proves this disjunction for an arbitrary valid
+interleaving. Registration, withdrawal, oldest selection and close
+produce the same history edits as the earlier executable cuts. The
+minimum-key client uses the verified key iterator order on u64. As
+before, `pop_first` is projected to this key search plus removal under
+one lock. The new control ignores a positive count of exactly one and
+must fail the delivery condition. The map history must correspond to
+the modification order of the count stores. Relating those orders uses
+the mutex contract.

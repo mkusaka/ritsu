@@ -112,6 +112,7 @@ if __name__ == '__main__':
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
              'submit', 'postcondition not satisfied'),
+            ('if observed!=0 {', 'if observed>1 {', 'release_check', 'postcondition not satisfied'),
             (None, None, 'no_double_miss', 'postcondition not satisfied'),
         ]
         for old, new, target, expected in controls:

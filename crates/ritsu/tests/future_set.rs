@@ -643,3 +643,51 @@ fn polling_failure_and_displaced_output_preserve_the_initial_panic() {
         assert_eq!(*log.borrow(), if poll_fails { vec![0] } else { vec![0, 1] });
     }
 }
+
+#[test]
+fn shared_retires_panicking_child_before_poisoning_other_clones() {
+    #[derive(Clone, Debug)]
+    struct Product(Log);
+    impl Drop for Product {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(1);
+            panic!("displaced output");
+        }
+    }
+    struct Child(Log, bool);
+    impl Future for Child {
+        type Output = Product;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Product> {
+            if self.1 {
+                panic!("poll");
+            }
+            Poll::Ready(Product(self.0.clone()))
+        }
+    }
+    impl Drop for Child {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(0);
+            panic!("child destructor");
+        }
+    }
+    for poll_fails in [false, true] {
+        let log = Log::default();
+        let mut first = shared(Child(log.clone(), poll_fails));
+        let mut second = first.clone();
+        let original =
+            catch_unwind(AssertUnwindSafe(|| poll(&mut first, Waker::noop()))).unwrap_err();
+        let expected = if poll_fails {
+            "poll"
+        } else {
+            "child destructor"
+        };
+        assert_eq!(original.downcast_ref::<&str>(), Some(&expected));
+        assert_eq!(*log.borrow(), if poll_fails { vec![0] } else { vec![0, 1] });
+        let later =
+            catch_unwind(AssertUnwindSafe(|| poll(&mut second, Waker::noop()))).unwrap_err();
+        assert!(later
+            .downcast_ref::<&str>()
+            .unwrap()
+            .contains("shared future panicked"));
+    }
+}

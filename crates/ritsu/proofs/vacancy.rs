@@ -28,6 +28,7 @@ fn register<W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,waker:W)->(old_wake:O
         &&& 0<id<=final(queue).next
         &&& old(ticket).is_some() ==> *old(ticket)==*final(ticket) && final(queue).next==old(queue).next
         &&& old(ticket).is_none() ==> id==old(queue).next+1 && id==final(queue).next && !m.contains_key(id)
+        &&& effect(m,final(queue).parked@,Edit::Register(id,waker))
         &&& final(queue).parked@==m.insert(id,waker)
         &&& old_wake==if m.contains_key(id) {Some(m[id])} else {None}
     }),
@@ -43,6 +44,7 @@ fn cancel<W>(queue:&mut Queue<W>,ticket:Option<u64>)->(out:(Option<W>,bool))
         None=>out==(None,false) && final(queue).parked@==old(queue).parked@,
         Some(k)=>{
             let m=old(queue).parked@;
+            &&& effect(m,final(queue).parked@,Edit::Drop(k))
             &&& final(queue).parked@==m.remove(k)
             &&& out==if m.contains_key(k) {(Some(m[k]),false)} else {(None,true)}
         }
@@ -64,6 +66,7 @@ fn forward<W>(queue:&mut Queue<W>,due:bool,key:Option<u64>)->(out:Option<(u64,W)
     requires valid(*old(queue)),first(old(queue).parked@,key),
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
         out.is_some()==(due && key.is_some()),
+        due ==> effect(old(queue).parked@,final(queue).parked@,Edit::Wake(key)),
         match out {
             None=>final(queue).parked@==old(queue).parked@,
             Some((id,w))=>Some(id)==key && old(queue).parked@[id]==w &&
@@ -80,6 +83,7 @@ fn close<W>(queue:&mut Queue<W>)->(out:BTreeMap<u64,W>)
     requires valid(*old(queue)),
     ensures valid(*final(queue)),final(queue).next==old(queue).next,
         btree_map_wf(&out),out@==old(queue).parked@,final(queue).parked@==Map::<u64,W>::empty(),
+        effect(old(queue).parked@,final(queue).parked@,Edit::Close),
 {
     let mut detached=BTreeMap::new();
     std::mem::swap(&mut queue.parked,&mut detached);
@@ -336,5 +340,125 @@ fn relay_claim<W,F>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
         forward_step(Relay::Chosen(old(queue).parked@.len()),Relay::Claimed),
 {
     wait_cut(queue,ticket,wake,future,offers)
+}
+}
+
+// The update order is the order under the vacancy mutex. Every update
+// also publishes the size, so an observation indexes one of these maps.
+verus! {
+enum Edit<W> { Register(u64,W), Drop(u64), Wake(Option<u64>), Close }
+
+spec fn effect<W>(before:Map<u64,W>,after:Map<u64,W>,edit:Edit<W>)->bool {
+    match edit {
+        Edit::Register(k,w)=>after==before.insert(k,w),
+        Edit::Drop(k)=>after==before.remove(k),
+        Edit::Wake(key)=>first(before,key) &&
+            after==if key.is_some() {before.remove(key.unwrap())} else {before},
+        Edit::Close=>after==Map::<u64,W>::empty(),
+    }
+}
+
+spec fn issued<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,i:int)->bool {
+    updates[i-1].contains_key(id) &&
+        (edits[i]==Edit::<W>::Close || edits[i]==Edit::<W>::Wake(Some(id)))
+}
+
+spec fn active<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,tip:int)->bool {
+    &&& edits.len()==updates.len() && 0<=start<=tip<updates.len()
+    &&& updates[start].contains_key(id)
+    &&& forall|i:int|start<i<=tip ==> #[trigger] effect(updates[i-1],updates[i],edits[i])
+            && edits[i]!=Edit::<W>::Drop(id)
+}
+
+proof fn if_missing<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,tip:int)
+    requires active(updates,edits,id,start,tip),!updates[tip].contains_key(id),
+    ensures exists|k:int|start<k<=tip && #[trigger] issued(updates,edits,id,k),
+    decreases tip-start,
+{
+    if updates[tip-1].contains_key(id) {
+        assert(effect(updates[tip-1],updates[tip],edits[tip]));
+        match edits[tip] {
+            Edit::Wake(k)=>{assert(k==Some(id));},
+            _=>{},
+        }
+        assert(issued(updates,edits,id,tip));
+    } else {
+        if_missing(updates,edits,id,start,tip-1);
+    }
+}
+
+fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
+        Ghost(updates):Ghost<Seq<Map<u64,W>>>,Ghost(edits):Ghost<Seq<Edit<W>>>,
+        Ghost(masks):Ghost<Seq<u8>>,Ghost(p):Ghost<Pair>,Ghost(tip):Ghost<int>)
+    ->(out:Option<(u64,W)>)
+    requires valid(*old(queue)),
+        fenced(p),0<=p.registered<updates.len(),0<=p.seen_count<=tip<updates.len(),
+        observed==updates[p.seen_count].len(),updates[p.registered].contains_key(id),
+        old(queue).parked@==updates[tip],
+        p.registered<=tip ==> active(updates,edits,id,p.registered,tip),
+        0<=p.returned<masks.len(),0<=p.seen_mask<masks.len(),
+        forall|i:int|0<=i<masks.len() ==> #[trigger] masks[i]<128,
+        masks[p.returned]!=0,masks[p.seen_mask]==0,
+        forall|i:int|p.returned<=i<masks.len() ==> #[trigger] masks[i]!=0,
+    ensures (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
+        || (out.is_some() && out.unwrap().0<=id && updates[tip].contains_key(out.unwrap().0)
+            && out.unwrap().1==updates[tip][out.unwrap().0]),
+{
+    proof {
+        no_double_miss(p,updates,masks,id);
+        assert(p.seen_mask<p.returned);
+        assert(p.registered<=p.seen_count);
+        assert(active(updates,edits,id,p.registered,tip));
+        assert(active(updates,edits,id,p.registered,p.seen_count));
+        if !updates[tip].contains_key(id) {
+            if_missing(updates,edits,id,p.registered,tip);
+        } else if observed==0 {
+            assert(!updates[p.seen_count].contains_key(id));
+            if_missing(updates,edits,id,p.registered,p.seen_count);
+        }
+    }
+    if observed!=0 {
+        let key=minimum(&queue.parked);
+        forward(queue,true,key)
+    } else {None}
+}
+}
+
+use vstd::std_specs::iter::IteratorSpec;
+use vstd::laws_cmp::obeys_cmp;
+verus! {
+// Lower pop_first() to a key scan and removal in the same critical
+// section. The iterator contract fixes the smallest numeric ticket.
+fn minimum<W>(parked:&BTreeMap<u64,W>)->(out:Option<u64>)
+    requires btree_map_wf(parked),
+    ensures first(parked@,out),
+{
+    let mut keys=parked.keys();
+    let ghost ks=keys.remaining();
+    proof {
+        assert(key_obeys_cmp_spec::<u64>());
+        assert(ks.unref().to_set()==parked@.dom());
+        assert(increasing_seq(ks));
+        assert(obeys_cmp::<u64>());
+        if ks.len()>0 {
+            assert(ks.unref().to_set().contains(ks.unref()[0]));
+            assert forall|j:u64| #[trigger] parked@.contains_key(j) implies *ks[0]<=j by {
+                assert(ks.unref().contains(j));
+                let i=choose|i:int|0<=i<ks.unref().len() && ks.unref()[i]==j;
+                assert(*ks[i]==j);
+                if i>0 {
+                    assert(<&u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&ks[0],&ks[i]) is Less);
+                    assert(<u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(ks[0],ks[i]) is Less);
+                }
+            }
+        } else {
+            assert(ks.unref() =~= Seq::<u64>::empty());
+            assert(parked@ =~= Map::<u64,W>::empty());
+        }
+    }
+    match keys.next() {
+        Some(k)=>Some(*k),
+        None=>None,
+    }
 }
 }
