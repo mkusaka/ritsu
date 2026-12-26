@@ -931,3 +931,19 @@ attempting both releases with the same physical node right fails. The
 outer slab handle and mutex are still represented by exclusive arena
 access. The witness transfers the payload out of the node and assumes
 normal return, leaving Rust destructor behavior separate.
+
+### B54. Reservation bit scan
+
+`IndexQueue::reserve_mask` now uses a trailing-zero count and clears
+the least set bit by subtraction. The reservation proof checks both
+the precise chosen index and the absence of lower eligible bits.
+The public API rejects zero and the shutdown bit before selection.
+
+`perf/reservation.csv` compares the previous branch chain with the
+production decision. The runner checks all 256 masks, then alternates
+measurement order across twelve rounds of 1,048,576 decisions each.
+Medians in nanoseconds per decision were 1.406 versus 1.931 during
+sequential filling and 1.430 versus 1.879 on varied masks. Always
+selecting slot zero in an empty queue cost 1.401 versus 1.265. This
+tradeoff concerns the pure decision only. The measurement excludes CAS
+contention and does not establish a scheduler throughput improvement.

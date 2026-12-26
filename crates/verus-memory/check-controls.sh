@@ -6,7 +6,7 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/storage.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 cp -r crates/verus-memory/{src,proofs} "$tmp"
-sed -i 's/bits \& !(1u8 << index)/bits/' "$tmp/src/box_steps.rs"
+sed -i 's/bits \& bits.wrapping_sub(1)/bits/' "$tmp/src/box_steps.rs"
 sed -i 's/Some(generation + 1)/Some(generation)/' "$tmp/src/storage_steps.rs"
 for model in box_queue storage; do
     "$verus" "crates/verus-memory/proofs/$model.rs"

@@ -26,20 +26,18 @@ proof fn selection(bits:u8)
     requires 0 < bits < 128,
     ensures
         choose_slot(bits).0 < 7,
+        forall|j:u8| j<choose_slot(bits).0 ==> #[trigger] (bits >> j) & 1u8==0u8,
         choose_slot(bits).1 < bits,
         choose_slot(bits).1 & (1u8 << choose_slot(bits).0) == 0,
         choose_slot(bits).1 | (1u8 << choose_slot(bits).0) == bits,
 {
+    vstd::std_specs::bits::axiom_u8_trailing_zeros(bits);
     let i = choose_slot(bits).0;
-    assert(bits & (1u8 << i) != 0) by(bit_vector)
-      requires 0u8 < bits < 128u8,
-          i == (if bits & 1u8 != 0u8 {0u8}
-           else if bits & 2u8 != 0u8 {1u8}
-           else if bits & 4u8 != 0u8 {2u8}
-           else if bits & 8u8 != 0u8 {3u8}
-           else if bits & 16u8 != 0u8 {4u8}
-           else if bits & 32u8 != 0u8 {5u8}
-           else {6u8});
+    assert(i<8 && (bits >> i)&1u8==1u8 && bits << sub(8u8,i)==0u8);
+    assert(i<7) by(bit_vector) requires bits<128,i<8,(bits>>i)&1u8==1u8;
+    assert(bits & sub(bits,1u8)==bits & !(1u8<<i)) by(bit_vector)
+        requires i<7,(bits>>i)&1u8==1u8,bits<<sub(8u8,i)==0u8;
+    assert(bits & (1u8<<i)!=0u8) by(bit_vector) requires i<7,(bits>>i)&1u8==1u8;
     assert((bits & !(1u8 << i)) < bits) by(bit_vector)
       requires bits & (1u8 << i) != 0u8;
     assert((bits & !(1u8 << i)) & (1u8 << i) == 0u8) by(bit_vector);

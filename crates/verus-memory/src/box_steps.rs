@@ -7,14 +7,8 @@ macro_rules! box_steps {
                 1u8 << index
             }
             fn select(bits: u8) -> (u8, u8) {
-                let index = if bits & 1 != 0 {0u8}
-                    else if bits & 2 != 0 {1u8}
-                    else if bits & 4 != 0 {2u8}
-                    else if bits & 8 != 0 {3u8}
-                    else if bits & 16 != 0 {4u8}
-                    else if bits & 32 != 0 {5u8}
-                    else {6u8};
-                (index, bits & !(1u8 << index))
+                let index = bits.trailing_zeros() as u8;
+                (index, bits & bits.wrapping_sub(1))
             }
         }
     };

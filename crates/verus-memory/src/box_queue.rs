@@ -90,6 +90,7 @@ impl IndexQueue {
     /// Select the lowest free slot and return (ID, remaining free bits).
     /// An empty mask or a bit outside the seven slots returns None.
     /// This pure decision grants no rights until a successful reservation CAS.
+    #[inline]
     pub fn reserve_mask(bits: u8) -> Option<(u8, u8)> {
         reserve_mask(bits)
     }
