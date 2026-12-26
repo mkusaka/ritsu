@@ -2476,3 +2476,19 @@ the semaphore and mutex. A detached-batch proof starts dispatch,
 reuses the empty inline slot, cancels one detached listener and
 repolls another. The second detached observer remains owned by its
 batch and the fresh subscription retains its own observer.
+
+The single-callback dispatcher now shares its branch with the
+AtomicWaker receipt proof. The proof routes the detached observer and
+wake mode to the isolated adapter on unwind, and to the ordinary
+adapter otherwise. After callback resolution the receipt is retired.
+Reversing that branch fails a CI control. The model represents callback
+failure by a result and assumes the isolated adapter contains it.
+Rust unwinding and the underlying catch operation remain trusted.
+
+The waiters comparison used one pinned CPU and alternating release
+builds over four invocations each, dropping round zero. Median ns per
+operation across 48 batches of 50,000 calls each were 15.69 before
+guarding and 15.70 after for register plus wake, with atomic-waker at
+16.33 in the guarded runs. Queue-one took 48.15 before and 48.67 after,
+with event-listener at 72.16. Both native cases remained allocation
+free. These small differences are within normal shared-host variation.

@@ -36,6 +36,8 @@ include!("primitives/grant_steps.rs");
 grant_steps!(rust_items);
 include!("primitives/listener_steps.rs");
 listener_steps!(rust_items);
+include!("primitives/finish_steps.rs");
+finish_steps!(rust_items);
 include!("primitives/failure_steps.rs");
 failure_steps!(rust_items);
 include!("primitives/visit_steps.rs");
@@ -286,11 +288,14 @@ pub(crate) fn retire_committed(observer: Option<Waker>) {
 // A guard can return a resource during unwinding. A second callback
 // panic must not replace the original panic or abort the process.
 fn finish_observer(waker: Waker, finish: impl FnOnce(Waker)) {
-    if std::thread::panicking() {
-        let _ = crate::blocking::isolated(|| finish(waker));
-    } else {
-        finish(waker);
-    }
+    finish_one(
+        (waker, finish),
+        std::thread::panicking(),
+        |(waker, finish)| {
+            let _ = crate::blocking::isolated(|| finish(waker));
+        },
+        |(waker, finish)| finish(waker),
+    );
 }
 
 pub(crate) fn wake_selected(waker: Waker) {

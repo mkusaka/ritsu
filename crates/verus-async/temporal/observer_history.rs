@@ -162,3 +162,39 @@ fn overlapping<W>(a:W,b:W,c:W,wake:bool)->(out:(W,W,W))
     (one,two,three)
 }
 }
+
+macro_rules! check_finish {
+    (#[inline] fn finish_one<T,R>($x:ident:T,$u:ident:bool,
+        $guard:ident:impl FnOnce(T)->R,$run:ident:impl FnOnce(T)->R)->R $body:block) => {
+        verus! {
+            fn finish_one<T,R,A:Fn(T)->R,B:Fn(T)->R>($x:T,$u:bool,$guard:A,$run:B)->(out:R)
+                requires if $u {$guard.requires(($x,))} else {$run.requires(($x,))},
+                ensures if $u {$guard.ensures(($x,),out)} else {$run.ensures(($x,),out)},
+            $body
+        }
+    }
+}
+finish_steps!(check_finish);
+
+verus! {
+// Model normal return or a caught panic with an optional failure.
+// The adapter's isolation guarantee is an explicit premise. Returning
+// a detached handle via take bypasses this operation.
+fn finish_detached<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
+    s:&mut History<W>,d:Detached<W>,unwinding:bool,guarded:A,ordinary:B)
+    ->(out:Option<F>)
+    requires old(s).valid(),old(s).owns(&d),
+        if unwinding {guarded.requires((d.receipt@.value(),))}
+        else {ordinary.requires((d.receipt@.value(),))},
+        forall|r:Option<F>| #[trigger] guarded.ensures((d.receipt@.value(),),r) ==> r.is_none(),
+    ensures final(s).valid(),final(s).slot==old(s).slot,final(s).owner==old(s).owner,
+        finish()(old(s).phase(d.receipt@.key()),final(s).phase(d.receipt@.key())),
+        if unwinding {out.is_none() && guarded.ensures((d.receipt@.value(),),out)}
+        else {ordinary.ensures((d.receipt@.value(),),out)},
+{
+    let (observer,wake,receipt)=s.begin(d);
+    let result=finish_one((observer,wake),unwinding,guarded,ordinary);
+    s.complete(receipt);
+    result
+}
+}
