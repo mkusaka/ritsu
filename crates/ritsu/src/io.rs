@@ -64,3 +64,57 @@ impl Stream {
         Ok(())
     }
 }
+
+/// Nonblocking UDP socket. One successful call consumes or emits one datagram.
+pub struct Datagram(Async<std::net::UdpSocket>);
+impl Datagram {
+    pub fn bind(addr: SocketAddr) -> io::Result<Self> {
+        Async::new(std::net::UdpSocket::bind(addr)?).map(Self)
+    }
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().local_addr()
+    }
+
+    /// An undersized buffer can truncate a packet. Empty packets are valid.
+    pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        self.0.read_with(|s| s.recv_from(buf)).await
+    }
+    pub async fn send_to(&self, buf: &[u8], addr: SocketAddr) -> io::Result<usize> {
+        self.0.write_with(|s| s.send_to(buf, addr)).await
+    }
+}
+
+/// Local stream IPC. The peer is created atomically with the first endpoint.
+#[cfg(unix)]
+pub struct UnixStream(Async<std::os::unix::net::UnixStream>);
+#[cfg(unix)]
+impl UnixStream {
+    pub fn pair() -> io::Result<(Self, Self)> {
+        let (a, b) = std::os::unix::net::UnixStream::pair()?;
+        Ok((Self(Async::new(a)?), Self(Async::new(b)?)))
+    }
+    pub async fn connect(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
+        Async::<std::os::unix::net::UnixStream>::connect(path)
+            .await
+            .map(Self)
+    }
+    pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read_with(|mut socket| socket.read(buf)).await
+    }
+    pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write_with(|mut socket| socket.write(buf)).await
+    }
+}
+
+#[cfg(unix)]
+pub struct UnixListener(Async<std::os::unix::net::UnixListener>);
+#[cfg(unix)]
+impl UnixListener {
+    /// The caller owns socket path cleanup.
+    pub fn bind(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
+        Async::new(std::os::unix::net::UnixListener::bind(path)?).map(Self)
+    }
+    pub async fn accept(&self) -> io::Result<UnixStream> {
+        self.0.accept().await.map(|(stream, _)| UnixStream(stream))
+    }
+}
