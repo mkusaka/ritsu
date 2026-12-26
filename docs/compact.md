@@ -70,3 +70,27 @@ joining and shutdown.
 The sampled peak fell by 36 percent, with one extra setup allocation.
 The small change through join may be noise. Immediate tasks on a shared
 host cannot establish performance under I/O contention. Keep opt-in.
+
+## Cooperative dispatch
+
+Run the release perf binary cooperative. Each variant submits 64 local
+tasks to one driver and joins their checked sums over 4,096 operations
+each. Explicit yield variants relinquish every 64 operations. Automatic
+charging checks every operation. Driver construction is excluded. Rotate
+the order, discard warmup and retain twelve samples per variant on Linux
+x86_64 EPYC 9V74, stable 1.101.0.
+
+With no ready root, dequeue under the existing ready guard. A pending
+self-wake can use the live owner reference directly. The root retains
+priority and can return without consuming a peer. External wakes still
+upgrade the weak scheduler and notify a sleeping owner.
+
+| Median batch time in microseconds | [Before](../perf/cooperative-before.csv) | [After](../perf/cooperative.csv) |
+| --- | ---: | ---: |
+| Tokio LocalSet explicit yield | 667 | 629 |
+| Compact explicit yield | 937 | 623 |
+| Compact automatic checkpoint | 919 | 870 |
+
+Automatic checks cost more than explicitly placed yields here. This
+comparison measures a local workload, excludes remote stealing and
+does not justify changing the default executor.

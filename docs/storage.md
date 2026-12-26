@@ -37,8 +37,8 @@ linearizes at the append CAS on the separate [ticket FIFO](queue.md).
 The receive CAS removes that index, its owner destructively exchanges the
 pointer for null, then releases the bit. The ticket FIFO never contains an
 index twice. Its outstanding indices are distinct from reserved, claimed
-and free indices. These partition properties are assumptions of the
-single-transfer proof.
+and free indices. These partition properties are premises of the
+single-transfer proof and are proved separately below.
 
 A failed push returns the original box when all seven cells are in use,
 including outstanding reservations or pops. A pop reports empty when
@@ -136,3 +136,23 @@ optional reclamation key. The composed witness covers retirement before
 or after the final group. It assumes the returned CAS count is correct,
 that each group executes its destructor once and that an authorized
 removal names the intended cell. It does not verify allocator internals.
+
+## Inductive cell partition
+
+The [partition proof](../crates/verus-memory/proofs/partition.rs) checks
+the initially empty queue and six kinds of successful atomic transition.
+A cell moves from free to reserved, initialized, published, claimed,
+returned and back to free. The mask identifies exactly the free cells.
+The FIFO contains exactly the published indices with no duplicates.
+Consequently each initialized but unpublished cell has room to commit,
+even after unrelated operations. A destructive claim removes just the
+front index and returning that cell's credit cannot free a peer.
+
+Run `.tools/verus-x86-linux/verus crates/verus-memory/proofs/partition.rs`.
+The harness checked 29 items including imported queue proofs. The model
+uses the real mask choice, released bit, append and remove bodies. It
+projects pointer swaps onto phase changes. Induction requires each actor
+to exercise the matching phase permission. Atomic linearization, Rust
+pointer ownership, visibility, handling of failed CAS retries and callback
+progress are separate obligations. An explicit transfer may be abandoned
+between atomic cuts. Its reserved slot stays unavailable in that case.

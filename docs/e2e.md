@@ -120,3 +120,32 @@ histories, memory visibility, allocation reclamation, eventual publication
 or service. Cancellation models the terminal channel state after cleanup
 and does not specify callback order relative to draining. Work stealing
 before local admission is a separate boundary.
+
+## Finite cooperative service
+
+The shared [budget](../crates/verus-async/src/budget.rs) charges each
+checkpoint. The owner restores a 64-unit thread-local quota at every
+poll and restores its caller's context on unwind. Exhaustion self-wakes
+and returns Pending before the operation. A CPU loop without checkpoints
+is unrestricted. Native channel send and receive, Linux readiness, buffer
+acquisition, bounded reading and JoinSet observation cooperate.
+
+The [client](../crates/ritsu/proofs/e2e.rs) finite_service composes
+the executable charge, wake coalescing, queue pop, owner slot take and
+restore, terminal release and typed one-shot delivery. For any finite
+work count and positive quota, it returns the original value on completion
+or closes the reply on cancellation at an exhausted checkpoint. Both
+paths return exactly one free index. The lexicographic measure decreases
+on each unit of work or on service of an exhausted poll. This witness
+explicitly runs the next lease. It assumes service, serialized transitions
+and one generation. It does not prove arbitrary executor traces, wake
+delivery, physical allocation release or OS fairness. The separate TLA
+FIFO and permit models reason about conditional service.
+
+Remote submission now stores the input future inline in the pinned
+submission. A generational JoinSet scans for a ready result and removes
+the selected key only after observing Ready. Dropping a pending join_next
+retains the task. A split abort handle retains only a weak reference.
+These paths have [runtime tests](../crates/ritsu/tests/cooperative.rs).
+The one-box local body guarantee belongs to compact. Remote submission
+still allocates separate scheduling and join state.

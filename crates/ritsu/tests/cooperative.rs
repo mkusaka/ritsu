@@ -80,3 +80,46 @@ fn a_split_abort_handle_does_not_keep_an_abandoned_job_alive() {
     ));
     cancel.abort();
 }
+
+#[test]
+fn always_ready_channel_yields_before_consuming_next_value() {
+    let ex = LocalExecutor::new();
+    let (tx, rx) = ritsu::channel::unbounded();
+    for i in 0..=DEFAULT_BUDGET {
+        tx.try_send(i).unwrap();
+    }
+    let peer = rx.clone();
+    ex.run_until(async {
+        let other = ex.spawn_local(async move { peer.try_recv().unwrap() });
+        for i in 0..DEFAULT_BUDGET {
+            assert_eq!(rx.recv().await.unwrap(), i);
+        }
+        drop(tx);
+        assert!(rx.recv().await.is_err());
+        assert_eq!(other.await, Ok(DEFAULT_BUDGET));
+    });
+}
+
+#[test]
+fn abandoning_join_next_keeps_task_and_cancellation_right() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let rt = Runtime::with_ticket_stealing(2, 4).unwrap();
+    let mut group = rt.join_set();
+    let id = group.spawn(pending::<usize>()).unwrap();
+    {
+        let mut join = std::pin::pin!(group.join_next());
+        assert!(join
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    }
+    assert_eq!(group.len(), 1);
+    group.abort_handle(id).unwrap().abort();
+    let ex = LocalExecutor::new();
+    assert_eq!(ex.run_until(group.join_next()), Some((id, Err(Cancelled))));
+    assert!(group.is_empty());
+    rt.shutdown();
+}

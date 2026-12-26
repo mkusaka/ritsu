@@ -125,6 +125,8 @@ impl UnixListener {
     }
 }
 
+mod buffered;
+pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 

@@ -467,3 +467,65 @@ fn checkpoint_cleanup(cancel: bool, quota: u32)
     assert(queue@.len() == 0 && slot.is_none());
 }
 }
+
+verus! {
+// One generation, an arbitrary finite number of checkpoints and a typed
+// reply. Each outstanding ticket is eventually serviced here by lease.
+// cancel_at names a completed work count, sampled only at yield boundaries.
+fn finite_service<T>(value: T, work: u32, quota: u32, cancel_at: u32)
+    -> (out: (u32, Option<T>))
+    requires quota > 0,
+    ensures
+        out.0 <= work,
+        out.0 == work ==> out.1 == Some(value),
+        out.0 < work ==> out.1.is_none() && out.0 == cancel_at,
+{
+    let mut reply = channel::Cell::<T>::new();
+    let waiting = reply.register_check();
+    assert(waiting);
+    let mut queue = VecDeque::<usize>::new();
+    let mut slot = Some(0usize);
+    let mut free = Vec::<usize>::new();
+    enqueue_task(&mut queue, 0);
+    assert(queue@ =~= seq![0usize]);
+    let (running, job) = lease(State::Queued, &mut queue, &mut slot);
+    let mut done = 0u32;
+    let mut remaining = quota;
+    while done < work
+        invariant
+            done <= work, remaining <= quota, quota > 0,
+            job == 0, running == State::Running,
+            slot.is_none(), free@.len() == 0, queue@.len() == 0,
+            reply.empty(),
+        decreases work - done, if remaining == 0 { 1int } else { 0int },
+    {
+        let (next, exhaust) = quota::charge(remaining);
+        if !exhaust {
+            remaining = next;
+            done += 1;
+        } else {
+            let (notified, _, extra) = apply(running, Event::Wake);
+            assert(notified == State::Notified && !extra);
+            if done == cancel_at {
+                let (cancel, _, _) = apply(notified, Event::Cancel);
+                let end = return_pending(cancel, job, &mut queue, &mut slot, &mut free);
+                assert(end == State::Terminal && free@ =~= seq![0usize]);
+                assert(queue@.len() == 0 && slot.is_none());
+                reply.resolve(None);
+                return (done, reply.consume(Ghost(None)));
+            }
+            let queued = return_pending(notified, job, &mut queue, &mut slot, &mut free);
+            let (resumed, same) = lease(queued, &mut queue, &mut slot);
+            assert(resumed == running && same == job);
+            remaining = quota;
+        }
+    }
+    let ghost expected = Some(value);
+    reply.resolve(Some(value));
+    let (end, effect, extra) = apply(running, Event::Ready);
+    assert(end == State::Terminal && effect == Effect::Complete && !extra);
+    release_index(&slot, &mut free, job);
+    assert(free@ =~= seq![0usize] && queue@.len() == 0 && slot.is_none());
+    (done, reply.consume(Ghost(expected)))
+}
+}

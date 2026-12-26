@@ -98,6 +98,17 @@ impl Signal {
             state: Mutex::new(State::Running),
         })
     }
+    // The polling owner already holds the scheduler alive. A wake from
+    // another thread still takes the weak path below.
+    fn local_event(&self, event: Event, schedule: &Schedule) -> Effect {
+        let mut state = self.state.lock().unwrap();
+        let (next, effect, enqueue) = apply(*state, event);
+        *state = next;
+        if enqueue {
+            schedule.ready.lock().unwrap().queue.push_back(self.index);
+        }
+        effect
+    }
     fn event(&self, event: Event) -> Effect {
         let mut state = self.state.lock().unwrap();
         let (next, effect, enqueue) = apply(*state, event);
@@ -241,6 +252,7 @@ impl<T: 'static> Future for Task<T> {
 // Runs on cancellation and unwinding too. No callback or user destructor
 // executes under a registry borrow. The poller owns the only body.
 struct Lease<'a> {
+    schedule: &'a Schedule,
     registry: &'a RefCell<Registry>,
     index: usize,
     signal: Option<Arc<Signal>>,
@@ -256,7 +268,7 @@ impl Drop for Lease<'_> {
                 if slot.cancelled {
                     signal.event(Event::Cancel);
                 }
-                if signal.event(Event::Pending) != Effect::Drop {
+                if signal.local_event(Event::Pending, self.schedule) != Effect::Drop {
                     slot.phase = Phase::Pending(signal);
                     slot.body = self.body.take();
                     return;
@@ -343,6 +355,10 @@ impl Executor {
     pub fn tick(&self) -> bool {
         let next = self.schedule.ready.lock().unwrap().queue.pop_front();
         let Some(index) = next else { return false };
+        self.dispatch(index);
+        true
+    }
+    fn dispatch(&self, index: usize) {
         let mut registry = self.registry.borrow_mut();
         let slot = &mut registry.jobs[index];
         let body = slot.body.take();
@@ -357,6 +373,7 @@ impl Executor {
         };
         drop(registry);
         let mut lease = Lease {
+            schedule: &self.schedule,
             registry: &self.registry,
             index,
             signal,
@@ -374,7 +391,6 @@ impl Executor {
                     .run(&mut Context::from_waker(&waker))
             }));
         }
-        true
     }
     pub fn run_until<F: Future>(&self, future: F) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
@@ -398,12 +414,17 @@ impl Executor {
                 ready = self.schedule.available.wait(ready).unwrap();
                 ready.parked = false;
             }
-            let root = std::mem::take(&mut ready.root);
+            // Preserve root-first dispatch. A root that returns Ready
+            // must never consume a peer's queue entry.
+            if !std::mem::take(&mut ready.root) {
+                let index = ready.queue.pop_front().unwrap();
+                drop(ready);
+                self.dispatch(index);
+                continue;
+            }
             drop(ready);
-            if root {
-                if let Poll::Ready(result) = crate::coop::scoped(|| future.as_mut().poll(&mut cx)) {
-                    return result;
-                }
+            if let Poll::Ready(result) = crate::coop::scoped(|| future.as_mut().poll(&mut cx)) {
+                return result;
             }
             self.tick();
         }

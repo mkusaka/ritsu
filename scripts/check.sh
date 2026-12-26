@@ -21,11 +21,7 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
     ;;
   compact)
-    graph=$(cargo +stable tree --workspace --locked --all-features --edges normal --prefix none)
-    if [[ $(uname -s) == Linux ]] && grep -E '^(async-task|async-executor|async-channel|async-lock|async-io|concurrent-queue|event-listener|smol|tokio|tokio-uring) ' <<<"$graph"; then
-      echo 'Unexpected Linux runtime dependency' >&2
-      exit 1
-    fi
+    bash scripts/dependencies.sh
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     cargo +stable nextest run --locked -p ritsu --features compact --test compact
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
