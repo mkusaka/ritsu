@@ -9,15 +9,22 @@ pub use locks::{
     Barrier, BarrierWaitResult, Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use crate::primitives::{wake_batch, Ticket, Tickets};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex as Cell,
+    },
+    task::{Context, Poll},
 };
+use verus_async::sticky_broadcast;
 
 #[derive(Default)]
 struct Flag {
     cancelled: AtomicBool,
-    changed: Event,
+    waiting: Cell<Tickets>,
 }
 
 /// A sticky, shareable signal. Cancellation never interrupts a running poll.
@@ -30,10 +37,12 @@ impl CancellationToken {
 
     /// Returns true only to the caller that performed the transition.
     pub fn cancel(&self) -> bool {
-        if self.0.cancelled.swap(true, Ordering::AcqRel) {
+        let batch = sticky_broadcast!(publish self.0.cancelled.swap(true, Ordering::AcqRel),
+            self.0.waiting.lock().unwrap().batch());
+        let Some(batch) = batch else {
             return false;
-        }
-        self.0.changed.notify_all();
+        };
+        wake_batch(batch.into_values().flatten());
         true
     }
 
@@ -47,9 +56,43 @@ impl CancellationToken {
         if self.is_cancelled() {
             return;
         }
-        let listener = self.0.changed.listen();
-        if !self.is_cancelled() {
-            listener.await;
+        WaitCancelled {
+            flag: &self.0,
+            ticket: None,
+        }
+        .await
+    }
+}
+
+// A borrowed flag keeps its ticket map alive without another Arc. The
+// registration and sticky recheck must stay under the same lock.
+struct WaitCancelled<'a> {
+    flag: &'a Flag,
+    ticket: Option<Ticket>,
+}
+impl Future for WaitCancelled<'_> {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        let observer = cx.waker().clone();
+        let (ready, retired) = {
+            let mut queue = this.flag.waiting.lock().unwrap();
+            sticky_broadcast!(listen this.flag.cancelled.load(Ordering::Acquire),
+                Some(observer), queue.poll_retry(&mut this.ticket,observer,false))
+        };
+        drop(retired);
+        if ready {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+impl Drop for WaitCancelled<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            let old = self.flag.waiting.lock().unwrap().remove(ticket);
+            drop(old);
         }
     }
 }

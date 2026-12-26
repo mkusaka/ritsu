@@ -1,60 +1,60 @@
-//! Model CancellationToken::cancel and cancelled in src/sync.rs.
-//! Trust Event to serialize registration with notification, synchronize
-//! a late registration with an earlier notify, and retain a notification
-//! for a registered listener until it is polled. A notify before listen
-//! leaves no credit. This model covers one waiter and no executor logic.
+//! Actual sticky decision, B-tree actions and subscriber recheck. A u8
+//! identifies a borrowed observer. Callback invocation is outside the lock.
 #![forbid(unsafe_code)]
-
-use loom::sync::atomic::{AtomicBool, Ordering};
-use loom::sync::{Arc, Mutex};
-use loom::thread;
+use loom::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+};
+use std::collections::BTreeMap;
+include!("../../../verus-async/src/cancellation.rs");
+include!("../../src/primitives/wait_steps.rs");
+include!("../../src/primitives/grant_steps.rs");
+include!("../../src/primitives/subscription_steps.rs");
+macro_rules! items { ($($i:item)*) => { $(#[allow(dead_code)] $i)* }; }
+wait_steps!(items);
+ticket_map!(items);
+grant_steps!(items);
+subscription_steps!(items);
 
 #[derive(Default)]
 struct Flag {
     cancelled: AtomicBool,
-    // None means no listener. Some(true) means the listener was notified.
-    listener: Mutex<Option<bool>>,
+    listeners: Mutex<(BTreeMap<u128, u8>, u128)>,
 }
-
 impl Flag {
-    fn cancel(&self) -> bool {
-        if self.cancelled.swap(true, Ordering::AcqRel) {
-            return false;
-        }
-        if let Some(notified) = self.listener.lock().unwrap().as_mut() {
-            *notified = true;
-        }
-        true
+    fn cancel(&self) -> Option<BTreeMap<u128, u8>> {
+        sticky_broadcast!(publish self.cancelled.swap(true,Ordering::AcqRel),
+            detach(&mut self.listeners.lock().unwrap().0))
     }
-
-    fn needs_notification(&self, recheck: bool) -> bool {
-        if self.cancelled.load(Ordering::Acquire) {
-            return false;
-        }
-        *self.listener.lock().unwrap() = Some(false);
-        // Release the listener lock before rechecking, as listen() does.
-        !recheck || !self.cancelled.load(Ordering::Acquire)
+    fn poll(&self, ticket: &mut Option<u128>, observer: u8, recheck: bool) -> (bool, Option<u8>) {
+        let mut listeners = self.listeners.lock().unwrap();
+        let (q, next) = &mut *listeners;
+        sticky_broadcast!(listen recheck && self.cancelled.load(Ordering::Acquire),observer,
+            poll_retry(q,next,ticket,observer,false))
     }
 }
-
 fn check_registration(recheck: bool) {
     loom::model(move || {
         let flag = Arc::new(Flag::default());
-        let writer = Arc::clone(&flag);
-        let notifier = thread::spawn(move || writer.cancel());
-
-        // Decide whether to await before join introduces synchronization.
-        let waiting = flag.needs_notification(recheck);
-        assert!(notifier.join().unwrap());
+        let writer = flag.clone();
+        let notifier = thread::spawn(move || writer.cancel().unwrap());
+        let mut ticket = None;
+        let waiting =
+            !flag.cancelled.load(Ordering::Acquire) && !flag.poll(&mut ticket, 1, recheck).0;
+        let mut batch = notifier.join().unwrap();
         if waiting {
             assert_eq!(
-                *flag.listener.lock().unwrap(),
-                Some(true),
+                withdraw(&mut batch, ticket.unwrap()),
+                Some(1),
                 "lost cancellation notification"
             );
         }
-        assert!(!flag.cancel());
-        assert!(!flag.needs_notification(true));
+        assert!(flag.cancel().is_none());
+        assert!(flag.cancelled.load(Ordering::Acquire));
+        assert!(flag.listeners.lock().unwrap().0.is_empty());
     });
 }
 
@@ -67,4 +67,31 @@ fn cancellation_races_listener_registration() {
 #[should_panic(expected = "lost cancellation notification")]
 fn missing_recheck_can_strand_a_listener() {
     check_registration(false);
+}
+
+#[test]
+fn two_publishers_race_repoll_and_withdrawal() {
+    loom::model(|| {
+        let flag = Arc::new(Flag::default());
+        let mut ticket = None;
+        assert_eq!(flag.poll(&mut ticket, 1, true), (false, None));
+        let a = flag.clone();
+        let b = flag.clone();
+        let first = thread::spawn(move || a.cancel());
+        let second = thread::spawn(move || b.cancel());
+        let (_, displaced) = flag.poll(&mut ticket, 2, true);
+        let retired = withdraw(&mut flag.listeners.lock().unwrap().0, ticket.unwrap());
+        let a = first.join().unwrap();
+        let b = second.join().unwrap();
+        assert_ne!(a.is_some(), b.is_some());
+        let mut batch = a.or(b).unwrap();
+        let detached = withdraw(&mut batch, ticket.unwrap());
+        let mut observers: Vec<_> = [retired, displaced, detached]
+            .into_iter()
+            .flatten()
+            .collect();
+        observers.sort_unstable();
+        assert_eq!(observers, [1, 2]);
+        assert!(batch.is_empty());
+    });
 }
