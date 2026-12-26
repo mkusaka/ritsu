@@ -836,3 +836,29 @@ instrumentation and exclude driver scheduling, contention and tail
 latency. The ready path is especially sensitive to compiler inlining.
 Remaining costs include cold cell initialization and one additional
 watch registration allocation per wait.
+
+## Zero-capacity FIFO rendezvous
+
+`channel::rendezvous::channel()` creates cloneable endpoints. Existing
+positive-capacity constructors keep their validation. A sender cannot
+complete successfully until it pairs with a receiver. A receiver cannot
+take another receiver's delivery. Both directions choose the oldest live
+ticket, even if a spurious poll has replaced its waker.
+
+Pairing under the shared lock commits both operations. Cancellation before
+that point withdraws the ticket. A cancelled matched receiver drops its
+own delivery after unlocking. Closing either side detaches observers and
+wakes them outside the lock. A previously matched receiver can still
+take its value. Each unmatched sender can recover its own failed offer.
+No locks cross suspension or user callbacks.
+
+The [proof](../crates/ritsu/proofs/rendezvous.rs) checks executable FIFO
+pairing and both ownership maps under their domain invariants. A linear
+pointer client recovers an offer exactly once on acceptance or closure.
+Returning no match after extracting a writer breaks the postcondition
+(16 verified before mutation). [Loom](../crates/ritsu/loom/tests/rendezvous.rs)
+races cancellation with delivery and close. [Public tests](../crates/ritsu/tests/rendezvous.rs)
+run under Miri and include cross-driver MPMC transfer, reentrant
+destructors and deferred observation after close. The domain invariants
+across all polls, last-endpoint Arc drops and scheduling fairness are
+still assumptions. No cross-engine benchmark has been established.

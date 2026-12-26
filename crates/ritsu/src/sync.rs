@@ -1,7 +1,7 @@
 //! Asynchronous synchronization independent of the calling executor.
 pub use crate::channel::{
-    bounded, broadcast, mpmc, mpsc, spsc, unbounded, watch, Receiver, RecvError, SendError, Sender,
-    TryRecvError, TrySendError,
+    bounded, broadcast, mpmc, mpsc, rendezvous, spsc, unbounded, watch, Receiver, RecvError,
+    SendError, Sender, TryRecvError, TrySendError,
 };
 pub use crate::primitives::{
     AtomicWaker, AutoResetEvent, Event, ManualResetEvent, Notify, OwnedPermit, Semaphore,
