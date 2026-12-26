@@ -5,6 +5,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
 ticket_steps!(rust_items);
+include!("index_steps.rs");
+index_steps!(rust_items);
 include!("box_steps.rs");
 box_steps!(rust_items);
 
@@ -50,12 +52,88 @@ impl<T> Drop for Cell<T> {
     }
 }
 
+/// A bounded work-stealing deque of seven independent ticket bytes.
+/// The caller owns slot identity and uniqueness. Equal tickets are
+/// allowed. Admission accepts only IDs below 128. Atomic snapshots do
+/// not reserve a future push or claim.
+pub struct IndexQueue(AtomicU64);
+impl Default for IndexQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl IndexQueue {
+    pub const CAPACITY: usize = 7;
+    pub fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+    fn snapshot(&self) -> u8 {
+        self.0.load(Ordering::Acquire).to_le_bytes()[7]
+    }
+    pub fn len(&self) -> usize {
+        (self.snapshot() & 7) as usize
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn is_closed(&self) -> bool {
+        self.snapshot() >= 8
+    }
+    // No pointers or payload reads before a successful claim. ABA of
+    // the complete word merely selects the current occupant at that CAS.
+    fn apply<R>(&self, step: impl Fn([u8; 8]) -> ([u8; 8], R)) -> R {
+        let mut current = self.0.load(Ordering::Acquire);
+        loop {
+            let (after, result) = step(current.to_le_bytes());
+            let next = u64::from_le_bytes(after);
+            if next == current {
+                return result;
+            }
+            match self
+                .0
+                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return result,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+    fn push(&self, id: u8, local: bool) -> Result<(), u8> {
+        if self.apply(|b| offer(b, id, local)) {
+            Ok(())
+        } else {
+            Err(id)
+        }
+    }
+    /// Publish a stealable ticket. Full, closed or invalid returns the input.
+    pub fn try_push(&self, id: u8) -> Result<(), u8> {
+        self.push(id, false)
+    }
+    /// Publish a ticket that only try_pop can consume.
+    pub fn try_push_local(&self, id: u8) -> Result<(), u8> {
+        self.push(id, true)
+    }
+    /// Take the oldest published ticket, including after closure.
+    pub fn try_pop(&self) -> Option<u8> {
+        self.apply(owner)
+    }
+    /// Take the newest movable ticket. Never steal after closure.
+    pub fn try_steal(&self) -> Option<u8> {
+        self.apply(thief)
+    }
+    /// Stop publication and stealing. Returns true on the first close.
+    /// Work already claimed still belongs to the successful caller.
+    pub fn close(&self) -> bool {
+        self.apply(|b| (seal(b), b[7] < 8))
+    }
+}
+
 /// Bounded MPMC handoff of owned boxes. An operation never waits for a
 /// suspended peer. In-flight pushes and pops count against capacity.
 /// The caller controls allocation and destruction outside the operation.
 pub struct BoxQueue<T> {
     free: AtomicU8,
-    fifo: AtomicU64,
+    fifo: IndexQueue,
     cells: [Cell<T>; 7],
 }
 impl<T> Default for BoxQueue<T> {
@@ -68,7 +146,7 @@ impl<T> BoxQueue<T> {
     pub fn new() -> Self {
         Self {
             free: AtomicU8::new(127),
-            fifo: AtomicU64::new(0),
+            fifo: IndexQueue::new(),
             cells: std::array::from_fn(|_| Cell::new()),
         }
     }
@@ -86,46 +164,53 @@ impl<T> BoxQueue<T> {
         }
         None
     }
-    // One successful CAS publishes or claims an entire ticket. No producer
-    // reserves a position in the FIFO before its payload is initialized.
-    fn apply(&self, step: impl Fn([u8; 8]) -> [u8; 8]) -> [u8; 8] {
-        let mut current = self.fifo.load(Ordering::Acquire);
-        loop {
-            let before = current.to_le_bytes();
-            let next = u64::from_le_bytes(step(before));
-            if next == current {
-                return before;
-            }
-            match self
-                .fifo
-                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return before,
-                Err(actual) => current = actual,
-            }
-        }
-    }
-    /// Return the original allocation if every slot is occupied or claimed.
-    pub fn try_push(&self, value: Box<T>) -> Result<(), Box<T>> {
+    fn push(&self, value: Box<T>, local: bool) -> Result<(), Box<T>> {
         let Some(index) = self.reserve() else {
             return Err(value);
         };
         self.cells[index].store(value);
-        let previous = self.apply(|b| append(b, index as u8));
-        assert!(previous[7] < 7);
+        if self.fifo.push(index as u8, local).is_err() {
+            // A close can beat publication. No ticket escaped. This
+            // reservation still exclusively owns the unpublished box.
+            return Err(self.release(index));
+        }
         Ok(())
     }
-    /// Claim the oldest published payload. Empty excludes pending publications.
-    pub fn try_pop(&self) -> Option<Box<T>> {
-        let previous = self.apply(remove);
-        if previous[7] == 0 {
-            return None;
-        }
-        let index = previous[0] as usize;
+    fn release(&self, index: usize) -> Box<T> {
         let value = self.cells[index]
             .take()
             .expect("ticket requires initialized value");
         self.free.fetch_or(released(index as u8), Ordering::Release);
-        Some(value)
+        value
+    }
+    /// Rejection returns the original allocation, including a racing close.
+    pub fn try_push(&self, value: Box<T>) -> Result<(), Box<T>> {
+        self.push(value, false)
+    }
+    /// This box can be removed only by try_pop or queue destruction.
+    pub fn try_push_local(&self, value: Box<T>) -> Result<(), Box<T>> {
+        self.push(value, true)
+    }
+    /// Claim the oldest published payload. Empty excludes pending publications.
+    pub fn try_pop(&self) -> Option<Box<T>> {
+        self.fifo.try_pop().map(|i| self.release(i as usize))
+    }
+    /// Claim the newest movable payload before closure.
+    pub fn try_steal(&self) -> Option<Box<T>> {
+        self.fifo.try_steal().map(|i| self.release(i as usize))
+    }
+    /// Stop publishing and stealing. Remaining boxes may be drained by try_pop.
+    pub fn close(&self) -> bool {
+        self.fifo.close()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.fifo.is_closed()
+    }
+    /// A snapshot counting published boxes only.
+    pub fn len(&self) -> usize {
+        self.fifo.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.fifo.is_empty()
     }
 }

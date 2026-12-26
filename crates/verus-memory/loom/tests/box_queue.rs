@@ -52,3 +52,49 @@ fn reuse_cannot_hide_the_first_publication() {
         assert!(q.try_pop().is_none());
     });
 }
+
+#[test]
+fn close_races_publication_and_observer_steal() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push_local(Box::new(7)).unwrap();
+        let producer = q.clone();
+        let task = thread::spawn(move || producer.try_push(Box::new(9)));
+        let thief = q.clone();
+        let stolen = thread::spawn(move || thief.try_steal());
+        assert!(q.close());
+        assert!(q.is_closed());
+        assert!(q.try_steal().is_none());
+        let returned = task.join().unwrap().err();
+        let claimed = stolen.join().unwrap();
+        assert_eq!(q.try_pop().map(|b| *b), Some(7));
+        let leftover = q.try_pop();
+        let values: Vec<_> = [returned, claimed, leftover]
+            .into_iter()
+            .flatten()
+            .map(|b| *b)
+            .collect();
+        assert_eq!(values, [9]);
+        assert_eq!(q.len(), 0);
+        assert!(q.is_empty());
+    });
+}
+
+#[test]
+fn opposing_claims_on_the_last_movable_ticket() {
+    use queue::IndexQueue;
+    loom::model(|| {
+        let q = Arc::new(IndexQueue::new());
+        assert_eq!(IndexQueue::CAPACITY, 7);
+        q.try_push(127).unwrap();
+        let thief = q.clone();
+        let task = thread::spawn(move || thief.try_steal());
+        let mine = q.try_pop();
+        let theirs = task.join().unwrap();
+        assert_ne!(mine.is_some(), theirs.is_some());
+        assert_eq!(mine.or(theirs), Some(127));
+        q.try_push_local(127).unwrap();
+        assert!(q.try_steal().is_none());
+        assert_eq!(q.try_pop(), Some(127));
+    });
+}

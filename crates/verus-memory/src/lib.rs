@@ -28,4 +28,4 @@ pub use slab::{ConcurrentSlab, Lease};
 #[cfg(target_has_atomic = "64")]
 mod box_queue;
 #[cfg(target_has_atomic = "64")]
-pub use box_queue::BoxQueue;
+pub use box_queue::{BoxQueue, IndexQueue};

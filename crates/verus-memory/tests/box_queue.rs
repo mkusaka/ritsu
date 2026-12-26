@@ -83,3 +83,73 @@ fn concurrent_recycling_with_multiple_consumers() {
     });
     assert!(q.try_pop().is_none());
 }
+
+#[test]
+fn arbitrary_affinity_histories_match_a_reference_deque() {
+    use std::collections::VecDeque;
+    use verus_memory::IndexQueue;
+    let mut seed = 42u32;
+    for _ in 0..if cfg!(miri) { 2 } else { 200 } {
+        let raw = IndexQueue::default();
+        let boxed = BoxQueue::new();
+        let mut reference = VecDeque::new();
+        for _ in 0..if cfg!(miri) { 40 } else { 512 } {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let item = (seed >> 11) as u8 & 127;
+            match seed >> 29 {
+                branch @ 0..=4 => {
+                    let pinned = branch < 2;
+                    let ticket = if pinned {
+                        raw.try_push_local(item)
+                    } else {
+                        raw.try_push(item)
+                    };
+                    let payload = if pinned {
+                        boxed.try_push_local(Box::new(item))
+                    } else {
+                        boxed.try_push(Box::new(item))
+                    };
+                    if reference.len() == IndexQueue::CAPACITY {
+                        assert_eq!(ticket, Err(item));
+                        assert_eq!(payload, Err(Box::new(item)));
+                    } else {
+                        ticket.unwrap();
+                        payload.unwrap();
+                        reference.push_back((item, pinned));
+                    }
+                }
+                5 => {
+                    let expected = reference.pop_front().map(|entry| entry.0);
+                    assert_eq!(raw.try_pop(), expected);
+                    assert_eq!(boxed.try_pop().map(|b| *b), expected);
+                }
+                _ => {
+                    let expected = reference
+                        .iter()
+                        .rposition(|entry| !entry.1)
+                        .map(|i| reference.remove(i).unwrap().0);
+                    assert_eq!(raw.try_steal(), expected);
+                    assert_eq!(boxed.try_steal().map(|b| *b), expected);
+                }
+            }
+            assert_eq!(raw.len(), reference.len());
+            assert_eq!(boxed.len(), reference.len());
+            assert_eq!(raw.try_push(128), Err(128));
+            assert_eq!(raw.try_push_local(255), Err(255));
+        }
+        assert!(raw.close() && boxed.close());
+        assert!(!raw.close() && !boxed.close());
+        assert!(raw.is_closed() && boxed.is_closed());
+        assert!(raw.try_steal().is_none() && boxed.try_steal().is_none());
+        assert!(raw.try_push(1).is_err());
+        let rejected = Box::new(2u8);
+        let ptr = std::ptr::from_ref(rejected.as_ref());
+        let same = boxed.try_push_local(rejected).unwrap_err();
+        assert_eq!(ptr, std::ptr::from_ref(same.as_ref()));
+        for (item, _) in reference {
+            assert_eq!(raw.try_pop(), Some(item));
+            assert_eq!(boxed.try_pop(), Some(Box::new(item)));
+        }
+        assert!(boxed.is_empty() && raw.is_empty());
+    }
+}
