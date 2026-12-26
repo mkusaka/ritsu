@@ -821,9 +821,9 @@ event takes one more uncontended lock. That cost has not been measured.
 
 Targets without a native driver wrap async-io, which keeps one waker per
 direction. The wrapper registers a shared waker there and forwards it to every
-waiting state. Linux and macOS CI do not compile this file. It was exercised
-on macOS in a temporary copy with the native driver disabled. No other target
-has been built.
+waiting state. Every operation spends cooperative budget as on the native
+drivers, so a socket that is always ready cannot starve other tasks. Windows
+CI covers this wrapper with the shared socket tests.
 
 `PollRead` and `PollWrite` expose this for TCP and Unix streams and their
 halves. The [compatibility crate](../crates/ritsu-compat/README.md) builds

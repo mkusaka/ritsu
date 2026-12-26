@@ -184,3 +184,54 @@ fn blocking_workers_receive_independently_and_drain_after_panic() {
     assert!(owner.run_until(failed).is_err());
     assert_eq!(owner.run_until(last).unwrap(), 42);
 }
+
+#[test]
+fn ready_socket_yields_within_the_poll_budget() {
+    use ritsu::io::AsyncRead;
+    const BYTES: usize = 4 * ritsu::coop::DEFAULT_BUDGET as usize;
+    let ex = LocalExecutor::new();
+    let (mut client, mut server) = ex
+        .run_until(io::timeout(Duration::from_secs(20), async {
+            let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = Stream::connect(addr).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            client.write_all(&[1; BYTES]).await.unwrap();
+            // Wait until every byte is ready.
+            while server.peek(&mut [0; BYTES]).await.unwrap() < BYTES {
+                ritsu::coop::yield_now().await;
+            }
+            (client, server)
+        }))
+        .unwrap();
+    // Every read and write could finish without waiting. One executor turn
+    // must still stop early and leave the rest for later turns.
+    let progress = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = progress.clone();
+    let read = ex.spawn_local(async move {
+        for n in 1..=BYTES {
+            AsyncRead::read(&mut server, &mut [0]).await.unwrap();
+            seen.set(n);
+        }
+        server
+    });
+    assert!(ex.tick());
+    assert!(progress.get() > 0 && progress.get() < BYTES);
+    let _server = ex
+        .run_until(io::timeout(Duration::from_secs(20), read))
+        .unwrap()
+        .unwrap();
+    progress.set(0);
+    let seen = progress.clone();
+    let write = ex.spawn_local(async move {
+        for n in 1..=BYTES {
+            client.write(&[2]).await.unwrap();
+            seen.set(n);
+        }
+    });
+    assert!(ex.tick());
+    assert!(progress.get() > 0 && progress.get() < BYTES);
+    ex.run_until(io::timeout(Duration::from_secs(20), write))
+        .unwrap()
+        .unwrap();
+}

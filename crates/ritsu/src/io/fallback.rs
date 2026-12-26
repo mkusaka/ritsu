@@ -72,13 +72,28 @@ impl<T> Async<T> {
 
     /// Run a nonblocking read operation until it stops returning WouldBlock.
     /// Cancellation removes the wait. The operation never runs while suspended.
-    pub async fn read_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
-        self.inner.read_with(op).await
+    pub async fn read_with<R>(&self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        loop {
+            // async-io's own helper would let a ready socket run unbounded.
+            coop::checkpoint().await;
+            match op(self.get_ref()) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.inner.readable().await?,
+                result => return result,
+            }
+        }
     }
 
     /// Like [read_with](Self::read_with), waiting for write readiness.
-    pub async fn write_with<R>(&self, op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
-        self.inner.write_with(op).await
+    pub async fn write_with<R>(&self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        loop {
+            coop::checkpoint().await;
+            match op(self.get_ref()) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.inner.writable().await?,
+                result => return result,
+            }
+        }
     }
 
     /// Poll form of [read_with](Self::read_with) for hand-written futures
@@ -182,8 +197,8 @@ impl Async<TcpListener> {
         async_io::Async::<TcpListener>::bind(addr).map(Self::wrap)
     }
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
-        let (stream, addr) = self.inner.accept().await?;
-        Ok((Async::wrap(stream), addr))
+        let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
+        Ok((Async::new(stream)?, addr))
     }
 }
 impl Async<TcpStream> {
@@ -204,7 +219,7 @@ impl Async<UnixStream> {
 #[cfg(unix)]
 impl Async<UnixListener> {
     pub async fn accept(&self) -> io::Result<(Async<UnixStream>, LocalAddr)> {
-        let (stream, addr) = self.inner.accept().await?;
-        Ok((Async::wrap(stream), addr))
+        let (stream, addr) = self.read_with(|listener| listener.accept()).await?;
+        Ok((Async::new(stream)?, addr))
     }
 }
