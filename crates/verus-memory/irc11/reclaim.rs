@@ -81,6 +81,7 @@ proof fn carries(cuts:Seq<Cut>, i:int, j:int)
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn last_owner(cuts:Seq<Cut>, i:int, j:int)
     requires chain(cuts,i,j), i < j, decrement(cuts[i]),
         cuts[j].previous == 1, cuts[j].next == 0,
@@ -130,3 +131,107 @@ proof fn destructor_reads_publication(
 
 }
 fn main() {}
+
+verus! {
+// Between the locked owner debit and the count check, only a clone
+// borrowing an active owner or the nonfinal CAS can update this counter.
+spec fn window(cuts:Seq<Cut>, i:int, j:int) -> bool {
+    &&& chain(cuts,i,j)
+    &&& decrement(cuts[i]) && cuts[i].previous>=2
+    &&& cuts[i].before.hist().is_max_timestamp(cuts[i].op.load_timestamp)
+    &&& forall |k:int| i<k<=j ==> #[trigger] cuts[k].previous>=2 &&
+        (decrement(cuts[k]) ==> cuts[k].previous>2)
+}
+
+// A stale observation can select any entry since the locked debit.
+// Adjacent RMWs preserve every older entry and insert exactly one new one.
+proof fn count_window(cuts:Seq<Cut>, i:int, j:int, ts:nat, count:usize, msg:ThreadView)
+    requires window(cuts,i,j),ts>=cuts[i].op.load_timestamp+1,
+        cuts[j].after.hist().get(ts)==Some((count,msg)),
+    ensures (count==1)==(cuts[i].previous==2),
+        cuts[i].previous==2 ==> i==j,
+    decreases j-i,
+{
+    let c=cuts[j];
+    let written=c.op.load_timestamp+1;
+    assert(c.after.hist().contains_timestamp(ts));
+    history_insert_contains_timestamp_cases(c.before.hist(),written,c.next,c.op.store_message_view,ts);
+    if j>i {
+        link(cuts[j-1],c);
+        if i+1==j {
+            assert(c.previous>=2);
+        } else {
+            assert(cuts[i+1].previous>=2);
+            link(cuts[i],cuts[i+1]);
+        }
+    }
+    if ts==written {
+        assert(c.after.hist().get(ts)==Some((c.next,c.op.store_message_view)));
+        if i<j { assert(c.next>=2); }
+    } else if i<j {
+        assert(c.before.hist().get(ts)==Some((count,msg)));
+        count_window(cuts,i,j-1,ts,count,msg);
+    }
+}
+
+proof fn anchor_detachment(
+    cuts:Seq<Cut>, i:int, j:int, start:ThreadView, end:ThreadView,
+    count:usize, ts:nat, msg:ThreadView,
+)
+    requires window(cuts,i,j), start.contains(cuts[i].end),
+        load_acquire(cuts[j].after,start,end,count,ts,msg),
+    ensures (count==1)==(cuts[i].previous==2),
+        count==1 ==> i==j && end.contains(cuts[i].start),
+{
+    let a=cuts[i];
+    let c=cuts[j];
+    if i<j {
+        same_counter(cuts,i,j);
+    }
+    c.after.get_timestamp_loc(a.after,a.end);
+    c.after.get_timestamp_monotonic(start,a.end);
+    assert(ts>=a.op.load_timestamp+1);
+    count_window(cuts,i,j,ts,count,msg);
+    if count==1 {
+        assert(ts==a.op.load_timestamp+1) by {
+            history_insert_contains_timestamp_cases(a.before.hist(),a.op.load_timestamp+1,
+                a.next,a.op.store_message_view,ts);
+        }
+        carries(cuts,i,j);
+        ThreadView::contains_trans(end,msg,a.start);
+    }
+}
+
+proof fn same_counter(cuts:Seq<Cut>,i:int,j:int)
+    requires chain(cuts,i,j),
+    ensures cuts[i].after.loc()==cuts[j].after.loc(),
+    decreases j-i,
+{
+    if i<j {same_counter(cuts,i,j-1);}
+}
+}
+
+verus! {
+// On detachment, the anchor's payload release is the very next RMW.
+// All preceding release views reach the destructor, including those
+// from successful fast drops separated by Relaxed clone operations.
+proof fn weak_payload_destruction(
+    cuts:Seq<Cut>, prior:int, i:int, j:int, start:ThreadView, end:ThreadView,
+    count:usize, ts:nat, msg:ThreadView,
+)
+    requires window(cuts,i,j), start.contains(cuts[i].end),
+        load_acquire(cuts[j].after,start,end,count,ts,msg), count==1,
+        chain(cuts,prior,j+1), prior<=i, decrement(cuts[prior]),
+        decrement(cuts[j+1]),
+    ensures cuts[j+1].previous==1, cuts[j+1].next==0,
+        cuts[j+1].end.contains(cuts[prior].start),
+        forall |next:Cut| valid(next) ==> !adjacent(cuts[j+1],next),
+{
+    anchor_detachment(cuts,i,j,start,end,count,ts,msg);
+    link(cuts[j],cuts[j+1]);
+    last_owner(cuts,prior,j+1);
+    assert forall |next:Cut| valid(next) implies !adjacent(cuts[j+1],next) by {
+        no_resurrection(cuts[j+1],next);
+    }
+}
+}

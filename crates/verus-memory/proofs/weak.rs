@@ -1,4 +1,4 @@
-// The anchor lock serializes drop and upgrade. Active owners each
+// The anchor lock serializes final drop and upgrade. Active owners each
 // carry one anchor and payload credit. The slot holds the extra payload
 // credit which keeps user destruction outside the lock.
 include!("strong.rs");
@@ -119,8 +119,10 @@ verus! {
 // The count read need not be immediately after the active decrement.
 // Between it and the decrement a clone needs some other live owner.
 // The same lock excludes another closing decrement or weak upgrade.
-proof fn concurrent_clones(active:nat,extra:nat,observed:usize)
-    requires active>0,observed==active+extra,extra>0 ==> active>1,
+// A concurrent fast release leaves at least two physical credits.
+proof fn concurrent_clones(active:nat,extra:nat,fast:nat,observed:usize)
+    requires active>0,observed+fast==active+extra,extra>0 ==> active>1,
+        fast>0 ==> observed>=2,
     ensures (observed==1)==(active==1),
 {}
 

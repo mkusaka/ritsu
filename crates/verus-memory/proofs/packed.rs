@@ -160,3 +160,93 @@ fn owner_equivalent(b:[u8;8])
     }
 }
 }
+
+include!("../src/splice_steps.rs");
+verus! {
+spec fn spliced(w:u64,i:usize)->u64 {
+    let lower=((1u64 << (i*8) as usize)-1) as u64;
+    (w & lower) | ((w>>8)&0x0000_ffff_ffff_ffff & !lower) | ((((w>>56)-1) as u64)<<56)
+}
+proof fn splice_bit(w:u64,i:usize,k:u64)
+    requires w>>56>0, i<7, k<7,
+    ensures lane(spliced(w,i),k)==if k==6 {0u8} else if k<i {lane(w,k)} else {lane(w,(k+1) as u64)},
+        spliced(w,i)>>56==(w>>56)-1,
+{
+    let new=spliced(w,i);
+    let n=w>>56;
+    let lower=((1u64 << (i*8) as usize)-1) as u64;
+    assert(
+        (((new>>(k*8)) & 255) as u8)==if k==6 {0u8} else if k<i {((w>>(k*8)) & 255) as u8} else {((w>>((k+1)*8)) & 255) as u8}
+        && new>>56==n-1
+    ) by(bit_vector)
+        requires n==w>>56, n>0u64,k<7u64,i<7usize,
+            lower==((1u64<<(i*8))-1) as u64,
+            new==(w&lower)|((w>>8)&0x0000_ffff_ffff_ffffu64&!lower)|(((n-1) as u64)<<56);
+}
+}
+macro_rules! splice_checked {
+    (fn steal_word($w:ident:u64,$b:ident:[u8;8])->(u64,Option<u8>) $steal:block) => {
+        verus! {
+            fn steal_word($w:u64,$b:[u8;8])->(out:(u64,Option<u8>))
+                requires valid($b), spec_u64_to_le_bytes($w)==$b@,
+                ensures
+                    if out.1.is_none() {blocked($b) && out.0==$w}
+                    else {exists |i:usize| #[trigger] chosen($b,i)
+                        && out.1==Some($b[i as int]) && out.0==spliced($w,i)},
+            {
+                proof {
+                    header($w);
+                    assert forall |i:usize| chosen($b,i) implies (1u64 << (i*8) as usize)>0 by {
+                        assert((1u64 << (i*8))>0) by(bit_vector) requires i<7usize;
+                    }
+                }
+                $steal
+            }
+        }
+    };
+}
+splice_steps!(splice_checked);
+
+verus! {
+fn thief_equivalent(b:[u8;8])
+    requires valid(b),
+{
+    let word=u64_from_le_bytes(&b);
+    proof { word_roundtrip(word,b); }
+    let reference=thief(b);
+    let fast=steal_word(word,b);
+    proof {
+        header(word);
+        if fast.1.is_some() {
+            let i=choose |i:usize| #[trigger] chosen(b,i)
+                && fast.1==Some(b[i as int]) && fast.0==spliced(word,i);
+            assert(!blocked(b));
+            assert(reference.1.is_some());
+            let j=choose |j:usize| #[trigger] chosen(b,j)
+                && reference.1==Some(b[j as int])
+                && reference.0[7]+1==b[7] && reference.0[6]==0
+                && (forall|k:int| 0<=k<6 ==> #[trigger] reference.0[k]==b[if k<j {k} else {k+1}])
+                && contents(reference.0)==contents(b).remove(j as int);
+            assert(i==j);
+            header(fast.0);
+            splice_bit(word,i,0);
+            assert(spec_u64_to_le_bytes(fast.0) =~= reference.0@) by {
+                assert forall|k:int| 0<=k<8 implies #[trigger] spec_u64_to_le_bytes(fast.0)[k]==reference.0@[k] by {
+                    if k<7 {
+                        unpack(word,k as u64);
+                        unpack(word,(k+1) as u64);
+                        unpack(fast.0,k as u64);
+                        splice_bit(word,i,k as u64);
+                    }
+                }
+            }
+        } else if reference.1.is_some() {
+            let i=choose |i:usize| chosen(b,i);
+            assert(false);
+        }
+        word_roundtrip(fast.0,reference.0);
+        assert(fast.0==spec_u64_from_le_bytes(reference.0@));
+        assert(fast.1==reference.1);
+    }
+}
+}

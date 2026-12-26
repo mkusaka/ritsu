@@ -278,7 +278,7 @@ must separately reserve and reclaim them. BoxQueue provides that discipline
 for boxes, including reclaiming an initialized box on rejected publication.
 
 [Checked transitions](../crates/verus-memory/proofs/index.rs) share the
-Rust bodies for victim selection and removal. For owner pop and publication,
+Rust body for victim selection. For owner pop, thief removal and publication,
 [packed arithmetic](../crates/verus-memory/proofs/packed.rs) checks the
 production operations against the reference transition on all valid words.
 It compares every resulting byte and the returned ticket or status.
@@ -304,7 +304,16 @@ host with Rust 1.101.0 measured 10.40 ns/job median (10.09–11.49) for
 IndexQueue and 9.83 (9.48–11.65) for Mutex-wrapped AdmissionDeque.
 The [earlier array implementation](../perf/affinity_unpacked.csv) measured
 15.31 and 9.75 respectively in a separate run.
-This workload favors the uncontended lock. Keep the bounded path optional
+The latest [packed steal comparison](../perf/affinity_splice.csv) keeps
+the same victim selection and uses masks to retain the lower lanes and
+slide only the remaining suffix. The old version reconstructs individual
+bytes. For each version build the verus-memory rlib and affinity binary
+with stable rustc, edition 2021 and `-O`. Run both pinned to logical CPU 5,
+alternating which binary runs first in eight pairs, discarding sample zero
+of each process. Median IndexQueue costs moved from 10.46 to 9.95 ns/job.
+The mutex control moved from 9.90 to 9.88. Unpinned runs varied considerably,
+including a reversal of this ordering. This is a single-host observation.
+Keep the bounded path optional
 pending contention and runtime latency comparisons. Timing includes order
 checks and excludes construction, payload transfer and worker parking.
 
@@ -548,3 +557,15 @@ Median nanoseconds per live upgrade were 14.45 for StrongWithWeak and
 The [earlier serialized release](../perf/weak_serialized.csv) measured
 18.06 ns per live upgrade versus 4.52 ns for std Arc.
 Keep the weak-capable extension opt-in while evaluating faster designs.
+
+[The iRC11 proof](../crates/verus-memory/irc11/reclaim.rs) permits a count
+load to observe any counter entry since the locked decrement, including
+stale observations during concurrent clone and fast release. For a complete
+modification order starting with the locked debit, each intervening
+successful RMW borrows an active owner or leaves two credits. Under those
+preconditions, the load observes one exactly when the debit went from two
+to one. The subsequent final payload release observes earlier releases
+and admits no successor on that allocation. The mutex exclusion, legal
+borrow sources and correspondence of Rust atomics to the history remain
+assumptions. Lowering the fast release threshold to two invalidates the
+history induction.

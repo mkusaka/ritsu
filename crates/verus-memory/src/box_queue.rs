@@ -9,6 +9,8 @@ include!("index_steps.rs");
 index_steps!(rust_items);
 include!("packed_steps.rs");
 packed_steps!(rust_items);
+include!("splice_steps.rs");
+splice_steps!(rust_items);
 include!("box_steps.rs");
 box_steps!(rust_items);
 mask_steps!(rust_items);
@@ -143,7 +145,7 @@ impl IndexQueue {
     }
     /// Take the newest movable ticket. Never steal after closure.
     pub fn try_steal(&self) -> Option<u8> {
-        self.apply(thief)
+        self.apply_word(|word| steal_word(word, word.to_le_bytes()))
     }
     /// Stop publication and stealing. Returns true on the first close.
     /// Work already claimed still belongs to the successful caller.

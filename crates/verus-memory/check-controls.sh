@@ -280,3 +280,13 @@ if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: the last owner must close the anchor.'
+
+# A middle steal must keep all pinned tickets below the selected lane.
+sed -i 's/(word \& lower)/(word \& 0)/' "$tmp/src/splice_steps.rs"
+if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'spliced($w,i)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a steal preserves lower pinned tickets.'

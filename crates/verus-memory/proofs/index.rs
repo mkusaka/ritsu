@@ -50,6 +50,8 @@ macro_rules! checked_index {
                     out.1.is_none() ==> out.0 == $e && blocked($e),
                     out.1.is_some() ==> exists|i:usize| #[trigger] chosen($e,i)
                         && out.1 == Some($e[i as int])
+                        && out.0[7] + 1 == $e[7] && out.0[6] == 0
+                        && (forall|k:int| 0<=k<6 ==> #[trigger] out.0[k]==$e[if k<i {k} else {k+1}])
                         && contents(out.0) == contents($e).remove(i as int),
             $steal
         }
