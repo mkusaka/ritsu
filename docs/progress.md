@@ -956,3 +956,9 @@ to terminal recovery. Verus verified 35 items and the zero-length mutation
 failed. Miri passed 13 synthetic cases. The normal models suite skips
 iRC11 without an explicit binary. A separate weak-memory workflow now
 requires that verifier and both sets of controls.
+
+The SC file gate now checks the shared CAS loop against a persistent
+per-gate history, including competing terminal outcomes. The composition
+with a submitted write verified 40 items. Stable and Ohm passed 62
+focused cases each, Loom passed 16 and Miri passed 13. The negative
+control writes the old phase back on a successful CAS.

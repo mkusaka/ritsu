@@ -18,23 +18,18 @@ gate_orders!(orderings);
 
 // Queued (0) branches into running (1) or cancelled (2), both finish (3).
 // Losing the request owner before finish closes any nonterminal phase (4).
-pub(super) struct Gate(AtomicU8);
+pub(super) struct Gate {
+    state: AtomicU8,
+}
 
 impl Gate {
     pub(super) fn new() -> Self {
-        Self(AtomicU8::new(0))
+        Self {
+            state: AtomicU8::new(0),
+        }
     }
 
-    fn apply(&self, action: Action) -> bool {
-        let mut before = self.0.load(LOAD);
-        while let Some(next) = transition(before, action) {
-            let attempt = self.0.compare_exchange(before, next, SUCCESS, FAILURE);
-            if retry_phase(&mut before, attempt) {
-                return true;
-            }
-        }
-        false
-    }
+    gate_loop!(rust_items);
 
     pub(super) fn start(&self) -> bool {
         self.apply(Action::Start)

@@ -391,3 +391,22 @@ passed 61 native tests. Four lanes ran 32 ordinary stalled operations
 thread creation refusal (106,025 and 106,440 µs). Each checked storage
 identity and no replay. The separate short native workloads each ended
 with seven open descriptors, matching their starting count.
+
+### Gate history and payload transfer
+
+[Gate loop](../crates/ritsu/proofs/gate_loop.rs) matches the load, CAS,
+retry and return branches in the runtime. Under SC each gate carries
+an append-only phase map. A reader receives a persistent record for the
+phase it saw. At the next CAS that record agrees with the same gate.
+Every failed strong CAS must advance the phase, so retries have finite
+rank. Any two records for a gate exclude a successful start alongside
+a successful cancellation, or normal finish alongside owner loss.
+
+The write witness assumes a sole submitting owner and a fully consumed
+SQ on the successful path. It carries the initialized allocation into
+submission and terminal recovery. A failed start for this owner's fresh
+request returns the unsubmitted allocation. The observer can only cancel.
+The witness models the loss action without deriving its timing from
+kernel calls. Additional proof loads compare persistent records under SC.
+The production ordering uses Acquire and AcqRel. The separate iRC11
+relations retain the observed-CAS premise described in [TCB](tcb.md).

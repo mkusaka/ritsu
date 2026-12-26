@@ -105,3 +105,14 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/submission.rs" >"$tmp/l
     exit 1
 fi
 echo 'Rejected changing the initialized length at SQ preparation'
+
+cp crates/ritsu/src/submission_steps.rs "$tmp/src/"
+cp crates/ritsu/proofs/gate_loop.rs "$tmp/proofs/"
+sed 's/compare_exchange(before,next/compare_exchange(before,before/' crates/ritsu/src/uring_transition.rs >"$tmp/src/uring_transition.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/gate_loop.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'g.seen.insert(now,g.history)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a winning file CAS that writes the old phase'

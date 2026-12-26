@@ -38,3 +38,21 @@ macro_rules! gate_retry {
         }
     };
 }
+
+#[allow(unused_macros)]
+macro_rules! gate_loop {
+    ($emit:ident) => {
+        $emit! {
+            fn apply(&self,action:Action)->bool {
+                let mut before=self.state.load(LOAD);
+                while let Some(next)=transition(before,action) {
+                    let attempt=self.state.compare_exchange(before,next,SUCCESS,FAILURE);
+                    if retry_phase(&mut before,attempt) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    };
+}
