@@ -33,11 +33,11 @@ competes for a queue that is being served.
 | Queue | Polled by |
 | --- | --- |
 | Shared | The reactor thread, always |
-| Private | Its owner when it parks, and without blocking after 32 task turns |
+| Private | Its owner when it parks, and without blocking after 32 scheduler iterations |
 | Private, owner stuck in one poll | The reactor thread, once every 10 ms |
 | Private, owner not running | Nobody. No wait may depend on it, see below |
 
-The bound counts completed turns, not time. If no worker is parked, each
+The bound counts completed scheduler iterations, not time. If no worker is parked, each
 still serves its own queue at that bound.
 
 ## Parking
@@ -139,3 +139,50 @@ events for others by up to about 20 ms.
 1 and 2 give no lost wake across owners. Suppose a wait passes the home check
 and the socket then moves to a queue whose owner leaves. The subscription
 came first, so the notification of 2 reaches it.
+
+## What is checked
+
+| Part | Check |
+| --- | --- |
+| Token, watchdog handshake | Loom compiles [parker.rs](../crates/ritsu/src/io/parker.rs) in [io_driver.rs](../crates/ritsu/loom/tests/io_driver.rs). Models with three threads explore up to three preemptions |
+| Interrupt taken by the watchdog, moves, an owner that leaves | Loom, against a model of the kernel queue and of the registration. This is not the production code |
+| Moves, eviction, relief, failure of a queue | [Unit tests](../crates/ritsu/src/io/worker_tests.rs) on private queues |
+| Races with parking on every backend, blocked workers, sockets outside a runtime | [Integration tests](../crates/ritsu/tests/io_driver.rs) |
+| Descriptor leaks and reactor shutdown | [Shutdown test](../crates/ritsu/tests/io_driver_shutdown.rs) |
+| All stress suites | `RITSU_STRESS_IO=worker cargo +stable test -p ritsu-stress` |
+
+Nine deliberate faults in the code or the models, such as a skipped interrupt, eviction or relief, each
+failed at least one model or test. There is no Verus proof of this protocol.
+
+## Measurement
+
+`worker_tcp` has two rows for this option, `fixed-worker` and
+`embedded-worker`. Everything else in them equals `fixed-native` and
+`embedded-native`. The [samples](../perf/worker-driver-macos.csv) come from
+three runs of eleven rotating rounds on a ten-core Mac with a load average
+near 290. Values are p50 in microseconds over 33 rounds.
+
+| Row | Readiness | Median | Minimum |
+| --- | --- | ---: | ---: |
+| fixed-native | reactor thread | 29.2 | 25.2 |
+| fixed-worker | worker | 22.9 | 20.0 |
+| embedded-native | reactor thread | 27.9 | 24.5 |
+| embedded-worker | worker | 24.6 | 20.4 |
+| split-tokio | each endpoint | 22.8 | 19.2 |
+| shared-tokio | workers | 25.5 | 21.1 |
+
+The option beat its own default in 31 of 33 rounds for fixed and in 28 of 33
+for embedded. It won about half of the rounds against split Tokio, so no
+difference to Tokio can be claimed. The first run was much slower for every
+row. Tail latency on this host only reflects the load.
+
+This is one connection on loopback. Not measured yet: Linux, many
+connections per worker, CPU time, idle cost and the price of a split socket.
+The Linux worker TCP workflow includes both rows.
+
+## Open
+
+- Timers still wake an owner from their own thread.
+- A socket that moves between more than two threads stays on the reactor
+  thread, even if it later settles on one worker.
+- The bound of 32 and the 10 ms check are not tuned.
