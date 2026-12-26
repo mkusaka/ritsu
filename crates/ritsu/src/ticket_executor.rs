@@ -15,6 +15,7 @@ pub use tickets::CAPACITY;
 use verus_memory::tickets::{self, SendError};
 
 include!("ticket_gate.rs");
+include!("ticket_words.rs");
 include!("ticket_route.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
@@ -25,7 +26,8 @@ const _: () = assert!(CAPACITY == 7);
 
 struct Signal {
     slot: u8,
-    tx: tickets::Sender,
+    offset: u8,
+    block: Arc<Block>,
     owner: Thread,
     gate: Gate,
     aborted: AtomicBool,
@@ -38,7 +40,7 @@ impl Wake for Signal {
         if !self.gate.claim() {
             return;
         }
-        match self.tx.try_send(self.slot) {
+        match self.block[self.offset as usize].try_send(self.slot) {
             Ok(()) => self.owner.unpark(),
             Err(SendError::Closed(_)) => {} // executor teardown
             Err(SendError::Full(_)) => unreachable!("one ticket per occupied slot"),
@@ -104,16 +106,11 @@ impl Drop for PollGuard<'_> {
     }
 }
 
-struct Shard {
-    tx: tickets::Sender,
-    rx: tickets::Receiver,
-}
-
 /// A bounded scheduler, tied to its creating thread by its local future slots.
 /// Each shard owns up to seven slots, with FIFO order within the shard.
 pub struct TicketExecutor {
     slots: Box<[Slot]>,
-    shards: Box<[Shard]>,
+    shards: Words,
     cursor: usize,
     free: Vec<usize>,
     live: usize,
@@ -132,12 +129,7 @@ impl TicketExecutor {
 
     /// Preallocate exactly this many task slots. Zero rejects every spawn.
     pub fn with_capacity(capacity: usize) -> Self {
-        let shards = (0..capacity.div_ceil(CAPACITY))
-            .map(|_| {
-                let (tx, rx) = tickets::channel();
-                Shard { tx, rx }
-            })
-            .collect();
+        let shards = Words::new(capacity.div_ceil(CAPACITY));
         Self {
             slots: (0..capacity).map(|_| Slot::default()).collect(),
             shards,
@@ -224,9 +216,11 @@ impl TicketExecutor {
             })
             .unwrap_or_else(|| {
                 let (shard, slot) = locate(id);
+                let (block, offset) = self.shards.route(shard);
                 Arc::new(Signal {
                     slot,
-                    tx: self.shards[shard].tx.clone(),
+                    offset,
+                    block,
                     owner: thread::current(),
                     gate: Gate::new(),
                     aborted: AtomicBool::new(false),
@@ -242,11 +236,11 @@ impl TicketExecutor {
     }
 
     fn next_ticket(&mut self) -> Option<usize> {
-        let count = self.shards.len();
+        let count = self.shards.count;
         for _ in 0..count {
             let shard = self.cursor;
             self.cursor = advance(shard, count);
-            if let Ok(byte) = self.shards[shard].rx.try_recv() {
+            if let Ok(byte) = self.shards.get(shard).try_recv() {
                 return Some(restore(shard, byte));
             }
         }
@@ -300,9 +294,7 @@ impl TicketExecutor {
 
 impl Drop for TicketExecutor {
     fn drop(&mut self) {
-        for shard in &self.shards {
-            shard.tx.close();
-        }
+        self.shards.close();
         for job in self.slots.iter().filter_map(|slot| slot.job.as_ref()) {
             job.signal.gate.retire();
         }

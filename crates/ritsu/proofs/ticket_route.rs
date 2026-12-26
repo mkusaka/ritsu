@@ -51,3 +51,40 @@ fn visit(cursor: usize, target: usize, count: usize) -> (out: usize)
 }
 }
 fn main() {}
+
+include!("../src/word_steps.rs");
+macro_rules! checked_word {
+    (fn word_location($s:ident:usize)->(usize,u8) $body:block) => {
+        verus! {
+            fn word_location($s:usize)->(out:(usize,u8))
+                ensures out.0 as int * 8 + out.1 == $s, out.1 < 8,
+            $body
+        }
+    }
+}
+word_steps!(checked_word);
+verus! {
+// A signal keeps only the block, word offset and local FIFO byte.
+// The owner visits the same word when reconstructing the global slot.
+fn block_route(id:usize,capacity:usize,shards:usize,blocks:usize)->(out:(usize,u8,u8))
+    requires id<capacity, capacity<=shards as int*7, shards<=blocks as int*8,
+    ensures out.0<blocks, out.1<8, out.2<7,
+        (out.0 as int*8 + out.1)*7 + out.2 == id,
+{
+    let (shard,byte)=locate(id);
+    let (block,offset)=word_location(shard);
+    assert(shard<shards && block<blocks);
+    let received=restore(shard,byte);
+    assert(received==id);
+    (block,offset,byte)
+}
+
+fn distinct_slots(left:usize,right:usize,capacity:usize,shards:usize,blocks:usize)
+    requires left<capacity,right<capacity,left!=right,
+        capacity<=shards as int*7, shards<=blocks as int*8,
+{
+    let a=block_route(left,capacity,shards,blocks);
+    let b=block_route(right,capacity,shards,blocks);
+    assert(a!=b);
+}
+}

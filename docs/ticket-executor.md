@@ -2,7 +2,7 @@
 
 On targets with 64-bit atomics, `ritsu::ticket_executor::TicketExecutor`
 accepts a caller-selected number of local futures. The default constructor
-still reserves seven slots. The main Ritsu runtime is unchanged.
+still reserves seven slots. Opt-in ticket, inline and atomic worker pools use this scheduler.
 
 ```rust
 use ritsu::ticket_executor::TicketExecutor;
@@ -113,3 +113,24 @@ time of [2.486 ms](../perf/ticket-reuse-before.csv) before and
 [1.686 ms](../perf/ticket-reuse.csv) after reuse. Allocations fell from
 65,536 to 32,768 and bytes from 1,835,008 to 524,288. Cold setup still
 needs one signal. Typed results and remote admission have separate costs.
+
+## Shared ticket storage
+
+Eight independent seven-slot FIFO words now share one Arc allocation.
+Each signal holds its own block and byte offset. Shutdown closes the words
+before destroying jobs. A retained waker can keep its 56-slot block alive
+without keeping all the worker's queues alive. The Verus routing check
+covers block, word and slot identity. Loom exercises concurrent publication
+and close, and Miri checks stale wakers across a block boundary. Arc
+lifetime and the Rust memory model remain trusted.
+
+With four atomic workers and 1,024 slots each, median process allocation
+counts for construction, one joined child per worker and shutdown fell
+from [646](../perf/worker-cold.csv) to [134](../perf/worker-cold-words.csv).
+Allocated bytes fell from 526,620 to 509,788. A one-slot worker pays 48
+extra bytes for unused words. The [initial](../perf/ticket-packet-before.csv)
+and [follow-up](../perf/ticket-packet.csv) sequential reuse runs on a shared
+host differed substantially. In [12 alternating pairs](../perf/ticket-word-pairs.csv)
+pinned to CPU 3, excluding round zero and taking the median of process
+medians, reuse took 58.22 ns before and 58.07 ns after. These measurements
+support an allocation reduction. They do not demonstrate a speedup.

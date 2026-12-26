@@ -275,3 +275,53 @@ fn aborted_slot_resets_for_reuse_but_escaped_waker_stays_retired() {
     owner.run();
     assert_eq!(owner.available(), 1);
 }
+
+#[test]
+fn equal_local_tickets_at_block_boundary_keep_distinct_identity_after_shutdown() {
+    let mut executor = TicketExecutor::with_capacity(57);
+    let (send, recv) = mpsc::channel();
+    let mut handles = Vec::new();
+    for id in 0..57 {
+        let send = send.clone();
+        let mut first = true;
+        handles.push(
+            executor
+                .try_spawn(poll_fn(move |cx| {
+                    if std::mem::take(&mut first) {
+                        if id == 0 || id == 56 {
+                            send.send((id, cx.waker().clone())).unwrap();
+                        }
+                        Poll::Pending
+                    } else {
+                        send.send((id, cx.waker().clone())).unwrap();
+                        Poll::Ready(())
+                    }
+                }))
+                .ok()
+                .unwrap(),
+        );
+    }
+    while executor.try_tick() {}
+    let (a, first) = recv.try_recv().unwrap();
+    let (b, last) = recv.try_recv().unwrap();
+    assert_eq!((a, b), (0, 56));
+    last.wake_by_ref();
+    assert!(executor.try_tick());
+    assert_eq!(recv.try_recv().unwrap().0, 56);
+    assert!(!executor.try_tick());
+    first.wake_by_ref();
+    assert!(executor.try_tick());
+    assert_eq!(recv.try_recv().unwrap().0, 0);
+    assert_eq!(executor.available(), 2);
+    drop(executor);
+    thread::spawn(move || {
+        first.wake();
+        last.wake();
+        for handle in handles {
+            handle.abort();
+        }
+    })
+    .join()
+    .unwrap();
+    assert!(recv.try_recv().is_err());
+}
