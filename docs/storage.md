@@ -1347,3 +1347,43 @@ An unsuccessful scan leaves the ring unchanged. Inverting the predicate
 fails the control. Rust still accepts stateful predicates. A new strict
 Miri test checks descending callback order and an intact wrapped deque
 when a callback unwinds. The predicate's own termination is a premise.
+
+### B89. FIFO and worker progress with continuing arrivals
+
+The [shared service theorem](../crates/verus-memory/proofs/support/queue_service.rs)
+follows one queue occurrence by position. A later append cannot move it
+backward. Any removal ahead shortens its wait. The theorem requires that
+from every nonempty state a future step removes the head or the queue
+becomes empty. Under this condition each occurrence has a finite, unique
+removal event even with duplicate jobs, recycled slots, missed probes,
+thieves and continuing arrivals. Keeping a position fixed when a job
+ahead leaves fails the control.
+
+The [ring and steal](../crates/verus-memory/proofs/steal_progress.rs)
+client checks append, rejection, front pop and predicate-selected
+removal against these steps. The [worker admission](../crates/verus-memory/proofs/admission_progress.rs)
+client connects indexed append and dispatch and frames the values of
+surviving links. The caller supplies serialized access and head service.
+This does not guarantee OS scheduling or fairness of a thief alone.
+
+### B90. Worker payload projection
+
+The admission service client now interprets each ordered link as its
+actual payload. Submission appends the exact value. Dispatch removes
+the selected occurrence and returns its payload. Remaining payloads
+appear in their original order even when slot indices are recycled.
+The shared progress theorem therefore applies directly to a sequence
+of job values rather than relying on stable physical slot identities.
+
+### B91. Worker steal and destination accounting
+
+The [gated dispatch client](../crates/ritsu/proofs/steal_dispatch.rs)
+composes indexed removal with the production apply_returns and
+transfer_live bodies. It proves that a successful steal selects a
+movable payload, preserves surviving owners, subtracts one source
+reservation and adds one destination reservation after reconciling
+pending returns. Source-side pending returns remain covered. Omitting
+the change of reservation owner fails the control. This proof models
+owner identity as a worker index. It assumes both inbox locks and
+the runtime's capacity checks. Arc downgrade, bitmap notification and
+polling are outside this step.

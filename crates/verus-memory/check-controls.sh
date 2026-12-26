@@ -967,3 +967,24 @@ if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function newest_slot >
     exit 1
 fi
 echo 'Negative control passed: the thief must choose an eligible job.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+"$verus" crates/verus-memory/proofs/steal_progress.rs
+sed -i 's/{p-1} else {p}/{p} else {p}/' "$tmp/proofs/support/queue_service.rs"
+if "$verus" "$tmp/proofs/steal_progress.rs" --verify-root --verify-function follow >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(0<=n<next.len()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: earlier removals must advance a pending occurrence.'
+
+dispatch=crates/ritsu/proofs/steal_dispatch.rs
+"$verus" "$dispatch"
+if "$verus" "$dispatch" --cfg skip_steal_retag --verify-root --verify-function steal_ready >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.owner==thief' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the stolen reservation belongs to the destination.'
