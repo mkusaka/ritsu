@@ -151,3 +151,28 @@ from [42 samples](../perf/files-native.csv) follows.
 | smol | 19.51 | 24.18 | 31.55 |
 
 No clear advantage for a ring at depth one. Measure batching separately.
+
+### Queue depth
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin depth`
+to measure cached waves of 8 and 32. Use the same strict flag and
+feature as above for native execution. The collector pulls a full wave,
+polls each child, validates bytes in input order and then reuses the
+buffers. Times include collector work, descriptor duplication, dispatch
+and result delivery. Each round performs 4096 operations. A wave is a
+caller-side bound. Actual kernel submission batches can be smaller.
+
+| Local backend | Depth 8 total ms | Depth 32 total ms |
+| --- | ---: | ---: |
+| Ritsu blocking | 25.05 | 22.07 |
+| Tokio blocking | 41.26 | 41.59 |
+| smol unblock | 38.06 | 32.74 |
+
+Medians of [seven measured rounds](../perf/depth.csv) after warmup on
+a shared machine. Thread pool sizes and executor policies differ. No
+performance gate is derived from these measurements.
+
+A file receipt now isolates observer panics both on successful publication
+and on worker loss. The gate closes and the permit is released before
+the observer runs. Manual dispatch tests include a failing first callback
+and a second queued receipt during shutdown and abandonment.

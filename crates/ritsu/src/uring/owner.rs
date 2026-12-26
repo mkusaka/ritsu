@@ -1,5 +1,6 @@
 //! One SQ and CQ owner. No SQPOLL, multishot or CQE skip.
 use super::*;
+use crate::files::isolate;
 use io_uring::{opcode, types, IoUring};
 use std::{mem::ManuallyDrop, os::fd::AsRawFd};
 include!("../ring_steps.rs");
@@ -288,12 +289,6 @@ where
             Err(error)
         }
     }
-}
-
-fn isolate(f: impl FnOnce()) {
-    // User wakers can panic after publication. Never lose the rest of
-    // a batch to one observer, including while handling driver loss.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
 pub(super) fn drive(

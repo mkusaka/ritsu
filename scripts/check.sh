@@ -55,6 +55,7 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files
+      RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth
     fi
     ;;
   temporal)

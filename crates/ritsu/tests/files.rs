@@ -295,3 +295,46 @@ fn abandoned_pool_request_retires_only_on_dispatch() -> io::Result<()> {
     assert_eq!(std::fs::metadata(&path.0)?.len(), 0);
     driver.shutdown()
 }
+
+#[test]
+fn callback_panics_cannot_abort_later_file_receipts() -> io::Result<()> {
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Fault;
+    impl Wake for Fault {
+        fn wake(self: Arc<Self>) {
+            panic!("observer fault")
+        }
+    }
+    let (_temp, file) = scratch()?;
+    let ex = LocalExecutor::new();
+    for closed in [false, true] {
+        let driver = Driver::new(Policy::Manual, 2)?;
+        let mut first = Box::pin(driver.read_at(file.try_clone()?, vec![0; 4], 0).unwrap());
+        let waker = Waker::from(Arc::new(Fault));
+        assert!(first
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let second = driver.read_at(file.try_clone()?, vec![0; 4], 0).unwrap();
+        if closed {
+            drop(driver);
+            assert_eq!(
+                ex.run_until(first).unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            assert_eq!(
+                ex.run_until(second).unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        } else {
+            driver.shutdown()?;
+            assert_eq!(ex.run_until(first)?.result?, 0);
+            assert_eq!(ex.run_until(second)?.result?, 0);
+        }
+    }
+    Ok(())
+}

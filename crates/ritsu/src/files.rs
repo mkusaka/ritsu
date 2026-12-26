@@ -180,7 +180,7 @@ impl<T> Drop for Inbox<T> {
     fn drop(&mut self) {
         self.0.close();
         while let Ok(request) = self.0.try_recv() {
-            drop(request);
+            isolate(|| drop(request));
         }
     }
 }
@@ -194,19 +194,33 @@ impl Drop for Retirement {
     }
 }
 
+// Never allow an observer callback to terminate the worker or prevent
+// another queued request from retiring. Internal invariants stay outside.
+pub(crate) fn isolate(f: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+struct Receipt<T>(Option<oneshot::Sender<T>>);
+impl<T> Drop for Receipt<T> {
+    fn drop(&mut self) {
+        if let Some(response) = self.0.take() {
+            isolate(|| drop(response));
+        }
+    }
+}
+
 // Field order is intentional. On loss, seal the gate and release capacity
 // before sender destruction wakes the observer. On success, publish last.
 pub(crate) struct Reply<T> {
     retirement: Retirement,
     permit: OwnedPermit,
-    response: oneshot::Sender<T>,
+    response: Receipt<T>,
 }
 impl<T> Reply<T> {
     pub(crate) fn new(gate: Arc<Gate>, permit: OwnedPermit, response: oneshot::Sender<T>) -> Self {
         Self {
             retirement: Retirement(Some(gate)),
             permit,
-            response,
+            response: Receipt(Some(response)),
         }
     }
     pub(crate) fn start(&self) -> bool {
@@ -215,7 +229,8 @@ impl<T> Reply<T> {
     pub(crate) fn complete(mut self, value: T) {
         assert!(self.retirement.0.take().unwrap().finish());
         drop(self.permit);
-        let _ = self.response.send(value);
+        let response = self.response.0.take().unwrap();
+        isolate(|| drop(response.send(value)));
     }
 }
 

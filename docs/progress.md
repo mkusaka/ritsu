@@ -553,3 +553,21 @@ cannot retire a newer owner at the same index. Nineteen Verus obligations,
 five mutants, nine Loom and six synthetic Miri cases passed locally.
 A separate atomic-stealing soak started with the local blocking backend.
 The strict Linux suite also exercises atomic admission with native files.
+
+## 2026-12-27 — Conditional cleanup and borrowed concurrency
+
+- A. A pinned temporal registration proof checks the sticky wake and
+  one-shot handoff under explicit scheduling assumptions. Its stalled
+  registration mutant failed. [CPU samples](../perf/channel-cpu.csv)
+  show lower CPU time on the multicore host. Single-CPU tail latency
+  remains a tuning item.
+- B. After close and the last reservation, the [SC progress proof](../crates/verus-memory/proofs/index_progress.rs)
+  bounds productive steps by 28 for seven cells. It assumes outstanding
+  rights receive service. Arbitrary stalls have no wall-clock bound.
+- C. The new [borrowed combinators](futures.md) cover left-biased races,
+  join, fail-fast join and ordered bounded admission. Three tests exercise
+  retained output, sibling drop and cancellation. Three Verus items check
+  result placement. General future scheduling is outside that proof.
+- D. File callbacks cannot abort the rest of a manual drain. Targeted
+  native-feature tests passed locally (36), with six Miri ownership cases.
+  The [wave benchmark](files.md) uses the new collector at depths 8 and 32.
