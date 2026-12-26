@@ -910,3 +910,14 @@ proving eventual reaper service remain open.
   lifetimes. All five transfer tests passed strict Miri with leak checking.
   Stream copy preserves the unwritten suffix across cancellation. The
   omitted-count mutation failed. Live syscall behavior remains external.
+
+### Observer panic regression and copy comparison
+
+[Stable CI on 5d3a7337](https://github.com/mkusaka/ritsu/actions/runs/51981971612/job/160720287694)
+caught a swallowed callback panic on successful join publication.
+The local sender now preserves ordinary propagation and protects the
+original unwind. Stable and Ohm each passed 27 focused tests. Strict
+Miri passed all three join tests including the failing case.
+The [copy comparison](io.md) retains cooperative checkpoints. A single
+slice borrow lowered short-write median latency, with a remaining gap
+against smol. The transfer progress check verified 21 items.

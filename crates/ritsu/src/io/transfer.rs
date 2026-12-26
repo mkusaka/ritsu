@@ -110,14 +110,15 @@ impl CopyState {
         source: &mut R,
         sink: &mut W,
     ) -> io::Result<u64> {
+        let buffer: &mut [u8] = &mut self.buffer;
         while !self.eof {
             crate::coop::checkpoint().await;
             if self.start == self.end {
-                let size = room(self.buffer.len(), self.total);
+                let size = room(buffer.len(), self.total);
                 if size == 0 {
                     return Err(io::ErrorKind::FileTooLarge.into());
                 }
-                let n = match source.read(&mut self.buffer[..size]).await {
+                let n = match source.read(&mut buffer[..size]).await {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,
                 };
@@ -125,7 +126,7 @@ impl CopyState {
                 self.start = 0;
                 self.eof = n == 0;
             } else {
-                let n = match sink.write(self.pending()).await {
+                let n = match sink.write(&buffer[self.start..self.end]).await {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,
                 };

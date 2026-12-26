@@ -354,3 +354,26 @@ even after dropping the future. [Copy checks](../crates/ritsu/proofs/copy.rs)
 establish a byte partition for honest completion counts, including short
 writes and over-report rejection. The [loopback test](../crates/ritsu/tests/byte_stream.rs)
 uses the same public copy state for both directions.
+
+### Copy throughput and finite-stream progress
+
+[Raw pairs](../perf/copy.csv) use Linux on one guest CPU (EPYC 9V74),
+Rust 1.101.0 release, four alternating binary pairs, one warmup and
+eight rounds of 256 copies per cell. Both clients use an 8 KiB stage,
+a preallocated destination and the same local executor. The benchmark
+checks every destination. A includes repeated loan projection. B borrows
+the initialized slice once per call and preserves per-operation charging.
+
+| Bytes / write limit | A p50 ns | B p50 ns | smol in B p50 ns | B / smol p99 ns |
+| --- | ---: | ---: | ---: | ---: |
+| 256 / 8192 | 160 | 155.5 | 130 | 180 / 131 |
+| 131079 / 8192 | 3175 | 3135 | 3435 | 3421 / 3896 |
+| 131079 / 251 | 6350 | 5849 | 4847 | 11363 / 7090 |
+
+Ritsu recorded zero allocations in the measured intervals. smol
+requested one 8 KiB buffer per call. The destination flush is a no-op.
+The short-write path remains slower than smol. Keep the single borrow
+and the cooperative budget. [Finite-stream progress](../crates/verus-async/temporal/transfer.rs)
+counts unread bytes twice, unwritten buffered bytes once, and one EOF
+probe. Reads and successful writes lower this rank. Service requires
+terminating I/O, finite interruptions and repoll after suspension.
