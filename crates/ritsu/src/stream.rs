@@ -729,7 +729,7 @@ pub fn from_broadcast<T>(rx: broadcast::Receiver<T>) -> impl Stream<Item = Resul
 /// between polls coalesce.
 pub fn from_watch<T>(rx: watch::Receiver<T>) -> impl Stream<Item = Arc<T>> {
     unfold(rx, |mut rx| async move {
-        let item = rx.changed().await?;
+        let item = rx.changed().await.ok()?;
         Some((item, rx))
     })
 }

@@ -1,8 +1,9 @@
 //! Experimental bounded MPSC. A mutex protects generic payload ownership.
 //! Only the underlying byte ticket primitive is lock-free.
+pub use crate::channel::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::DeferredEvent;
 use std::sync::{Arc, Mutex};
-pub use tickets::{RecvError, CAPACITY};
+pub use tickets::CAPACITY;
 use verus_memory::tickets;
 
 include!("mailbox_steps.rs");
@@ -10,18 +11,19 @@ macro_rules! execute {
     ($($item:item)*) => { $($item)* };
 }
 mailbox_steps!(execute);
-include!("mailbox_retry.rs");
-mailbox_retry!(execute);
 
-/// Why [`Sender::try_send`] rejected a value. Both cases return it. This is a
-/// different type from [`crate::channel::TrySendError`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum TrySendError<T> {
-    /// All seven slots are occupied.
-    Full(T),
-    /// The receiver closed the channel or was dropped.
-    Closed(T),
+// The shared retry decisions name a single receive error.
+mod retry {
+    use super::{TryRecvError as RecvError, TrySendError};
+    include!("mailbox_retry.rs");
+    macro_rules! visible {
+        ($(fn $name:ident<T>($input:ident: $from:ty) -> $to:ty $body:block)*) => {
+            $(pub(super) fn $name<T>($input: $from) -> $to $body)*
+        };
+    }
+    mailbox_retry!(visible);
 }
+use retry::{resolve_receive, resolve_send};
 
 struct Slots<T> {
     values: [Option<T>; CAPACITY],
@@ -114,19 +116,19 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Wait for a free slot and send. Returns the original value on closure.
+    /// Wait for a free slot and send. Fails with the value on closure.
     ///
     /// Every freed slot wakes all waiting senders and they race for it, so there
     /// is no FIFO order between them. Dropping the future before it completes
     /// discards the value.
-    pub async fn send(&self, mut value: T) -> Result<(), T> {
+    pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
             value = match resolve_send(self.try_send(value)) {
                 Ok(done) => {
                     crate::coop::spend();
-                    return done;
+                    return done.map_err(SendError);
                 }
                 Err(v) => v,
             };
@@ -147,19 +149,19 @@ impl<T> Receiver<T> {
     }
 
     /// Take the oldest value without waiting.
-    pub fn try_recv(&mut self) -> Result<T, RecvError> {
+    pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         self.inner.try_recv()
     }
 
-    /// Wait for the oldest value. Returns None only after closure and draining.
+    /// Wait for the oldest value. Fails only after closure and draining.
     /// Dropping a pending receive consumes nothing.
-    pub async fn recv(&mut self) -> Option<T> {
+    pub async fn recv(&mut self) -> Result<T, RecvError> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
             if let Some(done) = resolve_receive(self.inner.try_recv()) {
                 crate::coop::spend();
-                return done;
+                return done.ok_or(RecvError);
             }
             if let Some(wait) = listener.take() {
                 wait.await;
@@ -170,10 +172,13 @@ impl<T> Receiver<T> {
     }
 }
 impl<T> Inner<T> {
-    fn try_recv(&self) -> Result<T, RecvError> {
+    fn try_recv(&self) -> Result<T, TryRecvError> {
         let value = {
             let mut slots = self.slots.lock().unwrap();
-            let id = self.tickets.try_recv()?;
+            let id = self.tickets.try_recv().map_err(|error| match error {
+                tickets::RecvError::Empty => TryRecvError::Empty,
+                tickets::RecvError::Closed => TryRecvError::Closed,
+            })?;
             reclaim(&mut slots.values, id)
         };
         // Cancellation of a notified sender cannot strand a free slot.

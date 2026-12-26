@@ -332,6 +332,28 @@ pub mod broadcast {
         }
     }
     impl std::error::Error for RecvError {}
+
+    /// Why a nonblocking receive returned no value.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TryRecvError {
+        /// The receiver is caught up and the channel is open.
+        Empty,
+        /// This many values were dropped before this receiver read them. The next
+        /// receive continues at the oldest retained value.
+        Lagged(u64),
+        /// The channel is closed and this receiver has seen everything retained.
+        Closed,
+    }
+    impl std::fmt::Display for TryRecvError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Empty => f.write_str("no unseen broadcast messages"),
+                Self::Lagged(n) => write!(f, "missed {n} broadcast messages"),
+                Self::Closed => f.write_str("broadcast closed"),
+            }
+        }
+    }
+    impl std::error::Error for TryRecvError {}
     /// Create a channel retaining at most `capacity` values.
     ///
     /// # Panics
@@ -341,9 +363,15 @@ pub mod broadcast {
         (Sender(tx), Receiver(rx))
     }
     impl<T> Receiver<T> {
-        /// Take the next value without waiting. None means open and caught up.
-        pub fn try_recv(&mut self) -> Option<Result<Arc<T>, RecvError>> {
-            Cursor::check(&self.0.shared, &mut self.0.seen)
+        /// Take the next value without waiting.
+        pub fn try_recv(&mut self) -> Result<Arc<T>, TryRecvError> {
+            match Cursor::check(&self.0.shared, &mut self.0.seen) {
+                None => Err(TryRecvError::Empty),
+                Some(result) => result.map_err(|error| match error {
+                    RecvError::Lagged(missed) => TryRecvError::Lagged(missed),
+                    RecvError::Closed => TryRecvError::Closed,
+                }),
+            }
         }
         /// Wait for the next unseen value. Dropping a pending receive leaves the
         /// position unchanged.
@@ -366,7 +394,7 @@ pub mod broadcast {
 ///     tx.send("stopping").unwrap();
 ///     assert_eq!(*rx.changed().await.unwrap(), "stopping");
 ///     drop(tx);
-///     assert!(rx.changed().await.is_none());
+///     assert!(rx.changed().await.is_err());
 /// });
 /// ```
 ///
@@ -377,6 +405,7 @@ pub mod broadcast {
 /// that later subscribers see it.
 pub mod watch {
     use super::*;
+    pub use crate::channel::RecvError;
     endpoints!();
     /// Create a channel with a current value. The first receiver counts the
     /// initial value as already seen.
@@ -437,12 +466,12 @@ pub mod watch {
                 .clone()
         }
         /// Wait for a value this receiver has not seen and return the newest one.
-        /// Returns None once the channel is closed and the last value was seen.
+        /// Fails once the channel is closed and the last value was seen.
         /// Dropping a pending wait leaves the position unchanged.
-        pub async fn changed(&mut self) -> Option<Arc<T>> {
+        pub async fn changed(&mut self) -> Result<Arc<T>, RecvError> {
             match self.0.recv().await {
-                Ok(value) => Some(value),
-                Err(broadcast::RecvError::Closed) => None,
+                Ok(value) => Ok(value),
+                Err(broadcast::RecvError::Closed) => Err(RecvError),
                 Err(broadcast::RecvError::Lagged(_)) => unreachable!("a watch cursor coalesces"),
             }
         }

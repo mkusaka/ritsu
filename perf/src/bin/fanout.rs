@@ -63,7 +63,7 @@ fn native(round: usize, cx: &mut Context<'_>) {
     sample!(round, "broadcast_cold", "ritsu", i, {
         let (tx, mut rx) = broadcast::channel(1);
         assert_eq!(tx.send(i).unwrap(), 1);
-        assert_eq!(*rx.try_recv().unwrap().unwrap(), i);
+        assert_eq!(*rx.try_recv().unwrap(), i);
     });
     sample!(round, "revision_cold", "ritsu", _i, {
         let tx = VersionedEvent::new();
@@ -86,7 +86,7 @@ fn native(round: usize, cx: &mut Context<'_>) {
         let mut wait = std::pin::pin!(rx.changed());
         assert!(wait.as_mut().poll(cx).is_pending());
         assert_eq!(tx.send(i).unwrap(), 1);
-        let Poll::Ready(Some(snapshot)) = wait.as_mut().poll(cx) else {
+        let Poll::Ready(Ok(snapshot)) = wait.as_mut().poll(cx) else {
             panic!()
         };
         assert_eq!(*snapshot, i);
@@ -95,8 +95,8 @@ fn native(round: usize, cx: &mut Context<'_>) {
     let mut peer = rx.clone();
     sample!(round, "broadcast2", "ritsu", i, {
         assert_eq!(tx.send(i).unwrap(), 2);
-        let a = rx.try_recv().unwrap().unwrap();
-        let b = peer.try_recv().unwrap().unwrap();
+        let a = rx.try_recv().unwrap();
+        let b = peer.try_recv().unwrap();
         assert_eq!(*a, i);
         assert!(Arc::ptr_eq(&a, &b));
     });

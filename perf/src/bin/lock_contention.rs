@@ -95,6 +95,9 @@ macro_rules! grant {
     (tokio,$sem:ident) => {
         $sem.clone().acquire_owned().await.unwrap()
     };
+    (ritsu,$sem:ident) => {
+        $sem.acquire().await
+    };
     (arc,$sem:ident) => {
         $sem.acquire_arc().await
     };
@@ -145,7 +148,7 @@ fn main() {
                 continue;
             }
             match (i + round) % 3 {
-                0 => suite!("ritsu", sync, arc, round),
+                0 => suite!("ritsu", sync, ritsu, round),
                 1 => suite!("tokio", tokio_sync, tokio, round),
                 _ => suite!("async-lock", async_lock, arc, round),
             }

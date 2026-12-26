@@ -18,7 +18,7 @@ transfers can return and receiver teardown can still release every slot.
 - `try_send` returns Full or Closed with the original value. `send`
   waits for space and returns the value on closure. A pending send owns
   its uncommitted value. Cancelling it drops that value.
-- `try_recv` distinguishes Empty from Closed. `recv` yields None after
+- `try_recv` distinguishes Empty from Closed. `recv` fails after
   closure and drain. Cancelling a pending receive consumes nothing.
 - `Receiver::close` and last sender drop seal admission and wake waiters.
   Receiver drop also discards all buffered values immediately.

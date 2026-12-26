@@ -235,6 +235,12 @@ macro_rules! common {
                 Self(self.0.clone())
             }
         }
+        observers!($endpoint);
+    };
+}
+// Shared by every endpoint, cloneable or not.
+macro_rules! observers {
+    ($endpoint:ident) => {
         impl<T> $endpoint<T> {
             fn shared(&self) -> &Shared<T> {
                 &self.0.shared
@@ -788,6 +794,8 @@ pub struct SingleSender<T>(Producers<T>);
 /// let duplicate = rx.clone();
 /// ```
 pub struct SingleReceiver<T>(Consumers<T>);
+observers!(SingleSender);
+observers!(SingleReceiver);
 impl<T> SingleSender<T> {
     /// Send without waiting. The error returns the value when the channel is full
     /// or closed.
@@ -804,15 +812,6 @@ impl<T> SingleSender<T> {
         value: T,
     ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
         self.0.send(value)
-    }
-    /// Stop admission and leave accepted values readable. Returns true only for
-    /// the call that closed the channel.
-    pub fn close(&self) -> bool {
-        self.0.shared.close(CloseKind::Explicit)
-    }
-    /// Whether sends are rejected.
-    pub fn is_closed(&self) -> bool {
-        self.0.shared.state.lock().unwrap().closed
     }
 }
 impl<T> SingleReceiver<T> {
@@ -842,15 +841,6 @@ impl<T> SingleReceiver<T> {
     /// Panics if `out` is not empty.
     pub fn recv_batch_blocking(&mut self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
         self.0.recv_batch_blocking(out)
-    }
-    /// Reject further sends. Values already accepted can still be received.
-    /// Returns true only for the call that closed the channel.
-    pub fn close(&self) -> bool {
-        self.0.shared.close(CloseKind::Explicit)
-    }
-    /// Whether sends are rejected. Accepted values may still be queued.
-    pub fn is_closed(&self) -> bool {
-        self.0.shared.state.lock().unwrap().closed
     }
 }
 /// Single-producer, single-consumer channels. Neither endpoint can be cloned.

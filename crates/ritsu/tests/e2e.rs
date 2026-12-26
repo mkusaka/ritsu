@@ -131,7 +131,7 @@ fn selected_permit_withdrawal_then_mailbox_to_parent() {
         let remote_pool = pool.clone();
         let worker = ex.spawn_local(async move {
             let value = rx.recv().await.unwrap();
-            assert!(rx.recv().await.is_none());
+            assert!(rx.recv().await.is_err());
             let permit = remote_pool.acquire().await;
             drop(permit);
             reply.send(value).unwrap();

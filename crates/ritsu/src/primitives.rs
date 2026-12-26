@@ -543,15 +543,6 @@ impl Semaphore {
         Some((OwnedPermit(self.0.clone()), value))
     }
 
-    /// The same as [`Semaphore::try_acquire`]. Every permit is already owned.
-    pub fn try_acquire_arc(&self) -> Option<OwnedPermit> {
-        self.try_acquire()
-    }
-    /// The same as [`Semaphore::acquire`]. Every permit is already owned.
-    pub fn acquire_arc(&self) -> Acquire {
-        self.acquire()
-    }
-
     /// Take a permit if one is free. This never overtakes queued waiters, because
     /// a permit is only free when nobody is queued.
     pub fn try_acquire(&self) -> Option<OwnedPermit> {

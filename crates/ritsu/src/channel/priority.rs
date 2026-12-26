@@ -88,6 +88,10 @@ macro_rules! endpoint {
             pub fn is_empty(&self) -> bool {
                 self.len() == 0
             }
+            /// Whether the queue was at capacity at the time of the call.
+            pub fn is_full(&self) -> bool {
+                self.len() == self.shared().limit
+            }
             /// Maximum number of queued values.
             pub fn capacity(&self) -> usize {
                 self.shared().limit

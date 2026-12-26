@@ -106,3 +106,81 @@ fn hostile_waker_does_not_escape_publication_or_abandonment_during_unwind() {
     assert_eq!(err.downcast_ref::<&str>(), Some(&"outer"));
     assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Err(Closed)));
 }
+
+#[test]
+fn single_owner_endpoints_report_occupancy() {
+    let (mut tx, mut rx) = ritsu::channel::spsc::bounded(2);
+    assert_eq!((tx.capacity(), rx.capacity()), (Some(2), Some(2)));
+    assert!(tx.is_empty() && rx.is_empty());
+    tx.try_send(1).unwrap();
+    assert_eq!((tx.len(), rx.len()), (1, 1));
+    assert!(!tx.is_full());
+    tx.try_send(2).unwrap();
+    assert!(tx.is_full() && rx.is_full());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(tx.len(), 1);
+    let (_tx, rx) = ritsu::channel::mpsc::unbounded::<u8>();
+    assert_eq!(rx.capacity(), None);
+    assert!(!rx.is_full());
+    let (tx, _rx) = ritsu::channel::priority::bounded(1);
+    tx.try_send(1, ()).unwrap();
+    assert!(tx.is_full());
+}
+
+#[test]
+fn every_channel_and_service_error_is_a_standard_error() {
+    fn check<E: std::error::Error + 'static>(error: E, text: &str) {
+        let erased: Box<dyn std::error::Error> = Box::new(error);
+        assert_eq!(erased.to_string(), text);
+    }
+    use ritsu::{blocking, channel, files, fs, io, oneshot};
+    check(oneshot::Closed, "the sender was dropped without sending");
+    check(io::Elapsed, "the deadline elapsed");
+    check(channel::RecvError, "channel closed");
+    check(channel::TryRecvError::Empty, "channel empty or closed");
+    check(channel::SendError(1), "channel closed");
+    check(channel::TrySendError::Full(1), "channel full or closed");
+    check(
+        channel::broadcast::TryRecvError::Lagged(2),
+        "missed 2 broadcast messages",
+    );
+    check(channel::actor::AskError::Closed(1), "actor mailbox closed");
+    let pool = blocking::Pool::new(1, 1).unwrap();
+    ritsu::LocalExecutor::new().run_until(pool.drain()).unwrap();
+    check(
+        pool.submit(|| ()).unwrap_err(),
+        "the blocking pool is shut down",
+    );
+    let error = || std::io::Error::other("cause");
+    check(
+        fs::PositionError {
+            error: error(),
+            buffer: vec![1],
+        },
+        "positional operation was not started: cause",
+    );
+    check(
+        files::Rejected {
+            error: error(),
+            file: std::fs::File::open("Cargo.toml").unwrap(),
+            buffer: vec![1],
+        },
+        "file operation was not accepted: cause",
+    );
+}
+
+#[cfg(target_has_atomic = "64")]
+#[test]
+fn the_mailbox_shares_the_channel_error_types() {
+    use ritsu::channel::{RecvError, SendError, TryRecvError, TrySendError};
+    let ex = ritsu::LocalExecutor::new();
+    let (tx, mut rx) = ritsu::mailbox::channel();
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(ex.run_until(tx.send(1)), Ok(()));
+    rx.close();
+    assert_eq!(ex.run_until(tx.send(2)), Err(SendError(2)));
+    assert_eq!(tx.try_send(3), Err(TrySendError::Closed(3)));
+    assert_eq!(ex.run_until(rx.recv()), Ok(1));
+    assert_eq!(ex.run_until(rx.recv()), Err(RecvError));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+}

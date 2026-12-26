@@ -124,6 +124,17 @@ pub struct Rejected<B = Vec<u8>> {
     pub buffer: B,
 }
 
+impl<B> std::fmt::Display for Rejected<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "file operation was not accepted: {}", self.error)
+    }
+}
+impl<B: std::fmt::Debug> std::error::Error for Rejected<B> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// A finished operation. The buffer is returned even for short operations,
 /// errors and cancellation.
 #[derive(Debug)]

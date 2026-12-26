@@ -198,6 +198,17 @@ pub struct PositionError<B = Vec<u8>> {
     pub buffer: B,
 }
 
+impl<B> std::fmt::Display for PositionError<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "positional operation was not started: {}", self.error)
+    }
+}
+impl<B: std::fmt::Debug> std::error::Error for PositionError<B> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 impl File<'_> {
     async fn run<R: Send + 'static>(
         &self,

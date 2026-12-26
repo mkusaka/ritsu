@@ -51,6 +51,13 @@ impl<T> fmt::Debug for Receiver<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+impl fmt::Display for Closed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the sender was dropped without sending")
+    }
+}
+impl std::error::Error for Closed {}
+
 /// Create a channel for a single value.
 ///
 /// ```

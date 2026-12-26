@@ -44,6 +44,13 @@ pub async fn sleep(duration: Duration) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elapsed;
 
+impl std::fmt::Display for Elapsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the deadline elapsed")
+    }
+}
+impl std::error::Error for Elapsed {}
+
 /// Prefer the operation if both are ready. Expiration drops the future.
 /// Dropping a future does not roll back writes or stop running blocking jobs.
 pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {

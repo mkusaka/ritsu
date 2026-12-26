@@ -12,7 +12,7 @@ macro_rules! measure {
     }};
 }
 macro_rules! suite {
-    ($name:literal,$locks:ident,$channel:ident,$round:expr,$ex:expr) => {{
+    ($name:literal,$locks:ident,$acquire:ident,$channel:ident,$round:expr,$ex:expr) => {{
         let mutex = $locks::Mutex::new(0usize);
         measure!($name, "mutex", $round, {
             $ex.run_until(async {
@@ -60,7 +60,7 @@ macro_rules! suite {
             $ex.run_until(async {
                 let mut sum = 0;
                 for i in 0..N {
-                    let guard = sem.acquire_arc().await;
+                    let guard = sem.$acquire().await;
                     sum += black_box(i);
                     drop(guard);
                 }
@@ -95,9 +95,9 @@ fn main() {
     for round in 0..8 {
         for earlier in [true, false] {
             if (round % 2 == 0) == earlier {
-                suite!("ritsu", sync, channel, round, ex);
+                suite!("ritsu", sync, acquire, channel, round, ex);
             } else {
-                suite!("adapter", async_lock, async_channel, round, ex);
+                suite!("adapter", async_lock, acquire_arc, async_channel, round, ex);
             }
         }
     }

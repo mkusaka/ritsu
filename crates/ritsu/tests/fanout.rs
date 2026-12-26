@@ -1,6 +1,6 @@
 use ritsu::{
     channel::{
-        broadcast::{self, RecvError},
+        broadcast::{self, RecvError, TryRecvError},
         watch,
     },
     LocalExecutor,
@@ -17,19 +17,19 @@ fn bounded_history_reports_exact_loss_and_drains_after_close() {
     let mut fast = slow.clone();
     for n in 0..5 {
         assert_eq!(tx.send(n).unwrap(), 2);
-        assert_eq!(*fast.try_recv().unwrap().unwrap(), n);
+        assert_eq!(*fast.try_recv().unwrap(), n);
     }
     let mut late = tx.subscribe();
-    assert_eq!(late.try_recv(), None);
+    assert_eq!(late.try_recv(), Err(TryRecvError::Empty));
     assert!(tx.close());
     assert!(!tx.close());
     assert_eq!(tx.send(9).unwrap_err().0, 9);
-    assert_eq!(slow.try_recv(), Some(Err(RecvError::Lagged(3))));
+    assert_eq!(slow.try_recv(), Err(TryRecvError::Lagged(3)));
     for n in [3, 4] {
-        assert_eq!(*slow.try_recv().unwrap().unwrap(), n);
+        assert_eq!(*slow.try_recv().unwrap(), n);
     }
     for cursor in [&mut slow, &mut fast, &mut late] {
-        assert_eq!(cursor.try_recv(), Some(Err(RecvError::Closed)));
+        assert_eq!(cursor.try_recv(), Err(TryRecvError::Closed));
     }
 }
 
@@ -40,7 +40,7 @@ fn dropped_receive_and_subscription_refill_do_not_alias_cursors() {
         .poll(&mut Context::from_waker(Waker::noop()))
         .is_pending());
     tx.send(4).unwrap();
-    assert_eq!(*rx.try_recv().unwrap().unwrap(), 4);
+    assert_eq!(*rx.try_recv().unwrap(), 4);
     drop(rx);
     assert_eq!(tx.receiver_count(), 0);
     assert_eq!(tx.send(5).unwrap_err().0, 5);
@@ -72,8 +72,8 @@ fn watch_readers_hold_immutable_snapshots_across_updates() {
     let right = driver.run_until(b.changed()).unwrap();
     assert_eq!(original.0, 1);
     assert!(Arc::ptr_eq(&left, &right));
-    assert!(driver.run_until(a.changed()).is_none());
-    assert!(driver.run_until(late.changed()).is_none());
+    assert!(driver.run_until(a.changed()).is_err());
+    assert!(driver.run_until(late.changed()).is_err());
 }
 
 #[test]
@@ -94,8 +94,8 @@ fn two_senders_publish_one_total_order_to_independent_receivers() {
     drop(tx);
     let mut expected = [0; 2];
     for _ in 0..count * 2 {
-        let v = a.try_recv().unwrap().unwrap();
-        assert!(Arc::ptr_eq(&v, &b.try_recv().unwrap().unwrap()));
+        let v = a.try_recv().unwrap();
+        assert!(Arc::ptr_eq(&v, &b.try_recv().unwrap()));
         assert_eq!(v.1, expected[v.0]);
         expected[v.0] += 1;
     }
@@ -124,11 +124,11 @@ fn broadcast_releases_each_value_on_its_last_read() {
     tx.send(2).unwrap();
     let mut b = a.clone();
     let _late = tx.subscribe();
-    let first = a.try_recv().unwrap().unwrap();
+    let first = a.try_recv().unwrap();
     let weak = Arc::downgrade(&first);
     drop(first);
     assert_eq!(weak.strong_count(), 1);
-    let second = a.try_recv().unwrap().unwrap();
+    let second = a.try_recv().unwrap();
     assert_eq!(Arc::strong_count(&second), 2);
     tx.close();
     let driver = LocalExecutor::new();
@@ -147,18 +147,18 @@ fn dropping_the_last_lagging_cursor_reclaims_only_its_unread_prefix() {
         tx.send(n).unwrap();
     }
     let mut lagging_copy = b.clone();
-    assert_eq!(b.try_recv(), Some(Err(RecvError::Lagged(3))));
-    assert_eq!(a.try_recv(), Some(Err(RecvError::Lagged(3))));
-    let first = a.try_recv().unwrap().unwrap();
-    let second = a.try_recv().unwrap().unwrap();
+    assert_eq!(b.try_recv(), Err(TryRecvError::Lagged(3)));
+    assert_eq!(a.try_recv(), Err(TryRecvError::Lagged(3)));
+    let first = a.try_recv().unwrap();
+    let second = a.try_recv().unwrap();
     let tail = a.clone();
     drop(b);
     assert_eq!(Arc::strong_count(&first), 2);
-    assert_eq!(lagging_copy.try_recv(), Some(Err(RecvError::Lagged(3))));
+    assert_eq!(lagging_copy.try_recv(), Err(TryRecvError::Lagged(3)));
     drop(lagging_copy);
     assert_eq!(Arc::strong_count(&first), 1);
     assert_eq!(Arc::strong_count(&second), 1);
-    let last = a.try_recv().unwrap().unwrap();
+    let last = a.try_recv().unwrap();
     assert_eq!(*last, 5);
     assert_eq!(Arc::strong_count(&last), 2);
     drop(tail);
@@ -213,13 +213,13 @@ fn receiver_boundaries_match_the_live_cursor_set_after_mixed_operations() {
                     let start = end.saturating_sub(capacity);
                     if *seen < start {
                         let skipped = (start - *seen) as u64;
-                        assert_eq!(receiver.try_recv(), Some(Err(RecvError::Lagged(skipped))));
+                        assert_eq!(receiver.try_recv(), Err(TryRecvError::Lagged(skipped)));
                         *seen = start;
                     } else if *seen < end {
-                        assert_eq!(**receiver.try_recv().unwrap().unwrap(), *seen);
+                        assert_eq!(**receiver.try_recv().unwrap(), *seen);
                         *seen += 1;
                     } else {
-                        assert!(receiver.try_recv().is_none());
+                        assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
                     }
                 }
             }

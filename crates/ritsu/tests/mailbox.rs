@@ -1,6 +1,6 @@
 #![cfg(target_has_atomic = "64")]
 use ritsu::{
-    mailbox::{channel, TrySendError, CAPACITY},
+    mailbox::{channel, RecvError, SendError, TrySendError, CAPACITY},
     LocalExecutor,
 };
 use std::{
@@ -43,10 +43,10 @@ fn cancellation_does_not_strand_another_sender() {
     assert_eq!(tx.try_send(9), Err(TrySendError::Closed(9)));
     LocalExecutor::new().run_until(async {
         for n in 1..CAPACITY {
-            assert_eq!(rx.recv().await, Some(n));
+            assert_eq!(rx.recv().await, Ok(n));
         }
-        assert_eq!(rx.recv().await, Some(88));
-        assert_eq!(rx.recv().await, None);
+        assert_eq!(rx.recv().await, Ok(88));
+        assert_eq!(rx.recv().await, Err(RecvError));
     });
 }
 
@@ -67,7 +67,7 @@ fn receiver_drop_reclaims_buffer_and_wakes_blocked_sender() {
     drop(rx);
     assert!(flag.0.load(Ordering::Relaxed));
     assert_eq!(Arc::strong_count(&value), 2);
-    let returned = LocalExecutor::new().run_until(send).unwrap_err();
+    let SendError(returned) = LocalExecutor::new().run_until(send).unwrap_err();
     assert!(Arc::ptr_eq(&value, &returned));
 }
 
@@ -102,7 +102,7 @@ fn concurrent_producers_preserve_order_and_last_drop_closes() {
         drop(tx);
         LocalExecutor::new().run_until(async {
             let mut next = [0; 4];
-            while let Some((id, n)) = rx.recv().await {
+            while let Ok((id, n)) = rx.recv().await {
                 assert_eq!(n, next[id]);
                 next[id] += 1;
             }
@@ -156,7 +156,7 @@ fn receiver_drop_reclaims_every_slot_despite_a_panicking_sender_wake() {
         .is_pending());
     drop(rx);
     assert_eq!(Arc::strong_count(&value), 2);
-    let returned = LocalExecutor::new().run_until(blocked).unwrap_err();
+    let SendError(returned) = LocalExecutor::new().run_until(blocked).unwrap_err();
     assert!(Arc::ptr_eq(&returned, &value));
 }
 
@@ -169,13 +169,13 @@ fn receiver_wake_cannot_mask_commit_or_last_close() {
         let mut recv = std::pin::pin!(rx.recv());
         assert!(recv.as_mut().poll(&mut cx).is_pending());
         tx.try_send(41).unwrap();
-        assert_eq!(
-            recv.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(Some(41))
-        );
+        assert_eq!(recv.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(41)));
     }
     let mut recv = std::pin::pin!(rx.recv());
     assert!(recv.as_mut().poll(&mut cx).is_pending());
     drop(tx);
-    assert_eq!(recv.as_mut().poll(&mut cx), std::task::Poll::Ready(None));
+    assert_eq!(
+        recv.as_mut().poll(&mut cx),
+        std::task::Poll::Ready(Err(RecvError))
+    );
 }
