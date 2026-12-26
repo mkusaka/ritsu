@@ -254,3 +254,52 @@ the selection postcondition. The theorem assumes serialized inventory
 updates, initialized storage, nonexhausted ticket IDs, cancellation of
 other waiters only, and a finite number of older tickets. A caller
 retaining the last buffer indefinitely can prevent progress.
+
+### Linux readiness registration and loopback cost
+
+One reader and one writer can each borrow a slot embedded in the
+descriptor's interest record. A generation identifies the live listener.
+The last generation may be used once. Concurrent and later overflow
+listeners use the broadcast queue, allocated on first contention.
+Detach, replacement and cancellation move wakers out of the lock before
+running callbacks or destructors. Delivery to the two paths need not be
+simultaneous. Each path subscribes before retrying the syscall. A stale
+edge can cause another attempt but cannot make a syscall succeed.
+
+[Shared steps](../crates/ritsu/src/io/edge_steps.rs) and
+[ownership checks](../crates/ritsu/proofs/edge.rs) cover stale
+cancellation, replacement and disposal of abstract callback resources.
+The [temporal check](../crates/verus-async/temporal/edge.rs) requires an
+event or failure, actual delivery and fair repoll. It excludes a cancelled
+target. Epoll, mutexes, actual waker callbacks and the two-path dispatch
+loop remain trusted.
+
+Run `cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin network`.
+The [client comparison](../perf/src/bin/network.rs) uses the same Ritsu
+local executor, blocking echo peer, eight-byte messages, 128 warmups and
+4,096 checked replies per sample. Client order alternates across eight
+rounds. Allocations count the entire process during measured exchanges,
+excluding connection setup. Linux 6.18.64, AMD EPYC 9V74 guest, stable
+1.101.0, shared host. The smol client uses its own I/O reactor.
+
+| Client | TCP p50 / p99 (µs) | UDP p50 / p99 (µs) | TCP / UDP allocations |
+| --- | ---: | ---: | ---: |
+| [Ritsu before](../perf/network-before.csv) | 25.8 / 76.2 | 35.2 / 91.8 | 4088 / 4090.5 |
+| [Ritsu embedded](../perf/network-after.csv) | 27.5 / 68.3 | 33.6 / 81.0 | 0 / 0 |
+| smol in second run | 32.6 / 75.1 | 22.1 / 69.6 | 4091 / 4091.5 |
+
+Values are medians across rounds. [Affinity runs](../perf/network-affinity.csv)
+show a single-CPU gap against smol on both transports. Embedded registration
+improved one-CPU TCP p50 from 7.85 to 7.73 µs and UDP from 6.36 to 6.31 µs.
+The two-CPU run varied strongly even for the unchanged smol control.
+The first two-CPU TCP run with embedded registration recorded one allocation
+in one round. There is no general zero-allocation or latency guarantee.
+
+The embedded path requires the opt-in feature `inline-readiness` on Linux.
+Add `--features inline-readiness` to the benchmark command for this variant.
+[Four two-CPU pairs](../perf/network-pairs.csv) alternate the old and
+new binaries on CPUs 6 and 7. Across 32 samples per client, Ritsu TCP p50
+rose from 17.7 to 27.2 µs and UDP from 16.9 to 22.5 µs. The unchanged
+smol client's TCP moved from 25.0 to 22.2 µs and UDP from 20.1 to 22.1 µs.
+Keep the broadcast path as default. Investigate scheduling and syscall
+retry counts on isolated cores before promotion.

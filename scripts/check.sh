@@ -17,9 +17,10 @@ case "${1:-all}" in
     cargo +stable run --locked --example counter -p ritsu
     ;;
   miri)
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage --test weak --test atomic_slot
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test inline_queue --test storage --test weak --test atomic_slot
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness edge::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features uring monitor_tests
     # Only the synthetic descriptor fixture needs access to /dev/null.
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
@@ -57,6 +58,8 @@ case "${1:-all}" in
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
+      cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features inline-readiness --bin network
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth_loans

@@ -808,3 +808,23 @@ proving eventual reaper service remain open.
   Omitting occupied slots from the report fails the loop invariant.
   [CI for f258a386](https://github.com/mkusaka/ritsu/actions/runs/51977868919)
   passed all eight jobs including the native recovery monitor.
+
+### Endpoint lifetimes, inline transport and network comparison
+
+- A. SPSC and MPSC endpoint construction now uses one and two allocations
+  respectively. The final endpoint proof separates release from cleanup,
+  and close detaches both retry maps once. The unbounded lifetime of a
+  forgotten endpoint remains outside the service assumptions.
+- B. InlineQueue keeps seven arbitrary values in owned cells and shares
+  the ledger with boxed transport. Overlap checks cover delayed publication
+  and close rollback. The raw strong header witness includes a deallocation
+  permission. Allocator and production pointer correspondence remain open.
+- C. Abandoned results and displaced parent registrations are disposed
+  outside locks with panic isolation. Cancellation notification has a
+  conditional [service proof](../crates/verus-async/temporal/cancellation.rs).
+- D. [Loopback measurements](io.md) retain broadcast as default because
+  the two-CPU paired p50 regressed. The optional direct registration
+  passed two strict Miri tests, four readiness Loom tests and the
+  executable and temporal checks. The third [native run](soak.md) passed
+  two hours. [CI on 55fd6d8d](https://github.com/mkusaka/ritsu/actions/runs/51978411007)
+  passed eight jobs including the physical retirement count.

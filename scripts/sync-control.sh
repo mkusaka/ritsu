@@ -141,3 +141,14 @@ if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected a retirement report ignoring outstanding flights'
+
+mkdir -p "$tmp/src/io"
+cp crates/ritsu/proofs/edge.rs "$tmp/proofs/"
+sed 's/if \*key==id=>slot.take()/if *key>=id=>slot.take()/' crates/ritsu/src/io/edge_steps.rs >"$tmp/src/io/edge_steps.rs"
+if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final($r)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected stale reactor cancellation removing a successor'

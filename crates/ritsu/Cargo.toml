@@ -15,6 +15,7 @@ harness = false
 
 [features]
 compact = []
+inline-readiness = []
 uring = ["dep:io-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

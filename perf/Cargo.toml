@@ -25,3 +25,4 @@ piper = "0.2"
 
 [features]
 native-files = ["ritsu/uring"]
+inline-readiness = ["ritsu/inline-readiness"]

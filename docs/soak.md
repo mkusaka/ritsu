@@ -164,3 +164,14 @@ and ended at seven, with a sampled peak of eight. RSS rose from 2,564
 to 2,976 KiB. The 8,557 post-warmup samples gave a fitted slope of
 +6.60 KiB/hour. The endpoint includes teardown and can exceed the
 periodic peak. This run predates the asynchronous recovery monitor.
+
+### Recovery revision with ticket stealing
+
+[Native run on f6c6434f](https://github.com/mkusaka/ritsu/actions/runs/51964389284/job/160664676514)
+passed the validator at 7,200,002 ms. It ran 2,198,702 rounds,
+35,179,232 jobs, 17,589,616 aborts, 52,768,848 file operations and
+17,288,403 file cancellations. Open descriptors were seven before
+and after, with a sampled peak of eight. RSS endpoints were 2,584
+and 2,972 KiB. The post-warmup fit over 8,553 samples was +0.75
+KiB/hour. Ordinary cancellation does not imply fatal owner loss.
+The finite run cannot rule out leaks or cover later revisions.

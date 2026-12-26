@@ -92,3 +92,5 @@ fi
 echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/parker.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/retirement.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"

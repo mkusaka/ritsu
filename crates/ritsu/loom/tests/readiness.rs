@@ -84,3 +84,27 @@ fn failure_before_or_after_listener_install_is_observable() {
         }
     });
 }
+
+include!("../../src/io/edge_steps.rs");
+edge_steps!(items);
+#[test]
+fn old_cancellation_cannot_detach_reused_slot() {
+    loom::model(|| {
+        let mut high = 0;
+        let mut slot = None;
+        let first = enroll(&mut high, &mut slot).unwrap();
+        assert_eq!(exchange(&mut slot, first, 10), Ok(None));
+        let state = Arc::new(Mutex::new(slot));
+        let cancel = state.clone();
+        let old = thread::spawn(move || detach_edge(&mut cancel.lock().unwrap(), first));
+        let delivered = detach_edge(&mut state.lock().unwrap(), first);
+        let id = enroll(&mut high, &mut state.lock().unwrap()).unwrap();
+        assert_eq!(exchange(&mut state.lock().unwrap(), id, 20), Ok(None));
+        let dropped = old.join().unwrap();
+        assert!(matches!(
+            (dropped, delivered),
+            (Some(10), None) | (None, Some(10))
+        ));
+        assert_eq!(detach_edge(&mut state.lock().unwrap(), high), Some(20));
+    });
+}

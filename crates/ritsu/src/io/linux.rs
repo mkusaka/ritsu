@@ -1,5 +1,11 @@
 //! Edge-triggered Linux readiness. The table never owns a user descriptor.
-use crate::primitives::Event;
+#[cfg(not(feature = "inline-readiness"))]
+use crate::primitives::Event as Edge;
+#[cfg(feature = "inline-readiness")]
+#[path = "edge.rs"]
+mod edge;
+#[cfg(feature = "inline-readiness")]
+use edge::Edge;
 use rustix::{
     buffer::spare_capacity,
     event::{
@@ -27,8 +33,8 @@ readiness_steps!(rust_items);
 
 #[derive(Default)]
 struct Interest {
-    readers: Event,
-    writers: Event,
+    readers: Edge,
+    writers: Edge,
 }
 
 #[derive(Default)]
@@ -165,7 +171,7 @@ impl<T: AsFd> Async<T> {
     }
     async fn perform<R>(
         &self,
-        source: &Event,
+        source: &Edge,
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> io::Result<R> {
         crate::coop::checkpoint().await;
