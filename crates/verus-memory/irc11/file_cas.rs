@@ -25,12 +25,14 @@ fn attempt(a:&PAtomicWeakU8,mut candidate:u8,action:Action,
     requires a.loc()==old(p).loc(),frontier(*old(p),base,last,current),
     ensures a.loc()==final(p).loc(),
         match out {
-            Ok(false)=>target(candidate,action).is_none() && *final(p)==*old(p),
+            Ok(false)=>target(candidate,action).is_none() && *final(p)==*old(p) && final(v)@==old(v)@,
             Err(actual)=>actual!=candidate && *final(p)==*old(p) && target(candidate,action).is_some(),
             Ok(true)=>{
                 let next=target(current,action);
                 &&& candidate==current && next.is_some() && current<next.unwrap()<=4
                 &&& frontier(*final(p),base,last+1,next.unwrap())
+                &&& final(p).get_timestamp(final(v)@).is_some()
+                &&& final(p).get_timestamp(final(v)@).unwrap()>=last+1
                 &&& final(v)@.contains(old(p).hist().get(last).unwrap().1)
                 &&& final(p).hist().get(last+1).unwrap().1.contains(old(v)@)
             },
@@ -79,6 +81,8 @@ fn admit<T>(a:&PAtomicWeakU8,buffer:(Vec<u8>,T),write:bool,
             Err(retained)=>retained==buffer && *final(p)==*old(p),
             Ok(path)=> {
                 &&& frontier(*final(p),base,base+1,if current==0 {1u8} else {2u8})
+                &&& final(p).get_timestamp(final(v)@).is_some()
+                &&& final(p).get_timestamp(final(v)@).unwrap()>=base+1
                 &&& match path {
                     Transfer::Cancelled(b)=>current==2 && b==buffer && *final(p)==*old(p),
                     Transfer::Empty(b)=>current==0 && b==buffer && b.0.len()==0,

@@ -582,3 +582,17 @@ lemma uses the actual failed observation relation to show that the
 only possible conflicting phase is cancellation. The pinned wrapper
 does not provide this relation on its returned byte. Neither the
 scheduler's handoff nor OS effects follow from this check.
+
+[Reply publication](../crates/verus-memory/irc11/file_reply.rs)
+extends this cut to a backend that has returned a terminal result.
+The driver observes its installed phase, publishes the finish with
+AcqRel and routes the checked pair to the observer or disposer.
+A typed allocation witness travels with the bytes and is reclaimed
+exactly once in the client, including on a retry. The witness models
+the owner, not the kernel address or the allocator inside Vec.
+
+The proof retains an unpublished result for the wrapper's conservative
+failure branch. Rust expects a successful terminal CAS. The separate
+no_terminal_miss lemma rules out a conflicting byte under the actual
+strong-CAS observation relation and exclusive terminal authority.
+This gap still matters for an unconditional refinement claim.

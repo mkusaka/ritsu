@@ -84,7 +84,7 @@ macro_rules! owned {
                     Transfer::Write(b) => $s && $w && b == $b && b.0@.len() > 0,
                 },
             $route
-            fn checked_buffer<T, E>($v: (Vec<u8>,T), $r: Result<usize,E>, $e: E)
+            pub fn checked_buffer<T, E>($v: (Vec<u8>,T), $r: Result<usize,E>, $e: E)
                 -> (out: ((Vec<u8>,T),Result<usize,E>))
                 ensures
                     out.0 == $v,
@@ -99,9 +99,29 @@ macro_rules! owned {
 }
 buffer_steps!(owned);
 
-mod channel {
+pub mod channel {
     include!("../../verus-memory/proofs/publication.rs");
     verus! {
+        // A live receiver or the disposer acquires exactly one value.
+        pub fn assign<T>(value:T,before:bool,after:bool)->(out:Result<T,T>)
+            ensures out==if before || after {Err(value)} else {Ok(value)},
+        {
+            let mut slot=Slot::Empty;
+            if before {let _=close(&mut slot);}
+            if let Err(rejected)=publish(&mut slot,value) {
+                let duplicate=take(&mut slot); assert(duplicate.is_err());
+                return Err(rejected);
+            }
+            if after {
+                let Slot::Full(abandoned)=close(&mut slot) else {return unreached();};
+                let duplicate=take(&mut slot); assert(duplicate.is_err());
+                return Err(abandoned);
+            }
+            let delivered=take(&mut slot).unwrap();
+            let duplicate=take(&mut slot); assert(duplicate.is_err());
+            Ok(delivered)
+        }
+
         // Closing before send rejects publication. Closing after send
         // discards the payload. A live receiver can take exactly once.
         pub fn deliver<T>(value: T, before: bool, after: bool) -> (out: Option<T>)

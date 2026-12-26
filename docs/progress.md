@@ -1142,3 +1142,17 @@ Loom cases and the real worker race under strict Miri passed.
   keep actual failed observations as a separate premise. Loom now
   exercises coherent backup and scan snapshots. This fixes the
   unused macro failure in the models job on fae7c610.
+
+## 2026-12-26 — Ordered notifications, close and reply ownership
+
+- A verifies source order and conditional fair service for listener
+  and channel batches, including the individual observer identities.
+- B connects the packed FIFO to two concurrent closers and checks
+  mask observations across reservations. The earlier checkout control
+  hit the solver limit on fae7c610. The smaller claim_published check
+  in 84cce13b rejects the mutation directly.
+- C relates priority scans to victim selection and a decreasing pass
+  rank. The theorem assumes opportunities for service.
+- D verified 57 weak-memory checks through file reply publication and
+  a unique owner witness. The lost-reply control fails at the terminal
+  frontier. OS ownership and actual failed-CAS observations remain open.
