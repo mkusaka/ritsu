@@ -126,6 +126,26 @@ echo "Rejected consuming a terminal data CQE without retiring the slot."
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/drain.rs"
+# Preserve sibling includes and replace only the writer input or commit.
+sed -e '/include!("writer_physical.rs")/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
+    "$root/temporal/drain.rs" >"$tmp/physical_drain.rs"
+cp "$root/temporal/role_progress.rs" "$tmp/"
+writer_control() {
+    local name=$1 change=$2 expected=$3
+    sed "$change" "$root/temporal/writer_physical.rs" >"$tmp/writer_physical.rs"
+    if "$verus" "${tla_args[@]}" "$tmp/physical_drain.rs" --verify-root --verify-function "$name" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected a broken writer $name transition."
+}
+writer_control drain_descent 's/responsible(s)==Task::Done ||/t.last==Operation::Other || responsible(s)==Task::Done ||/' \
+    'scheduled()(s,t) && outstanding(s)>0'
+writer_control reserve_cut 's/m.writer=reserve(.*);/m.writer=None;/' \
+    'drain_step()(s,DrainState{lock:*final(m),last:Operation::Reserve'
+
 "$verus" "${tla_args[@]}" "$root/temporal/transfer.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/ownership.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/listener.rs"

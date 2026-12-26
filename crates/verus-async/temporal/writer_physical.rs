@@ -221,3 +221,135 @@ proof fn physical_exclusivity<T,W>(model:TempPred<DrainState<T,W>>)
     leads_to_stable(model,step,live,done);
 }
 }
+
+// Replay an individual serialized cut. The history label is built from
+// the actual argument and the returned right, never supplied by a caller.
+verus! {
+fn release_cut<T,W>(m:&mut Turnstile<T,W>,reader:Tracked<Reader<T>>,Ghost(s):Ghost<DrainState<T,W>>)
+    ->(debt:Tracked<Reader<T>>)
+    requires draining(s),s.lock==*old(m),old(m).issued(reader@,true),
+    ensures final(m).issued(debt@,false),debt@.key()==reader@.key(),
+        drain_step()(s,DrainState{lock:*final(m),last:Operation::Release(reader@.key()),..s}),
+{
+    proof {reader.borrow().agree(m.readers.borrow());}
+    m.release(reader)
+}
+
+fn report_cut<T,W>(m:&mut Turnstile<T,W>,debt:Tracked<Reader<T>>,Ghost(s):Ghost<DrainState<T,W>>)
+    ->(wake:Option<W>)
+    requires draining(s),s.lock==*old(m),old(m).issued(debt@,false),
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Report(debt@.key(),wake),callback:wake,..s}),
+{
+    proof {
+        debt.borrow().agree(m.readers.borrow());
+        assert(m.readers@@.dom().contains(debt@.key()));
+        assert(m.readers@@.dom().len()>0);
+    }
+    m.finish(debt)
+}
+
+fn initial_cut<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>)->(ready:bool)
+    requires draining(s),s.lock==*old(m),s.stage==Stage::Probe,
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Probe,
+        stage:if ready {Stage::Reserved}else{Stage::Waiting},..s}),
+{
+    let ready=m.first_probe();
+    assert(ready==(m.refs==1));
+    ready
+}
+
+fn recheck_cut<T,W>(m:&mut Turnstile<T,W>,next:W,Ghost(s):Ghost<DrainState<T,W>>)
+    ->(out:(bool,Option<W>))
+    requires draining(s),s.lock==*old(m),s.stage==Stage::Waiting,
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Poll(next,out.1),
+        stage:if out.0 {Stage::Ready}else{Stage::Waiting},..s}),
+        out.0==old(m).readers@@.is_empty(), final(m).slot==old(m).slot,
+{
+    let result=wait_writer(m.refs,&mut m.observer,next);
+    assert(result.0==m.readers@@.is_empty());
+    result
+}
+
+fn reserve_cut<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>)
+    requires draining(s),s.lock==*old(m),s.stage==Stage::Ready,
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Reserve,stage:Stage::Reserved,..s}),
+        final(m).writer==old(m).slot,final(m).writer.is_some(),final(m).slot.is_none(),
+{
+    m.writer=reserve(&mut m.slot,m.refs);
+}
+
+proof fn callback_cut<T,W>(s:DrainState<T,W>,wake:W)
+    requires draining(s),s.callback==Some(wake),
+    ensures drain_step()(s,DrainState{last:Operation::Wake(wake),callback:None,..s}),
+{}
+}
+
+verus! {
+spec fn after_admission<T,W>(m:Turnstile<T,W>)->DrainState<T,W> {
+    DrainState{lock:m,stage:Stage::Probe,last:Operation::Other,callback:None}
+}
+
+fn selected_writer<T,W>(m:&mut Turnstile<T,W>,ticket:u128,wake:u128)->(out:u128)
+    requires old(m).inv(),old(m).gate.calls().contains_pair(ticket,Turn::Write),
+        !old(m).gate.queue().contains_key(ticket),
+    ensures draining(after_admission(*final(m))),out==wake,
+        final(m).data==old(m).data,final(m).readers==old(m).readers,
+{
+    m.accept_writer(ticket,wake)
+}
+
+// Calls arriving at the held gate may queue, refresh, cancel or probe.
+// They cannot change the observer, the callback or the protected payload.
+fn gate_interference<T,W>(m:&mut Turnstile<T,W>,Ghost(s):Ghost<DrainState<T,W>>,
+    request:Result<Turn,u128>,wake:u128,probe:Option<Turn>,cancel:Option<u128>)
+    requires draining(s),s.lock==*old(m),
+    ensures drain_step()(s,DrainState{lock:*final(m),last:Operation::Other,..s}),
+{
+    if let Some(id)=cancel {
+        m.cancel_gate(id);
+    } else if let Some(turn)=probe {
+        let ok=m.try_gate(turn);
+        assert(!ok);
+    } else {
+        m.poll_gate(request,wake);
+    }
+}
+
+// The pending writer wakes independently before the detached observer
+// returns. An unrelated gate admission attempt occurs between Drain::poll
+// and reservation. Reclaim the selected observer once outside that gap.
+fn delayed_settlement<T,W>(m:&mut Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,wake:W)
+    ->(out:W)
+    requires draining(after_admission(*old(m))),old(m).refs==2,old(m).issued(reader@,true),
+    ensures out==wake,final(m).writer==old(m).slot,final(m).refs==1,
+        final(m).readers@@.is_empty(),final(m).observer.is_none(),final(m).inv(),
+{
+    let (ptr,Tracked(ownership))=PPtr::new(wake);
+    let ghost initial=after_admission(*m);
+    let fast=initial_cut(m,Ghost(initial));
+    assert(!fast);
+    let ghost probe=DrainState{lock:*m,last:Operation::Probe,stage:Stage::Waiting,..initial};
+    let (early,old)=recheck_cut(m,ptr,Ghost(probe));
+    assert(!early && old.is_none());
+    let ghost queued=DrainState{lock:*m,last:Operation::Poll(ptr,None),..probe};
+    let debt=release_cut(m,reader,Ghost(queued));
+    let ghost released=DrainState{lock:*m,last:Operation::Release(reader@.key()),..queued};
+    let detached=report_cut(m,debt,Ghost(released)).unwrap();
+    assert(detached==ptr);
+    let ghost reported=DrainState{lock:*m,last:Operation::Report(debt@.key(),Some(ptr)),
+        callback:Some(ptr),..released};
+    let (ready,unused)=recheck_cut(m,ptr,Ghost(reported));
+    assert(ready && unused==Some(ptr));
+    let ghost passed=DrainState{lock:*m,last:Operation::Poll(ptr,Some(ptr)),stage:Stage::Ready,..reported};
+    gate_interference(m,Ghost(passed),Ok(Turn::Read),0,Some(Turn::Read),None);
+    let ghost held=DrainState{lock:*m,last:Operation::Other,..passed};
+    reserve_cut(m,Ghost(held));
+    let ghost reserved=DrainState{lock:*m,last:Operation::Reserve,stage:Stage::Reserved,..held};
+    let retired=detached.into_inner(Tracked(ownership));
+    proof {
+        callback_cut(reserved,ptr);
+        assert(writer_settled()(DrainState{last:Operation::Wake(ptr),callback:None,..reserved}));
+    }
+    retired
+}
+}

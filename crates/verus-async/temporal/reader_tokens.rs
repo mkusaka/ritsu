@@ -85,6 +85,7 @@ impl<T,W> Turnstile<T,W> {
         requires old(self).inv(),old(self).issued(handle,true),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,false),out@.key()==handle.key(),
             event(old(self).progress(),final(self).progress(),Input::ReleaseSnapshot),
+            final(self).readers@@==old(self).readers@@.insert(handle.key(),(false,handle.value().1)),
             final(self).writer==old(self).writer,
             final(self).data==old(self).data,
             out@.value().1==handle.value().1,final(self).readers@.id()==old(self).readers@.id(),
@@ -146,6 +147,8 @@ impl<T,W> Turnstile<T,W> {
     fn poll_gate(&mut self,request:Result<Turn,u128>,wake:u128)
         requires old(self).inv(),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
+            final(self).observer==old(self).observer,final(self).writer==old(self).writer,
+            final(self).data==old(self).data,
             old(self).gate.owner().is_some() ==> final(self).gate.owner()==old(self).gate.owner(),
             final(self).progress()==old(self).progress(),
     {
@@ -155,6 +158,8 @@ impl<T,W> Turnstile<T,W> {
     fn cancel_gate(&mut self,id:u128)
         requires old(self).inv(),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
+            final(self).observer==old(self).observer,final(self).writer==old(self).writer,
+            final(self).data==old(self).data,
             final(self).gate.owner()==old(self).gate.owner(),final(self).progress()==old(self).progress(),
     {
         self.gate.cancel(id);
@@ -163,6 +168,8 @@ impl<T,W> Turnstile<T,W> {
     fn try_gate(&mut self,turn:Turn)->(out:bool)
         requires old(self).inv(),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
+            final(self).observer==old(self).observer,final(self).writer==old(self).writer,
+            final(self).data==old(self).data,
             final(self).progress()==old(self).progress(),
             if out {final(self).gate.owner()==Some(turn) && old(self).gate.owner().is_none()}
                 else {final(self).gate.owner()==old(self).gate.owner()},
@@ -227,6 +234,7 @@ impl<T,W> Turnstile<T,W> {
             old(self).writer.is_none(),old(self).observer.is_none(),!old(self).returns@@.contains_key(()),
         ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
             event(Writer::Gate(Wait::Observed),final(self).progress(),Input::Probe),
+            final(self).observer==old(self).observer,
             final(self).refs==old(self).refs,
             final(self).data==old(self).data,
             writer_service()(Writer::Gate(Wait::Observed),final(self).progress()),

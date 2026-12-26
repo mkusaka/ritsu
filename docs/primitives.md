@@ -2660,3 +2660,20 @@ settlement, drain polling and reservation after a successful poll. A reader
 or a callback that never returns is outside this claim. The implementation
 of standard Arc, the external scheduler and the mapping of mutex scopes
 to individual replay frames remain assumptions.
+
+The [writer history](../crates/verus-async/temporal/writer_physical.rs)
+now checks each of those steps after a selected writer takes the gate.
+It counts live references, delayed reports, the observer already taken
+by the final reader and the writer's own remaining actions. Independently
+fair service of each outstanding role suffices. A different reader's
+departure may change the responsible reader only when the work decreases.
+Queuing, cancellation or a failed try-lock at the gate cannot discharge
+another reader's obligation.
+
+For an acquisition that stays interested, the history eventually records
+exclusive access and a settled callback. The recorded reservation is a
+snapshot of that acquisition. Later uses of the lock are outside the
+history. A checked execution keeps the detached observer live through an
+independent repoll and a failed reader probe before reservation. Two
+negative controls reject counting unrelated operations as service and
+skipping the reservation after the final repoll.
