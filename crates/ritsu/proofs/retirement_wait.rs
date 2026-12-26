@@ -1,4 +1,4 @@
-include!("listener.rs");
+include!("inline_event.rs");
 include!("../src/report_steps.rs");
 macro_rules! checked_report {
     (fn pending_report<T>($n:ident:usize,$t:ident:T)->Option<T> $body:block) => {
@@ -12,41 +12,101 @@ macro_rules! checked_report {
 report_steps!(checked_report);
 
 verus! {
-// Start with a nonterminal snapshot. The sole terminal write occurs
-// before enrollment, before recheck, before poll, or after first poll.
-// Delayed detachment of an already visible zero is harmless.
-fn retirement_wait<W>(cut:u8,waker:W)->(out:W)
-    requires cut<=3,
-    ensures out==waker,
+// A pending monitor does not own the failed batch. Its registration
+// remains independent of any earlier or later monitor's cancellation.
+fn enroll_monitor<W>(head:&mut Head<Option<W>>,q:&mut Tail<Option<W>>,next:&mut u128)
+    ->(ticket:u128)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),
+        fresh(members(*old(head),old(q)@),*old(next)),*old(next)<u128::MAX,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        ticket==*old(next),*final(next)==ticket+1,
+        fresh(members(*final(head),final(q)@),*final(next)),
+        members(*final(head),final(q)@)==members(*old(head),old(q)@).insert(ticket,None),
+        members(*final(head),final(q)@).dom().filter(|j:u128|j<ticket)==members(*old(head),old(q)@).dom(),
 {
-    let mut q=BTreeMap::<u128,Option<W>>::new();
+    let key=subscribe_event(head,q,next,None);
+    assert(members(*head,q@).dom().filter(|j:u128|j<key) =~= members(*old(head),old(q)@).dom());
+    key
+}
+
+fn independent_drop<W>(head:&mut Head<W>,q:&mut Tail<W>,other:u128,target:u128)
+    ->(removed:Option<W>)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),other!=target,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        members(*final(head),final(q)@)==members(*old(head),old(q)@).remove(other),
+        members(*old(head),old(q)@).contains_key(target) ==> {
+            &&& members(*final(head),final(q)@).contains_key(target)
+            &&& members(*final(head),final(q)@)[target]==members(*old(head),old(q)@)[target]
+        },
+        members(*final(head),final(q)@).dom().filter(|j:u128|j<target)
+            ==members(*old(head),old(q)@).dom().filter(|j:u128|j<target).remove(other),
+        removed.is_some() ==> removed.unwrap()==members(*old(head),old(q)@)[other],
+        removed.is_some()==members(*old(head),old(q)@).contains_key(other),
+{
+    let result=cancel_event(head,q,other);
+    assert(members(*head,q@).dom().filter(|j:u128|j<target)
+        =~= members(*old(head),old(q)@).dom().filter(|j:u128|j<target).remove(other));
+    result
+}
+
+// A zero before enrollment or recheck avoids waiting. A terminal detach
+// after recheck either precedes the poll or owns its waker. A second
+// waiter cancels before or after detach. Reclaim both observers once.
+fn retirement_wait<T>(cut:u8,late:bool,first:T,second:T)->(out:(T,T))
+    requires cut<=3,
+    ensures out==(first,second),
+{
+    let (discard,Tracked(p))=PPtr::new(first);
+    let (waker,Tracked(r))=PPtr::new(second);
+    let mut head=None;
+    let mut q=BTreeMap::<u128,Option<PPtr<T>>>::new();
     let mut next=0u128;
-    assert(fresh(q@,next));
-    let mut ticket=book(&mut q,&mut next,None);
-    if cut==1 {let _=detach(&mut q);}
-    match pending_report(if cut<=1{0usize}else{1usize},ticket) {
+    assert(fresh(members(head,q@),next));
+    let mut other=enroll_monitor(&mut head,&mut q,&mut next);
+    let update=refresh_event(&mut head,&mut q,&mut other,Some(discard));
+    assert(update.is_ok());
+    let mut ticket=enroll_monitor(&mut head,&mut q,&mut next);
+    let mut prior=None;
+    if !late {
+        prior=independent_drop(&mut head,&mut q,other,ticket).unwrap();
+    }
+    let mut batch=(None,BTreeMap::<u128,Option<PPtr<T>>>::new());
+    if cut==1 {batch=detach_event(&mut head,&mut q);}
+    let observer=match pending_report(if cut<=1{0usize}else{1usize},ticket) {
         None=>{
             assert(cut<=1);
-            assert(fresh(q@,next));
-            let _=cancel(&mut q,ticket,next);
-            assert(q@ =~= Map::<u128,Option<W>>::empty());
+            let _=cancel_event(&mut head,&mut q,ticket);
             waker
         },
         Some(id)=>{
             assert(cut>1 && id==ticket);
-            if cut==2 {let _=detach(&mut q);}
-            let result=poll_listener(&mut q,&mut ticket,Some(waker));
+            if cut==2 {batch=detach_event(&mut head,&mut q);}
+            let result=refresh_event(&mut head,&mut q,&mut ticket,Some(waker));
             if cut==2 {
                 assert(result.is_err());
                 match result { Err(w)=>w.unwrap(),Ok(w)=>{assert(false);w.unwrap()} }
             }else{
                 assert(result.is_ok());
-                let mut batch=detach(&mut q);
-                let (_,held)=extract(&mut batch).unwrap();
-                held.unwrap()
+                batch=detach_event(&mut head,&mut q);
+                // The detached map owns the exact registered observer.
+                let (mut h,mut t)=batch;
+                let held=cancel_event(&mut h,&mut t,id).unwrap().unwrap();
+                batch=(h,t);
+                held
             }
         }
+    };
+    if late {
+        let live=independent_drop(&mut head,&mut q,other,ticket);
+        if cut==0 {
+            prior=live.unwrap();
+        } else {
+            assert(live.is_none());
+            let (mut h,mut t)=batch;
+            prior=cancel_event(&mut h,&mut t,other).unwrap();
+        }
     }
+    (prior.unwrap().into_inner(Tracked(p)),observer.into_inner(Tracked(r)))
 }
 }
 

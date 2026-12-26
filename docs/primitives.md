@@ -18,7 +18,7 @@ operations listed here. It does not implement every adapter extension.
 
 Event broadcasts detach the inline listener and the overflow map under the mutex.
 A subscription created during callback execution belongs to the next batch.
-CancellationToken combines the event with a sticky atomic flag. It subscribes
+CancellationToken combines a map-only queue with a sticky atomic flag. It subscribes
 before rechecking the flag, covering cancellation between the initial check
 and the subscription. Mailbox readers and writers similarly recheck their
 condition after subscribing.
@@ -252,9 +252,20 @@ checks the two-lock registration race for both notification and closure.
 The [runtime tests](../crates/ritsu/tests/versioned.rs) exercise cancellation,
 callback reentry, concurrent publication and final publisher drop. The
 sync mutation check rejects publication of the maximum revision without
-closure. The observer map and revision state still require a joint
-unbounded concurrency refinement. Scheduling, Arc counts and callback
-completion remain trusted. No independent throughput comparison yet.
+closure.
+
+The [temporal client](../crates/verus-async/temporal/version_progress.rs)
+uses production revision updates and inline queue operations to project
+the first check, enrollment, recheck, poll, detach and cancellation.
+Publication or closure leaves a durable reason to complete. A delayed
+earlier broadcast can detach between checks or before installing a waker.
+After publication, a rank of at most four effective turns reaches completion
+even under repeated updates. This assumes a non-cancelled call after
+budget admission, fair detachment when asleep and fair consumer turns
+otherwise. Cancellation is a separate safety case preserving the cursor.
+Mapping Rust async suspension points and real callback delivery into these
+steps, scheduler fairness, Arc and lock semantics remain trusted.
+The group comparison below measures immediate polling against Tokio watch.
 
 ## Channel retry coverage
 
@@ -364,7 +375,11 @@ store one entry in the queue itself. A registration takes this slot only
 if the tree is empty too. This matters when an earlier cancellation left a
 hole before older subscriptions. Detach moves both parts out under the
 lock. The protected driver visits each observer with separate panic
-isolation even when the head callback fails.
+isolation even when the head callback fails. Event-backed consumers include
+VersionedEvent, Phaser, mailboxes, fanout and priority channels, retirement
+listeners and I/O overflow listeners. Semaphore, Notify, Mutex, cancellation,
+manual reset, barriers, condition variables, channel retry queues and the
+buffer pool continue to use the map-only ticket queue.
 
 [Verus](../crates/ritsu/proofs/inline_event.rs) projects the two physical
 parts to one map, proves the head precedes every overflow key and checks
@@ -1516,3 +1531,38 @@ lock benchmark used 1,394.700 → 1,336.475 ms of process CPU. Mutex p99
 improved from 62.089 to 52.254 µs while RwLock p99 increased from 63.621
 to 65.243 µs. Keep probing off by default, particularly for single-CPU
 or infrequently woken drivers.
+
+## Failure retirement listeners
+
+A monitor owns an Event registration and never owns the ring's pending
+payload. The [retirement client](../crates/ritsu/proofs/retirement_wait.rs)
+checks the terminal report cuts before enrollment, before the second
+snapshot, before polling and after arming. A second monitor independently
+withdraws before or after detachment. Both observers return through
+separate linear permissions. The [Loom race](../crates/ritsu/loom/tests/wait_map.rs)
+checks that cancellation cannot consume the surviving terminal notification.
+
+The [delivery theorem](../crates/verus-async/temporal/retirement.rs)
+ranks a pending monitor by physical slots plus earlier registrations
+plus four effective turns for publication, detachment, target callback
+and repoll. Cancelling a peer cannot increase this bound. Detaching
+before poll leaves a ready ticket, including when no callback was stored.
+This is a conditional progress result. Each remaining slot needs a safe
+retirement witness, the status update and detach must run, callbacks
+must finish or unwind, and the consumer must be polled. The standard
+ordered iterator, lock scheduling and lazy event publication remain
+trusted. The rank gives no wall-clock limit for a stalled kernel.
+
+## Linux failure notification
+
+The [failure proof](../crates/verus-async/temporal/driver.rs) projects
+terminal detach and repoll through the inline Event head and overflow
+tree. A registration after the terminal broadcast is removed by the
+error recheck. With `inline-readiness`, the reactor first takes the
+descriptor slot, then visits the overflow batch before dispatching the
+held observer. A separate rank counts every overflow entry ahead of that
+held observer. The [mixed test](../crates/ritsu/loom/tests/wait_map.rs)
+races an independent cancellation with these detachments and reuses
+the descriptor generation. Eventual failure observation assumes fair
+callback traversal and repoll. No guarantee follows for successful I/O
+that never becomes ready.

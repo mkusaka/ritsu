@@ -77,7 +77,7 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
     for close in [false, true] {
         loom::model(move || {
             let state = Arc::new(Mutex::new((0, false)));
-            let map = Arc::new(Mutex::new(BTreeMap::new()));
+            let map = Arc::new(Mutex::new((None, BTreeMap::new())));
             let mut seen = 0;
             assert_eq!(observe(0, false, &mut seen), None);
             let shared = state.clone();
@@ -92,23 +92,38 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
                     *guard = (revision, sealed);
                 }
                 drop(guard);
-                let mut batch = detach(&mut queue.lock().unwrap());
-                extract(&mut batch)
+                let mut guard = queue.lock().unwrap();
+                let (h, t) = &mut *guard;
+                let (mut first, mut rest) = detach_event(h, t);
+                drop(guard);
+                select_event(&mut first, &mut rest)
             });
             let mut next = 0;
-            let ticket = book(&mut map.lock().unwrap(), &mut next, 42);
+            let mut ticket = {
+                let mut guard = map.lock().unwrap();
+                let (h, t) = &mut *guard;
+                subscribe_event(h, t, &mut next, None)
+            };
+            let original = ticket;
             let mut result = {
                 let guard = state.lock().unwrap();
                 observe(guard.0, guard.1, &mut seen)
             };
+            let pending = result.is_none() && {
+                let mut guard = map.lock().unwrap();
+                let (h, t) = &mut *guard;
+                refresh_event(h, t, &mut ticket, Some(42)).is_ok()
+            };
             let wake = publisher.join().unwrap();
             if result.is_none() {
-                assert_eq!(wake, Some((ticket, 42)));
+                assert_eq!(wake, Some((original, pending.then_some(42))));
                 let guard = state.lock().unwrap();
                 result = observe(guard.0, guard.1, &mut seen);
             }
             assert_eq!(result, Some(if close { None } else { Some(1) }));
-            let remaining = withdraw(&mut map.lock().unwrap(), ticket);
+            let mut guard = map.lock().unwrap();
+            let (h, t) = &mut *guard;
+            let remaining = cancel_event(h, t, ticket);
             assert_ne!(wake.is_some(), remaining.is_some());
         });
     }
@@ -264,5 +279,129 @@ fn inline_refresh_racing_detach_preserves_the_new_registration() {
         let (h, t) = &mut *lock;
         assert_eq!(cancel_event(h, t, id), None);
         assert_eq!(select_event(h, t), Some((1, 3)));
+    });
+}
+
+include!("../../src/report_steps.rs");
+report_steps!(run);
+count_steps!(run);
+partition_steps!(run);
+
+#[test]
+fn retirement_peer_cancellation_cannot_steal_terminal_notification() {
+    loom::model(|| {
+        let status = Arc::new(Mutex::new(outstanding(&[Some(())])));
+        let mut head = None;
+        let mut tail = BTreeMap::new();
+        let mut next = 0;
+        let peer = subscribe_event(&mut head, &mut tail, &mut next, Some(1));
+        let queue = Arc::new(Mutex::new((head, tail)));
+        let registry = queue.clone();
+        let terminal = status.clone();
+        let owner = thread::spawn(move || {
+            *terminal.lock().unwrap() = outstanding(&[None::<()>]);
+            let mut guard = registry.lock().unwrap();
+            let (h, t) = &mut *guard;
+            let (mut first, mut rest) = detach_event(h, t);
+            drop(guard);
+            let mut batch = BTreeMap::new();
+            while let Some((id, w)) = select_event(&mut first, &mut rest) {
+                assert!(batch.insert(id, w).is_none());
+            }
+            batch
+        });
+        let mut ticket = {
+            let mut guard = queue.lock().unwrap();
+            let (h, t) = &mut *guard;
+            subscribe_event(h, t, &mut next, None)
+        };
+        let original = ticket;
+        let wait = pending_report(*status.lock().unwrap(), ticket).is_some();
+        let cancelled = {
+            let mut guard = queue.lock().unwrap();
+            let (h, t) = &mut *guard;
+            cancel_event(h, t, peer)
+        };
+        let pending = wait && {
+            let mut guard = queue.lock().unwrap();
+            let (h, t) = &mut *guard;
+            refresh_event(h, t, &mut ticket, Some(2)).is_ok()
+        };
+        let mut batch = owner.join().unwrap();
+        assert!(matches!(
+            (cancelled, batch.remove(&peer)),
+            (Some(Some(1)), None) | (None, Some(Some(1)))
+        ));
+        let mut guard = queue.lock().unwrap();
+        let (h, t) = &mut *guard;
+        let selected = batch.remove(&original);
+        if wait {
+            assert_eq!(selected, Some(pending.then_some(2)));
+            if pending {
+                assert!(refresh_event(h, t, &mut ticket, Some(3)).is_err());
+            }
+            assert!(!listening(ticket));
+        }
+        let withdrawn = cancel_event(h, t, ticket);
+        assert_ne!(selected.is_some(), withdrawn.is_some());
+        assert!(batch.is_empty() && h.is_none() && t.is_empty());
+        assert_eq!(partition(1, 1, *status.lock().unwrap(), 0), Some((0, 1, 0)));
+    });
+}
+
+include!("../../src/io/edge_steps.rs");
+edge_steps!(run);
+
+#[test]
+fn inline_readiness_detaches_overflow_before_dispatching_direct_observer() {
+    loom::model(|| {
+        let mut high = 0;
+        let mut slot = None;
+        let direct = enroll(&mut high, &mut slot).unwrap();
+        assert_eq!(exchange(&mut slot, direct, 10), Ok(None));
+        assert_eq!(enroll(&mut high, &mut slot), None);
+        let mut head = None;
+        let mut tail = BTreeMap::new();
+        let mut next = 0;
+        let peer = subscribe_event(&mut head, &mut tail, &mut next, 20);
+        let survivor = subscribe_event(&mut head, &mut tail, &mut next, 30);
+        let overflow = Arc::new(Mutex::new((head, tail)));
+        let held = Arc::new(Mutex::new(slot));
+        let secondary = overflow.clone();
+        let primary = held.clone();
+        let terminal = thread::spawn(move || {
+            let last = detach_edge(&mut primary.lock().unwrap(), direct);
+            let mut guard = secondary.lock().unwrap();
+            let (h, t) = &mut *guard;
+            let (mut a, mut b) = detach_event(h, t);
+            drop(guard);
+            let mut wakes = Vec::new();
+            while let Some((_, w)) = select_event(&mut a, &mut b) {
+                wakes.push(w);
+            }
+            wakes.push(last.unwrap());
+            wakes
+        });
+        let removed = {
+            let mut guard = overflow.lock().unwrap();
+            let (h, t) = &mut *guard;
+            cancel_event(h, t, peer)
+        };
+        let wakes = terminal.join().unwrap();
+        assert_eq!(
+            wakes,
+            if removed.is_some() {
+                vec![30, 10]
+            } else {
+                vec![20, 30, 10]
+            }
+        );
+        let current = enroll(&mut high, &mut held.lock().unwrap()).unwrap();
+        assert_eq!(exchange(&mut held.lock().unwrap(), current, 40), Ok(None));
+        assert_eq!(detach_edge(&mut held.lock().unwrap(), direct), None);
+        assert_eq!(detach_edge(&mut held.lock().unwrap(), high), Some(40));
+        let mut guard = overflow.lock().unwrap();
+        let (h, t) = &mut *guard;
+        assert_eq!(cancel_event(h, t, survivor), None);
     });
 }
