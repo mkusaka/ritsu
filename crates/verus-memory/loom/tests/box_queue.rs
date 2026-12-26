@@ -6,6 +6,40 @@ mod queue {
     pub fn mask<T>(queue: &BoxQueue<T>) -> u8 {
         queue.0.free.load(Ordering::Acquire)
     }
+
+    #[test]
+    fn helper_seal_races_rollback_of_a_staged_pointer() {
+        use super::{thread, Arc};
+        loom::model(|| {
+            let q = Arc::new(BoxQueue::new());
+            q.try_push_local(Box::new(1)).unwrap();
+            q.try_push(Box::new(2)).unwrap();
+            let value = Box::new(3);
+            let address = std::ptr::from_ref(value.as_ref());
+
+            // Stop one producer just before publication and one closer
+            // between its FIFO and free-mask operations.
+            let index = q.0.reserve().unwrap();
+            q.0.cells[index].store(value);
+            assert!(q.0.fifo.close());
+            assert_eq!(mask(&q), 0b0111_1000);
+
+            let helper = q.clone();
+            let task = thread::spawn(move || helper.close());
+            assert_eq!(q.0.fifo.try_push(index as u8), Err(index as u8));
+            let returned = q.0.release(index);
+            assert_eq!(address, std::ptr::from_ref(returned.as_ref()));
+            assert!(!task.join().unwrap());
+
+            assert_eq!(mask(&q), 0b1111_1100);
+            assert!(q.0.reserve().is_none());
+            assert!(q.try_steal().is_none());
+            assert_eq!(q.try_pop(), Some(Box::new(1)));
+            assert_eq!(q.try_pop(), Some(Box::new(2)));
+            assert!(q.try_pop().is_none());
+            assert_eq!(mask(&q), 255);
+        });
+    }
 }
 use queue::BoxQueue;
 

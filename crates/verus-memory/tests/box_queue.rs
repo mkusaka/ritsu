@@ -334,3 +334,41 @@ fn returned_box_can_drop_after_the_same_cell_is_reused() {
     cycle::<0>();
     cycle::<1>();
 }
+
+#[test]
+fn sealed_fifo_recovers_each_allocation_in_publication_order() {
+    for len in 0..=BoxQueue::<u8>::CAPACITY {
+        let limit = 1usize << len;
+        for pins in 0..limit {
+            if cfg!(miri) && ![0, limit - 1, 0x55 & (limit - 1)].contains(&pins) {
+                continue;
+            }
+            let q = BoxQueue::new();
+            let mut addresses = Vec::new();
+            for i in 0..len {
+                // Equal values make identity the only way to detect a reorder.
+                let item = Box::new(5u8);
+                addresses.push(std::ptr::from_ref(item.as_ref()));
+                if pins & (1 << i) == 0 {
+                    q.try_push(item).unwrap();
+                } else {
+                    q.try_push_local(item).unwrap();
+                }
+            }
+
+            assert!(q.close());
+            assert!(!q.close());
+            assert!(q.try_steal_oldest().is_none());
+            assert!(q.try_steal().is_none());
+            for address in addresses {
+                let returned = q.try_pop().unwrap();
+                assert_eq!(address, std::ptr::from_ref(returned.as_ref()));
+            }
+            assert!(q.try_pop().is_none());
+            let final_item = Box::new(5u8);
+            let address = std::ptr::from_ref(final_item.as_ref());
+            let rejected = q.try_push(final_item).unwrap_err();
+            assert_eq!(address, std::ptr::from_ref(rejected.as_ref()));
+        }
+    }
+}

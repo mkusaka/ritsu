@@ -3109,3 +3109,29 @@ runs, then consumes the cell and verifies that it still contains null.
 Its reverse traversal makes no callbacks because every cell is empty.
 This checks the terminal physical projection. Native AtomicPtr event
 correspondence during concurrent operations remains separate.
+
+### B247. Reservation retry after a sealed credit return
+
+The losing producer must use the mask from the failed CAS. This is
+checkable directly with the shared refresh and selection expressions.
+The rollback client now checks that the loss grants no index, that the
+retry sees the exact physical mask, and that selection stops before an
+installation. The high bit is decisive even though all seven credits
+match the earlier snapshot.
+
+### B248. A helper racing physical rollback under Loom
+
+The production test enters the private transport to suspend a producer
+after storage and a closer after the FIFO seal. A second closer races
+the original producer's rollback. The test checks the returned box
+address, exact free mask, failed post-seal admission and FIFO delivery
+of both earlier entries. It uses the actual reserve, store, close and
+release methods without adding instrumentation to shipped code.
+
+### B249. Checking ordered drain by allocation identity
+
+The native test covers all 255 combinations of initial length and pin
+bits. Equal payloads force the check to distinguish allocation addresses.
+Repeated close, both thief policies, owner delivery and post-drain
+rejection are exercised together. Miri uses all-pinned, all-movable and
+alternating patterns at each length to limit interpreter cost.

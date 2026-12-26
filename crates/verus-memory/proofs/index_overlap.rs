@@ -534,8 +534,13 @@ fn seal_and_return<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         injective(after,now);
     }
     return_after_close(&q.mask,Tracked(&mut r.bits),id,Ghost(now),Ghost(prior));
-    let stale=rejected_reservation(&q.mask,Tracked(&mut r.bits),seen);
-    assert(stale.is_err());
+    let mut bits=seen;
+    let stale=rejected_reservation(&q.mask,Tracked(&mut r.bits),bits);
+    let answer=refresh_word!(bits,stale);
+    assert(answer.is_none());
+    assert(bits==r.bits.value());
+    let second=reserve_mask(bits);
+    assert(second.is_none());
     proof {
         checkin(l,t,Phase::Free);
         r.slots=l.auth@;
