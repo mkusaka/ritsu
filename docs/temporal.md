@@ -34,23 +34,43 @@ poll returns and bounds both resolution and consumption by one.
 
 These are mathematical counters over serialized actions. Refinement from
 concrete atomics, queue storage and ownership to these actions remains open.
-The proof does not cover panic, detached handles or shutdown.
+The [join and retirement refinement](join.md) covers selected cleanup transitions. It assumes correct owner withdrawal and does not verify Rust unwinding or shutdown as a whole.
 
-## Conditional progress
+## Conditional progress from wake to service
 
-[The FIFO theorem](../crates/verus-async/temporal/fifo.rs) models a single
-queue using unbounded head and tail ticket numbers. Each step stutters,
-appends one ticket, or pops the oldest ticket. Assuming weak fairness of
-pop, every waiting ticket with finitely many predecessors eventually leaves
-the queue. Appending cannot increase a ticket's rank. The proof uses
-`wf1` to decrease the rank at each pop and `leads_to_trans` to combine
-those steps. No fairness assumption targets an individual ticket.
+[The temporal proof](../crates/verus-async/temporal/fifo.rs) tracks one wake
+that requires a new queue entry on a live owner. It starts before delivery,
+with a well-formed FIFO whose head is at or before its tail. All tickets use
+unbounded ghost counters. The tracked wake moves through three stages.
 
-A worker must keep servicing a continuously nonempty queue for the fairness
-assumption to hold. A blocking poll can violate that assumption. The theorem
-starts after enqueue and ends at dequeue, which may lead to cleanup. It
-does not establish eventual publication, future completion, a latency bound
-or fairness for a work-stealing scheduler.
+1. Pending means the wake still needs delivery.
+2. Delivered means an insertion is owed. At publication the wake obtains
+   the current tail ticket, and the tail advances by one.
+3. Published keeps the original ticket. Service has occurred when the head
+   passes that ticket, including when the worker dequeues it for cleanup.
+
+Other arrivals, pops and stuttering are allowed throughout. In particular,
+other arrivals may overtake the wake before publication. The number of
+predecessors is unknown at delivery. After publication, arrivals cannot
+increase that number. Each pop decreases it until the tracked entry leaves.
+The proof uses `wf1` and induction over this rank. It introduces an
+existential rank at publication using `leads_to_exists_intro`, then combines
+the three stages with `leads_to_trans`.
+
+The theorem assumes weak fairness of **delivery and publication for the
+tracked obligation** and **pop for the whole queue**. An action that remains
+enabled must eventually run. No fairness hypothesis names the tracked
+ticket's own dequeue. Service alone cannot prevent a stalled publisher
+from delaying an unqueued wake forever. The theorem about an already queued
+ticket uses only pop fairness.
+
+The model assumes that the tracked obligation survives until publication.
+A coalesced wake may instead reuse a ticket, and shutdown or completion can
+remove the need for insertion. Those cases require a different projection.
+The proof does not establish that OS scheduling, lock acquisition or the
+concrete executor supplies the assumed fairness. A blocking poll can violate
+it. Dequeue does not imply future completion, a latency bound or fairness
+between workers.
 
 ## Executable transition check
 
