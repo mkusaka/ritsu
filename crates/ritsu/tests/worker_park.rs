@@ -42,7 +42,14 @@ fn blocked_waker_leaves_worker_reachable(start: backends::Start, waiters: usize)
     // Park every waiter behind full workers. None is polled again, so each
     // later release, on whatever path, runs exactly one callback.
     let held: Vec<_> = (0..WORKERS * CAPACITY)
-        .map(|_| spawner.spawn(pending::<()>()).unwrap())
+        .map(|_| loop {
+            // A job stolen during the visit can hide the last free slot.
+            match spawner.spawn(pending::<()>()) {
+                Ok(task) => break task,
+                Err(error) => assert!(error.is_full()),
+            }
+            thread::yield_now();
+        })
         .collect();
     let mut waits: Vec<_> = (0..waiters)
         .map(|_| Box::pin(spawner.spawn_wait(async {})))
