@@ -103,3 +103,13 @@ of an https origin itself.
 - No flush and no half close, since the stream traits lack them. After an
   early response the server discards input for up to `drain_timeout`
 - The client does not limit concurrent requests
+
+## Examples
+
+```sh
+cargo run -p ritsu-http --example hello_server -- 127.0.0.1:8080
+cargo run --release -p ritsu-http --example http_load -- 10000 16
+cargo run --release -p ritsu-http --example http_load -- 10000 16 127.0.0.1:8080
+```
+
+`http_load` sends a fixed number of requests and checks every response byte.

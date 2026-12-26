@@ -23,3 +23,8 @@ pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};
 pub use serve::{serve, serve_with, ServeConfig, ServeReport};
 pub use server::{Exchange, Response, ServerConfig, ServerConnection};
 pub use url::{InvalidUrl, Origin, Scheme, Url};
+
+/// Compiles the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
