@@ -8,11 +8,16 @@ use crate::{
 };
 use ritsu::io::{timeout_at, Elapsed};
 use std::{
+    collections::VecDeque,
     future::Future,
     io,
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
+
+/// Answers kept while output is blocked, about 2 KiB. A peer that waits for
+/// each of a few pings gets them all.
+const MAX_PONGS: usize = 16;
 
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
@@ -111,8 +116,8 @@ pub(crate) struct Outbound {
     close_timeout: Duration,
     /// Complete frames of accepted messages.
     queue: Vec<u8>,
-    // One slot each bounds the replies a flood of pings can cause.
-    pong: Option<Vec<u8>>,
+    /// Unsent answers, oldest first, at most [`MAX_PONGS`].
+    pongs: VecDeque<Vec<u8>>,
     ping: bool,
     close: Option<Option<CloseFrame>>,
     closing: bool,
@@ -138,7 +143,7 @@ impl Outbound {
             write_buffer: config.write_buffer.max(1),
             close_timeout: config.close_timeout,
             queue: Vec::new(),
-            pong: None,
+            pongs: VecDeque::new(),
             ping: false,
             close: None,
             closing: false,
@@ -156,7 +161,7 @@ impl Outbound {
 
     /// Whether the next chunk would contain anything.
     pub(crate) fn pending(&self) -> bool {
-        let slots = self.ping || self.pong.is_some() || self.close.is_some();
+        let slots = self.ping || !self.pongs.is_empty() || self.close.is_some();
         self.usable().is_ok() && (slots || !self.queue.is_empty())
     }
 
@@ -226,7 +231,7 @@ impl Outbound {
     pub(crate) fn refill(&mut self, chunk: &mut Chunk) -> Result<bool, Error> {
         debug_assert!(chunk.rest().is_empty());
         self.usable()?;
-        if let Err(error) = self.reserve_keys(3) {
+        if let Err(error) = self.reserve_keys(self.pongs.len() + 2) {
             self.broken = Some(error.kind());
             self.abandon();
             return Err(error.into());
@@ -237,7 +242,7 @@ impl Outbound {
         if chunk.bytes.capacity() > 2 * self.write_buffer {
             chunk.bytes = Vec::new();
         }
-        if let Some(payload) = self.pong.take() {
+        while let Some(payload) = self.pongs.pop_front() {
             self.encode(true, Opcode::Pong, &payload, &mut chunk.bytes);
         }
         if std::mem::take(&mut self.ping) {
@@ -277,7 +282,7 @@ impl Outbound {
     fn abandon(&mut self) {
         self.abandoned = true;
         self.queue = Vec::new();
-        self.pong = None;
+        self.pongs = VecDeque::new();
         self.ping = false;
         self.close = None;
     }
@@ -303,8 +308,14 @@ impl Outbound {
     fn apply(&mut self, event: Event) -> Option<Message> {
         match event {
             Event::Message(message) => return Some(message),
-            // Only the latest ping needs an answer.
-            Event::Ping(payload) if !self.closing => self.pong = Some(payload),
+            Event::Ping(payload) if !self.closing => {
+                // Only the latest ping needs an answer, so a flood may push out
+                // older ones.
+                if self.pongs.len() == MAX_PONGS {
+                    self.pongs.pop_front();
+                }
+                self.pongs.push_back(payload);
+            }
             Event::Ping(_) | Event::Pong(_) => {}
             Event::Close(frame) => {
                 self.peer_closed = true;

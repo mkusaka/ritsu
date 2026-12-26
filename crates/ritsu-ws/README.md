@@ -70,7 +70,8 @@ either as a whole or not at all. `accepted` tells which. `ready`, `queue` and
 guarantee that a dropped pending read or write had no effect. Ritsu's sockets do.
 
 **Bounds.** `Config` limits received frames and messages, unsent output and the
-time of the closing handshake. Any number of pings costs one stored reply. The
+time of the closing handshake. At most 16 replies to pings
+are stored. Newer ones replace the oldest. The
 opening handshake has no time limit of its own.
 
 **Closing.** `close` sends a status, discards remaining messages and waits for
@@ -92,5 +93,17 @@ cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
   streams, seeded random cancellation of divided connections, blocked peers,
   timeouts and 48 concurrent TCP connections.
 
-Not covered: the Autobahn test suite, TLS streams, divided TCP streams, sustained
+Not covered: TLS streams, divided TCP streams, sustained
 load, and performance. Compression is not implemented.
+
+### Autobahn
+
+`bash scripts/autobahn.sh` runs the official
+[test suite](https://github.com/crossbario/autobahn-testsuite) in Docker against
+the echo server and the `autobahn_client` example. It fails unless every case
+ends as OK, non-strict or informational. The compression groups 12 and 13 are
+excluded. Reports go to `target/autobahn`.
+
+Result: **not run yet**. No Docker daemon was available. Only the script itself
+was exercised, with a stand-in for the container. Record the outcome here after
+the first real run.

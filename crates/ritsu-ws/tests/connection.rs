@@ -413,8 +413,10 @@ fn blocked_output_does_not_stop_input() {
         }
         let drain = async {
             assert_eq!(peer.next().await, Some(Event::Message(big.clone())));
-            // Twenty pings left one answer.
-            assert_eq!(peer.next().await, Some(Event::Pong(vec![19])));
+            // Twenty pings left the latest sixteen answers.
+            for index in 4..20 {
+                assert_eq!(peer.next().await, Some(Event::Pong(vec![index])));
+            }
         };
         race(drain, async {
             server.recv().await.unwrap();
