@@ -1,5 +1,7 @@
 crates/ritsu/src/lib.rs  #![deny(unsafe_code)]
 crates/ritsu/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
+crates/ritsu/src/io/kqueue.rs  #[allow(unsafe_code)]
+crates/ritsu/src/io/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
 crates/ritsu/src/runtime/reply/inline.rs  #[allow(unsafe_code)]
 crates/ritsu/src/runtime/reply/inline.rs  let mut pinned = unsafe { Pin::new_unchecked(&mut *body) };
 crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]

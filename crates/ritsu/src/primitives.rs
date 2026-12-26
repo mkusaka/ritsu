@@ -183,11 +183,17 @@ impl EventQueue {
 
 // Linux descriptor interests already have a shared owner. Listeners
 // borrow that owner rather than acquiring another strong reference.
-#[cfg(all(target_os = "linux", not(feature = "inline-readiness")))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    not(feature = "inline-readiness")
+))]
 #[derive(Default)]
 pub(crate) struct BorrowedEvent(Mutex<EventQueue>);
 
-#[cfg(all(target_os = "linux", not(feature = "inline-readiness")))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    not(feature = "inline-readiness")
+))]
 impl BorrowedEvent {
     #[inline]
     pub(crate) fn listen(&self) -> impl Future<Output = ()> + '_ {

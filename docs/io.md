@@ -1,6 +1,6 @@
 # I/O and cancellation
 
-Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses a Ritsu poll worker. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
+Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses kqueue. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.
 
@@ -447,17 +447,39 @@ track refresh cost. These measurements do not include join latency.
 
 ## macOS readiness
 
-The macOS wrapper now provides the Ritsu subset listed above. Code using
+The macOS wrapper provides the Ritsu subset listed above. Code using
 other async-io methods through the former re-export must use that crate
-directly. A first WouldBlock enrolls a duplicate owned descriptor in a
-one-shot, level-triggered poll set. A nonblocking control socket wakes
-the worker to refresh its snapshot. Cancellation removes the key, though
-a snapshot may keep the descriptor open until the worker refreshes.
-Never-reused keys within one worker keep stale events from consuming a
-replacement registration. Idle shutdown joins outside both locks.
-The scan is linear in pending registrations. Socket creation and setting
-close-on-exec are separate syscalls on this path. Coordinate with concurrent
-fork/exec if inheriting a new connection would be unacceptable.
+directly. Each wrapper registers its descriptor once with a shared kqueue
+for edge-triggered reads and writes, following the epoll driver. An event
+looks up one token. Its cost does not depend on idle registrations.
+Drop deletes both filters before it releases the descriptor. Tokens are
+never reused by a worker, so a stale event cannot reach a successor.
+
+kqueue identifies filters by descriptor number. Adding a number twice would
+silently redirect the first owner's events, so a second wrapper for a
+registered number fails with AlreadyExists. Duplicated descriptors are
+independent. Idle shutdown requires that no wrapper is alive, as on Linux.
+Socket creation and setting close-on-exec are separate syscalls on this
+path. Coordinate with concurrent fork/exec if inheriting a new connection
+would be unacceptable. The native tests cover repeated edges beside idle
+peers, writer backpressure, closure, broken pipes and duplicate numbers.
+The filter calls and kernel edge delivery have no proof.
+
+One active Unix socket pair exchanged 1,000 bytes beside idle connections
+on two workers. These are medians of three runs, alternating drivers, on a
+heavily loaded ten-core Mac. Use them for the trend, not absolute latency.
+
+| Idle connections | poll p50 | kqueue p50 |
+|---:|---:|---:|
+| 0 | 21.4 µs | 13.4 µs |
+| 250 | 313.9 µs | 13.7 µs |
+| 2,000 | 16,488 µs | 12.5 µs |
+
+#### Former poll driver
+
+The previous driver enrolled a duplicate descriptor in a one-shot poll set
+on each WouldBlock and scanned all pending registrations per event. It is
+kept as a test fixture. The results and checks below describe that driver.
 
 [Apple CI](https://github.com/mkusaka/ritsu/actions/runs/51987435719/job/160737648852)
 on ec1ea7cb passed the dependency audit, Clippy, socket tests and

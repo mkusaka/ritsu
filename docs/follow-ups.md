@@ -6,7 +6,7 @@
 - Discharge the temporal proof’s delivery, publication and service assumptions for a concrete worker. Account for wake coalescing, cancellation and lock contention.
 - Keep the mutex publication path until an optimized implementation establishes the iRC11 premises, lifetime and reclamation for real allocations. Audit the experimental verifier before making it a release gate.
 - Connect the io_uring gate to actual buffer lifetimes and driver teardown. Investigate kernel cancellation and fatal driver errors before expanding beyond positional file I/O.
-- Poll panics in remote jobs become cancellation. Consider a distinct panic result and a policy for panicking destructors. A blocking poll still delays shutdown. Groups own static futures. Borrowing scopes would need a separate lifetime argument.
+- Poll panics in remote jobs become cancellation. A distinct panic result is the first [current priority](plan.md#current-priorities). Include a policy for panicking destructors. A blocking poll still delays shutdown. Groups own static futures. Borrowing scopes would need a separate lifetime argument.
 
 ## Performance and usability
 
@@ -61,3 +61,6 @@
   independent descriptor clones. Keep filesystem offset semantics external.
 - Repeat deadline refresh and cancellation cost on isolated hosts after
   idle join support. Separate lock and B-tree lookup time from scheduling.
+- Decide whether to retire the former macOS poll driver. It is now a test
+  fixture for poll_owner, poll_failure and their Loom client. Then share the
+  retry loop that the epoll and kqueue drivers currently duplicate.

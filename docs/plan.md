@@ -12,6 +12,24 @@ locked queue and safe storage first. A queue or allocation optimization must
 preserve the same observable contract. Do not make the proof depend on either
 optimization shipping.
 
+## Current priorities
+
+An external review on 2026-12-27 found the evidence strong and the public
+API behind it. Take these in order before adding proofs of new components,
+worker backends or primitives. Proof upkeep for changed code still applies.
+
+| Order | Work | Accept when |
+| --- | --- | --- |
+| 1 | Separate panic from cancellation. RemoteTask, JoinSet and TaskGroup report both as Cancelled and discard the payload | A JoinError distinguishes them and gives access to the panic payload. Hostile payload destructors stay isolated |
+| 2 | Return the rejected future. A Full or Closed spawn drops it | The error returns ownership, and an async spawn waits for capacity with tested cancellation |
+| 3 | Explain cross-worker TCP cost on Linux. Loaded macOS samples were about three to six times slower than Tokio, with embedded wakes slower than fixed placement | Matched Linux samples on a quiet host, with a cause and a decision |
+| 4 | Choose one default worker backend. Eight Runtime constructors are public. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved. Other backends become private or experimental |
+| 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
+
+The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
+cost of idle connections found in the same review. Track macro and include
+growth in production sources during items 1 to 4. It makes review harder.
+
 ## Implementation milestones
 
 M1–M5 track this implementation pass across the seven long-term phases.
@@ -178,7 +196,7 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
 | Task ownership | Task, Runnable, JoinHandle, AbortHandle, CancellationToken, TaskGroup and JoinSet | Scope, nursery, task-local storage | Supervisor |
 | Scheduling | Sleep, deadline, timeout, yield and cooperative budget | Interval, virtual clock, rate limiter | Workload-specific tuning |
 | Storage | Ring, generational arena, concurrent slab, lock-free queue evaluation, stealing deque and reference-count contracts | Timing wheel, sharded pools, hazard pointers, epoch reclamation as needed | RCU |
-| I/O | Linux io_uring, epoll readiness and bounded blocking pool | kqueue and IOCP | Specialized drivers after measurement |
+| I/O | Linux io_uring, epoll and macOS kqueue readiness, bounded blocking pool | IOCP | Specialized drivers after measurement |
 | Protocols | Stable byte and ownership contracts | HTTP/1.1, TLS via rustls | HTTP/2, QUIC, HTTP/3 |
 
 Treat these as capability targets. Existing adapters and partial proofs

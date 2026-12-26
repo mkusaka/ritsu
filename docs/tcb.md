@@ -13,6 +13,7 @@ logic or generated code. Inspect safety comments on every change.
 | [Strong](../crates/verus-memory/src/strong.rs) | Every dereference holds a live credit. Only the last release reconstructs the box. Send and Sync require both bounds. | [Memory](memory.md) checks release visibility. The allocator, raw reconstruction and correspondence to all concurrent clones are trusted. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | A unique successful exchange receives the original box pointer, with matching type, layout and provenance. | [Storage](storage.md) includes packed CAS, ownership and non-null extraction checks. The pointer cast, physical placement and concurrent histories still require review. |
 | [AtomicSlot](atomic-slot.md) | Only the successful BUSY claimant replaces the cell. No references escape. Publication precedes another claim. | SC ghost rights, iRC11 handoff histories, exact transfer, Loom and Miri cover different aspects. The mapping from PCell to UnsafeCell and raw replacement remains trusted. A suspended claimant can delay progress. |
+| macOS [kqueue owner](../crates/ritsu/src/io/kqueue.rs) | A registered descriptor stays open until its filters are deleted. User data is an integer token. | Native tests cover edges, closure, duplicate numbers and drop. The kernel removes filters of a closed descriptor. Edge delivery and rustix are trusted. No proof covers the filter calls. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
 ## External assumptions
@@ -21,7 +22,7 @@ logic or generated code. Inspect safety comments on every change.
   compiler atomics, target layout and allocation are trusted. Waker progress,
   nonblocking cleanup and fair thread scheduling are assumptions. The
   [blocking cleanup](io.md) contract bounds repeated panic disposal.
-- The kernel, driver bindings, macOS poll and remaining async-io adapters and application
+- The kernel, driver bindings, macOS kqueue and remaining async-io adapters and application
   syscall contracts remain outside Verus. The separate perf and Loom graphs
   are development dependencies. Run `scripts/dependencies.sh` to check
   selected production graphs.

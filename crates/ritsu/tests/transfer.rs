@@ -83,7 +83,7 @@ fn invalid_and_zero_counts_cannot_advance() {
 #[test]
 fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
     let (mut a, mut b) = ritsu::io::UnixStream::pair()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     assert!(!ritsu::io::shutdown_idle_reactor()?);
     LocalExecutor::new().run_until(async move {
         a.write_all(b"abcdef").await?;
@@ -111,7 +111,7 @@ fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
         assert_eq!(&read.into_inner()[..6 - n], &b"abcdef"[n..]);
         b.read_exact(&mut []).await
     })?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         assert!(ritsu::io::shutdown_idle_reactor()?);
         assert!(!ritsu::io::shutdown_idle_reactor()?);

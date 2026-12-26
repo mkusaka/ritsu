@@ -1503,3 +1503,14 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - Local checks passed 439 stable, 386 Ohm, 47 memory and 156 runtime
   Loom tests, E2E and synchronization controls, Clippy, TCB and rustdoc.
   All eight CI checks passed on fc641928.
+
+## 2026-12-27 — macOS kqueue readiness
+
+- D replaces the linear poll scan with one edge-triggered registration per
+  descriptor. [Measurements](io.md#macos-readiness) show latency no longer
+  growing with idle connections. Three macOS runs passed 378 tests and the
+  inline-readiness build passed 331. Linux production code is unchanged.
+- The new driver adds one unsafe kevent call. It has native tests but no
+  proof. The shared poll proofs now cover only the retained fixture.
+- [Current priorities](plan.md#current-priorities) put panic reporting and
+  rejected future ownership ahead of new proofs and backends.
