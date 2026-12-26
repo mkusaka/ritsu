@@ -6,14 +6,14 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,bud
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
 {
-    let x=match initialize(value) {
+    let x=match initialize(value,budgets.1) {
         Ok(x)=>x,
         Err(v)=>return v,
     };
     let Initial{owner,anchor,lock,gate,roots,root,payload,active,view}=x;
     let Tracked(mut current)=roots;
     let Tracked(mut caller)=view;
-    let Some(weak)=try_clone(anchor,Tracked(&mut current),Tracked(root.borrow()),Tracked(&mut caller)) else {
+    let Some(weak)=try_clone(anchor,Tracked(&mut current),Tracked(root.borrow()),Tracked(&mut caller),budgets.0) else {
         proof {ThreadView::contains_trans(caller@,x.view@@,published(&gate@));}
         let x=Initial{owner,anchor,lock,gate,roots:Tracked(current),root,payload,active,view:Tracked(caller)};
         return finish_owner(x,Ghost(value));
@@ -23,9 +23,9 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,bud
     let (Tracked(mut current),payload,_)=churn(anchor,&lock,Tracked(&mut gate),Tracked(current),
         Tracked(&observer),payload,Tracked(&mut caller),attempts,contenders,budgets);
     let (Tracked(mut current),payload)=fork(anchor,owner,&lock,Tracked(&mut gate),Tracked(current),
-        Tracked(root.borrow()),payload,Tracked(active.borrow()),Tracked(&mut caller));
+        Tracked(root.borrow()),payload,Tracked(active.borrow()),Tracked(&mut caller),budgets);
     let (rights,Tracked(mut views),count)=fanout(anchor,Tracked(&mut current),Tracked(root.borrow()),
-        Tracked(observer),Tracked(&mut caller),extra);
+        Tracked(observer),Tracked(&mut caller),extra,budgets.0);
     proof {
         ordered(count as nat,delay,wait);
         member(count as nat,0);

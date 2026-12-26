@@ -6,7 +6,7 @@ verus! {
 fn fork<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize,
     Tracked(g):Tracked<&mut Gate<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(payload):Tracked<Pool<T>>,
-    Tracked(active):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    Tracked(active):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,budgets:(usize,usize))
     ->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
     requires linked(a,&roots),owns(&roots,root),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),old(g).snapshot.value().unwrap().0==p,
@@ -22,13 +22,13 @@ fn fork<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize,
     let source=Some(p);
     let ghost reserved;
     let (anchor,owner)=upgrade_pair!(source,stored,verus_exec_expr!({
-        let Some(next)=try_clone(a,Tracked(&mut current),Tracked(root),Tracked(&mut *vs))
+        let Some(next)=try_clone(a,Tracked(&mut current),Tracked(root),Tracked(&mut *vs),budgets.0)
             else {return (Tracked(current),Tracked(live));};
         proof {reserved=vs@;}
         next
     }),verus_exec_expr!({
         assert(current.n==roots.n+1);
-        try_clone(*stored,Tracked(&mut live),Tracked(active),Tracked(&mut *vs))
+        try_clone(*stored,Tracked(&mut live),Tracked(active),Tracked(&mut *vs),budgets.1)
     })).unwrap();
     proof {ThreadView::contains_trans(vs@,reserved,old(vs)@);}
     if let Some(credit)=owner {

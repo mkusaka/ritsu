@@ -62,3 +62,49 @@ macro_rules! owner_cas {
         $owners.compare_exchange($previous, $next, $order, OBSERVE $(, $arg)*)
     };
 }
+
+// The weak atomic returns a result and two receipts. The SC and Rust
+// projections bind just the result. Only a successful CAS mints a
+// new handle. Exhaustion and retries never transfer ownership.
+#[allow(unused_macros)]
+macro_rules! clone_attempt {
+    ($count:expr, $current:ident, $permissions:tt, $receipt:pat => $reply:expr,
+        $exhausted:expr, $retry:expr, $mint:expr $(,)?) => {{
+        match owner_cas!(retain $count, $current, $permissions) {
+            None => $exhausted,
+            Some($receipt) => {
+                if refresh_word!($current, $reply).is_some() {
+                    $mint
+                } else {
+                    $retry
+                }
+            }
+        }
+    }};
+}
+
+// Both permissioned atomics return receipts alongside the counter.
+// Bind those without changing the initial count or payload placement.
+macro_rules! owner_init {
+    (@bind $owners:ident, [], $init:expr) => { let $owners = $init; };
+    (@bind $owners:ident, [$($receipt:ident),+], $init:expr) => {
+        let ($owners, $($receipt),+) = $init;
+    };
+    ($value:expr, [$($receipt:ident),*]) => {{
+        owner_init!(@bind owners, [$($receipt),*], AtomicUsize::new(1));
+        (Allocation { owners, value: $value } $(, $receipt)*)
+    }};
+}
+
+macro_rules! owner_value {
+    ($owner:expr, [$($loan:expr),*]) => {
+        &$owner.allocation($($loan),*).value
+    };
+}
+
+#[allow(unused_macros)] // The raw SC client needs no lock-side read.
+macro_rules! owner_count {
+    ($owner:expr, [$($loan:expr),*], [$($arg:expr),*]) => {
+        $owner.allocation($($loan),*).owners.load(COUNT_READ $(, $arg)*)
+    };
+}

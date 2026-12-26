@@ -18,12 +18,15 @@ fn fast<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     proof {h.borrow().agree(&s.credit);}
     let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow().borrow()));
     let permission=Tracked(&mut s.count);
-    if release_attempt!(seen,next,header.owners.compare_exchange(permission,seen,next)) {
-        let Tracked(credit)=h;
-        proof {s.credit.combine(credit);}
-        return None;
+    let result=release_handle!(h,seen,next,owner_cas!(release header.owners,seen,next,[permission]),
+        spent=>verus_exec_expr!({
+            let Tracked(credit)=spent;
+            proof {s.credit.combine(credit);}
+        }));
+    match result {
+        Ok(())=>None,
+        Err(original)=>Some(original),
     }
-    Some(h)
 }
 
 fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)

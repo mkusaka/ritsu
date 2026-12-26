@@ -27,7 +27,7 @@ type Flight<T>=(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>,
 fn pulse<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(root):Tracked<&Share<Slot<T>>>,
     Tracked(payload):Tracked<Pool<T>>,Tracked(active):Tracked<&Share<T>>,
-    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(prior):Ghost<nat>,rounds:usize)
+    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(prior):Ghost<nat>,rounds:usize,budgets:(usize,usize))
     ->(out:Flight<T>)
     requires linked(a,&roots),owns(&roots,root),linked(p,&payload),owns(&payload,active),
         bounded_suffix(&payload,prior),payload.n==2,roots.n>=2,
@@ -48,12 +48,12 @@ fn pulse<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,
     let source=Some(p);
     let ghost reserved;
     let (anchor,owner)=upgrade_pair!(source,stored,verus_exec_expr!({
-        let Some(next)=try_clone(a,Tracked(&mut current),Tracked(root),Tracked(&mut *vs))
+        let Some(next)=try_clone(a,Tracked(&mut current),Tracked(root),Tracked(&mut *vs),budgets.0)
             else {return (Tracked(current),Tracked(live),None);};
         proof {reserved=vs@;}
         next
     }),verus_exec_expr!({
-        try_clone(*stored,Tracked(&mut live),Tracked(active),Tracked(&mut *vs))
+        try_clone(*stored,Tracked(&mut live),Tracked(active),Tracked(&mut *vs),budgets.1)
     })).unwrap();
     proof {
         ThreadView::contains_trans(vs@,reserved,old(vs)@);
@@ -77,7 +77,7 @@ fn pulse<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,
     proof {ThreadView::contains_trans(vs@,debited,old(vs)@);}
     if !retained {return (rest,Tracked(live),None);}
     let ghost resume=vs@;
-    let tail=pulse(a,p,rest,Tracked(root),Tracked(live),Tracked(active),Tracked(&mut *vs),Ghost(prior),rounds-1);
+    let tail=pulse(a,p,rest,Tracked(root),Tracked(live),Tracked(active),Tracked(&mut *vs),Ghost(prior),rounds-1,budgets);
     proof {
         ThreadView::contains_trans(vs@,resume,old(vs)@);
         assert(roots.seen.subset_of(tail.0@.seen));

@@ -72,9 +72,12 @@ fn try_shared_release<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     let origin=Ghost(old(vs)@);
     let header_view=Tracked(&mut *vs);
     let pool=Tracked(&mut *s);
-    let won=release_attempt!(previous,next,fast_cas(header,previous,next,pool,header_view,origin));
-    if won {
-        proof {s.credit.combine(h);}
+    let result=release_handle!(verus_exec_expr!(Tracked(h)),previous,next,fast_cas(header,previous,next,pool,header_view,origin),
+        spent=>verus_exec_expr!({
+            let Tracked(credit)=spent;
+            proof {s.credit.combine(credit);}
+        }));
+    if result.is_ok() {
         assert(s.n+1==old(s).n);
         assert(s.credit.frac()==old(s).credit.frac()+unit());
         assert(old(s).credit.frac()+(old(s).n as real)*unit()==1 as real);
@@ -85,10 +88,9 @@ fn try_shared_release<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         assert(s.credit.frac()+(s.n as real)*unit()==1 as real);
         assert(s.count.loc()==s.credit.resource().value().owners.loc());
         assert(linked(p,&*s));
-        Ok(())
     } else {
         assert(*s==*old(s));
-        Err(Tracked(h))
     }
+    result
 }
 }

@@ -39,8 +39,8 @@ fn create<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Pool<T>>,Tracked<Share<T
     let (raw,Tracked(region),Tracked(free))=allocate(size,align);
     let p=raw as *mut Allocation<T>;
     let tracked mut body=region.into_typed::<Allocation<T>>(raw.addr());
-    let (owners,Tracked(count),view,Ghost(base))=AtomicUsize::new(1);
-    ptr_mut_write(p,Tracked(&mut body),Allocation{owners,value});
+    let (allocation,Tracked(count),view,Ghost(base))=owner_init!(value,[permission,initial,time]);
+    ptr_mut_write(p,Tracked(&mut body),allocation);
     proof {body.is_nonnull();}
     let tracked mut credit=Frac::new(body);
     let tracked owner=credit.split_to(unit());
@@ -87,13 +87,9 @@ fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     let view=Tracked(&mut *vs);
     let fence=Tracked(rel);
     let permission=Tracked(&mut s.count);
-    let operation=owner_cas!(retain header.owners,seen,[view,fence,permission]);
-    let (result,Tracked(acq),Ghost(op))=match operation {
-        None=>{return Ok(None);},
-        Some(result)=>result,
-    };
     let mut previous=seen;
-    if refresh_word!(previous,result).is_none() {return Err(previous);}
+    let (Tracked(acq),Ghost(op))=clone_attempt!(header.owners,previous,[view,fence,permission],
+        (reply,acquired,operation)=>reply,return Ok(None),return Err(previous),(acquired,operation));
     assert(previous==seen);
     proof {
         let c=Cut{before:old(s).count,after:s.count,start:old(vs)@,end:vs@,release:rel@,
@@ -121,6 +117,17 @@ fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         s.n=c.next;
     }
     let tracked fresh=s.credit.split_to(unit());
+    proof {
+        let before=old(s).n as real;
+        let after=s.n as real;
+        let u=unit();
+        assert(after*u==before*u+u) by(nonlinear_arith) requires after==before+1 as real;
+        assert(s.credit.frac()+u==old(s).credit.frac());
+        assert(s.credit.frac()+after*u==1 as real);
+        assert(s.count.loc()==s.credit.resource().value().owners.loc());
+        assert(dense(s.count,s.base,s.last,s.n));
+        assert(linked(p,&*s));
+    }
     Ok(Some(Tracked(fresh)))
 }
 
@@ -233,7 +240,7 @@ fn borrowed<T,R,F:FnOnce(T)->R>(v:T,finish:F,Tracked(peer):Tracked<ViewSeen>)->(
 {
     let (p,Tracked(mut s),Tracked(owner),Tracked(mut view))=create(v);
     proof {owner.agree(&s.credit);}
-    let loan=&ptr_ref(p as *const Allocation<T>,Tracked(owner.borrow())).value;
+    let loan=owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(&owner))]);
     let copy=retain(p,Tracked(&mut s),Tracked(&owner),Tracked(&mut view),1);
     let ghost success=copy.is_some();
     if let Some(other)=copy {

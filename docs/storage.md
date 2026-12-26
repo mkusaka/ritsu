@@ -2871,3 +2871,50 @@ and propagates the observer's view through release and unlock. Stopping
 a prefix tests ownership cleanup. It does not predict a runtime failure
 on a transient miss. The 96-obligation cycle and 70-obligation resume
 roots passed with three upgrade mutations.
+
+### B225. Finite clone prefixes throughout the weak cycle
+
+The constructor, downgrade, fanout, direct clone and concurrent locked
+retirement clients now use the same executable retries as upgrade. The
+prefix preserves every older count timestamp. A successful clone adds
+one timestamp, while interrupted and exhausted attempts leave the
+physical count history unchanged. This keeps the lower bound used by
+the concurrent final owner valid through repeated clones. Both weak
+roots passed with 96 and 70 obligations, plus 15 controls.
+
+### B226. Shared production clone control flow
+
+[Strong](../crates/verus-memory/src/strong.rs) and both physical
+projections now expand the same checked CAS, retry refresh and
+successful handle branch. Returning a share on failure or skipping the
+increment fails verification. The Rust panic and handle construction
+map to checked rejection and fractional permission creation. The SC
+borrow, progress and interference roots passed 22, 34 and 24 obligations
+and the weak cycle passed 96. Format, Clippy, Ohm, the safety ledger,
+19 native tests, eight tests in each strict Miri mode and 14 Loom tests
+passed. No unsafe operation changed.
+
+### B227. Shared fast-release ownership transfer
+
+The [shared release](../crates/verus-memory/src/anchor_steps.rs)
+now consumes the original handle only after the successful debit.
+A threshold rejection or failed CAS returns it intact. The SC and weak
+clients consume the corresponding fractional permission, while Rust
+suppresses Drop on the spent handle. Explicit fraction arithmetic
+stabilizes the retain proof when imported by the anchor client.
+SC raw, weak anchor, resume and cycle roots passed 27, 50, 71 and 97
+obligations. Skipping the CAS or returning the spent credit fails.
+Format, Clippy, Ohm, the unchanged safety ledger, 19 native tests,
+eight tests per strict Miri mode and 14 Loom tests passed.
+
+### B228. Shared allocation and read paths
+
+The Rust, SC and weak constructors share the initial count and placement
+of the value alongside its counter. Dereference uses the same field
+selection on a borrowed owner. The locked detach, interference and
+takeover clients use the production count read with additional view
+and count permissions. A two-credit initializer fails verification.
+The SC borrow, weak window and weak cycle roots passed 22, 54 and 97
+obligations. Format, Clippy, Ohm, the unchanged safety ledger, 19 native
+tests, eight tests per strict Miri mode and 14 Loom tests passed.
+Box allocation and NonNull access still rely on Rust contracts.

@@ -39,8 +39,8 @@ fn new_raw<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Physical<T>>))
     let (raw,Tracked(region),Tracked(free))=allocate(size,align);
     let p=raw as *mut Allocation<T>;
     let tracked mut body=region.into_typed::<Allocation<T>>(raw.addr());
-    let (owners,Tracked(count))=AtomicUsize::new(1);
-    ptr_mut_write(p,Tracked(&mut body),Allocation{owners,value});
+    let (allocation,Tracked(count))=owner_init!(value,[permission]);
+    ptr_mut_write(p,Tracked(&mut body),allocation);
     proof {body.is_nonnull();}
     (p,Tracked(Physical{body,free,count}))
 }
@@ -49,7 +49,7 @@ fn view_raw<'a,T>(p:*mut Allocation<T>,Tracked(s):Tracked<&'a Physical<T>>)->(ou
     requires backing(p,s),
     ensures *out==s.body.value().value,
 {
-    &ptr_ref(p as *const Allocation<T>,Tracked(&s.body)).value
+    owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(&s.body))])
 }
 
 fn retain_raw<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Physical<T>>,seen:usize)

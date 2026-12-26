@@ -36,7 +36,7 @@ fn takeover<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize
     let ghost upgraded=observer@;
     let (Tracked(current),Tracked(mut surviving))=during_release(a,p,lock,Tracked(&mut *g),
         Tracked(current),Tracked(&root),Tracked(owners),pending,Tracked(&mut original),
-        Tracked(new_root.borrow()),Tracked(new_share.borrow()),Tracked(&mut *observer),rounds);
+        Tracked(new_root.borrow()),Tracked(new_share.borrow()),Tracked(&mut *observer),rounds,budgets);
     proof {
         ThreadView::contains_trans(observer@,upgraded,old(observer)@);
         assert(roots.seen.subset_of(current.seen));

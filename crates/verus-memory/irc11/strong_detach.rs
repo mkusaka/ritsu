@@ -16,8 +16,8 @@ fn locked_count<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&Pool<T>>,
     ensures out==s.n,final(vs)@.contains(old(vs)@),
 {
     proof {anchor.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(anchor.borrow()));
-    let (remaining,_,Ghost(ld))=header.owners.load(COUNT_READ,Tracked(vs),Tracked(&s.count));
+    let (remaining,_,Ghost(ld))=owner_count!(Owner{ptr:p},[verus_exec_expr!(Tracked(anchor))],
+        [verus_exec_expr!(Tracked(vs)),verus_exec_expr!(Tracked(&s.count))]);
     assert(s.count.hist().contains_timestamp(ld.timestamp));
     assert(ld.timestamp==s.last);
     remaining

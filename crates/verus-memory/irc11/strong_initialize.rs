@@ -23,12 +23,12 @@ spec fn initialized<T>(x:Initial<T>,value:T)->bool {
     &&& x.payload@.credit.resource().value().value==value
     &&& x.view@@.contains(published(&x.gate@))
 }
-fn initialize<T>(value:T)->(out:Result<Initial<T>,T>)
+fn initialize<T>(value:T,budget:usize)->(out:Result<Initial<T>,T>)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures match out {Ok(x)=>initialized(x,value),Err(v)=>v==value},
 {
     let (p,Tracked(mut payload),active,Tracked(mut view))=create(value);
-    let Some(saved)=try_clone(p,Tracked(&mut payload),Tracked(active.borrow()),Tracked(&mut view)) else {
+    let Some(saved)=try_clone(p,Tracked(&mut payload),Tracked(active.borrow()),Tracked(&mut view),budget) else {
         let x=release(p,Tracked(payload),active,Tracked(&mut view),|v:T|->(x:T) ensures x==v, {v}).unwrap();
         return Err(x);
     };

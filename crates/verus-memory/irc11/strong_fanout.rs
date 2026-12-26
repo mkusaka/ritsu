@@ -5,7 +5,7 @@ verus! {
 type Observers<T>=(Tracked<Map<nat,Share<Slot<T>>>>,Tracked<Map<nat,ViewSeen>>,usize);
 fn fanout<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<&mut Pool<Slot<T>>>,
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(first):Tracked<Share<Slot<T>>>,
-    Tracked(vs):Tracked<&mut ViewSeen>,limit:usize)->(out:Observers<T>)
+    Tracked(vs):Tracked<&mut ViewSeen>,limit:usize,budget:usize)->(out:Observers<T>)
     requires linked(a,old(roots)),owns(old(roots),root),owns(old(roots),&first),old(roots).n==2,
     ensures linked(a,final(roots)),owns(final(roots),root),final(roots).n==out.2+1,
         final(roots).credit.resource()==old(roots).credit.resource(),
@@ -38,7 +38,7 @@ fn fanout<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<&mut Pool<Slot<T>
         decreases left,
     {
         let ghost prior=vs@;
-        let candidate=try_clone(a,Tracked(&mut *roots),Tracked(root),Tracked(&mut *vs));
+        let candidate=try_clone(a,Tracked(&mut *roots),Tracked(root),Tracked(&mut *vs),budget);
         proof {ThreadView::contains_trans(vs@,prior,old(vs)@);}
         if let Some(token)=candidate {
             let Tracked(h)=token;

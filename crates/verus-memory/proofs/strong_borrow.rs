@@ -1,6 +1,7 @@
 // A positive fraction of the initialized pointer permission belongs to
 // each handle. A payload borrow therefore does not borrow the count.
 include!("strong_raw.rs");
+include!("../src/commit.rs");
 use vstd::resource::frac_opt::Frac;
 
 verus! {
@@ -38,7 +39,7 @@ fn independent<'a,T>(p:*mut Allocation<T>,Tracked(h):Tracked<&'a Share<T>>)->(ou
     requires h.resource().is_init(),h.resource().ptr()==p,
     ensures *out==h.resource().value().value,
 {
-    &ptr_ref(p as *const Allocation<T>,Tracked(h.borrow())).value
+    owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(h.borrow()))])
 }
 
 fn clone_share<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
@@ -58,16 +59,13 @@ fn clone_share<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     proof {h.agree(&s.credit);}
     let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
     let permission=Tracked(&mut s.count);
-    let attempt=owner_cas!(retain header.owners,seen,[permission]);
-    match attempt {
-        None=>Ok(None),
-        Some(Err(actual))=>Err(actual),
-        Some(Ok(_))=>{
-            assert(seen<18446744073709551615);
-            let tracked fresh=s.credit.split_to(unit());
-            Ok(Some(Tracked(fresh)))
-        }
-    }
+    let mut previous=seen;
+    clone_attempt!(header.owners,previous,[permission],reply=>reply,
+        return Ok(None),return Err(previous),());
+    assert(previous==seen);
+    assert(seen<18446744073709551615);
+    let tracked fresh=s.credit.split_to(unit());
+    Ok(Some(Tracked(fresh)))
 }
 }
 

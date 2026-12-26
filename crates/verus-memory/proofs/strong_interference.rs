@@ -2,7 +2,6 @@
 // failed CAS from an actual interfering retain or debit on this same
 // allocation. No external sequence of winning observations is supplied.
 include!("strong_borrow.rs");
-include!("../src/commit.rs");
 
 // Each pair selects retain/debit and whether to attempt the caller's
 // CAS after the operation. Deferring the attempt allows whole batches,

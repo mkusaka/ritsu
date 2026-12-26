@@ -14,8 +14,8 @@ fn concurrent_count<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&Pool<T>>,
         anchor.agree(&pool.credit);
         pool.count.get_timestamp_loc(old_count,old(vs)@);
     }
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(anchor.borrow()));
-    let (remaining,_,Ghost(ld))=header.owners.load(COUNT_READ,Tracked(vs),Tracked(&pool.count));
+    let (remaining,_,Ghost(ld))=owner_count!(Owner{ptr:p},[verus_exec_expr!(Tracked(anchor))],
+        [verus_exec_expr!(Tracked(vs)),verus_exec_expr!(Tracked(&pool.count))]);
     assert(pool.count.hist().contains_timestamp(ld.timestamp));
     assert(prior<=ld.timestamp<=pool.last);
     remaining
@@ -31,7 +31,7 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(payload):Tracked<Pool<T>>,
     Tracked(peer):Tracked<Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Tracked(successor):Tracked<&Share<Slot<T>>>,Tracked(survivor):Tracked<&Share<T>>,
-    Tracked(remote):Tracked<&mut ViewSeen>,rounds:usize)->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
+    Tracked(remote):Tracked<&mut ViewSeen>,rounds:usize,budgets:(usize,usize))->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
     requires linked(a,&roots),owns(&roots,root),owns(&roots,successor),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),old(g).snapshot.value().unwrap().0==p,
         owns(&payload,&peer),owns(&payload,survivor),payload.n==3,roots.n>=2,
@@ -50,7 +50,7 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
     let ghost count=live.count;
     assert(bounded_suffix(&live,prior));
     let (Tracked(current),Tracked(mut live),extra)=pulse(a,p,Tracked(roots),Tracked(successor),
-        Tracked(live),Tracked(survivor),Tracked(&mut *remote),Ghost(prior),rounds);
+        Tracked(live),Tracked(survivor),Tracked(&mut *remote),Ghost(prior),rounds,budgets);
     let held=slot.borrow(Tracked(&entry)).as_ref().unwrap();
     let ghost checked;
     let removed=detach_then_unlock!(

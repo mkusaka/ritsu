@@ -6,7 +6,7 @@ include!("../proofs/support/clone_prefix.rs");
 include!("../src/upgrade_steps.rs");
 verus! {
 fn try_clone<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
-    Tracked(h):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    Tracked(h):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,budget:usize)
     ->(out:Option<Tracked<Share<T>>>)
     requires linked(p,old(s)),owns(old(s),h),
     ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
@@ -19,13 +19,10 @@ fn try_clone<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
             Some(new)=>final(s).n==old(s).n+1 && owns(final(s),&new@),
         },
 {
-    proof {h.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
-    let seen=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
-    let ghost observed=vs@;
-    let next=retain(p,Tracked(s),Tracked(h),Tracked(&mut *vs),seen);
-    proof {ThreadView::contains_trans(vs@,observed,old(vs)@);}
-    next
+    match clone_prefix(p,Tracked(s),Tracked(h),Tracked(vs),budget) {
+        Ok(credit)=>credit,
+        Err(_)=>None,
+    }
 }
 
 type Pair<T>=(Tracked<Share<Slot<T>>>,*mut Allocation<T>,Tracked<Share<T>>);
@@ -53,9 +50,7 @@ fn clone_saved<T>(stored:&(*mut Allocation<T>,Tracked<Share<T>>),
             Some(t)=>final(payload).n==old(payload).n+1 && owns(final(payload),&t@),
         },
 {
-    let result=match clone_prefix(stored.0,Tracked(payload),Tracked(stored.1.borrow()),Tracked(&mut *vs),budget) {
-        Ok(copy)=>copy,Err(_)=>None,
-    };
+    let result=try_clone(stored.0,Tracked(payload),Tracked(stored.1.borrow()),Tracked(&mut *vs),budget);
     proof {ThreadView::contains_trans(vs@,old(vs)@,origin);}
     (stored.0,result)
 }
@@ -91,7 +86,7 @@ fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     let ghost before=roots.n;
     let ghost origin=vs@;
     let (root,(p,claimed))=upgrade_pair!(verus_exec_expr!(slot.borrow(Tracked(guard))),stored,verus_exec_expr!({
-        let Ok(Some(root))=clone_prefix(a,Tracked(&mut current),Tracked(weak),Tracked(&mut *vs),budgets.0)
+        let Some(root)=try_clone(a,Tracked(&mut current),Tracked(weak),Tracked(&mut *vs),budgets.0)
             else {return (Tracked(current),None);};
         root
     }),verus_exec_expr!(clone_saved(stored,Tracked(&current),Ghost(before),Tracked(payload),Tracked(&mut *vs),Ghost(origin),budgets.1))).unwrap();

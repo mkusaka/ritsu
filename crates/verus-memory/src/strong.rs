@@ -53,7 +53,7 @@ unsafe impl<T: Send + Sync> Sync for Strong<T> {}
 impl<T> Strong<T> {
     /// Momentary count of all physical credits. Concurrent owners may change it.
     pub fn strong_count(&self) -> usize {
-        self.allocation().owners.load(COUNT_READ)
+        owner_count!(self, [], [])
     }
 
     /// Consume one physical credit only when at least two will remain.
@@ -61,25 +61,16 @@ impl<T> Strong<T> {
     pub(super) fn release_if_shared(self) -> Result<(), Self> {
         let owners = &self.allocation().owners;
         let previous = owners.load(OBSERVE);
-        if release_attempt!(
-            previous,
-            next,
-            owner_cas!(release owners, previous, next, [])
-        ) {
-            // The CAS already consumed this handle. Running Drop would
-            // debit it twice. Never dereference the allocation again.
-            std::mem::forget(self);
-            return Ok(());
-        }
-        Err(self)
+        release_handle!(
+            self, previous, next,
+            owner_cas!(release owners, previous, next, []),
+            spent => std::mem::forget(spent),
+        )
     }
 
     /// Allocate a value with one owner.
     pub fn new(value: T) -> Self {
-        let allocation = Box::new(Allocation {
-            owners: AtomicUsize::new(1),
-            value,
-        });
+        let allocation = Box::new(owner_init!(value, []));
         Self {
             ptr: NonNull::new(Box::into_raw(allocation)).unwrap(),
             ownership: PhantomData,
@@ -104,13 +95,15 @@ impl<T> Clone for Strong<T> {
         let count = &self.allocation().owners;
         let mut previous = count.load(OBSERVE);
         loop {
-            let result = owner_cas!(retain count, previous, []);
-            if refresh_word!(previous, result.expect("strong count exhausted")).is_some() {
+            clone_attempt!(
+                count, previous, [], reply => reply,
+                panic!("strong count exhausted"),
+                continue,
                 return Self {
                     ptr: self.ptr,
                     ownership: PhantomData,
-                };
-            }
+                },
+            );
         }
     }
 }
@@ -118,7 +111,7 @@ impl<T> Clone for Strong<T> {
 impl<T> Deref for Strong<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.allocation().value
+        owner_value!(self, [])
     }
 }
 

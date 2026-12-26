@@ -2515,3 +2515,33 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: closing a clone prefix retires its minted credit.'
 fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/^                    \$retry$/                    $mint/' "$tmp/src/strong_layout.rs"
+if "$verus" "$tmp/proofs/strong_borrow.rs" --verify-root --verify-function clone_share >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(previous==seen)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a failed retain cannot enter the mint branch.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/^            Ok(())$/            Err($owner)/' "$tmp/src/anchor_steps.rs"
+if "$verus" "$tmp/proofs/weak_raw.rs" --verify-root --verify-function fast >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 'release_handle!' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a spent credit cannot return to the caller.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/AtomicUsize::new(1)/AtomicUsize::new(2)/' "$tmp/src/strong_layout.rs"
+if "$verus" "$tmp/proofs/strong_raw.rs" --verify-root --verify-function new_raw >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1@.count.value()==1' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: one new handle supplies only one initial credit.'

@@ -22,8 +22,8 @@ fn interleaved<T,R,F:FnOnce(T)->R>(slot:&mut Option<*mut Allocation<T>>,Tracked(
 {
     proof {anchor.agree(&s.credit);}
     let p=slot.unwrap();
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(anchor.borrow()));
-    let (remaining,_,Ghost(ld))=header.owners.load(COUNT_READ,Tracked(&mut *vs),Tracked(&s.count));
+    let (remaining,_,Ghost(ld))=owner_count!(Owner{ptr:p},[verus_exec_expr!(Tracked(&anchor))],
+        [verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.count))]);
     proof {
         anchor_detachment(c,0,c.len()-1,old(vs)@,vs@,remaining,ld.timestamp,ld.message_view);
         if c.len()>1 {
