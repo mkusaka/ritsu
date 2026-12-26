@@ -1,14 +1,8 @@
 // A drain-only interval has no intervening admissions. Every distinct
 // stale predecessor in the roster contributes exactly one free index,
 // in packed FIFO order, before the target itself returns.
-include!("worker_ordered.rs");
+include!("worker_roster.rs");
 verus! {
-spec fn populated(actions:Seq<Activity>,ids:Seq<usize>,used:Set<usize>)->bool {
-    &&& actions.len()==ids.len() && ids.no_duplicates()
-    &&& forall|k:int|0<=k<ids.len() ==> used.contains(#[trigger] ids[k])
-        && actions[k]==Activity::Drain(ids[k])
-}
-
 fn apply_drains(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&mut usize,
         free:&mut Vec<usize>,regions:&mut Vec<usize>,actions:&Vec<Activity>,Ghost(initial):Ghost<Set<usize>>,
         Ghost(ids):Ghost<Seq<usize>>,Ghost(l):Ghost<Late>)->(out:Ghost<Set<usize>>)
@@ -55,23 +49,26 @@ verus! {
 fn drain_word(cap:usize,shards:usize,id:usize,extent:&mut usize,live:&mut usize,
         free:&mut Vec<usize>,regions:&mut Vec<usize>,entries:&Vec<Option<OwnerReply>>,
         cursor:usize,last:usize,previous:u8,head:u64,take:Result<u64,u64>,
-        Ghost(used):Ghost<Set<usize>>,Ghost(l):Ghost<Late>,Ghost(ids):Ghost<Seq<usize>>,
+        Ghost(used):Ghost<Set<usize>>,Ghost(jobs):Ghost<Set<usize>>,Ghost(l):Ghost<Late>,
         Ghost(start):Ghost<ThreadView>,Ghost(end):Ghost<ThreadView>,
-        Ghost(ts):Ghost<nat>,Ghost(msg):Ghost<ThreadView>)->(out:Ghost<Set<usize>>)
+        Ghost(ts):Ghost<nat>,Ghost(msg):Ghost<ThreadView>)->(out:(Ghost<Set<usize>>,Ghost<Seq<usize>>))
     requires delayed(l),id as int%7==l.id,previous==l.close.previous,
         entries@.len()==l.take-l.put-1,
         forall|i:int|0<=i<entries@.len() ==> replayable(l.f,l.put+1+i,(id as int/7) as usize,#[trigger] entries@[i]),
-        populated(moves(l.f,(id as int/7) as usize,l.put+1,l.take),ids,used),
+        stable_jobs(l),roster_view(l,(id as int/7) as usize,used,jobs),
         head==l.f.q[l.take].previous,take==Ok(head),
         start.contains(l.f.q[l.put].end),load_acquire(l.f.q[l.take-1].after,start,end,head,ts,msg),
         partition(used,cap,old(free)@,old(regions)@),old(free)@.no_duplicates(),
-        0<*old(live),*old(live)+old(free)@.len()+ids.len()<=cap,
+        *old(live)==jobs.len(),jobs.contains(id),
         cursor<*old(extent)<=shards,cap<=shards as int*7,shards<=old(regions)@.len()*8,
         routes::covers(used,*old(extent)),used.contains(id),
-    ensures final(free)@==(old(free)@+ids).push(id),final(free)@.no_duplicates(),
+    ensures final(free)@==(old(free)@+out.1@).push(id),final(free)@.no_duplicates(),
+        out.1@.len()<=6,populated(moves(l.f,(id as int/7) as usize,l.put+1,l.take),out.1@,used),
         *final(live)+1==*old(live),*final(extent)==*old(extent),
-        partition(out@,cap,final(free)@,final(regions)@),routes::covers(out@,*final(extent)),
-        !out@.contains(id),source(l.f.q,carries_byte(l.id),l.put,l.take),
+        jobs.remove(id).subset_of(out.0@),jobs.remove(id).len()==*final(live),
+        forall|x:usize| #[trigger] jobs.contains(x) ==> out.0@.contains(x)==(x!=id),
+        partition(out.0@,cap,final(free)@,final(regions)@),routes::covers(out.0@,*final(extent)),
+        !out.0@.contains(id),source(l.f.q,carries_byte(l.id),l.put,l.take),
         l.f.frames[l.take].post[l.id as int].generation==l.seat.generation,
         !l.f.frames[l.take].post[l.id as int].selected,
         forall|i:int,j:int|0<=i<j<=l.take && #[trigger] stamps(l.f,l.take)[i].is_some()
@@ -80,10 +77,20 @@ fn drain_word(cap:usize,shards:usize,id:usize,extent:&mut usize,live:&mut usize,
     let ghost f=l.f;
     let ghost j=l.take;
     let ghost t=f.frames[l.put].pre[l.id as int];
+    proof {
+        whole_ledger(l,(id as int/7) as usize,used,jobs);
+        vstd::set_lib::lemma_len_subset(jobs,used);
+        assert(jobs.len()>0);
+    }
     let mut waiting=retire_partition(cap,*extent,live,free,regions,id,previous,Ghost(used),
         Ghost(l.seat),Ghost(t),Ghost(l.close),Ghost(false));
     let (shard,_)=routes::locate(id);
     let actions=ordered_moves(shard,entries,Ghost(l));
+    let ghost ids:Seq<usize>;
+    proof {
+        ids=released_prefix(l,l.take-1,shard,used);
+        debt_count(l,shard,used,jobs,ids);
+    }
     let Ghost(active)=apply_drains(cap,shards,id,extent,live,free,regions,&actions,Ghost(used),
         Ghost(ids),Ghost(l));
     proof {delayed_snapshot(l,id,free@,cap);}
@@ -92,6 +99,9 @@ fn drain_word(cap:usize,shards:usize,id:usize,extent:&mut usize,live:&mut usize,
         &mut waiting,free,Ghost(active),Ghost(f),Ghost(l.put),Ghost(j),Ghost(l.id),
         Ghost(start),Ghost(end),Ghost(ts),Ghost(msg));
     assert(slot==id && released && !waiting);
-    Ghost(active.remove(id))
+    proof {
+        remaining_jobs(cap,used,jobs,old(free)@,old(regions)@,ids,id,active.remove(id),regions@);
+    }
+    (Ghost(active.remove(id)),Ghost(ids))
 }
 }

@@ -103,6 +103,7 @@ proof fn stamped(f:Flow,k:int)
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn repeated_drain(f:Flow,j:int,k:int)
     requires physical(f,k),0<=j<k,stale_stamp(f,j).is_some(),stale_stamp(f,k).is_some(),
         stale_stamp(f,j).unwrap().0==stale_stamp(f,k).unwrap().0,
@@ -111,7 +112,13 @@ proof fn repeated_drain(f:Flow,j:int,k:int)
     reveal(linked);
     stamped(f,j);
     stamped(f,k);
-    later_frame(f,stale_stamp(f,j).unwrap().0,j,k);
+    let id=stale_stamp(f,j).unwrap().0;
+    assert(f.frames[j].post[id as int].generation==stale_stamp(f,j).unwrap().1);
+    assert(f.frames[k].post[id as int].generation==stale_stamp(f,k).unwrap().1);
+    assert(selected_byte(f,k,id));
+    assert(f.ops[k]==Change::Pop(id));
+    later_frame(f,id,j,k);
+    assert(f.frames[j].post[id as int].generation<f.frames[k].post[id as int].generation);
 }
 
 // Each position is an actual commit, so the projection allows skipped

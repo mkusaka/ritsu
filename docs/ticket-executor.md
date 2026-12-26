@@ -421,10 +421,14 @@ while the delayed sender races that second admission on the same word.
 
 The narrower `worker_batch::drain_word` slice derives the exact
 ordered release list by decoding every winning pop between publication
-and the target receipt. The interval contains no new admissions or
-changes to live count. Every stale predecessor must be a distinct
-occupied slot in that starting snapshot with a matching available
-debt. The final free stack appends all these identifiers in FIFO order
+and the target receipt. The interval assumes no new admissions or other retirements.
+A suffix invariant identifies the original predecessors even as
+publishers append behind them. Each stale receipt names a distinct
+predecessor, at most six in total. The pre-append gate state and
+starting job roster then establish that each return has a matching
+debt. The check preserves every live job except the retiring target.
+Allowing another retirement inside this interval breaks the debt
+argument in `fresh_debt_control`. The final free stack appends all these identifiers in FIFO order
 and then the target. Skipping any stale receipt fails
 `omit_drain_control`. Across arbitrary intervals with reuse,
 `worker_generation` proves each repeated stale byte has a strictly

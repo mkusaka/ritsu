@@ -39,6 +39,7 @@ fn pending_scan(extent:usize,free:usize,capacity:usize,last:usize,live:bool,drai
     ensures out.0<extent,out.0 as int*7+id==slot,
         rows(w).contains(id),end.contains(f.q[i].end),
         out.1==bytes::taken(w),out.1!=w,rows(w).len()==rows(out.1).len()+1,
+        rows(w)==seq![spec_u64_to_le_bytes(w)[0]]+rows(out.1),
 {
     let shard=routes::reach_pending(extent,free,capacity,last,live,draining,cursor,slot,
         regions,Ghost(used));

@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_batch.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_installed.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -525,3 +525,11 @@ if "$IRC11_VERUS" --cfg omit_drain_control --verify-root --verify-function decod
     exit 1
 fi
 echo 'iRC11 rejected skipping an ordered foreign drain.'
+
+if "$IRC11_VERUS" --verify-root --verify-function no_new_debt --cfg fresh_debt_control crates/verus-memory/irc11/worker_debts.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(!(e is Retire))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'iRC11 rejected adding a retirement to a fixed worker roster.'
