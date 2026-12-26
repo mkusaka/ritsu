@@ -377,3 +377,33 @@ and the cooperative budget. [Finite-stream progress](../crates/verus-async/tempo
 counts unread bytes twice, unwritten buffered bytes once, and one EOF
 probe. Reads and successful writes lower this rank. Service requires
 terminating I/O, finite interruptions and repoll after suspension.
+
+### Immediate edge retries and the inline Event head
+
+A competing reader may drain the socket before a notified observer retries.
+If every registration becomes ready before first poll, the old loop could
+continue in a single turn. Ritsu now charges after the listener resolves.
+The syscall recheck after registration is still immediate.
+[Retry rank](../crates/ritsu/proofs/edge_budget.rs) checks the shared
+listener and budget decisions. Each retry spends one of twice the
+remaining credits plus one free recheck, or yields. This assumes a
+Ritsu budget scope and returning callbacks. A regression drives 128
+failed attempts and observes a self-wake before the next syscall.
+
+[Four alternating pairs](../perf/network-event.csv) use the network
+binary with and without inline-readiness after Event gained its own
+inline head. Stable 1.101.0 release on a shared AMD EPYC 9V74. Affinity
+restricts placement without isolating the CPUs. Each Ritsu cell is the
+median of 32 rounds of 4,096 exchanges. Smol combines 64 rounds.
+Cells are p50 / p99 in microseconds.
+
+| CPU affinity | Protocol | Default | Embedded | smol |
+| --- | --- | ---: | ---: | ---: |
+| 7 | TCP | 7.74 / 17.98 | 7.69 / 18.33 | 5.71 / 17.60 |
+| 7 | UDP | 6.30 / 12.23 | 6.28 / 14.05 | 4.96 / 11.96 |
+| 7–8 | TCP | 27.50 / 59.21 | 27.29 / 53.33 | 28.28 / 58.52 |
+| 7–8 | UDP | 24.88 / 59.37 | 25.13 / 47.66 | 25.90 / 55.48 |
+
+Both Ritsu builds had a median of zero measured exchange allocations
+after warmup. Single-CPU medians still trail smol. Keep the optional
+path off by default given the mixed tail results.

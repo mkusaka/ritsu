@@ -943,3 +943,10 @@ verified 38 items including dependencies. Miri exercised a legitimate
 short read. The regression checks only the returned prefix. The worker
 now holds the cursor permit through explicit close. Wake and abort
 visibility have separate iRC11 controls under scripts/memory.sh.
+
+[Repeated edges](io.md#immediate-edge-retries-and-the-inline-event-head)
+now yield on exhausted budgets. Both registration implementations passed
+the deterministic retry test under Miri. Default Event and embedded
+readiness showed zero median exchange allocations. Single-CPU latency
+remains open. [Native recovery](uring.md) now has 32 concurrent fault
+measurements from 7d6c0df9.

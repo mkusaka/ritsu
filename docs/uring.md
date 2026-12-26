@@ -360,3 +360,10 @@ retirement happened on return, storage came back exactly once and the
 later write survived. This models thread quota denial after ring creation.
 It does not measure OS-wide exhaustion or promise a finite inline drain
 if the marker or a required completion never arrives.
+
+[Concurrent native stall run on 7d6c0df9](https://github.com/mkusaka/ritsu/actions/runs/51983656213/job/160725665936)
+passed 60 tests. The 32 deliberate completion losses across four lanes
+had a lower median of 105,989 µs and maximum of 107,394 µs, including
+setup and verification. The 160-second and 30-second native workloads
+completed 1,032,312 and 194,976 file operations with seven descriptors
+at both endpoints. This revision predates the spawn-denial fixture.

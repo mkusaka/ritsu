@@ -248,6 +248,9 @@ impl<T: AsFd> Async<T> {
                         retry_interest(&mut listener, self.reactor.failure.get().copied())?
                     {
                         wait.await;
+                        // A racing edge can settle every listener before
+                        // its first poll, even if a peer drains the socket.
+                        crate::coop::checkpoint().await;
                     } else {
                         listener = Some(source.listen());
                     }
@@ -351,6 +354,34 @@ mod tests {
     }
     fn blocked(_: &UnixStream) -> io::Result<()> {
         Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    #[test]
+    fn repeated_immediate_edges_spend_the_poll_budget() {
+        let reactor = Reactor::create().unwrap();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let fd = Async::register(a, reactor).unwrap();
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let attempts = std::cell::Cell::new(0u32);
+        let limit = 2 * crate::coop::DEFAULT_BUDGET;
+        let mut read = std::pin::pin!(fd.read_with(|s| {
+            let n = attempts.get() + 1;
+            attempts.set(n);
+            if n > limit {
+                return Ok(());
+            }
+            fd.interest.readers.notify_guarded();
+            blocked(s)
+        }));
+        assert!(crate::coop::scoped(|| read.as_mut().poll(&mut cx)).is_pending());
+        assert_eq!(attempts.get(), limit);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            crate::coop::scoped(|| read.as_mut().poll(&mut cx)),
+            Poll::Ready(Ok(()))
+        ));
     }
 
     #[test]
