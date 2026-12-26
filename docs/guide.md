@@ -1,0 +1,236 @@
+# Guide for Tokio users
+
+This page shows how to write a program with Ritsu if you know Tokio. Ritsu is
+experimental and unpublished. Read [current limits](#current-limits) before
+choosing it. The API documentation, built with `cargo doc -p ritsu --open`,
+states the cancellation behavior of each operation.
+
+| Tokio | Ritsu |
+| --- | --- |
+| `#[tokio::main]`, `Runtime::block_on` | `LocalExecutor::new().run_until(future)` |
+| `tokio::spawn` | `Runtime::spawn`, or a cloned `Spawner` inside tasks |
+| `spawn_local`, `LocalSet` | `LocalExecutor::spawn_local` |
+| `JoinSet` | `Runtime::join_set`, or `Runtime::group` for submission order |
+| `spawn_blocking` | `blocking::Pool` |
+| `select!` | `future::race`, `io::timeout` |
+| `tokio::time` | `io::sleep`, `io::timeout`, `io::Interval` |
+| `tokio::net` | `io::Listener`, `io::Stream`, `io::Datagram`, `io::UnixStream` |
+| `tokio::sync` | `sync` and `channel` |
+| `tokio::fs` | `fs::FileSystem` |
+
+## Run a future and spawn tasks
+
+There is no global runtime. A `LocalExecutor` runs one future on the current
+thread. A `Runtime` owns worker threads for `Send` tasks. Most programs use both.
+
+```rust
+use ritsu::{LocalExecutor, Runtime};
+
+fn main() -> std::io::Result<()> {
+    // Two workers, each accepting up to 64 unfinished tasks.
+    let runtime = Runtime::new(2, 64)?;
+    let spawner = runtime.spawner();
+
+    let answer = LocalExecutor::new().run_until(async move {
+        let parent = spawner.clone();
+        let task = spawner
+            .spawn(async move {
+                // Nested tasks need a spawner too.
+                let child = parent.spawn(async { 40 }).unwrap();
+                child.await.unwrap() + 2
+            })
+            .unwrap();
+        task.await.unwrap()
+    });
+    assert_eq!(answer, 42);
+
+    runtime.shutdown();
+    Ok(())
+}
+```
+
+- **Spawning can fail.** Each worker has a fixed capacity, and spawning does not
+  wait for room. Handle the error or bound your own concurrency.
+- Awaiting a handle returns a `Result`. It is an error if the task was cancelled
+  or did not finish normally.
+- `Runtime::new` keeps a task on the worker it was assigned to. The other
+  constructors are experiments with work stealing and storage. Start with `new`.
+- Shutting down or dropping the runtime cancels outstanding tasks and joins the
+  workers. It blocks the thread, and a task that never yields blocks it forever.
+
+## Dropping a handle cancels the task
+
+This is the main difference from Tokio, where a dropped `JoinHandle` detaches the
+task. In Ritsu, `runtime.spawn(work())` with an ignored handle requests
+cancellation at once. A poll that is already running can still finish.
+
+- Keep the handle, or put the task in a `join_set()` or `group()`. Dropping either
+  collection cancels its tasks.
+- A handle from `Runtime::spawn` has no `detach`. A handle from
+  `LocalExecutor::spawn_local` does, but the task only runs while the executor is
+  being driven.
+- To ask a task to clean up, share a `sync::CancellationToken` and keep awaiting
+  the handle.
+
+```rust
+use ritsu::{future, sync::CancellationToken, LocalExecutor, Runtime};
+
+let runtime = Runtime::new(1, 8).unwrap();
+let stop = CancellationToken::new();
+let signal = stop.clone();
+let task = runtime
+    .spawn(async move {
+        let work = std::future::pending::<()>();
+        future::race(work, signal.cancelled()).await;
+        "cleaned up"
+    })
+    .unwrap();
+
+stop.cancel();
+assert_eq!(LocalExecutor::new().run_until(task).unwrap(), "cleaned up");
+runtime.shutdown();
+```
+
+`future::race` drops the losing future. Its side effects remain.
+
+## Blocking work
+
+A blocking call stalls every task on its worker. Use a pool and await the result.
+
+```rust
+use ritsu::{blocking::Pool, LocalExecutor};
+
+let pool = Pool::new(4, 64).unwrap();
+let total = LocalExecutor::new().run_until(async {
+    let result = pool
+        .submit_wait(|| (1..=1000u64).sum::<u64>())
+        .await
+        .unwrap();
+    result.await.unwrap()
+});
+assert_eq!(total, 500500);
+pool.shutdown();
+```
+
+`submit_wait` waits for a place in the queue. `submit` fails when it is full. The
+job runs to completion even if you drop the receiver.
+
+Long computations also need to yield. Channels, sockets and file operations yield
+after 64 operations in one poll. Locks, semaphores, notifications and oneshot
+channels do not, so a loop that uses only those should call
+`coop::checkpoint().await`. Without it a surrounding timeout cannot fire.
+
+## Channels and locks
+
+```rust
+use ritsu::{channel::mpsc, LocalExecutor, Runtime};
+
+let runtime = Runtime::new(2, 8).unwrap();
+let (tx, mut rx) = mpsc::bounded(16);
+let mut producers = runtime.group();
+for id in 0..3 {
+    let tx = tx.clone();
+    producers
+        .spawn(async move { tx.send(id).await.unwrap() })
+        .unwrap();
+}
+drop(tx);
+
+let sum = LocalExecutor::new().run_until(async {
+    let mut sum = 0;
+    while let Ok(value) = rx.recv().await {
+        sum += value;
+    }
+    for result in producers.join_all().await {
+        result.unwrap();
+    }
+    sum
+});
+assert_eq!(sum, 3);
+runtime.shutdown();
+```
+
+- `recv` returns a `Result`, not an `Option`. It fails once the channel is closed
+  and drained. The experimental `mailbox` returns an `Option`.
+- `mpmc`, `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
+  available as well.
+- A bounded channel does not reserve capacity for waiting senders. A new sender
+  can overtake them, and there is no `reserve`.
+- Dropping a pending `recv` loses nothing, except on `rendezvous`. Dropping a
+  pending `send` drops its value.
+- `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
+  moves the value into its guard, so box large values.
+
+## Timeouts
+
+```rust
+use ritsu::{io::{sleep, timeout}, LocalExecutor};
+use std::time::Duration;
+
+let result = LocalExecutor::new().run_until(timeout(
+    Duration::from_millis(5),
+    sleep(Duration::from_secs(60)),
+));
+assert!(result.is_err());
+```
+
+A timeout drops the future it wraps. It cannot interrupt a running poll, and it
+does not undo a partial write or stop a blocking job. If the operation and the
+timer are both ready, the operation wins.
+
+Timers and sockets work with either executor and need no setup.
+
+## Files
+
+`fs::FileSystem` runs file operations on its own threads.
+
+```rust
+use ritsu::{fs::FileSystem, LocalExecutor};
+
+fn main() -> std::io::Result<()> {
+    let fs = FileSystem::new(2, 64)?;
+    let path = std::env::temp_dir().join(format!("ritsu-guide-{}", std::process::id()));
+
+    LocalExecutor::new().run_until(async {
+        let file = fs.create(&path).await?;
+        file.write_all(b"hello".to_vec()).await?;
+        file.sync_all().await?;
+        file.close().await?;
+        assert_eq!(fs.read(&path).await?, b"hello");
+        fs.remove_file(&path).await
+    })?;
+
+    fs.shutdown();
+    Ok(())
+}
+```
+
+- **A full queue returns `WouldBlock`.** Only `File::read_owned` and
+  `File::write_owned` wait. Choose a capacity above your number of concurrent
+  operations, or limit them with a `Semaphore`.
+- A cancelled operation may still happen. A cancelled read can move the file
+  position and lose the data.
+- `File` borrows the `FileSystem`. In a spawned task, own an `Arc<FileSystem>` and
+  open the file there.
+- For positional reads and writes that return your buffer, see
+  [owned file operations](files.md). Linux can run them on
+  [io_uring](uring.md) with the `uring` feature.
+
+## Networking
+
+`io::Listener` and `io::Stream` cover TCP. The
+[roundtrip example](../crates/ritsu/examples/roundtrip.rs) combines a task group
+and a timeout. The [counter example](../crates/ritsu/examples/counter.rs) is a
+small server with a bounded queue. [I/O and cancellation](io.md) describes
+partial transfers, UDP and Unix sockets.
+
+## Current limits
+
+- No release, license or stable API yet.
+- Linux and macOS have native readiness drivers. Other platforms use a fallback
+  based on `async-io`.
+- No process or signal handling, TLS or HTTP.
+- Libraries that require a Tokio runtime or its I/O traits do not work directly.
+- No task-local values, tracing integration or runtime metrics.
+- The proofs cover parts of the implementation. See
+  [trusted boundaries](tcb.md) before relying on them.
