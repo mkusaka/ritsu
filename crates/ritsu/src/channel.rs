@@ -566,17 +566,32 @@ impl<T> Shared<T> {
 
 impl<T> Producers<T> {
     fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        self.try_send_with(value, |value| value)
+    }
+
+    // Build the message only once it is admitted, so a rejection returns the
+    // input itself. The conversion runs under the lock. It must be internal
+    // and may allocate, but not call or drop user code.
+    fn try_send_with<P>(
+        &self,
+        input: P,
+        build: impl FnOnce(P) -> T,
+    ) -> Result<(), TrySendError<P>> {
         let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
-        if !state.closed
-            && state
-                .writers
-                .unreserved(state.available(true, shared.limit))
-                == 0
-        {
-            return Err(TrySendError::Full(value));
+        if state.closed {
+            return Err(TrySendError::Closed(input));
         }
-        let wake = shared.push(&mut state, value, false)?;
+        if state
+            .writers
+            .unreserved(state.available(true, shared.limit))
+            == 0
+        {
+            return Err(TrySendError::Full(input));
+        }
+        let Ok(wake) = shared.push(&mut state, build(input), false) else {
+            unreachable!("capacity was checked under the same lock")
+        };
         drop(state);
         wake.deliver(&shared.available);
         Ok(())
@@ -651,6 +666,42 @@ impl<T> Sender<T> {
     // Isolate pending senders individually so a hostile waker cannot abort drain.
     pub(crate) fn close_guarded(&self) {
         self.shared().close(CloseKind::ProducersGone);
+    }
+
+    pub(crate) fn try_send_with<P>(
+        &self,
+        input: P,
+        build: impl FnOnce(P) -> T,
+    ) -> Result<(), TrySendError<P>> {
+        self.0.try_send_with(input, build)
+    }
+
+    // The waiting future owns the input. See Producers::try_send_with.
+    pub(crate) async fn send_with<P>(
+        &self,
+        input: P,
+        build: impl FnOnce(P) -> T,
+    ) -> Result<(), SendError<P>> {
+        let shared = self.shared();
+        let mut waiting = Subscription::<_, _, true> {
+            shared,
+            pending: suspend(input),
+        };
+        let mut build = Some(build);
+        let result = std::future::poll_fn(|cx| {
+            waiting.retry(cx, |shared, state, input, waited| {
+                if state.closed {
+                    return Err(SendError(input));
+                }
+                let build = build.take().expect("sent once");
+                match shared.push(state, build(input), waited) {
+                    Ok(wake) => Ok(wake),
+                    Err(_) => unreachable!("writer rechecked under the same lock"),
+                }
+            })
+        })
+        .await;
+        result.map(|wake| wake.deliver(&shared.available))
     }
 
     /// Send without waiting. The error returns the value when the channel is full

@@ -1,5 +1,5 @@
 use ritsu::{
-    blocking::{Pool, Rejected},
+    blocking::Pool,
     io::{self, Listener, Stream},
     sim::{Clock, Driver},
     LocalExecutor,
@@ -102,7 +102,7 @@ fn blocking_admission_and_shutdown() {
         .unwrap();
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     let second = pool.read("Cargo.toml".into()).unwrap();
-    assert!(matches!(pool.submit(|| 1), Err(Rejected::Full)));
+    assert!(pool.submit(|| 1).unwrap_err().is_full());
     go.send(42).unwrap();
     pool.shutdown();
     let ex = LocalExecutor::new();

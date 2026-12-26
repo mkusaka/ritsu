@@ -114,7 +114,8 @@ assert_eq!(total, 500500);
 pool.shutdown();
 ```
 
-`submit_wait` waits for a place in the queue. `submit` fails when it is full. The
+`submit_wait` waits for a place in the queue. `submit` fails when it is full and
+returns the closure in the error. The
 job runs to completion even if you drop the receiver.
 
 Long computations also need to yield. Channels, locks, sockets and file operations

@@ -1,10 +1,12 @@
 //! Fixed worker count and bounded admission for blocking operations.
 use crate::channel::{bounded, Sender, TrySendError};
-use crate::oneshot::{channel, Receiver};
+use crate::oneshot::{self, channel, Receiver};
 use std::{
+    fmt,
     future::Future,
     io,
     panic::{catch_unwind, AssertUnwindSafe},
+    path::PathBuf,
     sync::Arc,
     task::Poll,
     thread,
@@ -129,14 +131,77 @@ pub struct Pool {
     workers: Vec<thread::JoinHandle<()>>,
     group: Arc<BlockingGroup>,
 }
-/// Why a job was not accepted. The closure is dropped and not returned.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Rejected {
+/// Why a job was not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectedKind {
     /// The queue is at capacity.
     Full,
     /// The pool no longer accepts jobs.
     Closed,
 }
+
+/// A job that was not accepted. It has not run and can be taken back.
+///
+/// ```
+/// use ritsu::blocking::Pool;
+///
+/// let pool = Pool::new(1, 1).unwrap();
+/// let (release, wait) = std::sync::mpsc::channel::<()>();
+/// pool.submit(move || wait.recv()).unwrap();
+/// // Fill the queue behind the running job.
+/// let rejected = loop {
+///     if let Err(rejected) = pool.submit(|| 42) {
+///         break rejected;
+///     }
+/// };
+/// assert!(rejected.is_full());
+/// let job = rejected.into_inner();
+/// assert_eq!(job(), 42);
+/// drop(release);
+/// pool.shutdown();
+/// ```
+pub struct Rejected<F> {
+    kind: RejectedKind,
+    job: F,
+}
+
+impl<F> Rejected<F> {
+    /// The reason for the rejection.
+    pub fn kind(&self) -> RejectedKind {
+        self.kind
+    }
+    /// The queue was at capacity.
+    pub fn is_full(&self) -> bool {
+        self.kind == RejectedKind::Full
+    }
+    /// The pool no longer accepts jobs.
+    pub fn is_closed(&self) -> bool {
+        self.kind == RejectedKind::Closed
+    }
+    /// Take back the job that was not run.
+    pub fn into_inner(self) -> F {
+        self.job
+    }
+}
+
+impl<F> fmt::Debug for Rejected<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rejected")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F> fmt::Display for Rejected<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            RejectedKind::Full => "the blocking pool is at capacity",
+            RejectedKind::Closed => "the blocking pool is shut down",
+        })
+    }
+}
+
+impl<F> std::error::Error for Rejected<F> {}
 
 pub(crate) fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
     caught(f).map_err(dispose)
@@ -188,19 +253,17 @@ impl Pool {
     ///
     /// The receiver yields the result, or an error if the job panics. Dropping the
     /// receiver does not stop the job. It only discards the output.
-    pub fn submit<T: Send + 'static>(
-        &self,
-        f: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<Receiver<T>, Rejected> {
-        let (job, rx) = pack(f);
+    pub fn submit<T, F>(&self, f: F) -> Result<Receiver<T>, Rejected<F>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (reply, rx) = channel();
         self.tx
             .as_ref()
             .unwrap()
-            .try_send(job)
-            .map_err(|err| match err {
-                TrySendError::Full(_) => Rejected::Full,
-                TrySendError::Closed(_) => Rejected::Closed,
-            })?;
+            .try_send_with(f, |f| pack(f, reply))
+            .map_err(rejected)?;
         Ok(rx)
     }
     /// Queue a job, waiting for capacity. The result only confirms admission.
@@ -208,25 +271,34 @@ impl Pool {
     ///
     /// Dropping this future before admission drops the closure unrun. After
     /// admission the job runs to completion regardless of the receiver.
-    pub async fn submit_wait<T: Send + 'static>(
-        &self,
-        f: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<Receiver<T>, Rejected> {
-        let (job, rx) = pack(f);
+    /// It is rejected only when the pool closes.
+    pub async fn submit_wait<T, F>(&self, f: F) -> Result<Receiver<T>, Rejected<F>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (reply, rx) = channel();
         self.tx
             .as_ref()
             .unwrap()
-            .send(job)
+            .send_with(f, |f| pack(f, reply))
             .await
-            .map_err(|_| Rejected::Closed)?;
+            .map_err(|error| Rejected {
+                kind: RejectedKind::Closed,
+                job: error.into_inner(),
+            })?;
         Ok(rx)
     }
-    /// Queue reading a whole file, without waiting for capacity.
-    pub fn read(
-        &self,
-        path: std::path::PathBuf,
-    ) -> Result<Receiver<io::Result<Vec<u8>>>, Rejected> {
-        self.submit(move || std::fs::read(path))
+    /// Queue reading a whole file, without waiting for capacity. A rejection
+    /// returns the path.
+    pub fn read(&self, path: PathBuf) -> Result<Receiver<io::Result<Vec<u8>>>, Rejected<PathBuf>> {
+        let (reply, rx) = channel();
+        self.tx
+            .as_ref()
+            .unwrap()
+            .try_send_with(path, |path| pack(move || std::fs::read(path), reply))
+            .map_err(rejected)?;
+        Ok(rx)
     }
     /// Close admission and wait for all accepted work to leave the pool.
     /// A cancelled wait leaves admission closed. Repeated waits are valid.
@@ -257,24 +329,31 @@ impl Pool {
     }
 }
 
-fn pack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (Job, Receiver<T>) {
-    let (tx, rx) = channel();
-    (
-        Box::new(move || {
-            // Keep the sender outside the job's unwind. Its notification
-            // may itself panic when the receiver registered a custom waker.
-            match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
-                Ok((sender, value)) => {
-                    let _ = sender.send(value);
-                }
-                Err((sender, payload)) => {
-                    let _ = isolated(|| drop(sender));
-                    dispose(payload);
-                }
+fn rejected<F>(error: TrySendError<F>) -> Rejected<F> {
+    Rejected {
+        kind: if error.is_full() {
+            RejectedKind::Full
+        } else {
+            RejectedKind::Closed
+        },
+        job: error.into_inner(),
+    }
+}
+
+fn pack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, tx: oneshot::Sender<T>) -> Job {
+    Box::new(move || {
+        // Keep the sender outside the job's unwind. Its notification
+        // may itself panic when the receiver registered a custom waker.
+        match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
+            Ok((sender, value)) => {
+                let _ = sender.send(value);
             }
-        }),
-        rx,
-    )
+            Err((sender, payload)) => {
+                let _ = isolated(|| drop(sender));
+                dispose(payload);
+            }
+        }
+    })
 }
 
 #[cfg(test)]

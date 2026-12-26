@@ -2,6 +2,7 @@
 //! mutex, so publication never races a second lock for notification.
 use crate::primitives::{retire_committed, wake_committed, AtomicWaker};
 use std::{
+    fmt,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -34,6 +35,17 @@ pub struct Sender<T>(Option<Shared<T>>);
 /// drops a value that was already sent. Polling again after completion returns
 /// [`Closed`].
 pub struct Receiver<T>(Option<Shared<T>>);
+
+impl<T> fmt::Debug for Sender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sender").finish_non_exhaustive()
+    }
+}
+impl<T> fmt::Debug for Receiver<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver").finish_non_exhaustive()
+    }
+}
 
 /// The sender dropped without sending a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

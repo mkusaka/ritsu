@@ -184,8 +184,8 @@ fn started<T>(
     Ok(shared.get_or_init(|| value))
 }
 
-fn rejected(reason: Rejected) -> io::Error {
-    io::Error::other(format!("standard stream thread rejected work: {reason:?}"))
+fn rejected<F>(reason: Rejected<F>) -> io::Error {
+    io::Error::other(format!("standard stream thread rejected work: {reason}"))
 }
 
 async fn write(

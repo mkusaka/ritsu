@@ -125,15 +125,11 @@ fn abandoned_drain_preserves_admitted_jobs_and_rejects_waiters() {
             let mut drain = std::pin::pin!(pool.drain());
             assert!(drain.as_mut().poll(&mut cx).is_pending());
         }
-        assert!(matches!(
-            ex.run_until(queued),
-            Err(ritsu::blocking::Rejected::Closed)
-        ));
+        let rejected = ex.run_until(queued).unwrap_err();
+        assert!(rejected.is_closed());
+        assert_eq!(rejected.into_inner()(), 3);
     }
-    assert!(matches!(
-        pool.submit(|| 4),
-        Err(ritsu::blocking::Rejected::Closed)
-    ));
+    assert!(pool.submit(|| 4).unwrap_err().is_closed());
     go.send(1).unwrap();
     ex.run_until(pool.drain()).unwrap();
     ex.run_until(pool.drain()).unwrap();
@@ -171,4 +167,47 @@ fn drained_filesystem_rejects_new_path_operations() {
         std::io::ErrorKind::BrokenPipe
     );
     fs.shutdown();
+}
+
+#[test]
+fn rejected_jobs_return_with_their_captures() {
+    use ritsu::blocking::RejectedKind;
+    let pool = Pool::new(1, 1).unwrap();
+    let (started, ready) = mpsc::channel();
+    let (go, blocked) = mpsc::channel::<()>();
+    let running = pool
+        .submit(move || {
+            started.send(()).unwrap();
+            blocked.recv().is_err()
+        })
+        .unwrap();
+    ready.recv().unwrap();
+    let queued = pool.submit(|| 1).unwrap();
+    let token = Arc::new(());
+    let capture = token.clone();
+    let rejected = pool
+        .submit(move || Arc::strong_count(&capture))
+        .unwrap_err();
+    assert_eq!(rejected.kind(), RejectedKind::Full);
+    assert_eq!(Arc::strong_count(&token), 2);
+    // A type-erased error must be possible without Debug on the closure.
+    let text = (&rejected as &dyn std::error::Error).to_string();
+    assert_eq!(text, "the blocking pool is at capacity");
+    let job = rejected.into_inner();
+
+    let path = pool.read("Cargo.toml".into()).unwrap_err();
+    assert!(path.is_full());
+    assert_eq!(path.into_inner(), std::path::Path::new("Cargo.toml"));
+
+    let ex = LocalExecutor::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waiting = Box::pin(pool.submit_wait(job));
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    drop(go);
+    let result = ex.run_until(waiting).unwrap();
+    assert_eq!(ex.run_until(result), Ok(2));
+    assert_eq!(Arc::strong_count(&token), 1);
+    assert_eq!(ex.run_until(running), Ok(true));
+    assert_eq!(ex.run_until(queued), Ok(1));
+    pool.shutdown();
 }
