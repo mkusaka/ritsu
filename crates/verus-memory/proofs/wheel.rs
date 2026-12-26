@@ -47,14 +47,12 @@ verus! {
 proof fn mask_select(bits:u64,lo:u64,hi:u64,i:u64)
     requires lo<64,0<hi<=64,i<64,
     ensures ((bits & (u64::MAX << lo) & (u64::MAX >> (sub(64u64, hi)))) & (1u64<<i))
-        
         == (if lo<=i<hi {bits & (1u64<<i)} else {0u64}),
-    {
+{
     assert(((bits & (u64::MAX << lo) & (u64::MAX >> (sub(64u64, hi)))) & (1u64<<i))
         == (if lo<=i<hi {bits & (1u64<<i)} else {0u64}))
         by(bit_vector) requires lo<64,0<hi<=64,i<64;
 }
-
 
 // For every admitted entry a scan reaches its slot exactly once iff
 // due. All survivors still route to their original physical bucket.

@@ -6,6 +6,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 wheel_steps!(rust_items);
+include!("wheel_bits.rs");
+wheel_bits!(rust_items);
 type Patches<K> = (Option<(K, Option<K>)>, Option<(K, Option<K>)>);
 include!("wheel_links.rs");
 wheel_links!(rust_items);
@@ -68,7 +70,8 @@ impl<T> TimingWheel<T> {
         if let Some((last, target)) = append(&mut slot.first, &mut slot.last, key) {
             self.entries.get_mut(last).unwrap().next = target;
         } else {
-            self.occupied[index / 64] |= 1 << (index % 64);
+            let bits = &mut self.occupied[index / 64];
+            *bits = mark(*bits, index % 64, true);
         }
         Ok(key)
     }
@@ -84,7 +87,8 @@ impl<T> TimingWheel<T> {
             self.entries.get_mut(next).unwrap().prev = target;
         }
         if slot.first.is_none() {
-            self.occupied[entry.index / 64] &= !(1 << (entry.index % 64));
+            let bits = &mut self.occupied[entry.index / 64];
+            *bits = mark(*bits, entry.index % 64, false);
         }
         Some(entry.value)
     }
@@ -109,11 +113,11 @@ impl<T> TimingWheel<T> {
             let base = word * 64;
             let lo = start.saturating_sub(base);
             let hi = (end - base).min(64);
-            let mut bits = mask(self.occupied[word], lo, hi);
-            self.occupied[word] ^= bits;
+            let mut bits = take_range(&mut self.occupied[word], lo, hi);
             while bits != 0 {
-                let index = base + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
+                let (bit, rest) = take_low(bits);
+                bits = rest;
+                let index = base + bit;
                 let mut next = std::mem::take(&mut self.buckets[index]).first;
                 while let Some(key) = next {
                     let entry = self.entries.remove(key).unwrap();

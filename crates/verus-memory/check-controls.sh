@@ -459,3 +459,38 @@ if "$verus" "$tmp/proofs/wheel_links.rs" --verify-root --verify-function detach 
     exit 1
 fi
 echo 'Negative control passed: cancellation preserves the successor.'
+
+# Draining an occupied word must consume one selected bucket per iteration.
+"$verus" crates/verus-memory/proofs/wheel_bits.rs
+sed -i 's/bits \& (bits - 1)/bits/' "$tmp/src/wheel_bits.rs"
+if "$verus" "$tmp/proofs/wheel_bits.rs" --verify-root --verify-function take_low >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'r.1==($b & sub($b,1u64))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: draining a word decreases the occupancy mask.'
+
+# The same handle cannot authorize two physical decrements.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+"$verus" crates/verus-memory/proofs/strong_bound.rs
+sed -i '/auth.delete_points_to(h);/a\        auth.delete_points_to(h);' "$tmp/proofs/strong_bound.rs"
+if "$verus" "$tmp/proofs/strong_bound.rs" --verify-root --verify-function consume >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'use of moved value: `h`' "$tmp/log" ||
+   ! grep -Fq 'auth.delete_points_to(h)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a consumed strong handle cannot authorize another release.'
+
+# A reference borrowed through one handle keeps its fraction until last use.
+"$verus" crates/verus-memory/proofs/strong_borrow.rs
+sed -i '/let still_live=use_ref(borrowed);/i\    let early=release_share(p,Tracked(last),Tracked(a),finish).unwrap();
+s/^    release_share(p,Tracked(last),Tracked(a),finish).unwrap()/    early/' "$tmp/proofs/strong_borrow.rs"
+if "$verus" "$tmp/proofs/strong_borrow.rs" --verify-root --verify-function overlap >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0505]' "$tmp/log" ||
+   ! grep -Fq 'borrow later used here' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: outstanding borrows prevent final release.'

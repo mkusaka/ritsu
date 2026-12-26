@@ -834,3 +834,49 @@ the order and both links of each survivor. An empty head after cancellation
 is equivalent to removing the only item. A mutation that reconnects the
 predecessor to itself fails verification. Applying patches via arena lookups
 and traversing the occupancy bitmap remain separate obligations.
+
+### B48. Timing wheel bit traversal
+
+`proofs/wheel_bits.rs` verifies the production mark, range extraction and
+lowest-bit removal operations. The range extraction partitions each word.
+The next bit is the least occupied index, all other set bits survive,
+and the numeric mask strictly decreases. The proof uses the standard
+Verus trailing-zero contract. Retaining a consumed bit fails the negative
+control. Iterating across words, looking up mutable arena entries and
+the consistency between each head and its occupancy bit remain outside
+this word-local result.
+
+### B49. Strong rights bound to raw storage
+
+`proofs/strong_bound.rs` binds each linear credit to the precise
+`*mut Allocation<T>` and its authority. The domain cardinality equals the
+permissioned atomic count. Borrowing and cloning require a live right.
+Successful CAS creates a fresh token. Stale attempts leave the authority
+and original deallocator unchanged. Each release consumes its own token.
+
+A terminating history accepts arbitrary finite sequences of selectors and
+observed counts, including stale CAS and equal-count reuse. It may release
+any owner while another exists. The final owner is reserved for the
+caller-supplied finalizer. The history drains all other rights, preserving
+the initialized value and original deallocator through every step. The
+last release proves singleton ownership before invoking the callback and
+returning storage. Reusing a consumed credit fails a linearity control.
+This proves serialized cuts under permissioned atomics. The Rust allocator
+bridge, interleaving of raw borrows and unwind behavior remain open.
+
+### B50. Strong borrows across count updates
+
+`proofs/strong_borrow.rs` gives every owner a fractional permission for
+the initialized raw header. One credit is exactly 2^-64 of the permission.
+Even at the largest supported machine count the pool retains a positive
+fraction. This accounting exists only in Verus. A borrow holds the
+owner's fraction and leaves the atomic permission available to other
+owners. Successful retains split off one share, and releases recombine it.
+
+The overlap history reads through a borrowed handle after an arbitrary
+finite series of clone attempts and releases by a different owner.
+The zero transition recovers the full typed permission and calls the
+same raw finalizer as B49. A negative control moves final release before
+the last use and must fail borrow checking. The proof allows outstanding
+loans across serialized RMW cuts. The mapping from actual Rust threads
+to these permissioned cuts is still conditional.

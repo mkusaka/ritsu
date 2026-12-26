@@ -16,7 +16,7 @@ tracked struct Physical<T> {
     tracked free:Dealloc,
     tracked count:PermissionUsize,
 }
-spec fn backing<T>(p:*mut Allocation<T>,s:&Physical<T>)->bool {
+spec fn associated<T>(p:*mut Allocation<T>,s:&Physical<T>)->bool {
     &&& s.body.ptr()==p && s.body.is_init()
     &&& p.addr()!=0
     &&& s.free.addr()==p.addr()
@@ -24,7 +24,9 @@ spec fn backing<T>(p:*mut Allocation<T>,s:&Physical<T>)->bool {
     &&& s.free.size()==size_of::<Allocation<T>>()
     &&& s.free.align()==align_of::<Allocation<T>>()
     &&& s.count.id()==s.body.value().owners.id()
-    &&& s.count.value()>0
+}
+spec fn backing<T>(p:*mut Allocation<T>,s:&Physical<T>)->bool {
+    associated(p,s) && s.count.value()>0
 }
 
 fn new_raw<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Physical<T>>))
@@ -95,13 +97,22 @@ fn release_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physi
     let previous=header.owners.fetch_sub(Tracked(&mut s.count),1);
     if !owns_allocation(previous) {return Err(Tracked(s));}
     assert(s.count.value()==0);
+    Ok(finalize_raw(p,Tracked(s),finish))
+}
+
+fn finalize_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physical<T>>,finish:F)
+    ->(out:R)
+    requires associated(p,&s),s.count.value()==0,finish.requires((s.body.value().value,)),
+    ensures finish.ensures((s.body.value().value,),out),
+{
+    let tracked mut s=s;
     let allocation=ptr_mut_read(p,Tracked(&mut s.body));
     let result=invoke(p,allocation.value,finish,Tracked(&s.free));
     let size=core::mem::size_of::<Allocation<T>>();
     let align=core::mem::align_of::<Allocation<T>>();
     let tracked bytes=s.body.into_raw();
     deallocate(p as *mut u8,size,align,Tracked(bytes),Tracked(s.free));
-    Ok(result)
+    result
 }
 }
 
