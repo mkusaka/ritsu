@@ -1790,3 +1790,53 @@ This change does not promise liveness with a broken executor. Explicit
 FIFO close retains its separate policy of draining every observer and
 resuming the first panic. User payload destructors retain ordinary Rust
 panic semantics.
+
+## FIFO history with live operations
+
+The [channel induction](../crates/ritsu/proofs/fifo_history.rs) couples
+the two physical waiting maps and their live ticket owners to the same
+generic VecDeque and a history of individual offers. It applies to SPSC,
+MPSC and MPMC and covers bounded and unbounded limits. Each constructor,
+poll, selected retry, cancellation, batch drain and close preserves one
+invariant at the mutex boundary. Private offers remain attached to their
+future identity while its observer is detached. Both directions enforce
+at most one outstanding ticket per live operation.
+
+Every offered value counts toward exactly one of four totals at each
+boundary — private offers, failed sends returned to the caller, cancelled
+offers and accepted messages. The accepted sequence equals delivered
+values followed by the current FIFO and the suffix retired by final
+receiver drop. The journal specifies which exact value moves at each
+step, even when the resulting counts coincide. A mutation recording
+cancellation as a closed-send error failed the cancellation postcondition.
+
+The induction uses the shared registration, dequeue, commit, forwarding,
+batch and closure bodies. It assumes a fresh future identity at creation,
+mutex serialization, remaining ticket space and correct invocation of the
+final endpoint destructors. It tracks values moved out for destruction
+and leaves user destructor behavior outside the proof.
+
+### Linear ownership across the FIFO history
+
+[The permission client](../crates/ritsu/proofs/fifo_rights.rs) instantiates
+that induction with generic PPtr witnesses. Each pending offer owns an
+initialized permission indexed by future identity. Each queued value owns
+the corresponding permission at the same position in a tracked sequence.
+A lost race leaves the right with its producer. A successful commit moves
+it to the tail. Rejection and cancellation recover the original value,
+while successful receive must consume the head permission. Batch transfer
+and final discard recover all remaining permissions in order. After
+closure, draining and resolving every private offer, both permission
+collections are empty.
+
+[The temporal cuts](../crates/verus-async/temporal/fifo_payload.rs) use
+these same executable clients to relate a selected retry to the physical
+rank and remaining interference allowance. Changing single receive to take
+the tail permission failed both the correspondence invariant and the
+precondition for consuming the head value.
+
+PPtr witnesses model linear access to payloads in the verification client.
+Ritsu still moves Rust values directly. This proof assumes the standard
+collection contracts, exclusive access at each mutation, accurate future
+identity and Rust destruction of returned values. A failing callback or
+an executor that never repolls its tasks can defeat progress.
