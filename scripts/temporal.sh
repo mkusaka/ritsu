@@ -518,3 +518,17 @@ if "$verus" "${tla_args[@]}" --cfg lost_forward_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected losing the capacity notification when a selected waiter leaves.'
+
+# A buffered output still occupies capacity. Only terminal child events
+# and delivery can discharge the admitted prefix.
+ordered="$root/temporal/ordered.rs"
+"$verus" "${tla_args[@]}" "$ordered"
+for change in overcharge_output idle_child_control; do
+    if "$verus" "${tla_args[@]}" --cfg "$change" --verify-root --verify-function descent "$ordered" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'backlog(t)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected ordered prefix mutation $change"
+done

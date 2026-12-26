@@ -28,3 +28,26 @@ Run `python3 scripts/ordered-set.py` and the runtime Verus checks.
 These checks complement the child registry and wake proofs. They do
 not establish that all earlier children eventually finish or that a
 foreign destructor returns.
+
+## Progress of an admitted prefix
+
+**Feasibility.** After admission, younger children cannot enter the
+prefix ending at that key. This permits a decreasing rank even when
+producers keep adding work. The same registry bodies check that admission
+after this point leaves the prefix unchanged, successful completion moves
+a key to the held map and output or failure frees one place. A poll that
+cannot deliver a held value has an older live child. An empty held prefix
+also permits a poll that produces no output for that prefix.
+
+The [temporal proof](../crates/verus-async/temporal/ordered.rs) charges
+two steps per unfinished child and one per held output. The responsible
+child must eventually return or panic while it remains responsible. If
+only held results remain, the caller must keep polling the set. A
+failure that stops the caller invalidates this second premise. Once
+retired, every key in the prefix stays retired. Later admissions may
+reuse the released capacity, so the result does not promise an open
+slot for any particular producer.
+
+The temporal controls count an idle step as child progress and swap
+the capacity accounting of active and held work. Run
+`bash scripts/temporal.sh` to check both controls.
