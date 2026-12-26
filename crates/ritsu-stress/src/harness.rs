@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     io::Write,
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex, MutexGuard, Once, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -49,6 +49,7 @@ struct Watched {
 
 static WATCHED: Mutex<BTreeMap<u64, Watched>> = Mutex::new(BTreeMap::new());
 static START: Once = Once::new();
+static START_TIME: OnceLock<Instant> = OnceLock::new();
 
 thread_local! {
     static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
@@ -68,7 +69,9 @@ fn setting<T: std::str::FromStr>(name: &str) -> Option<T> {
 pub fn note(text: impl FnOnce() -> String) {
     TRACE.with(|trace| {
         if let Some(trace) = &*trace.borrow() {
-            lock(trace).push(text());
+            let since = START_TIME.get_or_init(Instant::now).elapsed();
+            let line = format!("{:.3} {}", since.as_secs_f64(), text());
+            lock(trace).push(line);
         }
     });
 }
@@ -100,7 +103,7 @@ fn replay(name: &str, seed: u64) -> String {
 
 fn tail(trace: &Trace) -> String {
     let trace = lock(trace);
-    let skip = trace.len().saturating_sub(200);
+    let skip = trace.len().saturating_sub(300);
     let mut text = String::new();
     for (index, line) in trace.iter().enumerate().skip(skip) {
         text.push_str(&format!("  {index}: {line}\n"));

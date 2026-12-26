@@ -22,10 +22,7 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     net::{Shutdown, SocketAddr},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
 };
 use wire::{listen, name, tls, Choppy};
 
@@ -210,7 +207,8 @@ struct Session<C: Connect> {
     client: Client<C>,
     base: String,
     log: Log,
-    stopping: Arc<AtomicBool>,
+    /// The server stops during the case, so requests may fail.
+    stops: bool,
     tracer: Tracer,
 }
 
@@ -283,7 +281,7 @@ async fn talk<C: Connect>(mut rng: Rng, session: Arc<Session<C>>, ids: std::ops:
             note(|| format!("request {id} failed: {error}, handled {count:?}"));
             // The server may close before it has read a long body.
             let unread = style == Style::Early || style == Style::Fail;
-            let excused = unread && len > 0 || session.stopping.load(Ordering::SeqCst);
+            let excused = unread && len > 0 || session.stops;
             // See `closing_response_over_tls_is_complete`.
             let ended = match &error {
                 Error::UnexpectedEof => true,
@@ -339,16 +337,26 @@ macro_rules! conversation {
                     handler,
                 ));
                 let service = block_on(admit(&spawner, move || service.take().unwrap()));
-                let config = ClientConfig {
+                let stops = rng.chance(20);
+                let mut config = ClientConfig {
                     max_idle_per_origin: rng.below(4),
+                    // See `dial` for the reason to wait.
+                    connect_timeout: std::time::Duration::from_secs(100),
                     ..ClientConfig::default()
                 };
-                let stopping = Arc::new(AtomicBool::new(false));
+                if stops {
+                    // macOS answers few unexpected resets per second. Beyond
+                    // that a client is not told that the server has closed,
+                    // and only these limits help.
+                    config.connect_timeout = std::time::Duration::from_secs(2);
+                    config.connection.response_timeout = std::time::Duration::from_secs(2);
+                    config.connection.body_timeout = std::time::Duration::from_secs(2);
+                }
                 let session = Arc::new(Session {
                     client: Client::new($connector(address, rng.fork()), config),
                     base: format!("{}://localhost:{}", $scheme, address.port()),
                     log,
-                    stopping: stopping.clone(),
+                    stops,
                     tracer: Tracer::current(),
                 });
                 let count = rng.range(1, 5);
@@ -359,10 +367,9 @@ macro_rules! conversation {
                         block_on(admit(&clients.spawner(), move || work.take().unwrap()))
                     })
                     .collect();
-                if rng.chance(20) {
+                if stops {
                     // Requests in progress may fail now, but not be mixed up.
                     std::thread::sleep(std::time::Duration::from_millis(rng.below(5) as u64));
-                    stopping.store(true, Ordering::SeqCst);
                     note(|| "shut down".into());
                     token.cancel();
                 }

@@ -8,6 +8,7 @@ use ritsu::io::{
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, until};
+use ritsu_stress::harness::Tracer;
 use ritsu_stress::{note, stress, Probe, Rng};
 use std::{
     future::{poll_fn, Future},
@@ -568,5 +569,63 @@ fn connect_any_takes_the_first_that_answers() {
             .map(|_| Listener::bind(local()).unwrap().local_addr().unwrap())
             .collect();
         assert!(block_on(Stream::connect_any(&dead, limit)).is_err());
+    });
+}
+
+/// The other side goes away at any moment, also before it accepted. Every
+/// operation must then end with an error or the end of the stream.
+#[test]
+fn vanishing_peers() {
+    stress("vanishing_peers", |rng| {
+        let listener = Listener::bind(local()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let clients: Vec<_> = (0..rng.range(1, 6))
+            .map(|id| {
+                let (mut rng, tracer) = (rng.fork(), Tracer::current());
+                std::thread::spawn(move || {
+                    tracer.enter();
+                    block_on(async {
+                        for _ in 0..rng.range(1, 5) {
+                            note(|| format!("client {id} connects"));
+                            let Ok(mut stream) = Stream::connect(address).await else {
+                                note(|| format!("client {id} was refused"));
+                                continue;
+                            };
+                            note(|| format!("client {id} writes"));
+                            let data = vec![1; rng.range(1, 2000)];
+                            let sent = stream.write_all(&data).await;
+                            note(|| format!("client {id} wrote: {sent:?}"));
+                            let mut buffer = [0; 100];
+                            while stream.read(&mut buffer).await.is_ok_and(|count| count > 0) {}
+                            note(|| format!("client {id} is done"));
+                        }
+                    });
+                })
+            })
+            .collect();
+        let accepted = rng.below(6);
+        block_on(async {
+            for _ in 0..accepted {
+                // Clients may already have finished.
+                let wait = Duration::from_micros(rng.below(400) as u64);
+                let Ok(result) = io::timeout(wait, listener.accept()).await else {
+                    continue;
+                };
+                let mut stream = result.unwrap().0;
+                note(|| "accepted".into());
+                if rng.chance(50) {
+                    let mut buffer = vec![0; rng.range(1, 3000)];
+                    let _ = maybe(rng, stream.read(&mut buffer)).await;
+                }
+                if rng.chance(50) {
+                    let _ = maybe(rng, stream.write(&[2; 50])).await;
+                }
+            }
+        });
+        note(|| "the listener closes".into());
+        drop(listener);
+        for client in clients {
+            client.join().unwrap();
+        }
     });
 }
