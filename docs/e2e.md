@@ -304,8 +304,11 @@ The witness uses SC cuts, a destination with physical and admission room,
 a movable job with no intervening claimant and no preferred local work.
 Loom exercises the production fences in the competing case. The proof
 still assumes delivery of claimed park tokens and scheduling of awakened
-workers. The busy-scan bound applies only while the worker retains room
-and continues to take ticks without local arrivals.
+workers. An additional busy-worker branch allows continuous local
+arrivals. After at most 33 ticks it must offer a peer scan, assuming
+room remains and each tick returns. The final scan before parking
+always retains local priority. The bound concerns the scan opportunity
+and leaves actual claim success to the queue and service assumptions.
 
 ## Publication racing shutdown
 

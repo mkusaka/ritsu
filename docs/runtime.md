@@ -307,8 +307,10 @@ thief returns its temporary reservation. Full includes in-flight
 reservations. This backend makes no global FIFO promise across lanes.
 A worker continues scanning local admission while draining a backlog.
 After a miss, publication provides a hint. A full scan every 32 busy
-ticks and before parking ignores this hint. When capacity and local
-demand allow, the same turns scan peers. Movable submission can notify the owner
+ticks and before parking ignores this hint. If a busy worker takes a
+local job on a periodic scan after one complete cycle, it tries peers
+first on the next tick when capacity permits. A failed steal still
+allows local admission on that tick. Movable submission can notify the owner
 and at most one waiting thief. A saturated worker remains eligible for
 owner notifications. Large pools still need measurements of scan costs.
 
@@ -571,3 +573,24 @@ It leaves no reusable signal for the first large job.
 [Raw data](../perf/embedded-wakes.csv) comes from one release process
 on CPUs 1 and 2. Times are medians of ten warm rounds and vary on this
 host. This comparison does not establish a general speedup.
+
+### Busy worker admission
+
+In the [blocked-source regression](../crates/ritsu/tests/atomic_pool.rs),
+one worker holds a running poll and one movable job. Its peer receives
+96 pinned ready jobs with room left for a steal. Previously every local
+job ran before the peer attempted a steal. The test now requires the
+movable task to run after at most 33 local jobs. This limit concerns
+the two-worker test with one ready ticket per job. General progress
+still requires capacity, returning polls and successful claims.
+
+An earlier trial gave peers priority immediately after every restart.
+Four-worker round-robin medians nearly doubled. The current version
+requires one complete busy cycle. The release `atomic_workers` comparison
+uses eight alternating pairs each on [five CPUs](../perf/priority-pairs.csv)
+and [three CPUs](../perf/priority-three.csv). Each process contributes
+the median of nine warm rounds. Across all 16 paired ratios, round-robin
+medians ranged from 0.67 to 0.94 times the previous cost. Two-worker
+single-source medians were 1.04 for mutex slots and 1.17 for atomic
+slots. The atomic-slot ratio changed from 1.005 to 1.327 between CPU
+sets. Recheck hot-source costs on dedicated hardware before promotion.

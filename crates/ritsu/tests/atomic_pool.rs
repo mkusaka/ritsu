@@ -301,3 +301,63 @@ fn movable_publication_skips_a_saturated_thief() {
         }
     }
 }
+
+#[test]
+fn sustained_local_admission_leaves_a_turn_for_a_blocked_peer() {
+    use std::{sync::mpsc, time::Duration};
+    let limit = Duration::from_secs(5);
+    for start in [
+        Runtime::with_atomic_stealing,
+        Runtime::with_atomic_slots,
+        Runtime::with_embedded_wakes,
+    ] {
+        let rt = start(2, 128).unwrap();
+        let ex = LocalExecutor::new();
+        let pool = rt.spawner();
+        let (signal, started) = mpsc::channel();
+        let mut holds = Vec::new();
+        let mut releases = Vec::new();
+        for owner in 0..2 {
+            let (unlock, wait) = mpsc::channel();
+            releases.push(unlock);
+            let signal = signal.clone();
+            holds.push(
+                pool.spawn_on(owner, async move {
+                    signal.send(()).unwrap();
+                    wait.recv_timeout(limit).unwrap();
+                })
+                .unwrap(),
+            );
+        }
+        for _ in 0..2 {
+            started.recv_timeout(limit).unwrap();
+        }
+        let done = Arc::new(AtomicUsize::new(0));
+        let mut locals = Vec::new();
+        for _ in 0..96 {
+            let done = done.clone();
+            locals.push(
+                pool.spawn_on(1, async move {
+                    done.fetch_add(1, Ordering::SeqCst);
+                })
+                .unwrap(),
+            );
+        }
+        let target = pool
+            .spawn_preferred(0, async move { done.load(Ordering::SeqCst) })
+            .unwrap();
+        releases[1].send(()).unwrap();
+        let preceding = ex.run_until(target).unwrap();
+        releases[0].send(()).unwrap();
+        for job in holds.into_iter().chain(locals) {
+            ex.run_until(job).unwrap();
+        }
+        rt.shutdown();
+        // All local jobs are ready in a single poll. The thief has both
+        // physical and admission room throughout the first busy cycle.
+        assert!(
+            preceding <= 33,
+            "{preceding} local jobs ran before the steal"
+        );
+    }
+}

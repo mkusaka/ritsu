@@ -46,7 +46,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool, prior:bool, embedded:bool, escaped:usize)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires escaped<=usize::MAX-5, (!embedded || closed_worker || (cancelled && polls==0)) ==> escaped==0,
-        phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
+        phase<5, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
@@ -75,9 +75,10 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
     let ghost staged = reserved.insert(id,Phase::Initialized);
     let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
-    // The thief has room, no local job and reaches its last scan.
+    // The thief has room through the relevant scan.
     // 0 scans before publication, 1 registers first but scans later,
-    // 2 registers after publication, 3 registers after both signals.
+    // 2 registers after publication, 3 registers after both signals,
+    // 4 stays busy with local work even on the periodic scan.
     let (marker,Tracked(mut idle))=PAtomicU8::new(0);
     if phase<=1 {
         sleep::register_available(&marker,Tracked(&mut idle));
@@ -100,8 +101,13 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
         sleep::register_available(&marker,Tracked(&mut idle));
     }
     let ghost published=staged.insert(id,Phase::Published);
-    let delay=sleep::until_scan(turns,phase!=0);
-    assert(delay<=31);
+    let delay=if phase==4 {
+        assert(!won && !other && idle.value()==0);
+        sleep::until_peer(turns,true,false)
+    } else {
+        sleep::until_scan(turns,phase!=0)
+    };
+    assert(delay<=33 && (phase==4 || delay<=31));
     let word=snapshot(queue.load(Tracked(&tickets)));
     proof {
         let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()

@@ -9,6 +9,7 @@ macro_rules! checked_idle {
      fn interested($s:ident:u8,$t:ident:bool)->bool $wake:block
      fn refresh_capacity($o:ident:bool,$n:ident:bool)->bool $retry:block
      fn scan_peers($r:ident:bool,$i:ident:u8)->bool $scan:block
+     fn prefer_peer($idle:ident:bool,$turn:ident:u8,$busy:ident:bool,$warm:ident:bool)->bool $priority:block
      fn scan_local($full:ident:bool,$draining:ident:bool,$hint:ident:bool)->bool $local:block
      fn next_turn($j:ident:u8)->u8 $next:block) => {
         verus! {
@@ -25,6 +26,9 @@ macro_rules! checked_idle {
             fn scan_peers($r:bool,$i:u8)->(out:bool)
                 ensures out==($r || $i==0),
             $scan
+            fn prefer_peer($idle:bool,$turn:u8,$busy:bool,$warm:bool)->(out:bool)
+                ensures out==(!$idle && $turn==1 && $busy && $warm),
+            $priority
             fn scan_local($full:bool,$draining:bool,$hint:bool)->(out:bool)
                 ensures out==($full || $draining || $hint),
             $local
@@ -138,10 +142,19 @@ pub fn compete(marker:&PAtomicU8,Tracked(perm):Tracked<&mut PermissionU8>,other:
 verus! {
 // The producer hint can be stale or lost without delaying admission
 // indefinitely. The final scan and every periodic scan ignore the hint.
-fn until_local(initial:u8,armed:bool,draining:bool,hinted:bool)->(out:u8)
+fn until_local(initial:u8,armed:bool,draining:bool,hinted:bool,warm:bool)->(out:u8)
     requires initial<32,
-    ensures out<=31,(armed||draining||hinted) ==> out==0,
+    ensures out<=31, armed ==> out==0, (draining||hinted) ==> out<=1,
 {
+    // A successful preferred steal leaves the draining flag intact.
+    // If the attempt misses, the local scan proceeds immediately.
+    if prefer_peer(armed,initial,draining,warm) {
+        let resumed=next_turn(initial);
+        let priority=prefer_peer(false,resumed,draining,warm);
+        let local=scan_local(false,draining,hinted);
+        assert(!priority && local);
+        return 1;
+    }
     let mut turns=initial;
     let mut ticks=0u8;
     while !scan_local(scan_peers(armed,turns),draining,hinted)
@@ -153,5 +166,50 @@ fn until_local(initial:u8,armed:bool,draining:bool,hinted:bool)->(out:u8)
         ticks+=1;
     }
     ticks
+}
+}
+
+verus! {
+// Under continuous local demand, a worker with room must offer a
+// peer scan after a complete busy cycle. At startup we tolerate one
+// cold local admission before counting the first full cycle.
+pub fn until_peer(initial:u8,local_wins:bool,mut warm:bool)->(ticks:u8)
+    requires initial<32,
+    ensures ticks<=33,
+{
+    let mut t=initial;
+    let mut ticks=0u8;
+    if t==0 && !warm {
+        let priority=prefer_peer(false,t,true,warm);
+        assert(!priority);
+        t=next_turn(t);
+        ticks+=1;
+    }
+    while !scan_peers(false,t)
+        invariant t<32,ticks<=32,t>0 ==> ticks<=t,t==0 ==> warm,
+        decreases if t==0 {0int} else {32-t},
+    {
+        t=next_turn(t);
+        warm=warm || t==0;
+        ticks+=1;
+    }
+    let local=scan_local(true,false,false); assert(local);
+    let priority=prefer_peer(false,t,true,warm); assert(!priority);
+    if local_wins {
+        let second=next_turn(t);
+        let first=prefer_peer(false,second,true,warm);
+        let full=scan_peers(false,second); assert(first && !full);
+        ticks+=1;
+    }
+    ticks
+}
+
+fn final_scan(turn:u8,draining:bool,hinted:bool)
+    requires turn<32,
+{
+    let remote=prefer_peer(true,turn,draining,true);
+    let check=scan_peers(true,turn);
+    let local=scan_local(check,draining,hinted);
+    assert(!remote && check && local);
 }
 }

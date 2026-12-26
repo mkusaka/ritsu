@@ -16,6 +16,9 @@ macro_rules! idle_steps {
             fn scan_peers(armed: bool, turns: u8) -> bool {
                 armed || turns == 0
             }
+            fn prefer_peer(armed:bool,turns:u8,draining:bool,warm:bool)->bool {
+                !armed && turns==1 && draining && warm
+            }
             fn scan_local(full:bool,draining:bool,hinted:bool)->bool {
                 full || draining || hinted
             }

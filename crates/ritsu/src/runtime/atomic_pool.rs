@@ -240,28 +240,37 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
     let mut victim = ((id + 1) % pool.len(), 0);
     let mut armed = false;
     let mut turns = 0u8;
+    let mut warm = false;
     let mut draining = true;
     while !owner.0.closed() {
         if executor.available() > 0 {
             let full_scan = scan_peers(armed, turns);
-            let hinted = !draining && owner.0.published.load(Ordering::Acquire);
-            let local = if scan_local(full_scan, draining, hinted) {
-                if hinted {
-                    owner.0.published.store(false, Ordering::Relaxed);
-                }
-                let job = owner.0.pop(&mut lane);
-                draining = job.is_some();
-                job
+            // After a full busy cycle the local scan goes first. If it took a
+            // local job, try peers first on turn one so a source with
+            // a blocked owner can progress under continuous arrivals.
+            let preferred = if pool.len() > 1 && prefer_peer(armed, turns, draining, warm) {
+                steal(pool, id, &mut victim)
             } else {
                 None
             };
-            // Avoid a complete peer scan on every hot task poll. An idle
-            // worker always does a full scan, as does every 32nd busy tick.
-            let job = if local.is_none() && full_scan {
-                steal(pool, id, &mut victim)
-            } else {
-                local
-            };
+            let job = preferred.or_else(|| {
+                let hinted = !draining && owner.0.published.load(Ordering::Acquire);
+                if scan_local(full_scan, draining, hinted) {
+                    if hinted {
+                        owner.0.published.store(false, Ordering::Relaxed);
+                    }
+                    let local = owner.0.pop(&mut lane);
+                    draining = local.is_some();
+                    if draining {
+                        return local;
+                    }
+                }
+                if full_scan {
+                    steal(pool, id, &mut victim)
+                } else {
+                    None
+                }
+            });
             let Ok(job) = accept_claim(job, owner.0.closed()) else {
                 break;
             };
@@ -284,10 +293,12 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
             owner.0.idle.leave();
             armed = false;
             turns = 0;
+            warm = false;
             continue;
         }
         if executor.try_tick() {
             turns = next_turn(turns);
+            warm |= turns == 0;
             continue;
         }
         let physical = executor.available() > 0;
