@@ -476,10 +476,8 @@ spec fn obligations()->listener_service::Duties<Service,Responsible> {
     listener_service::Duties{next:service_next(),service:event_input(),
         role:|s:Service|who(s),rank:|s:Service|service_work(s)}
 }
-proof fn callback_and_repoll(model:TempPred<Service>)
-    requires model.entails(always(lift_action(service_next()))),
-        forall|r:Responsible| #[trigger] model.entails(weak_fairness(obligations().duty(r))),
-    ensures model.entails(lift_state(|s:Service|pending(s.ticket)).leads_to(always(lift_state(resolved())))),
+proof fn event_enabled()
+    ensures forall|s:Service| #[trigger] enabled(event_input())(s),
 {
     assert forall|s:Service| #[trigger] enabled(event_input())(s) by {
         let last=match who(s) {
@@ -491,6 +489,14 @@ proof fn callback_and_repoll(model:TempPred<Service>)
         };
         assert(event_input()(s,Service{last,..s}));
     }
+}
+
+proof fn callback_and_repoll(model:TempPred<Service>)
+    requires model.entails(always(lift_action(service_next()))),
+        forall|r:Responsible| #[trigger] model.entails(weak_fairness(obligations().duty(r))),
+    ensures model.entails(lift_state(|s:Service|pending(s.ticket)).leads_to(always(lift_state(resolved())))),
+{
+    event_enabled();
     assert forall|s:Service,t:Service| #[trigger] service_next()(s,t) implies {
         &&& service_work(t)<=service_work(s)
         &&& event_input()(s,t) && service_work(s)>0 ==> service_work(t)<service_work(s)
@@ -522,6 +528,8 @@ impl<W> Listeners<W> {
     fn detach_cut(&mut self,Ghost(s):Ghost<Service>,guarded:bool)->(out:Batch<W>)
         requires old(self).observes(s),pending(s.ticket),
         ensures out.valid(),out.observers@==old(self).observers@,
+            final(self).live@==old(self).live@,final(self).slots().is_empty(),
+            final(self).observers@.is_empty(),
             final(self).observes(Service{ticket:final(self).status(s.ticket.target),
                 batch:out.view(false,false,guarded),last:ServiceInput::Notify(true)}),
             service_next()(s,Service{ticket:final(self).status(s.ticket.target),
@@ -674,5 +682,162 @@ impl<W> Listeners<W> {
     {
         self.poll(k,h,w)
     }
+}
+}
+
+// Cancellation and repoll have different outcomes. Keep service_next
+// for a persistent subscriber. Distinguish a withdrawal by discarding
+// the target identity on an Other step. Ordinary Other steps preserve
+// that identity, so this edge cannot be mistaken for a refresh.
+verus! {
+spec fn withdrawal(s:Service,t:Service)->bool {
+    &&& service_valid(s) && service_valid(t)
+    &&& s.ticket.target!=u128::MAX && t.ticket.target==u128::MAX
+    &&& t.last==ServiceInput::Other
+    &&& t.ticket.keys==s.ticket.keys.remove(s.ticket.target)
+    &&& if pending(s.ticket) {
+        // Registration is optional. A returned observer is retired
+        // outside the lock, and only its destructor is outstanding.
+        t.batch.reads==0 && t.batch.writes==0 && !t.batch.failed
+    } else {
+        // The batch may be partway through visiting other callbacks.
+        // No ticket operation can recall its observer.
+        t.batch==s.batch
+    }
+}
+
+spec fn after_withdrawal(s:Service,retire:bool,guarded:bool)->Service {
+    Service {
+        ticket:Interest{target:u128::MAX,keys:s.ticket.keys.remove(s.ticket.target)},
+        batch:if pending(s.ticket) {
+            Dispatch{reads:0,writes:0,calling:retire,failed:false,guarded}
+        } else {s.batch},
+        last:ServiceInput::Other,
+    }
+}
+
+spec fn settlement_next()->ActionPred<Service> {
+    |s:Service,t:Service|service_next()(s,t) || withdrawal(s,t)
+}
+
+impl<W> Listeners<W> {
+    // The same affine right is consumed by the production cancel_event
+    // projection. The sentinel is a ghost terminal state for this drop.
+    fn retire_target(&mut self,k:u128,h:Tracked<ListenerKey>,guarded:bool,Ghost(s):Ghost<Service>)
+        ->(out:Option<W>)
+        requires old(self).observes(s),old(self).live@.id()==h@.id(),
+            k==h@.key(),k==s.ticket.target,k!=u128::MAX,
+        ensures final(self).observes(after_withdrawal(s,out.is_some(),guarded)),
+            withdrawal(s,after_withdrawal(s,out.is_some(),guarded)),
+            final(self).slots()==old(self).slots().remove(k),
+            final(self).live@@==old(self).live@@.remove(k),
+            final(self).observers@==old(self).observers@.remove(k),
+            out==value_of(right_at(old(self).observers@,k)),
+            !pending(s.ticket) ==> out.is_none(),
+    {
+        let retired=self.cancel(k,h);
+        proof {
+            self.excludes_done();
+            assert(self.slots().dom() =~= old(self).slots().dom().remove(k));
+            if !pending(s.ticket) {
+                assert(!old(self).slots().contains_key(k));
+                assert(!old(self).observers@.contains_key(k));
+            }
+        }
+        retired
+    }
+}
+
+proof fn withdrawal_descent(s:Service,t:Service)
+    requires withdrawal(s,t),
+    ensures !pending(s.ticket) ==> t.batch==s.batch,
+        service_work(t)<service_work(s),
+        resolved()(s)==(service_work(s)==0),resolved()(t)==(service_work(t)==0),
+{
+    assert(!pending(t.ticket));
+    assert(rank(t.ticket)==0);
+    if pending(s.ticket) {
+        assert(work(t.batch)<=1);
+        assert(rank(s.ticket)>=2);
+    } else {
+        assert(rank(s.ticket)==1);
+    }
+}
+
+spec fn settlement_duties()->listener_service::Duties<Service,Responsible> {
+    listener_service::Duties{next:settlement_next(),service:event_input(),
+        role:|s:Service|who(s),rank:|s:Service|service_work(s)}
+}
+
+// A listener can either finish polling or cancel. Cancellation itself
+// needs no fairness premise, and it cannot count as a callback return.
+proof fn cancellation_or_repoll(model:TempPred<Service>)
+    requires model.entails(always(lift_action(settlement_next()))),
+        forall|r:Responsible| #[trigger] model.entails(weak_fairness(settlement_duties().duty(r))),
+    ensures model.entails(lift_state(|s:Service|s.ticket.target!=u128::MAX)
+        .leads_to(always(lift_state(resolved())))),
+{
+    event_enabled();
+    assert forall|s:Service,t:Service| #[trigger] settlement_next()(s,t) implies {
+        &&& service_work(t)<=service_work(s)
+        &&& event_input()(s,t) && service_work(s)>0 ==> service_work(t)<service_work(s)
+        &&& service_work(s)==service_work(t) ==> who(t)==who(s)
+        &&& resolved()(s)==(service_work(s)==0) && resolved()(t)==(service_work(t)==0)
+    } by {
+        if service_next()(s,t) {service_descent(s,t);}
+        else {withdrawal_descent(s,t);}
+    }
+    settlement_duties().settle(model,|s:Service|s.ticket.target!=u128::MAX,resolved());
+}
+}
+
+// Serialize withdrawal on each side of detachment. The caller receives
+// the removed observer for retirement in the first order only. Every
+// other registered observer runs exactly once even when callbacks fail.
+verus! {
+fn withdraw_and_drain<W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
+    q:&mut Listeners<W>,k:u128,h:Tracked<ListenerKey>,before:bool,
+    run:R,dispose:D,Ghost(s):Ghost<Service>,
+)->(out:(Option<W>,Option<F>,Ghost<Seq<u128>>,Ghost<Seq<Outcome<F>>>))
+    requires old(q).observes(s),pending(s.ticket),k==s.ticket.target,
+        old(q).live@.id()==h@.id(),k==h@.key(),
+        forall|w:W| #[trigger] run.requires((w,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures final(q).valid(),final(q).live@@==old(q).live@@.remove(k),
+        final(q).slots().is_empty(),final(q).observers@.is_empty(),
+        out.0==(if before {value_of(right_at(old(q).observers@,k))} else {None}),
+        out.2@.to_set()==(if before {old(q).observers@.dom().remove(k)}
+            else {old(q).observers@.dom()}),
+        out.2@.len()==out.3@.len(),
+        forall|i:int,j:int| #![trigger out.2@[i],out.2@[j]]
+            0<=i<j<out.2@.len() ==> out.2@[i]<out.2@[j],
+        forall|i:int| #![trigger out.2@[i]] 0<=i<out.2@.len() ==>
+            old(q).observers@.contains_key(out.2@[i])
+            && run.ensures((old(q).observers@[out.2@[i]].value(),),out.3@[i]),
+        first_failure(out.3@,out.1),disposed(dispose,out.3@),
+{
+    assert(k!=u128::MAX);
+    let (retired,batch)=if before {
+        let w=q.retire_target(k,h,false,Ghost(s));
+        assert(q.observers@.dom() =~= old(q).observers@.dom().remove(k));
+        (w,q.detach_all())
+    } else {
+        let b=q.detach_cut(Ghost(s),false);
+        let ghost detached=Service{ticket:q.status(k),batch:b.view(false,false,false),
+            last:ServiceInput::Notify(true)};
+        assert(!pending(detached.ticket));
+        let w=q.retire_target(k,h,false,Ghost(detached));
+        assert(q.slots() =~= Map::empty());
+        assert(q.observers@ =~= Map::empty());
+        (w,b)
+    };
+    let (fault,ids,log)=batch.invoke(run,dispose);
+    assert forall|i:int| #![trigger ids@[i]] 0<=i<ids@.len() implies
+        old(q).observers@.contains_key(ids@[i])
+        && run.ensures((old(q).observers@[ids@[i]].value(),),log@[i]) by {
+        assert(batch.observers@.contains_key(ids@[i]));
+        assert(batch.observers@[ids@[i]]==old(q).observers@[ids@[i]]);
+    }
+    (retired,fault,ids,log)
 }
 }

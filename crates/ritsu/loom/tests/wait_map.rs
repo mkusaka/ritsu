@@ -413,3 +413,121 @@ fn inline_readiness_detaches_overflow_before_dispatching_direct_observer() {
         assert_eq!(cancel_event(h, t, survivor), None);
     });
 }
+
+#[test]
+fn target_withdrawal_cannot_recall_detached_or_reused_entries() {
+    for target_is_head in [false, true] {
+        for registered in [false, true] {
+            loom::model(move || {
+                let mut head = None;
+                let mut tail = BTreeMap::new();
+                let mut next = 0;
+                let target_value = registered.then_some(10);
+                let (a, b) = if target_is_head {
+                    (target_value, Some(20))
+                } else {
+                    (Some(20), target_value)
+                };
+                let first = subscribe_event(&mut head, &mut tail, &mut next, a);
+                let second = subscribe_event(&mut head, &mut tail, &mut next, b);
+                let target = if target_is_head { first } else { second };
+                let queue = Arc::new(Mutex::new((head, tail)));
+                let other = queue.clone();
+                let broadcast = thread::spawn(move || {
+                    let (mut selected, mut overflow) = {
+                        let mut guard = other.lock().unwrap();
+                        let (h, t) = &mut *guard;
+                        let detached = detach_event(h, t);
+                        assert_eq!(subscribe_event(h, t, &mut next, Some(30)), 2);
+                        detached
+                    };
+                    let mut visited = Vec::new();
+                    while let Some(pair) = select_event(&mut selected, &mut overflow) {
+                        visited.push(pair);
+                        thread::yield_now();
+                    }
+                    visited
+                });
+                let retired = {
+                    let mut guard = queue.lock().unwrap();
+                    let (h, t) = &mut *guard;
+                    cancel_event(h, t, target)
+                };
+                let visited = broadcast.join().unwrap();
+                // Outer Some means the target still owned its registration.
+                // Inner None covers cancellation before the first poll.
+                if let Some(value) = retired {
+                    assert_eq!(value, target_value);
+                    let peer = if target_is_head { second } else { first };
+                    assert_eq!(visited, [(peer, Some(20))]);
+                } else {
+                    assert_eq!(visited, [(first, a), (second, b)]);
+                }
+                let mut guard = queue.lock().unwrap();
+                let (h, t) = &mut *guard;
+                assert_eq!(cancel_event(h, t, target), None);
+                assert_eq!(select_event(h, t), Some((2, Some(30))));
+                assert_eq!(select_event(h, t), None);
+            });
+        }
+    }
+}
+
+include!("../../src/primitives/failure_steps.rs");
+failure_steps!(run);
+
+#[test]
+fn withdrawal_and_failure_preserve_the_exact_dispatch_sequence() {
+    for target in 0..4 {
+        for observers in 0..16 {
+            for faults in 0..16 {
+                for before in [false, true] {
+                    for guarded in [false, true] {
+                        check_dispatch(target, observers, faults, before, guarded);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_dispatch(target: u128, observers: u8, faults: u8, before: bool, guarded: bool) {
+    let mut head = None;
+    let mut tail = BTreeMap::new();
+    let mut next = 0;
+    let observer = |i: u128| (observers & (1 << i) != 0).then_some(i);
+    let fails = |i: u128| faults & (1 << i) != 0;
+    for i in 0..4 {
+        let key = subscribe_event(&mut head, &mut tail, &mut next, observer(i));
+        assert_eq!(key, i);
+    }
+    if before {
+        let retired = cancel_event(&mut head, &mut tail, target);
+        assert_eq!(retired, Some(observer(target)));
+    }
+    let (mut selected, mut overflow) = detach_event(&mut head, &mut tail);
+    if !before {
+        assert_eq!(cancel_event(&mut head, &mut tail, target), None);
+    }
+    let mut visited = Vec::new();
+    let mut saved = None;
+    let mut discarded = Vec::new();
+    while let Some((key, value)) = select_event(&mut selected, &mut overflow) {
+        if let Some(id) = value {
+            assert_eq!(id, key);
+            visited.push(id);
+            if fails(id) {
+                discarded.extend(retain_failure(&mut saved, id, guarded));
+            }
+        }
+    }
+    let expected: Vec<_> = (0..4)
+        .filter(|&i| !before || i != target)
+        .filter_map(observer)
+        .collect();
+    assert_eq!(visited, expected);
+    let mut errors = expected.into_iter().filter(|&i| fails(i));
+    let first = if guarded { None } else { errors.next() };
+    assert_eq!(saved, first);
+    assert!(discarded.into_iter().eq(errors));
+}

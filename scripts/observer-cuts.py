@@ -100,6 +100,81 @@ def check(source, registration):
     """)
 
 
+def check_guarded(source, readiness, polling, edge):
+    exact(body(source, "impl Future for Listener"), "fn poll(", """
+        Pin::new(&mut self.get_mut().0).poll(cx)
+    """)
+    exact(body(source, "impl EventQueue"), "fn notify_guarded(", """
+        let (head,tail)={
+            let mut queue=state.lock().unwrap();
+            if empty_event(&queue.head,&queue.tail){return 0;}
+            queue.batch()
+        };
+        let count=usize::from(head.is_some())+tail.len();
+        if let Some((_,Some(waker)))=head{wake_committed(waker);}
+        for waker in tail.into_values().flatten(){wake_committed(waker);}
+        count
+    """)
+    exact(source, "fn wake_committed(", "let _=crate::blocking::isolated(||waker.wake());")
+    borrowed = body(source, "impl BorrowedEvent")
+    exact(borrowed, "fn listen(", """
+        Enrollment{ticket:EventQueue::subscribe(&self.0),queue:&self.0,}
+    """)
+    exact(borrowed, "fn notify_guarded(", "EventQueue::notify_guarded(&self.0);")
+    event = body(source.partition("pubstructEvent(")[2], "impl Event")
+    exact(event, "fn notify_guarded(", "EventQueue::notify_guarded(&self.0)")
+    exact(body(readiness, "impl Direction"), "fn notify_guarded(", """
+        self.futures.notify_guarded();
+        self.polls.notify_guarded();
+    """)
+    waiters = body(polling, "impl Waiters")
+    exact(waiters, "fn subscribe(", """
+        self.0.lock().unwrap().get_or_insert_with(Event::new).listen()
+    """)
+    exact(waiters, "fn notify_guarded(", """
+        let event=self.0.lock().unwrap().clone();
+        if let Some(event)=event{event.notify_guarded();}
+    """)
+    inline = body(edge, "impl Edge")
+    exact(inline, "fn listen(", """
+        let id={
+            let mut state=self.state.lock().unwrap();
+            let State{high,slot}=&mut *state;
+            enroll(high,slot)
+        };
+        match id{
+            Some(id)=>Registration::Direct(self,id),
+            None=>Registration::Shared(self.overflow.get_or_init(Event::new).listen()),
+        }
+    """)
+    exact(inline, "fn notify_guarded(", """
+        let held={
+            let mut state=self.state.lock().unwrap();
+            let id=state.high;
+            detach_edge(&mut state.slot,id)
+        };
+        if let Some(other)=self.overflow.get(){other.notify_guarded();}
+        if let Some(waker)=held{let _=crate::blocking::isolated(||waker.wake());}
+    """)
+    exact(body(edge, "impl Future for Registration<'_>"), "fn poll(", """
+        match self.get_mut(){
+            Self::Shared(wait)=>Pin::new(wait).poll(cx),
+            Self::Direct(edge,id)=>{
+                let next=cx.waker().clone();
+                let (pending,retired)=refresh_edge(&mut edge.state.lock().unwrap().slot,*id,next);
+                crate::primitives::retire_observer(retired);
+                if pending{Poll::Pending}else{Poll::Ready(())}
+            }
+        }
+    """)
+    exact(body(edge, "impl Drop for Registration<'_>"), "fn drop(", """
+        if let Self::Direct(edge,id)=self{
+            let old=detach_edge(&mut edge.state.lock().unwrap().slot,*id);
+            crate::primitives::retire_observer(old);
+        }
+    """)
+
+
 def check_park(word, public):
     parker = body(public, "impl Parker")
     exact(parker, "fn park(", "self.0.park();")
@@ -136,6 +211,7 @@ def main(root):
         (0, "std::thread::panicking()"), (0, "finish_observer(waker,drop);"),
         (0, "ticket:self.subscribe()"), (0, "refresh_event(head,tail,&mutthis.ticket,Some(next))"),
         (0, "drop(queue);ifreplacement.is_ok()"), (0, "cancel_event(head,tail,self.ticket)"),
+        (0, "retire_observer(old.flatten());"),
         (0, "self.0.lock().unwrap().batch()"), (0, ".chain(tail.into_values())"),
         (0, "run_batch(observers,Waker::wake);"), (0, "std::panic::resume_unwind(payload);"),
     ]
@@ -148,6 +224,40 @@ def main(root):
             continue
         raise ValueError(f"missed observer mutation: {operation}")
     print(f"Observer and listener cuts matched, {len(controls)} source mutations rejected")
+    guarded = [sources[0]] + [compact((src / "io" / name).read_text()) for name in
+                              ("readiness.rs", "polling.rs", "edge.rs")]
+    check_guarded(*guarded)
+    changes = [
+        (0, "Pin::new(&mutself.get_mut().0).poll(cx)", "Poll::Ready(())"),
+        (0, "queue.batch()", "(None,Tail::new())"),
+        (0, "tail.into_values().flatten()", "tail.into_values().flatten().take(1)"),
+        (0, "crate::blocking::isolated(||waker.wake())", "waker.wake()"),
+        (0, "ticket:EventQueue::subscribe(&self.0)", "ticket:0"),
+        (0, "EventQueue::notify_guarded(&self.0);", ""),
+        (0, "EventQueue::notify_guarded(&self.0)}", "self.notify_all()}"),
+        (1, "self.futures.notify_guarded();", ""), (1, "self.polls.notify_guarded();", ""),
+        (2, ".get_or_insert_with(Event::new)", ".insert(Event::new())"),
+        (2, "event.notify_guarded();", "event.notify_all();"),
+        (3, "self.overflow.get_or_init(Event::new).listen()", "Event::new().listen()"),
+        (3, "detach_edge(&mutstate.slot,id)", "state.slot.as_ref().and_then(|(_,w)|w.clone())"),
+        (3, "other.notify_guarded();", ""), (3, "crate::blocking::isolated(||waker.wake())", "waker.wake()"),
+        (3, "Pin::new(wait).poll(cx)", "Poll::Ready(())"),
+        (3, "unwrap().slot,*id,next", "unwrap().slot,0,next"),
+        (3, "crate::primitives::retire_observer(retired);", "drop(retired);"),
+        (3, "unwrap().slot,*id);", "unwrap().slot,0);"),
+        (3, "crate::primitives::retire_observer(old);", "drop(old);"),
+    ]
+    for index, operation, replacement in changes:
+        changed = guarded.copy()
+        if changed[index].count(operation) != 1:
+            raise ValueError(f"ambiguous publication mutation: {operation}")
+        changed[index] = changed[index].replace(operation, replacement)
+        try:
+            check_guarded(*changed)
+        except ValueError:
+            continue
+        raise ValueError(f"missed guarded publication mutation: {operation}")
+    print(f"Guarded publication cuts matched, {len(changes)} source mutations rejected")
     park = [compact((src / "primitives" / name).read_text()) for name in ("park.rs", "signals.rs")]
     check_park(*park)
     for index, operation in [
