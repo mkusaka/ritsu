@@ -1009,3 +1009,18 @@ Loom cases and the real worker race under strict Miri passed.
   allocation and unchanged overwrite. Strict kernel evidence remains
   separate from local synthetic tests. Apple CI confirmed fewer allocations
   with snapshot reuse but both protocol medians still trailed smol.
+
+## 2026-12-26 — Integrated ownership checks
+
+- A ties mailbox suspension and closure to service. B checks mask and
+  ticket histories across physical box reuse. C composes the initial
+  worker round with typed remote result delivery.
+- D links allocation, SC admission, partial submission and reaper fallback
+  in a 63-check Verus client. The ring controls reject premature marker
+  acceptance and a skipped countdown. Strict native CI passed 65 tests
+  including loss of both the data and first drain notifications.
+- Endurance validation now cross-checks intermediate samples against
+  endpoint totals and recomputes the RSS slope from the printed log.
+- The two-hour atomic scheduler run on 5306d0bd passed full-series replay
+  with 52,514,136 native operations, seven descriptors at each endpoint
+  and 0.00 KiB/hour estimated post-warmup growth. See [soak](soak.md).

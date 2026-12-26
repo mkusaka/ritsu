@@ -453,3 +453,13 @@ kernel history, phase of owner loss, adapter between typed storage and
 a real buffer, raw descriptor validity, and identity of the reply remain
 assumptions. Its success result denotes storage reclamation, independent
 of the user-visible I/O result.
+
+[Strict native run on 7c21fd7a](https://github.com/mkusaka/ritsu/actions/runs/51988775696/job/160741906899)
+passed 65 tests with zero skips, including a deliberately hidden data CQE
+and first drain CQE. That fixture drives five scans directly and checks
+the second drain, retained storage, descriptor closure and later file image.
+Separate four-lane single-loss measurements over 32 samples each recorded
+106,000 µs lower median and 109,599 µs maximum with a reaper, versus
+106,062 and 106,423 µs under spawn denial. These timings do not measure
+double loss. The two native workloads completed 1,070,064 and 203,664 file
+operations with descriptor counts of seven before and after each run.

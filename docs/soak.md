@@ -196,3 +196,25 @@ RSS endpoints were 2,620 and 2,924 KiB. The post-warmup fit across
 8,666 samples was +3.05 KiB/hour. This measures ordinary pooled traffic
 and cannot establish leak freedom or bound recovery time. Subsequent
 workflow runs require a matching 3,000 ms native stall policy record.
+
+### Series validation
+
+The report requires all 256-round checkpoints. It checks monotonic time,
+round and cancellation deltas, the final partial interval, descriptor and
+RSS peaks, and post-warmup RSS endpoints. A separate least-squares fit
+uses the printed millisecond times with a 0.01 KiB/hour absolute or 0.1%
+relative tolerance for the unrounded Rust timestamps. Replaying the full
+4a52a898 ticket log passed, including all 8,702 checkpoints.
+
+### Pooled atomic-stealing run
+
+[Native run on 5306d0bd](https://github.com/mkusaka/ritsu/actions/runs/51974723118/job/160697367561)
+finished in 7,200,002 ms. All 8,547 checkpoints passed the series check.
+The 2,188,089 rounds included 35,009,424 jobs, 17,504,712 aborted jobs,
+52,514,136 file operations and 17,291,489 file cancellations. Open
+descriptors started and ended at seven with a sampled peak of eight.
+RSS was 2,636 KiB before starting workers and 2,924 KiB after shutdown.
+The sampled peak was 2,804 KiB between batches. The 8,512 post-warmup
+readings had a slope of 0.00 KiB/hour. This predates the explicit
+3,000 ms stall setting and the redundant drain implementation. No leak
+freedom or bound on recovery time follows from this run.

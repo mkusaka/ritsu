@@ -5,8 +5,10 @@ import unittest
 
 report = runpy.run_path(str(pathlib.Path(__file__).with_name("soak-report.py")))["report"]
 SAMPLE = """scheduler=ticket-stealing
-post_warmup_samples=2 rss_kib_per_hour=Some(1.5)
-backend=Native ms=7200000 rounds=1 jobs=16 files=24 aborted_jobs=8 cancelled_files=4 fd_before=Some(5) fd_after=Some(5)
+ms=32000 rounds=256 file_cancel=3 sampled_peak_fd=6 rss_kib=Some(2000)
+ms=2432000 rounds=512 file_cancel=4 sampled_peak_fd=7 rss_kib=Some(2001)
+post_warmup_samples=2 rss_kib_per_hour=Some(1.5) first_kib=Some(2000) latest_kib=Some(2001)
+backend=Native ms=7200000 rounds=512 jobs=8192 files=12288 aborted_jobs=4096 cancelled_files=4 fd_before=Some(5) fd_after=Some(5) sampled_peak_fd=7 sampled_peak_rss_kib=Some(2001)
 """
 
 
@@ -29,7 +31,14 @@ class Summary(unittest.TestCase):
         for broken in (
             SAMPLE.replace("Native", "Blocking"),
             SAMPLE.replace("7200000", "7199999"),
-            SAMPLE.replace("files=24", "files=23"),
+            SAMPLE.replace("files=12288", "files=23"),
+            SAMPLE.replace("rounds=256", "rounds=255"),
+            SAMPLE.replace("file_cancel=3", "file_cancel=5"),
+            SAMPLE.replace("sampled_peak_fd=6", "sampled_peak_fd=8"),
+            SAMPLE.replace("rss_kib=Some(2000)", "rss_kib=Some(2002)"),
+            SAMPLE.replace("ms=32000", "ms=32000 ms=32000"),
+            SAMPLE.replace("latest_kib=Some(2001)", "latest_kib=Some(0)"),
+            SAMPLE.replace("samples=2", "samples=3"),
             SAMPLE.replace("fd_after=Some(5)", "fd_after=Some(6)"),
             SAMPLE.replace("Some(1.5)", "Some(nan)"),
             SAMPLE + "scheduler=atomic-stealing\n",
