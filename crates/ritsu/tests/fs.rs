@@ -192,3 +192,72 @@ fn independent_loans_outlive_cursor_close() -> io::Result<()> {
     driver.shutdown()?;
     result
 }
+
+#[test]
+fn a_full_queue_delays_operations_instead_of_failing_them() -> io::Result<()> {
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+        time::Duration,
+    };
+    let root = Scratch::new("full");
+    let fs = FileSystem::new(1, 1)?;
+    LocalExecutor::new()
+        .run_until(ritsu::io::timeout(Duration::from_secs(30), async {
+            fs.create_dir_all(&root.0).await?;
+            let mut pending: Vec<_> = (0..50)
+                .map(|n| {
+                    let (fs, path) = (&fs, root.0.join(n.to_string()));
+                    Box::pin(async move {
+                        let file = fs.create(&path).await?;
+                        file.write_all(vec![n; 3]).await?;
+                        file.close().await?;
+                        assert_eq!(fs.read(&path).await?, [n; 3]);
+                        Ok::<_, io::Error>(())
+                    })
+                })
+                .collect();
+            let mut failure = None;
+            poll_fn(|cx| {
+                pending.retain_mut(|job| match job.as_mut().poll(cx) {
+                    Poll::Pending => true,
+                    Poll::Ready(result) => {
+                        failure = failure.take().or(result.err());
+                        false
+                    }
+                });
+                if pending.is_empty() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            failure.map_or(Ok(()), Err)
+        }))
+        .expect("operations stopped making progress")?;
+    fs.shutdown();
+    Ok(())
+}
+
+#[test]
+fn a_drained_service_reports_broken_pipe() -> io::Result<()> {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let fs = FileSystem::new(1, 1)?;
+    let ex = LocalExecutor::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let file = ex.run_until(fs.open("Cargo.toml"))?;
+    ex.run_until(fs.drain())?;
+    let mut close = Box::pin(file.close());
+    let _ = close.as_mut().poll(&mut cx);
+    drop(close);
+    assert_eq!(
+        ex.run_until(fs.read("Cargo.toml")).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    fs.shutdown();
+    Ok(())
+}

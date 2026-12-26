@@ -207,9 +207,8 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-- **A full queue returns `WouldBlock`.** Only `File::read_owned` and
-  `File::write_owned` wait. Choose a capacity above your number of concurrent
-  operations, or limit them with a `Semaphore`.
+- Operations wait when the queue is full. The capacity bounds queued work, not the
+  number of callers.
 - A cancelled operation may still happen. A cancelled read can move the file
   position and lose the data.
 - `File` borrows the `FileSystem`. In a spawned task, own an `Arc<FileSystem>` and

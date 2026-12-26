@@ -1,7 +1,7 @@
 //! Bounded filesystem and resolver work. Once admitted, a blocking job
 //! keeps its resources and can have side effects after its observer drops.
 use crate::{
-    blocking::{Pool, Rejected},
+    blocking::Pool,
     files::{Handle, Operation},
     io::{AsyncRead, AsyncWrite},
     primitives::Semaphore,
@@ -25,12 +25,12 @@ position_steps!(rust_items);
 
 /// File system operations on a private pool of blocking threads.
 ///
-/// Except where noted, an operation **fails with `WouldBlock` when the queue is
-/// full** instead of waiting. Limit your own concurrency, or choose a capacity
-/// above it. `BrokenPipe` means the service is closed or the job panicked.
+/// Every operation waits for room in the queue. `BrokenPipe` means the service
+/// is closed or the job panicked.
 ///
-/// Dropping an operation's future does not undo or stop it once queued. A
-/// write, rename or removal can still take effect.
+/// Dropping an operation's future while it waits for room prevents the
+/// operation. Once queued, it runs regardless. A write, rename or removal can
+/// then still take effect.
 ///
 /// ```
 /// use ritsu::{fs::FileSystem, LocalExecutor};
@@ -68,13 +68,11 @@ impl FileSystem {
         &self,
         work: impl FnOnce() -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
-        crate::coop::checkpoint().await;
+        // The queue charges the cooperative budget before admission.
         self.0
-            .submit(work)
-            .map_err(|cause| match cause {
-                Rejected::Full => io::ErrorKind::WouldBlock,
-                Rejected::Closed => io::ErrorKind::BrokenPipe,
-            })?
+            .submit_wait(work)
+            .await
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?
     }
@@ -182,8 +180,9 @@ pub trait AsyncSeek: Send {
 /// that was queued keeps its turn until it ends, even if its future is
 /// dropped. A cancelled [`File::read_owned`] or [`File::read_vectored`] can
 /// therefore move the cursor and lose the data, and a cancelled write can still
-/// be applied. A cancelled [`AsyncRead::read`] moves the cursor back instead. Most operations can fail with
-/// `WouldBlock` as described on [`FileSystem`].
+/// be applied. A cancelled [`AsyncRead::read`] moves the cursor back before the
+/// next operation gets its turn. An operation that is dropped while it still
+/// waits for its turn or for room in the queue has no effect.
 pub struct File<'a> {
     owner: &'a FileSystem,
     file: Arc<StdFile>,
@@ -236,17 +235,18 @@ impl File<'_> {
     }
     /// Wait for earlier cursor operations, then drop this handle.
     ///
-    /// The file is closed even if this fails with `WouldBlock`. Errors from the
-    /// close itself are not reported. A positional operation in progress keeps its
-    /// own duplicate until it completes.
+    /// Closing runs on the pool and waits for room there. If the service is
+    /// already closed or this future is dropped, the handle is still dropped,
+    /// possibly on the calling thread. Errors from the close itself are not
+    /// reported. A positional operation in progress keeps its own duplicate until
+    /// it completes.
     pub async fn close(self) -> io::Result<()> {
         let permit = self.serial.acquire().await;
         self.owner
             .run(move || release_cursor(self.file, permit, Ok(())))
             .await
     }
-    /// Read once at the cursor, up to the length of the vector. Unlike most
-    /// operations this waits for queue capacity.
+    /// Read once at the cursor, up to the length of the vector.
     ///
     /// The outer error means the operation was not dispatched or its result was
     /// lost. Otherwise the vector comes back with the outcome, also on an I/O
@@ -255,8 +255,8 @@ impl File<'_> {
         self.cursor_owned(bytes, false).await
     }
 
-    /// Write once at the cursor. The count can be short. Waits for queue capacity
-    /// and reports errors like [`File::read_owned`].
+    /// Write once at the cursor. The count can be short. Reports errors like
+    /// [`File::read_owned`].
     pub async fn write_owned(&self, bytes: Vec<u8>) -> io::Result<(Vec<u8>, io::Result<usize>)> {
         self.cursor_owned(bytes, true).await
     }
@@ -479,11 +479,10 @@ mod tests {
         let mut later = Box::pin(file.metadata());
         assert!(later.as_mut().poll(&mut cx).is_pending());
         let queued = fs.0.submit(|| {}).unwrap();
-        assert_eq!(
-            ex.run_until(fs.read("Cargo.toml")).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
+        let mut waiting = Box::pin(fs.read("Cargo.toml"));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
         go.send(()).unwrap();
+        assert!(!ex.run_until(waiting).unwrap().is_empty());
         ex.run_until(queued).unwrap();
         ex.run_until(later).unwrap();
         ex.run_until(file.close()).unwrap();
@@ -527,6 +526,62 @@ mod tests {
             .unwrap();
         assert_eq!(&bytes[..n], &expected[..8]);
         // A received read does move the cursor.
+        ex.run_until(AsyncRead::read(&mut file, &mut bytes))
+            .unwrap();
+        assert_eq!(&bytes, &expected[8..16]);
+        ex.run_until(file.close()).unwrap();
+        fs.shutdown();
+    }
+
+    #[test]
+    fn a_read_dropped_while_waiting_for_room_leaves_the_cursor() {
+        let fs = FileSystem::new(1, 1).unwrap();
+        let ex = crate::LocalExecutor::new();
+        let expected = std::fs::read("Cargo.toml").unwrap();
+        let mut file = ex.run_until(fs.open("Cargo.toml")).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut bytes = [0; 8];
+        ex.run_until(AsyncRead::read(&mut file, &mut bytes))
+            .unwrap();
+        assert_eq!(&bytes, &expected[..8]);
+        for admitted in [false, true] {
+            // The first job occupies the worker, the second the whole queue.
+            let block = || {
+                let (go, wait) = mpsc::channel::<()>();
+                let (started, ready) = mpsc::channel();
+                let job =
+                    fs.0.submit(move || {
+                        started.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    })
+                    .unwrap();
+                (go, ready, job)
+            };
+            let (go_first, ready, first) = block();
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (go_second, ready, second) = block();
+            let mut read = Box::pin(AsyncRead::read(&mut file, &mut bytes));
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            assert!(fs.0.submit(|| {}).is_err());
+            if admitted {
+                // The read enters the queue behind the second job.
+                go_first.send(()).unwrap();
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(read.as_mut().poll(&mut cx).is_pending());
+                drop(read);
+                assert_eq!(file.serial.available_permits(), 0);
+            } else {
+                drop(read);
+                // The turn is free at once, although the queue is still full.
+                assert_eq!(file.serial.available_permits(), 1);
+                go_first.send(()).unwrap();
+            }
+            go_second.send(()).unwrap();
+            ex.run_until(first).unwrap();
+            ex.run_until(second).unwrap();
+            let position = ex.run_until(file.seek(SeekFrom::Current(0))).unwrap();
+            assert_eq!(position, 8);
+        }
         ex.run_until(AsyncRead::read(&mut file, &mut bytes))
             .unwrap();
         assert_eq!(&bytes, &expected[8..16]);

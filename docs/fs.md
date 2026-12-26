@@ -3,10 +3,11 @@
 `ritsu::fs::FileSystem::new(workers, capacity)` allocates a fixed blocking
 pool. Keep the service alive while borrowed File handles exist. Shutdown
 drains admitted work and joins the pool outside the executor. The queue
-limit excludes currently executing workers. A full queue returns
-WouldBlock before submission. A worker panic or lost reply yields
-BrokenPipe. Once submitted, dropping the observer does not retract
-the operation or undo side effects.
+limit excludes currently executing workers. Operations wait for room in
+the queue. Dropping one that is still waiting prevents it. A closed
+service, a worker panic or a lost reply yields BrokenPipe. Once
+submitted, dropping the observer does not retract the operation or undo
+side effects.
 
 - Use open for reading, create for read/write with truncation and
   open_with for custom standard OpenOptions. Whole-file read/write,
@@ -36,7 +37,7 @@ the operation or undo side effects.
 The [integration tests](../crates/ritsu/tests/fs.rs) cover path lifecycle,
 failed lookups, vector transfer, positional saturation and cursor isolation.
 A module test holds an admitted operation across observer cancellation,
-then checks the cursor credit and queue-full behavior. The semaphore
+then checks the cursor credit and waiting on a full queue. The semaphore
 credit proof and file driver transition proofs cover constituent steps.
 There is no proof of filesystem semantics, resource lifetime through
 arbitrary worker panics, ordering under conflicting callers, or progress
