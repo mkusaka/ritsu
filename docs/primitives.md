@@ -283,3 +283,34 @@ eventual callback delivery and individual starvation freedom remain open.
 The [Loom races](../crates/ritsu/loom/tests/retry.rs) use the FIFO and
 map bodies with three waiters, cancelling one while a newcomer competes
 with two queue operations.
+
+## Physical ticket rank and cancellation rights
+
+The [grant client](../crates/ritsu/proofs/grant.rs) projects the
+production ordered map to the queued rank used in
+[permit progress](../crates/verus-async/temporal/permit.rs). Rank counts
+keys smaller than the tracked ticket. A new arrival and waker replacement
+preserve rank. A predecessor withdrawal decreases it by one, withdrawal
+behind the target preserves it, and service either removes one predecessor
+or selects the target at zero. A selected ticket stays absent even if a
+new waiter arrives before its observer polls. The finite service bound
+counts selections, independent of thread timing.
+
+Both Mutex and Semaphore, including Notify, execute the same subscribe
+and abandon bodies. Abandon takes the right from the future's Option.
+A removed key returns the old observer. An absent live key transfers
+the selected grant. A second abandonment cannot forward another grant.
+A mutation reading the ticket without consuming it failed the final
+ticket postcondition. The client verified 20 items including imports.
+
+Conditional service assumes the tracked future remains live, no ticket
+wrap, serialized queue mutations, normal callbacks, eventual service
+while waiting and repoll after selection. A held permit can delay service
+forever. The queue argument applies to FIFO grants. A channel retry is
+not an exclusive grant and can lose to a new producer. The Verus client
+and temporal model are checked separately. Establishing that each lock,
+destructor and callback execution refines these transitions is still open.
+[Loom](../crates/ritsu/loom/tests/wait_map.rs) exercises cancellation,
+selection and a late arrival with the shared registration bodies.
+[The runtime test](../crates/ritsu/tests/primitives.rs) repeatedly adds
+new contenders and cancels selected and pending acquisitions.

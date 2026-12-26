@@ -30,6 +30,8 @@ macro_rules! wait_items {
 }
 wait_steps!(wait_items);
 ticket_map!(rust_items);
+include!("primitives/grant_steps.rs");
+grant_steps!(rust_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -49,6 +51,14 @@ impl Tickets {
 
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         book(&mut self.pending, &mut self.next, waker)
+    }
+
+    pub(crate) fn subscribe(&mut self, ticket: &mut Option<Ticket>, waker: Waker) {
+        subscribe(&mut self.pending, &mut self.next, ticket, Some(waker));
+    }
+
+    pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Option<Waker>>, bool) {
+        abandon(&mut self.pending, ticket)
     }
 
     pub(crate) fn update(
@@ -269,7 +279,7 @@ impl Acquire {
         } else if state.free > 0 {
             state.free -= 1;
         } else {
-            this.ticket = Some(state.queue.insert(Some(next)));
+            state.queue.subscribe(&mut this.ticket, next);
             return Poll::Pending;
         }
         drop(state);
@@ -279,9 +289,10 @@ impl Acquire {
 
 impl Drop for Acquire {
     fn drop(&mut self) {
-        if let (Some(pool), Some(ticket)) = (&self.pool, self.ticket) {
-            let removed = pool.lock().unwrap().queue.remove(ticket);
-            if forward(removed.is_some()) {
+        if let (Some(pool), Some(_)) = (&self.pool, self.ticket) {
+            let (removed, transfer) = pool.lock().unwrap().queue.abandon(&mut self.ticket);
+            drop(removed);
+            if transfer {
                 release(pool);
             }
         }

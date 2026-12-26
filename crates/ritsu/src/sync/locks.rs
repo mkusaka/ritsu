@@ -113,7 +113,7 @@ impl<'a, T> Lock<'a, T> {
             state.reserved = false;
             this.ticket = None;
         } else if state.reserved || state.data.is_none() {
-            this.ticket = Some(state.queue.insert(Some(next)));
+            state.queue.subscribe(&mut this.ticket, next);
             return Poll::Pending;
         }
         let value = withdraw(&mut state.data).unwrap();
@@ -129,14 +129,10 @@ impl<'a, T> Lock<'a, T> {
 impl<T> Drop for Lock<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
-        if let Some(id) = self.ticket {
+        if self.ticket.is_some() {
             let mut state = self.lock.0.lock().unwrap();
-            let removed = state.queue.remove(id);
-            let wake = if crate::primitives::forward(removed.is_some()) {
-                state.select()
-            } else {
-                None
-            };
+            let (removed, transfer) = state.queue.abandon(&mut self.ticket);
+            let wake = if transfer { state.select() } else { None };
             drop(state);
             drop(removed);
             if let Some(waker) = wake {

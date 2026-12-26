@@ -113,3 +113,44 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
         });
     }
 }
+
+include!("../../src/primitives/grant_steps.rs");
+grant_steps!(run);
+
+#[test]
+fn selected_grant_forwarding_preserves_rank_under_later_arrival() {
+    loom::model(|| {
+        let mut q = BTreeMap::new();
+        let mut next = 0;
+        let mut first = None;
+        let mut target = None;
+        subscribe(&mut q, &mut next, &mut first, 7usize);
+        subscribe(&mut q, &mut next, &mut target, 8);
+        let shared = Arc::new(Mutex::new(q));
+        let release = shared.clone();
+        let task = thread::spawn(move || extract(&mut release.lock().unwrap()).unwrap());
+        let arrival = shared.clone();
+        let contender = thread::spawn(move || {
+            let mut ticket = None;
+            subscribe(&mut arrival.lock().unwrap(), &mut next, &mut ticket, 9);
+            ticket
+        });
+        let (withdrawn, forward) = abandon(&mut shared.lock().unwrap(), &mut first);
+        let again = abandon(&mut shared.lock().unwrap(), &mut first);
+        assert_eq!(again, (None, false));
+        assert_eq!(withdrawn.is_none(), forward);
+        let selected = task.join().unwrap();
+        let later = contender.join().unwrap();
+        let mut live = shared.lock().unwrap();
+        let served = if forward {
+            assert_eq!(selected.1, 7);
+            extract(&mut live).unwrap()
+        } else {
+            selected
+        };
+        assert_eq!(served, (target.unwrap(), 8));
+        assert_eq!(refresh(&mut live, target.unwrap(), 10), Err(10));
+        assert_eq!(extract(&mut live), Some((later.unwrap(), 9)));
+        assert!(live.is_empty());
+    });
+}

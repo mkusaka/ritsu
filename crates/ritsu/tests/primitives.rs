@@ -194,3 +194,49 @@ fn park_consumes_one_buffered_or_remote_wake() {
     remote.join().unwrap();
     assert!(!parker.park_timeout(Duration::ZERO));
 }
+
+#[test]
+fn permit_service_cannot_be_overtaken_under_cancellation_and_refill() {
+    let sem = Semaphore::new(1);
+    let mut held = sem.try_acquire().unwrap();
+    let mut queue = std::collections::VecDeque::new();
+    let mut expected = std::collections::VecDeque::new();
+    for id in 0..257 {
+        let mut future = sem.acquire();
+        let observer = Arc::new(Count::default());
+        assert!(poll(&mut future, Waker::noop()).is_pending());
+        assert!(poll(&mut future, &observer.clone().into()).is_pending());
+        queue.push_back((id, future, observer));
+        expected.push_back(id);
+    }
+    for id in 257..514 {
+        drop(held);
+        // A selected waiter owns its reservation even while unpolled.
+        assert!(sem.try_acquire().is_none());
+        let mut later = sem.acquire();
+        let observer = Arc::new(Count::default());
+        assert!(poll(&mut later, &observer.clone().into()).is_pending());
+        queue.push_back((id, later, observer));
+        expected.push_back(id);
+        if id % 3 == 0 {
+            let (_, cancelled, selected) = queue.pop_front().unwrap();
+            assert_eq!(selected.0.load(Ordering::Relaxed), 1);
+            drop(cancelled);
+            expected.pop_front();
+            let (_, cancelled, unselected) = queue.remove(1).unwrap();
+            drop(cancelled);
+            assert_eq!(unselected.0.load(Ordering::Relaxed), 0);
+            expected.remove(1);
+        }
+        let (served, mut future, observer) = queue.pop_front().unwrap();
+        assert_eq!(Some(served), expected.pop_front());
+        assert_eq!(observer.0.load(Ordering::Relaxed), 1);
+        let Poll::Ready(permit) = poll(&mut future, Waker::noop()) else {
+            panic!("lost selected ticket")
+        };
+        held = permit;
+    }
+    drop(queue);
+    drop(held);
+    assert_eq!(sem.available_permits(), 1);
+}
