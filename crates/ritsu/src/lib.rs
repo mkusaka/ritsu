@@ -5,3 +5,4 @@ use verus_async as state;
 
 mod executor;
 pub use executor::{Cancelled, LocalExecutor, Task};
+pub mod oneshot;

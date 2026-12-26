@@ -7,5 +7,4 @@ publish = false
 [dependencies]
 verus-async = { path = "../verus-async" }
 
-[dev-dependencies]
 verus-memory = { path = "../verus-memory" }
