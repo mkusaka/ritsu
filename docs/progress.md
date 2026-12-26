@@ -387,3 +387,14 @@ with strict provenance. Memory Loom passed 21 tests with a negative
 ordering control. The premature final release mutation was rejected.
 The measured clone/drop median was 140 microseconds against 124 for Arc.
 Do not substitute this type throughout the runtime.
+
+## 2026-12-26 — Frozen SQ and late completions
+
+The baseline [two-hour run](https://github.com/mkusaka/ritsu/actions/runs/51963464608)
+at 139c1e68 uses the previous driver. Logs are kept per revision.
+[Recovery](uring.md) now seals admission, separates unsubmitted requests,
+attempts cancellation, and drains late CQEs without replay. The local
+Verus harness checked 10 items and both mutations were rejected. Six
+ring Loom cases and two synthetic Miri tests passed. The real SQ tests
+require permissive Linux CI. A permanently absent final CQE or reaper
+creation failure remains a retention risk.

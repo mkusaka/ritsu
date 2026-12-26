@@ -101,15 +101,44 @@ The sole unsafe SQ push in owner.rs publishes one initialized Vec range per
 file operation. No SQPOLL, linked operations, multishot or skipped completions
 are enabled. The thread retains each descriptor and allocation in ManuallyDrop
 until a matching final CQE. It reuses indices only after draining the batch.
-An interrupted enter preserves the outstanding set. On fatal loss or unwind
-the driver deliberately leaks unresolved descriptors and bytes (up to the
-batch capacity per failed driver, with no aggregate byte limit). This avoids
-reusing memory that may still be visible to the kernel. Do not retry an
-ambiguous write automatically. One slow operation can delay the next batch.
+An interrupted enter keeps the outstanding set. Ordinary shutdown still
+drains accepted work. One slow operation can delay the next batch.
 
-Verus checks the shared slot take and composes dispatch, rejected cancellation,
-wrong token, successful take and duplicate rejection. The mutation test
-inverts token matching. Loom covers cancellation races. Miri exercises
-synthetic reordered completions, not kernel submission. The raw pointer
-contract, kernel completion guarantee, batch loop and eventual delivery
-remain outside the proof.
+## Loss and recovery
+
+An enter failure, invalid completion or unwinding batch freezes submission
+and closes admission. Recovery never calls enter or resubmits a write.
+This depends on one owner, no SQPOLL, no external use of the ring fd,
+all pushes preceding the first enter and no previous batch outstanding.
+
+1. Before enter, no kernel operation can have started. Otherwise the
+   fresh acquire load of SQ head gives the unconsumed suffix length.
+   An impossible length authorizes no early release. Under these conditions
+   returning from enter freezes a contiguous consumed prefix.
+2. Read visible CQEs for that prefix. If requests remain, attempt synchronous
+   ring cancellation with a 20 ms timeout and scan for up to 80 ms more.
+   Cancellation is best effort. Only a matching final CQE permits releasing
+   a consumed request. Interrupted or unsupported cancellation does not
+   change that rule. A write may already have taken effect.
+3. Return each unsubmitted vector with an inner BrokenPipe. For requests
+   still outstanding, release the reply permit and close the response.
+   The caller sees outer BrokenPipe without receiving the allocation.
+4. A late completion thread keeps the failed ring and outstanding storage
+   and checks CQEs every 20 ms. It closes descriptors and releases bytes
+   once, then exits. Shutdown reports the original failure without joining
+   this thread. A permanently missing CQE can retain a thread and up to one
+   batch indefinitely. If thread creation fails, ManuallyDrop deliberately
+   retains the unresolved memory and descriptors. There is no byte bound.
+   No speculative reclamation or automatic retry is safe in these cases.
+
+The [Verus client](../crates/ritsu/proofs/uring.rs) covers token matching,
+a frozen prefix, rejection of premature withdrawal and a late take after
+observer loss. Mutation checks invert token and release conditions.
+Loom exercises real gate transitions with loss and cancellation. Miri
+exercises reordered synthetic completions, permit return and late reclaim.
+The strict Linux tests exercise actual zero, partial and full submission
+boundaries, file contents and descriptor closure by the reaper. They inject
+the recovery boundary directly, without causing a kernel fault. The kernel
+ABI, SQ measurements, eventual completion, callback behavior and raw pointer
+lifetime remain trusted. See [io_uring_enter](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)
+and the pinned io-uring crate's SubmissionQueue and register_sync_cancel.

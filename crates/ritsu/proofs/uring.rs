@@ -114,3 +114,52 @@ fn owned_cqe<T>(value: T, tag: u64, wrong: u64) -> (out: Option<T>)
     result
 }
 }
+
+macro_rules! checked_recovery {
+    (fn consumed_prefix($n:ident: usize, $p:ident: usize) -> usize $cut:block
+     fn withdraw<T>($s:ident: &mut Option<T>, $i:ident: usize, $k:ident: usize) -> Option<T> $take:block) => {
+        verus! {
+            fn consumed_prefix($n:usize, $p:usize) -> (out:usize)
+                ensures out <= $n,
+                    $p <= $n ==> out + $p == $n,
+                    $p > $n ==> out == $n,
+            $cut
+            fn withdraw<T>($s:&mut Option<T>, $i:usize, $k:usize) -> (out:Option<T>)
+                ensures
+                    $i >= $k ==> out == *old($s) && final($s).is_none(),
+                    $i < $k ==> out.is_none() && *final($s) == *old($s),
+            $take
+        }
+    }
+}
+recovery_steps!(checked_recovery);
+verus! {
+// One arbitrary slot at a frozen SQ head. A cancellation or a lost
+// receiver cannot make a consumed slot part of the unsubmitted suffix.
+fn recover_once<T>(v:T, n:usize, pending:usize, i:usize, token:u64, lose:bool) -> (out:T)
+    requires i < n,
+    ensures out == v,
+{
+    let k = consumed_prefix(n,pending);
+    let mut slot = Some(v);
+    let started = transition(0,Action::Start).unwrap();
+    let refused = transition(started,Action::Cancel);
+    assert(refused.is_none());
+    let early = withdraw(&mut slot,i,k);
+    if i >= k {
+        assert(pending <= n && i + pending >= n);
+        assert(slot.is_none());
+        early.unwrap()
+    } else {
+        assert(early.is_none());
+        if lose {
+            let lost = transition(started,Action::Lose).unwrap();
+            assert(lost == 4);
+        }
+        let value = claim_completion(&mut slot,token,token).unwrap();
+        let repeat = claim_completion(&mut slot,token,token);
+        assert(repeat.is_none());
+        value
+    }
+}
+}

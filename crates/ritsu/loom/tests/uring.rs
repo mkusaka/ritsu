@@ -87,3 +87,25 @@ fn completion_exclusively_reclaims_started_buffer() {
         assert_eq!(*owned, 17);
     });
 }
+
+recovery_steps!(items);
+#[test]
+fn frozen_submission_boundary_racing_loss_and_final_cqe() {
+    for pending in 0..=3 {
+        loom::model(move || {
+            let k = consumed_prefix(2, pending);
+            let gate = Arc::new(Gate::new());
+            assert!(gate.start());
+            let peer = gate.clone();
+            let loss = thread::spawn(move || peer.lose());
+            let mut slot = Some(Box::new(5));
+            let early = withdraw(&mut slot, 1, k);
+            assert_eq!(early.is_some(), pending == 1 || pending == 2);
+            let finished = gate.finish();
+            let late = claim_completion(&mut slot, 1, 1);
+            assert_ne!(early.is_some(), late.is_some());
+            assert_ne!(loss.join().unwrap(), finished);
+            assert_eq!(*early.or(late).unwrap(), 5);
+        });
+    }
+}

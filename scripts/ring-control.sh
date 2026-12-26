@@ -14,3 +14,10 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Mismatched completion control rejected"
+sed 's/index >= consumed/index <= consumed/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Premature release of a submitted prefix rejected"

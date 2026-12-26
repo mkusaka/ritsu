@@ -5,12 +5,13 @@ use std::{mem::ManuallyDrop, os::fd::AsRawFd};
 include!("../ring_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
+recovery_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
 pub(super) struct Flight {
     data: ManuallyDrop<(File, Vec<u8>)>,
-    reply: Reply<Completion>,
+    reply: Option<Reply<Completion>>,
     offset: u64,
     write: bool,
     token: u64,
@@ -47,7 +48,7 @@ impl Request {
         };
         Some(Flight {
             data: ManuallyDrop::new((file, buffer)),
-            reply,
+            reply: Some(reply),
             offset,
             write,
             token,
@@ -73,7 +74,7 @@ impl Flight {
         // SAFETY: one single-shot operation over initialized bytes. The
         // batch retains the file and Vec without accessing its allocation
         // until the matching final CQE. Interrupted submissions keep the
-        // same SQ. Fatal loss deliberately leaks kernel-visible storage.
+        // same SQ. Recovery retains unresolved kernel-visible storage.
         // Only drive publishes, once per slot before any CQ processing.
         unsafe { ring.submission().push(&entry) }
             .map_err(|_| io::Error::other("ring capacity invariant"))
@@ -82,7 +83,9 @@ impl Flight {
         let (file, buffer) = ManuallyDrop::into_inner(self.data);
         drop(file);
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
-        self.reply.complete(Completion { result, buffer });
+        if let Some(reply) = self.reply {
+            isolate(|| reply.complete(Completion { result, buffer }));
+        }
     }
 }
 fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()> {
@@ -99,6 +102,121 @@ fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()>
     flight.finish(result);
     Ok(())
 }
+fn run_batch(
+    ring: &mut IoUring,
+    batch: &mut [Option<Flight>],
+    entered: &mut bool,
+) -> io::Result<()> {
+    for slot in &mut *batch {
+        slot.as_mut().unwrap().publish(ring)?;
+    }
+    *entered = true;
+    let mut outstanding = batch.len();
+    while outstanding != 0 {
+        match ring.submit_and_wait(1) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+        for cqe in ring.completion() {
+            complete(batch, cqe.user_data(), cqe.result())?;
+            outstanding -= 1;
+        }
+    }
+    Ok(())
+}
+
+// Payloads are protected by ManuallyDrop even if the driver unwinds.
+// Only claim_completion, or a proven unsubmitted slot after freezing submission,
+// may return an allocation to Rust. Do not call submit during recovery.
+fn pending_prefix(batch: &[Option<Flight>], consumed: usize) -> bool {
+    batch[..consumed].iter().any(Option::is_some)
+}
+fn drain_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize) {
+    for cqe in ring.completion() {
+        // A corrupt or duplicate token cannot authorize a different slot.
+        // The SQ tail is unreachable here, even for a fabricated CQE.
+        let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+    }
+}
+
+fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
+    for (index, slot) in batch.iter_mut().enumerate().skip(consumed) {
+        if let Some(flight) = withdraw(slot, index, consumed) {
+            flight.finish(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "request never submitted",
+            )));
+        }
+    }
+}
+
+fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool) {
+    use std::time::{Duration, Instant};
+    // With no SQPOLL, the kernel consumes SQEs synchronously during
+    // enter. The freshly borrowed SQ loads its head with Acquire. All
+    // entries were published before the first enter, or none were entered.
+    let consumed = if entered {
+        consumed_prefix(batch.len(), ring.submission().len())
+    } else {
+        0
+    };
+    drain_visible(&mut ring, &mut batch, consumed);
+    if pending_prefix(&batch, consumed) {
+        // Linux 6.0+. Unsupported, timed out and successful cancellation
+        // all require the same CQE check. Never infer quiescence here.
+        let _ = ring.submitter().register_sync_cancel(
+            Some(types::Timespec::new().nsec(20_000_000)),
+            types::CancelBuilder::any(),
+        );
+        let start = Instant::now();
+        loop {
+            drain_visible(&mut ring, &mut batch, consumed);
+            if !pending_prefix(&batch, consumed) || start.elapsed() >= Duration::from_millis(80) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // No enter is possible from here. The unsubmitted suffix is safe
+    // to return, even if the consumed prefix needs a late CQE.
+    release_tail(&mut batch, consumed);
+    if !pending_prefix(&batch, consumed) {
+        return;
+    }
+    let _ = defer(ring, batch, consumed);
+}
+
+fn defer(
+    mut ring: IoUring,
+    mut batch: Vec<Option<Flight>>,
+    consumed: usize,
+) -> io::Result<thread::JoinHandle<()>> {
+    // Disconnect observers now, before moving the ring to the reaper.
+    // Closing a reply cannot release the allocation or descriptor.
+    for entry in batch.iter_mut().flatten() {
+        let reply = entry.reply.take();
+        isolate(|| drop(reply));
+    }
+    // If thread creation fails, ManuallyDrop still protects the unresolved
+    // allocations. A lost CQE must never be interpreted as completion.
+    thread::Builder::new()
+        .name("ritsu-cq-reaper".into())
+        .spawn(move || {
+            while pending_prefix(&batch, consumed) {
+                thread::sleep(std::time::Duration::from_millis(20));
+                drain_visible(&mut ring, &mut batch, consumed);
+            }
+        })
+}
+
+fn isolate(f: impl FnOnce()) {
+    // User wakers can panic after publication. Never lose the rest of
+    // a batch to one observer, including while handling driver loss.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+
 pub(super) fn drive(
     mut ring: IoUring,
     inbox: Arc<Inbox<Request>>,
@@ -107,32 +225,23 @@ pub(super) fn drive(
     let mut batch = Vec::with_capacity(capacity);
     while let Ok(first) = inbox.recv_blocking() {
         batch.clear();
-        for request in std::iter::once(first)
-            .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
-            .take(capacity)
-        {
-            if let Some(flight) = request.prepare(batch.len() as u64) {
-                batch.push(Some(flight));
+        let mut entered = false;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for request in std::iter::once(first)
+                .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
+                .take(capacity)
+            {
+                if let Some(flight) = request.prepare(batch.len() as u64) {
+                    batch.push(Some(flight));
+                }
             }
-        }
-        for slot in &mut batch {
-            if let Err(err) = slot.as_mut().unwrap().publish(&mut ring) {
-                // SQ full means this particular entry was never published.
-                slot.take().unwrap().finish(Err(err));
-                return Err(io::Error::other("submission failed"));
-            }
-        }
-        let mut outstanding = batch.len();
-        while outstanding != 0 {
-            match ring.submit_and_wait(1) {
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-            for cqe in ring.completion() {
-                complete(&mut batch, cqe.user_data(), cqe.result())?;
-                outstanding -= 1;
-            }
+            run_batch(&mut ring, &mut batch, &mut entered)
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
+        if let Err(err) = result {
+            inbox.close();
+            recover(ring, batch, entered);
+            return Err(err);
         }
     }
     Ok(())
@@ -173,5 +282,136 @@ mod tests {
             }
         }
         assert_eq!(handle.permits.available_permits(), 2);
+    }
+
+    #[test]
+    fn late_success_after_owner_loss_reclaims_only_the_consumed_slot() {
+        let (handle, rx) = Handle::pair(2);
+        let mut batch = Vec::new();
+        let mut operations = Vec::new();
+        for token in 0..2 {
+            let bytes = vec![token as u8; 16];
+            let ptr = bytes.as_ptr();
+            let op = handle
+                .read_at(File::open("/dev/null").unwrap(), bytes, 0)
+                .unwrap();
+            batch.push(rx.try_recv().unwrap().prepare(token));
+            operations.push((op, ptr));
+        }
+        let consumed = consumed_prefix(2, 1);
+        release_tail(&mut batch, consumed);
+        assert_eq!(handle.permits.available_permits(), 1);
+        let ex = LocalExecutor::new();
+        let (tail, ptr) = operations.pop().unwrap();
+        let out = ex.run_until(tail).unwrap();
+        assert_eq!(out.buffer.as_ptr(), ptr);
+        assert_eq!(out.result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        let flight = batch[0].as_mut().unwrap();
+        drop(flight.reply.take());
+        let (lost, ptr) = operations.pop().unwrap();
+        assert_eq!(
+            ex.run_until(lost).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(handle.permits.available_permits(), 2);
+        assert!(pending_prefix(&batch, consumed));
+        assert_eq!(batch[0].as_ref().unwrap().data.1.as_ptr(), ptr);
+        complete(&mut batch, 0, 8).unwrap();
+        assert!(!pending_prefix(&batch, consumed));
+        assert!(complete(&mut batch, 0, 8).is_err());
+        assert_eq!(consumed_prefix(2, 3), 2);
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_loss_with_unentered_tail_never_replays_writes() -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        for submitted in 0..=2 {
+            let mut ring = match IoUring::new(8) {
+                Ok(ring) => ring,
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                        && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+                {
+                    return Ok(())
+                }
+                Err(e) => return Err(e),
+            };
+            let path = std::env::temp_dir().join(format!("ritsu-loss-{}", std::process::id()));
+            let file = File::create_new(&path)?;
+            std::fs::remove_file(path)?;
+            file.set_len(2)?;
+            let (handle, rx) = Handle::pair(2);
+            let mut batch = Vec::new();
+            let mut operations = Vec::new();
+            for token in 0..2 {
+                let bytes = vec![token as u8 + 1];
+                let ptr = bytes.as_ptr();
+                let op = handle.write_at(file.try_clone()?, bytes, token).unwrap();
+                let mut flight = rx.try_recv().unwrap().prepare(token).unwrap();
+                flight.publish(&mut ring)?;
+                batch.push(Some(flight));
+                operations.push((op, ptr));
+                if token + 1 == submitted {
+                    assert_eq!(
+                        ring.submit_and_wait(submitted as usize)?,
+                        submitted as usize
+                    );
+                }
+            }
+            // Inject loss immediately before reading any available CQEs.
+            // The frozen SQ still has the second write for a partial enter.
+            recover(ring, batch, submitted != 0);
+            let owner = LocalExecutor::new();
+            let mut actual = [0u8; 2];
+            file.read_exact_at(&mut actual, 0)?;
+            for (id, (op, ptr)) in operations.into_iter().enumerate() {
+                let out = owner.run_until(op)?;
+                assert_eq!(out.buffer.as_ptr(), ptr);
+                if id < submitted as usize {
+                    assert_eq!(out.result?, 1);
+                    assert_eq!(actual[id], id as u8 + 1);
+                } else {
+                    assert_eq!(out.result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+                    assert_eq!(actual[id], 0);
+                }
+            }
+            assert_eq!(handle.permits.available_permits(), 2);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_reaper_closes_descriptor_after_abandoned_reply() -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut ring = match IoUring::new(8) {
+            Ok(r) => r,
+            Err(e)
+                if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                    && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        };
+        let path = std::env::temp_dir().join(format!("ritsu-reaper-{}", std::process::id()));
+        let file = File::create_new(&path)?;
+        std::fs::remove_file(&path)?;
+        let fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+        let original = std::fs::read_link(&fd)?;
+        let (handle, rx) = Handle::pair(1);
+        let op = handle.write_at(file, vec![7; 4096], 0).unwrap();
+        let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
+        job.publish(&mut ring)?;
+        assert_eq!(ring.submit()?, 1);
+        // Force the late-CQE path without relying on filesystem timing.
+        let reaper = defer(ring, vec![Some(job)], 1)?;
+        let out = LocalExecutor::new().run_until(op);
+        assert_eq!(out.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(handle.permits.available_permits(), 1);
+        reaper.join().unwrap();
+        assert_ne!(std::fs::read_link(fd).ok(), Some(original));
+        Ok(())
     }
 }
