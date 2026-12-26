@@ -13,6 +13,7 @@ case "${1:-all}" in
     cargo +stable test --workspace --doc --locked
     cargo +stable run --locked --example hello -p ritsu
     cargo +stable run --locked --example roundtrip -p ritsu
+    cargo +stable run --locked --example counter -p ritsu
     ;;
   models)
     bash scripts/memory.sh
@@ -28,6 +29,7 @@ case "${1:-all}" in
     ;;
   temporal)
     bash scripts/temporal.sh
+    bash scripts/slot-control.sh
     ;;
   proofs)
     for model in crates/*/proofs/*.rs; do
