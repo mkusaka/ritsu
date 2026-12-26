@@ -55,6 +55,13 @@ fn clone_saved<T>(stored:&(*mut Allocation<T>,Tracked<Share<T>>),
     (stored.0,result)
 }
 
+// A rejected first retain performs no write. After a failed second
+// retain the rollback RMW must remember the caller's initial view.
+spec fn rollback_recorded<T>(before:&Pool<T>,after:&Pool<T>,origin:ThreadView)->bool {
+    after.count==before.count ||
+        exists|v:ThreadView| #[trigger] after.seen.contains(v) && v.contains(origin)
+}
+
 fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(weak):Tracked<&Share<Slot<T>>>,Tracked(guard):Tracked<&Permit<T>>,
     Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
@@ -67,7 +74,8 @@ fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
         final(payload).seen==old(payload).seen,final(payload).free==old(payload).free,
         final(vs)@.contains(old(vs)@),
         match out.1 {
-            None=>out.0@.n==roots.n && final(payload).n==old(payload).n,
+            None=>out.0@.n==roots.n && final(payload).n==old(payload).n
+                && rollback_recorded(&roots,&out.0@,old(vs)@),
             Some((r,p,t))=>out.0@.n==roots.n+1 && final(payload).n==old(payload).n+1
                 && owns(&out.0@,&r@) && owns(final(payload),&t@) && p==guard.value().unwrap().0,
         },
@@ -88,6 +96,7 @@ fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     let ghost before=vs@;
     let rest=release(a,Tracked(current),root,Tracked(&mut *vs),|_ignored:Slot<T>| ()).unwrap_err();
     assert(rest@.n==roots.n);
+    assert(rest@.seen.contains(before));
     proof {ThreadView::contains_trans(vs@,before,old(vs)@);}
     (rest,None)
 }

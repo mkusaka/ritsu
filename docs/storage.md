@@ -2528,3 +2528,15 @@ futures with a reentrant final destructor and seventeen surviving weak
 handles. Nine nextest and strict Miri cases plus thirteen Loom cases
 passed. The proof covers the physical release path once cancellation
 drops the owner. Future scheduling is external to that proof.
+
+### B200. Upgrade rollback under unwind
+
+The locked upgrade now supports the same internal fault injection used
+for direct cloning. A native test injects a panic after the anchor
+retain, verifies the returned count and exercises upgrade and final
+release through the poisoned guard. The iRC11 client records either
+an unchanged count history or a rollback carrying the acquired gate
+view. Its negative control discards that view. All 84 cycle obligations,
+ten Rust and strict Miri cases and thirteen storage Loom cases passed.
+Loom unwraps poisoning internally, so the guarded injection runs only
+under the standard mutex and Miri.

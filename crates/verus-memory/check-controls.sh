@@ -2256,3 +2256,15 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a late denial must acquire and return the observer gate.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let rest=release(a,Tracked(current)/i\    proof {*vs=ViewSeen::new();}' "$tmp/irc11/strong_upgrade.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_upgrade.rs" --verify-root --verify-function upgrade >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest@.seen.contains(before))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the provisional release must carry the view from the failed payload retain.'
+fi
