@@ -1187,3 +1187,22 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   The local sandbox cannot establish strict native behavior. The
   workflow validates the report and checks dedicated and fallback
   ownership independently.
+
+## 2026-12-27 — Bounded wait and recovery evidence
+
+- A checks one-shot cancellation, reentry and failure interpretation
+  under the session projection. Independent recovery is required if
+  a callback fails to wake its observer.
+- B connects historical queue capacity to failed-CAS retries. Actual
+  returned bytes still require the separate observation relation.
+- C checks the stored task address through an in-place clear with
+  exclusive permission. Pin projection and destructor unwind remain open.
+- D links the gate and generation to multiple scans. The 76 weak checks
+  reject accepting a marker before it was consumed. The temporal job
+  on d80c1787 omitted the extracted completion client in a temporary
+  buffer fixture. The fixture now copies it alongside the ring proof.
+- [Native endurance](soak.md) passed the two-hour series check with
+  51,112,200 file operations. The second four-lane fault run passed
+  with 34,780 requests and a 207 ms wave p99. Neither result covers
+  the later six-lane delayed CQE fixture.
+- Integrated local testing passed 403 stable, 358 Ohm and 191 Loom tests.

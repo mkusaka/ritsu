@@ -244,3 +244,31 @@ slowest wave took 233 ms. Open descriptors returned from 6 to 6 and
 threads from 2 to 2. These are endpoint counts, not peak usage or a
 proof of leak freedom. This run predates the one-pass retirement loop
 and the percentile measurements.
+
+The [second four-lane run](https://github.com/mkusaka/ritsu/actions/runs/51993895322/job/160758192875)
+on a2e04df8 completed 8,695 waves and 34,780 requests in 1,800,119 ms
+with one-pass retirement. Wave p50, p95 and p99 all landed in the
+207 ms bin. The maximum was 212 ms with zero histogram overflows.
+Descriptors returned from six to six and threads from two to two.
+The deadline, synchronous wait and backup countdown account for much of
+the end-to-end elapsed time. This measures simulated notification loss
+with real kernel writes, not the probability of losing a notification.
+
+### Bounded wait with atomic stealing
+
+[The two-hour run on 42e7c428](https://github.com/mkusaka/ritsu/actions/runs/51983019572/job/160723629185)
+used the native backend with a 3,000 ms stall timeout and redundant
+drain support. The full series checker accepted 8,319 checkpoints
+over 7,200,002 ms. In 2,129,675 rounds it ran 34,074,800 jobs,
+aborted 17,037,400 jobs and issued 51,112,200 file operations with
+16,897,819 file cancellations. Descriptors returned from seven to
+seven with a sampled peak of eight. Native recovery checks also ran
+before and after the soak.
+
+RSS before startup was 2,572 KiB and after shutdown was 2,872 KiB.
+The fitted trend of +2.59 KiB/hour over 8,285 post-warmup samples
+came from one step. The first 2,597 readings were 2,748 KiB. At
+2,279,363 ms the sample reached 2,752 KiB and remained there for all
+5,688 remaining readings. This is a finite observation. The previous
+run used another revision and runner allocation, so its higher round
+count cannot isolate a timeout cost.

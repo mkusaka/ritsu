@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_reopen.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_payload.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -431,3 +431,17 @@ if "$IRC11_VERUS" --cfg spurious_drain_control --verify-root --verify-function s
     exit 1
 fi
 echo "iRC11 rejected authorizing retirement from an unarmed drain."
+if "$IRC11_VERUS" --cfg early_arm_control --verify-root --verify-function resume_scans crates/verus-memory/irc11/file_quarantine.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(terminal(initial[k].1@,id,pending,state(initial,k,queued)==Marker::Armed))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected accepting a drain before its SQ depth permits it."
+if "$IRC11_VERUS" --cfg keep_payload_control --verify-root --verify-function 'Payload::retire' crates/verus-memory/irc11/worker_payload.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'final(self).perm@.value().is_none()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected retaining a retired task body."

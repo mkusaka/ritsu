@@ -309,27 +309,6 @@ fn two_losses(ours:Action,first:Action,second:Action)
 }
 }
 
-macro_rules! checked_marker {
-    ($enum:item
-     fn replacement_due($a:ident:bool,$c:ident:&mut u8)->bool $due:block
-     fn marker_state($m:ident:Marker,$n:ident:usize)->Marker $body:block) => {
-        verus! {
-            $enum
-            fn replacement_due($a:bool,$c:&mut u8)->(out:bool)
-                ensures out==($a && *old($c)==1),
-                    *final($c)==if $a && *old($c)>0 {*old($c)-1} else {*old($c) as int},
-                    out ==> *final($c)==0,
-            $due
-            fn marker_state($m:Marker,$n:usize)->(out:Marker)
-                ensures (out==Marker::Armed) == ($m==Marker::Armed || ($m==Marker::Queued && $n==0)),
-                    (out==Marker::Queued) == ($m==Marker::Queued && $n==1),
-                    $m==Marker::Absent ==> out==Marker::Absent,
-            $body
-        }
-    }
-}
-marker_steps!(checked_marker);
-
 verus! {
 // Enter retries refer to the same queued marker. A malformed SQ depth
 // or unsubmitted data suffix can never become authority for a drain.

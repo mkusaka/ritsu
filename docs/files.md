@@ -263,3 +263,27 @@ monitor, wait policy and any operations already admitted. Cloned native
 handles and new file handles use the same owner. Closing the common
 driver also closes admission for the older handles. No fallback or
 operation replay takes place.
+
+### Repeat on d80c1787
+
+The [required native run](https://github.com/mkusaka/ritsu/actions/runs/51997253884/job/160768922829)
+used the same 4 KiB cached workload on shared GitHub Ubuntu 24.04,
+stable Rust 1.101.0. Each cell shows median time for 4,096 reads
+in milliseconds and median wave p99 in microseconds across seven
+measured rounds. The [84 samples](../perf/depth-loans-d80c1787.csv)
+also record requested bytes and allocations.
+
+| Route | Depth 8 | Depth 32 |
+| --- | ---: | ---: |
+| Native fresh | 11.82 / 32.46 | 7.44 / 88.43 |
+| Native pooled | 12.13 / 34.41 | 7.47 / 79.47 |
+| Blocking fresh | 11.43 / 35.14 | 6.94 / 92.56 |
+| Blocking pooled | 11.17 / 36.18 | 5.81 / 83.21 |
+| Smol unblock | 16.36 / 57.10 | 11.22 / 176.97 |
+| Tokio spawn_blocking | 20.46 / 71.92 | 23.28 / 408.46 |
+
+At depth 32 native pooling saved 4,096 allocations and 16 MiB per
+round with nearly unchanged total time. Blocking pooled had the
+lowest median total time at both depths. Preserve explicit backend
+and pool selection. The host was shared and these measurements do
+not isolate device latency, cold starts or cancellation cost.

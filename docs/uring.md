@@ -606,3 +606,19 @@ armed drain covering the frozen prefix. A scan with no such observation
 returns the original typed pointer and its unique permission for the
 next scan. The proof does not derive the arm from Linux, model DMA or
 guarantee that any terminal event will arrive.
+
+The disconnected client can process an arbitrary finite sequence
+of reaper passes. Each pass records a depth observation before that
+pass's CQEs. The production marker transition runs at each boundary.
+Only a previously queued marker observed consumed can authorize the
+drain path. Later observations cannot retroactively enable an earlier
+CQE. A malformed depth disables a queued marker. If no pass justifies
+retirement, the exact original loan survives. These results assume
+truthful observations and the frozen batch cut. They do not predict
+kernel progress or guarantee successful marker submission.
+
+[Repeated four-lane recovery](soak.md#repeated-fault-timing) exercised
+34,780 writes with missing data and first-drain notifications after
+the single-pass change. The 207 ms wave p99 includes the selected
+recovery policy. The maximum does not establish a bound for other hosts
+or a permanently stalled kernel.
