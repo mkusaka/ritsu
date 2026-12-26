@@ -2623,8 +2623,12 @@ The saturated worker first drains already visible returns. A stale zero
 still takes the armed path. Only a successful second drain needs a
 reset, now a Release exchange. This preserves the contiguous RMW
 history through reset. A plain store could leave timestamp gaps in the
-pinned model. This is a proof limitation of the earlier version, not an
-observed missed wake. The pending increment requires an outstanding
+pinned model. The earlier version could also strand a
+credit. With two publishers and two scans, Loom finds an execution where
+the second publisher reads false just before the store and asks for no
+wake, while the next scan misses its increment. That model now guards the
+exchange. No production path was known to reach it, since a reservation is
+normally dropped by its own worker. The pending increment requires an outstanding
 reservation. The client does not yet own that reservation's unique token.
 
 The executable client initializes both locations and reuses them over

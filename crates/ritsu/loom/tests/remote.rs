@@ -77,6 +77,32 @@ fn saturated_thief_observes_return_or_receives_rescan() {
     })
 }
 
+// The first scan finds one credit, cancels its registration and admits a
+// job. If the second scan parks, the other publisher must ask for a wake.
+#[test]
+fn cancelled_registration_keeps_later_credit_visible() {
+    let mut model = loom::model::Builder::new();
+    // Enough to find the lost wake if the cancellation is a plain store.
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let returns = Arc::new(Returns::default());
+        let (a, b) = (returns.clone(), returns.clone());
+        let first = thread::spawn(move || a.publish());
+        let second = thread::spawn(move || b.publish());
+        let mut live = 2;
+        let scan = returns.can_scan(&mut live, 2);
+        // The first wake is consumed before the second scan.
+        first.join().unwrap();
+        if scan && live == 1 {
+            live = 2;
+            let again = returns.can_scan(&mut live, 2);
+            assert!(second.join().unwrap() || again, "stranded credit");
+        } else {
+            second.join().unwrap();
+        }
+    })
+}
+
 #[test]
 fn two_returns_racing_admission_preserve_exact_count() {
     loom::model(|| {
