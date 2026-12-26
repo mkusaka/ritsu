@@ -62,6 +62,12 @@ fn alternating_with_an_echo_server_finishes() {
     run(async {
         let (a, b) = sockets().await;
         alternate_with_echo(a, b).await;
+    });
+}
+
+#[test]
+fn alternating_with_an_echo_server_finishes_unsplit() {
+    run(async {
         let (a, b) = sockets().await;
         alternate_with_echo(Unsplit(a), Unsplit(b)).await;
     });
