@@ -77,6 +77,8 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
 #[inline]
 pub(crate) fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
     if LEFT.get() == Some(0) {
+        #[cfg(feature = "diagnostics")]
+        crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         cx.waker().wake_by_ref();
         Poll::Pending
     } else {
