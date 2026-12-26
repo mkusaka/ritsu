@@ -5,7 +5,7 @@ use ritsu::{
     io::AsyncWrite,
 };
 use ritsu_tls::{rustls, Accepting, Acceptor, Connector};
-use rustls::{server::WebPkiClientVerifier, ProtocolVersion};
+use rustls::ProtocolVersion;
 use std::{io, sync::Arc};
 
 #[test]
@@ -13,26 +13,13 @@ fn alpn_sni_and_certificates_are_visible_to_both_peers() {
     run(async {
         let ca = Authority::new();
         let (chain, key) = ca.identity("client.test");
-        let mut client = rustls::ClientConfig::builder_with_provider(ritsu_tls::crypto_provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(ca.roots())
-            .with_client_auth_cert(chain.clone(), key)
-            .unwrap();
+        let mut client =
+            ritsu_tls::client_config_with_identity(ca.roots(), chain.clone(), key).unwrap();
         client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(ca.roots()),
-            ritsu_tls::crypto_provider(),
-        )
-        .build()
-        .unwrap();
         let (server_chain, key) = ca.identity("localhost");
-        let mut server = rustls::ServerConfig::builder_with_provider(ritsu_tls::crypto_provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(server_chain.clone(), key)
-            .unwrap();
+        let mut server =
+            ritsu_tls::server_config_with_client_auth(server_chain.clone(), key, ca.roots())
+                .unwrap();
         server.alpn_protocols = vec![b"http/1.1".to_vec()];
 
         let (a, b) = pipe(8192, SMOOTH, SMOOTH);

@@ -1,6 +1,6 @@
 use crate::wire::Wire;
 use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
-use rustls::{pki_types::CertificateDer, Connection, ProtocolVersion};
+use rustls::{pki_types::CertificateDer, Connection, HandshakeKind, ProtocolVersion};
 use std::{
     fmt,
     future::poll_fn,
@@ -255,6 +255,15 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
     /// The negotiated TLS version.
     pub fn protocol_version(&self) -> Option<ProtocolVersion> {
         self.conn.protocol_version()
+    }
+
+    /// Whether the handshake was full or resumed an earlier session.
+    ///
+    /// Connections resume if they share a configuration, since it holds the
+    /// session cache. With TLS 1.3 the client learns its tickets from reads
+    /// after the handshake.
+    pub fn handshake_kind(&self) -> Option<HandshakeKind> {
+        self.conn.handshake_kind()
     }
 
     /// The inner stream, or `None` while records are being sent. It is always

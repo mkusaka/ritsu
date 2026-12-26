@@ -27,7 +27,10 @@ pub use config::platform_client_config;
 #[cfg(all(feature = "webpki-roots", any(feature = "aws-lc-rs", feature = "ring")))]
 pub use config::webpki_client_config;
 #[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
-pub use config::{client_config, crypto_provider, server_config};
+pub use config::{
+    client_config, client_config_with_identity, crypto_provider, server_config,
+    server_config_with_client_auth,
+};
 pub use handshake::{Accepting, Acceptor, Connector};
 pub use stream::TlsStream;
 

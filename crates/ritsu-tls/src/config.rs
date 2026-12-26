@@ -4,6 +4,7 @@ use rustls::{
     client::WantsClientCert,
     crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer},
+    server::WebPkiClientVerifier,
     ClientConfig, ConfigBuilder, Error, RootCertStore, ServerConfig, WantsVerifier,
 };
 use std::sync::Arc;
@@ -60,5 +61,39 @@ pub fn server_config(
     ServerConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
+        .with_single_cert(chain, key)
+}
+
+/// Like [`client_config`], and present this certificate chain to servers that
+/// request one. The chain starts with the client's own certificate.
+pub fn client_config_with_identity(
+    roots: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, Error> {
+    client()?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(chain, key)
+}
+
+/// Like [`server_config`], and require every client to present a certificate
+/// that chains to `client_roots`. Authorization is up to the caller, from
+/// [`TlsStream::peer_certificates`](crate::TlsStream::peer_certificates).
+///
+/// Revocation is not checked. Use [`WebPkiClientVerifier`] directly for
+/// revocation lists or optional certificates.
+pub fn server_config_with_client_auth(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    client_roots: RootCertStore,
+) -> Result<ServerConfig, Error> {
+    let provider = crypto_provider();
+    let roots = Arc::new(client_roots);
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
+        .build()
+        .map_err(|e| Error::General(e.to_string()))?;
+    ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(verifier)
         .with_single_cert(chain, key)
 }
