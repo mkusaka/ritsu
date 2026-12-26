@@ -79,3 +79,17 @@ Adapters exist for MPMC, SPSC, MPSC, priority, rendezvous, broadcast and
 watch receivers and for real and virtual intervals. An adapter with a pending
 receive stays registered while idle. It may hold a wake that another MPMC
 receiver could use, so poll it or drop it.
+
+## Task-local values
+
+[task_local!](../crates/ritsu/src/task_local.rs) declares a key. KEY.scope
+binds a value to a future, and with, try_with and get read the innermost one.
+The value is stored in the scope and swapped into thread-local storage for
+each poll. This supports migration at await points without unsafe code.
+Sending the scope to another thread requires a sendable value.
+
+The previous value returns after every poll, including one that panics. The
+future is dropped with its value bound, on completion, on cancellation and
+after a panic. The value is dropped after the future. Spawned tasks inherit
+nothing. Entering a scope from inside a with closure of the same key panics
+without changing either value.
