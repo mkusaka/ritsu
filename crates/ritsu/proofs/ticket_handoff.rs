@@ -1,10 +1,10 @@
-// The queue transition harness includes its own main and the vstd prelude.
-include!("../../verus-memory/proofs/tickets.rs");
-include!("../src/ticket_owner.rs");
 mod routes {
     include!("ticket_route.rs");
 }
 
+// The queue transition harness includes its own main and the vstd prelude.
+include!("../../verus-memory/proofs/word_cas.rs");
+include!("../src/ticket_owner.rs");
 macro_rules! check_gate {
     ($i:item $q:item $r:item
      fn publish_wake($p:ident: u8) -> bool $publication:block

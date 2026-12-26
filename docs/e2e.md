@@ -372,3 +372,25 @@ last representable ticket. A blocked-callback test checks the corresponding
 Rust ordering. Loom checks the weaker publication orderings separately.
 Replacing predecessor removal with a stutter fails both the temporal
 rank step and the executable map refinement.
+
+## Captured abort wake and packed ticket delivery
+
+The [inline cancellation path](../crates/ritsu/proofs/inline.rs)
+records the armed byte after every pending poll. Before the first poll
+there is no callback and the admission wake is required. A later abort
+can supply the only wake, coalesce with a previous claim, or be delayed
+past the gate reset. The last case creates a stale publication obligation
+and prevents physical slot reuse until that ticket drains.
+
+The [worker history](../crates/ritsu/proofs/worker_history.rs) retains
+a single SC 64-bit FIFO word and its permission through repeated polls,
+peer rotations, final debt and reuse. Every send and receive in this path
+now goes through the packed word transition, compare-exchange and reply
+checks. Each successful CAS uses the current suffix as its history.
+The separate [word model](../crates/verus-memory/proofs/word_cas.rs)
+covers failed CAS and history changes. Progress through the composed
+path assumes eventual successful commits and owner service. It covers
+one selected word with peer re-enqueue and abstracts other word visits.
+The [Loom race](../crates/ritsu/loom/tests/ticket_words.rs) checks
+cancellation against a previously published wake with the production
+gate, worker registration and packed FIFO orderings.

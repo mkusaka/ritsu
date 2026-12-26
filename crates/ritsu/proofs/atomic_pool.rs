@@ -43,7 +43,7 @@ handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
     lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool,
-    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool)
+    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool, prior:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
@@ -145,7 +145,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let (retired,observed,discarded)=match accept_claim(Some((identity,payload)),closed_worker) {
         Ok(job) => {
             let (identity,payload)=job.unwrap();
-            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,lane,byte,shards,cursor,
+            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,prior,lane,byte,shards,cursor,
                 &target,Tracked(&mut available),index)
         }
         Err(rejected) => {

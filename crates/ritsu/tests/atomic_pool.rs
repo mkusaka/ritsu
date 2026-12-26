@@ -194,11 +194,24 @@ fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
             if let Some(previous) = stale.replace(wake.clone()) {
                 previous.wake();
             }
-            if generation % 2 == 0 {
-                task.abort();
+            match generation % 4 {
+                0 => {
+                    // No external notification. The captured abort
+                    // callback alone must publish the next ticket.
+                    task.abort();
+                    task.abort();
+                }
+                2 => {
+                    // Force the abort callback to coalesce with a
+                    // published wake while the first poll is blocked.
+                    wake.wake();
+                    task.abort();
+                }
+                _ => {
+                    wake.wake_by_ref();
+                    wake.wake();
+                }
             }
-            wake.wake_by_ref();
-            wake.wake();
             unlock.send(()).unwrap();
             assert_eq!(
                 ex.run_until(task),

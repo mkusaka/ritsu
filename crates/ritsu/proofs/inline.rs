@@ -81,7 +81,7 @@ pub fn discard_unstarted<T>(id:u64, value:T, abandoned:bool, target:&PAtomicU8, 
     (released,None,None)
 }
 
-pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool,
+pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool, prior:bool,
     lane:usize, byte:u8, shards:usize, mut cursor:usize,
     target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
@@ -104,16 +104,18 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
             if i!=byte { assert(q[i]==i); }
         }
     }
+    let (fifo,Tracked(mut tickets))=vstd::atomic::PAtomicU64::new(vstd::bytes::u64_from_le_bytes(&q));
     let mut i=0usize;
     while i < polls
         invariant
-            i <= polls, worker.is_some(), credit == Some(p),
+            tickets.id()==fifo.id(),tickets.value()==dispatch::packet(q),
+            i <= polls,worker==(if i==0 {Some(None::<u8>)} else {Some(Some(byte))}),credit == Some(p),
             signal.id()==gate.id(), signal.value()==0, dispatch::backlog(q,byte), cursor<shards, lane<shards,
             perm.pptr() == p, perm.is_init(), perm.value() == id,
         decreases polls-i,
     {
-        q=dispatch::service(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor);
-        let (run, _) = arm(&mut worker, 1);
+        q=dispatch::service(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,false);
+        let (run, _) = arm(&mut worker, byte);
         assert(run);
         let marker = p.borrow(Tracked(&perm));
         assert(*marker == id);
@@ -122,11 +124,28 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         i+=1;
     }
     let mut slot = Slot::<Option<T>,u8>::Waiting(None);
-    if cancelled {
-        let _ = disarm(&mut worker);
+    // A pending poll leaves an armed worker. Cancellation transfers
+    // this exact wake to the caller. Before the first poll no waker
+    // exists, so admission itself must provide service.
+    let captured=if cancelled {disarm(&mut worker)} else {None};
+    let armed=cancelled && polls>0;
+    assert(captured==if armed {Some(byte)} else {None});
+    let delayed=armed && prior && debt;
+    if let Some(tag)=captured {
+        assert(tag==byte);
+        if prior {
+            let published=dispatch::notify(&gate,Tracked(&mut signal));
+            assert(published);
+        }
+        if !delayed {
+            let winner=dispatch::notify(&gate,Tracked(&mut signal));
+            assert(winner==!prior);
+        }
+        let again=disarm(&mut worker);
+        assert(again.is_none());
     }
-    q=dispatch::service(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor);
-    let (run, _) = arm(&mut worker, 2);
+    q=dispatch::service(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,armed);
+    let (run, _) = arm(&mut worker, byte);
     let mut receipt=Some(id);
     let mut returned=None;
     if abandoned {
@@ -134,7 +153,16 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         let _ = disarm(&mut worker);
         let _ = withdraw(&mut slot);
     }
-    dispatch::claim_during_poll(&gate,Tracked(&mut signal),debt);
+    if delayed {
+        // Another notification caused the dequeue. The selected
+        // cancellation callback only now takes the fresh gate claim.
+        let tag=captured.unwrap();
+        assert(tag==byte && !run);
+        let winner=dispatch::notify(&gate,Tracked(&mut signal));
+        assert(winner);
+    } else {
+        dispatch::claim_during_poll(&gate,Tracked(&mut signal),debt);
+    }
     let outcome = if run {Some(value)} else {None};
     let (retiring, result) = settle_inline(&mut credit,Some(outcome)).unwrap();
     assert(credit.is_none());
@@ -144,7 +172,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let (result,rejected)=after_cleanup(result,None,clean);
     let published=finish(&mut slot,result);
     let mut free=Vec::new();
-    let _=dispatch::retire(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor,debt,&mut free);
+    let _=dispatch::retire(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,debt,&mut free);
     assert(signal.value()==3 && free@==seq![(lane as int*7+byte) as usize]);
     let discarded=if clean {None} else {rejected.unwrap()};
     if abandoned {

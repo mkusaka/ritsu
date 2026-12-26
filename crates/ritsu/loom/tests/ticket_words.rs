@@ -57,3 +57,55 @@ fn retained_signal_crossing_block_boundary_cannot_publish_after_close() {
         );
     });
 }
+
+mod receipt {
+    include!("../../../verus-async/src/join.rs");
+    include!("../../../verus-async/src/remote.rs");
+    macro_rules! items { ($($i:item)*) => { $($i)* }; }
+    join_transitions!(items);
+    remote_steps!(items);
+}
+
+#[test]
+fn abort_racing_an_existing_wake_either_cancels_or_requeues_cleanup() {
+    loom::model(|| {
+        let gate = Arc::new(Gate::new());
+        let word = Arc::new(tickets::Word::new());
+        let worker = Arc::new(sync::Mutex::new(Some(Some(6u8))));
+        // The preceding poll returned Pending and the task self-woke.
+        assert!(gate.claim());
+        word.try_send(6).unwrap();
+        let selected = worker.clone();
+        let control = gate.clone();
+        let target = word.clone();
+        let abort = thread::spawn(move || {
+            let byte = receipt::disarm(&mut selected.lock().unwrap()).unwrap();
+            if control.claim() {
+                target.try_send(byte).unwrap();
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(word.try_recv(), Ok(6));
+        gate.begin();
+        let (run, _) = receipt::arm(&mut worker.lock().unwrap(), 6);
+        if run {
+            // Cancellation arrived after rearming. Simulate another
+            // Pending poll. The abort must provide the next ticket.
+            assert!(abort.join().unwrap());
+            assert_eq!(word.try_recv(), Ok(6));
+            gate.begin();
+            assert!(!receipt::arm(&mut worker.lock().unwrap(), 6).0);
+            assert!(!gate.retire());
+        } else {
+            // A delayed publication may arrive after retirement.
+            let debt = gate.retire();
+            assert_eq!(abort.join().unwrap(), debt);
+            assert_eq!(word.try_recv().ok(), debt.then_some(6));
+        }
+        assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
+        assert!(!gate.claim());
+        assert!(receipt::disarm(&mut worker.lock().unwrap()).is_none());
+    });
+}

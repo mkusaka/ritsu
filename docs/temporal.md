@@ -91,3 +91,25 @@ This assumes equivalent macro expansions, a live queue and execution of each
 requested insertion once. The proof covers the decision and modeled accounting.
 It does not check the weak reference upgrade, mutex, physical queue mutation
 or compiled binary.
+
+## Abort after a pending remote poll
+
+The [abort client](../crates/verus-async/temporal/abort.rs) follows a
+retained join whose worker was disarmed after returning Pending. Its
+post-publication state tracks the number of older tickets in that word.
+A peer append cannot increase this count. A successful dequeue removes
+one predecessor or transfers the selected byte to the worker. The model
+then checks that rearming fails, the worker consumes its payload right
+and releases its lease, and the parent consumes the cancelled result.
+The proof uses the packed FIFO CAS and byte gate under SC, shared
+worker registration and slot operations, and a linear pointer marker.
+
+The three weak fairness assumptions cover completion of a captured
+callback and publication, service of the relevant FIFO and worker
+cleanup, and repoll of the retained parent. Other work may continue to
+arrive. The bound of 12 is a count of progress steps, excluding
+stuttering, failed CAS, and service of other words. An observer may also
+join an already published cancellation. Withdrawal, a completing
+in-flight poll and shutdown are covered separately in the
+[finite path checks](e2e.md). Replacing predecessor removal with a
+stutter fails both the rank theorem and dequeue refinement.
