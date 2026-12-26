@@ -1,8 +1,8 @@
 //! Same-thread transactions over an immutable Arc snapshot.
 //! Only immediate completion and directly-polled wake paths are measured.
 use ritsu::{
-    channel::{broadcast, watch},
-    sync::{Condvar, Mutex, OnceCell},
+    channel::{broadcast, priority, watch},
+    sync::{Condvar, Mutex, OnceCell, Phaser, VersionedEvent},
 };
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -55,6 +55,32 @@ macro_rules! init {
 
 fn native(round: usize, cx: &mut Context<'_>) {
     init!(round, "ritsu", OnceCell::new(), cx);
+    sample!(round, "watch_cold", "ritsu", i, {
+        let (tx, mut rx) = watch::channel(0usize);
+        assert_eq!(tx.send(i).unwrap(), 1);
+        assert_eq!(*ready!(rx.changed(), cx).unwrap(), i);
+    });
+    sample!(round, "broadcast_cold", "ritsu", i, {
+        let (tx, mut rx) = broadcast::channel(1);
+        assert_eq!(tx.send(i).unwrap(), 1);
+        assert_eq!(*rx.try_recv().unwrap().unwrap(), i);
+    });
+    sample!(round, "revision_cold", "ritsu", _i, {
+        let tx = VersionedEvent::new();
+        let mut rx = tx.subscribe();
+        assert_eq!(tx.notify(), Some(1));
+        assert_eq!(ready!(rx.changed(), cx), Some(1));
+    });
+    sample!(round, "priority_cold", "ritsu", i, {
+        let (tx, rx) = priority::bounded(1);
+        tx.try_send(0, i).unwrap();
+        assert_eq!(rx.try_recv(), Ok((0, i)));
+    });
+    sample!(round, "phase_cold", "ritsu", _i, {
+        let phase = Phaser::new();
+        let mut party = phase.register().unwrap();
+        assert_eq!(ready!(party.arrive_and_wait(), cx), Some(1));
+    });
     let (tx, mut rx) = watch::channel(0usize);
     sample!(round, "watch", "ritsu", i, {
         let mut wait = std::pin::pin!(rx.changed());
@@ -90,6 +116,18 @@ fn native(round: usize, cx: &mut Context<'_>) {
 
 fn reference(round: usize, cx: &mut Context<'_>) {
     init!(round, "tokio", tokio::sync::OnceCell::new(), cx);
+    sample!(round, "watch_cold", "tokio", i, {
+        let (tx, mut rx) = tokio::sync::watch::channel(Arc::new(0usize));
+        tx.send(Arc::new(i)).unwrap();
+        ready!(rx.changed(), cx).unwrap();
+        let snapshot = rx.borrow().clone();
+        assert_eq!(*snapshot, i);
+    });
+    sample!(round, "broadcast_cold", "tokio", i, {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+        assert_eq!(tx.send(Arc::new(i)).unwrap(), 1);
+        assert_eq!(*rx.try_recv().unwrap(), i);
+    });
     let (tx, mut rx) = tokio::sync::watch::channel(Arc::new(0usize));
     sample!(round, "watch", "tokio", i, {
         {

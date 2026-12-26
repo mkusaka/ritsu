@@ -1,7 +1,7 @@
 //! Bounded broadcast and latest-value subscriptions. The mutex establishes
 //! a single publication order across all producers. Each receiver has an
 //! independent cursor. Snapshot handles never retain the collection lock.
-use crate::{channel::SendError, primitives::Event};
+use crate::{channel::SendError, primitives::DeferredEvent};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -25,7 +25,7 @@ struct Shared<T> {
     state: Mutex<State<T>>,
     limit: usize,
     watch: bool,
-    changed: Event,
+    changed: DeferredEvent,
 }
 struct Publisher<T>(Arc<Shared<T>>);
 struct Cursor<T> {
@@ -46,7 +46,7 @@ fn pair<T>(capacity: usize, initial: Option<T>) -> (Arc<Publisher<T>>, Cursor<T>
         }),
         limit: capacity,
         watch,
-        changed: Event::new(),
+        changed: DeferredEvent::default(),
     });
     let publisher = Arc::new(Publisher(shared.clone()));
     (publisher, Cursor { shared, seen })
@@ -117,22 +117,15 @@ impl<T> Drop for Cursor<T> {
 }
 
 impl<T> Cursor<T> {
-    fn check(&mut self) -> Option<Result<Arc<T>, broadcast::RecvError>> {
-        let state = self.shared.state.lock().unwrap();
-        if self.shared.watch {
-            return observe(state.revision, state.closed, &mut self.seen).map(|revision| {
-                match revision {
-                    Some(_) => Ok(state.history.back().unwrap().clone()),
-                    None => Err(broadcast::RecvError::Closed),
-                }
+    fn check(shared: &Shared<T>, seen: &mut u64) -> Option<Result<Arc<T>, broadcast::RecvError>> {
+        let state = shared.state.lock().unwrap();
+        if shared.watch {
+            return observe(state.revision, state.closed, seen).map(|revision| match revision {
+                Some(_) => Ok(state.history.back().unwrap().clone()),
+                None => Err(broadcast::RecvError::Closed),
             });
         }
-        match locate(
-            state.revision,
-            state.history.len(),
-            state.closed,
-            &mut self.seen,
-        ) {
+        match locate(state.revision, state.history.len(), state.closed, seen) {
             Position::Wait => None,
             Position::Closed => Some(Err(broadcast::RecvError::Closed)),
             Position::Lagged(n) => Some(Err(broadcast::RecvError::Lagged(n))),
@@ -143,11 +136,11 @@ impl<T> Cursor<T> {
     async fn recv(&mut self) -> Result<Arc<T>, broadcast::RecvError> {
         crate::coop::checkpoint().await;
         loop {
-            if let Some(value) = self.check() {
+            if let Some(value) = Self::check(&self.shared, &mut self.seen) {
                 return value;
             }
             let wait = self.shared.changed.listen();
-            if let Some(value) = self.check() {
+            if let Some(value) = Self::check(&self.shared, &mut self.seen) {
                 return value;
             }
             wait.await;
@@ -219,7 +212,7 @@ pub mod broadcast {
     impl<T> Receiver<T> {
         /// None means open and caught up.
         pub fn try_recv(&mut self) -> Option<Result<Arc<T>, RecvError>> {
-            self.0.check()
+            Cursor::check(&self.0.shared, &mut self.0.seen)
         }
         /// Dropping a pending receive leaves its cursor unchanged.
         pub async fn recv(&mut self) -> Result<Arc<T>, RecvError> {

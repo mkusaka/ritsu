@@ -3,7 +3,7 @@
 //! stream can starve lower priorities. Pending sends have no reserved
 //! capacity or priority until they commit.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
-use crate::primitives::Event;
+use crate::primitives::DeferredEvent;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -26,8 +26,8 @@ struct State<T> {
 struct Shared<T> {
     state: Mutex<State<T>>,
     limit: usize,
-    readable: Event,
-    writable: Event,
+    readable: DeferredEvent,
+    writable: DeferredEvent,
 }
 impl<T> Shared<T> {
     fn notify_closed(&self) {
@@ -99,8 +99,8 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
             closed: false,
         }),
         limit: capacity,
-        readable: Event::new(),
-        writable: Event::new(),
+        readable: DeferredEvent::default(),
+        writable: DeferredEvent::default(),
     });
     (
         Sender(Arc::new(Side(shared.clone()))),

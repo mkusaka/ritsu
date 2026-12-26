@@ -1,4 +1,4 @@
-use crate::primitives::Event;
+use crate::primitives::DeferredEvent;
 use std::sync::{Arc, Mutex};
 
 include!("phaser_steps.rs");
@@ -14,7 +14,7 @@ struct Round {
 #[derive(Default)]
 struct State {
     round: Mutex<Round>,
-    changed: Event,
+    changed: DeferredEvent,
 }
 
 /// Dynamic, reusable barrier. Each Party participates in the current

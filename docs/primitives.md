@@ -1731,3 +1731,42 @@ CPU placement dominated the small implementation differences in this
 single-host run. Notify on separate CPUs had a higher p99 under the
 Ritsu driver. These results measure handoff latency and cannot establish
 broadcast fanout, fairness under cancellation or sustained throughput.
+
+### Deferred listener storage
+
+VersionedEvent, watch, broadcast, priority channels and Phaser allocate
+each internal event queue on the first failed condition check. The wait
+borrows its queue, so registering does not increment an Arc count. The
+public Event and WaitQueue retain owned listeners and immediate registration.
+A missed notification during initialization is safe only where the caller
+checks the condition again under the publication mutex. That check either
+observes the change or establishes a happens-before edge from the registry
+initialization to a subsequent publisher. A competing consumer can also
+take the available resource first, in which case sleeping remains correct.
+
+The listener temporal proof separates initialization from enrollment.
+After an unseen revision or close before recheck, the cursor reaches Done
+under weak service fairness even if the publisher skips queue access.
+Loom models OnceLock visibility with release and acquire on a separate
+flag and executes the registration, refresh, cancellation and detach
+operations. The standard library's OnceLock implementation and mutex
+synchronization remain trusted.
+
+The release `fanout` benchmark constructs, uses and drops each pair on
+CPU 2 without suspension. Counts and requested bytes are per operation.
+Times are median milliseconds for 16,384 operations across twelve rounds
+after warmup. Watch and broadcast compare immutable Arc snapshots.
+
+| Case | Eager allocations / bytes | Deferred allocations / bytes | Eager ms | Deferred ms | Tokio allocations / bytes | Tokio ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Revision | 3 / 200 | 2 / 80 | 1.246 | 0.836 | — | — |
+| Watch | 6 / 312 | 5 / 192 | 2.355 | 1.821 | 3 / 400 | 3.803 |
+| Broadcast | 5 / 312 | 4 / 192 | 2.136 | 1.636 | 3 / 192 | 1.480 |
+| Priority | 6 / 760 | 4 / 520 | 2.690 | 1.557 | — | — |
+| Phaser | 2 / 184 | 1 / 64 | 1.123 | 0.656 | — | — |
+
+Suspending on the same queue now pays one 128-byte allocation once per
+queue. This falls inside the warmed benchmark's measurement region.
+Repeated revision waits took 1.219 ms versus 1.228 ms before this change.
+Repeated watch waits took 1.246 ms versus 1.223 ms. The small timing
+differences on one host do not establish a sustained handoff improvement.

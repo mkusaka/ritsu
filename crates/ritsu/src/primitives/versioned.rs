@@ -1,5 +1,5 @@
 //! Coalescing broadcast with a private cursor per listener.
-use super::Event;
+use super::DeferredEvent;
 use std::sync::{Arc, Mutex};
 
 include!("version_steps.rs");
@@ -15,7 +15,7 @@ struct State {
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
-    changed: Event,
+    changed: DeferredEvent,
 }
 
 impl Shared {
@@ -94,9 +94,9 @@ impl VersionListener {
         self.seen
     }
 
-    fn check(&mut self) -> Option<Option<u64>> {
-        let state = self.shared.state.lock().unwrap();
-        observe(state.revision, state.closed, &mut self.seen)
+    fn check(shared: &Shared, seen: &mut u64) -> Option<Option<u64>> {
+        let state = shared.state.lock().unwrap();
+        observe(state.revision, state.closed, seen)
     }
 
     /// Consume the latest unseen revision, including one queued before
@@ -105,13 +105,13 @@ impl VersionListener {
     pub async fn changed(&mut self) -> Option<u64> {
         crate::coop::checkpoint().await;
         loop {
-            if let Some(result) = self.check() {
+            if let Some(result) = Self::check(&self.shared, &mut self.seen) {
                 return result;
             }
             let listener = self.shared.changed.listen();
             // Notification before registration is sticky in the revision.
             // Notification after this recheck selects the listener.
-            if let Some(result) = self.check() {
+            if let Some(result) = Self::check(&self.shared, &mut self.seen) {
                 return result;
             }
             listener.await;

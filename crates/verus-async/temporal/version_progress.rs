@@ -9,7 +9,7 @@ use vstd::std_specs::btree::btree_map_wf;
 include!("../../ritsu/proofs/versioned.rs");
 
 verus! {
-enum Phase { Check, Subscribe, Recheck(bool), Poll(bool), Waiting, Notified, Done }
+enum Phase { Check, Initialize, Subscribe, Recheck(bool), Poll(bool), Waiting, Notified, Done }
 struct Cursor { phase:Phase, dirty:bool }
 spec fn dirty(revision:u64,closed:bool,seen:u64)->bool {
     closed || seen<revision
@@ -17,7 +17,8 @@ spec fn dirty(revision:u64,closed:bool,seen:u64)->bool {
 
 spec fn turn(s:Cursor)->Cursor {
     match s.phase {
-        Phase::Check => if s.dirty {Cursor{phase:Phase::Done,..s}} else {Cursor{phase:Phase::Subscribe,..s}},
+        Phase::Check => if s.dirty {Cursor{phase:Phase::Done,..s}} else {Cursor{phase:Phase::Initialize,..s}},
+        Phase::Initialize => Cursor{phase:Phase::Subscribe,..s},
         Phase::Subscribe => Cursor{phase:Phase::Recheck(true),..s},
         Phase::Recheck(present) => if s.dirty {Cursor{phase:Phase::Done,..s}} else {Cursor{phase:Phase::Poll(present),..s}},
         Phase::Poll(present) => Cursor{phase:if present {Phase::Waiting} else {Phase::Check},..s},
@@ -49,7 +50,7 @@ spec fn distance(s:Cursor)->nat {
         Phase::Done=>0,
         Phase::Check | Phase::Recheck(_)=>1,
         Phase::Subscribe | Phase::Notified | Phase::Poll(false)=>2,
-        Phase::Waiting=>3,
+        Phase::Initialize | Phase::Waiting=>3,
         Phase::Poll(true)=>4,
     }
 }
@@ -75,6 +76,60 @@ proof fn progress(model:TempPred<Cursor>)
     assert(model.entails(p(4).leads_to(p(0))));
 }
 
+// A publisher may observe an empty OnceLock even while the consumer
+// initializes it. Missing a broadcast cannot strand this changed() if
+// publication linearized before the recheck. After a clean recheck, the
+// state mutex publishes registry initialization to later publishers.
+// Mutex and OnceLock synchronization remain library contracts.
+spec fn before_recheck(s:Cursor)->bool {
+    match s.phase {
+        Phase::Check | Phase::Initialize | Phase::Subscribe | Phase::Recheck(_) => true,
+        _ => false,
+    }
+}
+spec fn no_queue_needed(s:Cursor)->bool {
+    s.dirty && (before_recheck(s) || s.phase==Phase::Done)
+}
+proof fn skip_cold_publication(s:Cursor)
+    requires before_recheck(s),
+    ensures next()(s,Cursor{dirty:true,..s}),
+        no_queue_needed(Cursor{dirty:true,..s}),
+{
+}
+proof fn cold_invariant(s:Cursor,t:Cursor)
+    requires no_queue_needed(s),next()(s,t),
+    ensures no_queue_needed(t),
+        t.phase!=Phase::Waiting,
+        service()(s,t) && s.phase!=Phase::Done ==> distance(t)<distance(s),
+{
+}
+proof fn cold_progress(model:TempPred<Cursor>)
+    requires model.entails(always(lift_action(next()))),
+        model.entails(weak_fairness(service())),
+    ensures model.entails(lift_state(|s:Cursor|no_queue_needed(s)).leads_to(lift_state(bound(0)))),
+{
+    let p=|n:nat|lift_state(|s:Cursor|no_queue_needed(s) && distance(s)<=n);
+    assert forall|n:nat| #![trigger p(n)] n>0 implies model.entails(p(n).leads_to(p((n-1) as nat))) by {
+        let a=|s:Cursor|no_queue_needed(s) && distance(s)<=n;
+        let b=|s:Cursor|no_queue_needed(s) && distance(s)<n;
+        assert forall|s:Cursor| #[trigger] a(s) implies enabled(service())(s) by {
+            assert(service()(s,turn(s)));
+        }
+        assert forall|s:Cursor,t:Cursor| a(s) && #[trigger] next()(s,t) implies
+            (a(t) || b(t)) && (service()(s,t) ==> b(t)) by {
+            cold_invariant(s,t);
+        }
+        wf1(model,next(),service(),a,b);
+        assert(p((n-1) as nat)==lift_state(b)) by {
+            assert(b =~= (|s:Cursor|no_queue_needed(s) && distance(s)<=(n-1) as nat));
+        }
+    }
+    leads_to_rank_step_one(model,p);
+    assert(model.entails(p(3).leads_to(p(0))));
+    assert((|s:Cursor|no_queue_needed(s)) =~= (|s:Cursor|no_queue_needed(s) && distance(s)<=3));
+    assert(bound(0) =~= (|s:Cursor|no_queue_needed(s) && distance(s)<=0));
+}
+
 // Publication and observation linearize independently from wake delivery.
 fn publish(rev:u64,closed:bool,seen:u64,closing:bool,Ghost(phase):Ghost<Phase>)->(out:(u64,bool,bool))
     requires seen<=rev,
@@ -90,7 +145,7 @@ fn check(rev:u64,closed:bool,seen:&mut u64,Ghost(phase):Ghost<Phase>)->(out:Opti
     ensures out.is_some()==dirty(rev,closed,*old(seen)),
         out.is_none() ==> *final(seen)==*old(seen),
         turn(Cursor{phase,dirty:dirty(rev,closed,*old(seen))}).phase==
-            if out.is_some(){Phase::Done} else if phase==Phase::Check {Phase::Subscribe} else {Phase::Poll(phase->Recheck_0)},
+            if out.is_some(){Phase::Done} else if phase==Phase::Check {Phase::Initialize} else {Phase::Poll(phase->Recheck_0)},
 {
     observe(rev,closed,seen)
 }

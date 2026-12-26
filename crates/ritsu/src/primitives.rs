@@ -162,6 +162,29 @@ impl EventQueue {
     }
 }
 
+// Only for conditions rechecked under the publisher's mutex after listen().
+// A failed recheck releases that mutex after publishing the registry, so
+// any later publisher must see it. Earlier changes are covered by recheck.
+#[derive(Default)]
+pub(crate) struct DeferredEvent(std::sync::OnceLock<Event>);
+
+impl DeferredEvent {
+    #[inline]
+    pub(crate) fn listen(&self) -> impl Future<Output = ()> + '_ {
+        let event = self.0.get_or_init(Event::new);
+        Enrollment {
+            queue: event.0.as_ref(),
+            ticket: event.subscribe(),
+        }
+    }
+
+    pub(crate) fn notify_guarded(&self) {
+        if let Some(event) = self.0.get() {
+            event.notify_guarded();
+        }
+    }
+}
+
 /// A broadcast reaches all existing listeners. It stores no credit for later listeners.
 #[derive(Clone, Default)]
 pub struct Event(Arc<Mutex<EventQueue>>);
@@ -173,15 +196,17 @@ impl Event {
 
     /// Subscribe immediately, even before the first poll.
     pub fn listen(&self) -> Listener {
-        let ticket = {
-            let mut queue = self.0.lock().unwrap();
-            let EventQueue { next, head, tail } = &mut *queue;
-            subscribe_event(head, tail, next, None)
-        };
-        Listener {
+        Listener(Enrollment {
+            ticket: self.subscribe(),
             queue: self.0.clone(),
-            ticket,
-        }
+        })
+    }
+
+    #[inline]
+    fn subscribe(&self) -> Ticket {
+        let mut queue = self.0.lock().unwrap();
+        let EventQueue { next, head, tail } = &mut *queue;
+        subscribe_event(head, tail, next, None)
     }
 
     // Shared driver threads must still visit other listeners if a callback unwinds.
@@ -264,12 +289,25 @@ pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnM
 
 /// Dropping a pending listener unregisters it.
 #[must_use]
-pub struct Listener {
-    queue: Arc<Mutex<EventQueue>>,
+pub struct Listener(Enrollment<Arc<Mutex<EventQueue>>>);
+
+impl Future for Listener {
+    type Output = ();
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.get_mut().0).poll(cx)
+    }
+}
+
+// Public listeners own their queue. Internal listeners borrow it for the
+// duration of a single wait, avoiding a reference count round trip.
+struct Enrollment<Q: std::ops::Deref<Target = Mutex<EventQueue>>> {
+    queue: Q,
     ticket: Ticket,
 }
 
-impl Future for Listener {
+impl<Q: std::ops::Deref<Target = Mutex<EventQueue>> + Unpin> Future for Enrollment<Q> {
     type Output = ();
 
     #[inline]
@@ -291,7 +329,7 @@ impl Future for Listener {
     }
 }
 
-impl Drop for Listener {
+impl<Q: std::ops::Deref<Target = Mutex<EventQueue>>> Drop for Enrollment<Q> {
     fn drop(&mut self) {
         if listening(self.ticket) {
             let old = {

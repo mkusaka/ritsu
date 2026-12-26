@@ -74,6 +74,7 @@ version_steps!(run);
 
 #[test]
 fn revision_or_close_between_check_and_registration_is_not_lost() {
+    use loom::sync::atomic::{AtomicBool, Ordering};
     for close in [false, true] {
         loom::model(move || {
             let state = Arc::new(Mutex::new((0, false)));
@@ -82,6 +83,9 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
             assert_eq!(observe(0, false, &mut seen), None);
             let shared = state.clone();
             let queue = map.clone();
+            // Model OnceLock visibility separately from the queue mutex.
+            let initialized = Arc::new(AtomicBool::new(false));
+            let registry = initialized.clone();
             let publisher = thread::spawn(move || {
                 let mut guard = shared.lock().unwrap();
                 if close {
@@ -92,12 +96,16 @@ fn revision_or_close_between_check_and_registration_is_not_lost() {
                     *guard = (revision, sealed);
                 }
                 drop(guard);
+                if !registry.load(Ordering::Acquire) {
+                    return None;
+                }
                 let mut guard = queue.lock().unwrap();
                 let (h, t) = &mut *guard;
                 let (mut first, mut rest) = detach_event(h, t);
                 drop(guard);
                 select_event(&mut first, &mut rest)
             });
+            initialized.store(true, Ordering::Release);
             let mut next = 0;
             let mut ticket = {
                 let mut guard = map.lock().unwrap();
