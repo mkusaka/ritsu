@@ -6,7 +6,8 @@ use loom::{
     thread,
 };
 include!("../../src/io/readiness_steps.rs");
-macro_rules! items { ($($i:item)*)=>{$($i)*}; }
+// Some shared bodies serve only the macOS driver.
+macro_rules! items { ($($i:item)*)=>{$(#[allow(dead_code)] $i)*}; }
 readiness_steps!(items);
 
 fn race(recheck: bool) {
