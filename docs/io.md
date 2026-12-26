@@ -956,3 +956,13 @@ gap of 16.27 to 16.51 microseconds. The [placement experiment](../perf/epoll-3b2
 supports prioritizing worker polling. The fixtures differ from the public
 benchmark in executor setup and allocation instrumentation. Production
 parity is still open.
+
+### Delayed event identity
+
+The registry client can check any finite number of successful replacements
+on one descriptor before the counter runs out. It snapshots the routed
+token and directions before replacement. An upgraded callback can still
+address that original token. A stale lookup after each replacement has no
+target and the new registration receives neither direction from the held
+event. This relies on the upgraded interest remaining the same object.
+The OS flag mapping and the success of a weak upgrade are inputs.

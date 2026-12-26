@@ -69,6 +69,7 @@ fn install(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,raw:i3
     ensures hash_map_wf(final(live)),hash_set_wf(final(fds)),
         coherent(final(live)@,final(fds)@,*final(high)),
         *final(high)>=*old(high),
+        out.is_some() ==> *final(high)==*old(high)+1,
         out.is_some() <==> (*old(high)<u64::MAX && !old(fds)@.contains(raw) && success),
         match out {
             Some(key)=> key>*old(high) && key==*final(high)
@@ -106,7 +107,8 @@ fn install(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,raw:i3
 fn replace(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,key:u64,raw:i32)
     requires hash_map_wf(old(live)),hash_set_wf(old(fds)),coherent(old(live)@,old(fds)@,*old(high)),
         old(live)@.contains_key(key),old(live)@[key]==raw,*old(high)<u64::MAX,
-    ensures coherent(final(live)@,final(fds)@,*final(high)),final(fds)@==old(fds)@,
+    ensures hash_map_wf(final(live)),hash_set_wf(final(fds)),*final(high)==*old(high)+1,
+        coherent(final(live)@,final(fds)@,*final(high)),final(fds)@==old(fds)@,
         !final(live)@.contains_key(key),final(live)@.contains_key(*final(high)),
         final(live)@[*final(high)]==raw,
 {
@@ -121,5 +123,74 @@ fn replace(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,key:u6
     assert(fds@ =~= old(fds)@);
     let stale=lookup(live,if cfg!(retarget_control) {next} else {key});
     assert(stale.is_none());
+}
+}
+
+verus! {
+// Keep the upgraded identity across retirement. The OS flag decoding
+// and Weak::upgrade outcome are inputs. A descriptor is not a token.
+#[derive(Copy,Clone)]
+struct Delivery { token:u64, raw:i32, read:bool, write:bool }
+
+fn prepare_event(live:&HashMap<u64,i32>,id:u64,upgrade:bool,r:bool,w:bool,end:bool)
+    ->(out:Option<Delivery>)
+    requires hash_map_wf(live),
+    ensures out.is_some()==(upgrade && live@.contains_key(id)),
+        out.is_some() ==> out.unwrap()==(Delivery{token:id,raw:live@[id],read:r||end,write:w||end}),
+{
+    match lookup(live,id) {
+        Some(fd) if upgrade=>{
+            let (read,write)=directions(r,w,end);
+            Some(Delivery{token:id,raw:*fd,read,write})
+        },
+        _=>None,
+    }
+}
+
+fn deliver(held:Option<Delivery>,recipient:u64)->(out:(bool,bool))
+    ensures match held {
+        Some(d) if d.token==recipient=>out==(d.read,d.write),
+        _=>out==(false,false),
+    },
+{
+    match held {
+        Some(d) if d.token==recipient=>(d.read,d.write),
+        _=>(false,false),
+    }
+}
+
+fn delayed(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,
+    key:u64,raw:i32,count:u64,upgrade:bool,r:bool,w:bool,end:bool)
+    requires hash_map_wf(old(live)),hash_set_wf(old(fds)),coherent(old(live)@,old(fds)@,*old(high)),
+        old(live)@.contains_key(key),old(live)@[key]==raw,0<count,*old(high)+count<=u64::MAX,
+    ensures coherent(final(live)@,final(fds)@,*final(high)),*final(high)==*old(high)+count,
+        final(fds)@==old(fds)@,!final(live)@.contains_key(key),
+{
+    let held=prepare_event(live,key,upgrade,r,w,end);
+    let mut current=key;
+    let mut i=0u64;
+    while i<count
+        invariant i<=count,*high==*old(high)+i,*old(high)+count<=u64::MAX,
+            hash_map_wf(live),hash_set_wf(fds),coherent(live@,fds@,*high),fds@==old(fds)@,
+            live@.contains_key(current),live@[current]==raw,key<=*old(high),
+            i>0 ==> !live@.contains_key(key),
+            held.is_some()==upgrade,
+            held.is_some() ==> held.unwrap()==(Delivery{token:key,raw,read:r||end,write:w||end}),
+        decreases count-i,
+    {
+        replace(live,fds,high,current,raw);
+        current=*high;
+        assert(!live@.contains_key(key)) by {
+            if live@.contains_key(key) {assert(live@[key]!=live@[current]);}
+        }
+        let stale=prepare_event(live,key,true,r,w,end);
+        assert(stale.is_none());
+        let recipient=if cfg!(delayed_alias_control) {key} else {current};
+        let wrong=deliver(held,recipient);
+        assert(wrong==(false,false));
+        i+=1;
+    }
+    let original=deliver(held,key);
+    assert(original==(upgrade && (r||end),upgrade && (w||end)));
 }
 }
