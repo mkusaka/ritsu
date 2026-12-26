@@ -1,0 +1,58 @@
+# Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu/src/channel.rs try_recv
+direct  crates/ritsu/src/channel.rs try_send
+direct  crates/ritsu/src/channel_hint.rs publish
+direct  crates/ritsu/src/compact.rs tick
+direct  crates/ritsu/src/io/kqueue.rs drop
+direct  crates/ritsu/src/io/linux.rs drop
+direct  crates/ritsu/src/runtime.rs clear
+direct  crates/ritsu/src/runtime.rs close
+direct  crates/ritsu/src/runtime.rs dispatch
+direct  crates/ritsu/src/runtime.rs drop
+direct  crates/ritsu/src/runtime.rs set
+direct  crates/ritsu/src/runtime.rs spawn_observed
+direct  crates/ritsu/src/runtime.rs submit
+direct  crates/ritsu/src/runtime/atomic_pool.rs submit
+direct  crates/ritsu/src/runtime/idle.rs leave
+direct  crates/ritsu/src/runtime/join_set.rs drop
+direct  crates/ritsu/src/runtime/rescan.rs publish
+direct  crates/ritsu/src/runtime/rescan.rs take
+direct  crates/ritsu/src/runtime/returns.rs can_scan
+direct  crates/ritsu/src/runtime/returns.rs publish
+direct  crates/ritsu/src/sim.rs advance
+direct  crates/ritsu/src/sim.rs drop
+direct  crates/ritsu/src/sim.rs register
+direct  crates/ritsu/src/sync.rs drop
+direct  crates/ritsu/src/sync/groups.rs drop
+direct  crates/ritsu/src/sync/groups.rs drop
+direct  crates/ritsu/src/sync/initialization.rs publish
+direct  crates/ritsu/src/sync/initialization.rs wait
+direct  crates/verus-memory/src/arena_claim.rs claim_identifier
+direct  crates/verus-memory/src/slab.rs claim
+direct  crates/verus-memory/src/slab.rs drop
+direct  crates/verus-memory/src/slab.rs insert
+direct  crates/verus-memory/src/weak.rs drop
+model-only  crates/verus-async/proofs/group.rs
+model-only  crates/verus-async/proofs/registration.rs
+model-only  crates/verus-async/proofs/stealing.rs
+model-only  crates/verus-async/temporal/connect.rs
+model-only  crates/verus-async/temporal/probe.rs
+model-only  crates/verus-async/temporal/tour.rs
+model-only  crates/verus-async/temporal/worker_idle.rs
+model-only  crates/verus-async/temporal/worker_resolution.rs
+model-only  crates/verus-async/temporal/worker_service.rs
+model-only  crates/verus-async/temporal/worker_stop.rs
+model-only  crates/verus-async/temporal/worker_turn.rs
+model-only  crates/verus-memory/irc11/queue.rs
+no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
+no-proof  crates/ritsu/src/fs_steps.rs cursor_lease!
+no-proof  crates/ritsu/src/io/socket_ops.rs
+no-proof  crates/ritsu/src/runtime/rescan.rs
+no-proof  crates/ritsu/src/runtime/returns.rs
+no-proof  crates/verus-memory/src/arena_claim.rs
+no-proof  crates/verus-memory/src/inline_queue.rs
+no-proof  crates/verus-memory/src/transport_api.rs transport_api!
+no-source  crates/verus-async/proofs/completion.rs
+no-source  crates/verus-async/proofs/recycler.rs
+no-source  crates/verus-async/temporal/fifo.rs
+no-source  crates/verus-memory/irc11/message_passing.rs
