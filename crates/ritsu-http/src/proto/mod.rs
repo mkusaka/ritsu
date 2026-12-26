@@ -3,6 +3,11 @@
 //! Parsers accept input split at any position and give the same result as
 //! for one contiguous slice. They are deliberately stricter than RFC 9112
 //! allows wherever two implementations could disagree about a boundary.
+macro_rules! framing {
+    ($($item:item)*) => { $($item)* };
+}
+mod framing;
+
 mod body;
 mod date;
 mod encode;

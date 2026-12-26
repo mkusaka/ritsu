@@ -47,7 +47,7 @@ impl Headers {
             return Err(InvalidHeader::Name);
         }
         let value = trim(value.as_ref());
-        if !value.iter().all(|&b| is_text(b)) {
+        if !value.iter().all(|&b| super::framing::is_text(b)) {
             return Err(InvalidHeader::Value);
         }
         self.0.push((name.to_owned(), value.to_vec()));
@@ -116,11 +116,6 @@ impl Headers {
 pub(crate) fn is_token(bytes: &[u8]) -> bool {
     let symbol = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
     !bytes.is_empty() && bytes.iter().all(symbol)
-}
-
-/// Visible ASCII, space, tab and opaque bytes above ASCII.
-pub(crate) fn is_text(byte: u8) -> bool {
-    byte == b'\t' || (byte >= b' ' && byte != 0x7f)
 }
 
 pub(crate) fn trim(mut bytes: &[u8]) -> &[u8] {

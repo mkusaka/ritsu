@@ -599,3 +599,60 @@ fn connection_value_must_be_valid_before_any_output() {
         assert_eq!(out, b"existing");
     }
 }
+
+#[test]
+fn encoded_response_splits_preserve_the_next_message() {
+    let tail = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let payload = b"part\r\n0\r\n\r\ntwo";
+    let fixed = BodyLength::Fixed(payload.len() as u64);
+    for mode in [fixed, BodyLength::Chunked] {
+        let mut wire = Vec::new();
+        encode_response(&mut wire, Status::OK, &Headers::new(), mode, None).unwrap();
+        let head_end = wire.len();
+        if mode == fixed {
+            wire.extend_from_slice(payload);
+        } else {
+            for piece in payload.chunks(4) {
+                encode_chunk(&mut wire, piece);
+            }
+            encode_last_chunk(&mut wire, &Headers::new()).unwrap();
+        }
+        let end = wire.len();
+        wire.extend_from_slice(tail);
+
+        for at in 0..=wire.len() {
+            let mut parser = ResponseParser::new(Limits::default());
+            let (mut pos, first) = parser.parse(&wire[..at]).unwrap();
+            let head = first.unwrap_or_else(|| {
+                assert_eq!(pos, at);
+                let (n, head) = parser.parse(&wire[pos..]).unwrap();
+                pos += n;
+                head.unwrap()
+            });
+            assert_eq!(pos, head_end);
+            let framing = response_framing(&Method::Get, &head).unwrap();
+            for cap in [1, 3, usize::MAX] {
+                let mut decoder = BodyDecoder::new(framing, Limits::default());
+                let mut cursor = pos;
+                let mut data = Vec::new();
+                while !decoder.is_done() {
+                    let bound = if cursor < at { at } else { wire.len() };
+                    let (used, event) = decoder.decode(&wire[cursor..bound], cap).unwrap();
+                    assert!(used > 0 && used <= bound - cursor);
+                    cursor += used;
+                    match event {
+                        BodyEvent::Data(bytes) => {
+                            assert!(!bytes.is_empty() && bytes.len() <= cap);
+                            data.extend_from_slice(bytes);
+                        }
+                        BodyEvent::NeedInput => assert_eq!(cursor, bound),
+                        BodyEvent::End => assert_eq!(cursor, end),
+                    }
+                }
+                assert_eq!(data, payload);
+                assert_eq!(&wire[cursor..], tail);
+                assert_eq!(decoder.decode(tail, cap).unwrap(), (0, BodyEvent::End));
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
-    headers::{is_text, is_token, trim},
+    framing::{accumulate, boundary, consistent, is_text, line_byte, Boundary, LineStep},
+    headers::{is_token, trim},
     message::{split_absolute, valid_target},
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
 };
@@ -144,18 +145,13 @@ impl Line {
         limit: usize,
         too_long: ParseError,
     ) -> Result<bool, ParseError> {
-        match (self.cr, byte) {
-            (true, b'\n') => {
-                self.cr = false;
-                return Ok(true);
-            }
-            (true, _) => return Err(ParseError::BareCr),
-            (false, b'\r') => self.cr = true,
-            (false, b'\n') => return Err(ParseError::BareLf),
-            _ if self.bytes.len() >= limit => return Err(too_long),
-            _ => self.bytes.push(byte),
+        match line_byte(&mut self.bytes, &mut self.cr, byte, limit) {
+            LineStep::Complete => Ok(true),
+            LineStep::More => Ok(false),
+            LineStep::BareCr => Err(ParseError::BareCr),
+            LineStep::BareLf => Err(ParseError::BareLf),
+            LineStep::TooLong => Err(too_long),
         }
-        Ok(false)
     }
 }
 
@@ -441,14 +437,15 @@ pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing,
 
 fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framing>, ParseError> {
     let length = content_length(headers)?;
-    if !headers.contains("transfer-encoding") {
-        return Ok(length.map(Framing::Length));
-    }
-    if length.is_some() {
-        return Err(ParseError::AmbiguousLength);
-    }
-    if version == Version::Http10 {
-        return Err(ParseError::InvalidTransferEncoding);
+    match boundary(
+        length,
+        headers.contains("transfer-encoding"),
+        version == Version::Http10,
+    ) {
+        Boundary::Plain => return Ok(length.map(Framing::Length)),
+        Boundary::Ambiguous => return Err(ParseError::AmbiguousLength),
+        Boundary::InvalidVersion => return Err(ParseError::InvalidTransferEncoding),
+        Boundary::CheckCoding => (),
     }
     let codings: Vec<&[u8]> = headers
         .get_all("transfer-encoding")
@@ -476,7 +473,7 @@ fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
         .flat_map(|value| value.split(|&b| b == b','))
     {
         let value = decimal(trim(value)).ok_or(ParseError::InvalidContentLength)?;
-        if length.is_some_and(|other| other != value) {
+        if !consistent(length, value) {
             return Err(ParseError::ConflictingContentLength);
         }
         length = Some(value);
@@ -490,6 +487,6 @@ fn decimal(digits: &[u8]) -> Option<u64> {
     }
     digits.iter().try_fold(0u64, |total, byte| {
         let digit = byte.is_ascii_digit().then(|| u64::from(byte - b'0'))?;
-        total.checked_mul(10)?.checked_add(digit)
+        accumulate(total, 10, digit)
     })
 }

@@ -1,7 +1,8 @@
 //! Incremental body decoding.
 use super::{
     encode::is_forbidden_trailer,
-    headers::{is_text, is_token},
+    framing::{accumulate, body_window, extension_total, is_text},
+    headers::is_token,
     parse::{push_header, Line},
     Framing, Headers, Limits, ParseError,
 };
@@ -108,11 +109,12 @@ impl ChunkedDecoder {
                 let error = ParseError::ChunkExtensionTooLong;
                 if self.line.push(byte, limit, error)? {
                     let (size, extension) = chunk_size(&self.line.bytes)?;
-                    self.extensions = self
-                        .extensions
-                        .checked_add(extension)
-                        .filter(|&n| n <= self.limits.chunk_extension_bytes)
-                        .ok_or(error)?;
+                    self.extensions = extension_total(
+                        self.extensions,
+                        extension,
+                        self.limits.chunk_extension_bytes,
+                    )
+                    .ok_or(error)?;
                     self.line.bytes.clear();
                     self.state = match size {
                         0 => Chunk::Trailers,
@@ -154,10 +156,7 @@ impl ChunkedDecoder {
 }
 
 fn take<'a>(input: &'a [u8], left: &mut u64, max: usize) -> &'a [u8] {
-    let whole = usize::try_from(*left).unwrap_or(usize::MAX);
-    let data = &input[..input.len().min(max).min(whole)];
-    *left -= data.len() as u64;
-    data
+    &input[..body_window(input.len(), left, max)]
 }
 
 /// Return the size and the length of the extension part.
@@ -169,7 +168,7 @@ fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
     }
     let size = digits.iter().try_fold(0u64, |size, &b| {
         let digit = char::from(b).to_digit(16)?;
-        Some(size.checked_mul(16)? | u64::from(digit))
+        accumulate(size, 16, u64::from(digit))
     });
     let size = size.ok_or(ParseError::InvalidChunkSize)?;
     if !valid_extensions(extension) {

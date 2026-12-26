@@ -15,3 +15,43 @@ End-to-end equivalence of the entire client and server, including these
 operations, is outside the initial proof. Exercise actual parser and encoder
 paths with split-point, invalid input, sentinel suffix and round-trip tests.
 A proof of a single line must not be reported as a proof of complete HTTP.
+
+## Shared code and evidence
+
+The [protocol functions](../crates/ritsu-http/src/proto/framing.rs) are
+compiled as ordinary Rust items and checked with contracts in the
+[Verus client](../crates/ritsu-http/proofs/framing.rs). The line reader
+and bounded body consumer call these functions directly.
+
+* Line input split at any index gives the same bytes, pending CR, consumed
+  count and completion or error. An arbitrary suffix after a clean line
+  and its CRLF is untouched. The proof also checks a loop over a real
+  slice and the mutable Vec containing the partial line.
+* A body read consumes the minimum of available bytes, remaining length
+  and requested maximum. Splitting the input and carrying the unused
+  quota forward conserves the total. The bound applies to fixed bodies
+  and each data chunk individually.
+* Decimal and hexadecimal accumulation returns the exact mathematical
+  result or rejects overflow. Cumulative extension sizes reject overflow
+  and limit violations, including when the configured limit is usize::MAX.
+* Once the headers have been identified, a conflicting repeated length
+  is inconsistent. A transfer coding and any explicit length are ambiguous.
+  The remaining coding syntax check is still Rust code. Responses that
+  deliberately omit a body bypass these decisions.
+* The field-value byte test excludes CR and LF. It is also applied to
+  the encoder's optional Connection value before writing any output.
+
+The [wire tests](../crates/ritsu-http/tests/proto.rs) run the full request
+corpus at each split. Encoded fixed and chunked responses are decoded at
+every split with quotas of 1, 3 and usize::MAX. The payload includes an
+apparent ending and the exact next response must remain unread. The test
+suite also exercises malformed values, permanent errors and refusal to
+modify preexisting output on rejection.
+
+Run the checks from the workspace root.
+
+```sh
+.tools/verus-x86-linux/verus crates/ritsu-http/proofs/framing.rs
+cargo +ohm nextest run --locked -p ritsu-http
+cargo +stable clippy --locked -p ritsu-http --all-targets -- -D warnings
+```

@@ -282,3 +282,26 @@ if "$verus" "$tmp/proofs/fanout.rs" --verify-root --verify-function release_fron
     exit 1
 fi
 echo 'Rejected early broadcast release with a reader still waiting.'
+
+# HTTP controls check shared protocol functions, without client or server I/O.
+mkdir -p "$tmp/http/proofs" "$tmp/http/src/proto"
+cp crates/ritsu-http/proofs/framing.rs "$tmp/http/proofs/"
+http_control() {
+    local name=$1 change=$2 expected=$3
+    sed "$change" crates/ritsu-http/src/proto/framing.rs >"$tmp/http/src/proto/framing.rs"
+    if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-function "$name" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected a broken HTTP $name transition."
+}
+http_control line_byte 's/return LineStep::Complete;/return LineStep::More;/' \
+    'advance(Line{bytes:old($v)'
+http_control body_window 's/\*left -= used as u64;/\*left -= 0;/' \
+    '*final($left)+used==*old($left)'
+http_control boundary 's/Boundary::Ambiguous/Boundary::CheckCoding/' \
+    '(out==Boundary::Ambiguous)'
+http_control extension_total 's/total <= limit/total < limit/' \
+    'out.is_some()==($old+$inc<=$max)'
