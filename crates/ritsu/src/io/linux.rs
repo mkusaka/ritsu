@@ -189,6 +189,8 @@ impl<T: AsFd> Async<T> {
     }
     fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
+        // User code. It may use the reactor, so call it before locking.
+        let descriptor = fd.as_fd();
         let token = {
             let mut table = reactor.table.lock().unwrap();
             if let Some(error) = reactor.failure.get() {
@@ -199,7 +201,7 @@ impl<T: AsFd> Async<T> {
             table.high = token;
             epoll::add(
                 &reactor.epoll,
-                &fd,
+                descriptor,
                 epoll::EventData::new_u64(token),
                 Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
             )?;
@@ -270,6 +272,36 @@ mod tests {
     }
     fn blocked(_: &UnixStream) -> io::Result<()> {
         Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    #[test]
+    fn descriptor_callbacks_run_outside_the_table_lock() {
+        struct Probe {
+            stream: UnixStream,
+            reactor: Arc<Reactor>,
+            calls: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl AsFd for Probe {
+            fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+                // Blocking here instead would deadlock on a held lock.
+                assert!(self.reactor.table.try_lock().is_ok(), "table locked");
+                self.calls.set(self.calls.get() + 1);
+                self.stream.as_fd()
+            }
+        }
+        let reactor = Reactor::create().unwrap();
+        let calls = std::rc::Rc::default();
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let probe = Probe {
+            stream,
+            reactor: reactor.clone(),
+            calls: std::rc::Rc::clone(&calls),
+        };
+        let registered = Async::register(probe, reactor.clone()).unwrap();
+        assert_eq!(calls.get(), 1);
+        drop(registered);
+        assert_eq!(calls.get(), 2);
+        assert!(reactor.table.lock().unwrap().live.is_empty());
     }
 
     #[test]
