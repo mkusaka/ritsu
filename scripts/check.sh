@@ -38,6 +38,8 @@ case "${1:-all}" in
     bash scripts/dependencies.sh
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     cargo +stable nextest run --locked -p ritsu --features compact --test compact
+    cargo +stable nextest run --locked -p ritsu --features process --test signal --test process
+    cargo +stable nextest run --locked -p ritsu --features process --lib process::
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote

@@ -7,6 +7,7 @@ require a Ritsu `Runtime`.
 | Module | Cargo feature | Platforms |
 | --- | --- | --- |
 | `ritsu::signal` | `signal` | Unix |
+| `ritsu::process` | `process`, which enables `signal` | Unix |
 
 Linux and macOS are checked. Other Unix systems share the code but are
 untested.
@@ -34,3 +35,47 @@ The handler comes from [signal-hook](https://docs.rs/signal-hook) without its
 default features. It adds the crates signal-hook and signal-hook-registry
 and lets Ritsu avoid unsafe code. SIGKILL, SIGSTOP, SIGILL, SIGFPE and
 SIGSEGV are refused.
+
+## Child processes
+
+`Command` wraps `std::process::Command`. `spawn` returns a `Child`, `status`
+waits for the exit and `output` also collects stdout and stderr. Piped
+streams implement `AsyncRead` and `AsyncWrite`.
+
+```rust
+let output = Command::new("git").args(["status", "-s"]).output().await?;
+```
+
+| Topic | Contract |
+| --- | --- |
+| Deadlock | `output` and `wait_with_output` drain both pipes concurrently. With `wait`, drain piped output yourself at the same time |
+| Stdin | `wait` closes `child.stdin` unless you took it. `output` uses an empty stdin by default |
+| Cancelling `wait` | Loses nothing except the open stdin. Call it again, or kill the child |
+| Cancelling `status` or `output` | Drops the child. It keeps running unless `kill_on_drop(true)` was set |
+| Killing | `start_kill` only sends SIGKILL, `kill` also reaps. Descendants are not killed. Use `as_std_mut` to set a process group if you need one |
+| Blocking | `spawn` blocks the calling thread until the program is loaded. Outside Linux, launches are serialized |
+
+**Exit notification.** Linux opens a pidfd on the first `wait` that has to
+suspend. macOS, and Linux without pidfd support, use one SIGCHLD listener
+per waiting child. Every exit then rechecks all waiting children, and the
+listener needs two descriptors. This is simple but costs quadratic work for
+many concurrent children.
+
+**Zombies.** A dropped child that still runs moves to a list owned by the
+`ritsu-reaper` thread. It sleeps until SIGCHLD, reaps by PID and ends when
+the list is empty. If the thread cannot start, the next launch or drop tries
+again. A child you keep without waiting for it stays a zombie after its
+exit, as with the standard library.
+
+**PID reuse.** An unreaped PID cannot be recycled. After reaping, `id`
+returns None and no method sends a signal. This breaks if the program
+ignores SIGCHLD or calls `waitpid(-1)` elsewhere. Ritsu checks for a lost
+child before each kill, which narrows that race but cannot close it.
+
+**Pipe inheritance.** macOS cannot create a pipe that is closed on exec in one
+step. A launch at the same moment could pass it to an unrelated child, which
+then delays EOF until it exits. Ritsu serializes its own launches there.
+Launches through `std::process` or other libraries can still interfere.
+
+Not provided: signals other than SIGKILL, connecting the output pipe of one
+child to the stdin of another, and pseudo-terminals.

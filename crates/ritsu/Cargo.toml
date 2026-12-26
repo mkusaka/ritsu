@@ -20,6 +20,7 @@ compact = []
 diagnostics = []
 inline-readiness = []
 signal = ["dep:signal-hook"]
+process = ["signal", "rustix/process"]
 uring = ["dep:io-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

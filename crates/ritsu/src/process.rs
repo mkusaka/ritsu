@@ -1,0 +1,520 @@
+//! Child processes with asynchronous pipes and exit notification.
+//!
+//! [Command] wraps [std::process::Command]. Linux waits on a pidfd. Other
+//! Unix systems, and Linux without pidfd support, listen for SIGCHLD and
+//! check their own child after each delivery.
+//!
+//! # Reaping
+//!
+//! Only [Child] waits for its process, always by its own PID, so children
+//! started by other code are never touched. The PID stays reserved until
+//! that wait succeeds. Afterwards no method signals it again. Dropping a
+//! running [Child] hands it to a background thread that reaps it when it
+//! exits. The thread exists only while such orphans do.
+//!
+//! This requires the default SIGCHLD behavior. If the process ignores
+//! SIGCHLD or other code waits for arbitrary children, the kernel may
+//! recycle the PID early. Waiting then fails and the child is treated as
+//! lost, but a signal sent at the same moment could reach a stranger.
+use crate::{
+    future::try_join,
+    io::{Async, AsyncRead, AsyncWrite, Transfer},
+    signal::{Signal, SignalKind},
+};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::{self, Read, Write},
+    os::fd::OwnedFd,
+    path::Path,
+    process::{ExitStatus, Output, Stdio},
+};
+
+mod orphan;
+
+/// Bytes requested by one step of `read_to_end`.
+const CHUNK: usize = 32 * 1024;
+
+#[cfg(not(target_os = "linux"))]
+static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A process builder. Every launch uses the current settings.
+#[derive(Debug)]
+pub struct Command {
+    inner: std::process::Command,
+    // Whether the caller chose stdin, stdout and stderr.
+    chosen: [bool; 3],
+    kill_on_drop: bool,
+}
+
+impl Command {
+    /// Run this program without arguments, with the inherited environment
+    /// and working directory.
+    pub fn new(program: impl AsRef<OsStr>) -> Self {
+        Self {
+            inner: std::process::Command::new(program),
+            chosen: [false; 3],
+            kill_on_drop: false,
+        }
+    }
+
+    /// Append one argument.
+    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.inner.arg(arg);
+        self
+    }
+
+    /// Append several arguments.
+    pub fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Self {
+        self.inner.args(args);
+        self
+    }
+
+    /// Set one environment variable.
+    pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
+        self.inner.env(key, value);
+        self
+    }
+
+    /// Remove one environment variable.
+    pub fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
+        self.inner.env_remove(key);
+        self
+    }
+
+    /// Start from an empty environment.
+    pub fn env_clear(&mut self) -> &mut Self {
+        self.inner.env_clear();
+        self
+    }
+
+    /// Set the working directory of the child.
+    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.inner.current_dir(dir);
+        self
+    }
+
+    /// Choose stdin. The default is null for [Command::output] and
+    /// inherited otherwise.
+    pub fn stdin(&mut self, stdio: impl Into<Stdio>) -> &mut Self {
+        self.inner.stdin(stdio);
+        self.chosen[0] = true;
+        self
+    }
+
+    /// Choose stdout. The default is piped for [Command::output] and
+    /// inherited otherwise.
+    pub fn stdout(&mut self, stdio: impl Into<Stdio>) -> &mut Self {
+        self.inner.stdout(stdio);
+        self.chosen[1] = true;
+        self
+    }
+
+    /// Choose stderr. The default is piped for [Command::output] and
+    /// inherited otherwise.
+    pub fn stderr(&mut self, stdio: impl Into<Stdio>) -> &mut Self {
+        self.inner.stderr(stdio);
+        self.chosen[2] = true;
+        self
+    }
+
+    /// Send SIGKILL when a [Child] is dropped before it was reaped. This
+    /// includes cancelling [Command::status] and [Command::output]. Off by
+    /// default. Descendants of the child are not killed.
+    pub fn kill_on_drop(&mut self, kill: bool) -> &mut Self {
+        self.kill_on_drop = kill;
+        self
+    }
+
+    /// Access settings without a wrapper here, such as those of
+    /// [CommandExt](std::os::unix::process::CommandExt). Choose standard
+    /// streams through this type instead, or a launch overrides them.
+    pub fn as_std_mut(&mut self) -> &mut std::process::Command {
+        &mut self.inner
+    }
+
+    /// Start the process. This blocks the calling thread until the program
+    /// is loaded, usually briefly. If a pipe cannot be registered with the
+    /// readiness driver, the new process is killed and the error returned.
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        self.launch([Stdio::inherit, Stdio::inherit, Stdio::inherit])
+    }
+
+    /// Start the process and wait for it to exit. Our ends of chosen pipes
+    /// are closed immediately. Cancellation drops the [Child]. It then keeps
+    /// running and is reaped in the background unless
+    /// [Command::kill_on_drop] is set.
+    pub async fn status(&mut self) -> io::Result<ExitStatus> {
+        let mut child = self.spawn()?;
+        child.stdout = None;
+        child.stderr = None;
+        child.wait().await
+    }
+
+    /// Start the process and collect its output. Stdout and stderr are
+    /// drained concurrently, so neither can block the child. Completes when
+    /// both reach EOF and the child exits. A descendant that keeps a pipe
+    /// open delays this. Cancellation discards the collected output and
+    /// treats the child like [Command::status].
+    pub async fn output(&mut self) -> io::Result<Output> {
+        let child = self.launch([Stdio::null, Stdio::piped, Stdio::piped])?;
+        child.wait_with_output().await
+    }
+
+    fn launch(&mut self, defaults: [fn() -> Stdio; 3]) -> io::Result<Child> {
+        // Retry a background reaper that could not start earlier.
+        orphan::collect();
+        let [stdin, stdout, stderr] = defaults;
+        if !self.chosen[0] {
+            self.inner.stdin(stdin());
+        }
+        if !self.chosen[1] {
+            self.inner.stdout(stdout());
+        }
+        if !self.chosen[2] {
+            self.inner.stderr(stderr());
+        }
+        let mut process = {
+            // Without pipe2, a pipe is briefly inheritable. A concurrent
+            // launch would leak it to an unrelated child and delay EOF.
+            #[cfg(not(target_os = "linux"))]
+            let _launch = LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.spawn()?
+        };
+        let (stdin, stdout, stderr) = (
+            process.stdin.take(),
+            process.stdout.take(),
+            process.stderr.take(),
+        );
+        // An error below drops this handle, which must not leave a process
+        // that the caller never learns about.
+        let mut handle = Handle {
+            process: Some(process),
+            state: State::Running,
+            kill_on_drop: true,
+        };
+        let stdin = stdin.map(pipe).transpose()?.map(ChildStdin);
+        let stdout = stdout.map(pipe).transpose()?.map(ChildStdout);
+        let stderr = stderr.map(pipe).transpose()?.map(ChildStderr);
+        handle.kill_on_drop = self.kill_on_drop;
+        Ok(Child {
+            stdin,
+            stdout,
+            stderr,
+            watcher: None,
+            handle,
+        })
+    }
+}
+
+/// Our end of a pipe has its own open file description. Nonblocking mode
+/// does not affect the end inherited by the child.
+fn pipe(end: impl Into<OwnedFd>) -> io::Result<Async<File>> {
+    Async::new(File::from(end.into()))
+}
+
+/// The write end of a child's stdin. Dropping it signals EOF.
+pub struct ChildStdin(Async<File>);
+/// The read end of a child's stdout.
+pub struct ChildStdout(Async<File>);
+/// The read end of a child's stderr.
+pub struct ChildStderr(Async<File>);
+
+impl ChildStdin {
+    /// Write a prefix. Cancellation before completion writes nothing. A
+    /// closed read end reports BrokenPipe.
+    pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write_with(|mut file| file.write(bytes)).await
+    }
+
+    /// Write everything. Cancellation may leave a written prefix. Use
+    /// [Transfer] to retain its length.
+    pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        Transfer::new(bytes).write_all(self).await
+    }
+}
+impl AsyncWrite for ChildStdin {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        Self::write(self, src).await
+    }
+}
+
+macro_rules! output_pipe {
+    ($kind:ty) => {
+        impl $kind {
+            /// Read available bytes. Zero on a nonempty buffer is EOF.
+            /// Cancellation before completion consumes nothing.
+            pub async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                self.0.read_with(|mut file| file.read(bytes)).await
+            }
+
+            /// Append everything until EOF and return the number of bytes
+            /// added by this call. After cancellation or an error, the
+            /// bytes read so far remain in the vector, so a later call
+            /// continues without loss.
+            pub async fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
+                let start = bytes.len();
+                while self.0.read_with(|file| append(file, bytes)).await? > 0 {}
+                Ok(bytes.len() - start)
+            }
+        }
+        impl AsyncRead for $kind {
+            async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+                Self::read(self, dst).await
+            }
+        }
+    };
+}
+output_pipe!(ChildStdout);
+output_pipe!(ChildStderr);
+
+/// Never leave padding in the vector, even if the caller stops waiting.
+fn append(mut file: &File, bytes: &mut Vec<u8>) -> io::Result<usize> {
+    let start = bytes.len();
+    bytes.resize(start + CHUNK, 0);
+    let result = file.read(&mut bytes[start..]);
+    bytes.truncate(start + result.as_ref().map_or(0, |count| *count));
+    result
+}
+
+enum State {
+    /// Not reaped. The PID still belongs to this child.
+    Running,
+    Exited(ExitStatus),
+    /// Reaped by someone else. The PID may belong to a stranger.
+    Lost,
+}
+
+/// Owns the duty to reap the process.
+struct Handle {
+    // Absent only after drop started.
+    process: Option<std::process::Child>,
+    state: State,
+    kill_on_drop: bool,
+}
+
+impl Handle {
+    fn running(&mut self) -> Option<&mut std::process::Child> {
+        match self.state {
+            State::Running => self.process.as_mut(),
+            State::Exited(_) | State::Lost => None,
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self.state {
+            State::Exited(status) => return Ok(Some(status)),
+            State::Lost => return Err(io::Error::other("the child was reaped elsewhere")),
+            State::Running => (),
+        }
+        let Some(process) = self.running() else {
+            return Ok(None);
+        };
+        match process.try_wait() {
+            Ok(Some(status)) => {
+                self.state = State::Exited(status);
+                Ok(Some(status))
+            }
+            Ok(None) => Ok(None),
+            // A nonblocking wait for our own child fails only if it is gone.
+            Err(error) => {
+                self.state = State::Lost;
+                Err(error)
+            }
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        // Notice a lost child before its PID is used.
+        self.try_wait()?;
+        match self.running() {
+            Some(process) => process.kill(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.kill_on_drop {
+            let _ = self.kill();
+        }
+        if matches!(self.try_wait(), Ok(None)) {
+            if let Some(process) = self.process.take() {
+                orphan::adopt(process);
+            }
+        }
+    }
+}
+
+/// Reports that a child may have exited.
+enum Watcher {
+    #[cfg(target_os = "linux")]
+    Descriptor(Async<OwnedFd>),
+    ChildSignal(Signal),
+}
+
+impl Watcher {
+    /// The child must not be reaped yet, so that its PID is still valid.
+    fn new(process: &std::process::Child) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::process::{pidfd_open, Pid, PidfdFlags};
+            // Old kernels and some sandboxes do not support this.
+            let descriptor = pidfd_open(Pid::from_child(process), PidfdFlags::empty());
+            if let Ok(descriptor) = descriptor {
+                return Async::new(descriptor).map(Self::Descriptor);
+            }
+        }
+        let _ = process;
+        Signal::new(SignalKind::CHILD).map(Self::ChildSignal)
+    }
+
+    async fn changed(&mut self) -> io::Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Descriptor(descriptor) => descriptor.readable().await,
+            Self::ChildSignal(signal) => signal.recv().await,
+        }
+    }
+}
+
+/// A started process.
+///
+/// Dropping it does not stop the process, unless [Command::kill_on_drop]
+/// is set. In both cases the process is reaped in the background, so it
+/// does not stay a zombie while this program runs.
+pub struct Child {
+    /// Present if stdin was piped. Take it to write, drop it to signal EOF.
+    pub stdin: Option<ChildStdin>,
+    /// Present if stdout was piped.
+    pub stdout: Option<ChildStdout>,
+    /// Present if stderr was piped.
+    pub stderr: Option<ChildStderr>,
+    watcher: Option<Watcher>,
+    handle: Handle,
+}
+
+impl Child {
+    /// The process ID, or None once the child was reaped.
+    pub fn id(&self) -> Option<u32> {
+        match self.handle.state {
+            State::Running => self.handle.process.as_ref().map(|process| process.id()),
+            State::Exited(_) | State::Lost => None,
+        }
+    }
+
+    /// Reap the child if it has exited. Never waits and never closes
+    /// stdin. Repeated calls return the same status.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let result = self.handle.try_wait();
+        if self.id().is_none() {
+            self.watcher = None;
+        }
+        result
+    }
+
+    /// Wait for the exit and reap the child. The first poll closes
+    /// [Child::stdin] if it was not taken, so that a child reading until
+    /// EOF can finish. Drain piped output concurrently, or the child can
+    /// block on a full pipe forever. Cancellation loses nothing else. Call
+    /// this again or use any other method. Later calls return the same
+    /// status.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.stdin = None;
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            if let Some(watcher) = &mut self.watcher {
+                watcher.changed().await?;
+            } else if let Some(process) = self.handle.running() {
+                // Check again. The exit may precede this registration.
+                self.watcher = Some(Watcher::new(process)?);
+            }
+        }
+    }
+
+    /// Close stdin, drain the remaining piped output concurrently and wait
+    /// for the exit. Streams that were taken or not piped yield no bytes.
+    /// Cancellation drops the child and the collected output.
+    pub async fn wait_with_output(mut self) -> io::Result<Output> {
+        self.stdin = None;
+        let (stdout, stderr) = (self.stdout.take(), self.stderr.take());
+        let stdout = async {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = stdout {
+                pipe.read_to_end(&mut bytes).await?;
+            }
+            Ok::<_, io::Error>(bytes)
+        };
+        let stderr = async {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = stderr {
+                pipe.read_to_end(&mut bytes).await?;
+            }
+            Ok::<_, io::Error>(bytes)
+        };
+        let (stdout, stderr) = try_join(stdout, stderr).await?;
+        Ok(Output {
+            status: self.wait().await?,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// Send SIGKILL without waiting. Succeeds without sending anything if
+    /// the child has already exited. Call [Child::wait] to reap it.
+    pub fn start_kill(&mut self) -> io::Result<()> {
+        self.handle.kill()
+    }
+
+    /// Send SIGKILL and reap the child. The signal is sent by the first
+    /// poll. Cancellation afterwards does not revoke it.
+    pub async fn kill(&mut self) -> io::Result<()> {
+        self.start_kill()?;
+        self.wait().await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{io::timeout, LocalExecutor};
+    use std::time::Duration;
+
+    #[test]
+    fn child_signal_watcher_reports_the_exit() {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take();
+        // Force the fallback on systems that would use a pidfd.
+        child.watcher = Some(Watcher::ChildSignal(
+            Signal::new(SignalKind::CHILD).unwrap(),
+        ));
+        assert!(child.try_wait().unwrap().is_none());
+        let ex = LocalExecutor::new();
+        assert!(ex
+            .run_until(timeout(Duration::from_millis(5), child.wait()))
+            .is_err());
+        drop(stdin);
+        let status = ex.run_until(timeout(Duration::from_secs(60), child.wait()));
+        assert!(status.unwrap().unwrap().success());
+        assert!(child.watcher.is_none());
+    }
+
+    #[test]
+    fn a_child_reaped_elsewhere_is_never_signalled() {
+        let mut child = Command::new("true").spawn().unwrap();
+        // Another part of the program steals the exit status.
+        let pid = rustix::process::Pid::from_raw(child.id().unwrap() as i32);
+        rustix::process::waitpid(pid, rustix::process::WaitOptions::empty()).unwrap();
+        assert!(child.start_kill().is_err());
+        assert_eq!(child.id(), None);
+        assert!(child.try_wait().is_err());
+        let ex = LocalExecutor::new();
+        assert!(ex
+            .run_until(timeout(Duration::from_secs(60), child.wait()))
+            .unwrap()
+            .is_err());
+    }
+}

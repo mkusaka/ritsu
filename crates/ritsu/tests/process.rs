@@ -1,0 +1,280 @@
+#![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "process"))]
+use ritsu::{
+    future::{join, try_join},
+    io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite},
+    process::{Child, Command},
+    LocalExecutor, Runtime,
+};
+use rustix::process::{test_kill_process, Pid};
+use std::{
+    future::Future,
+    io,
+    os::unix::process::ExitStatusExt,
+    pin::pin,
+    process::Stdio,
+    sync::{RwLock, RwLockReadGuard},
+    task::{Context, Waker},
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+const LARGE: usize = 1 << 20;
+
+// Only the reactor test needs the driver to itself.
+static DRIVER: RwLock<()> = RwLock::new(());
+fn shared() -> RwLockReadGuard<'static, ()> {
+    DRIVER.read().unwrap_or_else(|e| e.into_inner())
+}
+fn within<T>(future: impl Future<Output = T>) -> T {
+    LocalExecutor::new()
+        .run_until(timeout(LIMIT, future))
+        .expect("the child made no progress")
+}
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command.args(["-c", script]);
+    command
+}
+fn pid(child: &Child) -> Pid {
+    Pid::from_raw(child.id().unwrap() as i32).unwrap()
+}
+/// A zombie still exists, so this also waits until it was reaped.
+fn until_reaped(pid: Pid) {
+    let deadline = Instant::now() + LIMIT;
+    while test_kill_process(pid).is_ok() {
+        assert!(Instant::now() < deadline, "process {pid:?} was not reaped");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn output_separates_streams_and_keeps_the_status() {
+    let _guard = shared();
+    let output = within(
+        shell("printf \"$WORD\"; printf err >&2; exit 3")
+            .env("WORD", "out")
+            .output(),
+    )
+    .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"out");
+    assert_eq!(output.stderr, b"err");
+    // The default stdin is empty rather than inherited.
+    let output = within(Command::new("cat").output()).unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+}
+
+#[test]
+fn output_drains_both_pipes_beyond_their_capacity() {
+    let _guard = shared();
+    let script = format!("head -c {LARGE} /dev/zero >&2; head -c {LARGE} /dev/zero");
+    let output = within(shell(&script).output()).unwrap();
+    assert!(output.status.success());
+    assert_eq!((output.stdout.len(), output.stderr.len()), (LARGE, LARGE));
+}
+
+#[test]
+fn a_large_round_trip_applies_backpressure_in_both_directions() {
+    let _guard = shared();
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let input: Vec<u8> = (0..LARGE).map(|n| (n % 251) as u8).collect();
+    let mut echoed = Vec::new();
+    let write = async {
+        stdin.write_all(&input).await?;
+        drop(stdin);
+        Ok::<_, io::Error>(())
+    };
+    let ((), count) = within(try_join(write, stdout.read_to_end(&mut echoed))).unwrap();
+    assert_eq!(count, LARGE);
+    assert!(echoed == input);
+    assert!(within(child.wait()).unwrap().success());
+}
+
+#[test]
+fn pipes_implement_the_byte_stream_traits() {
+    async fn echo(sink: &mut impl AsyncWrite, source: &mut impl AsyncRead) -> [u8; 4] {
+        assert_eq!(sink.write(b"ping").await.unwrap(), 4);
+        let mut bytes = [0; 4];
+        let mut filled = 0;
+        while filled < bytes.len() {
+            let count = source.read(&mut bytes[filled..]).await.unwrap();
+            assert_ne!(count, 0);
+            filled += count;
+        }
+        bytes
+    }
+    let _guard = shared();
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    assert_eq!(&within(echo(&mut stdin, &mut stdout)), b"ping");
+    // A cancelled read consumes nothing.
+    let mut byte = [0];
+    assert!(pin!(stdout.read(&mut byte))
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert_eq!(&within(echo(&mut stdin, &mut stdout)), b"ping");
+    drop(stdin);
+    assert_eq!(within(stdout.read(&mut byte)).unwrap(), 0);
+    assert!(within(child.wait()).unwrap().success());
+    // Nobody reads any more.
+    let mut child = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    within(child.wait()).unwrap();
+    let error = within(stdin.write_all(b"late")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn a_cancelled_wait_can_be_repeated_until_killed() {
+    let _guard = shared();
+    let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
+    let process = pid(&child);
+    for _ in 0..3 {
+        assert!(LocalExecutor::new()
+            .run_until(timeout(Duration::from_millis(5), child.wait()))
+            .is_err());
+        assert!(child.try_wait().unwrap().is_none());
+    }
+    child.start_kill().unwrap();
+    let status = within(child.wait()).unwrap();
+    assert_eq!(status.signal(), Some(9));
+    assert!(test_kill_process(process).is_err());
+    // The status is cached and the PID is never used again.
+    assert_eq!(child.id(), None);
+    assert_eq!(child.try_wait().unwrap(), Some(status));
+    assert_eq!(within(child.wait()).unwrap(), status);
+    child.start_kill().unwrap();
+    within(child.kill()).unwrap();
+}
+
+#[test]
+fn wait_closes_stdin_and_status_ignores_output() {
+    let _guard = shared();
+    let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    assert!(within(child.wait()).unwrap().success());
+    // Without a reader the child fails instead of blocking.
+    let status = within(
+        Command::new("cat")
+            .arg("/dev/zero")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .unwrap();
+    assert!(!status.success());
+}
+
+#[test]
+fn many_exits_are_all_reported() {
+    let _guard = shared();
+    let runtime = Runtime::new(2, 64).unwrap();
+    let mut group = runtime.group();
+    for code in 0..24 {
+        // Every child exits at about the same time, so signals coalesce.
+        let mut child = shell(&format!("exit {code}")).spawn().unwrap();
+        group
+            .spawn(async move { (code, child.wait().await.unwrap().code()) })
+            .unwrap();
+    }
+    for result in within(group.join_all()) {
+        let (expected, code) = result.unwrap();
+        assert_eq!(code, Some(expected));
+    }
+    runtime.shutdown();
+}
+
+#[test]
+fn a_dropped_child_keeps_running_and_is_reaped() {
+    let _guard = shared();
+    let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    let process = pid(&child);
+    let stdin = child.stdin.take();
+    drop(child);
+    test_kill_process(process).unwrap();
+    // A second orphan arrives while the reaper already waits.
+    let finished = Command::new("true").spawn().unwrap();
+    let second = pid(&finished);
+    drop(finished);
+    until_reaped(second);
+    test_kill_process(process).unwrap();
+    drop(stdin);
+    until_reaped(process);
+}
+
+#[test]
+fn kill_on_drop_covers_handles_and_cancelled_output() {
+    let _guard = shared();
+    let child = Command::new("sleep")
+        .arg("1000")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let process = pid(&child);
+    drop(child);
+    until_reaped(process);
+
+    let mut child = shell("echo ready; exec sleep 1000")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let process = pid(&child);
+    let mut line = [0; 6];
+    let stdout = child.stdout.as_mut().unwrap();
+    assert_ne!(within(stdout.read(&mut line)).unwrap(), 0);
+    assert!(LocalExecutor::new()
+        .run_until(timeout(Duration::from_millis(5), child.wait_with_output()))
+        .is_err());
+    until_reaped(process);
+}
+
+#[test]
+fn a_missing_program_is_an_error() {
+    let _guard = shared();
+    let mut command = Command::new("/nonexistent/ritsu");
+    let error = command.spawn().err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(within(command.output()).is_err());
+    assert!(within(command.status()).is_err());
+}
+
+#[test]
+fn a_builder_launches_repeatedly_with_fresh_defaults() {
+    let _guard = shared();
+    let mut command = shell("cat; printf x");
+    let (first, second) = (
+        within(command.output()).unwrap(),
+        within(command.output()).unwrap(),
+    );
+    assert_eq!(first.stdout, b"x");
+    assert_eq!(second.stdout, b"x");
+    // Capturing did not turn pipes on for a plain launch.
+    let mut child = command.stdin(Stdio::null()).spawn().unwrap();
+    assert!(child.stdout.is_none() && child.stderr.is_none());
+    within(child.wait()).unwrap();
+}
+
+#[test]
+fn finished_children_let_the_reactor_stop() {
+    let _guard = DRIVER.write().unwrap_or_else(|e| e.into_inner());
+    let mut first = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    let mut second = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    assert!(!shutdown_idle_reactor().unwrap());
+    let (a, b) = within(join(first.wait(), second.wait()));
+    assert!(a.unwrap().success() && b.unwrap().success());
+    // The handles still exist but hold no descriptor.
+    assert!(shutdown_idle_reactor().unwrap());
+    drop((first, second));
+}
