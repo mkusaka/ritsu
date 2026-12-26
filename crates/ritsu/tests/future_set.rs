@@ -360,6 +360,50 @@ fn shared_survives_the_driving_clone() {
 }
 
 #[test]
+fn shared_wakes_one_clone_until_completion() {
+    // The future completes on its fourth poll.
+    let inner: Rc<RefCell<Option<Waker>>> = Rc::default();
+    let (slot, mut polls) = (inner.clone(), 0);
+    let first = shared(poll_fn(move |cx| {
+        *slot.borrow_mut() = Some(cx.waker().clone());
+        polls += 1;
+        if polls == 4 {
+            Poll::Ready(polls)
+        } else {
+            Poll::Pending
+        }
+    }));
+    let (counts, wakers): (Vec<_>, Vec<_>) = (0..5).map(|_| counted()).unzip();
+    let counts = || counts.iter().map(|count| count.get()).collect::<Vec<_>>();
+    let step = || inner.borrow().as_ref().unwrap().wake_by_ref();
+    let mut clones: Vec<_> = (0..5).map(|_| Some(first.clone())).collect();
+    drop(first);
+    for (clone, waker) in clones.iter_mut().zip(&wakers) {
+        assert!(poll(clone.as_mut().unwrap(), waker).is_pending());
+    }
+    // The first clone drove the future, so it alone is woken, once.
+    step();
+    step();
+    assert_eq!(counts(), [1, 0, 0, 0, 0]);
+    assert!(poll(clones[0].as_mut().unwrap(), &wakers[0]).is_pending());
+    // Dropping a driver that owes no poll wakes nobody.
+    clones[0] = None;
+    assert_eq!(counts(), [1, 0, 0, 0, 0]);
+    step();
+    assert_eq!(counts(), [1, 1, 0, 0, 0]);
+    // A woken clone that is dropped passes its turn on, repeatedly.
+    clones[1] = None;
+    assert_eq!(counts(), [1, 1, 1, 0, 0]);
+    clones[2] = None;
+    assert_eq!(counts(), [1, 1, 1, 1, 0]);
+    assert!(poll(clones[3].as_mut().unwrap(), &wakers[3]).is_pending());
+    step();
+    let last = poll(clones[3].as_mut().unwrap(), &wakers[3]);
+    assert_eq!(last, Poll::Ready(4));
+    assert_eq!(counts(), [1, 1, 1, 2, 1], "completion wakes the rest");
+}
+
+#[test]
 fn shared_drops_the_future_once() {
     let log = Log::default();
     let note = Note(log.clone(), 1);
@@ -404,8 +448,8 @@ fn shared_panic_poisons_other_clones() {
 
 #[test]
 fn shared_wake_during_a_poll_reaches_a_busy_clone() {
-    // The second clone is polled from inside the first clone's poll. It must
-    // be woken again once the future is available, even if the first is gone.
+    // The second clone is polled from inside the first clone's poll and finds
+    // the future busy. It must inherit the wake if the first is dropped.
     type Inner = Pin<Box<dyn Future<Output = i32>>>;
     type Slot = Rc<RefCell<Option<ritsu::future::Shared<Inner>>>>;
     let slot = Slot::default();

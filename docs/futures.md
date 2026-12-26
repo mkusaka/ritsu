@@ -43,9 +43,12 @@ blocking worker. A race loser may have completed an external side effect.
 
 ## Shared futures
 
-A clone registers its waker, then polls the future only if it was woken since
-the last poll. Every wake reaches all waiting clones. This costs a wake per
-clone, but no clone depends on another one being polled or dropped. The
+A clone registers its waker and polls the future only if it was woken since
+the last poll. A wake selects one waiting clone, preferably the last driver,
+so progress costs one task wake for any number of clones. Completion wakes
+all of them. If the selected clone is dropped before it polls, the turn
+passes to another waiting clone. A selected clone that is kept but neither
+polled nor dropped delays the others, as with any place in a queue. The
 future runs outside the lock. If it panics, the polling clone sees the
 original panic and every other clone panics with a fixed message.
 

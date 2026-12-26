@@ -1,6 +1,6 @@
 //! One computation with many observers.
 use super::set::Member;
-use crate::primitives::{retire_observer, wake_batch};
+use crate::primitives::{retire_observer, wake_batch, wake_selected};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -17,11 +17,30 @@ enum State<F: Future> {
     Panicked,
 }
 
+/// Clones waiting for progress. At most one of them is responsible for
+/// polling the future after it was woken.
+#[derive(Default)]
 struct Observers {
-    // The inner future was woken since its last poll started.
-    notified: bool,
     next: u64,
     waiting: BTreeMap<u64, Waker>,
+    // The future was woken since its last poll started, or was never polled.
+    notified: bool,
+    // The clone that polled last. It is the first choice for the next poll.
+    driver: Option<u64>,
+    // The clone whose waker was taken to deliver the notification. While
+    // this is set, dropping that clone must pass the notification on.
+    selected: Option<u64>,
+}
+
+impl Observers {
+    fn select(&mut self) -> Option<Waker> {
+        let id = match self.driver {
+            Some(id) if self.waiting.contains_key(&id) => id,
+            _ => *self.waiting.first_key_value()?.0,
+        };
+        self.selected = Some(id);
+        self.waiting.remove(&id)
+    }
 }
 
 /// The waker of the inner future. It is separate from the state so that it
@@ -35,23 +54,42 @@ impl Relay {
         observers.next = id.checked_add(1).expect("observer identity exhausted");
         id
     }
-    fn register(&self, id: u64, waker: &Waker) {
-        let next = waker.clone();
-        let old = self.0.lock().unwrap().waiting.insert(id, next);
+    fn register(&self, id: u64, waker: Waker) -> Option<Waker> {
+        self.0.lock().unwrap().waiting.insert(id, waker)
+    }
+    /// Register and take the notification in one step. A wake during the
+    /// poll that follows therefore finds this clone waiting.
+    fn drive(&self, id: u64, waker: Waker) -> (bool, Option<Waker>) {
+        let mut observers = self.0.lock().unwrap();
+        let old = observers.waiting.insert(id, waker);
+        let notified = std::mem::take(&mut observers.notified);
+        if notified {
+            observers.driver = Some(id);
+            observers.selected = None;
+        }
+        (notified, old)
+    }
+    /// Withdraw a clone. If it was responsible for a poll that has not
+    /// started, another waiting clone becomes responsible.
+    fn leave(&self, id: u64) {
+        let (old, next) = {
+            let mut observers = self.0.lock().unwrap();
+            let old = observers.waiting.remove(&id);
+            let owes = observers.notified && observers.selected == Some(id);
+            let next = if owes {
+                observers.selected = None;
+                observers.select()
+            } else {
+                None
+            };
+            (old, next)
+        };
         retire_observer(old);
+        if let Some(next) = next {
+            wake_selected(next);
+        }
     }
-    fn unregister(&self, id: u64) {
-        let old = self.0.lock().unwrap().waiting.remove(&id);
-        retire_observer(old);
-    }
-    fn take_notified(&self) -> bool {
-        std::mem::take(&mut self.0.lock().unwrap().notified)
-    }
-    fn is_notified(&self) -> bool {
-        self.0.lock().unwrap().notified
-    }
-    /// Wake every waiting clone. Waking only one would lose the
-    /// notification if its task never polls or drops that clone.
+    /// The future is finished. Every clone can make progress.
     fn wake_all(&self) {
         let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
         wake_batch(batch.into_values());
@@ -62,8 +100,16 @@ impl Wake for Relay {
         self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.lock().unwrap().notified = true;
-        self.wake_all();
+        let next = {
+            let mut observers = self.0.lock().unwrap();
+            if std::mem::replace(&mut observers.notified, true) {
+                return; // The selected clone has not polled yet.
+            }
+            observers.select()
+        };
+        if let Some(next) = next {
+            next.wake();
+        }
     }
 }
 
@@ -99,10 +145,16 @@ impl<F: Future> Drop for Attempt<'_, F> {
 
 /// A cloneable handle to one future. Create it with [shared].
 ///
-/// Any clone can drive the future. Dropping a clone, including the one that
-/// polled last, leaves the others able to make progress. Dropping the last
-/// clone drops the future. A completed clone can be polled again and returns
-/// another copy of the output.
+/// Any clone can drive the future. A wake of the future wakes one waiting
+/// clone, preferably the one that polled last. Completion wakes all of them.
+/// Dropping a clone that was woken and did not poll yet wakes another one,
+/// so dropping any clone leaves the others able to make progress. Dropping
+/// the last clone drops the future. A completed clone can be polled again
+/// and returns another copy of the output.
+///
+/// A woken clone that is kept without being polled or dropped delays the
+/// others. This is the same rule as for any future that waits its turn in a
+/// queue. Drop a clone when you stop waiting for it.
 ///
 /// # Panics
 /// If the future panics, the clone that polled it receives the original
@@ -115,15 +167,13 @@ pub struct Shared<F: Future> {
 
 /// Share one future among clones that each receive a copy of its output.
 /// The future is only polled after it was woken, whichever clone is polled.
-/// A wake of the future wakes all waiting clones.
 pub fn shared<F: Future>(future: F) -> Shared<F>
 where
     F::Output: Clone,
 {
     let relay = Arc::new(Relay(Mutex::new(Observers {
         notified: true,
-        next: 0,
-        waiting: BTreeMap::new(),
+        ..Observers::default()
     })));
     Shared {
         id: relay.subscribe(),
@@ -144,7 +194,7 @@ impl<F: Future> Clone for Shared<F> {
 }
 impl<F: Future> Drop for Shared<F> {
     fn drop(&mut self) {
-        self.core.relay.unregister(self.id);
+        self.core.relay.leave(self.id);
     }
 }
 impl<F: Future> Unpin for Shared<F> {}
@@ -170,49 +220,57 @@ where
     type Output = F::Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let core = &*self.core;
-        // Register before reading the state. The clone that finishes a poll
-        // changes the state before it wakes, so one side sees the other.
-        core.relay.register(self.id, cx.waker());
+        let waker = cx.waker().clone();
+        // Registration happens under the state lock. The clone that finishes
+        // a poll changes the state first and wakes afterwards, so it either
+        // sees this registration or this clone sees the new state.
         let mut state = core.state.lock().unwrap();
-        let future = match &*state {
-            State::Polling => return Poll::Pending,
+        let (future, old) = match &*state {
             State::Done(output) => {
                 let output = output.clone();
                 drop(state);
-                core.relay.unregister(self.id);
+                core.relay.leave(self.id);
                 return Poll::Ready((*output).clone());
             }
             State::Panicked => {
                 drop(state);
-                core.relay.unregister(self.id);
+                core.relay.leave(self.id);
                 panic!("a shared future panicked in another clone");
             }
+            State::Polling => (None, core.relay.register(self.id, waker)),
             State::Idle(_) => {
-                if !core.relay.take_notified() {
-                    return Poll::Pending;
-                }
-                match std::mem::replace(&mut *state, State::Polling) {
-                    State::Idle(future) => future,
-                    _ => unreachable!(),
-                }
+                let (notified, old) = core.relay.drive(self.id, waker);
+                let future = if notified {
+                    match std::mem::replace(&mut *state, State::Polling) {
+                        State::Idle(future) => Some(future),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    None
+                };
+                (future, old)
             }
         };
         drop(state);
+        let Some(future) = future else {
+            retire_observer(old);
+            return Poll::Pending;
+        };
         let mut attempt = Attempt {
             core,
             future: Some(future),
             settled: false,
         };
+        // User code. A panic here counts as one during the poll.
+        retire_observer(old);
         let waker = Waker::from(core.relay.clone());
         let future = attempt.future.as_mut().unwrap().as_mut();
         match future.poll(&mut Context::from_waker(&waker)) {
             Poll::Pending => {
                 core.publish(State::Idle(attempt.future.take().unwrap()));
                 attempt.settled = true;
-                // A clone woken during this poll may have found it busy.
-                if core.relay.is_notified() {
-                    core.relay.wake_all();
-                }
+                // A wake during this poll selected this clone, which will
+                // poll again or pass the notification on when dropped.
                 Poll::Pending
             }
             Poll::Ready(output) => {
@@ -223,7 +281,7 @@ where
                 let output = Arc::new(output.release());
                 core.publish(State::Done(output.clone()));
                 attempt.settled = true;
-                core.relay.unregister(self.id);
+                core.relay.leave(self.id);
                 core.relay.wake_all();
                 Poll::Ready((*output).clone())
             }
