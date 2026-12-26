@@ -36,22 +36,22 @@ def fractions(before, after):
         yield (free - idle) / (now - total), (lost - steal) / (now - total)
 
 
-def report(output):
+def report(output, labels=LABELS):
     rows = list(csv.DictReader(io.StringIO(output)))
-    if len(rows) != len(LABELS) ** 2:
+    if len(rows) != len(labels) ** 2:
         raise ValueError("incomplete comparison")
     for i, row in enumerate(rows):
-        number, position = divmod(i, len(LABELS))
+        number, position = divmod(i, len(labels))
         if int(row["round"]) != number or int(row["trips"]) != 4096:
             raise ValueError("unexpected round or sample count")
-        if number and row["scheduler_io"] != rows[(position + number) % len(LABELS)]["scheduler_io"]:
+        if number and row["scheduler_io"] != rows[(position + number) % len(labels)]["scheduler_io"]:
             raise ValueError("sample order did not rotate")
         if not 0 < int(row["p50_ns"]) <= int(row["p99_ns"]) <= int(row["p999_ns"]):
             raise ValueError("invalid percentile")
-    if {r["scheduler_io"] for r in rows[:len(LABELS)]} != LABELS:
+    if {r["scheduler_io"] for r in rows[:len(labels)]} != labels:
         raise ValueError("missing or duplicate control")
     print("median_label,p50_ns,p99_ns,p999_ns,allocations,bytes")
-    for label in sorted(LABELS):
+    for label in sorted(labels):
         group = [r for r in rows if r["scheduler_io"] == label]
         fields = ["p50_ns", "p99_ns", "p999_ns", "allocations", "bytes"]
         print(label, *(statistics.median(int(r[k]) for r in group) for k in fields), sep=",")
@@ -92,7 +92,8 @@ def loaded(rows):
 
 def main(binary):
     is_parked = binary in ("--parked", "--loaded")
-    command = [binary]
+    competing = sys.argv[2:] == ["--competing"]
+    command = [binary, "--competing"] if competing else [binary]
     if is_parked:
         output = subprocess.check_output([
             "cargo", "+stable", "test", "--locked", "--release", "-p", "ritsu",
@@ -121,7 +122,12 @@ def main(binary):
     print(f"max_steal_during={steal:.4f} min_idle_after={after:.4f}")
     print("low_noise_sample", min(idle, after) >= 0.95 and steal <= 0.01)
     print(result.stdout, end="")
-    {"--parked": parked, "--loaded": loaded}.get(binary, report)(result.stdout)
+    if competing:
+        labels = {f"{name}-{tx}-{rx}" for name in ("ritsu", "tokio")
+                  for tx, rx in ((1, 1), (8, 0), (0, 8))}
+        report(result.stdout, labels)
+    else:
+        {"--parked": parked, "--loaded": loaded}.get(binary, report)(result.stdout)
 
 
 if __name__ == "__main__":

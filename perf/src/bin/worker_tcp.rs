@@ -212,8 +212,107 @@ fn tokio_sample(
     }
 }
 
+// Competitors and the measured socket share one endpoint executor.
+fn loaded_local(
+    native: bool,
+    peers: usize,
+    job: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let competitor = || {
+        let stop = stop.clone();
+        async move {
+            let mut turns = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                turns += 1;
+                if native {
+                    ritsu::coop::yield_now().await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+            }
+            turns
+        }
+    };
+    if native {
+        let ex = ritsu::LocalExecutor::new();
+        let mut others = Vec::new();
+        for _ in 0..peers {
+            others.push(ex.spawn_local(competitor()));
+        }
+        let measured = ex.spawn_local(job);
+        ex.run_until(async {
+            measured.await.unwrap();
+            stop.store(true, Ordering::Relaxed);
+            for peer in others {
+                assert!(peer.await.unwrap() > 0);
+            }
+        });
+    } else {
+        let rt = Builder::new_current_thread().enable_io().build().unwrap();
+        rt.block_on(async {
+            let mut others = Vec::new();
+            for _ in 0..peers {
+                others.push(tokio::spawn(competitor()));
+            }
+            tokio::spawn(job).await.unwrap();
+            stop.store(true, Ordering::Relaxed);
+            for peer in others {
+                assert!(peer.await.unwrap() > 0);
+            }
+        });
+    }
+}
+
+fn loaded_samples() {
+    let mut cases = [
+        (true, 1, 1),
+        (false, 1, 1),
+        (true, 8, 0),
+        (false, 8, 0),
+        (true, 0, 8),
+        (false, 0, 8),
+    ];
+    for round in 0..cases.len() {
+        for (native, tx, rx) in cases {
+            let name = if native { "ritsu" } else { "tokio" };
+            let label = format!("{name}-{tx}-{rx}");
+            let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+            let (addr, peer) = if native {
+                let l = Listener::bind(addr).unwrap();
+                let addr = l.local_addr().unwrap();
+                let peer = thread::spawn(move || loaded_local(true, rx, echo(Server::Native(l))));
+                (addr, peer)
+            } else {
+                let l = std::net::TcpListener::bind(addr).unwrap();
+                l.set_nonblocking(true).unwrap();
+                let addr = l.local_addr().unwrap();
+                let peer = thread::spawn(move || {
+                    loaded_local(false, rx, async move {
+                        echo(Server::Tokio(TcpListener::from_std(l).unwrap())).await;
+                    })
+                });
+                (addr, peer)
+            };
+            loaded_local(native, tx, async move {
+                client(addr, native, round, &label).await;
+            });
+            peer.join().unwrap();
+        }
+        cases.rotate_left(1);
+    }
+}
+
 fn main() {
     println!("scheduler_io,round,trips,p50_ns,p99_ns,p999_ns,allocations,bytes");
+    if std::env::args().nth(1).as_deref() == Some("--competing") {
+        loaded_samples();
+        return;
+    }
     let mut labels = [
         "fixed-native",
         "split-tokio",

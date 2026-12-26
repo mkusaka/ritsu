@@ -913,3 +913,19 @@ All three comparisons favored Local on this host. Minimum idle after
 the loaded run was 74%, below the 95% threshold, with zero observed
 steal. Keep this result exploratory and rerun on isolated cores before
 changing the default. A yielding peer does no application work.
+
+### Fixed endpoints under competing runnable work
+
+Run `python3 scripts/worker-tcp.py perf/target/release/worker_tcp --competing`
+after building the release binary. Compare public Ritsu LocalExecutor
+and Tokio current-thread tasks with one executor at each endpoint.
+Labels give the runtime and the number of competing tasks on the
+client and server. Each competitor yields to the same executor until
+its endpoint finishes. The owner joins all competitors and checks each
+ran at least once. Six rotations give each case one turn per position.
+
+The eight-byte protocol, warmup and measured trip counts match the
+idle controls. Allocation counts are process-wide during the timed
+client window, so server completion can contribute. This comparison
+includes both scheduling and the default I/O driver. It does not
+measure a private reactor in production.
