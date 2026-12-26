@@ -1,10 +1,15 @@
-use crate::wire::Wire;
+use crate::{
+    transport::Transport,
+    wire::{Receiver, Sender, Side, Task},
+};
 use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
 use rustls::{pki_types::CertificateDer, Connection, HandshakeKind, ProtocolVersion};
 use std::{
     fmt,
-    future::poll_fn,
+    future::{poll_fn, Future},
     io::{self, Read, Write},
+    pin::pin,
+    sync::{Arc, Mutex},
     task::{ready, Context, Poll},
 };
 
@@ -24,6 +29,13 @@ use std::{
 /// one batch of about 64 KiB. Input is bounded by one 18 KiB buffer plus what
 /// rustls needs to assemble and decrypt a record or handshake message.
 ///
+/// # Full duplex
+///
+/// A read returns data even while records are blocked, and sends them in the
+/// meantime. [`split`](Self::split) and [`into_split`](Self::into_split) let one
+/// future read while another writes. Neither waits for the other, so two peers
+/// can send large bodies at once. [`Unsplit`](crate::Unsplit) is the exception.
+///
 /// # Cancellation
 ///
 /// Every method may be dropped at any await point.
@@ -31,31 +43,67 @@ use std::{
 /// - A dropped write accepted none of its bytes. Repeating it cannot duplicate
 ///   plaintext, so `Transfer` and `CopyState` can resume on this stream.
 /// - Records are sent by an operation stored in this value, not in the future.
-///   The next call resumes it. Records are never torn, repeated or reordered,
-///   even if the inner write suspends after unreported progress.
-/// - A dropped read loses no plaintext. A later read returns it. Ciphertext is recorded in the same poll
-///   in which the inner stream delivers it. The inner stream must not consume
-///   bytes and then suspend, which holds for the streams in `ritsu::io`. If one
-///   does, decryption fails. It never yields altered plaintext.
+///   The next call of either half resumes it. Records are never torn, repeated
+///   or reordered, even if the inner write suspends after unreported progress.
+/// - A dropped read loses no plaintext. A later read returns it. Ciphertext is
+///   recorded in the same poll in which the inner stream delivers it. The inner
+///   stream must not consume bytes and then suspend, which holds for the
+///   streams in `ritsu::io`. If one does, decryption fails. It never yields
+///   altered plaintext.
+pub struct TlsStream<S: Transport> {
+    read: TlsReadHalf<S>,
+    write: TlsWriteHalf<S>,
+    facts: Facts,
+}
+
+/// The reading half of a [`TlsStream`].
+pub struct TlsReadHalf<S: Transport> {
+    receiver: Receiver<S::Reader>,
+    shared: Arc<Shared<S::Writer>>,
+}
+
+/// The writing half of a [`TlsStream`].
 ///
-/// # Direction
-///
-/// A read first sends any remaining records. If the peer never reads them,
-/// that read waits, like the unfinished `write_all` on a plain socket would.
-pub struct TlsStream<S> {
-    pub(crate) wire: Wire<S>,
-    pub(crate) conn: Connection,
+/// Dropping it neither sends `close_notify` nor closes the inner writer, which
+/// lives as long as either half. Call [`shutdown`](Self::shutdown) first.
+pub struct TlsWriteHalf<S: Transport> {
+    shared: Arc<Shared<S::Writer>>,
+}
+
+/// Lock the sender before the session. Neither lock is held across an await.
+struct Shared<W> {
+    sender: Mutex<Sender<W>>,
+    session: Mutex<Session>,
+}
+
+struct Session {
+    conn: Connection,
     failure: Option<rustls::Error>,
     closed: bool,
 }
 
-impl<S> fmt::Debug for TlsStream<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TlsStream")
-            .field("protocol", &self.conn.protocol_version())
-            .field("failure", &self.failure)
-            .field("closed", &self.closed)
-            .finish_non_exhaustive()
+/// Results of the handshake, which never change afterwards.
+#[derive(Debug)]
+struct Facts {
+    alpn: Option<Vec<u8>>,
+    certificates: Option<Vec<CertificateDer<'static>>>,
+    server_name: Option<String>,
+    version: Option<ProtocolVersion>,
+    kind: Option<HandshakeKind>,
+}
+
+impl Facts {
+    fn new(conn: &Connection) -> Self {
+        Self {
+            alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
+            certificates: conn.peer_certificates().map(<[_]>::to_vec),
+            server_name: match conn {
+                Connection::Server(conn) => conn.server_name().map(str::to_owned),
+                Connection::Client(_) => None,
+            },
+            version: conn.protocol_version(),
+            kind: conn.handshake_kind(),
+        }
     }
 }
 
@@ -63,126 +111,23 @@ pub(crate) fn tls_error(error: rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
-    pub(crate) fn new(wire: Wire<S>, conn: Connection) -> Self {
-        Self {
-            wire,
-            conn,
-            failure: None,
-            closed: false,
+impl Session {
+    /// Plaintext, the end of it, or a failure after it. None needs more input.
+    fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
+        match self.conn.reader().read(dst) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.failure.clone().map(|error| Err(tls_error(error)))
+            }
+            result => Some(result),
         }
     }
 
-    pub(crate) async fn handshake(&mut self) -> io::Result<()> {
-        loop {
-            // This also sends an alert queued by a failure.
-            let sent = self.flush().await;
-            if let Some(error) = &self.failure {
-                return Err(tls_error(error.clone()));
-            }
-            sent?;
-            if !self.conn.is_handshaking() {
-                return Ok(());
-            }
-            if self.process().await? == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "peer closed the connection during the TLS handshake",
-                ));
-            }
-        }
-    }
-
-    /// Feed one batch of ciphertext to rustls. Zero means EOF.
-    async fn process(&mut self) -> io::Result<usize> {
-        let mut input = self.wire.receive().await?;
+    /// Process some ciphertext and return its length. Empty input means EOF.
+    fn feed(&mut self, mut input: &[u8]) -> io::Result<usize> {
         let count = self.conn.read_tls(&mut input)?;
-        self.wire.consume(count);
         if let Err(error) = self.conn.process_new_packets() {
             self.failure = Some(error);
         }
-        Ok(count)
-    }
-
-    fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        loop {
-            ready!(self.wire.poll_idle(cx));
-            self.wire.check()?;
-            if !self.conn.wants_write() {
-                return Poll::Ready(Ok(()));
-            }
-            let conn = &mut self.conn;
-            self.wire.start(|buffer| {
-                while conn.wants_write() {
-                    conn.write_tls(buffer)?;
-                }
-                Ok(())
-            })?;
-        }
-    }
-
-    /// Send what the inner stream takes now. Never suspends. A failure is
-    /// kept and returned by the next operation that sends.
-    async fn push(&mut self) {
-        poll_fn(|cx| {
-            if self.wire.poll_idle(cx).is_ready() && !self.wire.failed() {
-                let _ = self.poll_drain(cx).map_err(|e| self.wire.fail(e));
-            }
-            Poll::Ready(())
-        })
-        .await
-    }
-
-    /// Read decrypted bytes. Zero on a nonempty buffer means that the peer
-    /// sent `close_notify`. A connection that ends without it is reported as
-    /// `UnexpectedEof`, since an attacker may have truncated it. A protocol
-    /// error is reported as `InvalidData` after all earlier plaintext.
-    ///
-    /// Dropping the future loses no plaintext.
-    pub async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        if dst.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            ritsu::coop::checkpoint().await;
-            // Buffered plaintext must not hold back an unfinished write.
-            self.push().await;
-            match self.conn.reader().read(dst) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-                result => return result,
-            }
-            if let Some(error) = self.failure.clone() {
-                return Err(tls_error(error));
-            }
-            // A peer may answer and then stop reading. Its answer is still
-            // readable, so leave a send failure to the next write.
-            poll_fn(|cx| {
-                self.poll_drain(cx)
-                    .map(|result| result.unwrap_or_else(|e| self.wire.fail(e)))
-            })
-            .await;
-            self.process().await?;
-            if self.failure.is_some() {
-                // Best effort. The error matters more than its alert.
-                self.push().await;
-            }
-        }
-    }
-
-    /// Encrypt a prefix of `src` and return its length. This waits only for
-    /// records of earlier calls. See [`TlsStream`] for when records are sent.
-    ///
-    /// Dropping the future before it completes accepts no bytes.
-    pub async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
-        if src.is_empty() {
-            return Ok(0);
-        }
-        ritsu::coop::checkpoint().await;
-        self.writable()?;
-        self.flush().await?;
-        // Nothing below suspends, so acceptance and completion coincide.
-        let count = self.conn.writer().write(src)?;
-        self.push().await;
         Ok(count)
     }
 
@@ -198,12 +143,233 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
         }
         Ok(())
     }
+}
 
-    /// Wait until the inner stream has taken every pending record.
+impl<W: AsyncWrite + 'static> Shared<W> {
+    /// Send all queued records. Ready once idle or failed.
+    fn poll_records(&self, sender: &mut Sender<W>, cx: &mut Context<'_>, side: Side) -> Poll<()> {
+        loop {
+            ready!(sender.poll_idle(cx, side));
+            if sender.failed() {
+                return Poll::Ready(());
+            }
+            let mut session = self.session.lock().unwrap();
+            while session.conn.wants_write() {
+                // Writing to a vector cannot fail.
+                let _ = session.conn.write_tls(&mut sender.buffer);
+            }
+            drop(session);
+            if sender.buffer.is_empty() {
+                return Poll::Ready(());
+            }
+            sender.start(Task::Records);
+        }
+    }
+
+    /// Send what the inner stream takes now, without waiting for the rest.
+    fn push(&self, cx: &mut Context<'_>, side: Side) {
+        let _ = self.poll_records(&mut self.sender.lock().unwrap(), cx, side);
+    }
+
+    fn poll_flush(&self, cx: &mut Context<'_>, side: Side) -> Poll<io::Result<()>> {
+        let mut sender = self.sender.lock().unwrap();
+        ready!(self.poll_records(&mut sender, cx, side));
+        sender.poll_flush(cx, side)
+    }
+
+    async fn flush(&self) -> io::Result<()> {
+        poll_fn(|cx| self.poll_flush(cx, Side::Write)).await
+    }
+}
+
+/// Complete the handshake of a fresh connection.
+pub(crate) async fn handshake<S: Transport>(
+    receiver: Receiver<S::Reader>,
+    sender: Sender<S::Writer>,
+    conn: Connection,
+) -> io::Result<TlsStream<S>> {
+    let shared = Arc::new(Shared {
+        sender: Mutex::new(sender),
+        session: Mutex::new(Session {
+            conn,
+            failure: None,
+            closed: false,
+        }),
+    });
+    let mut read = TlsReadHalf::<S> {
+        receiver,
+        shared: shared.clone(),
+    };
+    loop {
+        // This also sends an alert queued by a failure.
+        let sent = shared.flush().await;
+        {
+            let session = shared.session.lock().unwrap();
+            if let Some(error) = &session.failure {
+                return Err(tls_error(error.clone()));
+            }
+            sent?;
+            if !session.conn.is_handshaking() {
+                break;
+            }
+        }
+        if read.process().await? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "peer closed the connection during the TLS handshake",
+            ));
+        }
+    }
+    let facts = Facts::new(&shared.session.lock().unwrap().conn);
+    Ok(TlsStream {
+        read,
+        write: TlsWriteHalf { shared },
+        facts,
+    })
+}
+
+impl<S: Transport> TlsReadHalf<S> {
+    /// Feed one batch of ciphertext to rustls. Zero means EOF. Pending records
+    /// are sent while waiting.
+    async fn process(&mut self) -> io::Result<usize> {
+        let Self { receiver, shared } = self;
+        {
+            let mut fill = pin!(receiver.fill());
+            poll_fn(|cx| {
+                let sent = shared.poll_records(&mut shared.sender.lock().unwrap(), cx, Side::Read);
+                if !S::FULL_DUPLEX {
+                    // Otherwise the read could take the stream between two
+                    // writes of one batch, and wait for an answer to it.
+                    ready!(sent);
+                }
+                fill.as_mut().poll(cx)
+            })
+            .await?;
+        }
+        let count = shared.session.lock().unwrap().feed(receiver.input())?;
+        receiver.consume(count);
+        Ok(count)
+    }
+
+    /// As [`TlsStream::read`].
+    pub async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            ritsu::coop::checkpoint().await;
+            // This also makes a best effort to send the alert for a failure.
+            poll_fn(|cx| {
+                self.shared.push(cx, Side::Read);
+                Poll::Ready(())
+            })
+            .await;
+            if let Some(result) = self.shared.session.lock().unwrap().take(dst) {
+                return result;
+            }
+            self.process().await?;
+            if self.shared.session.lock().unwrap().failure.is_some() {
+                // A blocked write must fail too.
+                self.shared.sender.lock().unwrap().wake_all();
+            }
+        }
+    }
+
+    /// As [`TlsStream::read_exact`].
+    pub async fn read_exact(&mut self, dst: &mut [u8]) -> io::Result<()> {
+        Transfer::new(dst).read_exact(self).await
+    }
+
+    /// As [`TlsStream::get_ref`].
+    pub fn get_ref(&self) -> &S::Reader {
+        self.receiver.get_ref()
+    }
+}
+
+impl<S: Transport> TlsWriteHalf<S> {
+    /// As [`TlsStream::write`].
+    pub async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
+        if src.is_empty() {
+            return Ok(0);
+        }
+        ritsu::coop::checkpoint().await;
+        let shared = &*self.shared;
+        poll_fn(|cx| {
+            let mut sender = shared.sender.lock().unwrap();
+            shared.session.lock().unwrap().writable()?;
+            ready!(shared.poll_records(&mut sender, cx, Side::Write));
+            sender.check()?;
+            // Acceptance and completion coincide. Nothing below suspends.
+            let count = shared.session.lock().unwrap().conn.writer().write(src)?;
+            let _ = shared.poll_records(&mut sender, cx, Side::Write);
+            Poll::Ready(Ok(count))
+        })
+        .await
+    }
+
+    /// As [`TlsStream::write_all`].
+    pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
+        Transfer::new(src).write_all(self).await
+    }
+
+    /// As [`TlsStream::flush`].
+    pub async fn flush(&mut self) -> io::Result<()> {
+        self.shared.flush().await
+    }
+
+    /// As [`TlsStream::shutdown`].
+    pub async fn shutdown(&mut self) -> io::Result<()> {
+        {
+            let mut session = self.shared.session.lock().unwrap();
+            if !session.closed {
+                session.closed = true;
+                session.conn.send_close_notify();
+            }
+        }
+        self.flush().await
+    }
+
+    /// As [`TlsStream::close_write`].
+    pub async fn close_write(&mut self) -> io::Result<()> {
+        self.shutdown().await?;
+        poll_fn(|cx| {
+            let mut sender = self.shared.sender.lock().unwrap();
+            // The read half may have queued something in the meantime.
+            ready!(self.shared.poll_records(&mut sender, cx, Side::Write));
+            sender.poll_close(cx, Side::Write)
+        })
+        .await
+    }
+}
+
+impl<S: Transport> TlsStream<S> {
+    /// Read decrypted bytes. Zero on a nonempty buffer means that the peer
+    /// sent `close_notify`. A connection that ends without it is reported as
+    /// `UnexpectedEof`, since an attacker may have truncated it. A protocol
+    /// error is reported as `InvalidData` after all earlier plaintext.
+    ///
+    /// Pending records are sent meanwhile. A failure to do so is left to the
+    /// next write or flush, because a peer may answer and then stop reading.
+    ///
+    /// Dropping the future loses no plaintext.
+    pub async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        self.read.read(dst).await
+    }
+
+    /// Encrypt a prefix of `src` and return its length. This waits only for
+    /// records of earlier calls. See [`TlsStream`] for when records are sent.
+    ///
+    /// Dropping the future before it completes accepts no bytes.
+    pub async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
+        self.write.write(src).await
+    }
+
+    /// Wait until the inner stream has taken every pending record, and flush
+    /// it as well.
     ///
     /// Dropping the future keeps the rest pending. Call it again to resume.
     pub async fn flush(&mut self) -> io::Result<()> {
-        poll_fn(|cx| self.poll_drain(cx)).await
+        self.write.flush().await
     }
 
     /// Send `close_notify` after all pending records. Later writes fail with
@@ -212,49 +378,59 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
     ///
     /// Writing ends even if the future is dropped. Call it again to resume.
     pub async fn shutdown(&mut self) -> io::Result<()> {
-        if !self.closed {
-            self.closed = true;
-            self.conn.send_close_notify();
-        }
-        self.flush().await
+        self.write.shutdown().await
+    }
+
+    /// As [`shutdown`](Self::shutdown), then close the inner writer too. An
+    /// inner stream without that ability stays open.
+    pub async fn close_write(&mut self) -> io::Result<()> {
+        self.write.close_write().await
     }
 
     /// Fill the slice or report early EOF. Use `Transfer` to keep progress
     /// across cancellation.
     pub async fn read_exact(&mut self, dst: &mut [u8]) -> io::Result<()> {
-        Transfer::new(dst).read_exact(self).await
+        self.read.read_exact(dst).await
     }
 
     /// Write the whole slice without a final flush. Cancellation may leave an
     /// accepted prefix. `Transfer` retains its exact length.
     pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
-        Transfer::new(src).write_all(self).await
+        self.write.write_all(src).await
+    }
+
+    /// Borrow the halves, to read and write concurrently in one task.
+    pub fn split(&mut self) -> (&mut TlsReadHalf<S>, &mut TlsWriteHalf<S>) {
+        (&mut self.read, &mut self.write)
+    }
+
+    /// Separate the halves, to read and write in different tasks. Look up the
+    /// results of the handshake first.
+    pub fn into_split(self) -> (TlsReadHalf<S>, TlsWriteHalf<S>) {
+        (self.read, self.write)
     }
 
     /// The application protocol selected by ALPN, if both sides offered one.
     /// Set the offers in `alpn_protocols` of either configuration.
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
-        self.conn.alpn_protocol()
+        self.facts.alpn.as_deref()
     }
 
     /// The peer's certificate chain, starting with its own certificate. A
     /// server only has one if its configuration requests client certificates.
     pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
-        self.conn.peer_certificates()
+        self.facts.certificates.as_deref()
     }
 
     /// The host name that a client requested by SNI. Always `None` on the
     /// client side.
     pub fn server_name(&self) -> Option<&str> {
-        match &self.conn {
-            Connection::Server(conn) => conn.server_name(),
-            Connection::Client(_) => None,
-        }
+        self.facts.server_name.as_deref()
     }
 
     /// The negotiated TLS version.
     pub fn protocol_version(&self) -> Option<ProtocolVersion> {
-        self.conn.protocol_version()
+        self.facts.version
     }
 
     /// Whether the handshake was full or resumed an earlier session.
@@ -263,31 +439,74 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
     /// session cache. With TLS 1.3 the client learns its tickets from reads
     /// after the handshake.
     pub fn handshake_kind(&self) -> Option<HandshakeKind> {
-        self.conn.handshake_kind()
+        self.facts.kind
     }
 
-    /// The inner stream, or `None` while records are being sent. It is always
-    /// available after a completed flush or shutdown.
-    pub fn get_ref(&self) -> Option<&S> {
-        self.wire.get_ref()
+    /// The reader of the inner stream. For Ritsu's sockets, `as_ref` on it
+    /// gives the socket with its addresses and options.
+    pub fn get_ref(&self) -> &S::Reader {
+        self.read.get_ref()
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> AsyncRead for TlsStream<S> {
+impl<S: Transport> fmt::Debug for TlsStream<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TlsStream")
+            .field("protocol", &self.facts.version)
+            .finish_non_exhaustive()
+    }
+}
+impl<S: Transport> fmt::Debug for TlsReadHalf<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsReadHalf(..)")
+    }
+}
+impl<S: Transport> fmt::Debug for TlsWriteHalf<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsWriteHalf(..)")
+    }
+}
+
+/// TLS inside TLS, for example through an https proxy.
+impl<S: Transport> Transport for TlsStream<S> {
+    type Reader = TlsReadHalf<S>;
+    type Writer = TlsWriteHalf<S>;
+    const FULL_DUPLEX: bool = S::FULL_DUPLEX;
+
+    fn into_halves(self) -> (Self::Reader, Self::Writer) {
+        self.into_split()
+    }
+}
+
+impl<S: Transport> AsyncRead for TlsStream<S> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         Self::read(self, dst).await
     }
 }
-
-impl<S: AsyncRead + AsyncWrite + 'static> AsyncWrite for TlsStream<S> {
+impl<S: Transport> AsyncRead for TlsReadHalf<S> {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        Self::read(self, dst).await
+    }
+}
+impl<S: Transport> AsyncWrite for TlsStream<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
     }
     async fn flush(&mut self) -> io::Result<()> {
         Self::flush(self).await
     }
-    /// Sends `close_notify` like [`TlsStream::shutdown`].
     async fn close_write(&mut self) -> io::Result<()> {
-        self.shutdown().await
+        Self::close_write(self).await
+    }
+}
+impl<S: Transport> AsyncWrite for TlsWriteHalf<S> {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        Self::write(self, src).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        Self::flush(self).await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        Self::close_write(self).await
     }
 }

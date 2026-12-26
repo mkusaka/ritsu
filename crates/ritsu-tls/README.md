@@ -1,6 +1,6 @@
 # ritsu-tls
 
-TLS clients and servers over any Ritsu byte stream. [rustls](https://docs.rs/rustls)
+TLS clients and servers over Ritsu byte streams. [rustls](https://docs.rs/rustls)
 does all protocol and cryptographic work. This crate contains no unsafe code.
 
 ```rust,no_run
@@ -36,8 +36,13 @@ Run the handshake in the task of its connection, not in the accept loop.
 
 `client_config` trusts the roots you pass. `webpki_client_config` and
 `platform_client_config` use public roots. `server_config` serves one
-certificate. For anything else, such as client certificates, use the builders
-of the re-exported `rustls`. No helper disables verification.
+certificate. For mutual authentication, use `client_config_with_identity` and
+`server_config_with_client_auth`, then authorize by `TlsStream::peer_certificates`.
+For anything else, use the builders of the re-exported `rustls`. No helper disables
+verification.
+
+Share one configuration between connections. It holds the session cache, so later
+handshakes can resume. `TlsStream::handshake_kind` tells which ones did.
 
 Set `alpn_protocols` on a configuration to negotiate a protocol, then read
 `TlsStream::alpn_protocol`. `Accepting::read` returns the `ClientHello` first, so
@@ -79,14 +84,21 @@ next write, read, flush or shutdown. Call `flush` before waiting for something
 else, and `shutdown` before dropping the stream. Otherwise the end of the last
 write can be lost.
 
-## Limits
+`shutdown` sends `close_notify`. `close_write` also closes the write direction of
+the inner stream.
 
-- One task uses the stream at a time. There is no split into halves, because
-  `AsyncRead` and `AsyncWrite` borrow the whole inner stream. A read first sends
-  pending records, so two peers that both write without reading can block each
-  other, as on a plain socket.
-- `shutdown` sends `close_notify` but leaves the inner stream open. Use `get_ref`
-  to shut down a socket direction.
+## Full duplex
+
+A read returns data even while records are blocked, and sends them meanwhile. Use
+`split` to read and write concurrently in one task, or `into_split` for two tasks.
+Two peers can then send large bodies at once without blocking each other. All the
+guarantees above hold for the halves. Dropping the write half does not end the
+direction. Call `shutdown` or `close_write` first.
+
+This needs the two directions of the inner stream, which the `Transport` trait
+provides. Ritsu's sockets, `TlsStream` itself and any pair of a reader and a writer
+implement it. Wrap other streams in `Unsplit`. A read then waits until pending
+records are sent, and its halves must not be used concurrently.
 
 ## HTTPS
 

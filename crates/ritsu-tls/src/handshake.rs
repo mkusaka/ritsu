@@ -1,8 +1,9 @@
 use crate::{
-    stream::{tls_error, TlsStream},
-    wire::Wire,
+    stream::{handshake, tls_error, TlsStream},
+    transport::Transport,
+    wire::{Receiver, Sender, Side, Task},
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::io::AsyncWrite;
 use rustls::{
     pki_types::ServerName,
     server::{Accepted, AcceptedAlert, ClientHello},
@@ -30,15 +31,14 @@ impl Connector {
     /// The alert is sent before returning. A silent peer can delay this
     /// forever, so wrap the call in `ritsu::io::timeout`. Dropping the future
     /// drops the stream.
-    pub async fn connect<S: AsyncRead + AsyncWrite + 'static>(
+    pub async fn connect<S: Transport>(
         &self,
         name: ServerName<'static>,
         stream: S,
     ) -> io::Result<TlsStream<S>> {
         let conn = ClientConnection::new(self.config.clone(), name).map_err(tls_error)?;
-        let mut stream = TlsStream::new(Wire::new(stream), conn.into());
-        stream.handshake().await?;
-        Ok(stream)
+        let (reader, writer) = stream.into_halves();
+        handshake(Receiver::new(reader), Sender::new(writer), conn.into()).await
     }
 }
 
@@ -62,26 +62,23 @@ impl Acceptor {
     /// [`Connector::connect`]. A configuration that accepts early data is
     /// refused with `InvalidInput`, because replayable bytes need a separate
     /// interface.
-    pub async fn accept<S: AsyncRead + AsyncWrite + 'static>(
-        &self,
-        stream: S,
-    ) -> io::Result<TlsStream<S>> {
+    pub async fn accept<S: Transport>(&self, stream: S) -> io::Result<TlsStream<S>> {
         refuse_early_data(&self.config)?;
         let conn = rustls::ServerConnection::new(self.config.clone()).map_err(tls_error)?;
-        let mut stream = TlsStream::new(Wire::new(stream), conn.into());
-        stream.handshake().await?;
-        Ok(stream)
+        let (reader, writer) = stream.into_halves();
+        handshake(Receiver::new(reader), Sender::new(writer), conn.into()).await
     }
 }
 
 /// A server connection that has received its `ClientHello` and waits for a
 /// configuration. Dropping it closes the stream without an alert.
-pub struct Accepting<S> {
-    wire: Wire<S>,
+pub struct Accepting<S: Transport> {
+    receiver: Receiver<S::Reader>,
+    sender: Sender<S::Writer>,
     accepted: Accepted,
 }
 
-impl<S> std::fmt::Debug for Accepting<S> {
+impl<S: Transport> std::fmt::Debug for Accepting<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Accepting")
             .field("client_hello", &self.accepted.client_hello())
@@ -89,21 +86,29 @@ impl<S> std::fmt::Debug for Accepting<S> {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> Accepting<S> {
+impl<S: Transport> Accepting<S> {
     /// Read the `ClientHello` without answering it. rustls bounds its size.
     /// Malformed input is answered with an alert and returned as `InvalidData`.
     ///
     /// Use a timeout, as for [`Connector::connect`]. Dropping the future drops
     /// the stream.
     pub async fn read(stream: S) -> io::Result<Self> {
-        let mut wire = Wire::new(stream);
+        let (reader, writer) = stream.into_halves();
+        let mut receiver = Receiver::new(reader);
+        let mut sender = Sender::new(writer);
         let mut acceptor = rustls::server::Acceptor::default();
         loop {
-            let mut input = wire.receive().await?;
-            let count = acceptor.read_tls(&mut input)?;
-            wire.consume(count);
+            receiver.fill().await?;
+            let count = acceptor.read_tls(&mut receiver.input())?;
+            receiver.consume(count);
             match acceptor.accept() {
-                Ok(Some(accepted)) => return Ok(Self { wire, accepted }),
+                Ok(Some(accepted)) => {
+                    return Ok(Self {
+                        receiver,
+                        sender,
+                        accepted,
+                    })
+                }
                 Ok(None) if count == 0 => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -111,7 +116,7 @@ impl<S: AsyncRead + AsyncWrite + 'static> Accepting<S> {
                     ))
                 }
                 Ok(None) => (),
-                Err(rejection) => return Err(reject(&mut wire, rejection).await),
+                Err(rejection) => return Err(reject(&mut sender, rejection).await),
             }
         }
     }
@@ -126,24 +131,21 @@ impl<S: AsyncRead + AsyncWrite + 'static> Accepting<S> {
     pub async fn accept(mut self, config: Arc<ServerConfig>) -> io::Result<TlsStream<S>> {
         refuse_early_data(&config)?;
         match self.accepted.into_connection(config) {
-            Ok(conn) => {
-                let mut stream = TlsStream::new(self.wire, conn.into());
-                stream.handshake().await?;
-                Ok(stream)
-            }
-            Err(rejection) => Err(reject(&mut self.wire, rejection).await),
+            Ok(conn) => handshake(self.receiver, self.sender, conn.into()).await,
+            Err(rejection) => Err(reject(&mut self.sender, rejection).await),
         }
     }
 }
 
 /// Send the alert. The handshake error matters more than a failure to do so.
-async fn reject<S: AsyncRead + AsyncWrite + 'static>(
-    wire: &mut Wire<S>,
+async fn reject<W: AsyncWrite + 'static>(
+    sender: &mut Sender<W>,
     (error, mut alert): (rustls::Error, AcceptedAlert),
 ) -> io::Error {
-    if wire.start(|buffer| alert.write_all(buffer)).is_ok() {
-        poll_fn(|cx| wire.poll_idle(cx)).await;
-    }
+    // Writing to a vector cannot fail.
+    let _ = alert.write_all(&mut sender.buffer);
+    sender.start(Task::Records);
+    let _ = poll_fn(|cx| sender.poll_flush(cx, Side::Write)).await;
     tls_error(error)
 }
 

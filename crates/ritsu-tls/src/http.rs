@@ -4,7 +4,7 @@
 //! function of `ritsu_http::serve_with`, which also bounds its time.
 //!
 //! [`Acceptor::accept`]: crate::Acceptor::accept
-use crate::{Connector, TlsStream};
+use crate::{Connector, TlsStream, Transport};
 use ritsu::io::{AsyncRead, AsyncWrite};
 use ritsu_http::{Connect, Origin, Scheme, TcpConnector, Url};
 use rustls::{pki_types::ServerName, ClientConfig};
@@ -46,7 +46,7 @@ impl<C> HttpsConnector<C> {
 
 impl<C: Connect> Connect for HttpsConnector<C>
 where
-    C::Stream: 'static,
+    C::Stream: Transport + AsyncRead + AsyncWrite,
 {
     type Stream = HttpsStream<C::Stream>;
 
@@ -72,14 +72,14 @@ where
 
 /// A stream from [`HttpsConnector`].
 #[derive(Debug)]
-pub enum HttpsStream<S> {
+pub enum HttpsStream<S: Transport> {
     /// For an http origin.
     Plain(S),
     /// For an https origin.
     Tls(Box<TlsStream<S>>),
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> AsyncRead for HttpsStream<S> {
+impl<S: Transport + AsyncRead + AsyncWrite> AsyncRead for HttpsStream<S> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         match self {
             Self::Plain(stream) => stream.read(dst).await,
@@ -88,11 +88,23 @@ impl<S: AsyncRead + AsyncWrite + 'static> AsyncRead for HttpsStream<S> {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> AsyncWrite for HttpsStream<S> {
+impl<S: Transport + AsyncRead + AsyncWrite> AsyncWrite for HttpsStream<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         match self {
             Self::Plain(stream) => stream.write(src).await,
             Self::Tls(stream) => stream.write(src).await,
+        }
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.flush().await,
+            Self::Tls(stream) => stream.flush().await,
+        }
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.close_write().await,
+            Self::Tls(stream) => stream.close_write().await,
         }
     }
 }

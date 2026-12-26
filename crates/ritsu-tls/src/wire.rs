@@ -4,28 +4,133 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    task::{ready, Context, Poll},
+    sync::{Arc, Mutex},
+    task::{ready, Context, Poll, Wake, Waker},
 };
 
 /// Room for one record of maximum size with its header and expansion.
 const INPUT: usize = 18 * 1024;
 
-struct Sent<S> {
-    io: S,
+/// Unprocessed input and its source.
+pub(crate) struct Receiver<R> {
+    io: R,
+    input: Vec<u8>,
+    start: usize,
+    end: usize,
+}
+
+impl<R: AsyncRead> Receiver<R> {
+    pub(crate) fn new(io: R) -> Self {
+        Self {
+            io,
+            input: vec![0; INPUT],
+            start: 0,
+            end: 0,
+        }
+    }
+
+    pub(crate) fn get_ref(&self) -> &R {
+        &self.io
+    }
+
+    /// Read once if there is no unprocessed input. Progress is recorded in
+    /// the same poll in which the stream reports it.
+    pub(crate) async fn fill(&mut self) -> io::Result<()> {
+        if self.start < self.end {
+            return Ok(());
+        }
+        let count = loop {
+            ritsu::coop::checkpoint().await;
+            match self.io.read(&mut self.input).await {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result?,
+            }
+        };
+        if count > self.input.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.start = 0;
+        self.end = count;
+        Ok(())
+    }
+
+    /// Empty after a fill means EOF.
+    pub(crate) fn input(&self) -> &[u8] {
+        &self.input[self.start..self.end]
+    }
+
+    pub(crate) fn consume(&mut self, count: usize) {
+        self.start = self.end.min(self.start + count);
+    }
+}
+
+pub(crate) enum Task {
+    Records,
+    Flush,
+    Close,
+}
+
+struct Done<W> {
+    io: W,
     buffer: Vec<u8>,
     result: io::Result<()>,
 }
 
-/// Own the stream and the bytes for the whole send. A write that made
+/// Own the writer and the bytes for the whole operation. A write that made
 /// unreported progress before suspending can then always be resumed.
-async fn send<S: AsyncWrite>(mut io: S, buffer: Vec<u8>) -> Sent<S> {
-    let result = Transfer::new(&buffer[..]).write_all(&mut io).await;
-    Sent { io, buffer, result }
+async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<W> {
+    let result = match task {
+        Task::Records => Transfer::new(&buffer[..]).write_all(&mut io).await,
+        Task::Flush => io.flush().await,
+        Task::Close => match io.close_write().await {
+            // The peer has close_notify, which already ends the data.
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
+            result => result,
+        },
+    };
+    Done { io, buffer, result }
 }
 
-enum Slot<S> {
-    Idle(S),
-    Sending(Pin<Box<dyn Future<Output = Sent<S>> + Send>>),
+/// Which half polls. Both may wait for the same send.
+#[derive(Clone, Copy)]
+pub(crate) enum Side {
+    Read,
+    Write,
+}
+
+/// The wakers of both halves. Waking one half is not enough, since it may
+/// have stopped polling.
+#[derive(Default)]
+struct Wakers(Mutex<[Option<Waker>; 2]>);
+
+impl Wakers {
+    fn register(&self, side: Side, waker: &Waker) {
+        let waker = waker.clone();
+        let old = self.0.lock().unwrap()[side as usize].replace(waker);
+        drop(old);
+    }
+    /// The operation is over. This side is running and needs no waker, but
+    /// the other one may wait for it too.
+    fn finish(&self, side: Side) {
+        let own = self.0.lock().unwrap()[side as usize].take();
+        drop(own);
+        self.wake_all();
+    }
+    fn wake_all(&self) {
+        let wakers = std::mem::take(&mut *self.0.lock().unwrap());
+        wakers.into_iter().flatten().for_each(Waker::wake);
+    }
+}
+
+impl Wake for Wakers {
+    fn wake(self: Arc<Self>) {
+        self.wake_all();
+    }
+}
+
+enum Slot<W> {
+    Idle(W),
+    Busy(Pin<Box<dyn Future<Output = Done<W>> + Send>>),
     /// Only while moving between the other two states.
     Moving,
 }
@@ -35,47 +140,54 @@ enum Fault {
     Reported(io::ErrorKind),
 }
 
-/// The stream, at most one send in progress, and unprocessed input.
-pub(crate) struct Wire<S> {
-    slot: Slot<S>,
-    spare: Vec<u8>,
+/// The writer and at most one operation in progress.
+pub(crate) struct Sender<W> {
+    slot: Slot<W>,
+    /// Output for the next send. Keeps its allocation.
+    pub(crate) buffer: Vec<u8>,
     fault: Option<Fault>,
-    input: Vec<u8>,
-    start: usize,
-    end: usize,
+    wakers: Arc<Wakers>,
+    unflushed: bool,
+    closed: bool,
 }
 
-impl<S: AsyncRead + AsyncWrite + 'static> Wire<S> {
-    pub(crate) fn new(io: S) -> Self {
+impl<W: AsyncWrite + 'static> Sender<W> {
+    pub(crate) fn new(io: W) -> Self {
         Self {
             slot: Slot::Idle(io),
-            spare: Vec::new(),
+            buffer: Vec::new(),
             fault: None,
-            input: vec![0; INPUT],
-            start: 0,
-            end: 0,
+            wakers: Arc::default(),
+            unflushed: false,
+            closed: false,
         }
     }
 
-    pub(crate) fn get_ref(&self) -> Option<&S> {
-        match &self.slot {
-            Slot::Idle(io) => Some(io),
-            _ => None,
-        }
+    /// Make every waiting half check its condition again.
+    pub(crate) fn wake_all(&self) {
+        self.wakers.wake_all();
     }
 
-    /// Finish the current send, if any. Its failure is kept for [`Self::check`].
-    pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        if let Slot::Sending(operation) = &mut self.slot {
-            let mut sent = ready!(operation.as_mut().poll(cx));
-            self.slot = Slot::Idle(sent.io);
-            sent.buffer.clear();
-            self.spare = sent.buffer;
-            if let Err(error) = sent.result {
+    /// Finish the operation in progress, if any. A failure is kept for
+    /// [`Self::check`].
+    pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()> {
+        if let Slot::Busy(operation) = &mut self.slot {
+            self.wakers.register(side, cx.waker());
+            let waker = Waker::from(self.wakers.clone());
+            let mut done = ready!(operation.as_mut().poll(&mut Context::from_waker(&waker)));
+            self.slot = Slot::Idle(done.io);
+            done.buffer.clear();
+            self.buffer = done.buffer;
+            if let Err(error) = done.result {
                 self.fault = Some(Fault::Fresh(error));
             }
+            self.wakers.finish(side);
         }
         Poll::Ready(())
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.fault.is_some()
     }
 
     /// A failed send may have torn a record, so the failure is permanent.
@@ -94,59 +206,40 @@ impl<S: AsyncRead + AsyncWrite + 'static> Wire<S> {
         }
     }
 
-    pub(crate) fn failed(&self) -> bool {
-        self.fault.is_some()
-    }
-
-    /// Put back an error so that the next [`Self::check`] returns it in full.
-    pub(crate) fn fail(&mut self, error: io::Error) {
-        self.fault = Some(Fault::Fresh(error));
-    }
-
-    /// Queue a send of whatever `fill` appends. The wire must be idle.
-    pub(crate) fn start(
-        &mut self,
-        fill: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
-    ) -> io::Result<()> {
-        fill(&mut self.spare)?;
+    /// Begin an operation. The sender must be idle. Poll it to make progress.
+    pub(crate) fn start(&mut self, task: Task) {
         match std::mem::replace(&mut self.slot, Slot::Moving) {
             Slot::Idle(io) => {
-                let buffer = std::mem::take(&mut self.spare);
-                self.slot = Slot::Sending(Box::pin(send(io, buffer)));
-                Ok(())
+                self.unflushed = matches!(task, Task::Records);
+                let buffer = std::mem::take(&mut self.buffer);
+                self.slot = Slot::Busy(Box::pin(perform(io, buffer, task)));
             }
             other => {
+                debug_assert!(false, "an operation is in progress");
                 self.slot = other;
-                Err(io::Error::other("a TLS send is already in progress"))
             }
         }
     }
 
-    /// Return unprocessed input, reading once if there is none. Empty means
-    /// EOF. The wire must be idle. Progress is recorded in the same poll in
-    /// which the stream reports it.
-    pub(crate) async fn receive(&mut self) -> io::Result<&[u8]> {
-        if self.start == self.end {
-            let Slot::Idle(io) = &mut self.slot else {
-                return Err(io::Error::other("a TLS send is still in progress"));
-            };
-            let count = loop {
-                ritsu::coop::checkpoint().await;
-                match io.read(&mut self.input).await {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    result => break result?,
-                }
-            };
-            if count > self.input.len() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            self.start = 0;
-            self.end = count;
+    /// Flush the writer if records were sent since the last time.
+    pub(crate) fn poll_flush(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<io::Result<()>> {
+        ready!(self.poll_idle(cx, side));
+        self.check()?;
+        if self.unflushed {
+            self.start(Task::Flush);
+            ready!(self.poll_idle(cx, side));
+            self.check()?;
         }
-        Ok(&self.input[self.start..self.end])
+        Poll::Ready(Ok(()))
     }
 
-    pub(crate) fn consume(&mut self, count: usize) {
-        self.start = self.end.min(self.start + count);
+    /// End the direction once. The writer must be flushed.
+    pub(crate) fn poll_close(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<io::Result<()>> {
+        if !self.closed {
+            self.closed = true;
+            self.start(Task::Close);
+        }
+        ready!(self.poll_idle(cx, side));
+        Poll::Ready(self.check())
     }
 }

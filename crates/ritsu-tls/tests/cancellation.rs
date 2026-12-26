@@ -6,9 +6,9 @@ use common::*;
 use ritsu::{
     coop::yield_now,
     future::{join, try_join},
-    io::{AsyncRead, AsyncWrite, Transfer},
+    io::Transfer,
 };
-use ritsu_tls::{Acceptor, Connector, TlsStream};
+use ritsu_tls::{Acceptor, Connector, TlsStream, Transport};
 use std::{
     cell::Cell,
     future::{poll_fn, Future},
@@ -266,7 +266,7 @@ fn assert_send<T: Send>(value: T) -> T {
 
 #[test]
 fn futures_can_move_between_workers() {
-    fn generic<S: AsyncRead + AsyncWrite + 'static>(mut stream: TlsStream<S>) {
+    fn generic<S: Transport>(mut stream: TlsStream<S>) {
         drop(assert_send(stream.read(&mut [0])));
         drop(assert_send(stream.write(&[0])));
         drop(assert_send(stream.shutdown()));

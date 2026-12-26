@@ -37,13 +37,12 @@ fn single_byte_progress_completes_handshake_transfer_and_shutdown() {
 fn write_returns_before_a_blocked_peer_and_flush_drains() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
-        let tap = client.get_ref().unwrap().outgoing();
+        let tap = client.get_ref().outgoing();
         let sent = pattern(1 << 20);
         // More than the pipe holds, yet accepted without a reader. Memory
         // stays bounded because only a batch is accepted.
         let first = client.write(&sent).await.unwrap();
         assert!(first > 4096 && first <= 64 * 1024, "{first}");
-        assert!(client.get_ref().is_none());
         assert_eq!(tap.buffered(), 4096);
         // No second batch may start before the first is sent.
         let blocked = ritsu::io::timeout(
@@ -56,7 +55,6 @@ fn write_returns_before_a_blocked_peer_and_flush_drains() {
         try_join(client.flush(), server.read_exact(&mut received))
             .await
             .unwrap();
-        assert!(client.get_ref().is_some());
         assert!(received == sent[..first]);
     });
 }
@@ -86,7 +84,7 @@ fn a_read_sends_the_rest_of_an_unflushed_request() {
 fn a_read_served_from_the_buffer_still_advances_the_last_write() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
-        let tap = client.get_ref().unwrap().outgoing();
+        let tap = client.get_ref().outgoing();
         server.write_all(b"ab").await.unwrap();
         let mut byte = [0];
         client.read_exact(&mut byte).await.unwrap();
@@ -127,7 +125,7 @@ fn a_failed_send_is_permanent_but_received_data_stays_readable() {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
         server.write_all(b"last words").await.unwrap();
         server.flush().await.unwrap();
-        client.get_ref().unwrap().outgoing().sever();
+        client.get_ref().outgoing().sever();
         assert_eq!(client.write(b"x").await.unwrap(), 1);
         let mut received = [0; 10];
         client.read_exact(&mut received).await.unwrap();
@@ -149,7 +147,7 @@ fn a_corrupt_record_fails_both_peers() {
         client.flush().await.unwrap();
         client.write_all(b"bad").await.unwrap();
         client.flush().await.unwrap();
-        client.get_ref().unwrap().outgoing().corrupt();
+        client.get_ref().outgoing().corrupt();
         let mut good = [0; 4];
         server.read_exact(&mut good).await.unwrap();
         assert_eq!(&good, b"good");

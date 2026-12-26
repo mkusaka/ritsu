@@ -5,6 +5,7 @@ use ritsu::{
     io::{AsyncRead, AsyncWrite},
     LocalExecutor,
 };
+use ritsu_tls::{rustls, Transport};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
     ClientConfig, RootCertStore, ServerConfig,
@@ -100,6 +101,7 @@ struct Direction {
     capacity: usize,
     closed: bool,
     broken: bool,
+    flushes: usize,
     waiters: Vec<Waker>,
 }
 
@@ -113,11 +115,21 @@ impl Direction {
     }
 }
 
-pub struct Pipe {
+pub struct PipeReader {
     incoming: Arc<Mutex<Direction>>,
     outgoing: Arc<Mutex<Direction>>,
     script: Script,
     hesitated: bool,
+}
+
+pub struct PipeWriter {
+    outgoing: Arc<Mutex<Direction>>,
+    script: Script,
+}
+
+pub struct Pipe {
+    reader: PipeReader,
+    writer: PipeWriter,
 }
 
 /// Controls one direction from outside, like a failing network.
@@ -126,6 +138,12 @@ pub struct Tap(Arc<Mutex<Direction>>);
 impl Tap {
     pub fn buffered(&self) -> usize {
         self.0.lock().unwrap().bytes.len()
+    }
+    pub fn flushes(&self) -> usize {
+        self.0.lock().unwrap().flushes
+    }
+    pub fn is_closed(&self) -> bool {
+        self.0.lock().unwrap().closed
     }
     /// End the stream after the buffered bytes.
     pub fn close(&self) {
@@ -158,26 +176,51 @@ pub fn pipe(capacity: usize, left: Script, right: Script) -> (Pipe, Pipe) {
     };
     let (a, b) = (direction(), direction());
     let end = |incoming: &Arc<_>, outgoing: &Arc<_>, script| Pipe {
-        incoming: Arc::clone(incoming),
-        outgoing: Arc::clone(outgoing),
-        script,
-        hesitated: false,
+        reader: PipeReader {
+            incoming: Arc::clone(incoming),
+            outgoing: Arc::clone(outgoing),
+            script,
+            hesitated: false,
+        },
+        writer: PipeWriter {
+            outgoing: Arc::clone(outgoing),
+            script,
+        },
     };
     (end(&a, &b, left), end(&b, &a, right))
 }
 
 impl Pipe {
     pub fn outgoing(&self) -> Tap {
+        self.reader.outgoing()
+    }
+}
+
+impl PipeReader {
+    pub fn outgoing(&self) -> Tap {
         Tap(self.outgoing.clone())
     }
 }
 
-impl Drop for Pipe {
+impl Transport for Pipe {
+    type Reader = PipeReader;
+    type Writer = PipeWriter;
+
+    fn into_halves(self) -> (PipeReader, PipeWriter) {
+        (self.reader, self.writer)
+    }
+}
+
+impl Drop for PipeWriter {
     fn drop(&mut self) {
         let mut outgoing = self.outgoing.lock().unwrap();
         outgoing.closed = true;
         outgoing.wake();
-        drop(outgoing);
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
         let mut incoming = self.incoming.lock().unwrap();
         incoming.broken = true;
         incoming.wake();
@@ -185,6 +228,24 @@ impl Drop for Pipe {
 }
 
 impl AsyncRead for Pipe {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        self.reader.read(dst).await
+    }
+}
+
+impl AsyncWrite for Pipe {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.writer.write(src).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush().await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.writer.close_write().await
+    }
+}
+
+impl AsyncRead for PipeReader {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         poll_fn(|cx| {
             if self.script.hesitate {
@@ -212,7 +273,7 @@ impl AsyncRead for Pipe {
     }
 }
 
-impl AsyncWrite for Pipe {
+impl AsyncWrite for PipeWriter {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         let count = poll_fn(|cx| {
             let mut outgoing = self.outgoing.lock().unwrap();
@@ -233,6 +294,18 @@ impl AsyncWrite for Pipe {
             ritsu::coop::yield_now().await;
         }
         Ok(count)
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        ritsu::coop::yield_now().await;
+        self.outgoing.lock().unwrap().flushes += 1;
+        Ok(())
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        ritsu::coop::yield_now().await;
+        let mut outgoing = self.outgoing.lock().unwrap();
+        outgoing.closed = true;
+        outgoing.wake();
+        Ok(())
     }
 }
 

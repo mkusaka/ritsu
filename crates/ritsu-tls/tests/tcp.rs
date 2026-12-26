@@ -106,7 +106,7 @@ fn half_close_keeps_the_other_direction_open() {
         client.write_all(b"question").await.unwrap();
         client.shutdown().await.unwrap();
         // The TCP direction may end as well once close_notify is sent.
-        let inner = client.get_ref().unwrap();
+        let inner: &Stream = client.get_ref().as_ref();
         inner.shutdown(Shutdown::Write).unwrap();
         let mut question = [0; 8];
         server.read_exact(&mut question).await.unwrap();
@@ -126,7 +126,7 @@ fn a_truncated_connection_is_not_a_clean_end() {
         let (mut client, mut server) = pair().await;
         server.write_all(b"part").await.unwrap();
         server.flush().await.unwrap();
-        let inner = server.get_ref().unwrap();
+        let inner: &Stream = server.get_ref().as_ref();
         inner.shutdown(Shutdown::Write).unwrap();
         let mut part = [0; 4];
         client.read_exact(&mut part).await.unwrap();

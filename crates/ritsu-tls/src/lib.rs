@@ -1,11 +1,7 @@
 //! TLS for Ritsu byte streams. rustls does all protocol and cryptographic
-//! work. This crate only moves its records over an [`AsyncRead`] and
-//! [`AsyncWrite`] stream.
+//! work. This crate only moves its records over a [`Transport`].
 //!
 //! See [`TlsStream`] for the exact buffering and cancellation guarantees.
-//!
-//! [`AsyncRead`]: ritsu::io::AsyncRead
-//! [`AsyncWrite`]: ritsu::io::AsyncWrite
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -17,6 +13,7 @@ mod handshake;
 #[cfg(feature = "http")]
 pub mod http;
 mod stream;
+mod transport;
 mod wire;
 
 #[cfg(all(
@@ -32,7 +29,8 @@ pub use config::{
     server_config_with_client_auth,
 };
 pub use handshake::{Accepting, Acceptor, Connector};
-pub use stream::TlsStream;
+pub use stream::{TlsReadHalf, TlsStream, TlsWriteHalf};
+pub use transport::{Transport, Unsplit, UnsplitHalf};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
