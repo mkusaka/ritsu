@@ -25,8 +25,10 @@ pub(crate) struct Transport<S> {
     start: usize,
     end: usize,
     pub out: Vec<u8>,
-    // Set during a write. If the write fails or is cancelled, an unknown
-    // prefix is on the wire and nothing may follow it.
+    /// Bytes of the output already sent.
+    sent: usize,
+    // Set while a message is being written. If that fails or is cancelled,
+    // an unknown prefix is on the wire and nothing may follow it.
     broken: bool,
 }
 
@@ -38,6 +40,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             start: 0,
             end: 0,
             out: Vec::new(),
+            sent: 0,
             broken: false,
         }
     }
@@ -82,47 +85,50 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     }
 
     /// Send the pending output. The limit applies to each partial write.
+    /// Dropping the future breaks the stream.
     pub async fn flush(&mut self, limit: Duration) -> Result<(), Error> {
-        let mut out = std::mem::take(&mut self.out);
-        self.write(&out, limit).await?;
-        // Keep the allocation unless a large message inflated it.
-        if out.capacity() <= 4 * BUFFER {
-            out.clear();
-            self.out = out;
-        }
-        Ok(())
+        self.send(&[], limit).await
     }
 
-    /// Send the pending output followed by this data.
+    /// Send the pending output followed by this data. Dropping the future
+    /// breaks the stream.
     pub async fn send(&mut self, data: &[u8], limit: Duration) -> Result<(), Error> {
-        if data.len() <= BUFFER {
-            self.out.extend_from_slice(data);
-            return self.flush(limit).await;
-        }
-        self.flush(limit).await?;
-        self.write(data, limit).await
-    }
-
-    async fn write(&mut self, mut data: &[u8], limit: Duration) -> Result<(), Error> {
         if self.broken {
             return Err(Error::InvalidState("an earlier write was interrupted"));
         }
+        let rest = if data.len() <= BUFFER {
+            self.out.extend_from_slice(data);
+            &[]
+        } else {
+            data
+        };
         self.broken = true;
-        while !data.is_empty() {
-            checkpoint().await;
-            let written = match timeout(limit, self.stream.write(data)).await {
-                Err(_) => return Err(Error::Timeout("write")),
-                Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Ok(result) => result?,
-            };
-            if written == 0 {
-                return Err(io::Error::from(io::ErrorKind::WriteZero).into());
-            }
-            data = data
-                .get(written..)
-                .ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
+        self.resume(limit).await?;
+        let mut sent = 0;
+        while sent < rest.len() {
+            sent += write_once(&mut self.stream, &rest[sent..], limit).await?;
         }
         self.broken = false;
+        Ok(())
+    }
+
+    /// Send the pending output. After dropping the future, any later write
+    /// continues where this one stopped. Only a failure breaks the stream.
+    pub async fn resume(&mut self, limit: Duration) -> Result<(), Error> {
+        while self.sent < self.out.len() {
+            let unsent = &self.out[self.sent..];
+            match write_once(&mut self.stream, unsent, limit).await {
+                Ok(count) => self.sent += count,
+                Err(error) => {
+                    self.broken = true;
+                    return Err(error);
+                }
+            }
+        }
+        self.out.clear();
+        self.sent = 0;
+        // Do not keep an allocation inflated by one large message.
+        self.out.shrink_to(4 * BUFFER);
         Ok(())
     }
 
@@ -173,6 +179,26 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         timeout(limit, read)
             .await
             .unwrap_or(Err(Error::Timeout("body")))
+    }
+}
+
+async fn write_once<S: AsyncWrite>(
+    stream: &mut S,
+    data: &[u8],
+    limit: Duration,
+) -> Result<usize, Error> {
+    loop {
+        checkpoint().await;
+        return match timeout(limit, stream.write(data)).await {
+            Err(_) => Err(Error::Timeout("write")),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(Err(e)) => Err(e.into()),
+            Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+            Ok(Ok(count)) if count > data.len() => {
+                Err(io::Error::from(io::ErrorKind::InvalidData).into())
+            }
+            Ok(Ok(count)) => Ok(count),
+        };
     }
 }
 

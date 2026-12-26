@@ -213,8 +213,11 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             // A client that already began does not need permission.
             if self.io.buffered().is_empty() {
                 encode_interim(&mut self.io.out, Status::CONTINUE);
-                self.io.flush(self.config.write_timeout).await?;
             }
+        }
+        // An earlier read may have been dropped while sending permission.
+        if self.sending == Sending::NotStarted {
+            self.io.resume(self.config.write_timeout).await?;
         }
         let limit = self.config.body_timeout;
         let result = self.io.read_body(&mut self.body, dst, limit).await;

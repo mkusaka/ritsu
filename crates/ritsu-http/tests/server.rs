@@ -515,3 +515,61 @@ fn framing_bytes_do_not_extend_the_body_timeout() {
     assert!(text.starts_with("HTTP/1.1 408 "));
     assert!(matches!(result, Err(Error::Timeout(_))));
 }
+
+#[test]
+fn a_dropped_read_keeps_the_pending_permission_intact() {
+    use ritsu::io::{AsyncRead, AsyncWrite};
+    let head = "POST /a HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";
+    let expected = "HTTP/1.1 100 Continue\r\n\r\n";
+    // Nothing, a part or everything of the interim response fits.
+    for room in [head.len(), 30, 7, 1] {
+        let (mut near, far) = common::pipe(room);
+        let executor = ritsu::LocalExecutor::new();
+        let handler = |mut exchange: Exchange<common::End>| async move {
+            let mut body = Vec::new();
+            for _ in 0..3 {
+                let mut bytes = [0; 2];
+                // Spend the budget, so the first poll cannot write.
+                for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+                    ritsu::coop::checkpoint().await;
+                }
+                let mut read = Box::pin(exchange.read(&mut bytes));
+                let polled =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(read.as_mut().poll(cx))).await;
+                drop(read);
+                if let std::task::Poll::Ready(count) = polled {
+                    body.extend_from_slice(&bytes[..count?]);
+                }
+            }
+            body.extend(exchange.read_to_end(9).await?);
+            assert_eq!(body, b"hi");
+            exchange.respond(Response::new(Status::OK).body("ok")).await
+        };
+        let server = ServerConnection::new(far, config());
+        let _server = executor.spawn_local(async move { server.run(&handler).await });
+        let client = async {
+            let mut sent = 0;
+            while sent < head.len() {
+                sent += near.write(&head.as_bytes()[sent..]).await.unwrap();
+            }
+            let mut text = String::new();
+            let mut byte = [0];
+            while text.len() < expected.len() {
+                assert_eq!(near.read(&mut byte).await.unwrap(), 1);
+                text.push(byte[0].into());
+            }
+            assert_eq!(text, expected);
+            for byte in b"hi" {
+                assert_eq!(near.write(&[*byte]).await.unwrap(), 1);
+            }
+            while !text.ends_with("\r\n\r\nok") {
+                assert_eq!(near.read(&mut byte).await.unwrap(), 1);
+                text.push(byte[0].into());
+            }
+            assert!(text[expected.len()..].starts_with("HTTP/1.1 200 OK"));
+        };
+        executor
+            .run_until(ritsu::io::timeout(Duration::from_secs(30), client))
+            .expect("test timed out");
+    }
+}
