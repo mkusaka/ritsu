@@ -15,14 +15,15 @@ optimization shipping.
 ## Current priorities
 
 An external review on 2026-12-27 found the evidence strong and the public
-API behind it. Take these in order before adding proofs of new components,
-worker backends or primitives. Proof upkeep for changed code still applies.
+API behind it. Take these in order before adding worker backends or
+primitives. Proof work follows the [proof backlog](#proof-backlog), which
+puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
 | 1 | Separate panic from cancellation. RemoteTask, JoinSet and TaskGroup report both as Cancelled and discard the payload | A JoinError distinguishes them and gives access to the panic payload. Hostile payload destructors stay isolated |
 | 2 | Return the rejected future. A Full or Closed spawn drops it | The error returns ownership, and an async spawn waits for capacity with tested cancellation |
-| 3 | Explain cross-worker TCP cost on Linux. Loaded macOS samples were about three to six times slower than Tokio, with embedded wakes slower than fixed placement | Matched Linux samples on a quiet host, with a cause and a decision |
+| 3 | Reduce cross-worker TCP cost. The [worker_tcp controls](io.md#cross-worker-tcp-controls) put fixed Ritsu owners near 31 µs, Tokio with a dedicated I/O thread at 32 µs and freely migrating Tokio at 5 µs on a loaded guest. Placement and the separate readiness thread are the leading explanation, not the wake layout | A quiet-host repeat, then a decision on polling readiness from parked workers and on where woken tasks run |
 | 4 | Choose one default worker backend. Eight Runtime constructors are public. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved. Other backends become private or experimental |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -55,6 +56,44 @@ Open rows are free to take. Remove a row once its fix is on main.
 | Diagnostics | No task names, metrics, tracing hooks or task dump | Counters and optional hooks without cost when disabled | Open |
 | Platforms | Windows uses async-io and has no CI | A support statement, then CI | Open |
 | Release | No license | Owner decision | Owner |
+
+### Proof backlog
+
+Gaps recorded in the [ledger](p0.md) and [trusted boundaries](tcb.md), plus
+code that landed without a proof. Before starting a row, decide whether the
+claim can be proved with the current tools and write that decision down. If
+it cannot, name the assumption and strengthen tests or review instead. A new
+abstract client that does not close a row has low priority.
+
+**Provable now.** Start here.
+
+| Order | Gap | Claim to establish |
+| --- | --- | --- |
+| 1 | Readiness registration in the epoll and kqueue drivers. kqueue has no proof | Descriptor and token maps stay injective, filters go before the descriptor is released, a stale token wakes nobody, and subscribe then recheck loses no edge. Kernel delivery stays assumed |
+| 2 | Join errors, rejected futures and waiting spawns, once merged | Each payload and future has exactly one owner. A cancelled waiter forwards its capacity. Closing wakes every waiter |
+| 3 | HTTP/1.1 parser and encoder, once merged | Incremental and one-shot parsing agree, no byte is consumed past a message, lengths cannot overflow and ambiguous framing is rejected |
+| 4 | Channel, rendezvous and budget fixes from the usability backlog | Queue position survives a lost race, accepted values are never lost, and every loop yields within its budget |
+| 5 | Woken-child sets and shared futures, once merged | A wake during a poll causes another poll. A removed child is never polled |
+| 6 | Child process signalling, once merged | Kill and reap exclude each other, so a reused process ID is never signalled |
+| 7 | Proof coverage is tracked by hand. At a834982, 86 of 120 proof roots included production source directly | A script lists each shared body with its proofs, and production state transitions with none |
+
+**Partly provable.** Split the row and state which part remains assumed.
+
+| Gap | Provable part | Remains assumed |
+| --- | --- | --- |
+| Raw pointers and CAS histories in Strong, BoxQueue, InlineQueue and AtomicSlot are linked to production by premise | Discharge the premises for each exact production body and ordering | Compiler lowering, allocator, conversion between Box and raw pointers |
+| Worker end to end. Witnesses cover chosen traces, not arbitrary interleavings | An inductive invariant over admission, steal, poll, abort and shutdown with several workers | Termination of user polls |
+| Scheduling progress | Ritsu serves every enabled task within a stated bound, given thread progress | Fair OS scheduling, lock acquisition and waker delivery |
+| TLS buffering, once merged | Plaintext and ciphertext accounting across cancellation | rustls and its cryptography |
+
+**Not provable with the current tools.** Keep these as named assumptions.
+
+| Assumption | Evidence to strengthen instead |
+| --- | --- |
+| Unwinding, panicking destructors and hostile wakers | Miri, Loom and fault injection at every callback |
+| Pin projection and stable Arc addresses for inline tasks | Miri under both borrow models and independent review of each [unsafe site](unsafe-sites.txt) |
+| Kernel behavior for epoll, kqueue and io_uring | Native endurance and fault runs on each supported platform |
+| Standard library Mutex, Condvar and Arc | Loom substitutes and the documented contracts |
 
 ### Work in progress
 
