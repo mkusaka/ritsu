@@ -669,9 +669,9 @@ the same map transitions. The race combines cancellation, release and
 a newcomer attempting acquisition before the survivor polls. Callbacks
 and observers returned from these transitions run after unlock. The
 runtime builds the guard before disposing of an unused observer so a
-destructor unwind still returns the value. The refinement assumes each
-live future exclusively owns its key, every transition is serialized,
-ticket space remains available and guards return their own payload.
+destructor unwind still returns the value. This local refinement assumes unique live keys and guard payloads.
+The independent client proof below establishes both properties. New
+queue insertions require ticket space and cuts require serialization.
 It does not verify Rust destructor scheduling or external callbacks.
 
 Median times across seven post-warmup `sync` rounds for 100,000 immediate acquisitions
@@ -1933,5 +1933,62 @@ disposes of every callback failure. Verus rejected a writer-first
 control. Under fair iteration and callback return or caught unwind,
 Verus-TLA proves that the detached batch drains with no observer rights
 or calls in flight. This models consuming ordered iteration with repeated
-minimum extraction. Iterator internals, matching the permissions at
-registration, callback execution and panic isolation remain boundaries.
+minimum extraction. Iterator internals, callback execution and panic isolation remain
+boundaries.
+
+The physical observer contract now spans the full session. It starts
+with empty maps, records the exact slot installed and observer returned
+on registration or refresh, and preserves unrelated entries on every
+poll, batch drain and cancellation. Cancelling a selected attempt can
+forward one retry. The forwarded observer must match the minimum
+physical ticket. This property applies independently to readers and
+writers even when their ticket numbers coincide.
+
+[The observer proof](../crates/verus-async/temporal/observer_rights.rs)
+starts each session with two empty permission maps. Polling a queued
+future exchanges its old observer for the fresh one. A ready poll
+recovers the unused observer. Send and receive, cancellation, forwarding
+and batch drain consume selected permissions from the corresponding
+direction. Close transfers both maps to the dispatcher and installs a
+fresh empty pair for later polls and drops. Verus rejected sending the
+replaced observer to the forwarding path. The observer pointers are
+proof witnesses for owned Wakers. They add no runtime allocations.
+
+### Independent mutex clients
+
+[The lock handle proof](../crates/ritsu/proofs/lock_handles.rs)
+gives each queued or selected future a distinct ticket permission.
+A poll may exchange its observer or consume its own permission and
+acquire the protected value. Only new queued calls need counter
+headroom. A guard holds both the unique lease for this mutex and the
+linear right to its data. Other clients may poll or cancel before
+return of the guard. Unlock restores the current data and consumes the
+lease even when no waiter remains. A control that restored the payload
+but kept the lease live failed the invariant. Rust borrows, Drop
+invocation and synchronization around these checked cuts remain trusted.
+
+[The temporal client](../crates/verus-async/temporal/lock_service.rs)
+tracks the same affine ticket through peer polls, failed try-locks,
+cancellation and guard return. Its rank counts earlier physical entries.
+Unlock and cancellation of a selected predecessor always advance the
+target. Queued repolls may stutter. Assuming an eventual unlock or
+selected cancellation while queued and a target poll when selected,
+the non-cancelling target obtains a guard. Counting unrelated inputs as
+fair service after selection failed the rank argument. The theorem does
+not force a guard holder or a stalled executor to make progress.
+
+### Reader snapshot ownership
+
+[Reader tokens](../crates/verus-async/temporal/reader_tokens.rs) attach
+a distinct linear identity and snapshot to every admitted reader. The
+client runs the capacity-one gate and both admission paths. Physical
+Arc release converts the identity to a report obligation. Only that
+obligation can decrement the recorded count. A writer cannot replace
+the protected value while either form exists. Both retirement cuts
+advance the writer rank under gate ownership. A control that kept the
+released handle live failed the physical count invariant.
+
+The atomic permission represents the Arc count under sequential
+consistency. Library Arc ordering and access to a returned reference
+are trusted. The proof composes writer return and gate release as one
+operation. Rust can run other mutex cuts between those two actions.

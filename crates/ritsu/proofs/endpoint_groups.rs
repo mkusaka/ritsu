@@ -127,6 +127,7 @@ impl<T,W> Pair<T,W> {
         ->(out:(Self,(Side<true,TX_ONE>,Tracked<Member>),(Side<false,RX_ONE>,Tracked<Member>)))
         requires limit>0,TX_ONE ==> RX_ONE,
         ensures out.0.valid(),out.1.0.valid(),out.2.0.valid(),
+            out.0.channel.readers@.is_empty(),out.0.channel.writers@.is_empty(),
             out.1.0.rights@.members.id()==out.1.1@.id(),
             out.2.0.rights@.members.id()==out.2.1@.id(),
             out.1.0.rights@.destructor.id()==out.0.groups@.id(),

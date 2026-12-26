@@ -129,7 +129,9 @@ fn drop_subscription<W,const SEND:bool>(
     ->(out:(Option<W>,Option<(u128,W)>))
     requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),assigned(m,f,old(role).ticket),
         covers(if SEND {old(writers)@} else {old(readers)@},m.dom(),next,used as int,limit,closed,SEND),
-    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+    ensures watch_change(if SEND {old(writers)@} else {old(readers)@},
+            if SEND {final(writers)@} else {final(readers)@},old(role).ticket,None,out.0,out.1),
+        btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         final(role).ticket.is_none(),advances(m,f,old(role).ticket,None),
         if SEND {final(readers)@==old(readers)@} else {final(writers)@==old(writers)@},
         covers(if SEND {final(writers)@} else {final(readers)@},

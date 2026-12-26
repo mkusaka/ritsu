@@ -82,7 +82,7 @@ proof fn eventual_writer(model:TempPred<Writer>,bound:nat)
 
 // The first probe after gate acquisition either obtains the protected
 // value immediately or begins retirement at the current reader count.
-fn admitted<T>(slot:&mut Option<T>,strong:usize,reports:usize)->(out:Option<T>)
+fn admitted<T>(slot:&mut Option<T>,Ghost(strong):Ghost<usize>,reports:usize)->(out:Option<T>)
     requires old(slot).is_some(),1<=strong<=reports,
     ensures writer_service()(Writer::Gate(Wait::Observed),Writer::Readers(
         if out.is_some() {Wait::Observed}else{drain_view(strong,reports)})),

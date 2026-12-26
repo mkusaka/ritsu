@@ -37,7 +37,7 @@ macro_rules! checked_mutex {
 
             fn poll_lock<T,W>($s:&mut Option<T>, $r:&mut bool, $q:&mut BTreeMap<u128,W>,
                 $n:&mut u128, $t:&mut Option<u128>, $w:W)->(out:(Option<T>,Option<W>))
-                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX,
+                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX || old($t).is_some() || (old($s).is_some() && !*old($r)),
                     *old($r) ==> old($s).is_some(),
                     old($t).is_some() && !pending(old($q)@,*old($t)) ==> *old($r),
                 ensures btree_map_wf(final($q)), fresh(final($q)@,*final($n)),
@@ -126,13 +126,22 @@ fn observe<T,W>(slot:&mut Option<T>,reserved:&mut bool,q:&mut BTreeMap<u128,W>,
     next:&mut u128,ticket:&mut Option<u128>,wake:W,Ghost(live):Ghost<Set<u128>>)
     -> (out:(Option<T>,Option<W>))
     requires btree_map_wf(old(q)), valid(old(q)@,live,*old(next),old(slot).is_some(),*old(reserved)),
-        *old(next)<u128::MAX, old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
+        *old(next)<u128::MAX || old(ticket).is_some() || (old(slot).is_some() && !*old(reserved)),
+        old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),
         valid(final(q)@,rights(live,*old(ticket),*final(ticket)),*final(next),
             final(slot).is_some(),*final(reserved)),
         out.0.is_some() ==> out.0==*old(slot) && final(slot).is_none(),
         out.0.is_none() ==> *old(slot)==*final(slot),
         out.0.is_some()==final(ticket).is_none(),
+        out.0.is_some() ==> final(q)@==old(q)@ && out.1==Some(wake) && *final(next)==*old(next),
+        final(ticket).is_some() ==> ({
+            let k=final(ticket).unwrap();
+            &&& final(q)@==old(q)@.insert(k,wake)
+            &&& if old(ticket).is_some() {
+                *final(ticket)==*old(ticket) && *final(next)==*old(next) && out.1==Some(old(q)@[k])
+            } else {k==*old(next) && *final(next)==*old(next)+1 && out.1.is_none()}
+        }),
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0.is_some()==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0.is_some(){
@@ -175,7 +184,7 @@ fn drop_future<W>(q:&mut BTreeMap<u128,W>,reserved:&mut bool,ticket:&mut Option<
         valid(final(q)@,live.remove(old(ticket).unwrap()),next,stored,*final(reserved)),
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         if out.0.is_some() {
-            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
+            out.0==Some(old(q)@[old(ticket).unwrap()]) && final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
         } else {selected(old(q)@,final(q)@,out.1)},
 {
     let id=ticket.unwrap();
@@ -304,6 +313,7 @@ fn try_acquire<T,W>(slot:&mut Option<T>,reserved:bool, next:u128,
     -> (out:Option<T>)
     requires valid(q,live,next,old(slot).is_some(),reserved),
     ensures valid(q,live,next,final(slot).is_some(),reserved),
+        out.is_some()==(old(slot).is_some() && !reserved),
         out.is_some() ==> out==*old(slot) && final(slot).is_none() && live.is_empty(),
         out.is_none() ==> *final(slot)==*old(slot),
 {

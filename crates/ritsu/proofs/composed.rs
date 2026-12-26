@@ -88,12 +88,35 @@ spec fn may_poll<W>(q:Map<u128,W>,t:Option<u128>,next:u128,closed:bool,used:nat,
     next<u128::MAX || queued(q,t) || closed || (if send {used<limit} else {used>0})
 }
 
+// An observer is either installed at a ticket or returned to the caller.
+// Cancellation either retires a queued observer or forwards a selected
+// retry. Both operations preserve every unrelated observer.
+spec fn removal<W>(before:Map<u128,W>,after:Map<u128,W>,wake:Option<(u128,W)>)->bool {
+    match wake {
+        None=>after==before,
+        Some((k,w))=>before.contains_key(k) && before[k]==w && after==before.remove(k)
+            && forall|j:u128| #[trigger] before.contains_key(j) ==> k<=j,
+    }
+}
+
+spec fn watch_change<W>(before:Map<u128,W>,after:Map<u128,W>,key:Option<u128>,
+    incoming:Option<W>,retired:Option<W>,wake:Option<(u128,W)>)->bool {
+    if let Some(k)=key {
+        if before.contains_key(k) || incoming.is_some() {
+            &&& wake.is_none()
+            &&& retired==if before.contains_key(k) {Some(before[k])} else {None}
+            &&& after==if let Some(w)=incoming {before.insert(k,w)} else {before.remove(k)}
+        } else {retired.is_none() && removal(before,after,wake)}
+    } else {retired==incoming && removal(before,after,wake)}
+}
+
 fn send_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
     next:&mut u128,ticket:&mut Option<u128>,wake:W,value:&mut Option<T>)
     -> (out:(Option<Result<(),T>>,Option<W>))
     requires old(fifo)@.len()<=limit,old(value).is_some(),btree_map_wf(old(q)),
         fresh(old(q)@,*old(next)),may_poll(old(q)@,*old(ticket),*old(next),closed,old(fifo)@.len(),limit,true),closed ==> old(q)@.is_empty(),
-    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
+    ensures watch_change(old(q)@,final(q)@,*final(ticket),Some(wake),out.1,None),
+        btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
         out.0.is_some()==final(ticket).is_none(),
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
         !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),
@@ -122,7 +145,8 @@ fn receive_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMa
     -> (out:(Option<Option<T>>,Option<W>))
     requires old(fifo)@.len()<=limit,btree_map_wf(old(q)),fresh(old(q)@,*old(next)),
         may_poll(old(q)@,*old(ticket),*old(next),closed,old(fifo)@.len(),limit,false),closed ==> old(q)@.is_empty(),
-    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
+    ensures watch_change(old(q)@,final(q)@,*final(ticket),Some(wake),out.1,None),
+        btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
         out.0.is_some()==final(ticket).is_none(),
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
         !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),

@@ -1,7 +1,7 @@
 // After the writer owns the gate, the remaining obligations are the
 // physical reader references and the reports still due under the lock.
 include!("service.rs");
-include!("../../ritsu/proofs/drain.rs");
+include!("../../ritsu/proofs/turnstile.rs");
 
 verus! {
 spec fn drain_view(physical:usize,reports:usize)->Wait {
@@ -33,7 +33,7 @@ fn release_arc(count:&PAtomicUsize,Tracked(perm):Tracked<&mut vstd::atomic::Perm
 
 // Each report must name a distinct reader that no longer owns a handle.
 // Only the final one removes the observer, if registration already ran.
-fn report<W>(reports:&mut usize,observer:&mut Option<W>,physical:usize,
+fn report<W>(reports:&mut usize,observer:&mut Option<W>,Ghost(physical):Ghost<usize>,
     Ghost(live):Ghost<Set<int>>,Ghost(owed):Ghost<Set<int>>,Ghost(id):Ghost<int>)->(out:Option<W>)
     requires accounts(live,owed,physical,*old(reports)),owed.contains(id),!live.contains(id),
     ensures accounts(live,owed.remove(id),physical,*final(reports)),
@@ -54,7 +54,7 @@ fn report<W>(reports:&mut usize,observer:&mut Option<W>,physical:usize,
 
 // The gate prevents any additional reader from appearing, so a ready
 // recheck and reservation can be composed despite a lock release.
-fn poll_and_take<T,W>(slot:&mut Option<T>,observer:&mut Option<W>,wake:W,physical:usize,reports:usize)
+fn poll_and_take<T,W>(slot:&mut Option<T>,observer:&mut Option<W>,wake:W,Ghost(physical):Ghost<usize>,reports:usize)
     -> (out:(Option<T>,Option<W>))
     requires old(slot).is_some(),1<=physical<=reports,reports==1 ==> old(observer).is_none(),
     ensures writer_next()(Writer::Readers(drain_view(physical,reports)),Writer::Readers(
@@ -96,3 +96,4 @@ proof fn eventual_exclusive(model:TempPred<Wait>,physical:usize,reports:usize)
 }
 }
 include!("writer.rs");
+include!("reader_tokens.rs");

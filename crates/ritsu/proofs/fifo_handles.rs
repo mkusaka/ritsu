@@ -166,7 +166,7 @@ fn begin_reader<T,W>(q:&Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
 
 fn launch<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Session<T>>))
     requires limit>0,
-    ensures coupled(&out.0,&out.1@),
+    ensures out.0.readers@.is_empty(),out.0.writers@.is_empty(),coupled(&out.0,&out.1@),
 {
     let (q,Tracked(rights))=start(limit);
     let tracked s=Session{writes:fresh_registry(),reads:fresh_registry(),rights};
@@ -177,7 +177,8 @@ fn launch<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Session<T>>))
 fn begin_writer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,value:T)
     ->(out:(Suspended<PPtr<T>,true>,Tracked<Token<PPtr<T>>>))
     requires coupled(old(q),old(s)),
-    ensures out.1@.key()==old(s).writes.next,final(s).rights.fifo==old(s).rights.fifo,
+    ensures old(q).readers@==final(q).readers@,old(q).writers@==final(q).writers@,
+        out.1@.key()==old(s).writes.next,final(s).rights.fifo==old(s).rights.fifo,
         final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next+1,
         final(s).writes.live@.dom()==old(s).writes.live@.dom().insert(old(s).writes.next),
@@ -204,7 +205,9 @@ fn write_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>
     requires coupled(old(q),old(s)),bound_token(&old(s).writes,&h,old(state)),
         may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),!waited ==> old(state).role.ticket.is_none() &&
             (old(q).closed || old(q).fifo@.len()<old(q).limit),
-    ensures final(q).closed==old(q).closed,
+    ensures watch_change(old(q).writers@,final(q).writers@,final(state).role.ticket,Some(wake),out.2,out.4),
+        removal(old(q).readers@,final(q).readers@,out.3),out.0.is_none() ==> out.3.is_none(),
+        final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next,
         old(s).writes.live@.contains_key(h.key()),
         out.0.is_some() ==> final(s).writes.live@.dom()==old(s).writes.live@.dom().remove(h.key()),
@@ -246,7 +249,9 @@ fn read_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
     ->(out:(Option<Option<T>>,Tracked<Option<Token<()>>>,Option<W>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,old(state)),
             may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
-    ensures final(q).closed==old(q).closed,
+    ensures watch_change(old(q).readers@,final(q).readers@,final(state).role.ticket,Some(wake),out.2,None),
+        removal(old(q).writers@,final(q).writers@,out.3),out.0.is_none() ==> out.3.is_none(),
+        final(q).closed==old(q).closed,
         final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next,
         old(s).reads.live@.contains_key(h.key()),
         out.0.is_some() ==> final(s).reads.live@.dom()==old(s).reads.live@.dom().remove(h.key()),
@@ -279,7 +284,9 @@ fn withdraw_writer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Sessio
     state:Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>)
     ->(out:(T,Option<W>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).writes,&h,&state),
-    ensures final(q).closed==old(q).closed,
+    ensures watch_change(old(q).writers@,final(q).writers@,state.role.ticket,None,out.1,out.2),
+        old(q).readers@==final(q).readers@,
+        final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next,
         old(s).writes.live@.contains_key(h.key()),
         final(s).writes.live@.dom()==old(s).writes.live@.dom().remove(h.key()),
@@ -306,7 +313,9 @@ fn withdraw_reader<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Sessio
     state:Suspended<(),false>,Tracked(h):Tracked<Token<()>>)
     ->(out:(Option<W>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,&state),
-    ensures final(q).closed==old(q).closed,
+    ensures watch_change(old(q).readers@,final(q).readers@,state.role.ticket,None,out.0,out.1),
+        old(q).writers@==final(q).writers@,
+        final(q).closed==old(q).closed,
         final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next,
         old(s).reads.live@.contains_key(h.key()),
         final(s).reads.live@.dom()==old(s).reads.live@.dom().remove(h.key()),
@@ -341,7 +350,8 @@ fn close_session<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<
 fn drain_session<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>)
     ->(out:(Vec<T>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),
-    ensures final(q).closed==old(q).closed,
+    ensures removal(old(q).writers@,final(q).writers@,out.1),old(q).readers@==final(q).readers@,
+        final(q).closed==old(q).closed,
         coupled(final(q),final(s)),final(s).reads==old(s).reads,final(s).writes==old(s).writes,
         final(s).rights.private==old(s).rights.private,
         final(s).rights.fifo.len()==0 && out.0@==view_values(old(s).rights.fifo),

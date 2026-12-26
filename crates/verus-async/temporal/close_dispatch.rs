@@ -180,3 +180,4 @@ proof fn detached_drains(model:TempPred<DispatchTurn>,n:nat)
     assert(model.entails(p(n).leads_to(p(0))));
 }
 }
+include!("observer_rights.rs");

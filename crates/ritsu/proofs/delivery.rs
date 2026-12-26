@@ -47,7 +47,8 @@ proof fn initial<W>(limit:usize)
 fn pick<W>(q:&mut BTreeMap<u128,W>,next:u128,enabled:bool,Ghost(live):Ghost<Set<u128>>)
     ->(out:Option<(u128,W)>)
     requires btree_map_wf(old(q)),live_ok(old(q)@,live,next),
-    ensures btree_map_wf(final(q)),live_ok(final(q)@,live,next),
+    ensures removal(old(q)@,final(q)@,out),
+        btree_map_wf(final(q)),live_ok(final(q)@,live,next),
         out.is_some()==(enabled && !old(q)@.is_empty()),
         outstanding(final(q)@,live)==outstanding(old(q)@,live)+if out.is_some(){1int}else{0int},
         if let Some((key,w))=out {
@@ -68,7 +69,8 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,next:u128,
     -> (out:(Option<W>,Option<(u128,W)>))
     requires btree_map_wf(old(q)),covers(old(q)@,live,next,used as int,limit,closed,sending),
         old(ticket).is_some(),live.contains(old(ticket).unwrap()),
-    ensures btree_map_wf(final(q)),final(ticket).is_none(),
+    ensures watch_change(old(q)@,final(q)@,*old(ticket),None,out.0,out.1),
+        btree_map_wf(final(q)),final(ticket).is_none(),
         covers(final(q)@,live.remove(old(ticket).unwrap()),next,used as int,limit,closed,sending),
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         out.0.is_some() ==> out.1.is_none(),
@@ -79,6 +81,7 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,next:u128,
         } else { final(q)@==old(q)@.remove(old(ticket).unwrap()) },
 {
     let id=ticket.unwrap();
+    proof { if !q@.contains_key(id) { assert(q@.remove(id) =~= q@); } }
     let (old_waker,wake)=cancel_retry!(
         abandon(q,ticket),
         retry_ready(sending,closed,used,limit),
@@ -191,7 +194,9 @@ fn send<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,value:&mut Option<T>,
         covers(old(writers)@,wl,*old(wn),old(fifo)@.len() as int,limit,closed,true),
         may_poll(old(writers)@,*old(ticket),*old(wn),closed,old(fifo)@.len(),limit,true),old(ticket).is_some() ==> waited && wl.contains(old(ticket).unwrap()),
         !waited ==> closed || old(fifo)@.len()<limit,
-    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+    ensures watch_change(old(writers)@,final(writers)@,*final(ticket),Some(observer),out.1,out.3),
+        removal(old(readers)@,final(readers)@,out.2),out.0.is_none() ==> out.2.is_none(),
+        btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         covers(final(readers)@,rl,rn,final(fifo)@.len() as int,limit,closed,false),
         covers(final(writers)@,revised(wl,*old(ticket),*final(ticket)),*final(wn),
             final(fifo)@.len() as int,limit,closed,true),
@@ -235,7 +240,9 @@ fn receive<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,
         covers(old(readers)@,rl,*old(rn),old(fifo)@.len() as int,limit,closed,false),
         covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,closed,true),
         may_poll(old(readers)@,*old(ticket),*old(rn),closed,old(fifo)@.len(),limit,false),old(ticket).is_some() ==> rl.contains(old(ticket).unwrap()),
-    ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+    ensures watch_change(old(readers)@,final(readers)@,*final(ticket),Some(observer),out.1,None),
+        removal(old(writers)@,final(writers)@,out.2),out.0.is_none() ==> out.2.is_none(),
+        btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         covers(final(readers)@,revised(rl,*old(ticket),*final(ticket)),*final(rn),
             final(fifo)@.len() as int,limit,closed,false),
         covers(final(writers)@,wl,wn,final(fifo)@.len() as int,limit,closed,true),
@@ -278,7 +285,8 @@ fn receive_batch<T,W>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>,closed:bool,lim
     ->(result:(bool,Option<(u128,W)>))
     requires btree_map_wf(old(writers)),old(out)@.len()==0,
         covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,closed,true),
-    ensures btree_map_wf(final(writers)),covers(final(writers)@,wl,wn,0,limit,closed,true),
+    ensures removal(old(writers)@,final(writers)@,result.1),
+        btree_map_wf(final(writers)),covers(final(writers)@,wl,wn,0,limit,closed,true),
         final(fifo)@.len()==0,final(out)@==old(fifo)@,result.0==(old(fifo)@.len()>0),
         result.1.is_some() ==> old(fifo)@.len()==limit,
 {
