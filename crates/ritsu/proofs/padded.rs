@@ -38,7 +38,7 @@ macro_rules! window_completion {
         verus! {
             // The owner holds initialized padding followed by exactly
             // its pool size in initialized bytes.
-            struct Loan<T> { data:Vec<u8>, size:usize, owner:T }
+            pub(super) struct Loan<T> { pub(super) data:Vec<u8>, pub(super) size:usize, pub(super) owner:T }
             fn initialized<T>(b:&Loan<T>)->(len:usize)
                 requires b.size<=b.data.len(),
                 ensures len==b.size,
@@ -60,7 +60,7 @@ buffer_steps!(window_completion);
 verus! {
 // Project an arbitrary kernel prefix update through the actual Vec
 // borrows. The unchanged suffix and alignment padding are separate.
-fn read_prefix(bytes:&mut Vec<u8>,size:usize,image:&[u8])
+pub(super) fn read_prefix(bytes:&mut Vec<u8>,size:usize,image:&[u8])
     requires size<=old(bytes)@.len(),image.len()<=size,
     ensures final(bytes)@.len()==old(bytes)@.len(),
         final(bytes)@==old(bytes)@.subrange(0,old(bytes)@.len()-size)

@@ -110,26 +110,7 @@ fn retirement_wait<T>(cut:u8,late:bool,first:T,second:T)->(out:(T,T))
 }
 }
 
-verus! {
-spec fn remaining<T>(v:Seq<Option<T>>,end:nat)->nat
-    recommends end<=v.len()
-    decreases end,
-{
-    if end==0 {0} else {
-        remaining(v,(end-1) as nat)+if v[end-1].is_some() {1nat} else {0nat}
-    }
-}
-proof fn no_hidden<T>(v:Seq<Option<T>>,end:nat)
-    requires end<=v.len(),
-    ensures remaining(v,end)==0 <==> forall|j:int|0<=j<end ==> (#[trigger] v[j]).is_none(),
-    decreases end,
-{
-    if end>0 {
-        no_hidden(v,(end-1) as nat);
-        assert(remaining(v,end)==0 ==> forall|j:int|0<=j<end ==> (#[trigger] v[j]).is_none());
-    }
-}
-}
+include!("support/remaining.rs");
 macro_rules! checked_count {
     (fn outstanding<T>($b:ident:&[Option<T>])->usize {
         let mut $i:ident=0usize;

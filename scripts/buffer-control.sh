@@ -50,7 +50,7 @@ fi
 echo 'Rejected returning a buffer containing stale bytes'
 
 # Simulate granting the pool credit before a terminal recovery witness.
-cp crates/ritsu/proofs/{uring,readiness}.rs "$tmp/crates/ritsu/proofs/"
+cp crates/ritsu/proofs/{uring,readiness,submission,padded,alignment}.rs "$tmp/crates/ritsu/proofs/"
 model=crates/ritsu/proofs/pooled_recovery.rs
 sed 's/Err(retained)=>return Err(retained)/Err(retained)=>retained/' "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||

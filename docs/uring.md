@@ -501,3 +501,20 @@ scanning the owner leaves the five-scan interval. This can happen early
 for a terminal observation. Releasing a payload also needs a terminal
 arrival and service of its finite CQ prefix. If both drains and the data
 CQE disappear there is no unconditional termination guarantee.
+
+### Returning a disconnected pool loan
+
+[Loan recovery](../crates/ritsu/proofs/pooled_recovery.rs) carries the
+pool handle with the initialized Vec. Only an entered read can modify
+its visible prefix. Without a witness the modeled header permission
+retains the handle and modified bytes. Neither cache, waiters nor free
+credits change. A withdrawn or retired loan adds exactly one zeroed
+entry and publishes one credit or a waiter grant. The header allocation
+models the owner and does not describe the physical Flight layout.
+
+[Batch retirement](../crates/ritsu/proofs/drain_batch.rs) shares the
+production scan and the physical count specification used by the
+monitor. A missing drain leaves all slots untouched. A confirmed drain
+empties the prefix and counts exactly its previously occupied slots in
+one pass. Release callback effects, unwinding, stable addresses and
+the kernel's ordering of IO_DRAIN remain separate obligations.

@@ -1072,3 +1072,16 @@ Loom cases and the real worker race under strict Miri passed.
   padding and the unread suffix. Counts cannot include padding.
   The changes add no dependency. Performance acceptance still requires
   matched measurements and the kernel write remains a modeled effect.
+
+## 2026-12-26 — Retirement after disconnection
+
+- A isolates implicit endpoint cleanup from callback failures. Closed
+  queues no longer require a spare ticket in the service proof.
+- B checks owner removal and return of a packed cell. C preserves local
+  affinity across interfering worker cuts and bounds successful priority
+  steals before removal. Successful visits remain a service assumption.
+- D checks the complete disconnected loan through prefix update, frozen
+  ownership and cache publication. The shared retirement loop scans
+  once. Stable nextest passed 67, Ohm 53 and Miri 10 owner tests.
+  These are local results. The longer native runs cover earlier heads.
+  No throughput improvement is inferred from the scan count.

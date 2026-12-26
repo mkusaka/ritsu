@@ -9,6 +9,8 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
 recovery_steps!(rust_items);
 fence_steps!(rust_items);
+include!("../drain_steps.rs");
+retire_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
 count_steps!(rust_items);
@@ -347,18 +349,10 @@ fn reap_visible(
 }
 
 fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
-    if !confirmed {
-        return 0;
-    }
-    let retired = outstanding(prefix);
-    for slot in prefix {
-        if let Some(flight) = after_drain(slot, confirmed) {
-            // No result is inferred. Only the reaper, after disconnection,
-            // can retire unresolved payloads using a confirmed marker.
-            isolate(|| drop(ManuallyDrop::into_inner(flight.data)));
-        }
-    }
-    retired
+    // Only the disconnected reaper can dispose of a flight without a result.
+    retire_prefix(prefix, confirmed, |flight| {
+        isolate(|| drop(ManuallyDrop::into_inner(flight.data)));
+    })
 }
 
 // The original arm remains valid while issuing one redundant NOP.

@@ -181,3 +181,16 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-onl
     exit 1
 fi
 echo 'Rejected counting alignment padding in an I/O result'
+
+cp crates/ritsu/proofs/drain_batch.rs "$tmp/proofs/"
+mkdir -p "$tmp/proofs/support"
+cp crates/ritsu/proofs/support/remaining.rs "$tmp/proofs/support/"
+cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+sed 's/retired+=1/retired+=0/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function retire_prefix >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+   ! grep -Fq 'let mut retired=0usize' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected dropping an unresolved slot without recording its retirement'
