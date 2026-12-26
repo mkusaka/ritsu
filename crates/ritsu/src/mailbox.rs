@@ -1,9 +1,17 @@
 //! Experimental bounded MPSC. A mutex protects generic payload ownership.
 //! Only the underlying byte ticket primitive is lock-free.
-use crate::primitives::Event;
+use crate::primitives::DeferredEvent;
 use std::sync::{Arc, Mutex};
 pub use tickets::{RecvError, CAPACITY};
 use verus_memory::tickets;
+
+include!("mailbox_steps.rs");
+macro_rules! execute {
+    ($($item:item)*) => { $($item)* };
+}
+mailbox_steps!(execute);
+include!("mailbox_retry.rs");
+mailbox_retry!(execute);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TrySendError<T> {
@@ -18,9 +26,9 @@ struct Slots<T> {
 
 struct Inner<T> {
     slots: Mutex<Slots<T>>,
-    tx: tickets::Sender,
-    readable: Event,
-    writable: Event,
+    tickets: tickets::Word,
+    readable: DeferredEvent,
+    writable: DeferredEvent,
 }
 
 impl<T> Inner<T> {
@@ -31,10 +39,10 @@ impl<T> Inner<T> {
                 return false;
             }
             slots.closed = true;
-            self.tx.close();
+            self.tickets.close();
         }
-        self.writable.notify_all();
-        self.readable.notify_all();
+        self.writable.notify_guarded();
+        self.readable.notify_guarded();
         true
     }
 }
@@ -55,24 +63,22 @@ impl<T> Clone for Sender<T> {
 }
 pub struct Receiver<T> {
     inner: Arc<Inner<T>>,
-    rx: tickets::Receiver,
 }
 
 /// Creates a channel with seven slots and one exclusive receiver.
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = tickets::channel();
     let inner = Arc::new(Inner {
         slots: Mutex::new(Slots {
             values: std::array::from_fn(|_| None),
             closed: false,
         }),
-        tx,
-        readable: Event::new(),
-        writable: Event::new(),
+        tickets: tickets::Word::new(),
+        readable: DeferredEvent::default(),
+        writable: DeferredEvent::default(),
     });
     (
         Sender(Arc::new(Producers(inner.clone()))),
-        Receiver { inner, rx },
+        Receiver { inner },
     )
 }
 
@@ -84,18 +90,18 @@ impl<T> Sender<T> {
             if slots.closed {
                 return Err(TrySendError::Closed(value));
             }
-            let Some(id) = slots.values.iter().position(Option::is_none) else {
+            let Some(id) = vacancy(&slots.values) else {
                 return Err(TrySendError::Full(value));
             };
             // Each occupied slot has one live ticket. Neither close nor
             // receive can intervene between ticket commit and assignment.
             inner
-                .tx
-                .try_send(id as u8)
+                .tickets
+                .try_send(id)
                 .expect("free slot implies ticket capacity");
-            slots.values[id] = Some(value);
+            install(&mut slots.values, id, value);
         }
-        inner.readable.notify_all();
+        inner.readable.notify_guarded();
         Ok(())
     }
 
@@ -103,10 +109,9 @@ impl<T> Sender<T> {
     pub async fn send(&self, mut value: T) -> Result<(), T> {
         let mut listener = None;
         loop {
-            value = match self.try_send(value) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Closed(v)) => return Err(v),
-                Err(TrySendError::Full(v)) => v,
+            value = match resolve_send(self.try_send(value)) {
+                Ok(done) => return done,
+                Err(v) => v,
             };
             if let Some(wait) = listener.take() {
                 wait.await;
@@ -124,26 +129,15 @@ impl<T> Receiver<T> {
     }
 
     pub fn try_recv(&mut self) -> Result<T, RecvError> {
-        let value = {
-            let mut slots = self.inner.slots.lock().unwrap();
-            let id = self.rx.try_recv()?;
-            slots.values[id as usize]
-                .take()
-                .expect("live ticket owns a slot")
-        };
-        // Cancellation of a notified sender cannot strand a free slot.
-        self.inner.writable.notify_all();
-        Ok(value)
+        self.inner.try_recv()
     }
 
     /// Returns None only after closure and draining.
     pub async fn recv(&mut self) -> Option<T> {
         let mut listener = None;
         loop {
-            match self.try_recv() {
-                Ok(v) => return Some(v),
-                Err(RecvError::Closed) => return None,
-                Err(RecvError::Empty) => {}
+            if let Some(done) = resolve_receive(self.inner.try_recv()) {
+                return done;
             }
             if let Some(wait) = listener.take() {
                 wait.await;
@@ -153,11 +147,23 @@ impl<T> Receiver<T> {
         }
     }
 }
+impl<T> Inner<T> {
+    fn try_recv(&self) -> Result<T, RecvError> {
+        let value = {
+            let mut slots = self.slots.lock().unwrap();
+            let id = self.tickets.try_recv()?;
+            reclaim(&mut slots.values, id)
+        };
+        // Cancellation of a notified sender cannot strand a free slot.
+        self.writable.notify_guarded();
+        Ok(value)
+    }
+}
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         self.close();
         // Run user destructors outside the mutex even if senders survive.
-        let discarded = std::mem::take(&mut self.inner.slots.lock().unwrap().values);
+        let discarded = retire(&mut self.inner.slots.lock().unwrap().values);
         drop(discarded);
     }
 }

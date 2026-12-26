@@ -109,3 +109,72 @@ fn concurrent_producers_preserve_order_and_last_drop_closes() {
         });
     });
 }
+
+struct Panic;
+impl Wake for Panic {
+    fn wake(self: Arc<Self>) {
+        panic!("mailbox observer");
+    }
+}
+
+#[test]
+fn committed_receive_survives_a_panicking_sender_wake() {
+    let (tx, mut rx) = channel();
+    for i in 0..CAPACITY {
+        tx.try_send(i).unwrap();
+    }
+    let waker = Waker::from(Arc::new(Panic));
+    let mut blocked = std::pin::pin!(tx.send(CAPACITY));
+    assert!(blocked
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    assert_eq!(rx.try_recv(), Ok(0));
+    assert!(blocked
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_ready());
+    assert!(rx.close());
+    for i in 1..=CAPACITY {
+        assert_eq!(rx.try_recv(), Ok(i));
+    }
+}
+
+#[test]
+fn receiver_drop_reclaims_every_slot_despite_a_panicking_sender_wake() {
+    let (tx, rx) = channel();
+    let value = Arc::new(());
+    for _ in 0..CAPACITY {
+        tx.try_send(value.clone()).unwrap();
+    }
+    let waker = Waker::from(Arc::new(Panic));
+    let mut blocked = std::pin::pin!(tx.send(value.clone()));
+    assert!(blocked
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(rx);
+    assert_eq!(Arc::strong_count(&value), 2);
+    let returned = LocalExecutor::new().run_until(blocked).unwrap_err();
+    assert!(Arc::ptr_eq(&returned, &value));
+}
+
+#[test]
+fn receiver_wake_cannot_mask_commit_or_last_close() {
+    let (tx, mut rx) = channel();
+    let waker = Waker::from(Arc::new(Panic));
+    let mut cx = Context::from_waker(&waker);
+    {
+        let mut recv = std::pin::pin!(rx.recv());
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+        tx.try_send(41).unwrap();
+        assert_eq!(
+            recv.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Some(41))
+        );
+    }
+    let mut recv = std::pin::pin!(rx.recv());
+    assert!(recv.as_mut().poll(&mut cx).is_pending());
+    drop(tx);
+    assert_eq!(recv.as_mut().poll(&mut cx), std::task::Poll::Ready(None));
+}

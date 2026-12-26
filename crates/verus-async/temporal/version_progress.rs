@@ -190,4 +190,5 @@ fn cancel<W>(h:&mut Head<W>,t:&mut Tail<W>,id:u128,seen:u64)->(out:(Option<W>,u6
     (cancel_event(h,t,id),seen)
 }
 }
+include!("mailbox_progress.rs");
 }
