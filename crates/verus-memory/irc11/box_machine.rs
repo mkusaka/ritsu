@@ -1,6 +1,7 @@
 // One tracked snapshot holds both weak-atomic permissions and the
 // complete cell ledger. Each cut must preserve both message invariants.
 include!("box_take.rs");
+include!("../proofs/support/box_room.rs");
 verus! {
 tracked struct History<V> {
     tracked p:AtomicPointsTo<V>,
@@ -68,6 +69,7 @@ spec fn live<T>(m:&Machine<T>)->bool {
 // predecessor on success. A repeated mask seal changes no phases.
 spec fn follows<T>(s:Machine<T>,t:Machine<T>,k:Option<u8>)->bool {
     &&& live(&t)
+    &&& capacity(&s) ==> capacity(&t)
     &&& s.b.layout==t.b.layout
     &&& s.bits>=128 ==> t.bits>=128
     &&& s.word[7]>=8 ==> t.word[7]>=8
@@ -87,7 +89,7 @@ proof fn initialize<T>(layout:Layout,tracked mask:AtomicPointsTo<u8>,tracked fif
     m:nat,q:nat,mv:ThreadView,qv:ThreadView)->(tracked s:Machine<T>)
     requires ranked(layout),layout.mask==mask.loc(),layout.fifo==fifo.loc(),
         mask.hist().is_singleton(m,(127,mv)),fifo.hist().is_singleton(q,(0,qv)),
-    ensures live(&s),s.bits==127,s.word==[0u8,0,0,0,0,0,0,0],s.b.layout==layout,
+    ensures live(&s),capacity(&s),s.bits==127,s.word==[0u8,0,0,0,0,0,0,0],s.b.layout==layout,
         s.mask.p==mask,s.fifo.p==fifo,s.b.cells.dom().is_empty(),
 {
     let tracked b=create_board::<T>(layout);
@@ -103,7 +105,11 @@ proof fn initialize<T>(layout:Layout,tracked mask:AtomicPointsTo<u8>,tracked fif
     assert(image(0,false));
     assert(archive(&ready,false));
     assert(open_mask(&free));
-    Machine{mask:free,fifo:ready,b,bits:127,word:[0u8,0,0,0,0,0,0,0]}
+    let tracked s=Machine{mask:free,fifo:ready,b,bits:127,word:[0u8,0,0,0,0,0,0,0]};
+    first_room(&s);
+    assert forall|k:u8|k<7 && s.b.ledger.auth@[k]!=Phase::Published implies
+        #[trigger] room(&s.fifo,since(&s,k)) by {assert(!s.b.cells.dom().contains(k));}
+    s
 }
 
 proof fn preserve_public<T>(a:&Board<T>,b:&Board<T>,id:u8,v:ThreadView)
@@ -149,6 +155,11 @@ fn reserve_slot<T>(a:&PAtomicWeakU8,bits:u8,Tracked(s):Tracked<&mut Machine<T>>,
             extend_open(&old(s).mask,&s.mask,s.bits);
             preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
             let low=s.bits; assert(low&127u8==low) by(bit_vector) requires low<128u8;
+            assert(corresponds(&old(s).b,id));
+            assert(corresponds(&s.b,id));
+            assert(since(old(s),id)==since(s,id));
+            if let Some(v)=since(s,id) {ThreadView::contains_refl(v);}
+            preserve_room(old(s),s,id);
         }
     }
     result
@@ -172,6 +183,12 @@ proof fn place_slot<T>(tracked s:&mut Machine<T>,id:u8,tracked r:Reservation,tra
     t.agree(&s.b.ledger.auth);
     preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
     preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
+    assert(corresponds(&old(s).b,id));
+    if old(s).b.cells.dom().contains(id) {
+        ThreadView::contains_trans(put.start,r.event.end,old(s).b.cells[id].last.end);
+        transfer_seen(put,old(s).b.cells[id].last.end);
+    }
+    preserve_room(old(s),s,id);
     t
 }
 }

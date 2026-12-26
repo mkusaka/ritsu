@@ -870,8 +870,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=vacant
-    for child in poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=retry
+    for child in vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -879,7 +879,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_vacant.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_retry.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -1204,8 +1204,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i '/s.mask.last=s.mask.last+1;/d' "$tmp/irc11/box_machine.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_machine.rs" --verify-root --verify-function reserve_slot >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-       ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend_open(&old(s).mask,&s.mask,s.bits)' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -1216,8 +1216,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i '/s.fifo.last=s.fifo.last+1;/d' "$tmp/irc11/box_dispatch.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_dispatch.rs" --verify-root --verify-function receive_slot >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-       ! grep -Eq 'live\(final\(s\)\)|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'remember(&old(s).fifo,&s.fifo,old(s).word,s.word)' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -1228,8 +1228,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i '/s.bits=s.bits|(1u8<<id);/d' "$tmp/irc11/box_cycle.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_cycle.rs" --verify-root --verify-function release_slot >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-       ! grep -Eq 'live\(final\(s\)\)|final\(s\).bits|follows\(\*old\(s\),\*final\(s\)' "$tmp/log"; then
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend_open(&old(s).mask,&s.mask,s.bits)' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
@@ -1318,4 +1318,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: rejecting stale full images requires the reservation view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/if before\[7\]>=8 {return Err/if before[7]>=6 {return Err/' "$tmp/irc11/box_vacant.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_vacant.rs" --verify-root --verify-function submit_once >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'if before[7]>=6' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: six tickets cannot cause private rejection.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let miss:Result<(),u64>=Err(actual);/let miss:Result<(),u64>=Err(current);/' "$tmp/irc11/box_retry.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retry.rs" --verify-root --verify-function refreshed >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(reply.is_none() && current!=a.expected)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the failed CAS must refresh from the actual reply.'
 fi

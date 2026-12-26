@@ -2,6 +2,10 @@
 // bytes carry no rights even when they originated in an older cycle.
 include!("box_fifo.rs");
 verus! {
+spec fn won_claim(c:Rmw<u64>,v:ThreadView,p:AtomicPointsTo<u64>,last:nat)->bool {
+    c.end==v && c.after==p && c.op.load_timestamp==last
+}
+
 fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(p):Tracked<&mut AtomicPointsTo<u64>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(bits):Ghost<u8>,Ghost(head):Ghost<u64>)
@@ -22,7 +26,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
                 &&& closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id))
                 &&& peer ==> packed::movable(before,oldest,id)
                 &&& match final(b).edges[id] {
-                    Edge::Taking(c)=>c.end==final(vs)@ && c.after==*final(p),
+                    Edge::Taking(c)=>won_claim(c,final(vs)@,*final(p),last),
                     _=>false,
                 }
             },

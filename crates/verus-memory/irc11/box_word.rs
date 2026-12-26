@@ -74,7 +74,7 @@ fn restore<T>(a:&PAtomicWeakU8,id:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tracke
         ready(final(b)),final(b).layout==old(b).layout,isolated(old(b),final(b),id),
         closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id)),
         packed::repr((current|(1u8<<id))&127,word,final(b).ledger.auth@),
-        final(b).ledger.auth@[id]==Phase::Free,
+        final(b).ledger.auth@[id]==Phase::Free,final(b).cells==old(b).cells,
         out@==d.payload,allocated(d.take.previous,&out@),final(vs)@.contains(d.initialized),
 {
     proof {d.lease.agree(&b.ledger.auth);}

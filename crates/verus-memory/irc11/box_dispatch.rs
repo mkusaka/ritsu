@@ -36,6 +36,7 @@ fn send<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(s):Tracked<&
             packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
             remember(&old(s).fifo,&s.fifo,old(s).word,s.word);
             preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
+            preserve_room(old(s),s,id);
         }
     }
     result
@@ -79,6 +80,7 @@ fn receive_slot<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,
             packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
             remember(&old(s).fifo,&s.fifo,old(s).word,s.word);
             preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
+            preserve_room(old(s),s,id);
         }
     }
     result

@@ -1705,3 +1705,25 @@ word whenever any tracked slot is absent. The claim RMW creates
 a lower bound on observable timestamps, and later views carry the
 bound across unrelated history updates. Removing the historical
 condition permits a stale full observation and fails verification.
+
+### B121. Vacancy survives all machine operations
+
+The [shared vacancy lemmas](../crates/verus-memory/proofs/support/box_room.rs)
+now cover every unpublished slot. A successful ticket removal resets
+that slot's observation bound. Pointer exchanges, aborts, mask returns,
+new reservations and unrelated FIFO updates preserve it. The machine
+starts with capacity and every client preserves it. A submitter with
+a private placement lease can therefore run the Acquire load and CAS
+without an independent no-full assumption. Only observing a closed
+FIFO returns the private lease for rollback. A CAS loss returns it
+for retry. Turning six observed tickets into rejection fails verification.
+
+### B122. Submission after a failed FIFO CAS
+
+The [retry client](../crates/verus-memory/irc11/box_retry.rs)
+validates the actual failure value against the same history archive.
+The shared retry branch carries it into the next iteration. The
+producer keeps its private lease, observes the placement and still
+cannot see an open full FIFO. Substituting the expected word for the
+returned one fails. The actual failed observation uses the iRC11
+relation directly because of the pinned wrapper limitation in B107.

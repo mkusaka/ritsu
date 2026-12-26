@@ -19,9 +19,12 @@ proof fn detach_slot<T>(tracked s:&mut Machine<T>,id:u8,tracked token:Lease,take
         detached(&final(s).b,id,&d),d.take==take,d.payload==old(s).b.cells[id].value.unwrap().payload,
         closing_action(old(s).b.ledger.auth@,final(s).b.ledger.auth@,Some(id)),
 {
+    if let Some(v)=since(s,id) {transfer_seen(take,v);}
     let tracked d=extract(&mut s.b,id,token,take,s.bits&127,s.word);
     preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
     preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
+    assert(corresponds(&s.b,id));
+    preserve_room(old(s),s,id);
     d
 }
 
@@ -46,6 +49,10 @@ fn release_slot<T>(a:&PAtomicWeakU8,id:u8,Tracked(s):Tracked<&mut Machine<T>>,
         s.bits=s.bits|(1u8<<id);
         if s.bits<128 {extend_open(&old(s).mask,&s.mask,s.bits);}
         preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
+        assert(corresponds(&old(s).b,id));
+        assert(corresponds(&s.b,id));
+        ThreadView::contains_refl(d.take.end);
+        preserve_room(old(s),s,id);
     }
     result
 }

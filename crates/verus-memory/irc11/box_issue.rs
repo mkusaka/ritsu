@@ -20,7 +20,7 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tr
                 &&& covered(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& reserved(final(b),id,&r@) && r@.event.end==final(vs)@
                 &&& packed::repr(left,word,final(b).ledger.auth@)
-                &&& isolated(old(b),final(b),id)
+                &&& isolated(old(b),final(b),id) && old(b).ledger.auth@[id]==Phase::Free
             },
             Err(actual)=>actual!=bits && *final(p)==*old(p) && *final(b)==*old(b),
         },

@@ -58,10 +58,14 @@ fn abort_slot<T>(word:[u8;8],id:u8,local:bool,Tracked(s):Tracked<&mut Machine<T>
         final(s).b.edges[id]==Edge::Aborting,held(&final(s).b.ledger,&out@,id,Phase::Claimed),
         closing_action(old(s).b.ledger.auth@,final(s).b.ledger.auth@,Some(id)),
 {
+    proof {t.agree(&s.b.ledger.auth);}
     let token=reject::<T>(word,id,local,Tracked(&mut s.b),Tracked(t),Ghost(s.bits&127));
     proof {
         preserve_public(&old(s).b,&s.b,id,msg(&s.fifo));
         preserve_free(&old(s).b,&s.b,id,msg(&s.mask));
+        assert(corresponds(&old(s).b,id));
+        ThreadView::contains_refl(s.b.cells[id].last.end);
+        preserve_room(old(s),s,id);
     }
     token
 }

@@ -36,6 +36,7 @@ fn seal_mask<T>(a:&PAtomicWeakU8,seal:u8,Tracked(s):Tracked<&mut Machine<T>>,Tra
         s.mask.last=s.mask.last+1;
         s.bits=prev|128u8;
         assert(prev|128u8>=128u8 && ((prev|128u8)&127u8)==prev&127u8) by(bit_vector);
+        preserve_room(old(s),s,7);
     }
 }
 }
@@ -70,6 +71,7 @@ fn seal_tickets<T>(a:&PAtomicWeakU64,before:[u8;8],Tracked(s):Tracked<&mut Machi
         prior_cuts(c);
         packed::shape(s.bits&127,s.word,s.b.ledger.auth@);
         remember(&old(s).fifo,&s.fifo,before,s.word);
+        preserve_room(old(s),s,7);
     }
     Ok(())
 }
