@@ -12,6 +12,13 @@ use std::{
     thread,
 };
 mod owner;
+include!("report_steps.rs");
+macro_rules! report_item {
+    ($item:item) => {
+        $item
+    };
+}
+report_steps!(report_item);
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
 use crate::uring_state::Gate;
@@ -208,7 +215,14 @@ impl Handle {
 /// Inspect a failed batch even after the worker exits. The monitor never
 /// retains the ring, a request, or a descriptor.
 #[derive(Clone, Default)]
-pub struct Recovery(Arc<std::sync::Mutex<Option<RecoveryStatus>>>);
+pub struct Recovery(Arc<Report>);
+
+#[derive(Default)]
+struct Report {
+    status: std::sync::Mutex<Option<RecoveryStatus>>,
+    // Successful drivers need no event allocation.
+    retired: std::sync::OnceLock<crate::primitives::Event>,
+}
 
 /// Last observed recovery boundary. Counts describe only the frozen
 /// batch. Completed storage may still be held by the caller.
@@ -225,7 +239,37 @@ impl Recovery {
     /// None until recovery starts. A zero unresolved count means the
     /// driver has no outstanding payloads in the failed batch.
     pub fn snapshot(&self) -> Option<RecoveryStatus> {
-        *self.0.lock().unwrap()
+        *self.0.status.lock().unwrap()
+    }
+
+    /// Wait for retirement of an already observed failed batch. Returns
+    /// None if recovery has not started. A missing completion without a
+    /// safe drain may wait forever. Dropping this wait leaves recovery intact.
+    pub async fn wait_for_retirement(&self) -> Option<RecoveryStatus> {
+        let current = self.snapshot()?;
+        if current.unresolved == 0 {
+            return Some(current);
+        }
+        let event = self.0.retired.get_or_init(crate::primitives::Event::new);
+        // Enroll before checking again. The terminal writer publishes
+        // status before looking up the lazily created event.
+        let listener = event.listen();
+        let checked = self.snapshot()?;
+        if let Some(wait) = pending_report(checked.unresolved, listener) {
+            wait.await;
+            self.snapshot()
+        } else {
+            Some(checked)
+        }
+    }
+
+    fn report(&self, status: RecoveryStatus) {
+        *self.0.status.lock().unwrap() = Some(status);
+        if status.unresolved == 0 {
+            if let Some(event) = self.0.retired.get() {
+                event.notify_guarded();
+            }
+        }
     }
 }
 
@@ -384,6 +428,51 @@ mod tests {
         assert_eq!(
             handle.read_at(file(), vec![4], 0).err().unwrap().buffer,
             [4]
+        );
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use std::task::Waker;
+    #[test]
+    fn retirement_waits_do_not_keep_abandoned_listeners() {
+        let monitor = Recovery::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(std::pin::pin!(monitor.wait_for_retirement())
+            .poll(&mut cx)
+            .is_ready());
+        assert!(monitor.0.retired.get().is_none());
+        let initial = RecoveryStatus {
+            batch: 2,
+            consumed: 2,
+            unresolved: 2,
+            deferred: true,
+            drain_armed: false,
+        };
+        monitor.report(initial);
+        let mut wait = std::pin::pin!(monitor.wait_for_retirement());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut abandoned = std::pin::pin!(monitor.wait_for_retirement());
+            assert!(abandoned.as_mut().poll(&mut cx).is_pending());
+        }
+        monitor.report(RecoveryStatus {
+            unresolved: 1,
+            ..initial
+        });
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let done = RecoveryStatus {
+            unresolved: 0,
+            drain_armed: true,
+            ..initial
+        };
+        monitor.report(done);
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Some(done)));
+        assert_eq!(
+            std::pin::pin!(monitor.wait_for_retirement()).poll(&mut cx),
+            Poll::Ready(Some(done))
         );
     }
 }

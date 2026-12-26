@@ -776,3 +776,22 @@ proving eventual reaper service remain open.
 - D. Buffer return and actual wait-queue poll now refine FIFO service.
   A missing pop fails the selected waiter's postcondition. Stable and
   Ohm passed locally, along with 96 runtime Loom cases.
+
+### Disconnection, admission and endpoint service
+
+- A. Physical pending tickets and live retries now contribute to the
+  service rank. The graceful-close then discard case also checks payload
+  conservation. The ticket and delivery proofs passed with 47 and 59
+  verified items. The temporal permit check passed with 70.
+- B. Retain and queue ordering choices are shared with the linear and
+  iRC11 checks. These do not prove the allocator or the Rust memory model.
+- C. Closed admission preserves the cursor across drain retries.
+  At capacity 4096 the local single-CPU median fell from 2511 to 225 µs
+  for the atomic pool. See [before](../perf/drain-before.csv) and
+  [after](../perf/drain-after.csv). Shutdown overlap and unstarted
+  cancellation are included in the SC checks.
+- D. [Native interruption tests](https://github.com/mkusaka/ritsu/actions/runs/51976811652/job/160703955377)
+  passed on 2782c3b8, including missing completion without replay.
+  The later asynchronous recovery monitor passed 13 ring Loom tests,
+  strict Miri on listener disposal and the Verus registration checks.
+  The monitor supplies no additional kernel guarantees.

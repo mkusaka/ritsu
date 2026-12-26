@@ -123,3 +123,12 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected a cursor result larger than its owned buffer'
+
+sed 's/unresolved==0/unresolved==1/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
+if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out==if $n==0' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping an unresolved retirement wait'

@@ -162,7 +162,7 @@ fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
 impl Recovery {
     fn record(&self, batch: &[Option<Flight>], consumed: usize, deferred: bool, drain_armed: bool) {
         let unresolved = batch.iter().flatten().count();
-        *self.0.lock().unwrap() = Some(RecoveryStatus {
+        self.report(RecoveryStatus {
             batch: batch.len(),
             consumed,
             unresolved,
@@ -787,10 +787,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn native_mixed_loss_recovers_full_batch_after_observer_disconnect() -> io::Result<()> {
-        use std::{
-            os::unix::fs::FileExt,
-            time::{Duration, Instant},
-        };
+        use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
             Err(e)
@@ -844,21 +841,15 @@ mod tests {
                 assert_eq!(result?.result?, 512);
             }
         }
-        let start = Instant::now();
-        loop {
-            let state = monitor.snapshot().unwrap();
-            assert_eq!((state.batch, state.consumed), (8, 8));
-            assert!(state.deferred && state.unresolved <= 3);
-            if state.unresolved == 0 {
-                assert!(state.drain_armed);
-                break;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "stalled reaper: {state:?}"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
+        let state = ex
+            .run_until(crate::io::timeout(
+                Duration::from_secs(5),
+                monitor.wait_for_retirement(),
+            ))
+            .expect("stalled reaper")
+            .unwrap();
+        assert_eq!((state.batch, state.consumed, state.unresolved), (8, 8, 0));
+        assert!(state.deferred && state.drain_armed);
         assert_eq!(pool.available(), 8);
         assert_eq!(handle.permits.available_permits(), 8);
         let mut data = [0; 4096];

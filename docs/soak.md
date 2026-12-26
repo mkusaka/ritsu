@@ -153,3 +153,14 @@ The native workflow now defaults to atomic stealing. A manual run can
 select ticket stealing to reproduce the earlier workload. The report
 rejects a different scheduler, duplicate scheduler records and a blocking
 fallback. A successful run applies only to its checked-out revision.
+
+### Second ticket-stealing baseline
+
+[Native run on 139c1e68](https://github.com/mkusaka/ritsu/actions/runs/51963464608/job/160661783017)
+passed the report validator at 7,200,002 ms. Across 2,199,716 rounds,
+35,195,456 jobs included 17,597,728 aborts. The run recorded 52,793,184
+file operations including 17,390,127 cancellations. Descriptors began
+and ended at seven, with a sampled peak of eight. RSS rose from 2,564
+to 2,976 KiB. The 8,557 post-warmup samples gave a fitted slope of
++6.60 KiB/hour. The endpoint includes teardown and can exceed the
+periodic peak. This run predates the asynchronous recovery monitor.

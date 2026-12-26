@@ -273,3 +273,19 @@ The strict missing-CQE fixture injects interruption both before entering
 and after real submission. It checks that the original write is never
 replayed and the allocation stays unavailable until the successful
 marker CQE. Repeated permanent failures can still retain the owner.
+
+### Observing a failed batch
+
+After disconnection, use `Recovery::wait_for_retirement` to await a
+terminal snapshot. Before the first report this returns `None`. A
+timeout abandons only the listener. It cannot authorize reuse, reset
+the ring or force completion. Bound the wait when the kernel may
+withhold both a completion and a usable drain.
+
+The monitor publishes status before notifying listeners outside the
+status lock. Registration precedes the second read. The shared
+[decision](../crates/ritsu/src/report_steps.rs) and
+[listener cuts](../crates/ritsu/proofs/retirement_wait.rs) cover the
+terminal write racing enrollment, recheck and first poll. Loom detects
+a missing recheck. Mutex ordering, OnceLock, actual callback delivery
+and executor service remain assumptions.

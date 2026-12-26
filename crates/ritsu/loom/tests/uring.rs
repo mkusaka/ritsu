@@ -229,3 +229,50 @@ fn retrying_the_same_marker_cannot_retire_before_consumption() {
         }
     });
 }
+
+// Model the lazy event and listener list as separate linearization
+// points. Waiting after a terminal report must already have a wake.
+include!("../../src/report_steps.rs");
+report_steps!(items);
+fn retirement_monitor(recheck: bool) {
+    use loom::sync::Mutex;
+    loom::model(move || {
+        let status = Arc::new(Mutex::new(1usize));
+        let event = Arc::new(Mutex::new(None::<Arc<Mutex<Option<bool>>>>));
+        let report = status.clone();
+        let watcher = event.clone();
+        let owner = thread::spawn(move || {
+            *report.lock().unwrap() = 0;
+            if let Some(queue) = watcher.lock().unwrap().as_ref() {
+                let mut list = queue.lock().unwrap();
+                if list.is_some() {
+                    *list = Some(true);
+                }
+            }
+        });
+        let pending = *status.lock().unwrap() != 0;
+        if pending {
+            let queue = Arc::new(Mutex::new(None));
+            *event.lock().unwrap() = Some(queue.clone());
+            *queue.lock().unwrap() = Some(false);
+            let wait = !recheck || pending_report(*status.lock().unwrap(), ()).is_some();
+            owner.join().unwrap();
+            assert!(
+                !wait || *queue.lock().unwrap() == Some(true),
+                "lost retirement"
+            );
+        } else {
+            owner.join().unwrap();
+        }
+    })
+}
+
+#[test]
+fn lazy_registration_observes_terminal_report() {
+    retirement_monitor(true)
+}
+#[test]
+#[should_panic(expected = "lost retirement")]
+fn unchecked_registration_can_miss_terminal_report() {
+    retirement_monitor(false)
+}
