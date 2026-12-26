@@ -869,7 +869,10 @@ Neither requires Clone on the payload.
 Send commits synchronously under one mutex and returns the number of
 receivers at commit. A closed channel or one with no current receivers
 returns the original value. A publisher can create new receivers after
-temporary disconnection. Explicit close, the last publisher dropping or
+temporary disconnection. On a watch channel, `send_replace` and
+`send_modify` also store a value without receivers. send_modify edits a
+clone outside the lock and publishes it only if the revision is unchanged,
+otherwise it repeats on the newer value. Explicit close, the last publisher dropping or
 the last representable revision seals publication. Receivers drain
 available data before closure. Dropping a pending receive leaves the
 cursor intact. Public APIs are also reexported from `sync`.

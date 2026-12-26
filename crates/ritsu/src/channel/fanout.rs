@@ -110,6 +110,34 @@ impl<T> Publisher<T> {
         Ok(count)
     }
 
+    // Watch only. Replace the current value even without receivers. With an
+    // expected revision, leave a newer value alone and return None.
+    fn replace(&self, value: T, expected: Option<u64>) -> Result<Option<Arc<T>>, SendError<T>> {
+        let mut state = self.0.state.lock().unwrap();
+        let (next, closed, ok) = advance(state.revision, state.closed);
+        if !ok {
+            return Err(SendError(value));
+        }
+        if expected.is_some_and(|seen| seen != state.revision) {
+            drop(state);
+            drop(value);
+            return Ok(None);
+        }
+        // Watch does not count readers per value.
+        let old = append(&mut state.history, self.0.limit, (Arc::new(value), 0));
+        state.revision = next;
+        state.closed = closed;
+        drop(state);
+        self.0.changed.notify_guarded();
+        Ok(old.map(|(value, _)| value))
+    }
+
+    fn snapshot(&self) -> (Arc<T>, u64, bool) {
+        let state = self.0.state.lock().unwrap();
+        let value = state.history.back().unwrap().0.clone();
+        (value, state.revision, state.closed)
+    }
+
     fn subscribe(&self) -> Cursor<T> {
         let shared = self.0.clone();
         let mut state = shared.state.lock().unwrap();
@@ -342,8 +370,11 @@ pub mod broadcast {
 /// });
 /// ```
 ///
-/// [`Sender::send`](watch::Sender::send) rejects the value when there are no
-/// receivers, so a later subscriber still sees the previous one.
+/// As in Tokio, [`send`](watch::Sender::send) rejects the value and keeps the
+/// current one when there are no receivers. Use
+/// [`send_replace`](watch::Sender::send_replace) or
+/// [`send_modify`](watch::Sender::send_modify) to update the value regardless, so
+/// that later subscribers see it.
 pub mod watch {
     use super::*;
     endpoints!();
@@ -352,6 +383,44 @@ pub mod watch {
     pub fn channel<T>(initial: T) -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = pair(1, Some(initial));
         (Sender(tx), Receiver(rx))
+    }
+    impl<T> Sender<T> {
+        /// Read the current value.
+        pub fn latest(&self) -> Arc<T> {
+            self.0.snapshot().0
+        }
+        /// Replace the current value and return the previous one, even without
+        /// receivers. Fails with the value only when the channel is closed.
+        pub fn send_replace(&self, value: T) -> Result<Arc<T>, SendError<T>> {
+            self.0
+                .replace(value, None)
+                .map(|old| old.expect("a watch always holds a value"))
+        }
+        /// Change a copy of the current value and publish it, even without
+        /// receivers. Returns false if the channel is closed.
+        ///
+        /// No lock is held while `modify` runs, so it may use this channel. If
+        /// another update is published meanwhile, the result is discarded and
+        /// `modify` runs again on the newer value. No update is lost.
+        pub fn send_modify(&self, mut modify: impl FnMut(&mut T)) -> bool
+        where
+            T: Clone,
+        {
+            loop {
+                let (current, revision, closed) = self.0.snapshot();
+                if closed {
+                    return false;
+                }
+                let mut value = T::clone(&current);
+                drop(current);
+                modify(&mut value);
+                match self.0.replace(value, Some(revision)) {
+                    Ok(Some(_)) => return true,
+                    Ok(None) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
     }
     impl<T> Receiver<T> {
         /// Read the current value without marking it as seen.

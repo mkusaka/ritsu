@@ -231,3 +231,54 @@ fn receiver_boundaries_match_the_live_cursor_set_after_mixed_operations() {
         }
     }
 }
+
+#[test]
+fn watch_updates_without_receivers_reach_later_subscribers() {
+    let (tx, rx) = watch::channel(1);
+    drop(rx);
+    // send reports that nobody listens and keeps the current value.
+    assert_eq!(tx.send(2).unwrap_err().0, 2);
+    assert_eq!(*tx.latest(), 1);
+    assert_eq!(*tx.send_replace(3).unwrap(), 1);
+    assert_eq!(*tx.subscribe().latest(), 3);
+    assert!(tx.send_modify(|value| *value += 1));
+    let mut late = tx.subscribe();
+    assert_eq!(*late.latest(), 4);
+    assert!(tx.send_modify(|value| *value += 1));
+    let driver = LocalExecutor::new();
+    assert_eq!(*driver.run_until(late.changed()).unwrap(), 5);
+    assert!(tx.close());
+    assert_eq!(tx.send_replace(6).unwrap_err().0, 6);
+    assert!(!tx.send_modify(|_| panic!("closed channels are not modified")));
+    assert_eq!(*tx.latest(), 5);
+}
+
+#[test]
+fn watch_modification_runs_unlocked_and_retries_after_a_conflict() {
+    let (tx, _rx) = watch::channel(vec![0]);
+    let mut runs = 0;
+    assert!(tx.send_modify(|value| {
+        runs += 1;
+        if runs == 1 {
+            // A conflicting update from inside must not deadlock or be lost.
+            tx.send_replace(vec![7]).unwrap();
+        }
+        value.push(1);
+    }));
+    assert_eq!(runs, 2);
+    assert_eq!(*tx.latest(), [7, 1]);
+
+    let (tx, rx) = watch::channel(0u32);
+    drop(rx);
+    let count = if cfg!(miri) { 5 } else { 500 };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..count {
+                    assert!(tx.send_modify(|value| *value += 1));
+                }
+            });
+        }
+    });
+    assert_eq!(*tx.latest(), 4 * count);
+}
