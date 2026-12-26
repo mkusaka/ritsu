@@ -25,7 +25,9 @@ scan_steps!(report_item);
 include!("exit_steps.rs");
 exit_steps!(report_item);
 self_wait_steps!(report_item);
+mod budget;
 mod owner;
+pub use budget::RingBudget;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
 use crate::uring_state::Gate;
@@ -238,6 +240,8 @@ struct Report {
 
 #[derive(Default)]
 struct Progress {
+    charge: Option<Box<budget::Charge>>,
+    exited: bool,
     details: Option<RecoveryDetails>,
     drainer: Option<thread::ThreadId>,
 }
@@ -261,6 +265,16 @@ impl Drop for ExitGuard {
                 .exit
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            if !thread::panicking() {
+                let mut progress = self
+                    .recovery
+                    .0
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                progress.exited = true;
+                progress.settle();
+            }
             let OwnerState { result, waiters } = &mut *state;
             exit_signal(result, waiters, self.result)
         };
@@ -397,6 +411,7 @@ impl Recovery {
             }
             (entry.scans, entry.backup_queued) = next_scan(entry.scans, entry.backup_queued, scan);
             entry.status = status;
+            slot.settle();
         }
         if status.unresolved == 0 {
             if let Some(event) = self.0.retired.get() {
@@ -518,7 +533,7 @@ impl Driver {
     /// A missing terminal witness can leave the wait pending indefinitely.
     /// Polls on the owner or on its unresolved reaper return WouldBlock.
     pub async fn drain(&self) -> io::Result<()> {
-        crate::files::guarded_drain(
+        crate::blocking::guarded_drain(
             || {
                 let me = thread::current().id();
                 let owner = self.worker.as_ref().is_some_and(|w| w.thread().id() == me);

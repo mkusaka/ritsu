@@ -2,8 +2,11 @@
 use crate::channel::{bounded, Sender, TrySendError};
 use crate::oneshot::{channel, Receiver};
 use std::{
+    future::Future,
     io,
     panic::{catch_unwind, AssertUnwindSafe},
+    sync::Arc,
+    task::Poll,
     thread,
 };
 include!("blocking_steps.rs");
@@ -24,10 +27,88 @@ fn dispose(value: impl Sized) {
     }
 }
 
+// Check every poll. A waiter can migrate after subscribing, including
+// into a callback on the very thread whose exit it awaits.
+pub(crate) async fn guarded_drain(
+    blocked: impl Fn() -> bool,
+    wait: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    let mut wait = std::pin::pin!(wait);
+    std::future::poll_fn(|cx| {
+        if blocked() {
+            Poll::Ready(Err(io::ErrorKind::WouldBlock.into()))
+        } else {
+            wait.as_mut().poll(cx)
+        }
+    })
+    .await
+}
+
+include!("worker_error_steps.rs");
+use std::sync::atomic::{AtomicBool, Ordering};
+macro_rules! worker_items { ($($item:item)*) => { $($item)* }; }
+worker_error_steps!(worker_items);
+
+pub(crate) struct BlockingGroup {
+    remaining: crate::sync::InlineLatch,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct WorkerExit(Arc<BlockingGroup>);
+
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        depart(&self.0.failed, thread::panicking(), || {
+            let _ = isolated(|| self.0.remaining.count_down());
+        });
+    }
+}
+
+impl BlockingGroup {
+    pub(crate) fn new(count: usize) -> Arc<Self> {
+        Arc::new(Self {
+            remaining: crate::sync::InlineLatch::new(count),
+            failed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn worker(self: &Arc<Self>) -> WorkerExit {
+        WorkerExit(self.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining.remaining()
+    }
+
+    pub(crate) async fn drain(
+        &self,
+        workers: &[thread::JoinHandle<()>],
+        close: impl FnOnce(),
+    ) -> io::Result<()> {
+        guarded_drain(
+            || {
+                let me = thread::current().id();
+                workers.iter().any(|h| h.thread().id() == me)
+            },
+            async {
+                close();
+                self.remaining.wait().await;
+                if failed_worker(&self.failed) {
+                    return Err(io::Error::other("blocking worker panicked"));
+                }
+                Ok(())
+            },
+        )
+        .await
+    }
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 pub struct Pool {
     tx: Option<Sender<Job>>,
     workers: Vec<thread::JoinHandle<()>>,
+    group: Arc<BlockingGroup>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejected {
@@ -48,16 +129,22 @@ impl Pool {
         let mut pool = Self {
             tx: Some(tx),
             workers: Vec::new(),
+            group: BlockingGroup::new(workers),
         };
         for i in 0..workers {
             let rx = rx.clone();
+            let exit = pool.group.worker();
             pool.workers.push(
                 thread::Builder::new()
                     .name(format!("ritsu-blocking-{i}"))
-                    .spawn(move || loop {
-                        let next = rx.recv_blocking();
-                        let Ok(job) = next else { break };
-                        let _ = isolated(job);
+                    .spawn(move || {
+                        let _exit = exit;
+                        let inbox = rx;
+                        loop {
+                            let next = inbox.recv_blocking();
+                            let Ok(job) = next else { break };
+                            let _ = isolated(job);
+                        }
                     })?,
             );
         }
@@ -100,6 +187,17 @@ impl Pool {
     ) -> Result<Receiver<io::Result<Vec<u8>>>, Rejected> {
         self.submit(move || std::fs::read(path))
     }
+    /// Close admission and wait for all accepted work to leave the pool.
+    /// A cancelled wait leaves admission closed. Repeated waits are valid.
+    /// Polling on a worker returns WouldBlock. Use shutdown for OS joins.
+    pub async fn drain(&self) -> io::Result<()> {
+        self.group
+            .drain(&self.workers, || {
+                self.tx.as_ref().unwrap().close_guarded();
+            })
+            .await
+    }
+
     /// Drain accepted jobs. Call from outside the pool.
     pub fn shutdown(mut self) {
         drop(self.tx.take());
@@ -134,4 +232,55 @@ fn pack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (Job, Rece
         }),
         rx,
     )
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use std::task::Context;
+    #[test]
+    fn migration_to_owner_drops_the_wait_before_repoll() {
+        use super::*;
+        use std::task::Waker;
+        let owner = thread::current().id();
+        let latch = crate::sync::InlineLatch::new(1);
+        let mut wait = std::pin::pin!(guarded_drain(|| thread::current().id() == owner, async {
+            latch.wait().await;
+            Ok(())
+        },));
+        thread::scope(|s| {
+            let mut other = wait.as_mut();
+            s.spawn(move || {
+                assert!(other
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+            });
+        });
+        let result = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(result, Poll::Ready(Err(e)) if e.kind()==io::ErrorKind::WouldBlock));
+        assert_eq!(latch.remaining(), 1);
+        assert!(latch.count_down());
+    }
+
+    #[test]
+    fn failed_worker_sets_error_before_last_drain_wake() {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let group = Arc::new(BlockingGroup {
+            remaining: crate::sync::InlineLatch::new(2),
+            failed: AtomicBool::new(false),
+        });
+        let error = group.worker();
+        let survivor = group.worker();
+        let task = thread::spawn(move || {
+            let _worker = error;
+            panic!("synthetic worker exit");
+        });
+        assert!(task.join().is_err());
+        assert!(group.failed.load(Ordering::Acquire));
+        assert_eq!(group.remaining.remaining(), 1);
+        drop(survivor);
+        crate::LocalExecutor::new().run_until(group.remaining.wait());
+        assert_eq!(group.remaining.remaining(), 0);
+    }
 }

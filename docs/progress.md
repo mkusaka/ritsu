@@ -1514,3 +1514,54 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   proof. The shared poll proofs now cover only the retained fixture.
 - [Current priorities](plan.md#current-priorities) put panic reporting and
   rejected future ownership ahead of new proofs and backends.
+
+## Physical service and paired descriptor retirement
+
+- A116 checks transitions from concrete mutex ownership, observer
+  and predecessor inputs. B181–185 verify provisional weak upgrades,
+  gate exclusion, nested destruction and anchor retirement under the
+  mutex and view premises. C135–137 separate publisher and owner
+  service from join observation and account for escaped waker clones.
+- D113–115 add bounded peer shutdown for TCP and Unix streams, with
+  five shared and trace checks. A zero-byte probe mutant was rejected.
+  The descriptor and loan client passed 122 checks, including imported
+  clients. Its premature retirement mutant failed as intended. Fourteen
+  synthetic owner tests passed strict Tree Borrows Miri.
+- Local checks passed 442 stable, 389 Ohm, 47 memory and 156 runtime
+  Loom tests, synchronization, buffer and temporal controls, Clippy,
+  TCB and rustdoc. All eight checks passed on 2f11af08. The paired
+  pressure run on 7c1d9d66 is tracked independently.
+
+## Worker completion and independent progress
+
+- A117 separates predecessor, release, callback and target service
+  for the registered mutex. B186–190 connect physical weak construction,
+  retained upgrades and reentrant teardown. C138–140 retain old storage
+  permissions across replacement and delayed cancellation.
+- D116–119 share the worker latch with the blocking pool and filesystem.
+  A panicking queued sender cannot interrupt closure. The common exit
+  sequence also runs in Loom. The iRC11 client passed 52 checks and
+  rejected dropping the latch view. The mutex view handoff is assumed.
+  The [cold shutdown comparison](fs.md#cold-one-job-comparison) records
+  raw samples and notes the different runtime construction scopes.
+- Local checks passed 445 stable, 392 Ohm, 47 memory and 156 runtime
+  Loom tests, targeted Miri, Clippy, TCB, rustdoc, temporal and sync
+  controls. The D115 tree passed 6,588 Verus checks over 156 clients.
+  Both local weak suites passed for D107. All eight checks passed on
+  7c1d9d66. Native endurance is a separate job.
+- Fixed the BoxQueue coverage check after a shared script edit caused
+  it to request the inline mask proof. The two clients use distinct
+  roots. The earlier D112 storage suite stopped at this check.
+
+## Shared admission and recovery
+
+- A118 extends independent service to registered credits. B191–192
+  check repeated physical upgrades with the same production clone
+  order. C141–143 share worker cleanup with the SC and iRC11 clients.
+- D120–122 add RingBudget. The debit and refund body and competing
+  reservation passed five checks. Miri passed four lifecycle tests.
+  Loom interleaved a replacement with exit and terminal recovery.
+  Native setup and notification delivery are separate Linux checks.
+- Local integration passed 452 stable, 394 Ohm, 47 memory and 157
+  runtime Loom tests, temporal and E2E controls, Clippy and rustdoc
+  before integrating the concurrent kqueue and workspace updates.

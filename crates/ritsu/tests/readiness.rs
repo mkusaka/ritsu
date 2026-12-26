@@ -258,3 +258,66 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
     pool.shutdown();
     Ok(())
 }
+
+#[test]
+fn graceful_close_sends_fin_before_draining_the_final_reply() {
+    let ex = LocalExecutor::new();
+    ex.run_until(io::timeout(LIMIT, async {
+        let listener = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = ex.spawn_local(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            stream.write_all(&[1; 2049]).await.unwrap();
+        });
+        let client = io::Stream::connect(addr).await.unwrap();
+        assert_eq!(
+            client
+                .close_gracefully(2049, Instant::now() + LIMIT)
+                .await
+                .unwrap(),
+            2049
+        );
+        peer.await.unwrap();
+    }))
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn graceful_close_detects_overflow_expiry_and_cancellation() {
+    use std::io::ErrorKind;
+    let ex = LocalExecutor::new();
+    ex.run_until(io::timeout(LIMIT, async {
+        for (sent, limit, ok) in [(0, 0, true), (1, 0, false), (3, 2, false), (2, 2, true)] {
+            let (a, mut b) = io::UnixStream::pair().unwrap();
+            b.write_all(&[1; 3][..sent]).await.unwrap();
+            b.shutdown(std::net::Shutdown::Write).unwrap();
+            let result = a.close_gracefully(limit, Instant::now() + LIMIT).await;
+            if ok {
+                assert_eq!(result.unwrap(), sent);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+            }
+        }
+        let (a, mut b) = io::UnixStream::pair().unwrap();
+        assert_eq!(
+            a.close_gracefully(0, Instant::now() + Duration::from_millis(5))
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::TimedOut
+        );
+        assert_eq!(b.read(&mut [0]).await.unwrap(), 0);
+        let (a, mut b) = io::UnixStream::pair().unwrap();
+        {
+            let mut closing = std::pin::pin!(a.close_gracefully(0, Instant::now() + LIMIT));
+            assert!(closing
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        assert_eq!(b.read(&mut [0]).await.unwrap(), 0);
+    }))
+    .unwrap();
+}

@@ -181,3 +181,44 @@ each of 100 samples gave the following allocation totals.
 
 Thread scheduling on a shared host dominates the time column. These
 measurements establish an allocation difference only.
+
+### Asynchronous worker shutdown
+
+FileSystem::drain and blocking::Pool::drain seal admission on the first
+external poll. Accepted closures finish before worker exit. A blocked
+submit_wait retains its closure until its next poll or cancellation,
+then observes closure or drops the pending job. A panicking sender
+notification cannot prevent other observers from seeing closure.
+A timed-out drain can be resumed. The last worker publishes failure
+before decrementing the shared latch. A job panic caught by the pool
+only closes that job's reply. A worker unwinding out of its loop
+sets the group error. Use shutdown for thread joins.
+
+Calling drain on a worker returns WouldBlock. The check repeats after
+migration. On the filesystem, cursor work goes through the closed pool
+and independent positional requests still use their own driver. Closing
+admission never rolls back a running syscall. Threads and OS calls need
+to make progress for the latch to reach zero.
+
+### Cold one-job comparison
+
+The [benchmark](../perf/src/bin/pool_shutdown.rs) rotates three paths
+for one warmup and 100 measured samples per backend. A shared Ritsu
+local executor waits for the result. Each sample constructs a fresh
+pool or current-thread runtime with one blocking worker allowed,
+submits one integer operation, receives its value and joins or drops
+the backend. The extra drain precedes joining. Tokio includes runtime
+construction and lazy worker creation. The scopes differ, so these
+[raw samples](../perf/pool-shutdown.csv) describe end-to-end cost only.
+
+| Path | p50 ns | p95 ns | p99 ns | Median allocations | Median bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ritsu join | 15763 | 122524 | 255285 | 13 | 758 |
+| Ritsu drain and join | 18107 | 108153 | 162114 | 14 | 1126 |
+| Tokio drop | 19409 | 113881 | 233381 | 17 | 3163 |
+
+The shared Linux host reported AMD EPYC 9V74, Rust 1.101.0 and
+Tokio 1.55.0. Build the release pool_shutdown binary under perf with
+the lockfile, then run it with taskset -c 6,7. Timing uses nearest
+ranks. The tails are noisy. Keep drain explicit and repeat on isolated
+hardware before making performance claims.

@@ -29,6 +29,11 @@ impl FileSystem {
     pub fn new(workers: usize, capacity: usize) -> io::Result<Self> {
         Pool::new(workers, capacity).map(Self)
     }
+    /// Stop accepting path and cursor operations and wait for accepted jobs.
+    /// Existing handles can still perform independent positional operations.
+    pub async fn drain(&self) -> io::Result<()> {
+        self.0.drain().await
+    }
     pub fn shutdown(self) {
         self.0.shutdown()
     }

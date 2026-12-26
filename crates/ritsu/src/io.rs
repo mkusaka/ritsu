@@ -215,12 +215,8 @@ pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 
-/// Deadline with operation-first tie breaking.
-pub async fn deadline<F: Future>(at: std::time::Instant, future: F) -> Result<F::Output, Elapsed> {
-    let mut operation = std::pin::pin!(future);
-    let mut timer = Timer::at(at);
-    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
-}
+/// Absolute deadline with operation-first tie breaking.
+pub use timeout_at as deadline;
 
 /// Borrowed byte streams. A successful read of zero on a nonempty buffer
 /// indicates EOF. Cancellation releases the borrow.
@@ -261,6 +257,34 @@ pub trait AsyncWrite: Send {
     }
 }
 
+include!("io/close_steps.rs");
+macro_rules! close_items {
+    ($($item:item)*) => { $($item)* };
+}
+close_steps!(close_items);
+
+async fn discard_tail(
+    stream: &mut impl AsyncRead,
+    limit: usize,
+    end: std::time::Instant,
+) -> io::Result<usize> {
+    let mut left = limit;
+    let mut scratch = [0; 1024];
+    loop {
+        crate::coop::checkpoint().await;
+        // Continuously ready data must not starve expiration.
+        if std::time::Instant::now() >= end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let n = stream.read(&mut scratch[..close_window(left)]).await?;
+        match close_progress(&mut left, n) {
+            None => return Err(io::ErrorKind::InvalidData.into()),
+            Some(true) => return Ok(limit - left),
+            Some(false) => {}
+        }
+    }
+}
+
 macro_rules! byte_stream {
     ($kind:ty) => {
         impl AsyncRead for $kind {
@@ -289,6 +313,21 @@ macro_rules! byte_stream {
                 self.0
                     .read_with(|mut socket| socket.read_vectored(parts))
                     .await
+            }
+            /// Shut down writes and discard at most max_unread bytes through
+            /// peer EOF. Return the number discarded. An extra one-byte probe
+            /// detects excess data and returns InvalidData. Expiry returns
+            /// TimedOut. The stream closes on every outcome, including drop.
+            /// Only use when no further application data is needed.
+            pub async fn close_gracefully(
+                mut self,
+                max_unread: usize,
+                end: std::time::Instant,
+            ) -> io::Result<usize> {
+                self.shutdown(std::net::Shutdown::Write)?;
+                timeout_at(end, discard_tail(&mut self, max_unread, end))
+                    .await
+                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
             }
             pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
                 self.0.get_ref().shutdown(how)

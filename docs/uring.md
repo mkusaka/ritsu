@@ -831,3 +831,40 @@ identity comparisons and the published unresolved count. Miri drives
 a real pooled waiter from synthetic completion and drain retirement,
 and exercises listener migration. The raw monitor remains observational.
 Do not synchronously wait on it from the callback publishing its result.
+
+The [paired retirement client](../crates/ritsu/proofs/flight_descriptor.rs)
+freezes a descriptor permission with a pool loan in one typed allocation
+at the post-syscall boundary. Missing witnesses retain both rights and
+leave the cache, permit count and waiter map unchanged. A withdrawn
+suffix, exact data CQE or confirmed drain allows extraction, descriptor
+release and cleared storage return. A mutation that retires unresolved
+pairs is rejected. The production drain now calls the same descriptor
+release helper used by normal completion. The proof models File::drop
+with a linear permission and the owner with typed memory. ManuallyDrop
+extraction, actual OS descriptors and delivery of valid kernel events
+remain trusted.
+
+### Limiting replacement rings
+
+Share a RingBudget among all native drivers that must compete for the
+same capacity. RingBudget::open reserves the full requested depth before
+setup. A failed setup refunds it. Insufficient capacity returns WouldBlock
+without opening a ring. RingBudget::available is a snapshot. A successful
+reservation is the only authority to use the capacity.
+
+A reservation stays charged until the owner exits normally or with an
+I/O error and recovery has no unresolved flight. Either condition may
+arrive first. A retained monitor or closed handle does not keep a settled
+charge. An indefinitely stalled operation, a lost terminal witness or
+an unwinding owner can permanently reduce available capacity. Exhaustion
+is deliberate backpressure. It does not authorize a retry of a write
+with an unknown outcome. The ceiling counts request slots for participants
+only. It does not bound bytes per request, nonparticipating drivers or
+buffers already returned to callers. Use a fixed pool to limit loan sizes.
+
+The [shared slot accounting](../crates/ritsu/proofs/ring_budget.rs)
+checks debit, refund, exact-once release and a competing reservation.
+Loom interleaves a replacement with owner exit and the last completion.
+Miri exercises lost witnesses, setup errors, unwind and concurrent release.
+The actual mutex, driver start handshake, OS and recovery reports are
+trusted at this boundary.

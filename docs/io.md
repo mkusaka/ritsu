@@ -608,3 +608,21 @@ repoll after expiry must receive fair service. A cancellation can
 terminate the trace early. The model abstracts opening a candidate,
 cooperative rescheduling and the time to drop each socket. It gives
 no wall-clock bound for name resolution or the OS.
+
+### Bounded peer shutdown
+
+Stream and UnixStream implement close_gracefully(max_unread, end).
+The consuming call shuts down writes and waits for EOF while discarding
+a bounded tail. It reports the discarded length on success. At the exact
+limit the next read uses a one-byte probe. Receiving that byte fails
+with InvalidData. The probe can consume one byte beyond the allowance.
+Use this only when no more application data is needed. Dropping the
+future closes the local stream. The peer may already have seen FIN.
+
+The absolute timer bounds a pending wait. Another clock check before
+each read bounds a continuously ready peer under clock progress. The
+[shared close steps](../crates/ritsu/proofs/stream_close.rs) require
+a nonempty read and account for arbitrary positive prefixes. A finite
+trace ending without EOF stays incomplete. Each accepted positive read
+strictly reduces the allowance. Actual peer service, scheduling, clock
+delivery and descriptor shutdown remain external.

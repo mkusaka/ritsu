@@ -312,3 +312,41 @@ fn async_drain_closes_clones_before_join() -> io::Result<()> {
     ex.run_until(driver.drain())?;
     driver.shutdown()
 }
+
+#[test]
+fn native_budget_reopens_after_exit_with_monitors_and_handles_alive() -> io::Result<()> {
+    use ritsu::uring::RingBudget;
+    let budget = RingBudget::new(3);
+    let owner = match budget.open(3, None, Staging::OnDemand) {
+        Ok(driver) => driver,
+        Err(e)
+            if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+        {
+            assert_eq!(budget.available(), 3);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let monitor = owner.recovery();
+    let handle = owner.handle();
+    assert_eq!(budget.available(), 0);
+    assert!(
+        matches!(budget.open(1, None, Staging::Eager),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+    );
+    let write = handle
+        .write_at(temporary_file("budget")?, vec![9; 4], 0)
+        .unwrap();
+    let ex = LocalExecutor::new();
+    ex.run_until(owner.drain())?;
+    assert_eq!(budget.available(), 3);
+    let next = budget.open(3, None, Staging::Eager)?;
+    assert_eq!(ex.run_until(write)?.result?, 4);
+    assert!(monitor.snapshot().is_none());
+    drop(handle);
+    owner.shutdown()?;
+    assert_eq!(budget.available(), 0);
+    next.shutdown()?;
+    assert_eq!(budget.available(), 3);
+    Ok(())
+}

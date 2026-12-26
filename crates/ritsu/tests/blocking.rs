@@ -98,3 +98,77 @@ fn queue_waiter_cancels_before_admission_and_retries_after_drain() {
     });
     pool.shutdown();
 }
+
+#[test]
+fn abandoned_drain_preserves_admitted_jobs_and_rejects_waiters() {
+    let pool = Pool::new(1, 1).unwrap();
+    let (started, ready) = mpsc::channel();
+    let (go, blocked) = mpsc::channel();
+    let first = pool
+        .submit(move || {
+            started.send(()).unwrap();
+            blocked.recv().unwrap()
+        })
+        .unwrap();
+    ready.recv().unwrap();
+    let second = pool.submit(|| 2).unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let ex = LocalExecutor::new();
+    {
+        let mut queued = std::pin::pin!(pool.submit_wait(|| 3));
+        let hostile = Waker::from(Arc::new(BrokenWake));
+        assert!(queued
+            .as_mut()
+            .poll(&mut Context::from_waker(&hostile))
+            .is_pending());
+        {
+            let mut drain = std::pin::pin!(pool.drain());
+            assert!(drain.as_mut().poll(&mut cx).is_pending());
+        }
+        assert!(matches!(
+            ex.run_until(queued),
+            Err(ritsu::blocking::Rejected::Closed)
+        ));
+    }
+    assert!(matches!(
+        pool.submit(|| 4),
+        Err(ritsu::blocking::Rejected::Closed)
+    ));
+    go.send(1).unwrap();
+    ex.run_until(pool.drain()).unwrap();
+    ex.run_until(pool.drain()).unwrap();
+    assert_eq!(ex.run_until(first), Ok(1));
+    assert_eq!(ex.run_until(second), Ok(2));
+    pool.shutdown();
+}
+
+#[test]
+fn a_worker_cannot_close_admission_by_waiting_on_itself() {
+    let pool = Arc::new(Pool::new(1, 1).unwrap());
+    let inside = pool.clone();
+    let check = pool
+        .submit(move || {
+            LocalExecutor::new()
+                .run_until(inside.drain())
+                .unwrap_err()
+                .kind()
+        })
+        .unwrap();
+    let ex = LocalExecutor::new();
+    assert_eq!(ex.run_until(check), Ok(std::io::ErrorKind::WouldBlock));
+    assert_eq!(ex.run_until(pool.submit(|| 42).unwrap()), Ok(42));
+    ex.run_until(pool.drain()).unwrap();
+    Arc::try_unwrap(pool).ok().unwrap().shutdown();
+}
+
+#[test]
+fn drained_filesystem_rejects_new_path_operations() {
+    let fs = ritsu::fs::FileSystem::new(1, 1).unwrap();
+    let ex = LocalExecutor::new();
+    ex.run_until(fs.drain()).unwrap();
+    assert_eq!(
+        ex.run_until(fs.read("unused")).unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+    fs.shutdown();
+}

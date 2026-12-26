@@ -1,0 +1,185 @@
+use super::{Driver, Progress, Staging};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+include!("../ring_budget_steps.rs");
+macro_rules! steps { ($($item:item)*) => { $($item)* }; }
+ring_budget_steps!(steps);
+
+/// A shared ceiling on outstanding request slots across native drivers.
+/// Each driver reserves its full capacity. Closing a handle, timing out
+/// or disconnecting a reply cannot return the reservation. A missing
+/// terminal witness or owner unwind can consume it permanently.
+///
+/// This limits slots, not bytes, threads or the size of individual buffers.
+/// Drivers created outside this budget are independent.
+#[derive(Clone)]
+pub struct RingBudget(Arc<Mutex<usize>>);
+
+// Drop never restores credit. Only setup failure or a proven terminal
+// cut can authorize refund. A lost owner therefore fails closed.
+pub(super) struct Charge {
+    budget: RingBudget,
+    slots: usize,
+}
+
+impl Charge {
+    fn refund(self) {
+        refund_slots(&mut self.budget.0.lock().unwrap(), self.slots);
+    }
+}
+
+impl RingBudget {
+    pub fn new(slots: usize) -> Self {
+        Self(Arc::new(Mutex::new(slots)))
+    }
+
+    pub fn available(&self) -> usize {
+        *self.0.lock().unwrap()
+    }
+
+    fn reserve(&self, slots: usize) -> io::Result<Charge> {
+        if !(1..=256).contains(&slots) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !take_slots(&mut self.0.lock().unwrap(), slots) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Charge {
+            budget: self.clone(),
+            slots,
+        })
+    }
+
+    /// Return WouldBlock before starting a worker if capacity is exhausted.
+    /// Setup errors return all reserved slots. The stall timeout and
+    /// staging policy follow [Driver::with_staging].
+    pub fn open(
+        &self,
+        capacity: usize,
+        timeout: Option<Duration>,
+        staging: Staging,
+    ) -> io::Result<Driver> {
+        let charge = self.reserve(capacity)?;
+        match Driver::with_staging(capacity, timeout, staging) {
+            Err(e) => {
+                charge.refund();
+                Err(e)
+            }
+            Ok(driver) => {
+                // No handle has escaped and no request can have been sent.
+                driver.recovery.0.status.lock().unwrap().charge = Some(Box::new(charge));
+                Ok(driver)
+            }
+        }
+    }
+}
+
+impl Progress {
+    pub(super) fn settle(&mut self) {
+        let pending = self.details.map_or(0, |d| d.status.unresolved);
+        if let Some(charge) = release_charge(&mut self.charge, self.exited, pending) {
+            charge.refund();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uring::{ExitGuard, Recovery, RecoveryStatus};
+    use std::thread;
+
+    fn pending(budget: &RingBudget) -> (Recovery, ExitGuard, RecoveryStatus) {
+        let recovery = Recovery::default();
+        recovery.0.status.lock().unwrap().charge = Some(Box::new(budget.reserve(3).unwrap()));
+        let guard = ExitGuard {
+            recovery: recovery.clone(),
+            result: Err(io::ErrorKind::TimedOut),
+        };
+        let status = RecoveryStatus {
+            batch: 3,
+            consumed: 1,
+            unresolved: 1,
+            deferred: true,
+            drain_armed: true,
+            retired_by_drain: 0,
+        };
+        recovery.report(status);
+        (
+            recovery,
+            guard,
+            RecoveryStatus {
+                unresolved: 0,
+                retired_by_drain: 1,
+                ..status
+            },
+        )
+    }
+
+    #[test]
+    fn terminal_and_exit_must_both_arrive() {
+        for first in [false, true] {
+            let budget = RingBudget::new(4);
+            let other = budget.clone();
+            let (recovery, guard, terminal) = pending(&budget);
+            if first {
+                recovery.report(terminal);
+            }
+            assert_eq!(other.available(), 1);
+            assert!(
+                matches!(other.open(2,None,Staging::Eager),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+            );
+            drop(guard);
+            if !first {
+                assert_eq!(other.available(), 1);
+                recovery.report(terminal);
+            }
+            assert_eq!(budget.available(), 4);
+            recovery.report(terminal);
+            assert_eq!(budget.available(), 4);
+        }
+    }
+
+    #[test]
+    fn racing_retirement_and_exit_refund_once() {
+        let budget = RingBudget::new(3);
+        let (recovery, guard, terminal) = pending(&budget);
+        let worker = thread::spawn(move || drop(guard));
+        recovery.report(terminal);
+        worker.join().unwrap();
+        assert_eq!(budget.available(), 3);
+    }
+
+    #[test]
+    fn lost_witness_and_owner_unwind_fail_closed() {
+        let budget = RingBudget::new(6);
+        let (recovery, guard, _) = pending(&budget);
+        drop(guard);
+        drop(recovery);
+        assert_eq!(budget.available(), 3);
+        let (recovery, guard, terminal) = pending(&budget);
+        assert!(thread::spawn(move || {
+            let _guard = guard;
+            panic!("owner failed")
+        })
+        .join()
+        .is_err());
+        recovery.report(terminal);
+        drop(recovery);
+        assert_eq!(budget.available(), 0);
+    }
+
+    #[test]
+    fn invalid_setup_refunds_capacity() {
+        let budget = RingBudget::new(3);
+        assert!(budget.open(0, None, Staging::Eager).is_err());
+        assert!(budget
+            .open(3, Some(Duration::ZERO), Staging::OnDemand)
+            .is_err());
+        assert_eq!(budget.available(), 3);
+    }
+}

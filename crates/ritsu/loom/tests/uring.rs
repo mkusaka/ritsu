@@ -491,3 +491,42 @@ fn reaper_callback_rejects_only_its_own_live_wait() {
         assert!(self_wait(true, false, 0));
     });
 }
+
+include!("../../src/ring_budget_steps.rs");
+macro_rules! budget_items { ($($item:item)*) => { $($item)* }; }
+ring_budget_steps!(budget_items);
+
+#[test]
+fn replacement_capacity_requires_exit_and_terminal_retirement() {
+    use loom::sync::Mutex;
+    loom::model(|| {
+        let free = Arc::new(Mutex::new(3usize));
+        assert!(take_slots(&mut free.lock().unwrap(), 3));
+        let state = Arc::new(Mutex::new((Some(3usize), false, 1usize)));
+        let mut jobs = Vec::new();
+        for exits in [true, false] {
+            let free = free.clone();
+            let state = state.clone();
+            jobs.push(thread::spawn(move || {
+                let mut s = state.lock().unwrap();
+                if exits {
+                    s.1 = true;
+                } else {
+                    s.2 = 0;
+                }
+                let (charge, exited, pending) = &mut *s;
+                if let Some(n) = release_charge(charge, *exited, *pending) {
+                    refund_slots(&mut free.lock().unwrap(), n);
+                }
+            }));
+        }
+        let admitted = take_slots(&mut free.lock().unwrap(), 2);
+        if admitted {
+            assert_eq!(*state.lock().unwrap(), (None, true, 0));
+        }
+        for job in jobs {
+            job.join().unwrap();
+        }
+        assert_eq!(*free.lock().unwrap(), if admitted { 1 } else { 3 });
+    });
+}

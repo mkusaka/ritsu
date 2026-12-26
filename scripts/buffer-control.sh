@@ -94,3 +94,15 @@ if "$verus" "$tmp/crates/ritsu/proofs/copy.rs" --verify-root --verify-function w
     exit 1
 fi
 echo 'Rejected sending the buffered suffix beyond the requested position'
+
+# A disconnected descriptor and its loan must remain together on loss.
+model=crates/ritsu/proofs/flight_descriptor.rs
+sed -e 's|include!("pooled_recovery.rs");|include!("'"$PWD"'/crates/ritsu/proofs/pooled_recovery.rs");|' \
+    -e 's/Err(live)=>return Err(live)/Err(live)=>live/' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" --verify-root --verify-function retire >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'id%256>=consumed_prefix_spec' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected retiring a descriptor and its pool loan without a witness.'

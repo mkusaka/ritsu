@@ -236,3 +236,13 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
     exit 1
 fi
 echo 'Rejected charging a different owner during duplicate delivery.'
+
+cp crates/ritsu/proofs/ring_budget.rs "$tmp/proofs/"
+sed 's/exited && pending==0/exited || pending==0/' crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'if $exit && $u==0' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected refunding a ring reservation before both terminal conditions.'

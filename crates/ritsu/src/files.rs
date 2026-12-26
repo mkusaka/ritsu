@@ -406,43 +406,7 @@ impl Handle {
     }
 }
 
-// Check every poll. A waiter can migrate after subscribing, including
-// into a callback on the very thread whose exit it awaits.
-pub(crate) async fn guarded_drain(
-    blocked: impl Fn() -> bool,
-    wait: impl Future<Output = io::Result<()>>,
-) -> io::Result<()> {
-    let mut wait = std::pin::pin!(wait);
-    std::future::poll_fn(|cx| {
-        if blocked() {
-            Poll::Ready(Err(io::ErrorKind::WouldBlock.into()))
-        } else {
-            wait.as_mut().poll(cx)
-        }
-    })
-    .await
-}
-
-struct BlockingGroup {
-    remaining: crate::sync::InlineLatch,
-    failed: std::sync::atomic::AtomicBool,
-}
-
-struct FileWorker(Arc<BlockingGroup>);
-
-impl Drop for FileWorker {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            self.0
-                .failed
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        // Observer callbacks may panic even during worker unwind.
-        isolate(|| {
-            self.0.remaining.count_down();
-        });
-    }
-}
+use crate::blocking::BlockingGroup;
 
 enum Owner {
     Manual(Arc<Inbox<Request>>),
@@ -486,12 +450,9 @@ impl Driver {
         } else {
             let mut workers = Vec::new();
             let count = capacity.min(4);
-            let group = Arc::new(BlockingGroup {
-                remaining: crate::sync::InlineLatch::new(count),
-                failed: std::sync::atomic::AtomicBool::new(false),
-            });
+            let group = BlockingGroup::new(count);
             for id in 0..count {
-                let worker = FileWorker(group.clone());
+                let worker = group.worker();
                 let inbox = rx.clone();
                 workers.push(
                     thread::Builder::new()
@@ -583,23 +544,7 @@ impl Driver {
     pub async fn drain(&self) -> io::Result<()> {
         match &self.owner {
             Owner::Manual(_) => Err(io::ErrorKind::Unsupported.into()),
-            Owner::Blocking(workers, group) => {
-                guarded_drain(
-                    || {
-                        let me = thread::current().id();
-                        workers.iter().any(|h| h.thread().id() == me)
-                    },
-                    async {
-                        self.close();
-                        group.remaining.wait().await;
-                        if group.failed.load(std::sync::atomic::Ordering::Acquire) {
-                            return Err(io::Error::other("file worker panicked"));
-                        }
-                        Ok(())
-                    },
-                )
-                .await
-            }
+            Owner::Blocking(workers, group) => group.drain(workers, || self.close()).await,
             #[cfg(all(target_os = "linux", feature = "uring"))]
             Owner::Native(ring) => ring.as_ref().unwrap().drain().await,
         }
@@ -654,40 +599,12 @@ mod tests {
     use super::checked_buffer;
 
     #[test]
-    fn migration_to_owner_drops_the_wait_before_repoll() {
-        use super::*;
-        use std::task::Waker;
-        let owner = thread::current().id();
-        let latch = crate::sync::InlineLatch::new(1);
-        let mut wait = std::pin::pin!(guarded_drain(|| thread::current().id() == owner, async {
-            latch.wait().await;
-            Ok(())
-        },));
-        thread::scope(|s| {
-            let mut other = wait.as_mut();
-            s.spawn(move || {
-                assert!(other
-                    .as_mut()
-                    .poll(&mut Context::from_waker(Waker::noop()))
-                    .is_pending());
-            });
-        });
-        let result = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(result, Poll::Ready(Err(e)) if e.kind()==io::ErrorKind::WouldBlock));
-        assert_eq!(latch.remaining(), 1);
-        assert!(latch.count_down());
-    }
-
-    #[test]
     fn expired_drain_removes_only_its_listener() {
         use super::*;
         use std::task::Waker;
         let (tx, rx) = crate::channel::bounded(1);
-        let group = Arc::new(BlockingGroup {
-            remaining: crate::sync::InlineLatch::new(1),
-            failed: std::sync::atomic::AtomicBool::new(false),
-        });
-        let worker = FileWorker(group.clone());
+        let group = BlockingGroup::new(1);
+        let worker = group.worker();
         let driver = Driver {
             handle: Handle(Route::Queue(tx, Arc::new(Semaphore::new(1)))),
             owner: Owner::Blocking(Vec::new(), group.clone()),
@@ -703,7 +620,7 @@ mod tests {
                 driver.drain()
             ))
             .is_err());
-        assert_eq!(group.remaining.remaining(), 1);
+        assert_eq!(group.remaining(), 1);
         assert!(surviving.as_mut().poll(&mut cx).is_pending());
         drop(rx);
         drop(worker);
@@ -712,28 +629,6 @@ mod tests {
             Poll::Ready(Ok(()))
         ));
         ex.run_until(driver.drain()).unwrap();
-    }
-
-    #[test]
-    fn failed_worker_sets_error_before_last_drain_wake() {
-        use super::*;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let group = Arc::new(BlockingGroup {
-            remaining: crate::sync::InlineLatch::new(2),
-            failed: AtomicBool::new(false),
-        });
-        let error = FileWorker(group.clone());
-        let survivor = FileWorker(group.clone());
-        let task = thread::spawn(move || {
-            let _worker = error;
-            panic!("synthetic worker exit");
-        });
-        assert!(task.join().is_err());
-        assert!(group.failed.load(Ordering::Acquire));
-        assert_eq!(group.remaining.remaining(), 1);
-        drop(survivor);
-        crate::LocalExecutor::new().run_until(group.remaining.wait());
-        assert_eq!(group.remaining.remaining(), 0);
     }
 
     #[test]

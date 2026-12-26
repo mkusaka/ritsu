@@ -375,7 +375,10 @@ fn reap_visible(
 fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
     // Only the disconnected reaper can dispose of a flight without a result.
     retire_prefix(prefix, confirmed, |flight| {
-        isolate(|| drop(ManuallyDrop::into_inner(flight.data)));
+        isolate(|| {
+            let (file, buffer) = ManuallyDrop::into_inner(flight.data);
+            drop(crate::fs::release_descriptor(file, buffer));
+        });
     })
 }
 
