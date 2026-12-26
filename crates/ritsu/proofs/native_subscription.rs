@@ -150,3 +150,26 @@ fn visit_history(first:Head<Option<usize>>,rest:Tail<Option<usize>>,key:u128)
     }
 }
 }
+
+verus! {
+// An exhausted checkpoint keeps the same ticket in the poll slot.
+// A detach racing the refresh must leave unrelated registrations intact.
+pub fn deferred_refresh(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,
+    key:u128,stamp:usize)
+    requires btree_map_wf(&tail),fifo(head,tail@),key<u128::MAX,
+{
+    let ghost prior=members(head,tail@);
+    let mut ticket=key;
+    let out=refresh_event(&mut head,&mut tail,&mut ticket,Some(stamp));
+    if prior.contains_key(key) {
+        assert(ticket==key);
+        assert(out==Ok::<Option<usize>,Option<usize>>(prior[key]));
+        let (batch,rest)=detach_event(&mut head,&mut tail);
+        let found=visit_history(batch,rest,key);
+        assert(found==Some(Some(stamp)));
+    } else {
+        assert(out==Err::<Option<usize>,Option<usize>>(Some(stamp)));
+        assert(members(head,tail@)==prior);
+    }
+}
+}

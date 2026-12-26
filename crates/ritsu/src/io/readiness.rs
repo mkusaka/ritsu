@@ -62,6 +62,18 @@ struct Attempt<'a, T> {
     failure: &'a OnceLock<Errno>,
 }
 
+fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> {
+    if coop::poll_checkpoint(cx).is_ready() {
+        return Poll::Ready(());
+    }
+    // The checkpoint already scheduled us. Replace a previous caller's
+    // waker too, unless the edge has already detached the listener.
+    if let Some(wait) = slot {
+        let _ = Pin::new(wait).poll(cx);
+    }
+    Poll::Pending
+}
+
 impl<T> Attempt<'_, T> {
     async fn run<R>(self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
         coop::checkpoint().await;
@@ -110,12 +122,12 @@ impl<T> Attempt<'_, T> {
         cx: &mut Context<'_>,
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        ready!(coop::poll_checkpoint(cx));
+        ready!(poll_budget(slot, cx));
         loop {
             match op(self.fd) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
-                    ready!(coop::poll_checkpoint(cx));
+                    ready!(poll_budget(slot, cx));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // A listener found here was registered before this attempt.
@@ -124,7 +136,7 @@ impl<T> Attempt<'_, T> {
                             *slot = Some(wait);
                             return Poll::Pending;
                         }
-                        ready!(coop::poll_checkpoint(cx));
+                        ready!(poll_budget(slot, cx));
                     } else {
                         *slot = Some(self.source.polls.subscribe());
                     }
@@ -158,8 +170,9 @@ impl<T: AsFd> Async<T> {
 
     /// Poll form of [read_with](Self::read_with) for hand-written futures
     /// and streams. The operation runs on every call that has cooperative
-    /// budget. Pending means it would block and the current waker is
-    /// registered in the state. Dropping the state cancels that wait.
+    /// budget. Pending means the operation would block or the budget ran
+    /// out. A deferred poll schedules a retry and refreshes any active
+    /// registration. Dropping the state cancels the wait.
     pub fn poll_read_with<R>(
         &self,
         state: &mut PollState,
@@ -253,6 +266,39 @@ mod tests {
     fn byte(mut fd: &UnixStream) -> io::Result<u8> {
         let mut byte = [0];
         fd.read_exact(&mut byte).map(|_| byte[0])
+    }
+
+    #[test]
+    fn deferred_repoll_replaces_the_previous_socket_waker() {
+        for remaining in [0, 1] {
+            let (a, _peer) = UnixStream::pair().unwrap();
+            let a = Async::new(a).unwrap();
+            let mut state = PollState::new();
+            let old = Arc::new(Count::default());
+            let first = Waker::from(old.clone());
+            let mut cx = Context::from_waker(&first);
+            assert!(a.poll_read_with(&mut state, &mut cx, blocked).is_pending());
+
+            let current = Arc::new(Count::default());
+            let latest = Waker::from(current.clone());
+            let mut cx = Context::from_waker(&latest);
+            let mut calls = 0;
+            coop::scoped(|| {
+                for _ in remaining..coop::DEFAULT_BUDGET {
+                    assert!(coop::poll_checkpoint(&mut cx).is_ready());
+                }
+                let result = a.poll_read_with(&mut state, &mut cx, |_| {
+                    calls += 1;
+                    Err::<(), _>(io::Error::from(io::ErrorKind::Interrupted))
+                });
+                assert!(result.is_pending());
+            });
+            assert_eq!(calls, remaining);
+            assert_eq!(current.get(), 1);
+            a.interest().readers.notify_guarded();
+            assert_eq!(old.get(), 0);
+            assert_eq!(current.get(), 2);
+        }
     }
 
     #[test]

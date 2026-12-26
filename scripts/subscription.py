@@ -41,7 +41,7 @@ def project(code, poll=False):
         code = once(code, "return Poll::Pending;", "continue;")
         code = once(code, "Poll::Ready(result)", "result")
         code = once(code, "self.source.polls.subscribe()", "self.source.futures.listen()")
-        code = code.replace("ready!(coop::poll_checkpoint(cx));", "coop::checkpoint().await;")
+        code = code.replace("ready!(poll_budget(slot, cx));", "coop::checkpoint().await;")
     # Keep branches, listener moves and loop control. The trace supplies
     # operation outcomes and the failure observed at each retry check.
     loop = LOOP
@@ -117,7 +117,27 @@ LOOP = '''
 '''
 
 
+def check_budget(source):
+    _, rest = source.split("fn poll_budget(")
+    code, _ = rest.split("\n}\n", 1)
+    body = " ".join(re.sub(r"//[^\n]*", "", code).split())
+    if body != ("slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> { "
+                "if coop::poll_checkpoint(cx).is_ready() { return Poll::Ready(()); } "
+                "if let Some(wait) = slot { let _ = Pin::new(wait).poll(cx); } Poll::Pending"):
+        raise ValueError("review deferred refresh")
+
+
 def verify():
+    source = (RITSU / "src/io/readiness.rs").read_text()
+    check_budget(source)
+    try:
+        check_budget(once(source, "let _ = Pin::new(wait).poll(cx);", ""))
+    except ValueError as error:
+        if str(error) != "review deferred refresh":
+            raise
+        print("Rejected missing deferred refresh")
+    else:
+        raise RuntimeError("accepted a stale waker")
     code = body(False)
     poll = project(body(True), True)
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as directory:

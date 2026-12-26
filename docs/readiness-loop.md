@@ -65,3 +65,14 @@ skipping a selected ticket violate the loop invariants.
 The event mutex is assumed to serialize these operations. This argument
 uses the default event queue. It does not model the optional inline
 backend, kernel event delivery, or scheduling after a wake.
+
+### Deferred hand polls
+
+A quota yield before the first syscall or after an interruption schedules
+another poll. The previous listener can still belong to an earlier waker.
+Refresh it on that path without issuing another syscall. The regression
+uses zero and one remaining units and explicitly delivers the edge after
+the self-wake. A source check rejects removing the refresh. The separate
+`deferred_refresh` client checks that a live ticket yields the new label
+on detach and a stale ticket preserves the live map. This does not recall
+a wake already detached by a concurrent notifier or prove task fairness.
