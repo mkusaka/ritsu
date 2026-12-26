@@ -22,7 +22,9 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(60);
 const LARGE: usize = 1 << 20;
 
-// Only the reactor test needs the driver to itself.
+// Every test that launches children shares this. Hold it exclusively if the
+// readiness driver must be idle, or if closing a pipe must take effect at
+// once. A child being launched holds copies of all descriptors until exec.
 static DRIVER: RwLock<()> = RwLock::new(());
 fn shared() -> RwLockReadGuard<'static, ()> {
     DRIVER.read().unwrap_or_else(|e| e.into_inner())
@@ -129,7 +131,11 @@ fn pipes_implement_the_byte_stream_traits() {
     drop(stdin);
     assert_eq!(within(stdout.read(&mut byte)).unwrap(), 0);
     assert!(within(child.wait()).unwrap().success());
-    // Nobody reads any more.
+}
+
+#[test]
+fn writing_to_an_exited_child_is_a_broken_pipe() {
+    let _guard = DRIVER.write().unwrap_or_else(|e| e.into_inner());
     let mut child = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     within(child.wait()).unwrap();

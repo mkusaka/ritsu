@@ -100,6 +100,11 @@ step. A launch at the same moment could pass it to an unrelated child, which
 then delays EOF until it exits. Ritsu serializes its own launches there.
 Launches through `std::process` or other libraries can still interfere.
 
+On every system, a child being launched also holds copies of all descriptors
+until its exec completes. If you close a pipe at that moment, the peer sees EOF
+or a broken pipe slightly later. Do not rely on an immediate effect while
+other threads launch processes.
+
 Not provided: signals to process groups and pseudo-terminals.
 
 ## Standard streams
