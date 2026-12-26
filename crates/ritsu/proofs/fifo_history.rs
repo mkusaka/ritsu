@@ -81,6 +81,8 @@ impl<T,W> Channel<T,W> {
     fn empty(limit:usize)->(out:Self)
         requires limit>0,
         ensures out.inv(),!out.closed,out.limit==limit,out.log@.offered==0,
+            out.log@.rl==Map::<u128,nat>::empty(),out.log@.wl==Map::<u128,nat>::empty(),
+            out.log@.private==Map::<nat,T>::empty(),
     {
         let ghost zero=0nat;
         let out=Self{
@@ -116,7 +118,8 @@ impl<T,W> Channel<T,W> {
     fn begin_offer(&mut self,value:T,Ghost(f):Ghost<nat>)->(state:Suspended<T,true>)
         requires old(self).inv(),!old(self).log@.private.contains_key(f),
             assigned(old(self).log@.wl,f,None),
-        ensures final(self).inv(),final(self).owns(f,state),state.payload==Some(value),
+        ensures final(self).closed==old(self).closed,
+            final(self).inv(),final(self).owns(f,state),state.payload==Some(value),state.role.ticket.is_none(),
             final(self).log@==(Journal{private:old(self).log@.private.insert(f,value),
                 offered:old(self).log@.offered+1,..old(self).log@}),
             final(self).log@.offered==old(self).log@.offered+1,final(self).fifo@==old(self).fifo@,
@@ -142,6 +145,7 @@ impl<T,W> Channel<T,W> {
                 (old(self).closed || old(self).fifo@.len()<old(self).limit),
         ensures final(self).inv(),final(self).log@.offered==old(self).log@.offered,
             final(self).closed==old(self).closed,final(self).log@.rl==old(self).log@.rl,
+            advances(old(self).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
             out.0.is_some()==final(state).payload.is_none(),
             out.0.is_some()==final(state).role.ticket.is_none(),
             out.0.is_some()==!final(self).log@.private.contains_key(f),
@@ -247,7 +251,8 @@ impl<T,W> Channel<T,W> {
 
     fn batch_turn(&mut self,buffer:&mut VecDeque<T>)->(out:(bool,Option<(u128,W)>))
         requires old(self).inv(),old(buffer)@.len()==0,
-        ensures final(self).inv(),final(self).fifo@.len()==0,old(self).fifo@==final(buffer)@,
+        ensures final(self).closed==old(self).closed,
+            final(self).inv(),final(self).fifo@.len()==0,old(self).fifo@==final(buffer)@,
             final(self).log@==(Journal{delivered:old(self).log@.delivered+final(buffer)@,..old(self).log@}),
             final(self).log@.accepted==old(self).log@.accepted,
             final(self).log@.rl==old(self).log@.rl,final(self).log@.wl==old(self).log@.wl,
@@ -295,7 +300,9 @@ impl<T,W> Channel<T,W> {
     fn cancel_offer(&mut self,mut state:Suspended<T,true>,Ghost(f):Ghost<nat>)
         ->(out:(T,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(f,state),
-        ensures final(self).inv(),Some(out.0)==state.payload,
+        ensures final(self).closed==old(self).closed,
+            final(self).inv(),Some(out.0)==state.payload,
+            advances(old(self).log@.wl,f,state.role.ticket,None),
             final(self).log@==(Journal{cancelled:old(self).log@.cancelled.push(out.0),
                 wl:update(old(self).log@.wl,f,state.role.ticket,None),
                 private:old(self).log@.private.remove(f),..old(self).log@}),
@@ -331,7 +338,8 @@ impl<T,W> Channel<T,W> {
     fn cancel_receive(&mut self,mut state:Suspended<(),false>,Ghost(f):Ghost<nat>)
         ->(out:(Option<W>,Option<(u128,W)>))
         requires old(self).inv(),assigned(old(self).log@.rl,f,state.role.ticket),
-        ensures final(self).inv(),final(self).fifo@==old(self).fifo@,
+        ensures final(self).closed==old(self).closed,
+            final(self).inv(),final(self).fifo@==old(self).fifo@,
             final(self).log@.accepted==old(self).log@.accepted,
             final(self).log@.wl==old(self).log@.wl,final(self).log@.private==old(self).log@.private,
             advances(old(self).log@.rl,f,state.role.ticket,None),

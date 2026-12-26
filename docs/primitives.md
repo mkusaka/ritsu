@@ -1840,3 +1840,48 @@ Ritsu still moves Rust values directly. This proof assumes the standard
 collection contracts, exclusive access at each mutation, accurate future
 identity and Rust destruction of returned values. A failing callback or
 an executor that never repolls its tasks can defeat progress.
+
+### Live future identity
+
+The [affine handle client](../crates/ritsu/proofs/fifo_handles.rs) creates
+an authoritative map for each direction and issues one tracked handle at
+future construction. It derives the owner key from the handle. Two live
+handles from the same registry have different keys. Even a selected ticket
+absent from the physical map retains its association with a live future.
+
+A pending poll returns a handle with the original key and the current
+ticket. A terminal poll or withdrawal consumes the handle. The sender
+registry agrees with both the private offer map and the tracked payload
+permissions. A consumer cancellation cannot remove any of those rights.
+Detaching the entire FIFO or closing it leaves pending handles valid
+until their own poll or cancellation. When both registries are empty
+and the closed FIFO has drained, neither pending nor queued payload
+permissions remain. A stale-ticket mutation failed the registry invariant
+in both directions of the correspondence.
+
+The handles exist only in the Verus client. The runtime relies on Rust
+borrowing a fixed channel, unique mutable access to a future during poll,
+and Drop to withdraw a pending operation. Leaking a future can keep a
+registry entry alive. The proof makes no eventual cleanup claim for
+intentionally leaked operations.
+
+### Closing all outstanding channel calls
+
+[Post-close progress](../crates/verus-async/temporal/closed_fifo.rs)
+snapshots the next identity in each direction at the instant the channel
+seals. A future created later cannot enter either original set, even if
+its address or its numeric ticket coincides with an earlier operation.
+Closure detaches the waiting maps while preserving the authoritative
+future records. Each subsequent admitted poll or cancellation removes
+its own identity. A sender recovers its uncommitted value. A receiver
+consumes the oldest remaining payload or sees end of stream.
+
+The temporal action records which old operation received a turn,
+independent of the resulting population. Assuming weak fairness for
+turns granted to that set, the number of original operations remaining
+eventually reaches zero. This post-close result has no finite barging
+premise. It still assumes that pending operations are repolled past
+budget admission or cancelled and that ticket counters have headroom.
+The retry theorem for an open channel keeps its finite interference
+bound. A control that retained a serviced writer failed both the
+progress argument and the concrete removal correspondence.

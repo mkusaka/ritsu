@@ -27,6 +27,8 @@ spec fn safe<T,W>(q:&Channel<PPtr<T>,W>,r:&Rights<T>)->bool {
 fn start<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Rights<T>>))
     requires limit>0,
     ensures safe(&out.0,&out.1@),
+        out.0.log@.rl==Map::<u128,nat>::empty(),out.0.log@.wl==Map::<u128,nat>::empty(),
+        out.0.log@.private==Map::<nat,PPtr<T>>::empty(),
 {
     let q=Channel::empty(limit);
     let tracked rights=Rights{private:Map::tracked_empty(),fifo:Seq::tracked_empty()};
@@ -37,7 +39,11 @@ fn start<T,W>(limit:usize)->(out:(Channel<PPtr<T>,W>,Tracked<Rights<T>>))
 fn new_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     value:T,Ghost(f):Ghost<nat>)->(out:Suspended<PPtr<T>,true>)
     requires safe(old(q),old(r)),!old(r).private.contains_key(f),assigned(old(q).log@.wl,f,None),
-    ensures safe(final(q),final(r)),final(q).owns(f,out),
+    ensures final(q).closed==old(q).closed,
+        out.role.ticket.is_none(),out.payload.is_some(),
+        final(q).log@.private==old(q).log@.private.insert(f,out.payload.unwrap()),
+        final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
+        safe(final(q),final(r)),final(q).owns(f,out),
         final(r).private.contains_key(f),final(r).private[f].value()==value,
         final(r).fifo==old(r).fifo,
 {
@@ -56,7 +62,14 @@ fn poll_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     requires safe(old(q),old(r)),old(q).owns(f,*old(state)),old(q).wn<u128::MAX,
         !waited ==> old(state).role.ticket.is_none() &&
             (old(q).closed || old(q).fifo@.len()<old(q).limit),
-    ensures safe(final(q),final(r)),
+    ensures final(q).closed==old(q).closed,
+        advances(old(q).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
+        final(q).log@.wl==update(old(q).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
+        final(q).log@.rl==old(q).log@.rl,
+        final(q).log@.private==if out.0.is_some(){old(q).log@.private.remove(f)}else{old(q).log@.private},
+        safe(final(q),final(r)),
+        out.0.is_some() && out.0.unwrap().is_err() ==> old(q).closed,
+        old(q).closed ==> out.0==Some(Err::<(),T>(old(r).private[f].value())),
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).writers@,old(state).role.ticket)
             && (old(q).closed || old(q).fifo@.len()<old(q).limit)),
@@ -97,7 +110,12 @@ fn poll_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
 fn cancel_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     state:Suspended<PPtr<T>,true>,Ghost(f):Ghost<nat>)->(out:(T,Option<W>,Option<(u128,W)>))
     requires safe(old(q),old(r)),old(q).owns(f,state),
-    ensures safe(final(q),final(r)),out.0==old(r).private[f].value(),
+    ensures final(q).closed==old(q).closed,
+        advances(old(q).log@.wl,f,state.role.ticket,None),
+        final(q).log@.wl==update(old(q).log@.wl,f,state.role.ticket,None),
+        final(q).log@.rl==old(q).log@.rl,
+        final(q).log@.private==old(q).log@.private.remove(f),
+        safe(final(q),final(r)),out.0==old(r).private[f].value(),
         final(r).fifo==old(r).fifo,final(r).private==old(r).private.remove(f),
 {
     assert(r.private.contains_key(f));
@@ -112,7 +130,12 @@ fn poll_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
     ->(out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
     requires safe(old(q),old(r)),old(state).payload.is_some(),old(q).rn<u128::MAX,
         assigned(old(q).log@.rl,f,old(state).role.ticket),
-    ensures safe(final(q),final(r)),final(r).private==old(r).private,
+    ensures final(q).closed==old(q).closed,
+        advances(old(q).log@.rl,f,old(state).role.ticket,final(state).role.ticket),
+        final(q).log@.rl==update(old(q).log@.rl,f,old(state).role.ticket,final(state).role.ticket),
+        final(q).log@.wl==old(q).log@.wl,
+        final(q).log@.private==old(q).log@.private,
+        safe(final(q),final(r)),final(r).private==old(r).private,
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).readers@,old(state).role.ticket)
             && (old(q).closed || old(q).fifo@.len()>0)),
@@ -176,7 +199,10 @@ fn release_values<T>(mut detached:VecDeque<PPtr<T>>,Tracked(r):Tracked<&mut Seq<
 fn take_batch<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>)
     ->(out:(Vec<T>,Option<(u128,W)>))
     requires safe(old(q),old(r)),
-    ensures safe(final(q),final(r)),final(r).private==old(r).private,
+    ensures final(q).closed==old(q).closed,
+        final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
+        final(q).log@.private==old(q).log@.private,
+        safe(final(q),final(r)),final(r).private==old(r).private,
         final(r).fifo.len()==0,out.0@==view_values(old(r).fifo),
 {
     let mut detached=VecDeque::new();
@@ -188,7 +214,9 @@ fn take_batch<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>)
 fn seal<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,discard:bool)
     ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<Vec<T>>))
     requires safe(old(q),old(r)),
-    ensures safe(final(q),final(r)),final(q).closed,final(r).private==old(r).private,
+    ensures final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
+        final(q).log@.private==old(q).log@.private,
+        safe(final(q),final(r)),final(q).closed,final(r).private==old(r).private,
         if discard {
             final(r).fifo.len()==0 && out.1.is_some() && out.1.unwrap()@==view_values(old(r).fifo)
         } else {final(r).fifo==old(r).fifo && out.1.is_none()},
@@ -204,7 +232,12 @@ fn seal<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,discar
 fn cancel_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&Rights<T>>,
     state:Suspended<(),false>,Ghost(f):Ghost<nat>)->(out:(Option<W>,Option<(u128,W)>))
     requires safe(old(q),r),assigned(old(q).log@.rl,f,state.role.ticket),
-    ensures safe(final(q),r),final(q).fifo@==old(q).fifo@,out.0.is_some() ==> out.1.is_none(),
+    ensures final(q).closed==old(q).closed,
+        advances(old(q).log@.rl,f,state.role.ticket,None),
+        final(q).log@.rl==update(old(q).log@.rl,f,state.role.ticket,None),
+        final(q).log@.wl==old(q).log@.wl,
+        final(q).log@.private==old(q).log@.private,
+        safe(final(q),r),final(q).fifo@==old(q).fifo@,out.0.is_some() ==> out.1.is_none(),
 {
     q.cancel_receive(state,Ghost(f))
 }
