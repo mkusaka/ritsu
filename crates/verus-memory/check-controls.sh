@@ -2705,3 +2705,14 @@ if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store
     exit 1
 fi
 echo 'Negative control passed: the reserved cell itself satisfies the vacancy check.'
+
+# Equal payload addresses do not permit transferring the same right twice.
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/(ptr,Tracked(second)),thief,pinned/(ptr,Tracked(first)),thief,pinned/' "$tmp/proofs/index_progress.rs"
+if "$verus" "$tmp/proofs/index_progress.rs" --verify-module queued_strong >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 'Tracked(first)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: sibling publications must transfer distinct strong rights.'

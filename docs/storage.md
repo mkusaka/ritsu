@@ -3184,3 +3184,16 @@ the unwind boundary with seven weak-capable payloads and an outstanding
 upgrade. One destructor panics before later slots are visited. All other
 cancelled owners must detach exactly once. Only the upgraded survivor
 may remain live, and its release must close the final observer.
+
+### B255. Combined checks and duplicated credit control
+
+At `eb2e756f8` all 52 memory proof entry points passed. The SC progress
+entry point checked 194 obligations including the two composition clients.
+The storage controls passed, and the memory suites passed 52 Loom cases
+and 37 strict-provenance Tree Borrows Miri tests. These counts are
+per suite. Included proofs overlap across entry points. They do not
+establish general weak-memory refinement or unwinding callback proofs.
+
+A further negative control queues the first release right twice while
+leaving the pointer and payload unchanged. The second move must fail
+before the queue can own two copies of that credit.
