@@ -1,7 +1,7 @@
 # Storage, reclamation and generic delivery
 
-These components live in verus-memory. Only the admission deque is intended
-for immediate use in Ritsu workers. No normal library dependency was added.
+These components live in verus-memory. Workers can use either the linked
+admission deque or the bounded ticket queue. No normal library dependency was added.
 
 ## Contracts and trust boundaries
 
@@ -263,3 +263,35 @@ The client assumes valid per-location RMW histories, the pairing of
 the corresponding slots and program-order view inclusion. It does not
 derive those premises from queue loops or prove starvation freedom.
 The SC partition and pointer-permission proofs address separate obligations.
+
+## Bounded affinity and closure
+
+[IndexQueue](../crates/verus-memory/src/box_queue.rs) holds up to seven
+tickets in one 64-bit atomic. Each byte contains an ID below 128 and an
+owner-only flag. The last byte holds the length and close flag. Publishing,
+closing, popping the oldest ticket and stealing the newest movable ticket
+all replace the complete word with one successful CAS. Each failed strong
+CAS observes a competing change. Closure forbids further publication and
+stealing while permitting local drains. A snapshot grants no claim.
+IndexQueue allows repeated values. Clients using IDs as unique slot keys
+must separately reserve and reclaim them. BoxQueue provides that discipline
+for boxes, including reclaiming an initialized box on rejected publication.
+
+[Checked transitions](../crates/verus-memory/proofs/index.rs) share the
+Rust bodies. The [ownership proof](../crates/verus-memory/proofs/index_owner.rs)
+erases affinity and closure to recover the six-phase slot partition.
+It checks successful claims at arbitrary positions and rejected publication.
+The negative control permits stealing a pinned first ticket and must fail.
+These checks cover transition effects. They leave the actual CAS retry loop,
+byte conversion and memory ordering as separate obligations.
+
+[Raw data](../perf/affinity.csv) from the [arbitration benchmark](../perf/src/bin/affinity.rs)
+measure one thread filling seven slots, stealing odd IDs in reverse,
+checking one failed steal and draining even IDs in order. Run
+`cargo +stable run --locked --manifest-path perf/Cargo.toml --release --bin affinity`.
+After one warmup, 12 alternating rounds of 57,344 jobs on this shared x86-64
+host with Rust 1.101.0 measured 15.31 ns/job median (14.92–16.01) for
+IndexQueue and 9.75 (9.45–17.21) for Mutex-wrapped AdmissionDeque.
+This workload favors the uncontended lock. Keep the bounded path optional
+pending contention and runtime latency comparisons. Timing includes order
+checks and excludes construction, payload transfer and worker parking.

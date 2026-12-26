@@ -124,6 +124,7 @@ fn claim_cut(fifo:[u8;8], Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase
     proof {
         let id = fifo[0];
         assert(contents(fifo)[0] == id);
+        assert(contents(fifo).to_set().contains(id));
         assert forall |i:int| 0 <= i < contents(out).len() implies
             #[trigger] contents(out)[i] == contents(fifo)[i+1] by {}
         assert(contents(out).no_duplicates());

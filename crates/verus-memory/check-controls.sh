@@ -60,3 +60,15 @@ if "$verus" "$tmp/proofs/cell.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: duplicate pointer claim rejected.'
+
+# Keep the production mask transition for the affinity-specific check.
+cp crates/verus-memory/src/box_steps.rs "$tmp/src/"
+sed -i 's/n >= 1 \&\& b\[0\] < 128/n >= 1/' "$tmp/src/index_steps.rs"
+"$verus" crates/verus-memory/proofs/index_owner.rs
+if "$verus" "$tmp/proofs/index.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'Some(i) => chosen' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a thief cannot claim a pinned ticket.'
