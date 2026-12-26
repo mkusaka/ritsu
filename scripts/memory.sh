@@ -591,3 +591,11 @@ if "$IRC11_VERUS" --cfg skip_priority_control --verify-root --verify-function sp
     exit 1
 fi
 echo 'Rejected charging a target probe without an oldest claim.'
+
+if "$IRC11_VERUS" --cfg count_tail_head_control --verify-root --verify-function shifted_head "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'priority(head_mark(m)) ==> out<n' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected counting a tail removal toward owner FIFO service.'

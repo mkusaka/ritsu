@@ -184,3 +184,47 @@ service. Run this with `IRC11_VERUS` set as in [memory.md](memory.md).
 ```sh
 "$IRC11_VERUS" crates/verus-memory/irc11/worker_visits.rs
 ```
+
+## Owner service decision
+
+The owner case can reuse this accounting by replacing the peer ring
+with the physical local lane rotation. Erase the draining flag only in
+the virtual clock. Every actual busy turn zero still attempts a local
+pop and has no preferred peer. Count FIFO removals at index zero
+instead of oldest movable claims, so the same argument covers pinned
+entries. Check the owner edit against the production packed shift.
+
+The owner theorem `local_service` gives **238 × L** busy ticks through
+removal, under the corresponding room and service assumptions for one
+worker scanning L lanes. It checks `advance`, `owner_edit` and the
+turn selectors. The history proof keeps the actual byte including its
+affinity bit. Only removals at index zero consume the waiting position
+budget. Counting arbitrary tail removals fails
+`count_tail_head_control`. Both the owner and peer bounds use the same
+finite clock, so the owner bound deliberately allows the peer's longer
+cold-start delay.
+
+## Drive projection decision
+
+The order of the drive-loop admission branches can be checked directly.
+Extract the production busy iteration and its local fallback closure.
+Represent nondeterministic hits, capacity and published hints explicitly.
+Check each emitted visit against the admission clock and fail on drift
+in the two cursor loops. This reduces the trace premise to actual calls,
+successful claims, observational freshness, executor room and continuity
+of the busy run. It leaves the scheduling and kernel assumptions intact.
+
+`scripts/drive-proof.py` extracts the preferred branch, fallback body
+and successful tick update from `atomic_pool.rs`. It expands the
+`Option::or_else` call as a conditional and substitutes an arbitrary
+result plus a visit bit at each probe. It checks both virtual clocks
+against the `tick` and `delay` definitions used by the history proof.
+An arbitrary hint covers stale reads. The script checks the cursor
+call sites for text drift. It does not verify the loop iterator,
+atomic observations, executor capacity or callback delivery. Changes
+that skip preferred service with exactly two workers or omit fallback
+stealing on a full scan are rejected by the two mutation checks.
+
+```sh
+python3 scripts/drive-proof.py
+```

@@ -2735,3 +2735,45 @@ of the ticket and settlement of the tracked dispatch. A callback that
 does not schedule a poll requires independent repolling. Controls
 reject an unrelated operation counted as a callback return and loss
 of an in-flight callback while visiting a slot.
+
+### Progress with overlapping AtomicWaker receipts
+
+**Proof scope.** The registration log and per-generation receipts
+support a temporal theorem over arbitrary sequences of checked slot
+operations. An empty wake cannot service a future registration.
+Replacement, take and wake must distinguish the mode of the displaced
+generation. The proof can assume fair input at an occupied slot and
+separate fair resolution for each detached receipt. It cannot require
+Rust callback code to terminate or a returned handle to be used.
+
+The checked history now appends a fresh generation on every registration
+and preserves every earlier value across slot updates. A callback
+acknowledgement is legal only while that generation owns an outstanding
+receipt. The public take path transfers the original value and settles
+the receipt at transfer. The checked callback adapter settles it after
+ordinary or isolated dispatch. A single temporal argument over these
+histories covers any chosen generation, including arbitrarily many
+later re-registrations and out-of-order completions. If the occupied
+generation can only be displaced by a wake, its settled mode must
+be wake. Otherwise retirement is also possible. A negative control
+rejects counting an unrelated callback as service.
+
+### Parker progress across generations
+
+**Proof scope.** A single execution can retain the atomic permission,
+publication count and affine notice map through later parks. The
+consumer needs fair access to enroll, resume and claim an available
+signal or timeout. A completed wait can leave an old notice in flight.
+Progress of this consumer need not require delivery of that stale notice.
+The SC permission client and the iRC11 proofs of visibility stay
+separate because the temporal client cannot import those weak operations.
+
+Every checked cycle operation establishes one step on the same word
+and notification authority. An active generation with a signal or
+expired deadline eventually returns under fair enrollment, resumption
+and final swap. The count of consumed publications then covers every
+unmerged publication visible at the initial ready cut, even if later
+waits have already started. A signal sent between waits is consumed
+on the next park under the separate assumption that the consumer
+eventually parks again. A fresh control rejects treating a repeated
+release swap as resumption of a sleeping consumer.

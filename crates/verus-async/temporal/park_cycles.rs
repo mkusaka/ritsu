@@ -42,7 +42,8 @@ impl Cycles {
 
     fn claim(&mut self)->(got:bool)
         requires old(self).inv(),old(self).active@.is_none(),
-        ensures final(self).inv(),final(self).keeps(old(self)),got==old(self).token(),
+        ensures cycle_step(*old(self),*final(self),Tick::Start),
+            final(self).inv(),final(self).keeps(old(self)),got==old(self).token(),
             !final(self).token(),final(self).notices==old(self).notices,
             final(self).generation@==old(self).generation@+1,
             final(self).taken@==old(self).taken@+if got {1nat} else {0nat},
@@ -62,7 +63,8 @@ impl Cycles {
 
     fn advertise(&mut self)->(out:(bool,Tracked<Option<Notice>>))
         requires old(self).inv(),
-        ensures final(self).inv(),final(self).keeps(old(self)),final(self).token(),
+        ensures cycle_step(*old(self),*final(self),Tick::Publish),
+            final(self).inv(),final(self).keeps(old(self)),final(self).token(),
             final(self).generation==old(self).generation,
             final(self).published@==old(self).published@+if old(self).token() {0nat} else {1nat},
             out.0==(old(self).active@.is_some() && !old(self).token()),
@@ -96,7 +98,8 @@ impl Cycles {
 
     fn finish(&mut self)->(got:bool)
         requires old(self).inv(),old(self).active@.is_some(),ready(Stage::Inspect)(old(self).active@.unwrap()),
-        ensures final(self).inv(),final(self).keeps(old(self)),got==old(self).token(),
+        ensures cycle_step(*old(self),*final(self),Tick::Finish),
+            final(self).inv(),final(self).keeps(old(self)),got==old(self).token(),
             final(self).active@.is_none(),!final(self).token(),
             final(self).notices==old(self).notices,final(self).generation==old(self).generation,
             final(self).taken@==old(self).taken@+if got {1nat} else {0nat},
@@ -113,6 +116,7 @@ impl Cycles {
         requires old(self).inv(),receipt.id()==old(self).notices@.id(),
             old(self).active@.is_some() ==> old(self).active@.unwrap().stage!=Stage::Armed,
         ensures final(self).inv(),final(self).keeps(old(self)),final(self).signal==old(self).signal,
+            cycle_step(*old(self),*final(self),Tick::Deliver(receipt.key())),
             final(self).generation==old(self).generation,final(self).taken==old(self).taken,
             final(self).notices@@==old(self).notices@@.remove(receipt.key()),
             if let Some(s)=old(self).active@ {
@@ -146,7 +150,8 @@ impl Cycles {
     fn check(&mut self)->(wait:bool)
         requires old(self).inv(),old(self).active@.is_some(),
             old(self).active@.unwrap().stage==Stage::Inspect,!old(self).active@.unwrap().expired,
-        ensures final(self).inv(),final(self).keeps(old(self)),wait==!old(self).token(),
+        ensures cycle_step(*old(self),*final(self),Tick::Check),
+            final(self).inv(),final(self).keeps(old(self)),wait==!old(self).token(),
             final(self).signal==old(self).signal,final(self).generation==old(self).generation,
             final(self).notices==old(self).notices,final(self).taken==old(self).taken,
             final(self).active@==if wait {Some(Park{stage:Stage::Armed,..old(self).active@.unwrap()})}
@@ -169,7 +174,8 @@ impl Cycles {
                 ||| t==Park{expired:true,..s}
                 ||| s.stage==Stage::Sleeping && t==Park{stage:Stage::Inspect,..s}
             }),
-        ensures final(self).inv(),final(self).keeps(old(self)),final(self).active@==Some(t),
+        ensures cycle_step(*old(self),*final(self),consumer_event(old(self).active@.unwrap(),t)),
+            final(self).inv(),final(self).keeps(old(self)),final(self).active@==Some(t),
             next()(old(self).active@.unwrap(),t),final(self).signal==old(self).signal,
             final(self).notices==old(self).notices,final(self).taken==old(self).taken,
             final(self).generation==old(self).generation,
@@ -212,5 +218,170 @@ fn stale_notification(early:bool,repeat:bool) {
     assert(p.notices@@ =~= Map::empty());
     let got=p.finish();
     assert(got && p.taken@==2 && p.published@==2);
+}
+}
+
+verus! {
+enum Tick { Start, Publish, Finish, Deliver(nat), Check, Enroll, Resume, Expire, Idle }
+struct Run { state:Cycles, event:Tick }
+
+spec fn consumer_event(s:Park,t:Park)->Tick {
+    if enroll()(s,t) {Tick::Enroll}
+    else if s.stage==Stage::Sleeping && t.stage==Stage::Inspect {Tick::Resume}
+    else {Tick::Expire}
+}
+
+spec fn cycle_step(s:Cycles,t:Cycles,e:Tick)->bool {
+    &&& s.inv() && t.inv() && t.keeps(&s)
+    &&& t.generation@==s.generation@+if e==Tick::Start {1nat}else{0nat}
+    &&& t.taken@==s.taken@+if (e==Tick::Start || e==Tick::Finish) && s.token() {1nat}else{0nat}
+    &&& t.published@==s.published@+if e==Tick::Publish && !s.token() {1nat}else{0nat}
+    &&& match e {
+        Tick::Deliver(id)=>s.notices@@.contains_key(id) && t.notices@@==s.notices@@.remove(id),
+        Tick::Publish if s.active@.is_some() && !s.token()=>
+            t.notices@@==s.notices@@.insert(s.generation@,()),
+        _=>t.notices@@==s.notices@@,
+    }
+    &&& match e {
+        Tick::Start=>s.active@.is_none() && t.active@.is_some()==!s.token(),
+        Tick::Finish=>s.active@.is_some() && ready(Stage::Inspect)(s.active@.unwrap())
+            && t.active@.is_none(),
+        Tick::Idle=>s==t,
+        _=>{
+            &&& s.active@.is_some()==t.active@.is_some()
+            &&& if let Some(a)=s.active@ {
+                let b=t.active@.unwrap();
+                match e {
+                    Tick::Publish=>advertise(a,b),
+                    Tick::Deliver(_)=>next()(a,b) && b.signal==a.signal && b.expired==a.expired
+                        && (a.stage==Stage::Sleeping ==> b.stage==Stage::Inspect)
+                        && (a.stage==Stage::Inspect ==> b.stage==Stage::Inspect)
+                        && a.stage!=Stage::Armed,
+                    Tick::Check=>a.stage==Stage::Inspect && !a.expired
+                        && b==if a.signal {a}else{Park{stage:Stage::Armed,..a}},
+                    Tick::Enroll=>enroll()(a,b),
+                    Tick::Resume=>a.stage==Stage::Sleeping && b==Park{stage:Stage::Inspect,..a},
+                    Tick::Expire=>b==Park{expired:true,..a},
+                    _=>false,
+                }
+            } else {e==Tick::Publish || e is Deliver}
+        },
+    }
+}
+
+spec fn cycles()->ActionPred<Run> {
+    |s:Run,t:Run|cycle_step(s.state,t.state,t.event)
+}
+}
+
+verus! {
+// Follow one ready generation. The lower bound is the count of
+// publications that must have been consumed at the time it returns.
+spec fn scheduled_at(g:nat,stage:Stage)->ActionPred<Run> {
+    |s:Run,t:Run|s.state.generation@==g && s.state.active@.is_some()
+        && ready(stage)(s.state.active@.unwrap()) && match stage {
+            Stage::Armed=>t.event==Tick::Enroll,
+            Stage::Sleeping=>t.event==Tick::Deliver(g) || t.event==Tick::Resume,
+            Stage::Inspect=>t.event==Tick::Finish,
+            Stage::Returned=>false,
+        }
+}
+spec fn awaiting(g:nat,n:nat,stage:Stage)->StatePred<Run> {
+    |s:Run|s.state.generation@==g && s.state.published@>=n &&
+        s.state.active@.is_some() && ready(stage)(s.state.active@.unwrap())
+}
+spec fn returned(g:nat,n:nat)->StatePred<Run> {
+    |s:Run|s.state.taken@>=n &&
+        (s.state.generation@>g || (s.state.generation@==g && s.state.active@.is_none()))
+}
+
+proof fn advance_cycle(s:Run,t:Run,g:nat,n:nat)
+    requires cycles()(s,t),
+    ensures returned(g,n)(s) ==> returned(g,n)(t),
+        awaiting(g,n,Stage::Armed)(s) ==> awaiting(g,n,Stage::Armed)(t) || awaiting(g,n,Stage::Sleeping)(t),
+        awaiting(g,n,Stage::Sleeping)(s) ==> awaiting(g,n,Stage::Sleeping)(t) || awaiting(g,n,Stage::Inspect)(t),
+        awaiting(g,n,Stage::Inspect)(s) ==> awaiting(g,n,Stage::Inspect)(t) || returned(g,n)(t),
+        awaiting(g,n,Stage::Armed)(s) && scheduled_at(g,Stage::Armed)(s,t) ==> awaiting(g,n,Stage::Sleeping)(t),
+        awaiting(g,n,Stage::Sleeping)(s) && scheduled_at(g,Stage::Sleeping)(s,t) ==> awaiting(g,n,Stage::Inspect)(t),
+        awaiting(g,n,Stage::Inspect)(s) && scheduled_at(g,Stage::Inspect)(s,t) ==> returned(g,n)(t),
+{
+    match t.event {
+        Tick::Deliver(id)=>{assert(s.state.notices@@.contains_key(id));},
+        Tick::Finish=>{assert(t.state.taken@==s.state.published@);},
+        _=>{},
+    }
+}
+
+proof fn ready_cycle(model:TempPred<Run>,g:nat,n:nat)
+    requires model.entails(always(lift_action(cycles()))),
+        model.entails(weak_fairness(scheduled_at(g,Stage::Armed))),
+        model.entails(weak_fairness(scheduled_at(g,Stage::Sleeping))),
+        model.entails(weak_fairness(scheduled_at(g,Stage::Inspect))),
+    ensures model.entails(lift_state(awaiting(g,n,Stage::Armed)).leads_to(always(lift_state(returned(g,n))))),
+        model.entails(lift_state(awaiting(g,n,Stage::Sleeping)).leads_to(always(lift_state(returned(g,n))))),
+        model.entails(lift_state(awaiting(g,n,Stage::Inspect)).leads_to(always(lift_state(returned(g,n))))),
+{
+    let a=awaiting(g,n,Stage::Armed);
+    let b=awaiting(g,n,Stage::Sleeping);
+    let c=awaiting(g,n,Stage::Inspect);
+    let d=returned(g,n);
+    let enroll=scheduled_at(g,Stage::Armed);
+    let resume=scheduled_at(g,Stage::Sleeping);
+    let finish=scheduled_at(g,Stage::Inspect);
+    assert forall|s:Run| #[trigger] a(s) implies enabled(enroll)(s) by {
+        assert(enroll(s,Run{event:Tick::Enroll,..s}));
+    }
+    assert forall|s:Run| #[trigger] b(s) implies enabled(resume)(s) by {
+        assert(resume(s,Run{event:Tick::Resume,..s}));
+    }
+    assert forall|s:Run| #[trigger] c(s) implies enabled(finish)(s) by {
+        assert(finish(s,Run{event:Tick::Finish,..s}));
+    }
+    assert forall|s:Run,t:Run| #[trigger] cycles()(s,t) implies {
+        &&& a(s) ==> a(t) || b(t)
+        &&& b(s) ==> b(t) || c(t)
+        &&& c(s) ==> c(t) || d(t)
+        &&& a(s) && enroll(s,t) ==> b(t)
+        &&& b(s) && resume(s,t) ==> c(t)
+        &&& c(s) && finish(s,t) ==> d(t)
+        &&& d(s) ==> d(t)
+    } by {advance_cycle(s,t,g,n);}
+    wf1(model,cycles(),enroll,a,b);
+    wf1(model,cycles(),resume,b,c);
+    wf1(model,cycles(),finish,c,d);
+    leads_to_stable(model,lift_action(cycles()),lift_state(c),lift_state(d));
+    leads_to_trans(model,lift_state(b),lift_state(c),always(lift_state(d)));
+    leads_to_trans(model,lift_state(a),lift_state(b),always(lift_state(d)));
+}
+}
+
+verus! {
+spec fn prepaid(g:nat,n:nat)->StatePred<Run> {
+    |s:Run|s.state.generation@==g && s.state.published@==n &&
+        s.state.active@.is_none() && s.state.token()
+}
+spec fn begin_wait()->ActionPred<Run> {
+    |s:Run,t:Run|s.state.active@.is_none() && t.event==Tick::Start
+}
+proof fn prepaid_progress(model:TempPred<Run>,g:nat,n:nat)
+    requires model.entails(always(lift_action(cycles()))),
+        model.entails(weak_fairness(begin_wait())),
+    ensures model.entails(lift_state(prepaid(g,n)).leads_to(always(lift_state(returned(g+1,n))))),
+{
+    let p=prepaid(g,n);
+    let q=returned(g+1,n);
+    assert forall|s:Run| #[trigger] p(s) implies enabled(begin_wait())(s) by {
+        assert(begin_wait()(s,Run{event:Tick::Start,..s}));
+    }
+    assert forall|s:Run,t:Run| #[trigger] cycles()(s,t) implies {
+        &&& p(s) ==> p(t) || q(t)
+        &&& p(s) && begin_wait()(s,t) ==> q(t)
+        &&& q(s) ==> q(t)
+    } by {
+        advance_cycle(s,t,g+1,n);
+        if p(s) && t.event!=Tick::Start {assert(t.state.token());}
+    }
+    wf1(model,cycles(),begin_wait(),p,q);
+    leads_to_stable(model,lift_action(cycles()),lift_state(p),lift_state(q));
 }
 }

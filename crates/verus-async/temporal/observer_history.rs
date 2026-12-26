@@ -178,12 +178,191 @@ fn finish_detached<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
         forall|r:Option<F>| #[trigger] guarded.ensures((d.receipt@.value(),),r) ==> r.is_none(),
     ensures final(s).valid(),final(s).slot==old(s).slot,final(s).owner==old(s).owner,
         finish()(old(s).phase(d.receipt@.key()),final(s).phase(d.receipt@.key())),
+        recording()(old(s).label(Input::Idle),final(s).label(Input::Acknowledge(d.receipt@.key()))),
         if unwinding {out.is_none() && guarded.ensures((d.receipt@.value(),),out)}
         else {ordinary.ensures((d.receipt@.value(),),out)},
 {
     let (observer,wake,receipt)=s.begin(d);
     let result=finish_one((observer,wake),unwinding,guarded,ordinary);
-    s.complete(receipt);
+    s.acknowledge(receipt);
     result
+}
+}
+
+// One execution records every generation. The input label names the
+// operation, independent of which registration happens to be current.
+verus! {
+enum Input { Register, Take, Wake, Acknowledge(nat), Idle }
+struct Cut<W> { history:History<W>, input:Input }
+
+spec fn swaps(i:Input)->bool {
+    i==Input::Register || i==Input::Take || i==Input::Wake
+}
+spec fn after(p:Observer,i:Input,k:nat)->Observer {
+    match p {
+        Observer::Stored if swaps(i)=>Observer::Detached(i==Input::Wake),
+        Observer::Detached(w) if i==Input::Acknowledge(k)=>Observer::Finished(w),
+        _=>p,
+    }
+}
+
+spec fn recording<W>()->ActionPred<Cut<W>> {
+    |s:Cut<W>,t:Cut<W>| {
+        let h=s.history;
+        let n=t.history;
+        &&& h.valid() && n.valid() && h.pending@.id()==n.pending@.id()
+        &&& n.values@.len()==h.values@.len()+if t.input==Input::Register {1nat}else{0nat}
+        &&& match t.input {
+            Input::Register=>n.slot.is_some() && n.phase(h.values@.len())==Observer::Stored,
+            Input::Take | Input::Wake=>n.slot.is_none(),
+            Input::Acknowledge(id)=>h.pending@@.contains_key(id) && n.slot==h.slot && n.owner==h.owner,
+            Input::Idle=>n==h,
+        }
+        &&& forall|k:nat| k<h.values@.len() ==> {
+            &&& #[trigger] n.phase(k)==after(h.phase(k),t.input,k)
+            &&& n.values@[k as int]==h.values@[k as int]
+        }
+    }
+}
+
+impl<W> History<W> {
+    spec fn label(self,input:Input)->Cut<W> {Cut{history:self,input}}
+
+    fn update(&mut self,replacement:Option<W>,wake:bool)->(out:Option<Detached<W>>)
+        requires old(self).valid(),wake ==> replacement.is_none(),
+        ensures recording()(old(self).label(Input::Idle),final(self).label(
+                if wake {Input::Wake} else if replacement.is_some() {Input::Register} else {Input::Take})),
+            out.is_some()==old(self).slot.is_some(),
+            if let Some(d)=out {
+                &&& final(self).owns(&d)
+                &&& d.receipt@.key()+1==old(self).values@.len()
+                &&& d.receipt@.value()==(old(self).values@.last(),wake)
+            } else {true},
+            replacement.is_some() ==> final(self).phase(old(self).values@.len())==Observer::Stored
+                && final(self).values@.last()==replacement.unwrap(),
+    {
+        let out=self.exchange(replacement,wake);
+        proof {
+            assert forall|k:nat| k<old(self).values@.len() implies
+                #[trigger] self.values@[k as int]==old(self).values@[k as int] by {}
+        }
+        out
+    }
+
+    fn acknowledge(&mut self,Tracked(r):Tracked<Receipt<W>>)
+        requires old(self).valid(),old(self).pending@.id()==r.id(),
+        ensures recording()(old(self).label(Input::Idle),final(self).label(Input::Acknowledge(r.key()))),
+            final(self).slot==old(self).slot,final(self).owner==old(self).owner,
+            final(self).pending@.id()==old(self).pending@.id(),
+            finish()(old(self).phase(r.key()),final(self).phase(r.key())),
+            final(self).phase(r.key())==Observer::Finished(r.value().1),
+            r.key()<final(self).values@.len(),final(self).values@[r.key() as int]==r.value().0,
+    {
+        proof {
+            r.agree(self.pending.borrow());
+            assert(self.pending@@.contains_key(r.key()));
+        }
+        self.complete(Tracked(r));
+    }
+}
+}
+
+verus! {
+spec fn known<W>(s:Cut<W>,k:nat,w:W)->bool {
+    s.history.valid() && k<s.history.values@.len() && s.history.values@[k as int]==w
+}
+spec fn installed<W>(k:nat,w:W)->StatePred<Cut<W>> {
+    |s:Cut<W>|known(s,k,w) && s.history.phase(k)==Observer::Stored
+}
+spec fn claimed<W>(k:nat,w:W,must_wake:bool)->StatePred<Cut<W>> {
+    |s:Cut<W>|known(s,k,w) && detached(must_wake)(s.history.phase(k))
+}
+spec fn settled<W>(k:nat,w:W,must_wake:bool)->StatePred<Cut<W>> {
+    |s:Cut<W>|known(s,k,w) && finished(must_wake)(s.history.phase(k))
+}
+spec fn slot_input<W>()->ActionPred<Cut<W>> {
+    |s:Cut<W>,t:Cut<W>|s.history.slot.is_some() && swaps(t.input)
+}
+spec fn receipt_input<W>(k:nat)->ActionPred<Cut<W>> {
+    |s:Cut<W>,t:Cut<W>|s.history.pending@@.contains_key(k) && t.input==Input::Acknowledge(k)
+}
+
+proof fn generation_progress<W>(model:TempPred<Cut<W>>,k:nat,w:W,must_wake:bool)
+    requires model.entails(always(lift_action(recording()))),
+        model.entails(weak_fairness(slot_input())),
+        model.entails(weak_fairness(receipt_input(k))),
+        must_wake ==> model.entails(always(lift_action(|s:Cut<W>,t:Cut<W>|
+            installed(k,w)(s) && swaps(t.input) ==> t.input==Input::Wake))),
+    ensures model.entails(lift_state(installed(k,w)).leads_to(always(lift_state(settled(k,w,must_wake))))),
+        model.entails(lift_state(claimed(k,w,must_wake)).leads_to(always(lift_state(settled(k,w,must_wake))))),
+{
+    let stored=installed(k,w);
+    let due=claimed(k,w,must_wake);
+    let done=settled(k,w,must_wake);
+    let policy=|s:Cut<W>,t:Cut<W>|stored(s) && swaps(t.input) ==> t.input==Input::Wake;
+    let legal=|s:Cut<W>,t:Cut<W>|recording()(s,t) && (!must_wake || policy(s,t));
+    if must_wake {
+        always_and_equality(lift_action(recording()),lift_action(policy));
+        assert(lift_action(legal)==lift_action(recording()).and(lift_action(policy))) by {
+            assert forall|e:Execution<Cut<W>>| #[trigger] lift_action(legal).satisfied_by(e)
+                ==lift_action(recording()).and(lift_action(policy)).satisfied_by(e) by {}
+            temp_pred_equality(lift_action(legal),lift_action(recording()).and(lift_action(policy)));
+        }
+        assert(model.entails(always(lift_action(policy))));
+        entails_and(model,always(lift_action(recording())),always(lift_action(policy)));
+        assert(model.entails(always(lift_action(legal))));
+    } else {
+        assert(legal =~= recording());
+    }
+    assert forall|s:Cut<W>| #[trigger] stored(s) implies enabled(slot_input())(s) by {
+        if s.history.valid() {
+            assert(s.history.slot.is_some());
+            assert(slot_input()(s,Cut{input:Input::Wake,..s}));
+        }
+    }
+    assert forall|s:Cut<W>| #[trigger] due(s) implies enabled(receipt_input(k))(s) by {
+        assert(receipt_input(k)(s,Cut{input:Input::Acknowledge(k),..s}));
+    }
+    assert forall|s:Cut<W>,t:Cut<W>| #[trigger] legal(s,t) implies {
+        &&& stored(s) ==> stored(t) || due(t)
+        &&& stored(s) && slot_input()(s,t) ==> due(t)
+        &&& due(s) ==> due(t) || done(t)
+        &&& due(s) && receipt_input(k)(s,t) ==> done(t)
+        &&& done(s) ==> done(t)
+    } by {
+        if known(s,k,w) {assert(t.history.phase(k)==after(s.history.phase(k),t.input,k));}
+    }
+    wf1(model,legal,slot_input(),stored,due);
+    wf1(model,legal,receipt_input(k),due,done);
+    leads_to_stable(model,lift_action(legal),lift_state(due),lift_state(done));
+    leads_to_trans(model,lift_state(stored),lift_state(due),always(lift_state(done)));
+}
+}
+
+
+// Public take transfers the observer back to the caller. Acknowledging
+// that transfer does not require the caller to wake or drop it.
+verus! {
+fn take_cut<W>(h:&mut History<W>)->(out:(Option<W>,Ghost<History<W>>))
+    requires old(h).valid(),
+    ensures recording()(old(h).label(Input::Idle),out.1@.label(Input::Take)),
+        final(h).valid(),final(h).slot.is_none(),out.0.is_some()==old(h).slot.is_some(),
+        if let Some(w)=out.0 {
+            let k=(old(h).values@.len()-1) as nat;
+            &&& w==old(h).values@.last()
+            &&& recording()(out.1@.label(Input::Take),final(h).label(Input::Acknowledge(k)))
+            &&& final(h).phase(k)==Observer::Finished(false)
+        } else {*final(h)==out.1@},
+{
+    let prior=h.update(None,false);
+    let ghost detached=*h;
+    match prior {
+        Some(d)=>{
+            let (w,_,receipt)=h.begin(d);
+            h.acknowledge(receipt);
+            (Some(w),Ghost(detached))
+        },
+        None=>(None,Ghost(detached)),
+    }
 }
 }

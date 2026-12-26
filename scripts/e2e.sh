@@ -164,3 +164,4 @@ fi
 echo 'Rejected delivering a stolen job after observing destination shutdown.'
 
 VERUS="$verus" python3 scripts/process-proof.py
+VERUS="$verus" python3 scripts/drive-proof.py

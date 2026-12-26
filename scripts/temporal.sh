@@ -73,6 +73,16 @@ if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-modul
     exit 1
 fi
 echo 'Rejected a completed observer with a live acknowledgement.'
+sed 's/t.input==Input::Acknowledge(k)$/t.input is Acknowledge/' \
+    "$root/temporal/observer_history.rs" >"$tmp/temporal/observer_history.rs"
+if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module observer \
+    --verify-function generation_progress >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'due(s) && receipt_input(k)(s,t) ==> done(t)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected servicing one observer with an unrelated acknowledgement.'
 
 # Check the actual cancellation and callback completion cuts. A failed
 # callback cannot establish readiness without independent recovery.
@@ -221,6 +231,15 @@ if "$verus" "${tla_args[@]}" "$tmp/parker/parker.rs" --verify-root --verify-func
     exit 1
 fi
 echo 'Rejected stale notification clearing a newer wake obligation.'
+sed 's/Stage::Sleeping=>t.event==Tick::Deliver(g) ||/Stage::Sleeping=>t.event==Tick::Publish ||/' \
+    "$root/temporal/park_cycles.rs" >"$tmp/parker/park_cycles.rs"
+if "$verus" "${tla_args[@]}" "$tmp/parker/parker.rs" --verify-root --verify-function advance_cycle >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'scheduled_at(g,Stage::Sleeping)(s,t) ==> awaiting' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a coalesced release counted as resumption.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/retirement.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
