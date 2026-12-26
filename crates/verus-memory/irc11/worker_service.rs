@@ -116,15 +116,15 @@ proof fn work_trace(r:Resume,words:nat)
 verus! {
 // Other jobs can run between these two matching receives. The roster
 // arguments describe the final owner cut, not a frozen global pool.
-fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
+fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,copies:usize,
         job:&mut Option<Payload<F>>,credit:&mut Option<usize>,handle:H,
         mut worker:Option<Option<u8>>,parent:Option<usize>,id:usize,capacity:usize,
         lane:usize,old_mask:u8,old_head:u64,old_take:Result<u64,u64>,prior:u8,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
         free:&mut Vec<usize>,live:&mut usize,count:&mut usize,
         Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Resume>,Ghost(a):Ghost<Admission>)
-        ->(out:(bool,H,Option<T>,Option<usize>,u8))
-    requires old(job).is_some(),old(job).unwrap().live(),worker.is_some(),
+        ->(out:(bool,H,Option<T>,Option<usize>,u8,Ghost<counter::Disposal<F>>))
+    requires copies<usize::MAX,old(job).is_some(),old(job).unwrap().live(),worker.is_some(),
         old(credit).is_some(),old(credit).unwrap()==lane as int*7+a.trace.index,
         reuse_after(a.trace,a.next),old_mask==a.trace.mask[a.trace.release].previous,
         a.trace.mask[a.trace.release].start.contains(a.cleaned),
@@ -145,7 +145,7 @@ fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
             &&& forall|k:int|r.put-3<k<=r.take+3 ==> #[trigger] refined_step(r,k,words)
         }),
         forall|k:int|r.put-3<k<=r.take+3 ==> #[trigger] service_step(r,k),
-        out.0 ==> early_upgrade,
+        out.0 ==> early_upgrade,out.5@.closed(),out.5@.address==old(job).unwrap().body,
         out.1==handle,out.2.is_none(),out.3==parent,
         old_mask|out.4==a.trace.mask[a.trace.release].next,
         a.trace.mask[a.next].end.contains(a.cleaned),
@@ -161,14 +161,21 @@ fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
     let (shard,byte)=routes::locate(id);
     let selected=take_owner(old_head,old_take,Ghost(r.f),Ghost(r.old)).unwrap();
     assert(selected==byte);
-    let wake=reply::pending_abort(credit,&mut worker,byte);
+    let Payload{body,perm}=job.take().unwrap();
+    let (wake,perm)=reply::pending_abort(body,perm,credit,&mut worker,byte,parent,old_mask,
+        Ghost(a.trace),Ghost(lane));
+    *job=Some(Payload{body,perm});
     let gone=take_job(job,true);
     assert(gone.is_none() && job.is_some() && credit.is_some());
     let next=repost_cancelled(wake,prior,current,put,head,take,Ghost(r));
     assert(next==byte);
-    let (position,result)=reply::resume_cancelled::<usize,T>(credit,&worker);
-    job.as_mut().unwrap().retire();
-    let (_,bit)=lane_release(position,old_mask,Ghost(a.trace),Ghost(lane));
+    let mut receipt=Some(handle);
+    let Payload{body,perm}=job.take().unwrap();
+    let (perm,owner,run,seen,discard,waker,removed,due,bit)=reply::finish_body(
+        body,perm,credit,&mut receipt,byte,None::<T>,worker,true,false,false,true,
+        parent,old_mask,Ghost(a.trace),Ghost(lane));
+    assert(!run && discard.is_none() && removed.is_none() && due.is_none() && receipt.is_none());
+    *job=Some(Payload{body,perm});
     proof {
         sees_cleanup(a.trace,a.next,a.cleaned);
         repoll_visibility(r);
@@ -177,10 +184,6 @@ fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
         ThreadView::contains_trans(a.cleaned,w.gate[w.begin].end,issued);
         ThreadView::contains_trans(a.trace.mask[a.next].end,a.cleaned,issued);
     }
-    let mut receipt=Some(handle);
-    let (owner,seen,discard,waker,removed,due)=reply::publish(&mut receipt,worker,byte,
-        result,false,false,true,parent);
-    assert(discard.is_none() && removed.is_none() && due.is_none() && receipt.is_none());
     let empty=take_job(job,false).unwrap();
     let debt=guard_finish(previous,id,capacity,shard,live,free,count,Ghost(set),
         Ghost(r.active),Ghost(r.retired),Ghost(r.finish),Ghost(false));
@@ -193,8 +196,8 @@ fn abort_pending<F,H,T>(early_upgrade:bool,embedded:bool,worker_first:bool,
         work_trace(r,words);
     }
     proof {counter::same_storage(registry,old(job).unwrap(),empty);}
-    let upgraded=counter::observer_lifetime(registry,empty,early_upgrade,worker_first);
-    (upgraded,owner,seen,waker,bit)
+    let (upgraded,disposed)=counter::observer_lifetime(registry,empty,early_upgrade,worker_first,copies);
+    (upgraded,owner,seen,waker,bit,disposed)
 }
 }
 

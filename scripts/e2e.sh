@@ -127,3 +127,11 @@ if "$verus" "$tmp/owner_exit.rs" --verify-root --verify-function self_wait >"$tm
     exit 1
 fi
 echo 'Rejected allowing a live reaper to wait for itself.'
+
+if "$verus" crates/ritsu/proofs/inline_exit.rs --cfg hold_guard_control --verify-root --verify-function project_exit >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'requires !old(self).locked,old(self).returned.is_none(),' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected publishing a terminal result before releasing its guard.'

@@ -1,6 +1,6 @@
 // Admission credits are independent of physical worker slots. A stolen
 // task must release its destination lease, even when its ticket id differs.
-include!("worker_remote.rs");
+include!("worker_late.rs");
 include!("../proofs/support/latest_grant.rs");
 include!("../../ritsu/src/runtime/lease_steps.rs");
 macro_rules! lease_constants {

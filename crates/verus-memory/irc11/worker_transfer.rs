@@ -1,6 +1,6 @@
 // A worker releases its admission lease before publishing the remote
 // result. The next producer may reuse that lease before ticket cleanup.
-include!("worker_lease.rs");
+include!("worker_remote.rs");
 verus! {
 struct Admission {
     trace:LeaseTrace,

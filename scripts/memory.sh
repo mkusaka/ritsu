@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_stop.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_replacement.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -438,7 +438,7 @@ if "$IRC11_VERUS" --cfg early_arm_control --verify-root --verify-function resume
     exit 1
 fi
 echo "iRC11 rejected accepting a drain before its SQ depth permits it."
-if "$IRC11_VERUS" --cfg keep_payload_control --verify-root --verify-function 'Payload::retire' crates/verus-memory/irc11/worker_payload.rs >"$log" 2>&1 ||
+if "$IRC11_VERUS" --cfg keep_payload_control --verify-only-module reply --verify-function 'Exit::destroy' crates/verus-memory/irc11/worker_remote.rs >"$log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$log" ||
    ! grep -Fq 'final(self).perm@.value().is_none()' "$log"; then
     cat "$log" >&2
@@ -533,3 +533,21 @@ if "$IRC11_VERUS" --verify-root --verify-function no_new_debt --cfg fresh_debt_c
     exit 1
 fi
 echo 'iRC11 rejected adding a retirement to a fixed worker roster.'
+
+if "$IRC11_VERUS" --cfg abandon_clone_control --verify-only-module counter --verify-function clone_fanout crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$log" ||
+    ! grep -Fq 'assert(s.size()==wakes.len());' "$log"; then
+    cat "$log"
+    exit 1
+fi
+echo 'Rejected dropping an escaped waker clone from the allocation ledger.'
+
+model=crates/verus-memory/irc11/worker_error.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" "$model" --verify-root --verify-function at_zero --cfg skip_latch_control >"$log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$log" ||
+   ! grep -Fq 'ThreadView::contains_trans(before,exits.last(),a.end)' "$log"; then
+    cat "$log"
+    exit 1
+fi
+echo 'iRC11 rejected reading the failure flag without importing the last exit.'

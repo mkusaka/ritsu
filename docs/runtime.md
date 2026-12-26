@@ -644,3 +644,10 @@ executor, and compares the delayed wake with the replacement's own
 wake. Only the latter can cause another poll. The check covers both
 separate and embedded signals and repeats the stale wake after worker
 shutdown. It runs under Miri with strict provenance and Tree Borrows.
+
+The same one-seat test compares weak allocation identities and sends
+seven additional old wake clones from another thread while requesting
+cancellation on the old handle. The current task's strong count must
+stay unchanged. An embedded old wake retains its cleared body through
+its last use. With a separate signal, the old task already has zero
+strong references. A retained weak handle may still reserve storage.

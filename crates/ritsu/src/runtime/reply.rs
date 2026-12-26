@@ -133,6 +133,16 @@ impl<T, O> Cancel for Mutex<Pair<T, O>> {
 #[derive(Clone)]
 pub struct AbortHandle(Option<Weak<dyn Cancel + Send + Sync>>);
 impl AbortHandle {
+    #[cfg(all(test, target_has_atomic = "64"))]
+    pub(super) fn storage_count(&self) -> usize {
+        self.0.as_ref().unwrap().strong_count()
+    }
+
+    #[cfg(all(test, target_has_atomic = "64"))]
+    pub(super) fn same_storage(&self, other: &Self) -> bool {
+        Weak::ptr_eq(self.0.as_ref().unwrap(), other.0.as_ref().unwrap())
+    }
+
     pub fn abort(&self) {
         if let Some(shared) = self.0.as_ref().and_then(Weak::upgrade) {
             shared.request();
@@ -396,6 +406,47 @@ mod tests {
             assert!(storage.upgrade().is_none());
         }
     }
+    #[cfg(target_has_atomic = "64")]
+    #[test]
+    fn embedded_waker_clones_after_shutdown_race_the_last_weak_upgrade() {
+        use std::future::poll_fn;
+
+        for copies in [1, 2, 31] {
+            let runtime = Runtime::with_embedded_wakes(1, 1).unwrap();
+            let marker = Arc::new(());
+            let guard = marker.clone();
+            let task = runtime
+                .spawn(poll_fn(move |cx| {
+                    let _ = &guard;
+                    Poll::Ready(cx.waker().clone())
+                }))
+                .unwrap();
+            let weak = task.abort_handle();
+            let wake = LocalExecutor::new().run_until(task).unwrap();
+            runtime.shutdown();
+            assert_eq!(Arc::strong_count(&marker), 1);
+            let storage = weak.0.as_ref().unwrap();
+            assert_eq!(storage.strong_count(), 1);
+            let mut late = vec![wake.clone(); copies];
+            assert_eq!(storage.strong_count(), copies + 1);
+            wake.wake();
+            let last = late.pop().unwrap();
+            for stale in late {
+                stale.wake();
+            }
+            assert_eq!(storage.strong_count(), 1);
+            thread::scope(|scope| {
+                scope.spawn(move || last.wake());
+                if let Some(observer) = storage.upgrade() {
+                    observer.request();
+                }
+            });
+            weak.abort();
+            assert!(storage.upgrade().is_none());
+            assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    }
+
     #[cfg(target_has_atomic = "64")]
     #[test]
     fn bounded_wakes_choose_per_payload_and_result_after_stealing() {

@@ -218,5 +218,6 @@ fn reclaim_weak<F>(dormant:Dormant<F>,weak:&PAtomicWeakUsize,
 }
 }
 include!("worker_rights.rs");
+include!("worker_fanout.rs");
 include!("worker_upgrade.rs");
 }

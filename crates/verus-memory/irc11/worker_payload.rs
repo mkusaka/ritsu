@@ -22,13 +22,6 @@ impl<F> Payload<F> {
         let (body,perm)=PPtr::new(Some(value));
         Payload{body,perm}
     }
-    fn retire(&mut self)
-        requires old(self).live(),
-        ensures final(self).body==old(self).body,final(self).owns(),final(self).perm@.value().is_none(),
-    {
-        let body=self.body.borrow_mut(Tracked(self.perm.borrow_mut()));
-        if !cfg!(keep_payload_control) {*body=None;}
-    }
     fn reclaim(self)
         requires self.owns(),self.perm@.value().is_none(),
     {
@@ -45,7 +38,7 @@ verus! {
 fn payload_round<F,H,T>(cell:&PCell<Option<Cargo<Payload<F>>>>,
         Tracked(token):Tracked<&mut PointsTo<Option<Cargo<Payload<F>>>>>,
         src:&LaneReceipt,dst:&LaneReceipt,lease:Payload<F>,handle:H,value:Option<T>,
-        parent:Option<usize>,early:bool,abandoned:bool,before:bool,
+        parent:Option<usize>,early:bool,abandoned:bool,before:bool,clean:bool,
         free:&mut Vec<usize>,live:&mut usize,count:&mut usize,capacity:usize,
         current:u64,put:Result<u64,u64>,head:u64,take:Result<u64,u64>,previous:u8,
         Ghost(set):Ghost<Set<usize>>,Ghost(r):Ghost<Round>,Ghost(a):Ghost<Admission>,
@@ -61,8 +54,8 @@ fn payload_round<F,H,T>(cell:&PCell<Option<Cargo<Payload<F>>>>,
         final(free)@==old(free)@,*final(live)==*old(live),*final(count)==*old(count),
         out.0.owns(),out.0.body==lease.body,out.0.perm@.value().is_none(),
         out.1==handle,out.2==!early,
-        out.3==if abandoned {None} else {value},
-        out.4==if abandoned {value} else {None},
+        out.3==if abandoned || !clean {None} else {value},
+        out.4==if abandoned || !clean {value} else {None},
         out.5==if abandoned && before {None} else {parent},
         out.6==if abandoned && before {parent} else {None},
         out.7==if abandoned && before && !early {Some(r.byte)} else {None},
@@ -78,21 +71,21 @@ fn payload_round<F,H,T>(cell:&PCell<Option<Cargo<Payload<F>>>>,
     let task=accept_claim(Some(task),false).ok().unwrap().unwrap();
     proof {start_stolen(x,a,r);}
     assert(source==src.lane && task.credit.worker==dst.worker);
-    let mut job=task.outcome;
+    let job=task.outcome;
     let mut credit=Some(task.credit.position);
     let mut receipt=Some(handle);
     let slot=receive_first(free,live,count,capacity,current,put,head,take,Ghost(set),Ghost(r));
     let (shard,byte)=routes::locate(slot);
     let enter=observed_poll(false);
     assert(enter);
-    let body=job.as_mut().unwrap();
-    assert(body.body==pointer && body.live());
-    let (released,result,worker,run)=reply::settle(&mut credit,byte,value,early);
-    body.retire();
-    let (lane,bit)=lane_release(released,dst.previous,Ghost(a.trace),Ghost(dst.lane));
+    let Payload{body,perm}=job.unwrap();
+    assert(body==pointer);
+    let (perm,owner,run,seen,rejected,wake,removed,due,bit)=reply::finish_body(
+        body,perm,&mut credit,&mut receipt,byte,value,Some(None),early,abandoned,before,clean,
+        parent,dst.previous,Ghost(a.trace),Ghost(dst.lane));
     proof {carry_worker(a,r,current);}
-    let (owner,seen,rejected,wake,removed,due)=reply::publish(&mut receipt,worker,byte,result,abandoned,before,true,parent);
-    assert(credit.is_none() && receipt.is_none() && lane==dst.lane);
+    assert(credit.is_none() && receipt.is_none());
+    let mut job=Some(Payload{body,perm});
     let retired=take_job(&mut job,false).unwrap();
     assert(job.is_none() && retired.body==pointer);
     let ghost id=old(free)@.last();

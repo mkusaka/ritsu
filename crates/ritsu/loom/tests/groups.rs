@@ -15,6 +15,9 @@ ticket_map!(run);
 grant_steps!(run);
 subscription_steps!(run);
 group_steps!(run);
+include!("../../src/worker_error_steps.rs");
+use loom::sync::atomic::{AtomicBool, Ordering};
+worker_error_steps!(run);
 
 #[test]
 fn refill_and_repoll_preserve_completed_generation() {
@@ -77,26 +80,24 @@ fn cancellation_racing_last_arrival_removes_only_its_own_key() {
 
 #[test]
 fn last_file_owner_publishes_prior_failure_before_zero() {
-    use loom::sync::atomic::{AtomicBool, Ordering};
     loom::model(|| {
         let count = Arc::new(Mutex::new(2usize));
         let failed = Arc::new(AtomicBool::new(false));
         let c = count.clone();
         let f = failed.clone();
         let a = thread::spawn(move || {
-            f.store(true, Ordering::Release);
-            let last = finish_work(&mut c.lock().unwrap());
+            let last = depart(&f, true, || finish_work(&mut c.lock().unwrap()));
             if last {
-                assert!(f.load(Ordering::Acquire));
+                assert!(failed_worker(&f));
             }
             last
         });
-        let last = finish_work(&mut count.lock().unwrap());
+        let last = depart(&failed, false, || finish_work(&mut count.lock().unwrap()));
         if last {
-            assert!(failed.load(Ordering::Acquire));
+            assert!(failed_worker(&failed));
         }
         assert_ne!(a.join().unwrap(), last);
         assert_eq!(*count.lock().unwrap(), 0);
-        assert!(failed.load(Ordering::Acquire));
+        assert!(failed_worker(&failed));
     });
 }

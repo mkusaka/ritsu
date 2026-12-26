@@ -31,6 +31,7 @@ proof fn preserve_tag(before:u64,after:u64,id:u8)
 spec fn edits(x:Theft)->bool {
     forall|k:int|x.put<k<x.steal ==> #[trigger] edit(x.ready[k].previous,x.ready[k].next)
 }
+#[verifier::spinoff_prover]
 proof fn pin_chain(x:Theft,id:u8,j:int)
     requires inbox_context(x),edits(x),source(x.ready,ticket(id),x.put,x.steal),
         id<7,x.put<j<=x.steal,!rows(x.ready[x.put].next).contains(id),
@@ -39,9 +40,12 @@ proof fn pin_chain(x:Theft,id:u8,j:int)
 {
     reveal(linked);
     let q=x.ready;
+    assert(adjacent(q[j-1],q[j]));
     link(q[j-1],q[j]);
     if j>x.put+1 {
         pin_chain(x,id,j-1);
+        assert(x.put<j-1<x.steal);
+        assert(ticket(id)(q[j-1].previous));
         assert(edit(q[j-1].previous,q[j-1].next));
         preserve_tag(q[j-1].previous,q[j-1].next,id);
     }

@@ -1,6 +1,6 @@
 // A first dispatch may enter Inline::poll but skip the user future
 // because its separate remote receipt has already been disarmed.
-include!("worker_late.rs");
+include!("worker_lease.rs");
 mod reply {
     // This pinned iRC11 vstd predates the transparent Poll declaration.
     verus! {
@@ -11,12 +11,19 @@ mod reply {
     include!("../../verus-async/proofs/remote.rs");
     include!("../../verus-async/proofs/shared/receipt.rs");
     include!("../../ritsu/proofs/shared/inline_steps.rs");
+    include!("../../ritsu/proofs/shared/inline_exit.rs");
+    include!("worker_lane_exit.rs");
     include!("../../verus-async/proofs/shared/remote_outcome.rs");
     verus! {
-    pub fn pending_abort<C>(credit:&mut Option<C>,worker:&mut Option<Option<u8>>,byte:u8)
-            ->(due:Option<u8>)
-        requires old(credit).is_some(),old(worker).is_some(),
-        ensures *final(credit)==*old(credit),final(worker).is_none(),due==Some(byte),
+    pub(super) fn pending_abort<F>(body:PPtr<Option<F>>,perm:Tracked<PointsTo<Option<F>>>,
+            credit:&mut Option<usize>,worker:&mut Option<Option<u8>>,byte:u8,parent:Option<usize>,
+            prior:u8,Ghost(a):Ghost<LeaseTrace>,Ghost(lane):Ghost<usize>)
+            ->(out:(Option<u8>,Tracked<PointsTo<Option<F>>>))
+        requires perm@.pptr()==body,perm@.is_init(),perm@.value().is_some(),
+            old(credit).is_some(),old(credit).unwrap()==lane as int*7+a.index,old(worker).is_some(),
+            holds(a),prior==a.mask[a.release].previous,
+        ensures *final(credit)==*old(credit),final(worker).is_none(),out.1@==perm@,
+            ({let due=out.0;due==Some(byte)}),
     {
         let same=matches!(*worker,Some(Some(w)) if w==byte);
         let poll=match worker_plan(worker,same) {
@@ -24,20 +31,15 @@ mod reply {
             None=>arm(worker,byte).0,
         };
         assert(poll);
-        let result=settle_poll(credit,Some(Ok(Poll::<()>::Pending)),());
-        assert(result.is_none());
+        let mut state=Exit{body,perm,locked:true,returned:None,worker:*worker,
+            slot:Slot::<Result<(),()>,usize>::Waiting(parent),sent:None,rejected:None};
+        let mut bit=0u8;
+        let result=release_exit(&mut state,credit,Some(Ok(Poll::Pending)),true,
+            prior,&mut bit,Ghost(a),Ghost(lane));
+        assert(result==Poll::<()>::Pending && bit==0 && !state.locked);
+        assert(state.worker==*worker && state.sent.is_none() && state.returned.is_none());
         let wake=disarm(worker);
-        if cfg!(forget_abort_wake_control) {None} else {wake}
-    }
-
-    pub fn resume_cancelled<C,T>(credit:&mut Option<C>,worker:&Option<Option<u8>>)
-            ->(out:(C,Option<T>))
-        requires old(credit).is_some(),worker.is_none(),
-        ensures final(credit).is_none(),out==(old(credit).unwrap(),None::<T>),
-    {
-        let poll=worker_plan(worker,false).unwrap();
-        assert(!poll);
-        terminal_inline(credit,None::<T>,poll)
+        (if cfg!(forget_abort_wake_control) {None} else {wake},state.perm)
     }
 
     pub fn settle<C,T>(credit:&mut Option<C>,byte:u8,value:Option<T>,early:bool)

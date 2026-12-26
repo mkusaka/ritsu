@@ -357,6 +357,7 @@ mod tests {
             let job = steal(&pool, 1, &mut (0, 0)).unwrap();
             assert!(pool[0].claim().is_some());
             assert!(pool[1].claim().is_none());
+            let old_storage = handle.abort_handle();
             tx.send(handle).unwrap();
             if job.embedded() {
                 assert!(ex.try_spawn_embedded(job));
@@ -367,6 +368,8 @@ mod tests {
             assert_eq!(ex.available(), 1);
             assert_eq!(Arc::strong_count(&token), 1);
             let late = waiter.try_recv().unwrap();
+            let embedded = usize::from(limit != 0);
+            assert_eq!(old_storage.storage_count(), embedded);
             let (send, events) = mpsc::channel();
             let join = submit::<_, Waker>(
                 &pool,
@@ -378,6 +381,8 @@ mod tests {
                 false,
             )
             .unwrap();
+            let current = join.abort_handle();
+            assert!(!old_storage.same_storage(&current));
             let replacement = pool[1].pop(&mut 0).unwrap();
             if replacement.embedded() {
                 assert!(ex.try_spawn_embedded(replacement));
@@ -387,7 +392,20 @@ mod tests {
             assert!(ex.try_tick());
             let fresh = events.try_recv().unwrap();
             assert!(!late.will_wake(&fresh));
-            late.wake_by_ref();
+            let copies = vec![late.clone(); 7];
+            assert_eq!(old_storage.storage_count(), embedded * 8);
+            let retained = current.storage_count();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    for old in copies {
+                        old.wake();
+                    }
+                });
+                old_storage.abort();
+                late.wake_by_ref();
+            });
+            assert_eq!(old_storage.storage_count(), embedded);
+            assert_eq!(current.storage_count(), retained);
             assert!(!ex.try_tick());
             fresh.wake();
             assert!(ex.try_tick());
@@ -396,7 +414,10 @@ mod tests {
             assert!(ex.try_tick());
             assert_eq!(ex.available(), 1);
             drop(ex);
+            assert_eq!(current.storage_count(), 0);
             late.wake();
+            assert_eq!(old_storage.storage_count(), 0);
+            old_storage.abort();
             assert!(pool[1].claim().is_some());
         }
     }

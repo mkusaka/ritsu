@@ -1172,3 +1172,78 @@ turns before cancelling the tail during its poll, both before and
 after its final self-wake. Both orders must return the slot without a
 ninth poll while all six predecessors and both neighboring words
 continue to make progress.
+
+### Progress without a waiting parent
+
+[Worker resolution](../crates/verus-async/temporal/worker_resolution.rs)
+separates fairness of the publisher from fairness of the worker.
+During a pending turn, only the role responsible for the current
+phase must take a useful step. With the fixed word count, the entire
+physical scan fits below the rank of an outstanding publication.
+Moving that boundary one phase later fails `skip_post_control`.
+For every requested epoch the worker eventually reaches that epoch
+or resolves the task, and this disjunction remains true. Under the
+stop rule resolution follows even if the parent never polls again.
+Only the additional retained-observer premise gives stable join
+observation. Resolution alone does not free escaped waker storage.
+
+### Cloning after retirement
+
+[Late clone accounting](../crates/verus-memory/irc11/worker_fanout.rs)
+starts after the worker and join have released their strong credits.
+An escaped embedded waker can issue any finite number of clones below
+the counter overflow limit. Each clone gets a fresh map point through
+the relaxed increment. Releasing the original and all but one clone
+leaves exactly one handle for the weak-upgrade race. The zero-copy
+case retains the original. Omitting a decrement fails
+`abandon_clone_control`. The Miri test clones one, two and 31 handles
+after shutdown, checks that the user payload is already gone and
+races the last wake against a weak upgrade. The proof covers the
+specified release order and models reference counting separately
+from the Rust standard library's physical allocation.
+
+### Disposal while the worker seat is reused
+
+[Stolen disposal](../crates/verus-memory/irc11/worker_disposal.rs)
+begins with a fresh typed payload and an empty staging cell. It checks
+both admission returns, the result disposition and the empty cell
+before destroying the cleared payload. The ghost receipt records its
+address and the terminal strong and weak histories. Neither history
+can accept another legitimate count operation at its terminal cut.
+The Pending cancellation path returns the same kind of receipt.
+
+[Replacement](../crates/verus-memory/irc11/worker_replacement.rs)
+handles the captured worker wake separately. While the old permission
+is still live, the destination installs a new payload and registers
+its own counts on the just-returned seat. For nonzero storage sizes
+the permissions give distinct addresses. Only the new gate posts.
+Releasing the old allocation leaves the replacement's live permission
+and registry intact. Both proofs still assume well-formed transfer
+and worker histories. The lifted count operations and task pointers
+model separate locations, with no claim of verifying std Arc layout.
+
+### Inline poll exit
+
+The worker and [projection](../crates/ritsu/proofs/shared/inline_exit.rs)
+expand the same [exit sequence](../crates/ritsu/src/runtime/reply/exit_steps.rs).
+Pending unlocks the body and keeps both initialized payload and
+reservation. Every terminal decision runs in-place cleanup, unlocks,
+returns the reservation, publishes and accounts for a rejected result.
+A failed cleanup replaces the outcome with cancellation and routes the
+original outcome to separate disposal. Skipping unlock fails both the
+Pending postcondition and the terminal release precondition.
+The Rust hooks contain the actual pin operation, guard drop, credit
+drop, publication and destructor isolation. The proof uses an exclusive
+typed permission, an explicit lock bit and an ownership receipt for
+those hooks. It takes the poll and cleanup outcomes as inputs.
+
+[Destination release](../crates/verus-memory/irc11/worker_lane_exit.rs)
+instantiates the terminal hooks with the stolen job's initialized
+permission, the destination mask history and the actual remote slot
+decisions. Credit return runs after unlock and before publication.
+The cleared permission survives through the two counter histories.
+Both the cancellation witness and stolen disposal use this sequence.
+A caught cleanup failure routes a successful user value to rejection
+even when the join is still waiting. The ownership proof ends at the
+disposition of the returned values and callback rights. Running user
+destructors and reacting to arbitrary callback code remain assumptions.

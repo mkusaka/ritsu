@@ -159,12 +159,28 @@ pub(super) proof fn same_storage<F>(r:Registry<F>,before:super::Payload<F>,after
     ensures r.valid(after),
 {}
 
+// Retain a proof receipt only. The task address cannot be dereferenced
+// after consuming its permission. Both count histories are terminal.
+pub(super) struct Disposal<F> {
+    pub(super) address:vstd::simple_pptr::PPtr<Option<F>>,
+    pub(super) strong:CountHistory,
+    pub(super) weak:CountHistory,
+}
+impl<F> Disposal<F> {
+    pub(super) open spec fn closed(self)->bool {
+        &&& counted(self.strong) && counted(self.weak)
+        &&& forall|c:Rmw<usize>|valid(c) && #[trigger] count_step(c) ==>
+            !adjacent(self.strong.cuts[self.strong.last],c)
+            && !adjacent(self.weak.cuts[self.weak.last],c)
+    }
+}
+
 // After retirement an abort observer can race the last of the
 // worker, join, and optional escaped embedded wake.
 // The implicit weak stays live until the last strong releases.
-pub(super) fn observer_lifetime<F>(r:Registry<F>,payload:super::Payload<F>,early:bool,worker_first:bool)->(upgraded:bool)
-    requires r.valid(payload),payload.owns(),payload.perm@.value().is_none(),
-    ensures upgraded ==> early,
+pub(super) fn observer_lifetime<F>(r:Registry<F>,payload:super::Payload<F>,early:bool,worker_first:bool,copies:usize)->(out:(bool,Ghost<Disposal<F>>))
+    requires r.valid(payload),payload.owns(),payload.perm@.value().is_none(),copies<usize::MAX,
+    ensures out.0 ==> early,out.1@.address==payload.body,out.1@.closed(),
 {
     let Registry{body:_,cell,strong:Tracked(mut strong),first,worker,escaped,owner:Tracked(mut owner),
         weak,weak_count:Tracked(mut weak_count),implicit,observer:Tracked(mut observer),observer_ref}=r;
@@ -174,7 +190,7 @@ pub(super) fn observer_lifetime<F>(r:Registry<F>,payload:super::Payload<F>,early
     let first=if let Some(wake)=escaped {
         let paired=drop_ref(&cell,Tracked(&mut strong),other,Tracked(&mut owner),Tracked(rel));
         assert(paired.is_none() && strong.size()==1);
-        wake
+        clone_fanout(&cell,Tracked(&mut strong),wake,Tracked(&mut owner),copies)
     } else {other};
     assert(completed.is_none() && strong.size()==1);
     let mut won=false;
@@ -208,7 +224,14 @@ pub(super) fn observer_lifetime<F>(r:Registry<F>,payload:super::Payload<F>,early
         assert(done.is_some());
     }
     assert(strong.size()==0 && weak_count.size()==0);
+    let ghost disposed=Disposal{address:payload.body,
+        strong:CountHistory{cuts:strong.cuts,last:strong.cuts.len()-1},
+        weak:CountHistory{cuts:weak_count.cuts,last:weak_count.cuts.len()-1}};
+    proof {
+        super::terminal_count(disposed.strong);
+        super::terminal_count(disposed.weak);
+    }
     payload.reclaim();
-    won
+    (won,Ghost(disposed))
 }
 }

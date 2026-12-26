@@ -15,6 +15,7 @@ include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 inline_steps!(items);
 include!("poll_steps.rs");
+include!("exit_steps.rs");
 poll_steps!(items);
 include!("transfer_steps.rs");
 transfer_steps!(items);
@@ -218,15 +219,13 @@ where
         // Pin::set drops the payload in place, including on cancellation.
         // With no way to poll again, even a panicking destructor must not
         // cause a second poll or prevent release of the admission credit.
-        let Some((credit, result)) = settle_poll(reservation, poll, Cancelled) else {
-            return Poll::Pending;
-        };
-        let clean = destroy(pinned);
-        drop(body);
-        drop(credit);
-        let (result, rejected) = after_cleanup(result, Err(Cancelled), clean);
-        resolve(&self.control, result);
-        discard(rejected);
-        Poll::Ready(())
+        exit_steps!(
+            reservation, poll, Cancelled,
+            destroy: destroy(pinned),
+            unlock: drop(body),
+            release: |credit| drop(credit),
+            resolve: |result| resolve(&self.control, result),
+            discard: |rejected| discard(rejected),
+        )
     }
 }

@@ -45,7 +45,7 @@ fn clone_ref(cell:&PAtomicWeakUsize,Tracked(s):Tracked<&mut Owners>,Tracked(h):T
     ensures final(s).valid(cell),final(s).size()==old(s).size()+1,
         final(s).auth.id()==old(s).auth.id(),out@.id()==h.id(),out@.key()!=h.key(),
         final(s).auth@==old(s).auth@.insert(out@.key(),()),
-        !old(s).auth@.dom().contains(out@.key()),
+        !old(s).auth@.dom().contains(out@.key()),final(s).fresh==old(s).fresh+1,
 {
     proof {
         h.agree(&s.auth);
@@ -80,7 +80,7 @@ fn drop_ref(cell:&PAtomicWeakUsize,Tracked(s):Tracked<&mut Owners>,Tracked(h):Tr
     requires old(s).valid(cell),old(s).auth.id()==h.id(),
     ensures final(s).valid(cell),final(s).size()+1==old(s).size(),
         final(s).auth.id()==old(s).auth.id(),final(s).auth@==old(s).auth@.remove(h.key()),
-        out.is_some()==(final(s).size()==0),out.is_some() ==> out.unwrap()@@.contains(old(view)@),
+        final(s).fresh==old(s).fresh,out.is_some()==(final(s).size()==0),out.is_some() ==> out.unwrap()@@.contains(old(view)@),
 {
     proof {
         h.agree(&s.auth);

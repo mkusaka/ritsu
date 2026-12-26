@@ -321,7 +321,7 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
-"$verus" "${tla_args[@]}" "$root/temporal/worker_stop.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/worker_resolution.rs"
 if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'ensures work_rank(t)<work_rank(s)' "$tmp/log"; then
@@ -366,3 +366,20 @@ if "$verus" "${tla_args[@]}" --cfg resume_after_stop_control --verify-root --ver
     exit 1
 fi
 echo 'Rejected resuming after terminal stop.'
+if "$verus" "${tla_args[@]}" --cfg skip_post_control --verify-root --verify-function stage "$root/temporal/worker_resolution.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'dispatch(local_rank(s,goal),s.work.tour.words)==publisher(s),' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping publisher service.'
+
+# Only the selected predecessor can consume its pending reservation.
+if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg wrong_predecessor_control \
+    --verify-only-module mutex_projection --verify-function '*work_step*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(t.call==Call::Observe(i) || t.call==Call::Cancel(i))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected crediting a queued poll for a predecessor reservation.'
