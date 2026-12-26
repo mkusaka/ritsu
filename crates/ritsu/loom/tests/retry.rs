@@ -283,3 +283,96 @@ fn close_and_last_receiver_drop_collect_an_accepted_payload_once() {
         assert!(queue.lock().unwrap().0.is_empty());
     });
 }
+
+#[test]
+fn final_endpoint_destructors_race_with_a_surviving_sender() {
+    #[derive(Default)]
+    struct Inbox {
+        fifo: VecDeque<usize>,
+        closed: bool,
+        closes: [usize; 2],
+        retired: Option<VecDeque<usize>>,
+    }
+    struct Side<const READER: bool>(Arc<Mutex<Inbox>>);
+    impl<const READER: bool> Drop for Side<READER> {
+        fn drop(&mut self) {
+            let mut state = self.0.lock().unwrap();
+            let Inbox {
+                fifo,
+                closed,
+                closes,
+                retired,
+            } = &mut *state;
+            closes[usize::from(READER)] += 1;
+            let (_, suffix) = close_fifo(fifo, closed, READER);
+            if let Some(suffix) = suffix {
+                assert!(retired.replace(suffix).is_none());
+            }
+        }
+    }
+    loom::model(|| {
+        let queue = Arc::new(Mutex::new(Inbox::default()));
+        let tx = Arc::new(Side::<false>(queue.clone()));
+        let rx = Side::<true>(queue.clone());
+        let peer = tx.clone();
+        let sender = thread::spawn(move || {
+            let mut state = peer.0.lock().unwrap();
+            assert_eq!(state.closes[0], 0);
+            let closed = state.closed;
+            commit(&mut state.fifo, closed, 1, 42)
+        });
+        let receiver = thread::spawn(move || drop(rx));
+        drop(tx);
+        let sent = sender.join().unwrap();
+        receiver.join().unwrap();
+        let mut state = queue.lock().unwrap();
+        assert!(state.closed && state.fifo.is_empty());
+        assert_eq!(state.closes, [1, 1]);
+        let retired = state.retired.take().unwrap();
+        match sent {
+            Ok(()) => assert_eq!(retired, VecDeque::from([42])),
+            Err(TrySendError::Closed(42)) => assert!(retired.is_empty()),
+            _ => unreachable!(),
+        }
+    });
+}
+
+include!("../../src/close_channel.rs");
+
+#[test]
+fn first_close_alone_claims_both_maps_and_final_drop_always_retires() {
+    loom::model(|| {
+        let shared = Arc::new(Mutex::new((
+            VecDeque::from([3]),
+            false,
+            BTreeMap::from([(0u128, 10usize)]),
+            BTreeMap::from([(0u128, 20usize)]),
+        )));
+        let close = |guard: &mut (
+            VecDeque<usize>,
+            bool,
+            BTreeMap<u128, usize>,
+            BTreeMap<u128, usize>,
+        ),
+                     discard| {
+            let (fifo, closed, readers, writers) = guard;
+            close_channel!(
+                close_fifo(fifo, closed, discard),
+                detach(readers),
+                detach(writers)
+            )
+        };
+        let other = shared.clone();
+        let graceful = thread::spawn(move || close(&mut other.lock().unwrap(), false));
+        let (last, suffix) = close(&mut shared.lock().unwrap(), true);
+        let (first, none) = graceful.join().unwrap();
+        assert!(none.is_none());
+        assert_eq!(suffix, Some(VecDeque::from([3])));
+        assert_ne!(first.is_some(), last.is_some());
+        let (readers, writers) = first.or(last).unwrap();
+        assert_eq!(readers, BTreeMap::from([(0, 10)]));
+        assert_eq!(writers, BTreeMap::from([(0, 20)]));
+        let state = shared.lock().unwrap();
+        assert!(state.0.is_empty() && state.1 && state.2.is_empty() && state.3.is_empty());
+    });
+}

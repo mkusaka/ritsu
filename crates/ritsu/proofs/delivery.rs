@@ -1,6 +1,7 @@
 // Account for retries using physical queue membership. A live key absent
 // from the waiting map owns exactly one selected retry.
 include!("composed.rs");
+include!("../src/close_channel.rs");
 include!("../src/writer_steps.rs");
 use vstd::simple_pptr::PPtr;
 
@@ -95,22 +96,21 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,next:u128,
 fn seal_and_detach<T,W>(fifo:&mut VecDeque<T>,closed:&mut bool,discard:bool,
     readers:&mut BTreeMap<u128,W>,writers:&mut BTreeMap<u128,W>,rn:u128,wn:u128,limit:usize,
     Ghost(rl):Ghost<Set<u128>>,Ghost(wl):Ghost<Set<u128>>)
-    -> (out:(bool,Option<VecDeque<T>>,BTreeMap<u128,W>,BTreeMap<u128,W>))
+    -> (out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
     requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
         covers(old(readers)@,rl,rn,old(fifo)@.len() as int,limit,*old(closed),false),
         covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,*old(closed),true),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         covers(final(readers)@,rl,rn,final(fifo)@.len() as int,limit,*final(closed),false),
         covers(final(writers)@,wl,wn,final(fifo)@.len() as int,limit,*final(closed),true),
-        *final(closed),out.0==!*old(closed),out.2@==old(readers)@,out.3@==old(writers)@,
-        !out.0 ==> out.2@.is_empty() && out.3@.is_empty(),
+        *final(closed),out.0.is_some()==!*old(closed),
+        if let Some((r,w))=out.0 {
+            r@==old(readers)@ && w@==old(writers)@
+        } else {old(readers)@.is_empty() && old(writers)@.is_empty()},
         if discard {out.1.is_some() && out.1.unwrap()@==old(fifo)@ && final(fifo)@.len()==0}
             else {out.1.is_none() && final(fifo)@==old(fifo)@},
 {
-    let (changed,retired)=payload_transfer::close_fifo(fifo,closed,discard);
-    let read=detach(readers);
-    let write=detach(writers);
-    (changed,retired,read,write)
+    close_channel!(payload_transfer::close_fifo(fifo,closed,discard),detach(readers),detach(writers))
 }
 
 // Graceful close followed by final receiver destruction can interleave

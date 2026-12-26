@@ -24,6 +24,7 @@ macro_rules! rust_items {
 }
 channel_steps!(rust_items);
 include!("retire_fifo.rs");
+include!("close_channel.rs");
 retire_fifo!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
@@ -94,11 +95,14 @@ impl<T> Shared<T> {
     fn close(&self, discard: bool) -> bool {
         let mut state = self.state.lock().unwrap();
         let State { queue, closed, .. } = &mut *state;
-        let (changed, discarded) = close_fifo(queue, closed, discard);
-        let readers = state.readers.batch();
-        let writers = state.writers.batch();
+        let (batch, discarded) = close_channel!(
+            close_fifo(queue, closed, discard),
+            state.readers.batch(),
+            state.writers.batch()
+        );
         drop(state);
-        if changed {
+        let changed = batch.is_some();
+        if let Some((readers, writers)) = batch {
             self.available.notify_all();
             wake_batch(readers.into_values().chain(writers.into_values()).flatten());
         }
@@ -106,16 +110,23 @@ impl<T> Shared<T> {
         changed
     }
 }
-struct Producers<T>(Arc<Shared<T>>);
-struct Consumers<T>(Arc<Shared<T>>);
+// Only cloneable sides need another Arc to count their members. A
+// single endpoint owns the corresponding group directly. Both forms
+// run the same group destructor exactly once.
+struct Producers<T> {
+    shared: Arc<Shared<T>>,
+}
+struct Consumers<T> {
+    shared: Arc<Shared<T>>,
+}
 impl<T> Drop for Producers<T> {
     fn drop(&mut self) {
-        self.0.close(false);
+        self.shared.close(false);
     }
 }
 impl<T> Drop for Consumers<T> {
     fn drop(&mut self) {
-        self.0.close(true);
+        self.shared.close(true);
     }
 }
 
@@ -130,7 +141,7 @@ macro_rules! common {
         }
         impl<T> $endpoint<T> {
             fn shared(&self) -> &Shared<T> {
-                &self.0.as_ref().0
+                &self.0.shared
             }
             /// Stop admission and preserve all accepted values for draining.
             pub fn close(&self) -> bool {
@@ -157,7 +168,7 @@ macro_rules! common {
 common!(Sender);
 common!(Receiver);
 
-fn pair<T>(limit: usize) -> (Sender<T>, Receiver<T>) {
+fn sides<T>(limit: usize) -> (Producers<T>, Consumers<T>) {
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             queue: VecDeque::new(),
@@ -171,20 +182,30 @@ fn pair<T>(limit: usize) -> (Sender<T>, Receiver<T>) {
         hint: Hint::default(),
     });
     (
-        Sender(Arc::new(Producers(shared.clone()))),
-        Receiver(Arc::new(Consumers(shared))),
+        Producers {
+            shared: shared.clone(),
+        },
+        Consumers { shared },
     )
 }
-/// Multi-producer, multi-consumer. Zero capacity is reserved for rendezvous.
-pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+
+fn bounded_sides<T>(capacity: usize) -> (Producers<T>, Consumers<T>) {
     assert!(
         capacity > 0 && capacity < usize::MAX,
         "invalid bounded capacity"
     );
-    pair(capacity)
+    sides(capacity)
+}
+
+fn multiple<T>((tx, rx): (Producers<T>, Consumers<T>)) -> (Sender<T>, Receiver<T>) {
+    (Sender(Arc::new(tx)), Receiver(Arc::new(rx)))
+}
+/// Multi-producer, multi-consumer. Zero capacity is reserved for rendezvous.
+pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    multiple(bounded_sides(capacity))
 }
 pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-    pair(usize::MAX)
+    multiple(sides(usize::MAX))
 }
 
 // Each successful transfer wakes at most one asynchronous peer. A ticket
@@ -322,23 +343,23 @@ impl<T> Shared<T> {
     }
 }
 
-impl<T> Sender<T> {
-    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-        let shared = self.shared();
+impl<T> Producers<T> {
+    fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        let shared = &self.shared;
         let wake = shared.push(&mut shared.state.lock().unwrap(), value, false)?;
         wake.deliver(&shared.available);
         Ok(())
     }
 
     /// Cancelling a pending send discards its uncommitted value.
-    pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
+    async fn send(&self, value: T) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
         let value = match self.try_send(value) {
             Ok(()) => return Ok(()),
             Err(TrySendError::Closed(value)) => return Err(SendError(value)),
             Err(TrySendError::Full(value)) => value,
         };
-        let shared = self.shared();
+        let shared = &self.shared;
         let wake = Subscription {
             shared,
             sending: true,
@@ -354,9 +375,9 @@ impl<T> Sender<T> {
         Ok(())
     }
 }
-impl<T> Receiver<T> {
-    pub fn try_recv(&self) -> Result<T, TryRecvError> {
-        let shared = self.shared();
+impl<T> Consumers<T> {
+    fn try_recv(&self) -> Result<T, TryRecvError> {
+        let shared = &self.shared;
         let (value, writer) = shared.pop(&mut shared.state.lock().unwrap())?;
         if let Some(wake) = writer {
             wake.wake();
@@ -364,14 +385,14 @@ impl<T> Receiver<T> {
         Ok(value)
     }
     /// Cancelling a receive before Ready consumes nothing.
-    pub async fn recv(&self) -> Result<T, RecvError> {
+    async fn recv(&self) -> Result<T, RecvError> {
         crate::coop::checkpoint().await;
         match self.try_recv() {
             Ok(value) => return Ok(value),
             Err(TryRecvError::Closed) => return Err(RecvError),
             Err(TryRecvError::Empty) => {}
         }
-        let shared = self.shared();
+        let shared = &self.shared;
         let (value, writer) = Subscription {
             shared,
             sending: false,
@@ -389,8 +410,8 @@ impl<T> Receiver<T> {
         Ok(value)
     }
     /// For dedicated blocking workers. Never call from a cooperative poll.
-    pub fn recv_blocking(&self) -> Result<T, RecvError> {
-        let shared = self.shared();
+    fn recv_blocking(&self) -> Result<T, RecvError> {
+        let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
         while !state.closed && state.queue.is_empty() {
             state.sleepers += 1;
@@ -406,59 +427,102 @@ impl<T> Receiver<T> {
     }
 }
 
-pub struct SingleSender<T>(Sender<T>);
-pub struct SingleReceiver<T>(Receiver<T>);
+impl<T> Sender<T> {
+    pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        self.0.try_send(value)
+    }
+    /// Cancelling a pending send discards its uncommitted value.
+    pub fn send(
+        &self,
+        value: T,
+    ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
+        self.0.send(value)
+    }
+}
+
+impl<T> Receiver<T> {
+    pub fn try_recv(&self) -> Result<T, TryRecvError> {
+        self.0.try_recv()
+    }
+    /// Cancelling a receive before Ready consumes nothing.
+    pub fn recv(&self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
+        self.0.recv()
+    }
+    /// For dedicated blocking workers. Never call from a cooperative poll.
+    pub fn recv_blocking(&self) -> Result<T, RecvError> {
+        self.0.recv_blocking()
+    }
+}
+
+/// The sole producer owns the close right directly.
+/// ```compile_fail
+/// let (mut tx, _rx) = ritsu::channel::spsc::bounded(1);
+/// let pending = tx.send(1);
+/// tx.try_send(2).unwrap();
+/// drop(pending);
+/// ```
+pub struct SingleSender<T>(Producers<T>);
+
+/// A single consumer cannot clone the final discard right.
+/// ```compile_fail
+/// let (_tx, rx) = ritsu::channel::mpsc::bounded::<u8>(1);
+/// let duplicate = rx.clone();
+/// ```
+pub struct SingleReceiver<T>(Consumers<T>);
 impl<T> SingleSender<T> {
     pub fn try_send(&mut self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }
-    pub async fn send(&mut self, value: T) -> Result<(), SendError<T>> {
-        self.0.send(value).await
+    pub fn send(
+        &mut self,
+        value: T,
+    ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
+        self.0.send(value)
     }
     pub fn close(&self) -> bool {
-        self.0.close()
+        self.0.shared.close(false)
     }
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.0.shared.state.lock().unwrap().closed
     }
 }
 impl<T> SingleReceiver<T> {
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         self.0.try_recv()
     }
-    pub async fn recv(&mut self) -> Result<T, RecvError> {
-        self.0.recv().await
+    pub fn recv(&mut self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
+        self.0.recv()
     }
     pub fn recv_blocking(&mut self) -> Result<T, RecvError> {
         self.0.recv_blocking()
     }
     pub fn close(&self) -> bool {
-        self.0.close()
+        self.0.shared.close(false)
     }
     pub fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.0.shared.state.lock().unwrap().closed
     }
 }
 pub mod spsc {
     pub use super::{SingleReceiver as Receiver, SingleSender as Sender};
     pub fn bounded<T>(n: usize) -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = super::bounded(n);
+        let (tx, rx) = super::bounded_sides(n);
         (Sender(tx), Receiver(rx))
     }
     pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = super::unbounded();
+        let (tx, rx) = super::sides(usize::MAX);
         (Sender(tx), Receiver(rx))
     }
 }
 pub mod mpsc {
     pub use super::{Sender, SingleReceiver as Receiver};
     pub fn bounded<T>(n: usize) -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = super::bounded(n);
-        (tx, Receiver(rx))
+        let (tx, rx) = super::bounded_sides(n);
+        (Sender(super::Arc::new(tx)), Receiver(rx))
     }
     pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = super::unbounded();
-        (tx, Receiver(rx))
+        let (tx, rx) = super::sides(usize::MAX);
+        (Sender(super::Arc::new(tx)), Receiver(rx))
     }
 }
 pub mod mpmc {

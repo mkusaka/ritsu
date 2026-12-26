@@ -121,12 +121,12 @@ by address space. There is no rendezvous mode.
 | Component | Executable and model evidence | Boundary and remaining checks |
 | --- | --- | --- |
 | AtomicWaker | Actual replacement and take in the one-shot witness. Loom covers registration versus publish | Single observer, callback identity and lock delivery assumed |
-| WaitQueue, Notify | [Executable ordered map](../crates/ritsu/proofs/wait_queue.rs), minimum selection and redelivery | Future-to-ticket uniqueness, callback delivery and fairness remain open |
-| Event, Parker | Batch detachment witness, reentry, cancellation, wake buffering and timeout tests | No complete event or timed park refinement |
-| Mutex | [Withdraw, restore](../crates/ritsu/proofs/locks.rs), Loom interleavings and native FIFO cancellation tests | Queue dispatch, borrow lifetime, destructor ordering and starvation freedom remain open |
-| RwLock | Linear payload, final observer, safe delayed reports, cancellation | Arc implementation, gate progress and callback service |
-| Semaphore | Credit model and executable handoff, Loom cancellation versus grant | Queue and eventual service assumptions above |
-| SPSC, MPSC, MPMC | [Push, pop, seal and typed capacity-two history](../crates/ritsu/proofs/channel.rs), thread and cancellation tests | Topology wrappers, retry forwarding, endpoint destruction and arbitrary histories remain open |
+| WaitQueue, Notify | [Listener rights](../crates/verus-async/temporal/listener.rs), [grant forwarding](../crates/ritsu/proofs/notify.rs) and conditional FIFO service | Future fields must carry the assigned key and selected callbacks must complete |
+| Event, Parker | Batch detachment and [Parker timeout and publication progress](../crates/verus-async/temporal/parker.rs) | Condvar return, OS scheduling and callback dispatch |
+| Mutex | [Payload reservation and return](../crates/ritsu/proofs/mutex.rs), conditional FIFO service | Rust guard lifetime, destructor invocation and lock service |
+| RwLock | Linear payload, [writer drain](../crates/verus-async/temporal/drain.rs) and delayed reports | Arc implementation, reader release and gate service |
+| Semaphore | Live-key [credit conservation](../crates/ritsu/proofs/credit.rs), [conditional service](../crates/verus-async/temporal/ownership.rs) and Loom cancellation versus grant | Correct mapping from futures to keys, eventual return and callback service |
+| SPSC, MPSC, MPMC | [Physical retry coverage](../crates/ritsu/proofs/delivery.rs), [arbitrary finite endpoint histories](../crates/ritsu/proofs/endpoints.rs) and Loom last-drop races | Arc, Drop, synchronization, wrapper projections and finite interference |
 | Barrier | Live arrival count, detach, reuse and withdrawal | Eventual arrival and callback delivery assumed |
 
 Run `bash scripts/sync-control.sh` to reject over-capacity commits, a
@@ -1133,8 +1133,11 @@ and can transfer an eligible retry only to the oldest peer. A full
 io_uring inbox exchanged for an empty batch starts the same writer chain.
 
 The [runtime close transition](../crates/ritsu/src/retire_fifo.rs)
-distinguishes graceful sealing from final consumer drop. Both detach
-the registration maps. The first seal selects every waiter. Later
+distinguishes graceful sealing from final consumer drop. The shared
+[close operation](../crates/ritsu/src/close_channel.rs) transfers both
+registration maps only on the first seal, selecting every waiter. Repeated
+seals cannot have pending registrations. Swapping the two returned batches
+fails the delivery postcondition. Later
 destruction still transfers the entire undrained suffix for disposal
 outside the lock. The proof checks the exact sequence and follows a
 linear payload through graceful close, optional draining and final
@@ -1152,3 +1155,41 @@ the correct side and serialize the operation under one mutex. Conditional
 progress assumes finite interference, eventual service while queued and
 repoll after selection. It does not cover a forgotten future or a caller
 that never yields.
+
+## Endpoint ownership and cold construction
+
+A single sender or receiver embeds its side directly. Only cloneable
+sides allocate a shared owner for last-drop detection. All endpoint
+handles still occupy one pointer on the measured x86-64 target. The two
+compile-fail examples exercise the public single-side clone restrictions.
+
+The [endpoint witness](../crates/ritsu/proofs/endpoints.rs) checks
+arbitrary finite histories with one initial owner per side. It separates
+final reference release from the destructor acquiring the queue lock.
+A surviving sender may commit in that interval. Graceful closure retains
+accepted payloads and the final reader collects exactly the undelivered
+suffix, including commits during that interval. The production FIFO
+operations and two shadow atomic counters verify in 61 items including
+imports. Changing receiver cleanup to graceful seal fails verification.
+The counters describe valid ownership histories. The proof trusts Rust
+borrows, Arc, destructor invocation and serialization at each queue cut.
+Completing pending destructors in the final check assumes they obtain the
+lock. [Loom](../crates/ritsu/loom/tests/retry.rs) also races an actual
+last modeled Arc drop against a direct reader destructor.
+
+The [benchmark](../perf/src/bin/endpoints.rs) alternates engine order.
+Each cell is the median time in milliseconds for 65,536 operations across
+12 rounds after warmup, with capacity one and allocation instrumentation
+enabled. Compare the [baseline](../perf/endpoints-before.csv) and
+[inline sides](../perf/endpoints.csv) on the same development host.
+
+| Pair | New pair allocations | New pair bytes | Construct and drop | First transfer including construction | Warm transfer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SPSC | 3 → 1 | 240 → 192 | 10.205 → 8.747 | 12.104 → 10.339 | 0.874 → 0.829 |
+| MPSC | 3 → 2 | 240 → 216 | 10.379 → 9.806 | 12.004 → 11.087 | 0.871 → 0.822 |
+| MPMC | 3 → 3 | 240 → 240 | 10.481 → 10.704 | 11.869 → 11.979 | 0.874 → 0.842 |
+| async-channel | 5 → 5 | 1056 → 1056 | 9.316 → 9.087 | 11.058 → 10.885 | 1.851 → 1.858 |
+
+The MPMC ownership layout is unchanged. Local trials with per-side
+counters inside the shared state roughly doubled MPMC pair clone time.
+A lazy group allocation increased handle size. Both trials were dropped.

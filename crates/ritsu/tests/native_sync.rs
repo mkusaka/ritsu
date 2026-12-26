@@ -410,3 +410,46 @@ fn last_consumer_discards_only_the_undrained_suffix_after_graceful_close() {
     assert_eq!(count.load(Ordering::Relaxed), 4);
     assert!(tx.is_empty());
 }
+
+#[test]
+fn inline_endpoint_groups_fit_one_pointer_and_retain_close_semantics() {
+    use std::mem::size_of;
+    assert_eq!(
+        size_of::<channel::SingleSender<usize>>(),
+        size_of::<usize>()
+    );
+    assert_eq!(
+        size_of::<channel::SingleReceiver<usize>>(),
+        size_of::<usize>()
+    );
+    let (mut tx, mut rx) = channel::spsc::unbounded();
+    tx.try_send(1).unwrap();
+    drop(tx);
+    assert!(rx.is_closed());
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+
+    let (tx, mut rx) = channel::mpsc::unbounded();
+    let last = tx.clone();
+    drop(tx);
+    assert!(!rx.is_closed());
+    last.try_send(2).unwrap();
+    assert_eq!(rx.try_recv(), Ok(2));
+    last.try_send(3).unwrap();
+    drop(rx);
+    assert!(last.is_closed());
+    assert!(last.is_empty());
+    assert_eq!(last.try_send(4), Err(TrySendError::Closed(4)));
+}
+
+#[test]
+#[should_panic(expected = "invalid bounded capacity")]
+fn spsc_rejects_zero_capacity() {
+    drop(channel::spsc::bounded::<u8>(0));
+}
+
+#[test]
+#[should_panic(expected = "invalid bounded capacity")]
+fn mpsc_rejects_reserved_unbounded_sentinel() {
+    drop(channel::mpsc::bounded::<u8>(usize::MAX));
+}

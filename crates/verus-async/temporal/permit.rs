@@ -160,16 +160,16 @@ fn cancellation_cut<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,target:u
 fn close_cut<T,W>(fifo:&mut VecDeque<T>,closed:&mut bool,discard:bool,
     readers:&mut BTreeMap<u128,W>,writers:&mut BTreeMap<u128,W>,rn:u128,wn:u128,limit:usize,
     Ghost(rl):Ghost<Set<u128>>,Ghost(wl):Ghost<Set<u128>>,target:u128,Ghost(left):Ghost<nat>)
-    -> (out:(bool,Option<VecDeque<T>>,BTreeMap<u128,W>,BTreeMap<u128,W>))
+    -> (out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
     requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
         covers(old(readers)@,rl,rn,old(fifo)@.len() as int,limit,*old(closed),false),
         covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,*old(closed),true),
-    ensures *final(closed),out.0==!*old(closed),
+    ensures *final(closed),out.0.is_some()==!*old(closed),
         covers(final(readers)@,rl,rn,final(fifo)@.len() as int,limit,true,false),
         covers(final(writers)@,wl,wn,final(fifo)@.len() as int,limit,true,true),
-        old(readers)@.contains_key(target) ==> out.2@.contains_key(target)
+        old(readers)@.contains_key(target) ==> out.0.is_some() && out.0.unwrap().0@.contains_key(target)
             && retry_step()(in_queue(old(readers)@,target,left),Retry::Selected(left)),
-        old(writers)@.contains_key(target) ==> out.3@.contains_key(target)
+        old(writers)@.contains_key(target) ==> out.0.is_some() && out.0.unwrap().1@.contains_key(target)
             && retry_step()(in_queue(old(writers)@,target,left),Retry::Selected(left)),
         if discard {out.1.is_some() && out.1.unwrap()@==old(fifo)@ && final(fifo)@.len()==0}
             else {out.1.is_none() && final(fifo)@==old(fifo)@},
