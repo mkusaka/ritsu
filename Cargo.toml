@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
 exclude = [".tools"]
-members = ["crates/ritsu", "crates/verus-async", "crates/verus-memory"]
+members = ["crates/*"]
