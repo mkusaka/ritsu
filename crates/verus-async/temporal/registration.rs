@@ -188,6 +188,7 @@ macro_rules! checked_once {
     }
 }
 oneshot_steps!(checked_once);
+include!("../temporal/poll_failure.rs");
 
 verus! {
 // One lock interval implements two abstract cuts. Its intermediate
