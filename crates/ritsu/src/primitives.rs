@@ -129,6 +129,20 @@ impl<W> TicketQueue<W> {
         extract(&mut self.pending)
     }
 
+    pub(crate) fn contains(&self, ticket: Ticket) -> bool {
+        self.pending.contains_key(&ticket)
+    }
+
+    pub(crate) fn first(&self) -> Option<Ticket> {
+        first(&self.pending)
+    }
+
+    /// Return a selected ticket to its original position.
+    pub(crate) fn restore(&mut self, ticket: Ticket, waker: W) {
+        let replaced = self.pending.insert(ticket, waker);
+        assert!(replaced.is_none(), "ticket was still waiting");
+    }
+
     pub(crate) fn batch(&mut self) -> BTreeMap<Ticket, W> {
         detach(&mut self.pending)
     }

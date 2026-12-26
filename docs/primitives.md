@@ -439,9 +439,10 @@ live ticket keys, including selected retries absent from the map.
 Dispatch adds exactly its chosen key to the retry set, decreasing the
 target's rank on selection of a predecessor. Poll and cancellation remove
 exactly the old ticket from the retry set. Replacing a queued observer
-keeps its rank. After losing a capacity race a selected waiter takes a
-fresh key behind existing peers. Reporting a spurious pending poll as
-ready fails its contract.
+keeps its rank. Reporting a spurious pending poll as ready fails its
+contract. In the shared body a selected waiter that loses a race takes a
+fresh key behind existing peers. Channels no longer use that branch. See
+[bounded overtaking](#bounded-overtaking).
 
 These local steps require correct registration of live future keys and
 eventual repoll or cancellation. Selected retries recheck and commit
@@ -477,6 +478,21 @@ barging. It checks the projections of individual steps, assuming a
 history assembled according to the transition relation. It leaves
 scheduler fairness, callback delivery, mutex progress and complete
 trace assembly as obligations.
+
+### Bounded overtaking
+
+[FairQueue](../crates/ritsu/src/channel/fair.rs) now decides admission for
+channel senders and receivers. A newer caller can take the unit a waiter was
+woken for once. The waiter then becomes overdue, keeps its ticket and has one
+unit set aside until it completes, is dropped or observes closure. A caller
+without a ticket needs more available units than there are overdue waiters. A
+selected waiter needs more than there are older overdue waiters. If a waiter
+is refused while units remain, it passes its retry to a sleeping older waiter.
+
+This discharges the finite barging premise for nonblocking and asynchronous
+callers. It is covered by tests, not by the proofs above, which still describe
+the shared retry body. `recv_batch_blocking` takes the complete queue and can
+overtake asynchronous receivers any number of times.
 
 ## Endpoint and backpressure comparison
 

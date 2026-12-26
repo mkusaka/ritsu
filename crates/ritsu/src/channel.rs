@@ -18,11 +18,13 @@
 //! nothing. Cancelling a pending send drops the value it holds. The
 //! [`rendezvous`] and [`pipe`] modules describe their own rules.
 pub mod actor;
+mod fair;
 mod fanout;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
-use crate::primitives::{retire_committed, wake_batch, wake_committed, RegisteredTickets};
+use crate::primitives::{retire_committed, wake_batch, wake_committed};
+use fair::FairQueue;
 pub use fanout::{broadcast, watch};
 use std::{
     collections::VecDeque,
@@ -134,8 +136,18 @@ struct State<T> {
     queue: VecDeque<T>,
     closed: bool,
     sleepers: usize,
-    readers: RegisteredTickets,
-    writers: RegisteredTickets,
+    readers: FairQueue,
+    writers: FairQueue,
+}
+impl<T> State<T> {
+    // Free capacity for a sender, queued values for a receiver.
+    fn available(&self, sending: bool, limit: usize) -> usize {
+        if sending {
+            limit - self.queue.len()
+        } else {
+            self.queue.len()
+        }
+    }
 }
 struct Shared<T> {
     state: Mutex<State<T>>,
@@ -151,9 +163,10 @@ impl<T> Shared<T> {
                 queue,
                 closed,
                 sleepers,
+                readers,
                 ..
             } = &mut *state;
-            if !enroll(sleepers, queue.len(), *closed) {
+            if !enroll(sleepers, readers.unreserved(queue.len()), *closed) {
                 return state;
             }
             state = self.available.wait(state).unwrap();
@@ -268,8 +281,8 @@ fn sides<T>(limit: usize) -> (Producers<T>, Consumers<T>) {
             queue: VecDeque::new(),
             closed: false,
             sleepers: 0,
-            readers: RegisteredTickets::default(),
-            writers: RegisteredTickets::default(),
+            readers: FairQueue::default(),
+            writers: FairQueue::default(),
         }),
         limit,
         available: Condvar::new(),
@@ -298,9 +311,13 @@ fn multiple<T>((tx, rx): (Producers<T>, Consumers<T>)) -> (Sender<T>, Receiver<T
 /// `capacity` values. Use [`rendezvous`] for a channel without a buffer.
 ///
 /// Values are received in the order they were committed. Waiting operations
-/// are woken in FIFO order but do not reserve the capacity or value they were
-/// woken for. Another caller can take it first, and the woken operation then
-/// rejoins at the back of its queue.
+/// are woken in FIFO order. A newer caller can take the capacity or value that
+/// an operation was woken for, but only once. The operation keeps its place
+/// and the next unit is set aside for it, so it cannot starve.
+///
+/// Because of that reservation, a nonblocking call can report `Full` or `Empty`
+/// although [`Sender::len`] shows room or a value.
+/// [`Receiver::recv_batch_blocking`] takes the whole queue regardless.
 ///
 /// ```
 /// use ritsu::{channel, LocalExecutor};
@@ -342,11 +359,16 @@ struct Subscription<'a, T, P, const SEND: bool> {
 impl<T, P, const SEND: bool> Unpin for Subscription<'_, T, P, SEND> {}
 
 impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
-    fn queue(state: &mut State<T>) -> &mut RegisteredTickets {
+    fn queue(state: &mut State<T>) -> &mut FairQueue {
         route::<_, SEND>(&mut state.readers, &mut state.writers)
     }
     fn ready(&self, state: &State<T>) -> bool {
         retry_ready(SEND, state.closed, state.queue.len(), self.shared.limit)
+    }
+    // A caller without a place in the queue also leaves reserved units.
+    fn ready_first(&self, state: &mut State<T>) -> bool {
+        let available = state.available(SEND, self.shared.limit);
+        state.closed || Self::queue(state).unreserved(available) > 0
     }
     // The operation is an internal queue mutation. Consuming a selected
     // retry and committing the payload share one critical section.
@@ -363,7 +385,7 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
             );
             std::task::ready!(crate::coop::poll_checkpoint(cx));
             let mut state = self.shared.state.lock().unwrap();
-            if self.ready(&state) {
+            if self.ready_first(&mut state) {
                 return Poll::Ready(operation(
                     self.shared,
                     &mut state,
@@ -388,9 +410,12 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
         }
         // A stale hint cannot skip registration or claim readiness.
         let mut state = self.shared.state.lock().unwrap();
-        let ready = self.ready(&state);
+        let available = state.available(SEND, self.shared.limit);
+        let closed = state.closed;
+        let turn =
+            Self::queue(&mut state).poll(&mut self.pending.role.ticket, wake, available, closed);
         let (result, old) = retry_cut!(
-            Self::queue(&mut state).poll_retry(&mut self.pending.role.ticket, wake, ready),
+            (turn.granted, turn.retired),
             operation(
                 self.shared,
                 &mut state,
@@ -399,6 +424,9 @@ impl<T, P, const SEND: bool> Subscription<'_, T, P, SEND> {
             )
         );
         drop(state);
+        if let Some(older) = turn.forward {
+            wake_committed(older);
+        }
         match result {
             Some(result) => {
                 retire_committed(old);
@@ -449,9 +477,6 @@ impl<T> Future for Subscription<'_, T, (), false> {
     }
 }
 
-fn select(queue: &mut RegisteredTickets) -> Option<Waker> {
-    queue.select().map(|(_, wake)| wake)
-}
 impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
     #[inline]
     fn drop(&mut self) {
@@ -462,9 +487,15 @@ impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
         let (old, forward) = cancel_retry!(
             Self::queue(&mut state).abandon(&mut self.pending.role.ticket),
             self.ready(&state),
-            select(Self::queue(&mut state))
+            Self::queue(&mut state).select()
         );
+        // Dropping an overdue receiver releases the value set aside for it.
+        let sleeping =
+            !SEND && signal(state.sleepers) && state.readers.unreserved(state.queue.len()) > 0;
         drop(state);
+        if sleeping {
+            self.shared.available.notify_one();
+        }
         crate::primitives::retire_observer(old);
         if let Some(wake) = forward {
             crate::primitives::wake_selected(wake)
@@ -505,9 +536,9 @@ impl<T> Shared<T> {
         if self.limit == 1 {
             self.hint.publish(true);
         }
-        let reader = select(&mut state.readers);
+        let reader = state.readers.select();
         let writer = if pass_writer(waited, state.queue.len(), self.limit) {
-            select(&mut state.writers)
+            state.writers.select()
         } else {
             None
         };
@@ -526,7 +557,7 @@ impl<T> Shared<T> {
             self.hint.publish(false);
         }
         let writer = if start_writer(before, self.limit) {
-            select(&mut state.writers)
+            state.writers.select()
         } else {
             None
         };
@@ -537,7 +568,17 @@ impl<T> Shared<T> {
 impl<T> Producers<T> {
     fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         let shared = &self.shared;
-        let wake = shared.push(&mut shared.state.lock().unwrap(), value, false)?;
+        let mut state = shared.state.lock().unwrap();
+        if !state.closed
+            && state
+                .writers
+                .unreserved(state.available(true, shared.limit))
+                == 0
+        {
+            return Err(TrySendError::Full(value));
+        }
+        let wake = shared.push(&mut state, value, false)?;
+        drop(state);
         wake.deliver(&shared.available);
         Ok(())
     }
@@ -553,7 +594,12 @@ impl<T> Producers<T> {
 impl<T> Consumers<T> {
     fn try_recv(&self) -> Result<T, TryRecvError> {
         let shared = &self.shared;
-        let (value, writer) = shared.pop(&mut shared.state.lock().unwrap())?;
+        let mut state = shared.state.lock().unwrap();
+        if !state.closed && state.readers.unreserved(state.queue.len()) == 0 {
+            return Err(TryRecvError::Empty);
+        }
+        let (value, writer) = shared.pop(&mut state)?;
+        drop(state);
         if let Some(wake) = writer {
             wake_committed(wake);
         }
@@ -589,7 +635,7 @@ impl<T> Consumers<T> {
             shared.hint.publish(false);
         }
         let writer = if start_writer(before, shared.limit) {
-            select(&mut state.writers)
+            state.writers.select()
         } else {
             None
         };
@@ -609,7 +655,7 @@ impl<T> Sender<T> {
     }
 
     /// Send without waiting. The error returns the value when the channel is full
-    /// or closed. This can overtake a pending [`Sender::send`].
+    /// or closed. This can overtake a pending [`Sender::send`] once.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }

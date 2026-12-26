@@ -368,7 +368,7 @@ fn channel_close_finishes_notifying_peers_after_callback_panic() {
 }
 
 #[test]
-fn selected_writer_losing_a_race_rejoins_behind_the_surviving_peer() {
+fn selected_writer_losing_a_race_keeps_its_place() {
     let (tx, rx) = channel::bounded(1);
     tx.try_send(0).unwrap();
     let mut first = std::pin::pin!(tx.send(1));
@@ -379,11 +379,195 @@ fn selected_writer_losing_a_race_rejoins_behind_the_surviving_peer() {
     tx.try_send(3).unwrap();
     assert!(once(first.as_mut()).is_pending());
     assert_eq!(rx.try_recv(), Ok(3));
-    assert!(once(first.as_mut()).is_pending());
-    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
-    assert_eq!(rx.try_recv(), Ok(2));
+    // The free slot is now set aside for the first sender.
+    assert_eq!(tx.try_send(4), Err(TrySendError::Full(4)));
+    assert!(once(std::pin::pin!(tx.send(5))).is_pending());
+    assert!(once(second.as_mut()).is_pending());
     assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(2));
+}
+
+#[test]
+fn selected_reader_losing_a_race_keeps_its_place() {
+    let (tx, rx) = channel::bounded(2);
+    let mut first = std::pin::pin!(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    tx.try_send(1).unwrap();
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert!(once(first.as_mut()).is_pending());
+    tx.try_send(2).unwrap();
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert!(once(std::pin::pin!(rx.recv())).is_pending());
+    // A second value is free for anyone.
+    tx.try_send(3).unwrap();
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(3)));
+    assert!(once(second.as_mut()).is_pending());
+    tx.try_send(4).unwrap();
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(4)));
+}
+
+#[test]
+fn competing_callers_overtake_a_waiter_at_most_once() {
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(0).unwrap();
+    let mut waiting = std::pin::pin!(tx.send(1));
+    assert!(once(waiting.as_mut()).is_pending());
+    let mut overtaken = 0;
+    for _ in 0..100 {
+        rx.try_recv().unwrap();
+        overtaken += usize::from(tx.try_send(2).is_ok());
+        if once(waiting.as_mut()).is_ready() {
+            break;
+        }
+    }
+    assert_eq!(overtaken, 1);
+    assert_eq!(rx.try_recv(), Ok(1));
+
+    let mut waiting = std::pin::pin!(rx.recv());
+    assert!(once(waiting.as_mut()).is_pending());
+    let mut overtaken = 0;
+    for _ in 0..100 {
+        tx.try_send(3).unwrap();
+        overtaken += usize::from(rx.try_recv().is_ok());
+        if once(waiting.as_mut()).is_ready() {
+            break;
+        }
+    }
+    assert_eq!(overtaken, 1);
+}
+
+#[test]
+fn an_older_loser_receives_the_retry_of_a_newer_one() {
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let count = Arc::new(Count(AtomicUsize::new(0)));
+    let waker = Waker::from(count.clone());
+    let mut observed = Context::from_waker(&waker);
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(0).unwrap();
+    let mut old = std::pin::pin!(tx.send(1));
+    let mut new = Box::pin(tx.send(2));
+    assert!(old.as_mut().poll(&mut observed).is_pending());
+    assert!(once(new.as_mut()).is_pending());
+    // Select both before either polls, then let both lose.
+    rx.try_recv().unwrap();
+    tx.try_send(0).unwrap();
+    rx.try_recv().unwrap();
+    tx.try_send(0).unwrap();
+    assert!(old.as_mut().poll(&mut observed).is_pending());
+    rx.try_recv().unwrap();
+    assert_eq!(count.0.load(Ordering::Relaxed), 2);
+    // The newer sender owns a retry too, but the slot is not for it.
+    assert!(once(new.as_mut()).is_pending());
+    assert_eq!(old.as_mut().poll(&mut observed), Poll::Ready(Ok(())));
+    rx.try_recv().unwrap();
+    // Dropping an overdue sender gives up its reservation.
+    drop(new);
+    tx.try_send(9).unwrap();
+}
+
+#[test]
+fn dropping_an_overdue_reader_releases_its_value_to_a_blocked_thread() {
+    let (tx, rx) = channel::bounded(1);
+    let mut overdue = Box::pin(rx.recv());
+    assert!(once(overdue.as_mut()).is_pending());
+    tx.try_send(1).unwrap();
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert!(once(overdue.as_mut()).is_pending());
+    tx.try_send(2).unwrap();
+    std::thread::scope(|scope| {
+        let (done, wait) = std::sync::mpsc::channel();
+        let rx = &rx;
+        scope.spawn(move || done.send(rx.recv_blocking()).unwrap());
+        assert!(wait
+            .recv_timeout(std::time::Duration::from_millis(20))
+            .is_err());
+        drop(overdue);
+        let value = wait.recv_timeout(std::time::Duration::from_secs(10));
+        // Release the thread before asserting.
+        tx.close();
+        assert_eq!(value, Ok(Ok(2)));
+    });
+}
+
+#[test]
+fn mixed_waiting_and_competing_callers_deliver_every_value() {
+    let (tx, rx) = channel::bounded(2);
+    let count = 2_000;
+    let all = std::thread::scope(|s| {
+        let mut receivers = Vec::new();
+        for id in 0..4 {
+            let rx = rx.clone();
+            receivers.push(s.spawn(move || {
+                let ex = LocalExecutor::new();
+                let mut seen = Vec::new();
+                loop {
+                    let value = match id {
+                        0 => rx.recv_blocking(),
+                        1 => match rx.try_recv() {
+                            Ok(value) => Ok(value),
+                            Err(TryRecvError::Closed) => break,
+                            Err(TryRecvError::Empty) => {
+                                std::thread::yield_now();
+                                continue;
+                            }
+                        },
+                        _ => {
+                            // Abandon some waits, including selected ones.
+                            let mut wait = Box::pin(rx.recv());
+                            match once(wait.as_mut()) {
+                                Poll::Ready(value) => value,
+                                Poll::Pending if seen.len() % 3 == 0 => {
+                                    drop(wait);
+                                    ex.run_until(rx.recv())
+                                }
+                                Poll::Pending => ex.run_until(wait),
+                            }
+                        }
+                    };
+                    match value {
+                        Ok(value) => seen.push(value),
+                        Err(_) => break,
+                    }
+                }
+                seen
+            }));
+        }
+        for id in 0..3 {
+            let tx = tx.clone();
+            s.spawn(move || {
+                let ex = LocalExecutor::new();
+                for n in 0..count {
+                    let mut value = id * count + n;
+                    if id == 0 {
+                        while let Err(e) = tx.try_send(value) {
+                            value = e.into_inner();
+                            std::thread::yield_now();
+                        }
+                    } else {
+                        ex.run_until(tx.send(value)).unwrap();
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut all: Vec<_> = receivers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap())
+            .collect();
+        all.sort_unstable();
+        all
+    });
+    assert_eq!(all, (0..3 * count).collect::<Vec<_>>());
 }
 
 #[test]
