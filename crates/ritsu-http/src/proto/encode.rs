@@ -1,0 +1,149 @@
+//! Message encoding. Names, values, methods and targets are validated, so
+//! application data cannot add a line or change the framing.
+use super::{message::valid_target, parse::valid_host, Headers, InvalidHeader, Method, Status};
+
+/// Framing to announce for an outgoing body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyLength {
+    /// Send no length field.
+    None,
+    /// Content-Length.
+    Fixed(u64),
+    /// Transfer-Encoding: chunked.
+    Chunked,
+}
+
+/// Fields derived from the connection state. Applications cannot set them.
+pub(crate) fn is_managed(name: &str) -> bool {
+    [
+        "connection",
+        "content-length",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .any(|managed| name.eq_ignore_ascii_case(managed))
+}
+
+/// Fields that lose their meaning or become dangerous after the body.
+pub(super) fn is_forbidden_trailer(name: &str) -> bool {
+    is_managed(name)
+        || [
+            "authorization",
+            "cache-control",
+            "content-encoding",
+            "content-range",
+            "content-type",
+            "cookie",
+            "expect",
+            "host",
+            "location",
+            "proxy-authorization",
+            "range",
+            "set-cookie",
+        ]
+        .iter()
+        .any(|other| name.eq_ignore_ascii_case(other))
+}
+
+fn fields(out: &mut Vec<u8>, headers: &Headers) {
+    for (name, value) in headers.iter() {
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
+/// Everything after the start line. Checks before writing anything.
+fn finish_head(
+    out: &mut Vec<u8>,
+    start: &str,
+    headers: &Headers,
+    length: BodyLength,
+    connection: Option<&'static str>,
+) -> Result<(), InvalidHeader> {
+    if headers.iter().any(|(name, _)| is_managed(name)) {
+        return Err(InvalidHeader::Name);
+    }
+    out.extend_from_slice(start.as_bytes());
+    fields(out, headers);
+    if let Some(value) = connection {
+        out.extend_from_slice(format!("Connection: {value}\r\n").as_bytes());
+    }
+    match length {
+        BodyLength::None => (),
+        BodyLength::Fixed(n) => {
+            out.extend_from_slice(format!("Content-Length: {n}\r\n").as_bytes())
+        }
+        BodyLength::Chunked => out.extend_from_slice(b"Transfer-Encoding: chunked\r\n"),
+    }
+    out.extend_from_slice(b"\r\n");
+    Ok(())
+}
+
+/// Append a response head. Connection and framing fields come only from the
+/// arguments. A header list containing one is rejected, leaving the output
+/// unchanged.
+pub fn encode_response(
+    out: &mut Vec<u8>,
+    status: Status,
+    headers: &Headers,
+    length: BodyLength,
+    connection: Option<&'static str>,
+) -> Result<(), InvalidHeader> {
+    let start = format!("HTTP/1.1 {} {}\r\n", status.code(), status.reason());
+    finish_head(out, &start, headers, length, connection)
+}
+
+/// Append an informational response without header fields.
+pub fn encode_interim(out: &mut Vec<u8>, status: Status) {
+    debug_assert!(status.is_informational());
+    let line = format!("HTTP/1.1 {} {}\r\n\r\n", status.code(), status.reason());
+    out.extend_from_slice(line.as_bytes());
+}
+
+/// Append a request head. In addition to the rules of [encode_response],
+/// requires exactly one valid Host field and a target allowed for the
+/// method. An invalid target is reported as an invalid value.
+pub fn encode_request(
+    out: &mut Vec<u8>,
+    method: &Method,
+    target: &str,
+    headers: &Headers,
+    length: BodyLength,
+    connection: Option<&'static str>,
+) -> Result<(), InvalidHeader> {
+    let hosts: Vec<_> = headers.get_all("host").collect();
+    if !matches!(hosts[..], [host] if valid_host(host)) || !valid_target(method, target) {
+        return Err(InvalidHeader::Value);
+    }
+    let start = format!("{} {target} HTTP/1.1\r\n", method.as_str());
+    finish_head(out, &start, headers, length, connection)
+}
+
+/// Append one chunk. Empty data is ignored, since an empty chunk would end
+/// the body.
+pub fn encode_chunk(out: &mut Vec<u8>, data: &[u8]) {
+    if !data.is_empty() {
+        out.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
+/// Append the end of a chunked body. Fields unsuitable for a trailer are
+/// rejected, leaving the output unchanged.
+pub fn encode_last_chunk(out: &mut Vec<u8>, trailers: &Headers) -> Result<(), InvalidHeader> {
+    if trailers.iter().any(|(name, _)| is_forbidden_trailer(name)) {
+        return Err(InvalidHeader::Name);
+    }
+    out.extend_from_slice(b"0\r\n");
+    fields(out, trailers);
+    out.extend_from_slice(b"\r\n");
+    Ok(())
+}

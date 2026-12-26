@@ -30,3 +30,4 @@ crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
 crates/verus-memory/src/strong.rs  unsafe { self.ptr.as_ref() }
 crates/verus-memory/src/strong.rs  #[allow(unsafe_code)]
 crates/verus-memory/src/strong.rs  unsafe { drop(Box::from_raw(self.ptr.as_ptr())) };
+crates/ritsu-http/src/lib.rs  #![forbid(unsafe_code)]

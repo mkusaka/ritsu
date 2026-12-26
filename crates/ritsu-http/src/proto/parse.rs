@@ -1,0 +1,495 @@
+//! Incremental message heads and the framing rules of RFC 9112 section 6.
+use super::{
+    headers::{is_text, is_token, trim},
+    message::{split_absolute, valid_target},
+    Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
+};
+use std::fmt;
+
+/// Bounds on everything a peer can make a parser retain or skip. A line
+/// excludes its CRLF. Totals include every byte on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Longest request or status line.
+    pub start_line: usize,
+    /// Longest header or trailer line.
+    pub header_line: usize,
+    /// Most header fields. Trailers are counted separately.
+    pub headers: usize,
+    /// Total size of a head, including any skipped empty line.
+    pub head_bytes: usize,
+    /// Total size of a trailer section.
+    pub trailer_bytes: usize,
+    /// Longest chunk size line, including its extensions.
+    pub chunk_line: usize,
+    /// Total size of chunk extensions in one body.
+    pub chunk_extension_bytes: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            start_line: 8 * 1024,
+            header_line: 8 * 1024,
+            headers: 100,
+            head_bytes: 64 * 1024,
+            trailer_bytes: 8 * 1024,
+            chunk_line: 256,
+            chunk_extension_bytes: 4 * 1024,
+        }
+    }
+}
+
+/// A rejected message. The byte stream has no trustworthy boundary after
+/// one of these, so the connection must not be reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParseError {
+    /// CR without a following LF.
+    BareCr,
+    /// LF without a preceding CR.
+    BareLf,
+    /// The request or status line exceeds its limit.
+    StartLineTooLong,
+    /// A header or trailer line exceeds its limit.
+    HeaderTooLong,
+    /// Too many header or trailer fields.
+    TooManyHeaders,
+    /// The whole head exceeds its limit.
+    HeadTooLarge,
+    /// The whole trailer section exceeds its limit.
+    TrailersTooLarge,
+    /// Malformed request line.
+    InvalidRequestLine,
+    /// The target has no valid form for this method.
+    InvalidTarget,
+    /// Malformed status line.
+    InvalidStatusLine,
+    /// A well-formed version other than HTTP/1.x.
+    UnsupportedVersion,
+    /// The field name is not a token.
+    InvalidHeaderName,
+    /// Whitespace between a field name and its colon.
+    WhitespaceBeforeColon,
+    /// A line starting with whitespace.
+    ObsoleteFold,
+    /// A control byte in a field value.
+    InvalidHeaderValue,
+    /// Missing, repeated, malformed or contradictory Host.
+    InvalidHost,
+    /// Content-Length is not a decimal number below 2^64.
+    InvalidContentLength,
+    /// Content-Length values differ.
+    ConflictingContentLength,
+    /// Both Content-Length and Transfer-Encoding are present.
+    AmbiguousLength,
+    /// Transfer-Encoding does not end in one plain chunked coding, or the
+    /// message is HTTP/1.0.
+    InvalidTransferEncoding,
+    /// A coding other than chunked.
+    UnsupportedTransferEncoding,
+    /// The chunk size is not hexadecimal or exceeds 64 bits.
+    InvalidChunkSize,
+    /// Malformed chunk extension.
+    InvalidChunkExtension,
+    /// Chunk extensions exceed the limit for a line or for the body.
+    ChunkExtensionTooLong,
+    /// Chunk data is not followed by CRLF.
+    InvalidChunkEnd,
+    /// A trailer that could change framing, routing or authentication.
+    ForbiddenTrailer,
+}
+
+impl ParseError {
+    /// The response a server should give before closing.
+    pub fn status(self) -> Status {
+        match self {
+            Self::StartLineTooLong => Status::URI_TOO_LONG,
+            Self::HeaderTooLong
+            | Self::TooManyHeaders
+            | Self::HeadTooLarge
+            | Self::TrailersTooLarge => Status::HEADER_FIELDS_TOO_LARGE,
+            Self::UnsupportedTransferEncoding => Status::NOT_IMPLEMENTED,
+            Self::UnsupportedVersion => Status::VERSION_NOT_SUPPORTED,
+            _ => Status::BAD_REQUEST,
+        }
+    }
+}
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "malformed HTTP message: {self:?}")
+    }
+}
+impl std::error::Error for ParseError {}
+impl From<InvalidHeader> for ParseError {
+    fn from(error: InvalidHeader) -> Self {
+        match error {
+            InvalidHeader::Name => Self::InvalidHeaderName,
+            InvalidHeader::Value => Self::InvalidHeaderValue,
+        }
+    }
+}
+
+/// Accumulates one CRLF-terminated line. Judging each byte as it arrives
+/// makes the result independent of how the input was split.
+#[derive(Debug, Default)]
+pub(super) struct Line {
+    pub bytes: Vec<u8>,
+    cr: bool,
+}
+impl Line {
+    /// Return true when the line is complete. The caller then takes it.
+    pub fn push(
+        &mut self,
+        byte: u8,
+        limit: usize,
+        too_long: ParseError,
+    ) -> Result<bool, ParseError> {
+        match (self.cr, byte) {
+            (true, b'\n') => {
+                self.cr = false;
+                return Ok(true);
+            }
+            (true, _) => return Err(ParseError::BareCr),
+            (false, b'\r') => self.cr = true,
+            (false, b'\n') => return Err(ParseError::BareLf),
+            _ if self.bytes.len() >= limit => return Err(too_long),
+            _ => self.bytes.push(byte),
+        }
+        Ok(false)
+    }
+}
+
+/// Parse one header or trailer line into the list.
+pub(super) fn push_header(
+    headers: &mut Headers,
+    line: &[u8],
+    limit: usize,
+) -> Result<(), ParseError> {
+    if matches!(line.first(), Some(b' ' | b'\t')) {
+        return Err(ParseError::ObsoleteFold);
+    }
+    let colon = line.iter().position(|&b| b == b':');
+    let colon = colon.ok_or(ParseError::InvalidHeaderName)?;
+    let (name, value) = (&line[..colon], &line[colon + 1..]);
+    if matches!(name.last(), Some(b' ' | b'\t')) {
+        return Err(ParseError::WhitespaceBeforeColon);
+    }
+    if headers.len() >= limit {
+        return Err(ParseError::TooManyHeaders);
+    }
+    let name = std::str::from_utf8(name).map_err(|_| ParseError::InvalidHeaderName)?;
+    headers.append(name, value).map_err(Into::into)
+}
+
+/// State shared by both message directions. T is the parsed start line.
+#[derive(Debug)]
+struct Head<T> {
+    limits: Limits,
+    line: Line,
+    total: usize,
+    start: Option<T>,
+    headers: Headers,
+    // A server tolerates one empty line, which some clients append to a body.
+    skip_blank: bool,
+    failure: Option<ParseError>,
+}
+impl<T> Head<T> {
+    fn new(limits: Limits, skip_blank: bool) -> Self {
+        Self {
+            limits,
+            line: Line::default(),
+            total: 0,
+            start: None,
+            headers: Headers::new(),
+            skip_blank,
+            failure: None,
+        }
+    }
+
+    fn is_partial(&self) -> bool {
+        self.start.is_some() || !self.line.bytes.is_empty()
+    }
+
+    fn parse(
+        &mut self,
+        input: &[u8],
+        start: fn(&[u8]) -> Result<T, ParseError>,
+    ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        for (index, &byte) in input.iter().enumerate() {
+            match self.step(byte, start) {
+                Ok(None) => (),
+                Ok(done) => return Ok((index + 1, done)),
+                Err(error) => {
+                    self.failure = Some(error);
+                    return Err(error);
+                }
+            }
+        }
+        Ok((input.len(), None))
+    }
+
+    fn step(
+        &mut self,
+        byte: u8,
+        start: fn(&[u8]) -> Result<T, ParseError>,
+    ) -> Result<Option<(T, Headers)>, ParseError> {
+        if self.total >= self.limits.head_bytes {
+            return Err(ParseError::HeadTooLarge);
+        }
+        self.total += 1;
+        let (limit, error) = match self.start {
+            None => (self.limits.start_line, ParseError::StartLineTooLong),
+            Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
+        };
+        if !self.line.push(byte, limit, error)? {
+            return Ok(None);
+        }
+        let line = &self.line.bytes;
+        if self.start.is_none() {
+            // Two consumed bytes identify the very first line.
+            let skipped = line.is_empty() && self.skip_blank && self.total == 2;
+            if !skipped {
+                self.start = Some(start(line)?);
+            }
+        } else if !line.is_empty() {
+            push_header(&mut self.headers, line, self.limits.headers)?;
+        } else {
+            self.total = 0;
+            let headers = std::mem::take(&mut self.headers);
+            return Ok(self.start.take().map(|start| (start, headers)));
+        }
+        self.line.bytes.clear();
+        Ok(None)
+    }
+}
+
+/// Incremental request head parser. Reusable for the next request on the
+/// same connection. The first error is permanent.
+#[derive(Debug)]
+pub struct RequestParser(Head<(Method, String, Version)>);
+impl RequestParser {
+    /// Create a parser at a message boundary.
+    pub fn new(limits: Limits) -> Self {
+        Self(Head::new(limits, true))
+    }
+
+    /// Consume a prefix of the input. All of it is consumed unless a head
+    /// completes, in which case the rest belongs to the body.
+    pub fn parse(&mut self, input: &[u8]) -> Result<(usize, Option<RequestHead>), ParseError> {
+        let (used, done) = self.0.parse(input, request_line)?;
+        let Some(((method, target, version), headers)) = done else {
+            return Ok((used, None));
+        };
+        let framing = check_host(&target, version, &headers)
+            .and_then(|()| request_framing(version, &headers))
+            .inspect_err(|&error| self.0.failure = Some(error))?;
+        let head = RequestHead {
+            method,
+            target,
+            version,
+            headers,
+            framing,
+        };
+        Ok((used, Some(head)))
+    }
+
+    /// True if an unfinished head has begun. A skipped empty line does not
+    /// begin one.
+    pub fn is_partial(&self) -> bool {
+        self.0.is_partial()
+    }
+}
+
+/// Incremental response head parser. The first error is permanent.
+#[derive(Debug)]
+pub struct ResponseParser(Head<(Version, Status)>);
+impl ResponseParser {
+    /// Create a parser at a message boundary.
+    pub fn new(limits: Limits) -> Self {
+        Self(Head::new(limits, false))
+    }
+
+    /// Consume a prefix of the input. All of it is consumed unless a head
+    /// completes. Informational responses are returned like any other.
+    pub fn parse(&mut self, input: &[u8]) -> Result<(usize, Option<ResponseHead>), ParseError> {
+        let (used, done) = self.0.parse(input, status_line)?;
+        let head = done.map(|((version, status), headers)| ResponseHead {
+            status,
+            version,
+            headers,
+        });
+        Ok((used, head))
+    }
+
+    /// True if an unfinished head has begun. A skipped empty line does not
+    /// begin one.
+    pub fn is_partial(&self) -> bool {
+        self.0.is_partial()
+    }
+}
+
+fn version(bytes: &[u8]) -> Option<Result<Version, ParseError>> {
+    match bytes.strip_prefix(b"HTTP/")? {
+        b"1.0" => Some(Ok(Version::Http10)),
+        [b'1', b'.', b'0'..=b'9'] => Some(Ok(Version::Http11)),
+        [b'0'..=b'9', b'.', b'0'..=b'9'] => Some(Err(ParseError::UnsupportedVersion)),
+        _ => None,
+    }
+}
+
+fn request_line(line: &[u8]) -> Result<(Method, String, Version), ParseError> {
+    let error = ParseError::InvalidRequestLine;
+    let line = std::str::from_utf8(line).map_err(|_| error)?;
+    let mut parts = line.split(' ');
+    let (Some(method), Some(target), Some(last), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(error);
+    };
+    let method = Method::parse(method).ok_or(error)?;
+    let version = version(last.as_bytes()).ok_or(error)??;
+    if !valid_target(&method, target) {
+        return Err(ParseError::InvalidTarget);
+    }
+    Ok((method, target.to_owned(), version))
+}
+
+/// The final space may be missing when the reason is empty. Many servers
+/// omit it and no boundary depends on it.
+fn status_line(line: &[u8]) -> Result<(Version, Status), ParseError> {
+    let error = ParseError::InvalidStatusLine;
+    let (first, rest) = line.split_at_checked(8).ok_or(error)?;
+    let version = version(first).ok_or(error)??;
+    let [b' ', a @ b'0'..=b'9', b @ b'0'..=b'9', c @ b'0'..=b'9', reason @ ..] = rest else {
+        return Err(error);
+    };
+    if !matches!(reason, [] | [b' ', ..]) || !reason.iter().all(|&b| is_text(b)) {
+        return Err(error);
+    }
+    let digit = |b: &u8| u16::from(b - b'0');
+    let status = Status::new(digit(a) * 100 + digit(b) * 10 + digit(c)).ok_or(error)?;
+    Ok((version, status))
+}
+
+/// Host as a name or bracketed address with an optional decimal port.
+pub(super) fn valid_host(host: &[u8]) -> bool {
+    let name = |b: &u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(b);
+    let (host, port) = if let Some(rest) = host.strip_prefix(b"[") {
+        let Some(end) = rest.iter().position(|&b| b == b']') else {
+            return false;
+        };
+        let (address, port) = rest.split_at(end);
+        if address.is_empty() || !address.iter().all(|b| name(b) || *b == b':') {
+            return false;
+        }
+        (&[][..], &port[1..])
+    } else {
+        let end = host.iter().position(|&b| b == b':');
+        host.split_at(end.unwrap_or(host.len()))
+    };
+    host.iter().all(name)
+        && match port {
+            [] => true,
+            [b':', digits @ ..] => digits.iter().all(u8::is_ascii_digit),
+            _ => false,
+        }
+}
+
+fn check_host(target: &str, version: Version, headers: &Headers) -> Result<(), ParseError> {
+    let mut hosts = headers.get_all("host");
+    let host = match (hosts.next(), hosts.next()) {
+        (Some(host), None) if valid_host(host) => host,
+        (None, _) if version == Version::Http10 => return Ok(()),
+        _ => return Err(ParseError::InvalidHost),
+    };
+    match split_absolute(target) {
+        // Routers that trust different sources must not see different hosts.
+        Some((authority, _)) if !authority.as_bytes().eq_ignore_ascii_case(host) => {
+            Err(ParseError::InvalidHost)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How the end of a body is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// Exactly this many bytes. Zero also means no body.
+    Length(u64),
+    /// Chunked transfer coding.
+    Chunked,
+    /// Everything up to the end of the stream. Only for responses.
+    UntilClose,
+}
+
+fn request_framing(version: Version, headers: &Headers) -> Result<Framing, ParseError> {
+    Ok(declared_framing(version, headers)?.unwrap_or(Framing::Length(0)))
+}
+
+/// Determine the body framing of a response to this method. The length
+/// fields of a bodiless response are ignored. CONNECT is not supported and
+/// is treated like any other method.
+pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing, ParseError> {
+    if *method == Method::Head || head.status.is_bodiless() {
+        return Ok(Framing::Length(0));
+    }
+    Ok(declared_framing(head.version, &head.headers)?.unwrap_or(Framing::UntilClose))
+}
+
+fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framing>, ParseError> {
+    let length = content_length(headers)?;
+    if !headers.contains("transfer-encoding") {
+        return Ok(length.map(Framing::Length));
+    }
+    if length.is_some() {
+        return Err(ParseError::AmbiguousLength);
+    }
+    if version == Version::Http10 {
+        return Err(ParseError::InvalidTransferEncoding);
+    }
+    let codings: Vec<&[u8]> = headers
+        .get_all("transfer-encoding")
+        .flat_map(|value| value.split(|&b| b == b','))
+        .map(trim)
+        .collect();
+    let chunked = |coding: &[u8]| coding.eq_ignore_ascii_case(b"chunked");
+    match codings.split_last() {
+        Some((last, [])) if chunked(last) => Ok(Some(Framing::Chunked)),
+        // A known boundary around a coding that is not implemented.
+        Some((last, inner))
+            if chunked(last) && inner.iter().all(|c| is_token(c) && !chunked(c)) =>
+        {
+            Err(ParseError::UnsupportedTransferEncoding)
+        }
+        _ => Err(ParseError::InvalidTransferEncoding),
+    }
+}
+
+/// Identical repeated values collapse. Any difference is an error.
+fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
+    let mut length = None;
+    for value in headers
+        .get_all("content-length")
+        .flat_map(|value| value.split(|&b| b == b','))
+    {
+        let value = decimal(trim(value)).ok_or(ParseError::InvalidContentLength)?;
+        if length.is_some_and(|other| other != value) {
+            return Err(ParseError::ConflictingContentLength);
+        }
+        length = Some(value);
+    }
+    Ok(length)
+}
+
+fn decimal(digits: &[u8]) -> Option<u64> {
+    if digits.is_empty() {
+        return None;
+    }
+    digits.iter().try_fold(0u64, |total, byte| {
+        let digit = byte.is_ascii_digit().then(|| u64::from(byte - b'0'))?;
+        total.checked_mul(10)?.checked_add(digit)
+    })
+}

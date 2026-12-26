@@ -159,6 +159,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ritsu-http"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+]
+
+[[package]]
 name = "ritsu-macros"
 version = "0.1.0"
 dependencies = [
