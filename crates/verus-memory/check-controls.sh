@@ -865,3 +865,68 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: every scheduled release needs a logical CAS.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_raw.rs
+    sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0382]' "$tmp/log" ||
+       ! grep -Fq 'Tracked(stored)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: iRC11 exchange hands off the raw payload only once.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_reuse.rs
+    sed -i 's/requires a<b,x==a+1/requires a<=b,x==a+1/' "$tmp/irc11/box_reuse.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_reuse.rs" --verify-root --verify-function distinct >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'x!=b+1' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: box receipts cannot use an exchange from another generation.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_route.rs
+    sed -i 's/a.after.hist().is_max_timestamp(a.op.load_timestamp+1)/true/' "$tmp/irc11/box_route.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_route.rs" --verify-root --verify-function next_pointer >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(b.op.load_timestamp==a.op.load_timestamp+1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: exchange adjacency needs the latest pointer history.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_ledger.rs
+    sed -i '/advance(l,\&mut lease,Phase::Claimed,Phase::Returned);/d' "$tmp/irc11/box_ledger.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_ledger.rs" --verify-root --verify-function return_cell >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'checkin(l,lease,Phase::Free)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: returning a cell requires the destructive exchange phase.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_initial.rs
+    sed -i 's/if p.addr()==0/if p.addr()!=0/' "$tmp/irc11/box_initial.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_initial.rs" --verify-root --verify-function dispose >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(c.value.is_none())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: teardown must distinguish a live box from null.'
+fi

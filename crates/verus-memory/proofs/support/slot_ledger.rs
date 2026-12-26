@@ -32,6 +32,7 @@ tracked struct Ledger {
 spec fn pooled(p:Phase)->bool { p==Phase::Free || p==Phase::Published }
 spec fn sound(l:&Ledger)->bool {
     &&& l.central.id()==l.auth.id()
+    &&& forall|i:u8| i<7 ==> #[trigger] l.auth@.dom().contains(i)
     &&& forall|i:u8| i<7 ==> (#[trigger] l.central@.dom().contains(i)==pooled(l.auth@[i]))
 }
 spec fn held(l:&Ledger,t:&Lease,i:u8,p:Phase)->bool {
@@ -42,6 +43,7 @@ proof fn begin(slots:Map<u8,Phase>)->(tracked l:Ledger)
     ensures sound(&l), l.auth@==slots,
 {
     let tracked (auth,central)=GhostMapAuth::new(slots);
+    assert forall|i:u8| i<7 implies #[trigger] auth@.dom().contains(i) by {assert(pooled(slots[i]));}
     Ledger{auth,central}
 }
 

@@ -12,6 +12,21 @@ spec fn source<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,i:int,j:int)->bool {
     &&& forall|k:int|i<k<j ==> present(#[trigger] q[k].previous) && present(q[k].next)
 }
 
+// Keep the projection step independent of the memory model's linkage
+// quantifiers. This lemma also works when several RMW types are in scope.
+proof fn extend_source<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,i:int,j:int)
+    requires source(q,present,i,j-1),j<q.len(),
+        present(q[j-1].previous),present(q[j-1].next),
+    ensures source(q,present,i,j),
+{
+    assert forall|k:int|i<k<j implies present(#[trigger] q[k].previous) && present(q[k].next) by {
+        if k<j-1 {
+            assert(present(q[k].previous));
+            assert(present(q[k].next));
+        } else {assert(k==j-1);}
+    }
+}
+
 // Start where the slot was absent. Any subsequent destructive claim
 // must have a unique matching grant, regardless of intervening churn.
 proof fn origin<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,start:int,j:int)->(i:int)
@@ -24,9 +39,7 @@ proof fn origin<T>(q:Seq<Rmw<T>>,present:spec_fn(T)->bool,start:int,j:int)->(i:i
     link(q[j-1],q[j]);
     if present(q[j-1].previous) {
         let i=origin(q,present,start,j-1);
-        assert forall|k:int|i<k<j implies present(#[trigger] q[k].previous) && present(q[k].next) by {
-            if k<j-1 { assert(present(q[k].previous)); }
-        }
+        extend_source(q,present,i,j);
         i
     } else {
         j-1

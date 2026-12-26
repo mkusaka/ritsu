@@ -1245,3 +1245,69 @@ and proves that a second destructive claim sees null. The new strict
 Miri test uses two equal-address 4096-aligned zero-sized objects and
 checks independent drop counts after stealing, reuse and queue teardown.
 The Rust Box allocator and conversion functions remain trusted.
+
+### B81. BoxQueue pointer cuts and typed reclamation
+
+The [weak-memory box client](../crates/verus-memory/irc11/box_raw.rs)
+combines free-mask reuse, ticket publication and a destructive pointer
+exchange with the shared raw box permission. A tracked publication
+contains the exact put event and its initialized region. The adjacent
+take acquires that event and moves out the exact value. Only nonempty
+regions are deallocated. A following exchange reads null. Trying to
+consume the same publication twice fails the ownership control.
+
+The pinned iRC11 vstd lacks an executable AtomicPtr wrapper. The client
+therefore assumes valid RMW events and the pointer returned by the
+exchange. The SC client exercises the permissioned pointer swap directly.
+
+### B82. Reused cell with outstanding returned boxes
+
+The [reuse proof](../crates/verus-memory/irc11/box_reuse.rs)
+allows arbitrary exchanges between two publication and take pairs on
+the same cell. Each consumer has its own receipt. Both may retain their
+owned boxes and consume the later value first. The observed address
+can coincide only for zero-sized values while both permissions remain
+live. Even then, distinct modification-order timestamps prevent either
+receipt from being paired with the other's take. The control weakens
+the strict timestamp separation and loses this distinction. This model
+delays consuming the returned allocation, not releasing the queue slot.
+
+### B83. Deriving pointer adjacency from ticket and mask histories
+
+The [routing client](../crates/verus-memory/irc11/box_route.rs)
+uses the latest rising edge of a ticket or free bit. The shared
+[grant lemma](../crates/verus-memory/proofs/support/latest_grant.rs)
+proves this edge is the unique source of the later successful claim.
+For the same pointer cell before and after the interval, the acquired
+view forces the next swap to read the latest timestamp. This derives
+pointer adjacency and ties both reservation and consumption to raw
+permissions. The mutation that removes the maximum timestamp bound
+fails. The input still identifies a latest rising edge, supplies the
+slot history and assumes that the reservation protects it from unrelated
+writes.
+
+### B84. Shared slot ledger with raw pointer ownership
+
+The [box ledger](../crates/verus-memory/irc11/box_ledger.rs) ties the
+same seven-slot authority used by the SC proof to the typed iRC11
+publication. Reuse requires a free lease and its mask history. Ticket
+publication surrenders the initialized lease. A successful pop acquires
+the claimed lease, consumes the raw receipt and restores the free phase.
+A failed publication can instead roll back with the still-private lease.
+Both paths return the exact value and preserve the maximum timestamp
+for the next generation. Skipping the returned phase fails verification.
+The client models the ledger at operation boundaries and assumes the
+matching RMW histories.
+
+### B85. Initial placement and exclusive queue teardown
+
+The [initial client](../crates/verus-memory/irc11/box_initial.rs)
+handles a singleton null pointer history without assuming a previous
+generation. Exclusive destruction now covers untouched, previously
+emptied and still-published cells. The published branch consumes the
+typed receipt and returns the precise value for destruction. Inverting
+the null test fails verification. The shared ledger explicitly includes
+all seven slot keys in its authority domain. This also rules out
+unconstrained lookup of an absent slot in the empty teardown branch.
+The SC index and inline overlap and progress clients passed again with
+the stronger invariant.
