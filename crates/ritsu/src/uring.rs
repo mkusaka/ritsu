@@ -20,6 +20,7 @@ macro_rules! report_item {
 }
 report_steps!(report_item);
 partition_steps!(report_item);
+scan_steps!(report_item);
 mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
@@ -223,7 +224,7 @@ pub struct Recovery(Arc<Report>);
 struct Report {
     #[cfg(test)]
     hide_first_drain: std::sync::atomic::AtomicBool,
-    status: std::sync::Mutex<Option<RecoveryStatus>>,
+    status: std::sync::Mutex<Option<RecoveryDetails>>,
     // Successful drivers need no event allocation.
     retired: std::sync::OnceLock<crate::primitives::Event>,
 }
@@ -240,6 +241,34 @@ pub struct RecoveryStatus {
     /// Payloads retired by a successful drain without a matching data CQE.
     /// A delayed CQE cannot be distinguished from a lost one.
     pub retired_by_drain: usize,
+}
+
+/// Which thread accepted the disconnected prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryOwner {
+    /// The newly spawned thread accepted the work.
+    Reaper,
+    /// The original owner retained the work after thread creation failed.
+    SpawnFailed(io::ErrorKind),
+    /// The original owner recovered the work from an unavailable receiver.
+    HandoffFailed,
+}
+
+/// One coherent observation. None of these counters authorizes reclamation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveryDetails {
+    pub status: RecoveryStatus,
+    /// Number of occupied slots when the failed batch was frozen.
+    /// Includes any unsubmitted tail.
+    pub initially_live: usize,
+    /// Occupied submitted slots at disconnection, before thread selection.
+    pub quarantined: usize,
+    /// None before thread selection or when synchronous cleanup sufficed.
+    pub owner: Option<RecoveryOwner>,
+    /// Completed periodic reaper scans, saturating at u64::MAX.
+    pub scans: u64,
+    /// A backup drain was queued. This does not imply its consumption.
+    pub backup_queued: bool,
 }
 
 /// Mutually exclusive retirement witnesses for one frozen batch.
@@ -272,6 +301,11 @@ impl Recovery {
     /// None until recovery starts. A zero unresolved count means the
     /// driver has no outstanding payloads in the failed batch.
     pub fn snapshot(&self) -> Option<RecoveryStatus> {
+        self.details().map(|entry| entry.status)
+    }
+
+    /// Inspect recovery progress without retaining any payload.
+    pub fn details(&self) -> Option<RecoveryDetails> {
         *self.0.status.lock().unwrap()
     }
 
@@ -297,7 +331,30 @@ impl Recovery {
     }
 
     fn report(&self, status: RecoveryStatus) {
-        *self.0.status.lock().unwrap() = Some(status);
+        self.observe(status, None);
+    }
+
+    fn observe(&self, status: RecoveryStatus, scan: Option<bool>) {
+        {
+            let mut slot = self.0.status.lock().unwrap();
+            let entry = slot.get_or_insert(RecoveryDetails {
+                status,
+                initially_live: status.unresolved,
+                quarantined: if status.deferred {
+                    status.unresolved
+                } else {
+                    0
+                },
+                owner: None,
+                scans: 0,
+                backup_queued: false,
+            });
+            if status.deferred && !entry.status.deferred {
+                entry.quarantined = status.unresolved;
+            }
+            (entry.scans, entry.backup_queued) = next_scan(entry.scans, entry.backup_queued, scan);
+            entry.status = status;
+        }
         if status.unresolved == 0 {
             if let Some(event) = self.0.retired.get() {
                 event.notify_guarded();
@@ -509,17 +566,32 @@ mod monitor_tests {
             let mut abandoned = std::pin::pin!(monitor.wait_for_retirement());
             assert!(abandoned.as_mut().poll(&mut cx).is_pending());
         }
-        monitor.report(RecoveryStatus {
-            unresolved: 1,
-            ..initial
-        });
+        monitor.observe(
+            RecoveryStatus {
+                unresolved: 1,
+                ..initial
+            },
+            Some(true),
+        );
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         let done = RecoveryStatus {
             unresolved: 0,
             drain_armed: true,
             ..initial
         };
-        monitor.report(done);
+        monitor.observe(done, Some(false));
+        assert_eq!(
+            monitor.details(),
+            Some(RecoveryDetails {
+                status: done,
+                initially_live: 2,
+                quarantined: 2,
+                owner: None,
+                scans: 2,
+                backup_queued: true,
+            })
+        );
+        assert_eq!(next_scan(u64::MAX, false, Some(true)), (u64::MAX, true));
         assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Some(done)));
         assert_eq!(
             std::pin::pin!(monitor.wait_for_retirement()).poll(&mut cx),

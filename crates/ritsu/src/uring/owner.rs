@@ -387,7 +387,10 @@ fn defer(
     // Establish the receiver before moving ownership to a new thread.
     // On resource exhaustion, the existing owner continues the drain.
     handoff(
-        move || {
+        move |owner| {
+            if let Some(entry) = recovery.0.status.lock().unwrap().as_mut() {
+                entry.owner = Some(owner);
+            }
             drain_visible(&mut ring, &mut batch, consumed);
             if !pending_prefix(&batch, consumed) {
                 recovery.record(&batch, consumed, true, false, 0);
@@ -413,16 +416,21 @@ fn defer(
                     #[cfg(test)]
                     &recovery,
                 );
-                unresolved = recovery.record(
-                    &batch,
-                    consumed,
-                    true,
-                    matches!(marker, Marker::Armed),
-                    retired,
-                );
+                unresolved = outstanding(&batch);
                 if unresolved != 0 {
                     backup.advance(&mut ring, batch.len(), consumed, marker);
                 }
+                recovery.observe(
+                    RecoveryStatus {
+                        batch: batch.len(),
+                        consumed,
+                        unresolved,
+                        deferred: true,
+                        drain_armed: matches!(marker, Marker::Armed),
+                        retired_by_drain: retired,
+                    },
+                    Some(backup.marker != Marker::Absent),
+                );
             }
         },
         spawn,
@@ -434,23 +442,23 @@ fn handoff<F>(
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<thread::JoinHandle<()>>,
 ) -> io::Result<thread::JoinHandle<()>>
 where
-    F: FnOnce() + Send + 'static,
+    F: FnOnce(RecoveryOwner) + Send + 'static,
 {
     let (tx, rx) = crate::channel::bounded::<F>(1);
     let worker = spawn(Box::new(move || {
         if let Ok(work) = rx.recv_blocking() {
-            work();
+            work(RecoveryOwner::Reaper);
         }
     }));
     match worker {
         Ok(worker) => {
             if let Some(local) = fallback(tx.try_send(work)) {
-                local();
+                local(RecoveryOwner::HandoffFailed);
             }
             Ok(worker)
         }
         Err(error) => {
-            work();
+            work(RecoveryOwner::SpawnFailed(error.kind()));
             Err(error)
         }
     }
@@ -902,7 +910,8 @@ mod tests {
         let ran = Arc::new(std::sync::OnceLock::new());
         let mark = ran.clone();
         let worker = handoff(
-            move || {
+            move |route| {
+                assert_eq!(route, RecoveryOwner::HandoffFailed);
                 assert_eq!(thread::current().id(), owner);
                 mark.set(()).unwrap();
                 drop(loan);
@@ -927,7 +936,8 @@ mod tests {
         let probe = count.clone();
         let owner = thread::current().id();
         let error = handoff(
-            move || {
+            move |route| {
+                assert_eq!(route, RecoveryOwner::SpawnFailed(io::ErrorKind::WouldBlock));
                 assert_eq!(thread::current().id(), owner);
                 probe.fetch_add(1, Ordering::Relaxed);
             },
@@ -1167,6 +1177,20 @@ mod tests {
             .unwrap();
         assert_eq!((final_state.consumed, final_state.unresolved), (1, 0));
         assert!(final_state.deferred && final_state.drain_armed);
+        let details = monitor.details().unwrap();
+        assert_eq!(details.status, final_state);
+        assert_eq!((details.initially_live, details.quarantined), (1, 1));
+        if denied {
+            assert_eq!(
+                details.owner,
+                Some(RecoveryOwner::SpawnFailed(io::ErrorKind::WouldBlock))
+            );
+        } else {
+            assert!(details.owner.is_some());
+        }
+        if double_loss {
+            assert!(details.backup_queued && details.scans >= 6);
+        }
         assert!(!monitor
             .0
             .hide_first_drain

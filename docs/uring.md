@@ -550,3 +550,17 @@ double losses on f673b544, including 17,394 simulated thread creation
 failures with synchronous recovery. The test checks the original buffer
 address and a later overwrite to detect replay. The measured maximum
 is not a recovery deadline.
+
+### Diagnosing a stalled reaper
+
+Use `Recovery::details()` for one synchronized observation of the
+existing status, number of live slots at failure, number quarantined
+after tail withdrawal, recovery owner, completed periodic scans and
+backup drain publication. No new observer retains a descriptor or
+buffer. The owner is absent before handoff or if synchronous polling
+settles the batch. It distinguishes a dedicated thread, failed spawn
+with its error kind and a returned handoff. A queued backup need not
+have entered the kernel. The scan counter saturates and cannot authorize
+retirement. The counter and sticky backup flag share their implementation
+with the retirement proof. Thread selection and mutex exclusion are
+checked by tests and remain outside that proof.

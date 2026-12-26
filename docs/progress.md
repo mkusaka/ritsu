@@ -1117,3 +1117,14 @@ Loom cases and the real worker race under strict Miri passed.
 - Independent visibility and storage controls now run concurrently.
   Both passed locally on the a2e04df8 proof inputs in 481 seconds.
   The previous weak-memory CI job on c2e1969b also passed.
+
+## 2026-12-26 — Recovery diagnostics and safety inventory
+
+- Stable CI on ba12c3a5 caught a stale lexical entry after moving
+  Box reconstruction into the shared non-null branch. The destructive
+  exchange and Box provenance contract are unchanged. All 28 safety
+  entries, 352 default tests, doctests and examples passed on local
+  replay after correction.
+- Recovery details distinguish failed thread creation, returned work
+  and dedicated reaping. Monitor counts are diagnostic only. The
+  updated retirement client passed 35 checks. Kernel tests are separate.

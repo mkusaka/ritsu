@@ -39,8 +39,8 @@
 - Compare explicit yields and automatic charging on I/O.
 - Measure timer registration churn, pool checkout and Unix tail latency
   on isolated cores. Compare queue high-water bytes as well as throughput.
-- Extend the recovery monitor with counters for delayed publication, stalled
-  writers and quarantined slots. Never resubmit an ambiguous write by default.
+- Measure delayed publication and stalled
+  writers using the new recovery details. Never resubmit an ambiguous write by default.
 - Keep protocol work gated on bounded cancellation-safe stream contracts.
   Preserve over-read bytes through parser handoff and test partial writes.
 
