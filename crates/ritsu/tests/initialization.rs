@@ -166,7 +166,7 @@ fn a_single_notification_is_forwarded_after_a_later_broadcast() {
 
     // A waiter woken by a broadcast forwards nothing.
     assert_eq!(changed.notify_all(), 1);
-    let mut late = Box::pin(changed.wait(lock.try_lock().unwrap()));
+    let mut late = std::pin::pin!(changed.wait(lock.try_lock().unwrap()));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(late.as_mut().poll(&mut cx).is_pending());
     drop(third);

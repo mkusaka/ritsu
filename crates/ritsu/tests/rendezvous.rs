@@ -40,9 +40,9 @@ fn waiting_receivers_take_offers_in_order_and_close_fails_the_rest() {
     let [mut a, b, mut c, mut d] = waits;
     drop(b);
     assert!(poll(a.as_mut()).is_pending());
-    let mut first = Box::pin(tx.send(1));
-    let mut second = Box::pin(tx.send(2));
-    let mut last = Box::pin(tx.send(3));
+    let mut first = std::pin::pin!(tx.send(1));
+    let mut second = std::pin::pin!(tx.send(2));
+    let mut last = std::pin::pin!(tx.send(3));
     assert!(poll(first.as_mut()).is_pending());
     assert!(poll(second.as_mut()).is_pending());
     // Not selected, so it does not overtake.
@@ -63,7 +63,7 @@ fn waiting_receivers_take_offers_in_order_and_close_fails_the_rest() {
 fn dropping_a_selected_receive_leaves_the_value_with_its_sender() {
     let (tx, rx) = channel();
     let mut cancelled = Box::pin(rx.recv());
-    let mut peer = Box::pin(rx.recv());
+    let mut peer = std::pin::pin!(rx.recv());
     assert!(poll(cancelled.as_mut()).is_pending());
     let count = std::sync::Arc::new(Count::default());
     let waker = Waker::from(count.clone());
@@ -71,7 +71,7 @@ fn dropping_a_selected_receive_leaves_the_value_with_its_sender() {
         .as_mut()
         .poll(&mut Context::from_waker(&waker))
         .is_pending());
-    let mut send = Box::pin(tx.send(5));
+    let mut send = std::pin::pin!(tx.send(5));
     assert!(poll(send.as_mut()).is_pending());
     assert_eq!(count.0.load(std::sync::atomic::Ordering::Relaxed), 0);
     drop(cancelled);
@@ -84,7 +84,7 @@ fn dropping_a_selected_receive_leaves_the_value_with_its_sender() {
     // With no other receiver the sender keeps waiting.
     let mut cancelled = Box::pin(rx.recv());
     assert!(poll(cancelled.as_mut()).is_pending());
-    let mut send = Box::pin(tx.send(6));
+    let mut send = std::pin::pin!(tx.send(6));
     assert!(poll(send.as_mut()).is_pending());
     drop(cancelled);
     assert!(poll(send.as_mut()).is_pending());

@@ -107,7 +107,7 @@ fn subjects() -> Vec<Subject> {
         with!(rx; move || with!(rx; async move { let _ = rx.recv().await; })),
         // An offer wakes a receiver as soon as it is made.
         with!(tx; move || {
-            let mut offer = Box::pin(tx.send(0));
+            let mut offer = std::pin::pin!(tx.send(0));
             let _ = offer.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         }),
     ));
