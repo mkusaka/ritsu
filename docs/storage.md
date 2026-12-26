@@ -2117,3 +2117,31 @@ retains the initialized lease and its view. A rejected decision
 converts that private lease into a claim before extracting the value
 and returning the slot. This covers a conservative full observation
 as well as closure. Omitting the private transition fails.
+
+### B163. Physical inline destruction
+
+[Exclusive extraction](../crates/verus-memory/irc11/inline_destroy.rs)
+consumes each weak state and payload permission. Its result preserves
+physical array order and each exact previous option. Replacing one
+input with None fails.
+
+### B164. Exact correspondence at inline disposal
+
+[Inline disposal](../crates/verus-memory/irc11/inline_terminal.rs)
+also consumes both queue words and obtains their actual frontier
+values. Once all leases have returned, the occupied cells correspond
+bijectively to live ticket positions. Both transports now use the
+[same final position theorem](../crates/verus-memory/proofs/support/terminal_slots.rs).
+This checks the inputs to destruction, leaving execution of arbitrary
+user destructors outside the proof.
+
+### B165. Excluding stale full observations on an inline retry
+
+[The shared capacity argument](../crates/verus-memory/proofs/support/history_room.rs)
+now covers both transports. The [inline state](../crates/verus-memory/proofs/support/inline_room.rs)
+records the acquiring removal view during the interval between FIFO
+claim and slot exchange. EMPTY publication and subsequent reservation
+carry this view forward. An initialized producer cannot observe an
+open full queue, even if a previous generation filled all seven
+positions. This resolves the conservative full branch in B162.
+Losing the removal view breaks verification.

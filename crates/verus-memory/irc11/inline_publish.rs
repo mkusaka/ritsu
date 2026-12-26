@@ -77,6 +77,7 @@ fn publish_slot<T>(q:&Inline<T>,before:[u8;8],id:u8,local:bool,Tracked(s):Tracke
         packed::shape(s.bits&127,s.bytes,s.table.ledger.auth@);
         prior_cuts(c);
         remember(&old(s).fifo,&s.fifo,old(s).bytes,s.bytes);
+        retain_room(old(s),s,id);
     }
     Ok(after)
 }

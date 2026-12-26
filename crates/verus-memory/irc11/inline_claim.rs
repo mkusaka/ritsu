@@ -15,6 +15,7 @@ fn claim_slot<T>(q:&Inline<T>,before:[u8;8],peer:bool,oldest:bool,
                 &&& old(s).table.ledger.auth@[id]==Phase::Published
                 &&& held(&final(s).table.ledger,&t@,id,Phase::Claimed)
                 &&& final(vs)@.contains(final(s).table.seats[id].view)
+                &&& final(vs)@.contains(floor(final(s),id))
                 &&& unchanged(&old(s).table,&final(s).table,id)
             },
             Ok(None)=>packed::idle(before,peer) && *final(s)==*old(s),
@@ -44,6 +45,12 @@ fn claim_slot<T>(q:&Inline<T>,before:[u8;8],peer:bool,oldest:bool,
         packed::shape(s.bits&127,s.bytes,s.table.ledger.auth@);
         prior_cuts(c);
         remember(&old(s).fifo,&s.fifo,old(s).bytes,s.bytes);
+        s.claims=s.claims.insert(id,c.end);
+        assert(floor(s,id)==c.end);
+        ThreadView::contains_refl(c.end);
+        packed::spare(s.bits&127,s.bytes,s.table.ledger.auth@,id);
+        claim_room(&s.fifo,c);
+        retain_room(old(s),s,id);
     }
     Ok(Some((id,Tracked(t))))
 }

@@ -44,4 +44,12 @@ proof fn extend_open(a:&History<u8>,b:&History<u8>,v:u8)
         if i<b.last {assert(b.p.hist().get(i)==a.p.hist().get(i));}
     }
 }
+proof fn terminal_value<V>(h:&History<V>,v:V,t:nat)
+    requires frontier(h.p,h.base,h.last,v),h.p.hist().is_max_timestamp(t),
+    ensures t==h.last,h.p.hist().value(t)==v,
+{
+    assert(h.p.hist().contains_timestamp(h.last));
+    assert(h.p.hist().contains_timestamp(t));
+    assert(t==h.last);
+}
 }

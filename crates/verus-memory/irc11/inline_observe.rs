@@ -7,6 +7,7 @@ fn observe<T>(q:&Inline<T>,Tracked(s):Tracked<&State<T>>,Tracked(vs):Tracked<&mu
     requires coherent(q,s),
     ensures packed::snapshot(out.0),out.0[7]>=8 ==> s.bytes[7]>=8,
         final(vs)@.contains(old(vs)@),s.fifo.base<=out.1@<=s.fifo.last,
+        !past(&s.fifo,Some(old(vs)@),out.1@),
         s.fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
         final(vs)@.contains(s.fifo.p.hist().get(out.1@).unwrap().1),
         out.1@==s.fifo.last ==> out.0==s.bytes,

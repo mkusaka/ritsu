@@ -19,6 +19,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
     Tracked(t):Tracked<&mut Lease>,Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<Option<T>,Option<T>>)
     requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,source_phase(next.is_some())),
         old(vs)@.contains(old(s).table.seats[id].view),
+        next.is_none() ==> old(vs)@.contains(floor(old(s),id)),
     ensures coherent(q,final(s)),final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
         final(s).bits==old(s).bits,final(s).bytes==old(s).bytes,final(vs)@.contains(old(vs)@),
         unchanged(&old(s).table,&final(s).table,id),
@@ -44,6 +45,9 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
                 packed::clear(s.bits&127,s.bytes,id,old(s).table.ledger.auth@);
             }
             retain_pooled(old(s),s,id);
+            assert(old(vs)@.contains(floor(old(s),id)));
+            ThreadView::contains_trans(vs@,old(vs)@,floor(old(s),id));
+            retain_room(old(s),s,id);
         }
     }
     result
@@ -52,6 +56,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
 proof fn abort_private<T>(q:&Inline<T>,id:u8,tracked s:&mut State<T>,tracked t:&mut Lease)
     requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,Phase::Initialized),
     ensures coherent(q,final(s)),held(&final(s).table.ledger,final(t),id,Phase::Claimed),
+        floor(final(s),id)==old(s).table.seats[id].view,
         final(s).table.seats==old(s).table.seats,!ticket(id)(spec_u64_from_le_bytes(final(s).bytes@)),
         final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
         final(s).bits==old(s).bits,final(s).bytes==old(s).bytes,
@@ -62,5 +67,8 @@ proof fn abort_private<T>(q:&Inline<T>,id:u8,tracked s:&mut State<T>,tracked t:&
     advance(&mut s.table.ledger,t,Phase::Initialized,Phase::Claimed);
     same_seats(q.slots@,&old(s).table,&s.table,id);
     retain_pooled(old(s),s,id);
+    s.claims=s.claims.insert(id,s.table.seats[id].view);
+    ThreadView::contains_refl(floor(old(s),id));
+    retain_room(old(s),s,id);
 }
 }

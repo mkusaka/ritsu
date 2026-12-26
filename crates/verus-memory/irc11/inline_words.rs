@@ -4,6 +4,7 @@ include!("inline_transfer.rs");
 include!("../proofs/support/slot_route.rs");
 include!("../proofs/support/packed_transport.rs");
 include!("../proofs/support/history_dense.rs");
+include!("../proofs/support/inline_room.rs");
 use vstd::bytes::spec_u64_from_le_bytes;
 include!("../proofs/support/word_archive.rs");
 verus! {
@@ -17,13 +18,14 @@ tracked struct State<T> {
     tracked fifo:History<u64>,
     tracked table:Table<T>,
     ghost bits:u8,
+    ghost claims:Map<u8,ThreadView>,
     ghost bytes:[u8;8],
 }
 spec fn shared<T>(t:&Table<T>,v:ThreadView,p:Phase)->bool {
     forall|i:u8|i<7 && #[trigger] t.ledger.auth@[i]==p ==> v.contains(t.seats[i].view)
 }
 spec fn coherent<T>(q:&Inline<T>,s:&State<T>)->bool {
-    &&& complete(q.slots@,&s.table)
+    &&& complete(q.slots@,&s.table) && capacity(s)
     &&& archive(&s.fifo,s.bytes[7]>=8)
     &&& s.bits<128 ==> open_mask(&s.mask)
     &&& q.mask.loc()==s.mask.p.loc() && q.fifo.loc()==s.fifo.p.loc()
@@ -51,7 +53,7 @@ fn create<T>()->(out:(Inline<T>,Tracked<State<T>>,Tracked<ViewSeen>))
     let (fifo,Tracked(f),Tracked(fv),Ghost(ft))=PAtomicWeakU64::new_incl(0,Tracked(mv));
     let tracked a=fresh(m,mt,mv@,127);
     let tracked b=fresh(f,ft,fv@,0);
-    let tracked s=State{mask:a,fifo:b,table,bits:127,bytes:[0u8,0,0,0,0,0,0,0]};
+    let tracked s=State{mask:a,fifo:b,table,claims:Map::empty(),bits:127,bytes:[0u8,0,0,0,0,0,0,0]};
     proof {
         assert(table.ledger.auth@.dom().contains(0));
         assert forall|i:u8|i<7 && #[trigger] table.ledger.auth@[i]==Phase::Free implies
@@ -70,6 +72,14 @@ fn create<T>()->(out:(Inline<T>,Tracked<State<T>>,Tracked<ViewSeen>))
         assert(image(0,false));
         assert(archive(&s.fifo,false));
         assert(open_mask(&s.mask));
+        assert forall|i:u8|i<7 && s.table.ledger.auth@[i]!=Phase::Published implies
+            #[trigger] room(&s.fifo,Some(floor(&s,i))) by {
+            packed::spare(s.bits&127,s.bytes,s.table.ledger.auth@,i);
+            assert forall|k:nat|s.fifo.base<=k<=s.fifo.last implies
+                (#[trigger] s.fifo.p.hist().get(k)).unwrap().0>>56!=7 by {
+                assert(k==s.fifo.last);
+            }
+        }
     }
     (Inline{mask,fifo,slots},Tracked(s),Tracked(fv))
 }

@@ -47,7 +47,7 @@ fn dispose_balanced<T>(q:Queue<T>,Tracked(s):Tracked<Machine<T>>,Tracked(p):Trac
         assert(s.b.ledger.central@.dom().contains(i));
         assert(out.2@[i as int].is_some()==(s.b.ledger.auth@[i]==Phase::Published));
     }
-    proof {bijection(&s,out.2@,out.1);}
+    proof {bijection(s.bits&127,s.word,s.b.ledger.auth@,out.2@,out.1);}
     out
 }
 }

@@ -75,6 +75,8 @@ fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
         retain_views(&old(s).table,&s.table,id,Phase::Free,start,end);
         ThreadView::contains_refl(msg(&s.fifo));
         retain_views(&old(s).table,&s.table,id,Phase::Published,msg(&s.fifo),msg(&s.fifo));
+        ThreadView::contains_refl(floor(old(s),id));
+        retain_room(old(s),s,id);
     }
     Ok((id,Tracked(token)))
 }

@@ -2,15 +2,6 @@
 // The caller takes exclusive ownership of the physical queue here.
 include!("box_deliver.rs");
 verus! {
-proof fn terminal_value<V>(h:&History<V>,v:V,t:nat)
-    requires frontier(h.p,h.base,h.last,v),h.p.hist().is_max_timestamp(t),
-    ensures t==h.last,h.p.hist().value(t)==v,
-{
-    assert(h.p.hist().contains_timestamp(h.last));
-    assert(h.p.hist().contains_timestamp(t));
-    assert(t==h.last);
-}
-
 proof fn pop_cell<T>(cells:Seq<PCell<*mut T>>,p:Pointers<T>,id:u8)
     requires clear_prefix(cells,p),cells.len()==id+1,
     ensures clear_prefix(cells.drop_last(),p.remove(id)),blank(cells,p,id),

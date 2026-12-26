@@ -39,6 +39,7 @@ fn close_fifo<T>(q:&Inline<T>,before:[u8;8],Tracked(s):Tracked<&mut State<T>>,
         packed::shape(s.bits&127,after,s.table.ledger.auth@);
         remember(&old(s).fifo,&s.fifo,before,after);
         forward_views(&s.table,msg(&old(s).fifo),msg(&s.fifo),Phase::Published);
+        retain_room(old(s),s,7);
     }
     Ok(())
 }
@@ -57,6 +58,7 @@ fn close_mask<T>(q:&Inline<T>,seal:u8,Tracked(s):Tracked<&mut State<T>>,Tracked(
         s.bits=prev|128u8;
         assert(prev|128u8>=128u8 && (prev|128u8)&127u8==prev&127u8) by(bit_vector);
         forward_views(&s.table,msg(&old(s).mask),msg(&s.mask),Phase::Free);
+        retain_room(old(s),s,7);
     }
 }
 

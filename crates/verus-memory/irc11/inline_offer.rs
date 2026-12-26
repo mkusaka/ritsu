@@ -12,7 +12,8 @@ fn offer<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
     Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(value):Ghost<T>)
     ->(out:([u8;8],Ghost<nat>,Offer<T>))
     requires coherent(q,old(s)),staged(old(s),id,&t,old(vs)@,value),
-    ensures coherent(q,final(s)),old(s).fifo.base<=out.1@<=old(s).fifo.last,
+    ensures out.0[7]!=7,out.0[7]>=8 ==> old(s).bytes[7]>=8,
+        coherent(q,final(s)),old(s).fifo.base<=out.1@<=old(s).fifo.last,
         old(s).fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
         match out.2 {
             Offer::Posted=>out.0==old(s).bytes && ticket(id)(spec_u64_from_le_bytes(final(s).bytes@))
@@ -30,6 +31,17 @@ fn offer<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
 {
     let (before,time)=observe(q,Tracked(&*s),Tracked(&mut *vs));
     proof {ThreadView::contains_trans(vs@,old(vs)@,s.table.seats[id].view);}
+    proof {
+        t.agree(&s.table.ledger.auth);
+        assert(room(&s.fifo,Some(floor(s,id))));
+        assert(floor(s,id)==s.table.seats[id].view);
+        assert(!past(&s.fifo,Some(old(vs)@),time@));
+        if past(&s.fifo,Some(floor(s,id)),time@) {
+            later(&s.fifo,&s.fifo,Some(floor(s,id)),Some(old(vs)@),time@);
+        }
+        assert(s.fifo.p.hist().get(time@).unwrap().0>>56!=7);
+        if before[7]<8 {packed::open_room(before);}
+    }
     let ghost view=vs@;
     let decision=if packed::offerable(before,id,local) {
         match publish_slot(q,before,id,local,Tracked(&mut *s),Tracked(t),Tracked(&mut *vs)) {

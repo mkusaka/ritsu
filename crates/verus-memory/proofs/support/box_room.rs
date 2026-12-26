@@ -1,23 +1,5 @@
-// Historical vacancy of an unpublished cell across arbitrary FIFO updates.
+include!("history_room.rs");
 verus! {
-spec fn past(h:&History<u64>,v:Option<ThreadView>,i:nat)->bool {
-    v.is_some() && h.p.get_timestamp(v.unwrap()).is_some() && h.p.get_timestamp(v.unwrap()).unwrap()>i
-}
-spec fn room(h:&History<u64>,v:Option<ThreadView>)->bool {
-    forall|i:nat| h.base<=i<=h.last ==> past(h,v,i) || (#[trigger] h.p.hist().get(i)).unwrap().0>>56!=7
-}
-spec fn advances_view(v:Option<ThreadView>,w:Option<ThreadView>)->bool {
-    v.is_none() || (w.is_some() && w.unwrap().contains(v.unwrap()))
-}
-
-proof fn later(a:&History<u64>,b:&History<u64>,v:Option<ThreadView>,w:Option<ThreadView>,i:nat)
-    requires a.p.loc()==b.p.loc(),past(a,v,i),advances_view(v,w),
-    ensures past(b,w,i),
-{
-    a.p.get_timestamp_loc(b.p,v.unwrap());
-    b.p.get_timestamp_monotonic(w.unwrap(),v.unwrap());
-}
-
 // Preserve spare capacity through unrelated FIFO churn, pointer
 // transfers, and publication of other slots. The same location and
 // the current board determine whether the new last image is full.
@@ -29,13 +11,7 @@ proof fn carry_room<T>(a:&Machine<T>,b:&Machine<T>,v:Option<ThreadView>,w:Option
     ensures room(&b.fifo,w),
 {
     packed::spare(b.bits&127,b.word,b.b.ledger.auth@,id);
-    assert forall|i:nat| b.fifo.base<=i<=b.fifo.last implies past(&b.fifo,w,i)
-        || (#[trigger] b.fifo.p.hist().get(i)).unwrap().0>>56!=7 by {
-        if i<b.fifo.last {
-            assert(a.fifo.p.hist().get(i)==b.fifo.p.hist().get(i));
-            if past(&a.fifo,v,i) {later(&a.fifo,&b.fifo,v,w,i);}
-        }
-    }
+    keep_room(&a.fifo,&b.fifo,v,w);
 }
 
 // Winning the removal CAS establishes the next generation's floor,
@@ -46,10 +22,7 @@ proof fn fresh_room<T>(s:&Machine<T>,id:u8,c:Rmw<u64>)
     ensures room(&s.fifo,Some(c.end)),
 {
     packed::spare(s.bits&127,s.word,s.b.ledger.auth@,id);
-    assert forall|i:nat| s.fifo.base<=i<=s.fifo.last implies past(&s.fifo,Some(c.end),i)
-        || (#[trigger] s.fifo.p.hist().get(i)).unwrap().0>>56!=7 by {
-        if i<s.fifo.last {assert(past(&s.fifo,Some(c.end),i));}
-    }
+    claim_room(&s.fifo,c);
 }
 }
 

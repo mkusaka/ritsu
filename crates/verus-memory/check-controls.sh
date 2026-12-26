@@ -578,15 +578,15 @@ fi
 # A successful producer must move the slot from Reserved to Initialized.
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
-    client=offer
-    for child in stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
+    client=terminal
+    for child in destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
         if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
             echo "Missing inline proof include from $client to $child" >&2
             exit 1
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/inline_offer.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_terminal.rs
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1507,7 +1507,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/\.is_some()==ticket(i)(w)/.is_some()==>ticket(i)(w)/' "$tmp/irc11/box_bijection.rs"
+    sed -i 's/\.is_some()==ticket(i)(w)/.is_some()==>ticket(i)(w)/' "$tmp/proofs/support/terminal_slots.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_bijection.rs" --verify-root --verify-function bijection >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(values[id as int].is_some())' "$tmp/log"; then
@@ -1827,4 +1827,40 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: rollback needs a private claim before extracting the payload.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/values\[id as usize\]=value;/values[id as usize]=None;/' "$tmp/irc11/inline_destroy.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_destroy.rs" --verify-root --verify-function into_values >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+       ! grep -Fq 'values@[i as int]==*seats[i].data.value()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: inline disposal must retain each occupied physical seat.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,forall|i:u8|i<7 ==> #\[trigger\] s.table.ledger.central@.dom().contains(i),/,/' "$tmp/irc11/inline_terminal.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_terminal.rs" --verify-root --verify-function dispose >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.table.ledger.central@.dom().contains(i))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: inline teardown requires return of all outstanding leases.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/next.is_none() ==> old(vs)@.contains(floor(old(s),id)),/d' "$tmp/irc11/inline_payload.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_payload.rs" --verify-root --verify-function payload >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(old(vs)@.contains(floor(old(s),id)))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a reused slot needs its actual removal view.'
 fi
