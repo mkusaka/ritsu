@@ -26,6 +26,7 @@ macro_rules! measure {
         for (i, task) in handles.drain(..).enumerate() {
             assert_eq!(ex.run_until(task), Ok(i));
         }
+        let done = start.elapsed().as_nanos();
         let joined = region.change();
         drop(ex);
         let end = region.change();
@@ -41,13 +42,13 @@ macro_rules! measure {
             assert_eq!(end.reallocations, 0);
         }
         println!(
-            "{},{},{},{},{},{},{peak},{first}",
+            "{},{},{},{},{},{},{peak},{first},{done}",
             $name, $sample, spawn, end.allocations, end.reallocations, end.bytes_allocated
         );
     }};
 }
 fn main() {
-    println!("case,sample,spawn_allocations,total_allocations,total_reallocations,total_bytes,sampled_live_peak,first_poll_done_ns");
+    println!("case,sample,spawn_allocations,total_allocations,total_reallocations,total_bytes,sampled_live_peak,first_poll_done_ns,join_done_ns");
     for i in 0..12 {
         measure!("reference", ritsu::LocalExecutor::new(), i);
         measure!("reserved", ritsu::compact::Executor::with_capacity(N), i);

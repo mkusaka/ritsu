@@ -201,3 +201,16 @@ checked 78 items including imports. Both missing registration and missing
 slot restoration failed at the expected obligations. Stable E2E and runtime
 tests passed 20/20, Ohm E2E passed 7/7. Pointer equality, synchronization,
 lease invocation and unbounded progress remain external assumptions.
+
+## 2026-12-26 — Compact fast path and integrated checks
+
+[Compact](compact.md) defers waker creation, suppresses owner self-notification,
+links vacancies in the registry and directly polls the root. In paired bursts
+the first tick median fell from 14.78 to 4.87 microseconds and all 128 joins
+from 33.08 to 11.72 microseconds. Reserved cold setup plus one task now uses
+five allocations, including one for spawn. Keep opt-in pending retention
+and contention tests. Verus checked three generation items.
+
+Local extended checks with iRC11, fast Ohm, all-feature nextest and warning-
+denied rustdoc passed. Stable and Ohm default suites each ran 96 tests,
+all features ran 113, and the Loom suites ran 13 and 14 respectively.

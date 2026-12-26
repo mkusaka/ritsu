@@ -140,3 +140,55 @@ fn pinned_local_future_survives_registry_growth_and_remote_last_waker() {
     drop(ex);
     std::thread::spawn(move || last.wake()).join().unwrap();
 }
+
+#[test]
+fn abort_before_first_tick_skips_poll_and_reclaims_every_slot() {
+    let ex = Executor::with_capacity(4);
+    for round in 0..64 {
+        let jobs: Vec<_> = (0..4)
+            .map(|_| ex.spawn_local(async { panic!("cancelled task was polled") }))
+            .collect();
+        for job in &jobs {
+            job.abort();
+            job.abort();
+        }
+        for job in jobs {
+            assert_eq!(ex.run_until(job), Err(Cancelled));
+        }
+        let result = ex.spawn_local(async move { round });
+        assert_eq!(ex.run_until(result), Ok(round));
+        assert!(!ex.tick());
+    }
+}
+
+#[test]
+fn abort_during_first_pending_poll_requeues_cleanup() {
+    use ritsu::compact::Task;
+    use std::cell::RefCell;
+    let ex = Executor::with_capacity(1);
+    let handle = Rc::new(RefCell::new(None::<Task<()>>));
+    let captured = Rc::clone(&handle);
+    let task = ex.spawn_local(poll_fn(move |_| {
+        captured.borrow().as_ref().unwrap().abort();
+        Poll::Pending
+    }));
+    handle.replace(Some(task));
+    assert!(ex.tick());
+    let job = handle.take().unwrap();
+    assert_eq!(ex.run_until(job), Err(Cancelled));
+    assert!(!ex.tick());
+}
+
+#[test]
+fn root_first_poll_can_wake_itself_without_an_enqueued_task() {
+    let ex = Executor::default();
+    let mut first = true;
+    ex.run_until(poll_fn(|cx| {
+        if std::mem::take(&mut first) {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }));
+}

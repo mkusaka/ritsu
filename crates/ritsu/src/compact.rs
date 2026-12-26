@@ -41,16 +41,27 @@ impl Wake for Schedule {
     }
 }
 
-struct Live {
-    waker: Waker,
-    cancelled: bool,
+include!("compact_steps.rs");
+macro_rules! rust_items {
+    ($($i:item)*) => { $($i)* };
+}
+compact_steps!(rust_items);
+
+// The first runnable is already in the FIFO, so only a task that has
+// started needs a retained waker. Vacancies link the free list in place.
+enum Slot {
+    Vacant(Option<usize>),
+    Queued(u64),
+    Started(u64, Waker),
+    Cancelled,
 }
 
 #[derive(Default)]
 struct Registry {
-    jobs: Vec<Option<Live>>,
-    free: Vec<usize>,
+    jobs: Vec<Slot>,
+    free: Option<usize>,
     active: usize,
+    generation: u64,
 }
 
 // Captured before the first poll, including for never-started tasks.
@@ -59,8 +70,8 @@ struct Lease(Rc<RefCell<Registry>>, usize);
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut registry = self.0.borrow_mut();
-        let job = registry.jobs[self.1].take();
-        registry.free.push(self.1);
+        let free = registry.free.replace(self.1);
+        let job = std::mem::replace(&mut registry.jobs[self.1], Slot::Vacant(free));
         registry.active -= 1;
         drop(registry);
         drop(job);
@@ -74,7 +85,7 @@ pub struct Task<T> {
     inner: FallibleTask<T, usize>,
     owner: Weak<RefCell<Registry>>,
     index: usize,
-    identity: Waker,
+    generation: u64,
 }
 
 impl<T> Task<T> {
@@ -83,11 +94,16 @@ impl<T> Task<T> {
             return;
         };
         let mut registry = owner.borrow_mut();
-        if let Some(job) = &mut registry.jobs[self.index] {
-            if self.identity.will_wake(&job.waker) && !job.cancelled {
-                job.cancelled = true;
-                drop(registry);
-                self.identity.wake_by_ref();
+        let slot = &mut registry.jobs[self.index];
+        let active = match slot {
+            Slot::Queued(id) | Slot::Started(id, _) => Some(*id),
+            _ => None,
+        };
+        if can_abort(self.generation, active) {
+            let old = std::mem::replace(slot, Slot::Cancelled);
+            drop(registry);
+            if let Slot::Started(_, waker) = old {
+                waker.wake();
             }
         }
     }
@@ -117,18 +133,26 @@ pub struct Executor {
 impl Executor {
     pub fn with_capacity(n: usize) -> Self {
         let ex = Self::default();
-        ex.schedule.ready.lock().unwrap().queue.reserve(n);
-        ex.registry.borrow_mut().jobs.reserve(n);
-        ex.registry.borrow_mut().free.reserve(n);
+        ex.schedule.ready.lock().unwrap().queue.reserve_exact(n);
+        ex.registry.borrow_mut().jobs.reserve_exact(n);
         ex
     }
 
     pub fn spawn_local<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
         let mut registry = self.registry.borrow_mut();
-        let index = registry.free.pop().unwrap_or_else(|| {
-            registry.jobs.push(None);
+        let generation = next_generation(registry.generation).expect("compact identity exhausted");
+        registry.generation = generation;
+        let index = if let Some(index) = registry.free {
+            let Slot::Vacant(next) = registry.jobs[index] else {
+                unreachable!()
+            };
+            registry.free = next;
+            registry.jobs[index] = Slot::Queued(generation);
+            index
+        } else {
+            registry.jobs.push(Slot::Queued(generation));
             registry.jobs.len() - 1
-        });
+        };
         registry.active += 1;
         drop(registry);
         let lease = Lease(self.registry.clone(), index);
@@ -140,29 +164,34 @@ impl Executor {
             },
             move |r| schedule.push(r),
         );
-        let identity = runnable.waker();
-        self.registry.borrow_mut().jobs[index] = Some(Live {
-            waker: identity.clone(),
-            cancelled: false,
-        });
-        self.schedule.push(runnable);
+        // Only the owner can spawn and it cannot be waiting here.
+        self.schedule
+            .ready
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(runnable);
         Task {
             inner: handle.fallible(),
             owner: Rc::downgrade(&self.registry),
             index,
-            identity,
+            generation,
         }
     }
 
     pub fn tick(&self) -> bool {
         let next = self.schedule.ready.lock().unwrap().queue.pop_front();
         let Some(job) = next else { return false };
-        let cancelled = self.registry.borrow().jobs[*job.metadata()]
-            .as_ref()
-            .is_none_or(|entry| entry.cancelled);
-        if !cancelled {
-            job.run();
+        let mut registry = self.registry.borrow_mut();
+        let slot = &mut registry.jobs[*job.metadata()];
+        match slot {
+            Slot::Queued(id) => *slot = Slot::Started(*id, job.waker()),
+            Slot::Started(..) => {}
+            Slot::Cancelled => return true,
+            Slot::Vacant(_) => unreachable!("runnable outlived lease"),
         }
+        drop(registry);
+        job.run();
         true
     }
 
@@ -178,7 +207,9 @@ impl Executor {
         let waker = Waker::from(self.schedule.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
-        waker.wake_by_ref();
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            return result;
+        }
         loop {
             let mut ready = self.schedule.ready.lock().unwrap();
             while !ready.root && ready.queue.is_empty() {
@@ -200,8 +231,10 @@ impl Drop for Executor {
     fn drop(&mut self) {
         // An in-flight remote wake may already own the runnable. Wait for
         // its publication rather than destroying a local future remotely.
-        for job in self.registry.borrow().jobs.iter().flatten() {
-            job.waker.wake_by_ref();
+        for slot in &self.registry.borrow().jobs {
+            if let Slot::Started(_, waker) = slot {
+                waker.wake_by_ref();
+            }
         }
         while self.registry.borrow().active > 0 {
             let mut ready = self.schedule.ready.lock().unwrap();

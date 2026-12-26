@@ -18,7 +18,7 @@
 
 ## After M5
 
-- Keep compact opt-in. Profile the slower first tick and higher sampled
+- Keep compact opt-in. Profile the remaining higher sampled
   peak before evaluating promotion. Quantify retained waker storage, large
   future boxing and cancellation under mixed output sizes.
 - Prove that the ticket gate and queue jointly preserve one outstanding
