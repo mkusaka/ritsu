@@ -2312,3 +2312,67 @@ Miri checks the identity and last reference of non-Copy payloads.
 Arc uniqueness checks, the absence of escaped weak handles and the
 Rust borrow discipline remain trusted. The direct access results
 assume that a guard has not been forgotten.
+
+### Reentrant observer retirement
+
+A mutex waiter refresh can drop an old observer that owns the selected
+predecessor. Cancelling that predecessor transfers the reservation to
+the refreshing waiter before retirement unwinds. The lock_handles proof
+follows these two cancellations through the common poll and cancellation
+bodies, identifies both forwarded observers and recovers the original
+payload through the last guard. The native regression triggers the
+nested cancellation from a real destructor and checks tail service
+under Miri. Rust unwinding and the external callback remain trusted.
+
+### Conditional writer admission
+
+RwLock try_write holds the gate while probing the payload, using the
+same gate-to-data order as try_read. A live reader or an outstanding
+departure report leaves both the payload and the free turn unchanged.
+Only successful probes debit a turn and clone the permit owner. No
+callback or user code runs in this section. The reader ledger verifies
+the shared claim_turn branch, including preservation of the whole
+state on failure and uniqueness of the successful writer. Loom races
+the probe with the physical release and its separate departure report.
+
+The sync benchmark includes blocked and successful try_write calls.
+On one pinned CPU, alternating release binaries over four invocations
+per build and discarding round zero gave these medians over 28 batches
+of 100,000 calls each, in ns per operation.
+
+| Operation | Before | Conditional | async-lock with conditional run |
+| --- | ---: | ---: | ---: |
+| Blocked by one reader | 19.51 | 8.92 | 13.86 |
+| Acquire, update, release | 32.32 | 26.14 | 22.65 |
+
+An earlier set of 28 batches measured the blocked path at 20.46 and
+8.98 ns. The successful baseline was noisy at 73.47 ns in that set.
+These are immediate calls on a shared build host. The measurements
+do not establish queued throughput or the cost of reader handoff.
+
+### Reader prefixes and detached grants
+
+The semaphore balance invariant now orders all live grants, including
+ones still awaiting a callback. Every selected ticket is older than
+every queued ticket, even with multiple permits. This is a statement
+about selection order. Recipients may finish in a different order.
+Reversing the inequality failed verification on enrollment and release.
+
+For an arbitrary selected reader and a queued writer, the turnstile
+proof follows either cancellation or successful admission. Each path
+selects a successor no later than the writer, decreases the writer's
+gate rank and preserves the queue suffix. Only successful admission
+creates a reader obligation. The native and Miri regression checks
+all eight cancellation subsets among three successive readers, then
+requires the later reader to see the writer's update. Dispatch is
+still serial, one granted turn at a time.
+
+### Concurrent rollback and new signals
+
+Notify and AutoResetEvent now share the semaphore's selected-prefix
+invariant. The signal ledger considers both orders of a new publication
+and rollback of an uncommitted delivery. Given at least two queued
+waiters it proves that the oldest two receive distinct grants with
+their original observers, there is no merge, and the rest of the queue
+is unchanged. Loom also lets the later recipient run first, then
+cancels the earlier recipient and checks forwarding to the suffix.

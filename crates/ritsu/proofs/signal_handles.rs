@@ -44,6 +44,7 @@ impl<P,W> Signals<P,W> {
     fn set(&mut self)->(wake:Option<(u128,W)>)
         requires old(self).inv(),
         ensures final(self).inv(),linked(old(self),final(self)),
+            final(self).live==old(self).live,final(self).staged==old(self).staged,
             final(self).published@==old(self).published@+1,final(self).consumed@==old(self).consumed@,
             final(self).merged@==old(self).merged@+if old(self).free>0 {1nat}else{0nat},
             given(old(self).queue@,old(self).free,final(self).queue@,final(self).free,wake,true),
@@ -137,6 +138,7 @@ impl<P,W> Signals<P,W> {
             final(self).published@==old(self).published@,
             final(self).consumed@==old(self).consumed@+if ok {1nat}else{0nat},
             final(self).merged@==old(self).merged@+if !ok && old(self).free>0 {1nat}else{0nat},
+            final(self).live==old(self).live,
             final(self).staged@@==old(self).staged@@.remove(d.grant@.key()),
             if ok {out.1.is_none() && final(self).queue@==old(self).queue@ && final(self).free==old(self).free}
             else {given(old(self).queue@,old(self).free,final(self).queue@,final(self).free,out.1,true)},
@@ -165,5 +167,41 @@ impl<P,W> Signals<P,W> {
     {
         assert(self.queue@.dom() =~= Set::empty());
     }
+}
+}
+
+verus! {
+// A second publication races observer disposal. If disposal unwinds,
+// both the new signal and the original grant select independent
+// waiters. The queue may contain an arbitrary suffix of later tickets.
+fn racing_rollback<P,W>(s:&mut Signals<P,W>,d:Staged<P>,publish_first:bool)
+    ->(out:((u128,W),(u128,W),P))
+    requires old(s).inv(),old(s).armed(&d),old(s).queue@.dom().len()>=2,
+    ensures final(s).inv(),linked(old(s),final(s)),
+        final(s).published@==old(s).published@+1,final(s).merged==old(s).merged,
+        final(s).consumed==old(s).consumed,final(s).live==old(s).live,
+        final(s).staged@@==old(s).staged@@.remove(d.grant@.key()),
+        final(s).free==0,Some(out.2)==d.pool,
+        out.0.0<out.1.0,
+        old(s).queue@.contains_pair(out.0.0,out.0.1),
+        old(s).queue@.contains_pair(out.1.0,out.1.1),
+        final(s).queue@==old(s).queue@.remove(out.0.0).remove(out.1.0),
+        forall|k:u128| #[trigger] final(s).queue@.contains_key(k) ==> out.1.0<k,
+{
+    let (first,second,owner)=if publish_first {
+        let first=s.set().unwrap();
+        assert(s.queue@.dom() =~= old(s).queue@.dom().remove(first.0));
+        assert(s.queue@.dom().len()>=1);
+        let (owner,second)=s.resolve(d,false);
+        (first,second.unwrap(),owner)
+    } else {
+        let (owner,first)=s.resolve(d,false);
+        let first=first.unwrap();
+        assert(s.queue@.dom() =~= old(s).queue@.dom().remove(first.0));
+        assert(s.queue@.dom().len()>=1);
+        (first,s.set().unwrap(),owner)
+    };
+    assert(s.live@@.contains_key(second.0));
+    (first,second,owner)
 }
 }

@@ -292,3 +292,85 @@ fn notify_rollback_races_publication_after_selection() {
         });
     }
 }
+
+mod conditional {
+    use super::{free_turn, take_signal, thread, Arc, Mutex, State};
+    include!("../../src/primitives/turn_steps.rs");
+    include!("../../../verus-async/src/waiter.rs");
+    include!("../../src/sync/lock_steps.rs");
+    include!("../../src/sync/drain_steps.rs");
+    waiter_transitions!(run);
+    lock_steps!(run);
+    drain_steps!(run);
+
+    #[test]
+    fn conditional_writer_charges_only_after_the_final_reader_reports() {
+        loom::model(|| {
+            let value = Arc::new(42);
+            let reader = value.clone();
+            let gate = Mutex::new(State {
+                free: 1,
+                ..State::default()
+            });
+            let data = Arc::new(Mutex::new((Some(value), 2usize)));
+            let peer = data.clone();
+            let report = thread::spawn(move || {
+                drop(reader);
+                assert!(finish_reader(&mut peer.lock().unwrap().1, &mut None::<()>).is_none());
+            });
+            let probe = || {
+                let mut gate = gate.lock().unwrap();
+                claim_turn!(
+                    free_turn(gate.free),
+                    {
+                        let mut state = data.lock().unwrap();
+                        let (slot, refs) = &mut *state;
+                        reserve(slot, *refs)
+                    },
+                    take_signal(&mut gate.free)
+                )
+            };
+            let result = probe();
+            report.join().unwrap();
+            assert_eq!(free_turn(gate.lock().unwrap().free), result.is_none());
+            let mut value = result.or_else(probe).unwrap();
+            *Arc::get_mut(&mut value).unwrap() += 1;
+            assert_eq!(*value, 43);
+            assert!(probe().is_none());
+            restore(&mut data.lock().unwrap().0, value);
+            assert!(gate.lock().unwrap().release(false).is_none());
+            assert!(free_turn(gate.lock().unwrap().free));
+        });
+    }
+}
+
+#[test]
+fn publication_and_rollback_preserve_the_queued_suffix() {
+    loom::model(|| {
+        let mut pool = State::default();
+        let mut tickets = [None; 4];
+        for (i, ticket) in tickets.iter_mut().enumerate() {
+            assert!(!pool.poll(ticket, i + 10));
+        }
+        assert_eq!(pool.release(true), Some((0, 10)));
+        let mut source = Some(42);
+        let staged = stage_lease(&mut source, pool.poll(&mut tickets[0], 20));
+        assert!(tickets[0].is_none() && source.is_none());
+        let state = Arc::new(Mutex::new(pool));
+        let remote = state.clone();
+        let publish = thread::spawn(move || remote.lock().unwrap().release(true).unwrap());
+        assert_eq!(staged, Some(42));
+        let rollback = state.lock().unwrap().release(true).unwrap();
+        let mut notices = [rollback, publish.join().unwrap()];
+        notices.sort_unstable();
+        assert_eq!(notices, [(1, 11), (2, 12)]);
+        let mut pool = state.lock().unwrap();
+        assert_eq!(pool.free, 0);
+        assert_eq!(pool.q, BTreeMap::from([(3, 13)]));
+        // The second recipient can run before the first one cancels.
+        assert!(pool.poll(&mut tickets[2], 22));
+        assert_eq!(pool.cancel(&mut tickets[1], true), Some((3, 13)));
+        assert!(pool.poll(&mut tickets[3], 23));
+        assert!(pool.q.is_empty() && pool.free == 0);
+    })
+}

@@ -106,6 +106,14 @@ spec fn balanced<W>(q:Map<u128,W>, live:Set<u128>, next:u128, free:usize, held:n
     &&& forall|id:u128| #[trigger] live.contains(id) ==> id<next
     &&& free>0 ==> q.is_empty()
     &&& free+held+live.len()==cap+q.dom().len()
+    &&& selected_prefix(q,live)
+}
+
+spec fn selected_prefix<W>(q:Map<u128,W>,live:Set<u128>)->bool {
+    // Detached grants form a prefix of the remaining live tickets,
+    // even if a selected recipient has not polled or observed its wake.
+    forall|i:u128,j:u128| #[trigger] live.contains(i) && #[trigger] q.contains_key(j)
+        && !q.contains_key(i) ==> i<j
 }
 
 spec fn advance(live:Set<u128>, old:Option<u128>, new:Option<u128>)->Set<u128> {

@@ -251,8 +251,7 @@ impl<T> RwLock<T> {
         reserve(&mut cell.value, count)
     }
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
-        let permit = self.gate.try_acquire()?;
-        let value = self.take_exclusive()?;
+        let (permit, value) = self.gate.try_acquire_if(|| self.take_exclusive())?;
         Some(RwLockWriteGuard {
             lock: self,
             value: Some(value),

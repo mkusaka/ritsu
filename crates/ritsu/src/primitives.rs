@@ -46,6 +46,7 @@ include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
 include!("primitives/credit_steps.rs");
 credit_steps!(rust_items);
+include!("primitives/turn_steps.rs");
 include!("primitives/lease_steps.rs");
 lease_steps!(rust_items);
 include!("primitives/mutex_steps.rs");
@@ -462,6 +463,17 @@ impl Semaphore {
         let result = admit();
         drop(state);
         Some(result)
+    }
+
+    // RwLock only. Probe under the same gate -> data lock order as
+    // with_free_turn. The probe cannot suspend or run user code.
+    pub(crate) fn try_acquire_if<R>(
+        &self,
+        admit: impl FnOnce() -> Option<R>,
+    ) -> Option<(OwnedPermit, R)> {
+        let mut state = self.0.lock().unwrap();
+        let value = claim_turn!(free_turn(state.free), admit(), take_signal(&mut state.free))?;
+        Some((OwnedPermit(self.0.clone()), value))
     }
 
     pub fn try_acquire_arc(&self) -> Option<OwnedPermit> {

@@ -267,3 +267,42 @@ fn exclusive_access<T>(a:T,b:T,c:T)->(out:(T,T,T))
     (first,second,m.into_inner())
 }
 }
+
+verus! {
+// Retiring the replaced observer can synchronously cancel the
+// selected predecessor. If retirement unwinds, the refreshing future
+// now owns a reservation, which it must forward on cancellation.
+fn retirement_race<T,W>(mut m:Protected<T,W>,head:u128,middle:u128,last:u128,
+        Tracked(first):Tracked<WaitToken>,Tracked(second):Tracked<WaitToken>,
+        Tracked(third):Tracked<WaitToken>,fresh:W,recheck:W)
+    ->(out:(W,W,W,W,T))
+    requires m.inv(),middle<last,head<middle,
+        m.queue@.dom()==set![middle,last],
+        first.id()==m.live@.id(),first.key()==head,
+        second.id()==m.live@.id(),second.key()==middle,
+        third.id()==m.live@.id(),third.key()==last,
+    ensures out==(m.queue@[middle],fresh,m.queue@[last],recheck,m.owner@.unwrap().value()),
+{
+    proof {
+        first.agree(m.live.borrow());
+        selected_owner(m.queue@,m.live@@.dom(),m.next,m.value.is_some(),m.reserved,head);
+    }
+    let mut id=Some(middle);
+    let (guard,Tracked(token),retired)=m.poll(&mut id,Tracked(Some(second)),fresh);
+    assert(guard.is_none() && id==Some(middle));
+    let (old,selected)=m.cancel(head,Tracked(first));
+    assert(old.is_none() && selected.is_some());
+    assert(selected.unwrap().0==middle);
+    assert(m.queue@.dom() =~= set![last]);
+    assert(!m.queue@.contains_key(middle) && m.queue@.contains_key(last));
+    let (old,forward)=m.cancel(middle,Tracked(token.tracked_unwrap()));
+    assert(old.is_none() && forward.is_some());
+    assert(forward.unwrap().0==last);
+    let mut tail=Some(last);
+    let (guard,_,unused)=m.poll(&mut tail,Tracked(Some(third)),recheck);
+    assert(m.live@@.dom() =~= Set::empty());
+    let notice=m.unlock(guard.unwrap());
+    assert(notice.is_none());
+    (retired.unwrap(),selected.unwrap().1,forward.unwrap().1,unused.unwrap(),m.into_inner())
+}
+}

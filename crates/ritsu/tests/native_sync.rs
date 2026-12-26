@@ -1046,3 +1046,120 @@ fn exclusive_lock_access_recovers_the_unique_payload_after_guards() {
     assert_eq!(Arc::strong_count(&original), 1);
     assert_eq!(Arc::strong_count(&update), 1);
 }
+
+#[test]
+fn observer_retirement_can_select_then_unwind_the_refreshing_mutex_waiter() {
+    type Waiting = Pin<Box<dyn Future<Output = ()> + Send>>;
+    struct CancelOnRetirement(std::sync::Mutex<Option<Waiting>>);
+    impl Wake for CancelOnRetirement {
+        fn wake(self: Arc<Self>) {
+            panic!("unexpected wake of a retired observer");
+        }
+    }
+    impl Drop for CancelOnRetirement {
+        fn drop(&mut self) {
+            drop(self.0.get_mut().unwrap().take());
+            panic!("retired after forwarding");
+        }
+    }
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let lock = Arc::new(Mutex::new(42));
+    let held = lock.try_lock().unwrap();
+    let mut head: Waiting = {
+        let own = lock.clone();
+        Box::pin(async move { drop(own.lock().await) })
+    };
+    assert!(once(head.as_mut()).is_pending());
+    let fresh = Arc::new(Count(AtomicUsize::new(0)));
+    let tail = Arc::new(Count(AtomicUsize::new(0)));
+    let mut last = std::pin::pin!(lock.lock());
+    {
+        let mut refreshing = std::pin::pin!(lock.lock());
+        let stale = Waker::from(Arc::new(CancelOnRetirement(std::sync::Mutex::new(Some(
+            head,
+        )))));
+        assert!(refreshing
+            .as_mut()
+            .poll(&mut Context::from_waker(&stale))
+            .is_pending());
+        drop(stale);
+        let tail_wake = Waker::from(tail.clone());
+        assert!(last
+            .as_mut()
+            .poll(&mut Context::from_waker(&tail_wake))
+            .is_pending());
+        drop(held);
+        let next = Waker::from(fresh.clone());
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(refreshing.as_mut().poll(&mut Context::from_waker(&next)));
+        }))
+        .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"retired after forwarding")
+        );
+        assert_eq!(fresh.0.load(Ordering::Relaxed), 1);
+        assert_eq!(tail.0.load(Ordering::Relaxed), 0);
+        assert!(lock.try_lock().is_none());
+    }
+    assert_eq!(tail.0.load(Ordering::Relaxed), 1);
+    let Poll::Ready(guard) = once(last.as_mut()) else {
+        panic!("reservation was lost during cancellation")
+    };
+    assert_eq!(*guard, 42);
+}
+
+#[test]
+fn queued_reader_prefix_cannot_pass_its_writer_boundary() {
+    // Every subset of the selected readers can cancel. The later reader
+    // must observe the write even when all of its predecessors cancel.
+    for cancel in 0..8 {
+        let lock = RwLock::new(41usize);
+        let initial = lock.try_write().unwrap();
+        let prefix: Vec<_> = (0..3)
+            .map(|_| {
+                let mut reader = Box::pin(lock.read());
+                assert!(once(reader.as_mut()).is_pending());
+                reader
+            })
+            .collect();
+        let mut writer = std::pin::pin!(lock.write());
+        assert!(once(writer.as_mut()).is_pending());
+        let mut later = std::pin::pin!(lock.read());
+        assert!(once(later.as_mut()).is_pending());
+        drop(initial);
+        let mut guards = Vec::new();
+        for (index, mut reader) in prefix.into_iter().enumerate() {
+            assert!(once(later.as_mut()).is_pending());
+            assert!(once(writer.as_mut()).is_pending());
+            assert!(lock.try_read().is_none());
+            if cancel & (1 << index) == 0 {
+                let Poll::Ready(guard) = once(reader.as_mut()) else {
+                    panic!("the next selected reader must receive its snapshot")
+                };
+                assert_eq!(*guard, 41);
+                guards.push(guard);
+            }
+        }
+        while !guards.is_empty() {
+            assert!(once(writer.as_mut()).is_pending());
+            assert!(once(later.as_mut()).is_pending());
+            guards.pop();
+        }
+        let Poll::Ready(mut guard) = once(writer.as_mut()) else {
+            panic!("writer was stranded after the reader prefix retired")
+        };
+        *guard += 1;
+        assert!(once(later.as_mut()).is_pending());
+        drop(guard);
+        let Poll::Ready(value) = once(later.as_mut()) else {
+            panic!("writer failed to release the later reader")
+        };
+        assert_eq!(*value, 42);
+    }
+}

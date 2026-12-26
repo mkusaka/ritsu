@@ -40,20 +40,20 @@ fn release_to_next(g:&mut Gate)->(out:Option<(u128,u128)>)
 }
 
 impl<T,W> Turnstile<T,W> {
-    fn join_writer(&mut self,wake:u128)->(ticket:u128)
+    fn join_turn(&mut self,turn:Turn,wake:u128)->(ticket:u128)
         requires old(self).inv(),old(self).gate.owner().is_some(),old(self).gate.fresh()<u128::MAX,
         ensures final(self).inv(),final(self).returns==old(self).returns,
             final(self).refs==old(self).refs,final(self).data==old(self).data,
             final(self).gate.owner()==old(self).gate.owner(),
-            final(self).gate.calls().contains_pair(ticket,Turn::Write),
+            final(self).gate.calls().contains_pair(ticket,turn),
             ticket==old(self).gate.fresh(),final(self).gate.fresh()==ticket+1,
             final(self).writer==old(self).writer,final(self).observer==old(self).observer,
-            final(self).gate.calls()==old(self).gate.calls().insert(ticket,Turn::Write),
+            final(self).gate.calls()==old(self).gate.calls().insert(ticket,turn),
             final(self).gate.queue()==old(self).gate.queue().insert(ticket,wake),
             at_gate(final(self).gate,ticket)==Writer::Gate(Wait::Queued(old(self).gate.queue().dom().len())),
             final(self).readers==old(self).readers,final(self).progress()==old(self).progress(),
     {
-        let ticket=self.gate.enqueue_writer(wake);
+        let ticket=self.gate.enqueue_turn(turn,wake);
         assert(self.gate.queue().dom().filter(|i:u128|i<ticket) =~= old(self).gate.queue().dom());
         ticket
     }
@@ -93,7 +93,7 @@ impl<T,W> Turnstile<T,W> {
             writer_service()(at_gate(old(self).gate,k),Writer::Gate(Wait::Observed)),
             event(at_gate(old(self).gate,k),Writer::Gate(Wait::Observed),Input::PollTicket),
     {
-        self.gate.selected_writer(k,wake)
+        self.gate.selected_turn(Turn::Write,k,wake)
     }
 }
 }
@@ -111,7 +111,7 @@ impl<T,W> Turnstile<T,W> {
             retired==old(self).gate.queue()[k],
             forall|i:u128| #[trigger] at_gate(final(self).gate,i)==at_gate(old(self).gate,i),
     {
-        let old_wake=self.gate.refresh_writer(k,wake);
+        let old_wake=self.gate.refresh_turn(Turn::Write,k,wake);
         assert(self.gate.queue().dom() =~= old(self).gate.queue().dom());
         old_wake
     }
@@ -169,8 +169,8 @@ fn forward_writer<T,W>(t:&mut Turnstile<T,W>,first:u128,stale:u128,fresh:u128)
         final(t).observer.is_none(),!final(t).returns@@.contains_key(()),
         final(t).data==old(t).data,
 {
-    let a=t.join_writer(first);
-    let b=t.join_writer(stale);
+    let a=t.join_turn(Turn::Write,first);
+    let b=t.join_turn(Turn::Write,stale);
     let prior=t.refresh_waiting_writer(b,fresh);
     assert(prior==stale && a<b);
     assert(t.gate.queue().dom().filter(|k:u128|k<a) =~= Set::empty());
@@ -244,7 +244,7 @@ fn cancel_in_notice<T,W>(mut t:Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,
     let (ptr,owner)=PPtr::new(wake);
     let (ready,prior)=t.poll_writer(ptr);
     assert(!ready && prior.is_none());
-    let next=t.join_writer(71);
+    let next=t.join_turn(Turn::Write,71);
     let debt=t.release(reader);
     let detached=t.finish(debt).unwrap();
     assert(detached==ptr && t.readers@@.is_empty());
@@ -262,5 +262,56 @@ fn cancel_in_notice<T,W>(mut t:Turnstile<T,PPtr<W>>,reader:Tracked<Reader<T>>,
     let _=t.writer_handoff(permit);
     let current=t.consume();
     (detached.into_inner(owner),previous,current)
+}
+}
+
+verus! {
+// One cut of an arbitrary reader prefix. A reader can abandon a
+// selected grant or take a snapshot and immediately hand back its
+// turn. Neither path may select anyone behind the waiting writer.
+fn reader_prefix<T,W>(t:&mut Turnstile<T,W>,id:u128,target:u128,recheck:Option<u128>)
+    ->(out:(Option<Tracked<Reader<T>>>,(u128,u128)))
+    requires old(t).inv(),old(t).gate.calls().contains_pair(id,Turn::Read),
+        !old(t).gate.queue().contains_key(id),
+        old(t).gate.calls().contains_pair(target,Turn::Write),
+        old(t).gate.queue().contains_key(target),
+        recheck.is_some() ==> old(t).refs<usize::MAX,
+    ensures final(t).inv(),id<out.1.0<=target,
+        final(t).gate.calls()==old(t).gate.calls().remove(id),
+        final(t).gate.queue()==old(t).gate.queue().remove(out.1.0),
+        old(t).gate.queue().contains_pair(out.1.0,out.1.1),
+        final(t).gate.owner().is_none(),final(t).data==old(t).data,
+        writer_service()(at_gate(old(t).gate,target),at_gate(final(t).gate,target)),
+        event(at_gate(old(t).gate,target),at_gate(final(t).gate,target),
+            if recheck.is_some() {Input::GateRelease} else {Input::ForwardSelected}),
+        out.0.is_some()==recheck.is_some(),
+        if let Some(r)=out.0 {
+            final(t).issued(r@,true) && r@.value().1==old(t).data@.value()
+            && final(t).refs==old(t).refs+1
+        } else {final(t).readers==old(t).readers && final(t).refs==old(t).refs},
+{
+    proof {t.gate.prefix(id,target);}
+    let (reader,wake)=match recheck {
+        Some(fresh)=>{
+            let _=t.gate.selected_turn(Turn::Read,id,fresh);
+            let snapshot=t.admit();
+            (Some(snapshot),t.gate.release_notice().unwrap())
+        },
+        None=>{
+            let (retired,next)=t.gate.cancel_notice(id);
+            (None,next.unwrap())
+        },
+    };
+    proof {
+        let before=old(t).gate;
+        let k=wake.0;
+        before.prefix(id,k);
+        let ahead=before.queue().dom().filter(|i:u128|i<target);
+        let after=t.gate.queue().dom().filter(|i:u128|i<target);
+        assert(after =~= ahead.remove(k));
+        if k==target {assert(ahead =~= Set::empty());}
+        else {assert(ahead.contains(k));}
+    }
+    (reader,wake)
 }
 }

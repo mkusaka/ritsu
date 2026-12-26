@@ -36,6 +36,25 @@ macro_rules! suite {
                 sum
             })
         });
+        let reader = rw.try_read().unwrap();
+        measure!($name, "try_write_blocked", $round, {
+            let mut sum = 0;
+            for i in 0..N {
+                assert!(black_box(rw.try_write()).is_none());
+                sum += black_box(i);
+            }
+            sum
+        });
+        drop(reader);
+        measure!($name, "try_write", $round, {
+            let mut sum = 0;
+            for i in 0..N {
+                let mut guard = rw.try_write().unwrap();
+                *guard = black_box(i);
+                sum += black_box(*guard);
+            }
+            sum
+        });
         let sem = std::sync::Arc::new($locks::Semaphore::new(1));
         measure!($name, "semaphore", $round, {
             $ex.run_until(async {

@@ -4,6 +4,7 @@
 use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
 use vstd::simple_pptr::PointsTo;
 use vstd::atomic::PermissionUsize;
+include!("../../ritsu/src/primitives/turn_steps.rs");
 
 verus! {
 type Reader<T>=GhostPointsTo<int,(bool,T)>;
@@ -195,6 +196,30 @@ impl<T,W> Turnstile<T,W> {
             assert(active(self.readers@@).contains(reader.key()));
             assert(active(self.readers@@).len()>0);
         }
+    }
+
+    fn try_write(&mut self)->(ready:bool)
+        requires old(self).inv(),
+        ensures final(self).inv(),final(self).refs==old(self).refs,
+            final(self).readers==old(self).readers,final(self).returns==old(self).returns,
+            final(self).strong==old(self).strong,final(self).data==old(self).data,
+            final(self).observer==old(self).observer,
+            final(self).gate.queue()==old(self).gate.queue(),
+            final(self).gate.calls()==old(self).gate.calls(),
+            final(self).gate.fresh()==old(self).gate.fresh(),
+            ready==(old(self).gate.available() && old(self).readers@@.is_empty()),
+            if ready {final(self).gate.owner()==Some(Turn::Write)
+                && final(self).writer==old(self).slot && final(self).strong@.value()==1}
+            else {*final(self)==*old(self)},
+    {
+        let count=Ghost(self.strong@.value());
+        let result=claim_turn!(self.gate.can_enter(),
+            admitted(&mut self.slot,count,self.refs),
+            self.gate.try_turn(Turn::Write));
+        if result.is_some() {
+            self.writer=result;
+            true
+        } else {false}
     }
 
     fn first_probe(&mut self)->(ready:bool)

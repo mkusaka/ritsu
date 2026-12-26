@@ -62,9 +62,24 @@ impl Gate {
         proof {self.single();}
     }
 
+    pub closed spec fn available(self)->bool {self.0.free>0}
+
+    pub fn can_enter(&self)->(ok:bool)
+        requires self.ok(),
+        ensures ok==self.available(),ok ==> self.owner().is_none(),
+    {
+        if !free_turn(self.0.free) { return false; }
+        assert(self.0.pending@.dom() =~= Set::<u128>::empty());
+        assert(self.0.owned@.is_empty());
+        true
+    }
+
     pub fn try_turn(&mut self,turn:Turn)->(ok:bool)
         requires old(self).ok(),
         ensures final(self).ok(),
+            ok==old(self).available(),
+            final(self).calls()==old(self).calls(),final(self).queue()==old(self).queue(),
+            final(self).fresh()==old(self).fresh(),
             if ok {old(self).owner().is_none() && final(self).owner()==Some(turn)}
             else {final(self).owner()==old(self).owner()},
     {

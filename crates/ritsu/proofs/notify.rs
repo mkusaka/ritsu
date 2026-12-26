@@ -6,6 +6,7 @@ verus! {
 spec fn accounted<W>(q:Map<u128,W>,live:Set<u128>,next:u128,free:usize,
                       published:nat,consumed:nat,merged:nat)->bool {
     &&& notified(q,free)
+    &&& selected_prefix(q,live)
     &&& q.dom().subset_of(live)
     &&& forall|id:u128| #[trigger] live.contains(id) ==> id<next
     &&& published+q.dom().len()==consumed+merged+live.len()+free
