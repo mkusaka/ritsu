@@ -98,3 +98,17 @@ if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected skipping the first ticket after a broadcast'
+
+# Test the post-dispatch ownership obligation with the same queue and
+# publication implementations used by the positive proof.
+sed -e "s|include!(\"channel.rs|include!(\"$PWD/crates/ritsu/proofs/channel.rs|" \
+    -e "s|include!(\"../../verus-memory|include!(\"$PWD/crates/verus-memory|" \
+    -e "s|include!(\"../src/blocking_steps|include!(\"$PWD/crates/ritsu/src/blocking_steps|" \
+    -e 's/let _=close(\&mut slot);/let _=\&mut slot;/' crates/ritsu/proofs/blocking.rs >"$tmp/proofs/broken.rs"
+if "$verus" "$tmp/proofs/broken.rs" >"$tmp/log" 2>&1 ||
+    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'match result' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected leaving an empty reply pending after job failure'

@@ -173,6 +173,7 @@ impl<T: AsFd> Async<T> {
         loop {
             match op(&self.fd) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    retry_interrupted(self.reactor.failure.get().copied())?;
                     crate::coop::checkpoint().await;
                     continue;
                 }
@@ -330,5 +331,60 @@ mod tests {
             op.as_mut().poll(&mut Context::from_waker(Waker::noop())),
             Poll::Ready(Err(_))
         ));
+    }
+
+    #[test]
+    fn interrupt_after_failure_cannot_restart_forever() {
+        let reactor = Reactor::create().unwrap();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let fd = Async::register(a, reactor.clone()).unwrap();
+        let mut calls = 0;
+        let result: io::Result<()> = crate::LocalExecutor::new().run_until(fd.read_with(|s| {
+            calls += 1;
+            match calls {
+                1 => blocked(s),
+                2 => {
+                    reactor.fail(Errno::IO);
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+                _ => panic!("retried a dead driver"),
+            }
+        }));
+        assert_eq!(
+            result.unwrap_err().raw_os_error(),
+            Some(Errno::IO.raw_os_error())
+        );
+    }
+
+    #[test]
+    fn hostile_callback_cannot_interrupt_failure_broadcast() {
+        struct Hostile;
+        impl Drop for Hostile {
+            fn drop(&mut self) {
+                panic!("panic payload")
+            }
+        }
+        struct Broken;
+        impl Wake for Broken {
+            fn wake(self: Arc<Self>) {
+                std::panic::panic_any(Hostile);
+            }
+        }
+        let reactor = Reactor::create().unwrap();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let fd = Async::register(a, reactor.clone()).unwrap();
+        let mut read = std::pin::pin!(fd.read_with(blocked));
+        let mut write = std::pin::pin!(fd.write_with(blocked));
+        let count = Arc::new(Count::default());
+        assert!(read
+            .as_mut()
+            .poll(&mut Context::from_waker(&Waker::from(Arc::new(Broken))))
+            .is_pending());
+        assert!(write
+            .as_mut()
+            .poll(&mut Context::from_waker(&Waker::from(count.clone())))
+            .is_pending());
+        reactor.fail(Errno::IO);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
     }
 }

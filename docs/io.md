@@ -149,3 +149,62 @@ retry with a cooperative checkpoint. The [cursor proof](../crates/ritsu/proofs/b
 checks monotone progress and bounds over a finite sequence of counts.
 The cursor cannot account for unreported side effects on an arbitrary
 underlying driver. Never automatically resubmit an ambiguous file write.
+
+## Blocking job completion
+
+A worker catches job unwinds before dropping the reply sender. Closing the
+reply can call an arbitrary waker, so notification and panic payload cleanup
+have separate unwind guards. Secondary string panics are dropped normally.
+An unknown secondary payload from a panicking destructor is intentionally
+forgotten to bound recursive destruction. Arbitrary code can still abort,
+panic while already unwinding, block forever or fail to wake its caller.
+A discarded result can also panic on the observer's thread.
+
+[The executable proof](../crates/ritsu/proofs/blocking.rs) composes a real
+channel dequeue, the worker's success or failure routing and the publication
+slot operations. It checks that a reply is published, returned for disposal,
+or closed on panic. The queued closure is represented by its captured sender
+at the dispatch cut. Its result is an input. The proof does not verify closure
+execution, mutex linearization, concurrent observer destruction or unwinding.
+[Conditional service](../crates/verus-async/temporal/blocking.rs) projects
+a tracked entry through FIFO predecessor removal and eventual settlement.
+This assumes fair dispatch, terminating work and cleanup, and an observer
+state sampled at publication. Settlement includes closed receivers. Client
+repolling and progress of the OS remain separate obligations.
+
+### Sequential blocking comparison
+
+Run `cargo run --release --manifest-path perf/Cargo.toml --locked --bin blocking`.
+[Samples](../perf/blocking.csv) used a shared Linux AMD EPYC 9V74 host with
+nine visible CPUs and stable Rust 1.101.0. One warmup preceded nine rounds
+of 2,048 checked integer offloads each. Order rotates. All futures are
+driven by the same Ritsu local executor. Ritsu and Tokio use one blocking
+worker each. Smol manages its shared pool. One job is outstanding at a time.
+
+| Median across rounds | Total ms | p50 µs | p99 µs | Allocations/job | Bytes/job |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ritsu | 26.76 | 12.57 | 28.74 | 2 | 72 |
+| Tokio | 29.68 | 12.55 | 40.89 | 1 | 256 |
+| Smol | 30.10 | 13.11 | 31.92 | 1 | 56 |
+
+Counts are process-wide. Queue saturation and real file latency are outside
+this test. Ritsu pays for a boxed job and a separate reply. Keep the safe
+implementation until a combined allocation can retain both independent
+lifetimes and demonstrate a repeatable gain.
+
+### Terminal driver service
+
+A failed reactor now stops both would-block and interrupted retries.
+An operation that succeeds independently can still return success.
+The timer and epoll dispatchers isolate notification panics with the
+same payload cleanup rules as blocking jobs. A panicking callback can
+still strand its own task. The other callbacks retain their wake rights.
+
+[Driver service](../crates/verus-async/temporal/driver.rs) checks that
+detaching the concrete listener map makes the tracked ticket ready on
+repoll, including a first poll after detach. It also checks terminal
+error routing for the two retry paths. Eventual observation assumes
+finite earlier callbacks, fair batch service, an effective wake, poll
+budget and a returning syscall. This proof does not cover kernel delivery,
+the iterator, a nonreturning callback or descriptor reuse in the OS.
+The negative control accepts no restart on a terminal interrupt.

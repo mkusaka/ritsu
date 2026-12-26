@@ -68,3 +68,6 @@ if "$verus" "${tla_args[@]}" "$tmp/bad_recovery.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo "Rejected consuming a terminal data CQE without retiring the slot."
+
+"$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/driver.rs"

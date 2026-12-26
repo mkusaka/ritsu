@@ -162,7 +162,7 @@ impl Event {
         let batch = self.0.lock().unwrap().batch();
         let count = batch.len();
         for waker in batch.into_values().flatten() {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+            let _ = crate::blocking::isolated(|| waker.wake());
         }
         count
     }

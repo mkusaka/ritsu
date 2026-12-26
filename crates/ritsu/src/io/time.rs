@@ -45,7 +45,7 @@ impl Clock {
             } else {
                 let (_, wake) = state.queue.pop_first().unwrap();
                 drop(state);
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake.wake()));
+                let _ = crate::blocking::isolated(|| wake.wake());
                 state = self.state.lock().unwrap();
             }
         }

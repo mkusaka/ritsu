@@ -22,3 +22,15 @@ if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn checked
     exit 1
 fi
 echo "Negative control passed: a completion cannot exceed initialized length."
+
+model=crates/ritsu/proofs/readiness.rs
+sed 's/Some(e) => Err(e), None => Ok(())/Some(_) => Ok(()), None => Ok(())/' \
+    crates/ritsu/src/io/readiness_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+sed 's|../src/io/readiness_steps.rs|broken.rs|' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out==match $failure' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected retrying EINTR after driver failure'

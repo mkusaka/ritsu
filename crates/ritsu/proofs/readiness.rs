@@ -1,4 +1,4 @@
-//! Readiness authority and initialized allocation transfer.
+// Readiness authority and initialized allocation transfer.
 use vstd::prelude::*;
 include!("../src/io/readiness_steps.rs");
 include!("../src/io/buffer_pool_steps.rs");
@@ -7,6 +7,7 @@ macro_rules! check {
     (fn next_token($n:ident:u64)->Option<u64> $next:block
      fn wait_if_registered<T>($l:ident:&mut Option<T>)->Option<T> $take:block
      fn retry_interest<T,E>($reg:ident:&mut Option<T>, $f:ident:Option<E>) -> Result<Option<T>,E> $retry:block
+     fn retry_interrupted<E>($failure:ident:Option<E>)->Result<(),E> $intr:block
      fn directions($r:ident:bool,$w:ident:bool,$e:ident:bool)->(bool,bool) $dirs:block) => {
         verus! {
             fn next_token($n:u64)->(out:Option<u64>)
@@ -22,6 +23,9 @@ macro_rules! check {
                     None => out == Ok(*old($reg)) && final($reg).is_none(),
                 }
             $retry
+            fn retry_interrupted<E>($failure:Option<E>)->(out:Result<(),E>)
+                ensures out==match $failure { Some(e)=>Err(e), None=>Ok(()) },
+            $intr
             fn directions($r:bool,$w:bool,$e:bool)->(out:(bool,bool))
                 ensures out.0 <==> $r || $e, out.1 <==> $w || $e,
             $dirs

@@ -76,6 +76,7 @@ fn failure_before_or_after_listener_install_is_observable() {
             Ok(Some(_)) => unreachable!(),
         };
         let notified = fail.join().unwrap();
+        assert_eq!(retry_interrupted(check()), Err(5));
         match outcome {
             Ok(Some(ticket)) => assert_eq!(notified, Some(ticket)),
             Err(e) => assert_eq!(e, 5),

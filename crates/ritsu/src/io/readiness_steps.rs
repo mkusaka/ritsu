@@ -12,6 +12,9 @@ macro_rules! readiness_steps {
                     None => Ok(wait_if_registered(listener)),
                 }
             }
+            fn retry_interrupted<E>(failure:Option<E>) -> Result<(),E> {
+                match failure { Some(e) => Err(e), None => Ok(()) }
+            }
             fn directions(read: bool, write: bool, end: bool) -> (bool, bool) {
                 (read || end, write || end)
             }

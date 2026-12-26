@@ -638,3 +638,33 @@ proving eventual reaper service remain open.
 - A. Selected retries now recheck availability and transfer payloads
   under the same channel lock. [CPU samples](../perf/retry-cpu.csv)
   show mixed costs even where elapsed time improved.
+
+### Queue service and completion
+
+- A. Bounded broadcast reports lag. Watch keeps immutable snapshots.
+  The shared eviction decision has a Verus check. Concurrent subscription
+  progress remains open.
+- B. Packed index and ticket operations retain the reference semantics.
+  See [storage](storage.md) for the remaining gap to concurrent-queue.
+- C. TaskGroup can drain in submission order with cancellation-safe
+  observer registration. [Measurements](../perf/task-group.csv) still
+  show a gap to Tokio and Smol. Worker cleanup now isolates panic payloads.
+- D. [Blocking completion](io.md) connects the shared job, FIFO and
+  publication transitions. Service depends on worker and job progress.
+  Strict Miri caught secondary payload leaks in the first draft. String
+  payloads are now reclaimed. Unknown recursive payloads remain a risk.
+- D. Epoll terminates interrupted retries after failure. Guards isolate
+  hostile wake payloads on driver threads. Stable and Ohm passed the
+  four Linux reactor tests. Loom checked the three readiness scenarios.
+  The driver proof imports the executable listener and retry decisions.
+- A. The uncontended OnceCell path no longer allocates in the
+  [cold comparison](../perf/fanout.csv). It still trails Tokio.
+- B. The ticket proof composes packed updates with an arbitrary SC
+  history. This leaves the physical weak-memory implementation open.
+- C. [Owner service](e2e.md) now covers an arbitrary shard and cursor,
+  conditional on completed worker ticks. [Receipt pairs](../perf/receipt-pairs.csv)
+  measure earlier release after observation. First registration now takes
+  a second lock.
+- Integration. The Ohm run passed 239 tests and stable all-features
+  passed 270 on the workspace during integration. Rustdoc passed with
+  warnings denied. Native Linux cases still require the strict job.
