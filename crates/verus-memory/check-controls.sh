@@ -494,3 +494,25 @@ if "$verus" "$tmp/proofs/strong_borrow.rs" --verify-root --verify-function overl
     exit 1
 fi
 echo 'Negative control passed: outstanding borrows prevent final release.'
+
+# Using the pre-decrement count would leave the last anchor still open.
+"$verus" crates/verus-memory/proofs/weak_raw.rs
+sed -i 's/let count=body.owners.load(Tracked(\&owners.count));/let count=2usize;/' "$tmp/proofs/weak_raw.rs"
+if "$verus" "$tmp/proofs/weak_raw.rs" --verify-root --verify-function anchor_lifetime >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(closed.is_none());' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: stale count prevents final detachment.'
+
+# The raw group finalizer must present the exact generation to removal.
+"$verus" crates/verus-memory/proofs/slab_raw.rs
+sed -i 's/\&mut free,token.0,right.unwrap()/\&mut free,token.0,(token.0,token.1,0u64)/' "$tmp/proofs/slab_raw.rs"
+if "$verus" "$tmp/proofs/slab_raw.rs" --verify-root --verify-function finalize >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'let result=reclaim' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: final group release cannot discard the generation.'

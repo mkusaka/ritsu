@@ -1,0 +1,90 @@
+// Reuse the same fractional storage and raw finalizer on both allocations.
+include!("strong_borrow.rs");
+include!("support/weak_steps.rs");
+use vstd::cell::pcell::PCell;
+
+verus! {
+fn fast<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
+    h:Tracked<Share<T>>,seen:usize)->(out:Option<Tracked<Share<T>>>)
+    requires linked(p,old(s)),owns(old(s),&h@),
+    ensures linked(p,final(s)),final(s).credit.id()==old(s).credit.id(),
+        final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
+        out.is_none()==(seen==old(s).count.value() && seen>2),
+        match out {
+            None=>final(s).count.value()+1==old(s).count.value() && final(s).count.value()>=2,
+            Some(original)=>original==h && final(s).count.value()==old(s).count.value(),
+        },
+{
+    proof {h.borrow().agree(&s.credit);}
+    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow().borrow()));
+    let permission=Tracked(&mut s.count);
+    if release_attempt!(seen,next,header.owners.compare_exchange(permission,seen,next)) {
+        let Tracked(credit)=h;
+        proof {s.credit.combine(credit);}
+        return None;
+    }
+    Some(h)
+}
+
+fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)
+    ->(out:Tracked<Pool<T>>)
+    requires linked(p,&s@),owns(&s@,&h@),s@.count.value()>1,
+    ensures linked(p,&out@),out@.credit.id()==s@.credit.id(),
+        out@.credit.resource()==s@.credit.resource(),out@.free==s@.free,
+        out@.count.value()+1==s@.count.value(),
+{
+    release_share(p,s,h,|_:T| ()).unwrap_err()
+}
+
+type Slot<T>=PCell<Option<(*mut Allocation<T>,Tracked<Share<T>>)>>;
+fn anchor_lifetime<T>(value:T)->(out:T)
+    requires size_of::<Allocation<T>>()>0,
+        size_of::<Allocation<Slot<T>>>()>0,
+    ensures out==value,
+{
+    let (p,Tracked(mut owners),active)=first(value);
+    let saved=clone_share(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
+    let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
+    let (anchor,Tracked(mut roots),root)=first(slot);
+    let weak=clone_share(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
+    proof {weak.borrow().agree(&roots.credit);}
+    let observer=independent(anchor,Tracked(weak.borrow()));
+
+    // Upgrade takes its anchor credit before retaining the payload.
+    let upgraded=clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2).unwrap().unwrap();
+    let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
+    let owner=clone_share(stored.0,Tracked(&mut owners),Tracked(stored.1.borrow()),2)
+        .unwrap().unwrap();
+    proof {owner.borrow().agree(&owners.credit);}
+    let live=independent(p,Tracked(owner.borrow()));
+    let dropped=fast(p,Tracked(&mut owners),active,3);
+    assert(dropped.is_none());
+    let Tracked(roots)=nonfinal(anchor,Tracked(roots),root);
+    let borrowed=use_ref(live);
+    assert(*borrowed==value);
+
+    // A stale fast attempt must preserve this exact handle into the
+    // locked decrement. Only the anchor's own payload share survives.
+    let held=fast(p,Tracked(&mut owners),owner,3).unwrap();
+    let Tracked(owners)=nonfinal(p,Tracked(owners),held);
+    let body=ptr_ref(p as *const Allocation<T>,Tracked(owners.credit.borrow()));
+    let count=body.owners.load(Tracked(&owners.count));
+    let last=detach_last(observer.borrow_mut(Tracked(&mut permission)),count);
+    let (payload,credit)=last.unwrap();
+    let closed=observer.borrow(Tracked(&permission));
+    assert(closed.is_none());
+    let result=release_share(payload,Tracked(owners),credit,|v:T| -> (x:T) ensures x==v, {
+        let visible=observer.borrow(Tracked(&permission));
+        assert(visible.is_none());
+        v
+    }).unwrap();
+    let Tracked(roots)=nonfinal(anchor,Tracked(roots),upgraded);
+    let denied=observer.borrow(Tracked(&permission));
+    assert(denied.is_none());
+    release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
+        let remaining=v.into_inner(Tracked(permission));
+        assert(remaining.is_none());
+    }).unwrap();
+    result
+}
+}

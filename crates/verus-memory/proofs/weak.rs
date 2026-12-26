@@ -2,19 +2,7 @@
 // carry one anchor and payload credit. The slot holds the extra payload
 // credit which keeps user destruction outside the lock.
 include!("strong_linear.rs");
-include!("../src/weak_steps.rs");
-
-macro_rules! weak_checked {
-    (fn detach_last<T>($s:ident:&mut Option<T>,$n:ident:usize)->Option<T> $body:block) => {
-        verus! {
-            fn detach_last<T>($s:&mut Option<T>,$n:usize)->(out:Option<T>)
-                ensures if $n==1 {out==*old($s) && final($s).is_none()}
-                    else {out.is_none() && *final($s)==*old($s)},
-            $body
-        }
-    };
-}
-weak_steps!(weak_checked);
+include!("support/weak_steps.rs");
 
 verus! {
 struct Pair<T> {
@@ -161,18 +149,6 @@ fn retained_weak<T>(value:T,n:usize)->(out:T)
 }
 }
 
-include!("../src/anchor_steps.rs");
-macro_rules! check_anchor {
-    (fn shared_release($n:ident:usize)->Option<usize> $body:block) => {
-        verus! {
-            fn shared_release($n:usize)->(out:Option<usize>)
-                ensures out.is_some()==($n>2),
-                    out.is_some() ==> out.unwrap()+1==$n && out.unwrap()>=2,
-            $body
-        }
-    };
-}
-anchor_steps!(check_anchor);
 
 verus! {
 // A stale snapshot cannot consume the owner's credit. The count cut

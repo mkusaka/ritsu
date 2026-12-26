@@ -880,3 +880,35 @@ same raw finalizer as B49. A negative control moves final release before
 the last use and must fail borrow checking. The proof allows outstanding
 loans across serialized RMW cuts. The mapping from actual Rust threads
 to these permissioned cuts is still conditional.
+
+### B51. Two raw allocations with weak observation
+
+`proofs/weak_raw.rs` applies B50 to both the anchor and payload.
+A successful fast release combines the corresponding fraction with
+the pool, while a stale CAS returns exactly the original fraction.
+The upgrade witness keeps the upgraded payload borrow across a fast
+release by the original owner. The stale retry then follows the
+locked path and detaches the anchor after observing one payload credit.
+
+The payload finalizer performs its own read of the anchor's PCell and
+observes an empty slot before payload deallocation. A weak observer
+rechecks the slot after the active anchor credit is returned. Final
+anchor release consumes the empty cell inside its own callback.
+Substituting the stale pre-decrement count breaks the closure assertion.
+The lock granting the cell permission, unwinding in user destructors
+and the mapping from Rust Box to these raw allocations remain trusted.
+
+### B52. Retirement inside the raw lease finalizer
+
+`proofs/slab_raw.rs` sends a generational key and its checked group token
+through B49's arbitrary finite clone and release history. Retirement has
+already closed admission. Only the last physical release runs the callback
+that consumes the token, performs the zero-count CAS, removes that exact
+generation and restores arena membership. The old key fails lookup after
+return. Replacing the generation with zero fails the removal precondition.
+
+The callback owns the protected arena for the duration of this witness.
+It models a single retired group in an arbitrary valid arena. It assumes
+access granted by the arena mutex and abstracts the arena and node
+retention fields in Claim. The proof does not claim a concrete layout
+match between its receipt and the entire Rust Claim.
