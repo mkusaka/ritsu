@@ -135,8 +135,9 @@ pub enum EdgeEdit {
 // Track one listener across arbitrary refreshes and peer operations.
 // A captured Some(None) means selection before the very first poll.
 pub fn settle(start:u64,after_poll:bool,subscribed:usize,rechecked:usize,
-    edits:&Vec<EdgeEdit>,retiring:bool)
+    edits:&Vec<EdgeEdit>,retiring:bool)->(out:State)
     requires start<u64::MAX,subscribed<rechecked,
+    ensures out.valid(),out.counter()>start,out.retired((start+1) as u64),
 {
     let mut high=start;
     let mut slot=None::<(u64,Option<usize>)>;
@@ -150,7 +151,7 @@ pub fn settle(start:u64,after_poll:bool,subscribed:usize,rechecked:usize,
     let mut captured=None;
     let mut i=0;
     while i<edits.len()
-        invariant i<=edits.len(),key<=high,
+        invariant i<=edits.len(),key==start+1,key<=high,
             slot.is_some() ==> slot.unwrap().0==high,
             if captured.is_none() {
                 high==key && slot==Some((key,latest))
@@ -204,6 +205,10 @@ pub fn settle(start:u64,after_poll:bool,subscribed:usize,rechecked:usize,
     assert(captured.is_some()!=withdrawn.is_some());
     assert(if captured.is_some() {captured==Some(latest)} else {retiring && withdrawn==Some(latest)});
     assert(slot.is_some() ==> slot.unwrap().0>key);
+    // Capture the actual state before testing an adversarial reuse.
+    // The synthetic successor below must not enter the carried history.
+    let actual=State{high,slot};
+    assert(actual.valid() && actual.retired(key));
     // Even after reuse or permanent exhaustion, a stale poll or drop
     // cannot replace the owner or recover its stored callback.
     let _=enroll(&mut high,&mut slot);
@@ -214,6 +219,7 @@ pub fn settle(start:u64,after_poll:bool,subscribed:usize,rechecked:usize,
     let removed=detach_edge(&mut slot,target);
     assert(slot==successor);
     assert(removed.is_none());
+    actual
 }
 }
 
@@ -224,5 +230,90 @@ pub fn direct(start:u64,occupied:bool)->(out:bool)
     let mut high=start;
     let mut slot=if occupied {Some((start,None::<usize>))} else {None};
     enroll(&mut high,&mut slot).is_some()
+}
+}
+
+verus! {
+// At each subscription boundary the slot either belongs to a peer or
+// is vacant. A successful direct enrollment must advance the generation.
+// Between subscriptions, peer traffic may occupy or clear the slot.
+pub struct State {
+    high:u64,
+    slot:Option<(u64,Option<usize>)>,
+}
+
+impl State {
+    pub closed spec fn valid(&self)->bool {
+        self.slot.is_some() ==> self.slot.unwrap().0==self.high
+    }
+
+    pub closed spec fn counter(&self)->u64 {self.high}
+    pub closed spec fn vacant(&self)->bool {self.slot.is_none()}
+
+    // A released identity may equal the high watermark while vacant.
+    // Re-enrollment advances the watermark before occupying the slot.
+    pub closed spec fn retired(&self,id:u64)->bool {
+        id<self.high || (id==self.high && self.slot.is_none())
+    }
+}
+
+pub fn initial()->(out:State)
+    ensures out.valid(),out.vacant(),out.counter()==0,
+{
+    State{high:0,slot:None}
+}
+
+pub fn available(state:&State)->(out:Option<u64>)
+    requires state.valid(),
+    ensures out.is_some()==(state.vacant() && state.counter()<u64::MAX),
+        out.is_some() ==> out.unwrap()==state.counter() && out.unwrap()<u64::MAX,
+{
+    if direct(state.high,state.slot.is_some()) {Some(state.high)} else {None}
+}
+
+pub fn apply(state:State,edits:&Vec<EdgeEdit>)->(out:State)
+    requires state.valid(),
+    ensures out.valid(),out.counter()>=state.counter(),
+        state.counter()==u64::MAX ==> out.counter()==u64::MAX,
+        edits@.len()==0 ==> out==state,
+        state.vacant() && out.counter()==state.counter() ==> out.vacant(),
+        forall|id:u64| #[trigger] state.retired(id) ==> out.retired(id),
+{
+    let mut high=state.high;
+    let mut slot=state.slot;
+    let mut i=0;
+    while i<edits.len()
+        invariant i<=edits.len(),state.high<=high,
+            slot.is_some() ==> slot.unwrap().0==high,
+            i==0 ==> high==state.high && slot==state.slot,
+            state.slot.is_none() && high==state.high ==> slot.is_none(),
+        decreases edits.len()-i,
+    {
+        match edits[i] {
+            EdgeEdit::Enroll=>{let _=enroll(&mut high,&mut slot);}
+            EdgeEdit::Poll(id)=>{let _=refresh_edge(&mut slot,id,i);}
+            EdgeEdit::Cancel(id)=>{let _=detach_edge(&mut slot,id);}
+            EdgeEdit::Notify=>{let _=detach_edge(&mut slot,high);}
+        }
+        i+=1;
+    }
+    let out=State{high,slot};
+    assert forall|id:u64| #[trigger] state.retired(id) implies out.retired(id) by {}
+    out
+}
+
+// Check the actual refresh and drop of an old handle across any number
+// of later peer publications, including exhaustion of the counter.
+fn stale_after_history(state:State,edits:&Vec<EdgeEdit>,id:u64,label:usize)
+    requires state.valid(),state.retired(id),
+{
+    let later=apply(state,edits);
+    assert(later.retired(id));
+    let mut slot=later.slot;
+    let (pending,unused)=refresh_edge(&mut slot,id,label);
+    assert(!pending && unused==Some(label));
+    let retired=detach_edge(&mut slot,id);
+    assert(retired.is_none());
+    assert(slot==later.slot);
 }
 }

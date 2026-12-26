@@ -92,10 +92,15 @@ def project(code, poll=False):
             if code.count(fallback) != (3 if retiring == "true" else 1):
                 raise ValueError("review direct listener cuts")
             code = code.replace(fallback, f"""let origin:Attempt<'_>=trace[{key}];
-                if origin.inline && embedded::direct(origin.generation,origin.occupied) {{
-                    embedded::settle(origin.generation,attempt.after_poll,{key},index,
+                edge=embedded::apply(edge,origin.before);
+                let slot=if use_inline {{embedded::available(&edge)}} else {{None}};
+                if let Some(start)=slot {{
+                    edge=embedded::settle(start,attempt.after_poll,{key},index,
                         attempt.direct_edits,{retiring});
-                }} else {{{fallback}}}""")
+                }} else {{
+                    edge=embedded::apply(edge,attempt.direct_edits);
+                    {fallback}
+                }}""")
     return code[:-1] + "End::Prefix(listener) }"
 
 
@@ -106,11 +111,11 @@ verus! {
 enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
 struct Attempt<'a> {
-    inline:bool, generation:u64, occupied:bool, direct_edits:&'a Vec<embedded::EdgeEdit>,
+    before:&'a Vec<embedded::EdgeEdit>, direct_edits:&'a Vec<embedded::EdgeEdit>,
     edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
-fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
+fn run(trace:&Vec<Attempt<'_>>,use_inline:bool) -> (out:End)
     ensures match out {
         End::Done(i)=>i<trace@.len() && trace@[i as int].kind==Kind::Done,
         End::Failed(i)=>i<trace@.len() && trace@[i as int].failure.is_some()
@@ -122,11 +127,12 @@ fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
 '''
 LOOP = '''
     let mut queue=physical::initial();
+    let mut edge=embedded::initial();
     let mut cursor=0usize;
     let ghost mut expected=None::<usize>;
     let ghost mut owed=None::<usize>;
     while cursor<trace.len()
-        invariant cursor<=trace@.len(),queue.fits(cursor),listener==expected,owed.is_none(),
+        invariant cursor<=trace@.len(),queue.fits(cursor),edge.valid(),listener==expected,owed.is_none(),
             forall|j:int| 0<=j<cursor ==> (#[trigger] trace@[j]).failure.is_none() && trace@[j].kind!=Kind::Done,
             match expected { Some(k)=>k<cursor && trace@[k as int].kind==Kind::Blocked,None=>true },
         decreases trace@.len()-cursor,

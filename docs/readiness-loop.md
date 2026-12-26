@@ -106,5 +106,8 @@ would-block attempt. The shared enrollment body chooses a direct ticket
 only when the slot is empty and its generation has room. Both notification
 and terminal withdrawal check the resulting direct history. Occupied or
 exhausted slots use the carried overflow registry. Hand polling always
-uses that registry. Snapshots for separate direct lifetimes remain inputs,
-so the proof does not yet derive a single global generation history.
+uses that registry. The direct counter and any peer slot now survive retries. Each succeeding
+registration starts after the previous history and new peer edits.
+The synthetic stale probe operates on a snapshot and does not advance
+the carried generation. The two queues have separate interference
+histories. A single kernel dispatch trace is still an assumption.

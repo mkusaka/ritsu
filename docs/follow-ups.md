@@ -93,3 +93,9 @@
   Dispatch the self-wake only after unlocking. Retain the virtual clock's
   explicit unmetered entry point. Check both outcomes by pausing a sender
   between the two reads before replacing them.
+
+- While the channel and sync landing is in progress, retain the pending
+  observer retirement fixes. Nine refresh sites in channel.rs, rendezvous,
+  pipe, groups, locks and initialization need guarded waker destruction
+  during unwind. Recheck all nine against the landed code. Keep payload
+  drops separate from callback retirement.
