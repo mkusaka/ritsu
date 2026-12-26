@@ -148,6 +148,8 @@ impl<T,W> Protected<T,W> {
             old(ticket).is_some() || old(self).next<u128::MAX ||
                 (old(self).value.is_some() && !old(self).reserved),
         ensures final(self).inv(),same_mutex(old(self),final(self)),
+            old(self).next<=final(self).next,
+            out.0.is_some() ==> final(self).owner@.is_none(),
             ticket_owner(&final(self).live@,*final(ticket),out.1@),
             final(self).live@@.dom()==rights(old(self).live@@.dom(),*old(ticket),*final(ticket)),
             out.0.is_some() ==> at_front(old(self).live@@.dom(),*old(ticket)),

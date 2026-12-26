@@ -1164,8 +1164,11 @@ fn queued_reader_prefix_cannot_pass_its_writer_boundary() {
     }
 }
 
-#[test]
-fn mutex_repoll_can_claim_while_refreshed_callback_runs() {
+fn with_delayed_wake<F: Future>(
+    waiter: F,
+    select: impl FnOnce() + Send,
+    acquired: impl FnOnce(F::Output),
+) {
     use std::{sync::mpsc, time::Duration};
 
     const TIMEOUT: Duration = Duration::from_secs(20);
@@ -1185,23 +1188,58 @@ fn mutex_repoll_can_claim_while_refreshed_callback_runs() {
         entered,
         resume: std::sync::Mutex::new(resume),
     }));
-    let lock = Mutex::new(7);
-    let initial = lock.try_lock().unwrap();
-    let mut waiter = std::pin::pin!(lock.lock());
+    let mut waiter = std::pin::pin!(waiter);
     assert!(once(waiter.as_mut()).is_pending());
     assert!(waiter
         .as_mut()
         .poll(&mut Context::from_waker(&fresh))
         .is_pending());
     std::thread::scope(|scope| {
-        scope.spawn(move || drop(initial));
+        scope.spawn(select);
         signal.recv_timeout(TIMEOUT).unwrap();
-        let outcome = once(waiter.as_mut());
-        release.send(()).unwrap();
-        let Poll::Ready(mut guard) = outcome else {
+        let Poll::Ready(outcome) = once(waiter.as_mut()) else {
             panic!("selected ticket was lost")
         };
-        *guard += 1;
+        acquired(outcome);
+        release.send(()).unwrap();
     });
+}
+
+#[test]
+fn mutex_repoll_can_claim_while_refreshed_callback_runs() {
+    let lock = Mutex::new(7);
+    let initial = lock.try_lock().unwrap();
+    with_delayed_wake(lock.lock(), move || drop(initial), |mut guard| *guard += 1);
     assert_eq!(*lock.try_lock().unwrap(), 8);
+}
+
+#[test]
+fn permit_repoll_can_claim_while_refreshed_callback_runs() {
+    let pool = ritsu::sync::Semaphore::new(1);
+    let initial = pool.try_acquire().unwrap();
+    with_delayed_wake(
+        pool.acquire(),
+        move || drop(initial),
+        |guard| {
+            assert_eq!(pool.available_permits(), 0);
+            drop(guard);
+            assert_eq!(pool.available_permits(), 1);
+        },
+    );
+    assert_eq!(pool.available_permits(), 1);
+}
+
+#[test]
+fn signal_repoll_can_claim_while_refreshed_callback_runs() {
+    let signal = ritsu::sync::Notify::new();
+    with_delayed_wake(
+        signal.notified(),
+        || signal.notify_one(),
+        |()| {
+            signal.notify_one();
+            signal.notify_one();
+        },
+    );
+    assert!(once(std::pin::pin!(signal.notified())).is_ready());
+    assert!(once(std::pin::pin!(signal.notified())).is_pending());
 }

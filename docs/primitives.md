@@ -2551,3 +2551,55 @@ observers costs more. The plain wall difference is within measurement
 noise. The first native entry allocates a tree node, reused thereafter.
 These samples exclude OS scheduling between peers and do not estimate
 cross-thread throughput.
+
+### From mutex enrollment to permanent ticket retirement
+
+The permit proof now replays checked operations over the protected slot,
+live ticket authority, queued observer permissions, an outstanding callback
+and the actual guard transfer. The enrolled state comes from a pending poll.
+Release, peer and target polls, an unchanged-observer probe, cancellation,
+failed try-lock and callback settlement supply operation postconditions.
+The proof derives the map projection, including callback identity. The
+target's live right can disappear only in an observation returning the
+first permitted guard with the protected payload. It cannot reappear.
+
+The temporal theorem starts at enrollment without a supplied queue bound.
+A reserved predecessor can cancel or acquire. After acquisition the next
+service is a guard release. The proof also requires detached notification
+settlement and subsequent polling if a target has not already acquired.
+A queued target refresh cannot stand in for the predecessor. Every such
+history eventually keeps the ticket retired and its callback settled.
+This is conditional on persistent target interest and operation service.
+The external scheduler, mapping of Rust lock scopes to replay frames and
+ordinary return or contained failure of callback adapters remain premises.
+
+The temporal proof now separates four service duties. A guard owner
+releases, the selected predecessor identified by ticket polls or cancels,
+the detached callback settles and the recipient polls. Each duty needs
+weak fairness only while it remains current. Unrelated operations preserve
+the current duty, including the identity of a selected predecessor. The
+shared `role_progress.rs` lemma turns independently fair actions and a
+non-increasing measure into a one-step reduction. It also checks that the
+responsible action stays enabled. This does not guarantee that user code
+will release a held guard or that an external executor will schedule it.
+
+### Credit delivery with detached notifications
+
+The semaphore and auto-reset signal proofs now carry the ticket's actual
+observer permission, a staged charge or outcome, and any detached callback
+in the same history. Selection preserves every surviving observer. A repoll
+can stage the charge before notification finishes. Under separate fairness
+for offers, callback settlement, polling and disposal, the target eventually
+finishes with no staged charge or outstanding notification. Completion can
+mean rollback of a failed delivery. Repeated unrelated operations cannot
+settle an outstanding callback. The proof assumes a persistent waiter and
+a history of the checked operation effects.
+
+Two executable witnesses use the registered queue bodies and callback
+dispatcher. A semaphore returns the sole credit on either commit followed
+by permit drop or disposal failure, even if the callback fails later.
+A second signal issued during disposal remains stored after success and
+coalesces with the returned credit on rollback. Rust tests hold a refreshed
+callback open on another thread while acquiring and releasing the permit
+or merging later signals. Standard-library lock serialization, scheduler
+service and external callback behavior are still trusted.

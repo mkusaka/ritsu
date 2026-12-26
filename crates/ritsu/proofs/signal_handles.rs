@@ -30,7 +30,7 @@ impl<P,W> Signals<P,W> {
         d.grant@.id()==self.staged@.id() && d.pool==Some(d.grant@.value())
     }
     fn new(raised:bool)->(out:Self)
-        ensures out.inv(),out.live@@.is_empty(),out.staged@@.is_empty(),
+        ensures out.inv(),out.next==0,out.free==if raised {1usize}else{0usize},out.live@@.is_empty(),out.staged@@.is_empty(),
             out.published@==if raised {1nat}else{0nat},out.consumed@==0,out.merged@==0,
     {
         let queue=BTreeMap::<u128,W>::new();
@@ -78,6 +78,7 @@ impl<P,W> Signals<P,W> {
         ensures final(self).inv(),linked(old(self),final(self)),
             final(self).published@==old(self).published@,final(self).consumed@==old(self).consumed@,
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
+            final(self).live@@.dom()==advance(old(self).live@@.dom(),*old(ticket),*final(ticket)),
             final(self).staged@@.dom().len()==old(self).staged@@.dom().len()+if out.0.is_some() {1nat}else{0nat},
             old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),

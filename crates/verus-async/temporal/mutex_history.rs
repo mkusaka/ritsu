@@ -163,7 +163,8 @@ fn enroll_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeR
     wake:W)->(out:(u128,Tracked<WaitToken>))
     requires old(q).inv(),witnesses(old(q).queue@,*old(r)),old(q).next<u128::MAX,
         old(q).value.is_none() || old(q).reserved,
-    ensures current_cut(final(q),*final(r),start_cut(*final(r),out.0),out.1@),
+    ensures initial_frame()(first_frame(*final(q),*final(r),out.0)),
+        current_cut(final(q),*final(r),start_cut(*final(r),out.0),out.1@),
         same_mutex(old(q),final(q)),final(q).live@@.dom()==old(q).live@@.dom().insert(out.0),
         final(r).dom()==old(r).dom().insert(out.0),
         out.0==old(q).next,final(r).contains_key(out.0),final(r)[out.0].value()==wake,
@@ -184,7 +185,8 @@ fn repoll_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeR
     Ghost(s):Ghost<Cut<W>>,id:u128,Tracked(target):Tracked<WaitToken>,wake:W)
     ->(out:(Option<Held<T>>,Tracked<Option<WaitToken>>,Option<W>))
     requires current_cut(old(q),*old(r),s,target),id==s.key,
-    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+    ensures operation(old(q),final(q),*old(r),*final(r),s.key,Call::Observe(id),out.0,None),
+        final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
         ({
             let t=Cut{queue:*final(r),last:Action::Poll,delivered:out.0.is_some(),..s};
             &&& final(q).live@@.dom()==if t.delivered {old(q).live@@.dom().remove(id)} else {old(q).live@@.dom()}
@@ -199,6 +201,7 @@ fn repoll_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeR
             }
         }),
 {
+    proof {target.agree(q.live.borrow());}
     let mut ticket=Some(id);
     let out=poll_registered(q,Tracked(r),&mut ticket,Tracked(Some(target)),wake);
     assert(r.dom() =~= old(r).dom());
@@ -206,10 +209,18 @@ fn repoll_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeR
     out
 }
 
+proof fn callback_witness<W>(a:Cut<W>,b:Cut<W>,w:W)
+    requires first_removed(a.queue,b.queue,Some(w)),
+        b.callback==if b.queue.contains_key(a.key) {None} else {Some(w)},
+    ensures exists|x:W| #[trigger] first_removed(a.queue,b.queue,Some(x))
+        && b.callback==if b.queue.contains_key(a.key) {None} else {Some(x)},
+{}
+
 fn unlock_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
     Ghost(s):Ghost<Cut<W>>,guard:Held<T>,Tracked(target):Tracked<&WaitToken>)->(out:Option<W>)
     requires current_cut(old(q),*old(r),s,*target),guard.belongs(old(q)),
-    ensures final(q).owner@==Some(guard.owner@),out.is_some(),final(q).live==old(q).live,
+    ensures operation(old(q),final(q),*old(r),*final(r),s.key,Call::Release,Some(guard),out),
+        final(q).owner@==Some(guard.owner@),out.is_some(),final(q).live==old(q).live,
         current_cut(final(q),*final(r),after_offer(s,*final(r),out,Action::Unlock),*target),
         history()(s,after_offer(s,*final(r),out,Action::Unlock)),
 {
@@ -221,6 +232,9 @@ fn unlock_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeR
     }
     let out=unlock_registered(q,Tracked(r),guard);
     assert(first_removed(s.queue,*r,Some(out.unwrap())));
+    let ghost t=after_offer(s,*r,out,Action::Unlock);
+    assert(t.callback==if t.queue.contains_key(s.key) {None} else {Some(out.unwrap())});
+    proof {callback_witness(s,t,out.unwrap());}
     out
 }
 
@@ -228,7 +242,8 @@ fn cancel_peer_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut 
     Ghost(s):Ghost<Cut<W>>,id:u128,Tracked(peer):Tracked<WaitToken>,Tracked(target):Tracked<&WaitToken>)
     ->(out:(Option<W>,Option<W>))
     requires current_cut(old(q),*old(r),s,*target),peer.id()==target.id(),peer.key()==id,
-    ensures ({
+    ensures operation(old(q),final(q),*old(r),*final(r),s.key,Call::Cancel(id),None,out.1),
+        ({
         let t=if s.queue.contains_key(id) {peer_change(s,*final(r))}
               else {after_offer(s,*final(r),out.1,Action::Forward)};
         &&& current_cut(final(q),*final(r),t,*target)
@@ -259,7 +274,9 @@ fn poll_peer_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
     wake:W,Tracked(target):Tracked<&WaitToken>)->(out:(Option<Held<T>>,Tracked<Option<WaitToken>>,Option<W>))
     requires current_cut(old(q),*old(r),s,*target),
         ticket_owner(&old(q).live@,*old(ticket),h),old(ticket).is_some() || old(q).next<u128::MAX,
-    ensures current_cut(final(q),*final(r),peer_change(s,*final(r)),*target),
+    ensures operation(old(q),final(q),*old(r),*final(r),s.key,
+            if let Some(id)=*old(ticket) {Call::Observe(id)} else {Call::Enroll},out.0,None),
+        current_cut(final(q),*final(r),peer_change(s,*final(r)),*target),
         history()(s,peer_change(s,*final(r))),
         ticket_owner(&final(q).live@,*final(ticket),out.1@),
         out.0.is_some() ==> out.0.unwrap().belongs(final(q)),
@@ -276,6 +293,13 @@ fn poll_peer_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
         assert(*ticket!=Some(s.key));
     }
     let out=poll_registered(q,Tracked(r),ticket,Tracked(peer),wake);
+    proof {if let Some(_)=*old(ticket) {
+        if out.0.is_none() {assert(q.live@@.dom() =~= old(q).live@@.dom());}
+    } else {
+        assert(out.0.is_none());
+        assert(!old(r).contains_key(old(q).next));
+        assert(*old(r) =~= old(r).remove(old(q).next));
+    }}
     if out.0.is_none() {
         let k=ticket.unwrap();
         assert(k!=s.key);
@@ -289,7 +313,8 @@ fn poll_peer_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
 fn try_peer_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&WakeRights<W>>,
     Ghost(s):Ghost<Cut<W>>,Tracked(target):Tracked<&WaitToken>)->(out:Option<Held<T>>)
     requires current_cut(old(q),*r,s,*target),
-    ensures out.is_none(),current_cut(final(q),*r,peer_change(s,*r),*target),
+    ensures operation(old(q),final(q),*r,*r,s.key,Call::Idle,None,None),
+        out.is_none(),current_cut(final(q),*r,peer_change(s,*r),*target),
         history()(s,peer_change(s,*r)),
 {
     proof {target.agree(q.live.borrow());}
@@ -338,18 +363,28 @@ fn one_handoff<T,W,F,B:Fn(W)->Option<F>>(value:T,stale:W,fresh:W,recheck:W,
     let guard=q.try_lock().unwrap();
     let (id,Tracked(target))=enroll_history(&mut q,Tracked(&mut r),stale);
     let ghost initial=start_cut(r,id);
+    let ghost start=first_frame(q,r,id);
     let mut ticket=Some(id);
     let (miss,Tracked(same))=claim_history(&mut q,Tracked(&r),Ghost(initial),&mut ticket,Tracked(target));
     assert(miss.is_none());
+    let ghost probed=record(start,q,r,Call::Observe(id),miss,None);
+    proof {append_frame(start,q,r,Call::Observe(id),miss,None);}
     let tracked target=same.tracked_unwrap();
     let (pending,Tracked(h),previous)=repoll_history(&mut q,Tracked(&mut r),Ghost(initial),
         id,Tracked(target),fresh);
     assert(pending.is_none());
     let ghost waiting=Cut{queue:r,last:Action::Poll,..initial};
+    let ghost refreshed=record(probed,q,r,Call::Observe(id),pending,None);
+    proof {append_frame(probed,q,r,Call::Observe(id),pending,None);}
     let tracked h=h.tracked_unwrap();
     let wake=unlock_history(&mut q,Tracked(&mut r),Ghost(waiting),guard,Tracked(&h));
     let ghost selected=after_offer(waiting,r,wake,Action::Unlock);
-    proof {decreases_on_service(waiting,selected);}
+    let ghost offer=record(refreshed,q,r,Call::Release,Some(guard),wake);
+    proof {
+        append_frame(refreshed,q,r,Call::Release,Some(guard),wake);
+        work_step(refreshed,offer);
+        decreases_on_service(waiting,selected);
+    }
     assert(obligation(initial)==3 && obligation(waiting)==3);
     assert(!r.contains_key(id));
     assert(selected.callback==Some(fresh) && wake==Some(fresh));
@@ -359,13 +394,27 @@ fn one_handoff<T,W,F,B:Fn(W)->Option<F>>(value:T,stale:W,fresh:W,recheck:W,
         let (g,_)=claim_history(&mut q,Tracked(&r),Ghost(selected),&mut ticket,Tracked(h));
         assert(g.is_some());
         let ghost delivered=Cut{queue:r,last:Action::Poll,delivered:true,..selected};
-        let fault=resolve_history(Ghost(delivered),wake.unwrap(),false,guarded,ordinary);
+        let ghost owned=record(offer,q,r,Call::Observe(id),g,None);
+        proof {
+            append_frame(offer,q,r,Call::Observe(id),g,None);
+            acquired_once(offer,owned);
+        }
+        let fault=settle_frame::<T,W,F,_,B>(Ghost(owned),wake.unwrap(),false,guarded,ordinary);
+        assert(handed_off()(record(owned,q,r,Call::Resolve,None,wake)));
         assert(complete_cut()(resolved(delivered)));
         (g.unwrap(),recheck,fault)
     } else {
-        let fault=resolve_history(Ghost(selected),wake.unwrap(),false,guarded,ordinary);
+        let fault=settle_frame::<T,W,F,_,B>(Ghost(offer),wake.unwrap(),false,guarded,ordinary);
+        let ghost settled=record(offer,q,r,Call::Resolve,None,wake);
+        proof {append_frame(offer,q,r,Call::Resolve,None,wake);}
         let (g,_)=claim_history(&mut q,Tracked(&r),Ghost(resolved(selected)),&mut ticket,Tracked(h));
         assert(g.is_some());
+        let ghost owned=record(settled,q,r,Call::Observe(id),g,None);
+        proof {
+            append_frame(settled,q,r,Call::Observe(id),g,None);
+            acquired_once(settled,owned);
+        }
+        assert(handed_off()(owned));
         assert(complete_cut()(Cut{queue:r,last:Action::Poll,delivered:true,..resolved(selected)}));
         (g.unwrap(),recheck,fault)
     };
@@ -383,7 +432,8 @@ fn claim_history<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&WakeRights
     Ghost(s):Ghost<Cut<W>>,ticket:&mut Option<u128>,Tracked(target):Tracked<WaitToken>)
     ->(out:(Option<Held<T>>,Tracked<Option<WaitToken>>))
     requires current_cut(old(q),*r,s,target),*old(ticket)==Some(s.key),
-    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*r),
+    ensures operation(old(q),final(q),*r,*r,s.key,Call::Observe(s.key),out.0,None),
+        final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*r),
         ticket_owner(&final(q).live@,*final(ticket),out.1@),
         out.0.is_some()==!r.contains_key(s.key),
         if let Some(g)=out.0 {

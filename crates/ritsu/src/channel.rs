@@ -517,6 +517,12 @@ impl<T> Consumers<T> {
 }
 
 impl<T> Sender<T> {
+    // Like the final producer, a draining service seals without discarding.
+    // Isolate pending senders individually so a hostile waker cannot abort drain.
+    pub(crate) fn close_guarded(&self) {
+        self.shared().close(CloseKind::ProducersGone);
+    }
+
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }

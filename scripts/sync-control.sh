@@ -257,3 +257,14 @@ if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected parking an already detached edge registration.'
+
+# Exhausting the unread allowance still needs a nonempty EOF probe.
+sed 's|include!("../src/io/close_steps.rs");|include!("close_steps.rs");|' crates/ritsu/proofs/stream_close.rs >"$tmp/stream_close.rs"
+sed 's/if left==0 {1}/if left==0 {0}/' crates/ritsu/src/io/close_steps.rs >"$tmp/close_steps.rs"
+if "$verus" "$tmp/stream_close.rs" --verify-root --verify-function close_window >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures 1<=k<=1024' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a zero-length read as evidence of peer EOF.'

@@ -15,6 +15,10 @@ macro_rules! grant_poll {
                     old(ticket).is_some() || old(s).free>0 || old(s).next<u128::MAX,
                 ensures final(s).inv(),$link(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
                     pending_handle(&final(s).live@,out.1@,*final(ticket),old(source).unwrap()),
+                    old(ticket).is_some() ==> out.0.is_some()==!old(r).contains_key(old(ticket).unwrap()),
+                    old(ticket).is_none() ==> out.0.is_some()==(old(s).free>0),
+                    out.0.is_none() ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(old(s).next)},
+                    final(s).live@@.dom()==advance(old(s).live@@.dom(),*old(ticket),*final(ticket)),
                     final(s).$charged@@.dom().len()==old(s).$charged@@.dom().len()
                         +if out.0.is_some() {1nat}else{0nat},
                     if let Some(d)=out.0 {
@@ -57,6 +61,8 @@ grant_poll!(poll_signal,Signals,linked,armed,staged);
 verus! {
 spec fn dispatches<W>(before:WakeRights<W>,after:WakeRights<W>,notice:Option<W>)->bool {
     &&& notice.is_some()==!before.is_empty()
+    &&& after.dom().subset_of(before.dom())
+    &&& forall|i:u128| #[trigger] after.contains_key(i) ==> after[i]==before[i]
     &&& forall|k:u128| #[trigger] before.contains_key(k) ==> {
         &&& position(after,k)==transition(position(before,k),Input::Offer)
         &&& !after.contains_key(k) ==> notice==Some(before[k].value()) && after==before.remove(k)
@@ -111,6 +117,7 @@ fn publish_registered<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut Wak
     ensures final(s).inv(),linked(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
         final(s).live==old(s).live,final(s).staged==old(s).staged,
         final(s).published@==old(s).published@+1,
+        old(r).is_empty() ==> final(s).free==1,
         final(s).merged@==old(s).merged@+if old(s).free>0 {1nat}else{0nat},
         dispatches(*old(r),*final(r),out),
 {
@@ -124,8 +131,10 @@ fn resolve_registered<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut Wak
     requires old(s).inv(),witnesses(old(s).queue@,*old(r)),old(s).armed(&d),
     ensures final(s).inv(),linked(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
         final(s).staged@@==old(s).staged@@.remove(d.grant@.key()),Some(out.0)==d.pool,
-        final(s).published==old(s).published,
+        final(s).published==old(s).published,final(s).live==old(s).live,
         transition(Phase::Delivering,Input::Return(ok))==Phase::Complete(final(s).consumed@>old(s).consumed@),
+        old(s).free>0 ==> final(s).free==old(s).free,
+        final(s).merged@==old(s).merged@+if !ok && old(s).free>0 {1nat}else{0nat},
         if ok {*final(r)==*old(r) && out.1.is_none()} else {dispatches(*old(r),*final(r),out.1)},
 {
     let (pool,wake)=s.resolve(d,ok);

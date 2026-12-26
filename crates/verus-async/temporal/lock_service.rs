@@ -211,6 +211,9 @@ fn poll_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wake
         old(id).is_some() || old(q).next<u128::MAX ||
             (old(q).value.is_some() && !old(q).reserved),
     ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+        old(q).next<=final(q).next,
+        out.0.is_none() ==> final(q).owner@==old(q).owner@,
+        out.0.is_some() ==> final(q).owner@.is_none(),
         ticket_owner(&final(q).live@,*final(id),out.1@),
         final(q).live@@.dom()==rights(old(q).live@@.dom(),*old(id),*final(id)),
         final(r).dom()==if old(id).is_none() && out.0.is_none() {old(r).dom().insert(old(q).next)} else {old(r).dom()},
@@ -248,6 +251,7 @@ fn unlock_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
         guard:Held<T>)->(out:Option<W>)
     requires old(q).inv(),witnesses(old(q).queue@,*old(r)),guard.belongs(old(q)),
     ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+        old(q).owner@.is_none(),
         final(q).owner@==Some(guard.owner@),out.is_some()==!old(r).is_empty(),
         final(q).live==old(q).live,first_removed(*old(r),*final(r),out),
         forall|k:u128| #[trigger] old(r).contains_key(k) ==> {
@@ -312,3 +316,6 @@ fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
 }
 
 include!("mutex_history.rs");
+
+include!("mutex_physical.rs");
+include!("mutex_inputs.rs");
