@@ -372,7 +372,7 @@ fn adapters_of_sendable_sources_are_sendable() {
 fn within_budget<T: 'static>(future: impl Future<Output = T> + 'static) -> Option<T> {
     let ex = LocalExecutor::new();
     let mut task = Box::pin(ex.spawn_local(future));
-    for _ in 0..200 {
+    for _ in 0..if cfg!(miri) { 20 } else { 200 } {
         ex.tick();
         let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         if let Poll::Ready(output) = polled {
