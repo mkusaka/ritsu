@@ -14,14 +14,14 @@ impl AtomicWaker {
     pub fn register(&self, observer: &Waker) {
         let next = observer.clone();
         let old = register(&mut *self.0.lock().unwrap(), next);
-        drop(old);
+        super::retire_observer(old);
     }
     pub fn take(&self) -> Option<Waker> {
         claim(&mut *self.0.lock().unwrap())
     }
     pub fn wake(&self) {
         if let Some(waker) = self.take() {
-            waker.wake();
+            super::wake_selected(waker);
         }
     }
 }
@@ -54,7 +54,7 @@ impl WaitQueue {
         let next = queue.0.lock().unwrap().select();
         if let Some((_, waker)) = next {
             if let Some(w) = waker {
-                w.wake();
+                super::wake_selected(w);
             }
             true
         } else {

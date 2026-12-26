@@ -201,7 +201,7 @@ impl Condvar {
         let next = self.0.lock().unwrap().waits.select();
         if let Some((_, observer)) = next {
             if let Some(observer) = observer {
-                observer.wake();
+                crate::primitives::wake_selected(observer);
             }
             true
         } else {

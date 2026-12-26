@@ -423,3 +423,66 @@ fn a_delayed_recipient_keeps_one_grant_without_blocking_the_other() {
     drop(permit);
     assert_eq!(sem.available_permits(), 2);
 }
+
+#[test]
+fn selected_callbacks_during_unwind_preserve_the_outer_failure() {
+    use ritsu::sync::{AtomicWaker, Condvar, Mutex, WaitQueue};
+
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("selected callback");
+        }
+    }
+    struct FailDrop;
+    impl Wake for FailDrop {
+        fn wake(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+    impl Drop for FailDrop {
+        fn drop(&mut self) {
+            panic!("retiring observer");
+        }
+    }
+    struct Notify<'a>(&'a AtomicWaker, &'a AtomicWaker, &'a WaitQueue, &'a Condvar);
+    impl Drop for Notify<'_> {
+        fn drop(&mut self) {
+            self.0.wake();
+            self.1.register(Waker::noop());
+            self.2.wake_one();
+            self.3.notify_one();
+        }
+    }
+
+    let bad = Waker::from(Arc::new(Fail));
+    let slot = AtomicWaker::new();
+    slot.register(&bad);
+    let replaced = AtomicWaker::new();
+    replaced.register(&Waker::from(Arc::new(FailDrop)));
+    let queue = WaitQueue::new();
+    let mut listener = queue.register();
+    assert!(poll(&mut listener, &bad).is_pending());
+    let lock = Mutex::new(3);
+    let condition = Condvar::new();
+    let mut waiter = std::pin::pin!(condition.wait(lock.try_lock().unwrap()));
+    assert!(poll(&mut waiter, &bad).is_pending());
+
+    let error = std::panic::catch_unwind(|| {
+        let _notify = Notify(&slot, &replaced, &queue, &condition);
+        panic!("outer failure");
+    })
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"outer failure"));
+    assert!(slot.take().is_none());
+    assert!(replaced.take().is_some());
+    assert!(poll(&mut listener, Waker::noop()).is_ready());
+    let Poll::Ready(guard) = poll(&mut waiter, Waker::noop()) else {
+        panic!("the condition lost its selected waiter")
+    };
+    assert_eq!(*guard, 3);
+
+    slot.register(&bad);
+    let ordinary = std::panic::catch_unwind(|| slot.wake()).unwrap_err();
+    assert_eq!(ordinary.downcast_ref::<&str>(), Some(&"selected callback"));
+}

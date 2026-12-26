@@ -21,6 +21,7 @@ impl<W> Listeners<W> {
         &&& btree_map_wf(&self.tail) && fifo(self.head,self.tail@)
         &&& self.slots().dom().subset_of(self.live@@.dom())
         &&& fresh(self.live@@,self.next)
+        &&& selected_prefix(self.slots(),self.live@@.dom())
         &&& witnesses(self.slots(),self.observers@)
     }
     spec fn status(&self,k:u128)->Interest {visible(self.slots(),k)}
@@ -38,6 +39,7 @@ impl<W> Listeners<W> {
     fn listen(&mut self)->(out:(u128,Tracked<ListenerKey>))
         requires old(self).valid(),old(self).next<u128::MAX,
         ensures final(self).valid(),final(self).live@.id()==old(self).live@.id(),
+            final(self).next==old(self).next+1,
             out.0==old(self).next,out.1@.id()==final(self).live@.id(),out.1@.key()==out.0,
             final(self).live@@==old(self).live@@.insert(out.0,()),
             final(self).slots()==old(self).slots().insert(out.0,None),
@@ -66,6 +68,7 @@ impl<W> Listeners<W> {
         ->(out:(Tracked<Option<ListenerKey>>,Option<W>))
         requires old(self).valid(),old(self).live@.id()==h.id(),*old(k)==h.key(),
         ensures final(self).valid(),final(self).live@.id()==old(self).live@.id(),
+            final(self).next==old(self).next,final(self).slots().dom()==old(self).slots().dom(),
             repolled()(old(self).status(*old(k)),final(self).status(*final(k))),
             out.0@.is_some()==old(self).slots().contains_key(*old(k)),
             if let Some(t)=out.0@ {
@@ -73,6 +76,7 @@ impl<W> Listeners<W> {
                 &&& out.1==value_of(right_at(old(self).observers@,*old(k)))
                 &&& final(self).observers@.contains_key(*final(k))
                 &&& final(self).observers@[*final(k)].value()==w
+                &&& final(self).observers@.remove(*final(k))==old(self).observers@.remove(*old(k))
             } else {
                 &&& *final(k)==u128::MAX && out.1==Some(w)
                 &&& final(self).live@@==old(self).live@@.remove(*old(k))
@@ -196,6 +200,7 @@ impl<W> Listeners<W> {
     fn detach_all(&mut self)->(out:Batch<W>)
         requires old(self).valid(),
         ensures final(self).valid(),final(self).live@==old(self).live@,
+            final(self).next==old(self).next,
             final(self).slots().is_empty(),final(self).observers@.is_empty(),
             out.valid(),out.slots()==old(self).slots(),out.observers@==old(self).observers@,
             forall|k:u128| #[trigger] old(self).live@@.contains_key(k) ==>
@@ -327,5 +332,45 @@ impl<W> Batch<W> {
         }
         (fault,keys,log)
     }
+}
+}
+
+verus! {
+// The first callback can cause cancellation of its own listener and
+// repoll of its peer. A new registration uses the empty inline slot.
+// Neither operation can recall the peer's detached observer.
+fn detached_reuse<W>(first:W,second:W,recheck:W,later:W)->(out:(W,W,W,W))
+    ensures out==(first,second,recheck,later),
+{
+    let mut q=Listeners::<W>::new();
+    assert(q.slots().dom() =~= Set::empty());
+    let (mut a,ha)=q.listen();
+    let (mut b,hb)=q.listen();
+    assert(q.slots().dom() =~= set![0u128,1u128]);
+    assert(a==0 && b==1);
+    let (Tracked(ha),_)=q.poll(&mut a,ha,first);
+    assert(ha.is_some() && q.observers@.contains_key(a));
+    assert(q.observers@[a].value()==first);
+    let ghost first_right=q.observers@[a];
+    let (Tracked(hb),_)=q.poll(&mut b,hb,second);
+    assert(a==0 && b==1);
+    assert(hb.is_some() && q.observers@.contains_key(b));
+    assert(q.observers@.remove(b).contains_key(a) && q.observers@.remove(b)[a]==first_right);
+    assert(q.observers@.dom() =~= set![0u128,1u128]);
+    assert(q.observers@[0u128].value()==first && q.observers@[1u128].value()==second);
+    let mut batch=q.detach_all();
+    let (_,head)=batch.step(Ghost(false),Ghost(false)).unwrap();
+    let (mut c,hc)=q.listen();
+    let (Tracked(hc),_)=q.poll(&mut c,hc,later);
+    assert(c==2 && q.observers@.contains_key(c));
+    let removed=q.cancel(a,Tracked(ha.tracked_unwrap()));
+    assert(removed.is_none());
+    let (_,unused)=q.poll(&mut b,Tracked(hb.tracked_unwrap()),recheck);
+    let (_,peer)=batch.step(Ghost(false),Ghost(false)).unwrap();
+    assert(batch.slots().is_empty() && batch.observers@.is_empty());
+    let (_,last)=q.wake().unwrap();
+    let retired=q.cancel(c,Tracked(hc.tracked_unwrap()));
+    assert(retired.is_none() && q.live@@.is_empty() && q.observers@.is_empty());
+    (head.unwrap(),peer.unwrap(),unused.unwrap(),last.unwrap())
 }
 }

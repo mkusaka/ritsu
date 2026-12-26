@@ -2460,3 +2460,19 @@ a delayed recipient. A two-permit proof and native test let the second
 recipient finish while the first retains its reservation. The test
 cycles the other permit 128 times and then recovers both credits.
 Forcing strict completion order at every capacity failed verification.
+
+### Notification during unwind
+
+AtomicWaker replacement and wake, WaitQueue wake_one and Condvar
+notify_one now use the same unwind guard as guard release. A callback
+or retired observer destructor can panic during an existing unwind.
+The native regression and Miri preserve the outer failure through
+all four callbacks, then consume the selected listeners. An ordinary
+wake still propagates its callback panic. Arbitrary Waker cloning,
+external panic hooks and aborting panics remain outside this guard.
+
+The inline listener invariant shares the selected-prefix law with
+the semaphore and mutex. A detached-batch proof starts dispatch,
+reuses the empty inline slot, cancels one detached listener and
+repolls another. The second detached observer remains owned by its
+batch and the fresh subscription retains its own observer.
