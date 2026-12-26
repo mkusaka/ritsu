@@ -280,3 +280,74 @@ fn jitter_covers_its_inclusive_range() {
     }
     assert!(small.iter().all(|n| *n > 150), "{small:?}");
 }
+
+#[test]
+fn contention_is_not_reported_as_a_queue() {
+    let (threads, calls) = if cfg!(miri) { (2, 50) } else { (4, 20_000) };
+    let rate = RateLimiter::new(count(u32::MAX), Duration::from_secs(1));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                for _ in 0..calls {
+                    assert_eq!(rate.try_acquire(1), Ok(()));
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_late_waiter_keeps_the_refill_phase() {
+    let clock = Clock::default();
+    let rate = limiter(&clock, 1, 10);
+    rate.try_acquire(1).unwrap();
+    let mut first = Box::pin(rate.acquire(1));
+    let mut second = Box::pin(rate.acquire(1));
+    assert!(poll(&mut first).is_pending());
+    assert!(poll(&mut second).is_pending());
+    clock.advance(19);
+    assert_eq!(poll(&mut first), Poll::Ready(Ok(())));
+    assert!(poll(&mut second).is_pending());
+    clock.advance(1);
+    assert_eq!(poll(&mut second), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn no_attempt_starts_after_the_deadline() {
+    let clock = Clock::default();
+    let calls = Cell::new(0);
+    let mut policy = retry(&clock, 9).deadline(ns(20));
+    let mut run = Box::pin(policy.run(|_| {
+        calls.set(calls.get() + 1);
+        ready(Err::<(), _>("busy"))
+    }));
+    assert!(poll(&mut run).is_pending());
+    clock.advance(25);
+    let error = RetryError {
+        reason: GaveUp::Deadline,
+        attempts: 1,
+        last: Some("busy"),
+    };
+    assert_eq!(poll(&mut run), Poll::Ready(Err(error)));
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(feature = "test-clock")]
+#[test]
+fn policies_follow_the_test_clock() {
+    use ritsu::io::{now, TestClock};
+    let hour = Duration::from_secs(3600);
+    let elapsed = TestClock::new().run_until(&LocalExecutor::new(), async {
+        let start = now();
+        let rate = RateLimiter::new(count(1), hour);
+        rate.acquire(1).await.unwrap();
+        rate.acquire(1).await.unwrap();
+        let result = Retry::new(count(3), Backoff::constant(hour))
+            .jitter(Jitter::None)
+            .run(|_| ready(Err::<(), _>(())))
+            .await;
+        assert_eq!(result.unwrap_err().attempts, 3);
+        now() - start
+    });
+    assert_eq!(elapsed, 3 * hour);
+}

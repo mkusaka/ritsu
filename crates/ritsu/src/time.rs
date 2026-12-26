@@ -40,7 +40,12 @@ impl<C: Clock + ?Sized> Clock for &C {
     }
 }
 
-/// The operating system clock. The origin is the creation of the value.
+/// The clock of [Timer] and [sleep], read with [now](crate::io::now). The
+/// origin is the creation of the value.
+///
+/// This is the operating system clock. With the `test-clock` feature it is
+/// the test clock that is current for the caller. Create and use the value
+/// under the same test clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Monotonic {
     origin: Instant,
@@ -49,7 +54,7 @@ impl Monotonic {
     /// Start a clock at zero.
     pub fn new() -> Self {
         Self {
-            origin: Instant::now(),
+            origin: crate::io::now(),
         }
     }
 }
@@ -61,7 +66,7 @@ impl Default for Monotonic {
 impl Clock for Monotonic {
     type Sleep = Timer;
     fn now(&self) -> Duration {
-        self.origin.elapsed()
+        crate::io::now().saturating_duration_since(self.origin)
     }
     fn sleep_until(&self, deadline: Duration) -> Timer {
         match self.origin.checked_add(deadline) {

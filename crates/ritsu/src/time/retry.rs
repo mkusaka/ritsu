@@ -203,7 +203,8 @@ impl<C: Clock, R: RandomSource> Retry<C, R> {
     /// The operation receives the attempt number, counted from zero. The
     /// first attempt is always polled. An attempt that is still running at
     /// the deadline is dropped, but a result that is ready then wins. No
-    /// delay is started if it would reach the deadline.
+    /// delay is started if it would reach the deadline, and no attempt but the
+    /// first starts at or after it.
     ///
     /// Dropping the returned future drops the running attempt or the delay.
     /// As with any cancellation, external effects of an attempt can remain.
@@ -262,6 +263,14 @@ impl<C: Clock, R: RandomSource> Retry<C, R> {
             }
             // Immediate failures without a delay must not spin.
             crate::coop::checkpoint().await;
+            // The clock may have passed the deadline since the check above.
+            if deadline.is_some_and(|at| self.clock.now() >= at) {
+                return Err(RetryError {
+                    reason: GaveUp::Deadline,
+                    attempts: attempt,
+                    last,
+                });
+            }
         }
     }
 }
