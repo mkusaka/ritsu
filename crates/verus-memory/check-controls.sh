@@ -110,7 +110,7 @@ echo 'Negative control passed: every released slot must be empty.'
 
 # A producer cannot publish a credit whose staged pointer is absent.
 cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
-sed -i '/^    let (empty,vacant)=box_install!(box_swap!(put q.cells/c\    let (empty,vacant)=box_install!(q.cells[id as usize].swap(Tracked(&mut cell),core::ptr::null_mut::<T>()));' "$tmp/proofs/index_overlap.rs"
+sed -i 's/box_swap!(put q.cells\[id as usize\],p,sc /box_swap!(put q.cells[id as usize],core::ptr::null_mut::<T>(),sc /' "$tmp/proofs/index_overlap.rs"
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'bound(q,r,i)' "$tmp/log"; then

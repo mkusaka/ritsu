@@ -166,7 +166,7 @@ fn visit_history(first:Head<Option<usize>>,rest:Tail<Option<usize>>,key:u128)
 verus! {
 // An exhausted checkpoint keeps the same ticket in the poll slot.
 // A detach racing the refresh must leave unrelated registrations intact.
-pub fn deferred_refresh(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,
+fn deferred_refresh(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,
     key:u128,stamp:usize)
     requires btree_map_wf(&tail),fifo(head,tail@),key<u128::MAX,
 {
