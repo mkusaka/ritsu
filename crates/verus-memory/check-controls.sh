@@ -699,3 +699,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: strong retry uses the observed winner.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_lifetime.rs
+    sed -i 's/let tracked mut vs=\*remote.tracked_borrow(label);/let tracked mut vs=ViewSeen::new();/' "$tmp/irc11/strong_lifetime.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_lifetime.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+       ! grep -Fq 's.seen.contains(remote[j]@)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: every issued peer contributes its release view.'
+fi

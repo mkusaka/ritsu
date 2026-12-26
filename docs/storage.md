@@ -1043,3 +1043,21 @@ history and a continuing caller. The proof uses iRC11's update-failure
 relation directly because the pinned wrapper supplies a different
 argument. Saturation still rejects a retain before any CAS. Resetting
 the retry count to zero fails the mutation control.
+
+### B65. A live root borrow across arbitrary peer churn
+
+The [lifecycle client](../crates/verus-memory/irc11/strong_lifetime.rs)
+holds a typed reference from allocation through a finite sequence of
+Relaxed loads, checked retain attempts and sibling releases. Each issued
+sibling receives an attempt index and a fractional share. The ledger
+keeps the index outstanding or published until all siblings have been
+drained. After a final use of the reference, the root releases its share,
+runs the supplied callback and deallocates the original storage. Its
+final view contains every issued sibling's supplied release view. Dropping
+that input view fails the loop invariant in the negative control.
+
+The witness chooses the newest live sibling for each release. It models
+finite, serialized access to the atomic permission and uses an explicit
+finite service schedule for the last owner. It assumes the callback
+returns. Rust unwinding and real thread scheduling remain outside this
+theorem.
