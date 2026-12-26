@@ -69,9 +69,11 @@ pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):T
 }
 
 pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool,
+    lane:usize, byte:u8, shards:usize, mut cursor:usize,
     target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
     requires index < 7, old(lease).id()==target.id(),
+        lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures final(lease).id()==target.id(),
         final(lease).value()==old(lease).value() | (1u8 << index),
         out.0 == id,
@@ -82,19 +84,22 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let mut credit = Some(p);
     let mut worker = Some(None::<u8>);
     let (gate,Tracked(mut signal))=PAtomicU8::new(0);
-    let mut q=[1u8,2,3,4,5,6,0,6];
+    let mut q=[0u8,1,2,3,4,5,6,6];
+    q[byte as usize]=6;
     proof {
-        assert forall |i:int| 0<=i<6 implies #[trigger] q[i]!=0 by {}
+        assert forall |i:int| 0<=i<6 implies #[trigger] q[i]!=byte by {
+            if i!=byte { assert(q[i]==i); }
+        }
     }
     let mut i=0usize;
     while i < polls
         invariant
             i <= polls, worker.is_some(), credit == Some(p),
-            signal.id()==gate.id(), signal.value()==0, dispatch::backlog(q),
+            signal.id()==gate.id(), signal.value()==0, dispatch::backlog(q,byte), cursor<shards, lane<shards,
             perm.pptr() == p, perm.is_init(), perm.value() == id,
         decreases polls-i,
     {
-        q=dispatch::service(&gate,Tracked(&mut signal),q);
+        q=dispatch::service(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor);
         let (run, _) = arm(&mut worker, 1);
         assert(run);
         let marker = p.borrow(Tracked(&perm));
@@ -107,7 +112,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     if cancelled {
         let _ = disarm(&mut worker);
     }
-    q=dispatch::service(&gate,Tracked(&mut signal),q);
+    q=dispatch::service(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor);
     let (run, _) = arm(&mut worker, 2);
     if abandoned {
         let _ = disarm(&mut worker);
@@ -123,8 +128,8 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let (result,rejected)=after_cleanup(result,None,clean);
     let published=finish(&mut slot,result);
     let mut free=Vec::new();
-    let _=dispatch::retire(&gate,Tracked(&mut signal),q,debt,&mut free);
-    assert(signal.value()==3 && free@==seq![0usize]);
+    let _=dispatch::retire(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor,debt,&mut free);
+    assert(signal.value()==3 && free@==seq![(lane as int*7+byte) as usize]);
     let discarded=if clean {None} else {rejected.unwrap()};
     if abandoned {
         assert(slot == Slot::<Option<T>,u8>::Taken);

@@ -325,3 +325,38 @@ fn equal_local_tickets_at_block_boundary_keep_distinct_identity_after_shutdown()
     .unwrap();
     assert!(recv.try_recv().is_err());
 }
+
+#[test]
+fn every_byte_in_nine_full_shards_gets_service_then_drains_debt() {
+    const N: usize = 9 * CAPACITY;
+    let mut ex = TicketExecutor::with_capacity(N);
+    let polls = Rc::new([const { Cell::new(0) }; N]);
+    for slot in 0..N {
+        let counts = polls.clone();
+        assert!(ex
+            .try_spawn(poll_fn(move |cx| {
+                let n = counts[slot].get() + 1;
+                counts[slot].set(n);
+                cx.waker().wake_by_ref();
+                if n == 1 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }))
+            .is_ok());
+    }
+    for round in 1..=2 {
+        for _ in 0..N {
+            assert!(ex.try_tick());
+        }
+        assert!(polls.iter().all(|n| n.get() == round));
+        assert_eq!(ex.available(), 0);
+    }
+    for n in 1..=N {
+        assert!(ex.try_tick());
+        assert_eq!(ex.available(), n);
+    }
+    assert!(!ex.try_tick());
+    assert!(polls.iter().all(|n| n.get() == 2));
+}

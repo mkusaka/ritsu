@@ -246,11 +246,22 @@ peer in front can immediately append itself. The target rank decreases
 on each successful dequeue, so at most seven dequeues on this shard
 suffice even with six continuously runnable peers.
 
+The selected slot may now occupy any byte of any physical shard. Before
+each target-shard dequeue, the [cursor proof](../crates/ritsu/proofs/ticket_route.rs)
+uses the production advance step until the target is reached. A neighboring
+success may end the current tick but the subsequent tick resumes at the
+advanced cursor. The combined bound is seven times the shard count in
+word inspections after successful publication. The terminal stale dequeue
+uses the same bound and returns the restored global slot identity. The
+ticket_executor regression exercises 63 self-waking tasks across nine
+full shards, including a block boundary, and then drains all 63 stale
+tickets without another poll.
+
 The inline witness invokes these service operations on the pending and
 terminal path. A wake claimed during a terminal poll may arrive after the
 admission credit has already been returned and the reply resolved. The
 executor's slot remains unavailable until the stale dequeue. The
 atomic_pool test retains real wakers across alternating cancellation and
 completion behind six self-waking peers. The rank argument assumes a
-successful publication and continued service of this shard. It gives
-no bound on time to win a CAS or OS scheduling.
+successful publication, completed queue operations and continued owner
+ticks. It gives no bound on time to win a CAS, user polling or OS scheduling.

@@ -88,3 +88,24 @@ fn distinct_slots(left:usize,right:usize,capacity:usize,shards:usize,blocks:usiz
     assert(a!=b);
 }
 }
+
+verus! {
+// Cursor visits are counted even when a hot neighboring word ends a
+// try_tick early. The next call resumes with the already advanced cursor.
+pub fn reach(mut cursor:usize,target:usize,count:usize)->(out:(usize,usize))
+    requires cursor<count,target<count,
+    ensures out.0<count,out.0==(if target+1==count {0int} else {target as int+1}),
+        1<=out.1<=count,
+{
+    let mut visits=0usize;
+    while cursor!=target
+        invariant cursor<count,target<count,
+            visits + distance(cursor as int,target as int,count as int)<count,
+        decreases distance(cursor as int,target as int,count as int),
+    {
+        cursor=visit(cursor,target,count);
+        visits+=1;
+    }
+    (advance(cursor,count),visits+1)
+}
+}

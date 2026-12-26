@@ -26,9 +26,11 @@ macro_rules! checked_handoff {
 }
 handoff_steps!(checked_handoff);
 verus! {
-fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool)
+fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
+    lane:usize, byte:u8, shards:usize, cursor:usize)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires 0 < destination < 128,
+        lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
         out.2 == (if closed_worker || cancelled || abandoned || !clean {None} else {Some(value)}),
@@ -94,7 +96,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let (retired,observed,discarded)=match accept_claim(Some(task),closed_worker) {
         Ok(job) => {
             let (identity,payload)=job.unwrap();
-            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,
+            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,lane,byte,shards,cursor,
                 &target,Tracked(&mut available),index)
         }
         Err(rejected) => {
