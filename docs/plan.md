@@ -96,6 +96,12 @@ abstract client that does not close a row has low priority.
 | 6 | [Child signalling](process-proof.md) is checked under exclusive reaping. Review external reapers | Kill and reap exclude each other, so a reused process ID is never signalled |
 | 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. The return and rescan handshakes have [iRC11 clients](storage.md) and Loom tests. Keep receipt and OS notification assumptions visible | Both handshakes have proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
 
+A core review on 2026-12-27 named the atomic worker loop, drive and steal
+with the callbacks they can trigger, as the most dangerous unproved spot. A
+spawn_wait waker could consume the worker's park token and strand it. The
+Loom model had replaced that callback with a no-op. Models of parking must
+include every user callback that can run between arming and parking.
+
 **Partly provable.** Split the row and state which part remains assumed.
 
 | Gap | Provable part | Remains assumed |
@@ -138,18 +144,15 @@ operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
 **Landing now, please do not edit these files until this note is gone:**
-crates/ritsu/src/future.rs, future/, stream.rs, supervisor.rs, time/,
-channel.rs, channel/, sync/, oneshot.rs, blocking.rs, fs.rs, mailbox.rs and
-crates/ritsu-tls, crates/ritsu-ws. Large finished branches touch them, and
-parallel fixes to the same lines have to be merged by hand. Record findings
-for them in [follow-ups](follow-ups.md) instead.
+crates/ritsu/src/channel.rs, channel/, sync/, oneshot.rs, blocking.rs, fs.rs,
+mailbox.rs, runtime.rs, runtime/. Large finished branches touch them. Record
+findings for them in [follow-ups](follow-ups.md) instead.
 
 | Group L scope | Paths |
 | --- | --- |
 | Production worker-driven readiness, opt-in through RuntimeBuilder, building on the cloud group's parked-worker experiment | crates/ritsu/src/io/linux.rs, kqueue.rs, readiness.rs, executor.rs, ticket_executor.rs, runtime worker loops |
-| Bounded runtime shutdown and waiting forms of spawn_on | crates/ritsu/src/runtime.rs, src/runtime |
-| Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
-| HTTP/1.1, TLS and WebSocket review fixes and integration | crates/ritsu-http, crates/ritsu-tls, crates/ritsu-ws |
+| Worker parking after user callbacks, compact abort after detach | crates/ritsu/src/runtime/atomic_pool.rs, vacancy.rs, reply.rs |
+| Bounded shutdown, pinned waiting spawns, shared blocking pool (finished, landing after the row below) | crates/ritsu/src/runtime.rs, runtime/, blocking.rs |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
 ## Implementation milestones
