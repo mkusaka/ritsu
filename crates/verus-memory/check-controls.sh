@@ -201,3 +201,14 @@ if "$verus" "$tmp/proofs/slab_progress.rs" --verify-root --verify-function compl
     exit 1
 fi
 echo 'Negative control passed: group retries must refresh the observed count.'
+
+# Removing the final node must repair the tail, including after reuse.
+sed -i 's/self.tail = left;//' "$tmp/src/admission_links.rs"
+"$verus" crates/verus-memory/proofs/links.rs
+if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures detached' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: removing the tail repairs the endpoint.'

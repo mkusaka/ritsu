@@ -9,7 +9,7 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | --- | --- | --- |
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | [Shared push and pop bodies](../crates/verus-memory/proofs/ring.rs) refine generic FIFO sequences across wrap, full rejection and zero capacity. The initial slice must contain only empty slots. Tests compare wrapped histories to the standard deque. |
 | StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Cost is linear in the suffix length. Predicate evaluation, growth and external locking remain separate obligations. |
-| AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | The shared successor decision and its projection onto the movable subsequence are verified. The full link invariant and paired locking are still trusted. Tests compare 100,000 operations with VecDeque under reuse. |
+| AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | [The shared push and unlink proof](../crates/verus-memory/proofs/links.rs) checks the live and reusable chains, movable subsequence and all unaffected payloads. External locking remains trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. Vec allocation and weak-memory refinement remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
@@ -451,3 +451,20 @@ released. Induction on the finite remaining count proves eventual zero
 and a unique final decrement when the suffix starts nonempty. The caller
 still has to service that cleanup right. A forgotten lease, an endless
 stream of group clones or starvation can violate the assumptions.
+
+### Intrusive admission order
+
+The admission proof tracks three ordered sequences of vector indices.
+The first names live payloads in FIFO order. The second names all
+vacancies reachable from the free head. The third contains precisely
+the movable indices, in the order they occur in the FIFO. Both forward
+and backward FIFO links are checked. In the movable chain only the first
+entry may have an obsolete predecessor, which is ignored when the count
+falls to zero. The proof covers reuse of that predecessor's slot.
+
+The production push, owner pop, theft and unlink bodies instantiate the
+same macro as the verifier. The owner returns the first payload. A theft
+returns a movable payload and proves every later payload is pinned.
+Other payloads stay in order. Removing the tail repair fails the unlink
+contract. These results assume successful vector growth below the
+sentinel index and serialized changes by the caller.
