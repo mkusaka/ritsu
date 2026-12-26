@@ -296,7 +296,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-lock",
- "async-task",
+ "pin-project-lite",
  "verus-async",
  "verus-memory",
 ]

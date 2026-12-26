@@ -44,12 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-task"
-version = "4.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
-
-[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -230,7 +224,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-lock",
- "async-task",
+ "pin-project-lite",
  "tokio-uring",
  "verus-async",
  "verus-memory",

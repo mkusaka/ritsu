@@ -219,8 +219,8 @@ after a partial side effect. Add metrics and tracing before soak tests.
   for all configurations. Preserve the strict native suite during replacement.
 - Replace event-listener, async-lock, async-channel and async-io incrementally
   after contract, differential, cancellation and performance checks. Track
-  concurrent-queue transitively. Keep smol and Tokio as comparison engines. The compact feature
-  opts into async-task as a trusted storage experiment. Audit the graph before treating a reference as a production dependency.
+  concurrent-queue transitively. Keep smol and Tokio as comparison engines. The [compact feature](compact.md)
+  owns its pinned storage. Keep async-task in perf only. Audit the graph before treating a reference as a production dependency.
 - Integrations for Hyper, rustls, futures-io, Tokio I/O traits and Tower may
   depend on core. Core cannot import integrations. Delay physical splits until
   APIs stabilize. Maintain a trusted computing base (TCB) ledger per feature,

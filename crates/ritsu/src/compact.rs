@@ -1,200 +1,381 @@
-//! Experimental local FIFO using async-task's combined task allocation.
-//! Scheduling, cancellation requests and owner shutdown are managed here.
-use crate::Cancelled;
-use async_task::{FallibleTask, Runnable};
+//! Owner-local pinned task storage. Only notification metadata crosses threads.
+use crate::{
+    state::{apply, Effect, Event, State},
+    Cancelled,
+};
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::VecDeque,
     future::Future,
     pin::Pin,
-    rc::{Rc, Weak},
-    sync::{Arc, Condvar, Mutex},
+    rc::Rc,
+    sync::{Arc, Condvar, Mutex, Weak},
     task::{Context, Poll, Wake, Waker},
 };
-
-#[derive(Default)]
-struct Ready {
-    queue: VecDeque<Runnable<usize>>,
-    root: bool,
-}
-
-#[derive(Default)]
-struct Schedule {
-    ready: Mutex<Ready>,
-    available: Condvar,
-}
-
-impl Schedule {
-    fn push(&self, job: Runnable<usize>) {
-        self.ready.lock().unwrap().queue.push_back(job);
-        self.available.notify_one();
-    }
-}
-
-impl Wake for Schedule {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.ready.lock().unwrap().root = true;
-        self.available.notify_one();
-    }
-}
 
 include!("compact_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 compact_steps!(rust_items);
+include!("compact_result.rs");
+compact_result!(rust_items);
 
-// The first runnable is already in the FIFO, so only a task that has
-// started needs a retained waker. Vacancies link the free list in place.
-enum Slot {
-    Vacant(Option<usize>),
-    Queued(u64),
-    Started(u64, Waker),
-    Cancelled,
+pin_project_lite::pin_project! {
+    struct Storage<F: Future> {
+        #[pin]
+        future: Option<F>,
+        output: Option<F::Output>,
+    }
 }
 
+trait Runnable {
+    fn run(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()>;
+    fn take(self: Pin<&mut Self>, destination: &mut dyn Any);
+}
+
+impl<F: Future + 'static> Runnable for Storage<F> {
+    fn run(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut this = self.project();
+        let output = std::task::ready!(this.future.as_mut().as_pin_mut().unwrap().poll(cx));
+        this.future.set(None);
+        publish(this.output, output);
+        Poll::Ready(())
+    }
+
+    fn take(self: Pin<&mut Self>, destination: &mut dyn Any) {
+        let target = destination.downcast_mut::<Option<F::Output>>().unwrap();
+        extract(self.project().output, target);
+    }
+}
+
+type Job = Pin<Box<dyn Runnable>>;
+
+#[derive(Default)]
+struct Ready {
+    queue: VecDeque<usize>,
+    root: bool,
+    parked: bool,
+}
+#[derive(Default)]
+struct Schedule {
+    ready: Mutex<Ready>,
+    available: Condvar,
+}
+impl Schedule {
+    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+        let mut ready = self.ready.lock().unwrap();
+        update(&mut ready);
+        let parked = ready.parked;
+        drop(ready);
+        if parked {
+            self.available.notify_one();
+        }
+    }
+}
+impl Wake for Schedule {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.publish(|q| q.root = true);
+    }
+}
+
+// One reusable signal for sequential polls. A pending task retains its
+// signal. An escaped waker prevents repurposing even after retirement.
+struct Signal {
+    owner: Weak<Schedule>,
+    index: usize,
+    state: Mutex<State>,
+}
+impl Signal {
+    fn new(owner: &Arc<Schedule>, index: usize) -> Arc<Self> {
+        Arc::new(Self {
+            owner: Arc::downgrade(owner),
+            index,
+            state: Mutex::new(State::Running),
+        })
+    }
+    fn event(&self, event: Event) -> Effect {
+        let mut state = self.state.lock().unwrap();
+        let (next, effect, enqueue) = apply(*state, event);
+        *state = next;
+        if enqueue {
+            if let Some(owner) = self.owner.upgrade() {
+                owner.publish(|q| q.queue.push_back(self.index));
+            }
+        }
+        effect
+    }
+}
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.event(Event::Wake);
+    }
+}
+
+enum Phase {
+    Vacant(Option<usize>),
+    Queued,
+    Pending(Arc<Signal>),
+    Polling,
+    Done,
+}
+struct Slot {
+    generation: u64,
+    phase: Phase,
+    body: Option<Job>,
+    observer: Option<Waker>,
+    attached: bool,
+    cancelled: bool,
+}
 #[derive(Default)]
 struct Registry {
     jobs: Vec<Slot>,
     free: Option<usize>,
-    active: usize,
     generation: u64,
+    spare: Option<Arc<Signal>>,
 }
-
-// Captured before the first poll, including for never-started tasks.
-struct Lease(Rc<RefCell<Registry>>, usize);
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        let mut registry = self.0.borrow_mut();
-        let free = registry.free.replace(self.1);
-        let job = std::mem::replace(&mut registry.jobs[self.1], Slot::Vacant(free));
-        registry.active -= 1;
-        drop(registry);
-        drop(job);
+impl Registry {
+    fn release(&mut self, index: usize) -> Slot {
+        let next = self.free.replace(index);
+        std::mem::replace(
+            &mut self.jobs[index],
+            Slot {
+                generation: 0,
+                phase: Phase::Vacant(next),
+                body: None,
+                observer: None,
+                attached: false,
+                cancelled: false,
+            },
+        )
+    }
+    fn signal(&mut self, schedule: &Arc<Schedule>, index: usize) -> Arc<Signal> {
+        if let Some(mut spare) = self.spare.take() {
+            if let Some(unique) = Arc::get_mut(&mut spare) {
+                unique.index = index;
+                *unique.state.get_mut().unwrap() = State::Running;
+                return spare;
+            }
+        }
+        Signal::new(schedule, index)
     }
 }
 
-/// Dropping an attached handle requests cancellation. Awaiting after abort
-/// observes cleanup. Calling detach relinquishes observation.
+/// A local join handle. Dropping it requests cancellation unless detached.
 #[must_use]
 pub struct Task<T> {
-    inner: FallibleTask<T, usize>,
-    owner: Weak<RefCell<Registry>>,
+    registry: Rc<RefCell<Registry>>,
     index: usize,
     generation: u64,
+    marker: std::marker::PhantomData<fn() -> T>,
 }
-
 impl<T> Task<T> {
     pub fn abort(&self) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        let mut registry = owner.borrow_mut();
+        let mut registry = self.registry.borrow_mut();
         let slot = &mut registry.jobs[self.index];
-        let active = match slot {
-            Slot::Queued(id) | Slot::Started(id, _) => Some(*id),
-            _ => None,
-        };
-        if can_abort(self.generation, active) {
-            let old = std::mem::replace(slot, Slot::Cancelled);
-            drop(registry);
-            if let Slot::Started(_, waker) = old {
-                waker.wake();
+        if can_abort(self.generation, Some(slot.generation)) && !slot.cancelled {
+            slot.cancelled = true;
+            if let Phase::Pending(signal) = &slot.phase {
+                signal.event(Event::Cancel);
             }
         }
     }
-    pub fn detach(self) {
-        self.inner.detach();
+    pub fn detach(mut self) {
+        self.unregister();
+    }
+    fn unregister(&mut self) {
+        let mut registry = self.registry.borrow_mut();
+        let slot = &mut registry.jobs[self.index];
+        if self.generation == 0 || self.generation != slot.generation {
+            return;
+        }
+        self.generation = 0;
+        slot.attached = false;
+        let observer = slot.observer.take();
+        let finished = matches!(slot.phase, Phase::Done).then(|| registry.release(self.index));
+        drop(registry);
+        drop(observer);
+        drop(finished);
     }
 }
-
-impl<T> Future for Task<T> {
+impl<T> Drop for Task<T> {
+    fn drop(&mut self) {
+        if self.generation != 0 {
+            self.abort();
+            self.unregister();
+        }
+    }
+}
+impl<T: 'static> Future for Task<T> {
     type Output = Result<T, Cancelled>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.inner)
-            .poll(cx)
-            .map(|result| result.ok_or(Cancelled))
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let next = cx.waker().clone();
+        let mut registry = this.registry.borrow_mut();
+        let slot = &mut registry.jobs[this.index];
+        if this.generation == 0 || slot.generation != this.generation {
+            return Poll::Ready(Err(Cancelled));
+        }
+        if !matches!(slot.phase, Phase::Done) {
+            let old = slot.observer.replace(next);
+            drop(registry);
+            drop(old);
+            return Poll::Pending;
+        }
+        let mut job = registry.release(this.index).body.unwrap();
+        this.generation = 0;
+        drop(registry);
+        let mut out = None::<T>;
+        job.as_mut().take(&mut out);
+        Poll::Ready(Ok(out.unwrap()))
     }
 }
 
-/// Single owner, cross-thread wakeups and inline task storage. Capacity
-/// reserves registry and queue space, and does not impose an admission limit.
+// Runs on cancellation and unwinding too. No callback or user destructor
+// executes under a registry borrow. The poller owns the only body.
+struct Lease<'a> {
+    registry: &'a RefCell<Registry>,
+    index: usize,
+    signal: Option<Arc<Signal>>,
+    body: Option<Job>,
+    outcome: Option<Poll<()>>,
+}
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut registry = self.registry.borrow_mut();
+        let slot = &mut registry.jobs[self.index];
+        if let Some(signal) = self.signal.take() {
+            if self.outcome == Some(Poll::Pending) {
+                if slot.cancelled {
+                    signal.event(Event::Cancel);
+                }
+                if signal.event(Event::Pending) != Effect::Drop {
+                    slot.phase = Phase::Pending(signal);
+                    slot.body = self.body.take();
+                    return;
+                }
+            } else if self.outcome.is_some() {
+                signal.event(Event::Ready);
+            } else {
+                // An unwinding poll cannot publish a result or leave a wake due.
+                let mut state = signal.state.lock().unwrap();
+                *state = crate::state::retire(*state);
+            }
+            registry.spare = Some(signal);
+        }
+        let slot = &mut registry.jobs[self.index];
+        let observer = slot.observer.take();
+        if self.outcome == Some(Poll::Ready(())) && slot.attached {
+            slot.phase = Phase::Done;
+            slot.body = self.body.take();
+        } else {
+            registry.release(self.index);
+        }
+        drop(registry);
+        drop(self.body.take());
+        if let Some(waker) = observer {
+            waker.wake();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Executor {
     schedule: Arc<Schedule>,
     registry: Rc<RefCell<Registry>>,
     driving: Cell<bool>,
 }
-
 impl Executor {
+    /// Reserve n registry slots and FIFO entries plus one reusable signal.
+    /// Concurrent pending tasks may need additional notification signals.
     pub fn with_capacity(n: usize) -> Self {
         let ex = Self::default();
         ex.schedule.ready.lock().unwrap().queue.reserve_exact(n);
         ex.registry.borrow_mut().jobs.reserve_exact(n);
+        ex.registry.borrow_mut().spare = Some(Signal::new(&ex.schedule, 0));
         ex
     }
-
+    /// Pin the future and its result in one allocation. An attached
+    /// completed result keeps its slot occupied until joined or dropped.
     pub fn spawn_local<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
         let mut registry = self.registry.borrow_mut();
         let generation = next_generation(registry.generation).expect("compact identity exhausted");
         registry.generation = generation;
+        let slot = Slot {
+            generation,
+            phase: Phase::Queued,
+            body: Some(Box::pin(Storage {
+                future: Some(future),
+                output: None,
+            })),
+            observer: None,
+            attached: true,
+            cancelled: false,
+        };
         let index = if let Some(index) = registry.free {
-            let Slot::Vacant(next) = registry.jobs[index] else {
+            let Phase::Vacant(next) = registry.jobs[index].phase else {
                 unreachable!()
             };
             registry.free = next;
-            registry.jobs[index] = Slot::Queued(generation);
+            registry.jobs[index] = slot;
             index
         } else {
-            registry.jobs.push(Slot::Queued(generation));
+            registry.jobs.push(slot);
             registry.jobs.len() - 1
         };
-        registry.active += 1;
         drop(registry);
-        let lease = Lease(self.registry.clone(), index);
-        let schedule = self.schedule.clone();
-        let (runnable, handle) = async_task::Builder::new().metadata(index).spawn_local(
-            move |_| async move {
-                let _lease = lease;
-                future.await
-            },
-            move |r| schedule.push(r),
-        );
-        // Only the owner can spawn and it cannot be waiting here.
-        self.schedule
-            .ready
-            .lock()
-            .unwrap()
-            .queue
-            .push_back(runnable);
+        self.schedule.ready.lock().unwrap().queue.push_back(index);
         Task {
-            inner: handle.fallible(),
-            owner: Rc::downgrade(&self.registry),
+            registry: self.registry.clone(),
             index,
             generation,
+            marker: std::marker::PhantomData,
         }
     }
 
     pub fn tick(&self) -> bool {
         let next = self.schedule.ready.lock().unwrap().queue.pop_front();
-        let Some(job) = next else { return false };
+        let Some(index) = next else { return false };
         let mut registry = self.registry.borrow_mut();
-        let slot = &mut registry.jobs[*job.metadata()];
-        match slot {
-            Slot::Queued(id) => *slot = Slot::Started(*id, job.waker()),
-            Slot::Started(..) => {}
-            Slot::Cancelled => return true,
-            Slot::Vacant(_) => unreachable!("runnable outlived lease"),
-        }
+        let slot = &mut registry.jobs[index];
+        let body = slot.body.take();
+        let phase = std::mem::replace(&mut slot.phase, Phase::Polling);
+        let signal = match phase {
+            Phase::Queued if slot.cancelled => None,
+            Phase::Queued => Some(registry.signal(&self.schedule, index)),
+            Phase::Pending(signal) => {
+                (signal.event(Event::Begin) == Effect::Poll).then_some(signal)
+            }
+            _ => unreachable!("unexpected compact ticket"),
+        };
         drop(registry);
-        job.run();
+        let mut lease = Lease {
+            registry: &self.registry,
+            index,
+            signal,
+            body,
+            outcome: None,
+        };
+        if let Some(signal) = &lease.signal {
+            let waker = Waker::from(signal.clone());
+            lease.outcome = Some(
+                lease
+                    .body
+                    .as_mut()
+                    .unwrap()
+                    .as_mut()
+                    .run(&mut Context::from_waker(&waker)),
+            );
+        }
         true
     }
-
     pub fn run_until<F: Future>(&self, future: F) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
         struct Reset<'a>(&'a Cell<bool>);
@@ -213,7 +394,9 @@ impl Executor {
         loop {
             let mut ready = self.schedule.ready.lock().unwrap();
             while !ready.root && ready.queue.is_empty() {
+                ready.parked = true;
                 ready = self.schedule.available.wait(ready).unwrap();
+                ready.parked = false;
             }
             let root = std::mem::take(&mut ready.root);
             drop(ready);
@@ -229,23 +412,23 @@ impl Executor {
 
 impl Drop for Executor {
     fn drop(&mut self) {
-        // An in-flight remote wake may already own the runnable. Wait for
-        // its publication rather than destroying a local future remotely.
-        for slot in &self.registry.borrow().jobs {
-            if let Slot::Started(_, waker) = slot {
-                waker.wake_by_ref();
+        let count = self.registry.borrow().jobs.len();
+        for id in 0..count {
+            let mut registry = self.registry.borrow_mut();
+            let slot = &registry.jobs[id];
+            if matches!(slot.phase, Phase::Done | Phase::Vacant(_)) {
+                continue;
+            }
+            if let Phase::Pending(signal) = &slot.phase {
+                signal.event(Event::Cancel);
+            }
+            let old = registry.release(id);
+            drop(registry);
+            drop(old.body);
+            if let Some(waker) = old.observer {
+                waker.wake();
             }
         }
-        while self.registry.borrow().active > 0 {
-            let mut ready = self.schedule.ready.lock().unwrap();
-            while ready.queue.is_empty() {
-                ready = self.schedule.available.wait(ready).unwrap();
-            }
-            let job = ready.queue.pop_front().unwrap();
-            drop(ready);
-            drop(job);
-        }
-        // Root wakers and completed handles can outlive the executor.
         self.schedule.ready.lock().unwrap().queue = VecDeque::new();
     }
 }

@@ -18,11 +18,11 @@
 
 ## After M5
 
-- Keep compact opt-in. Profile the remaining higher sampled
-  peak before evaluating promotion. Quantify retained waker storage, large
-  future boxing and cancellation under mixed output sizes.
-- Prove that the ticket gate and queue jointly preserve one outstanding
-  ticket per occupied slot. Test delayed publication across park and reuse.
+- Keep compact opt-in. Measure overlapping pending signals and retained
+  registry capacity before promotion. Evaluate storage overlap for large
+  futures and results without weakening pin guarantees.
+- Extend the one-generation ticket witness to all histories and prove
+  preservation of the distinct-peer invariant. Test delayed publication across park and reuse.
   The mailbox still locks values and broadcasts to all waiting senders.
 - Relate two-worker cleanup to actual group drop and terminal releases.
   Prove the native wait queue implementation and the mapping from byte

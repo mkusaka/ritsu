@@ -16,10 +16,16 @@ case "${1:-all}" in
     cargo +stable run --locked --example counter -p ritsu
     ;;
   compact)
+    graph=$(cargo +stable tree --workspace --locked --all-features --edges normal --prefix none)
+    if grep -q '^async-task ' <<<"$graph"; then
+      echo 'Unexpected async-task runtime dependency' >&2
+      exit 1
+    fi
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     cargo +stable nextest run --locked -p ritsu --features compact --test compact
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin burst
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin compact_signals
     ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings

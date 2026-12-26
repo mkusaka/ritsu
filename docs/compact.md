@@ -1,71 +1,72 @@
-# Compact local tasks
+# Compact owner-local tasks
 
 Enable `compact` and construct `ritsu::compact::Executor::with_capacity(n)`.
-This is an explicit experiment. LocalExecutor remains the default. Capacity reserves the run
-queue and registry. Vacant slots form an in-place free list. Growth beyond it is permitted.
+The Rust runtime has no async-task dependency in any feature configuration.
+The independent perf workspace still compares against it. The compact CI
+job inspects the normal workspace dependency tree with all features enabled.
 
-The safe async-task 4.8 adapter places a small future, result storage,
-scheduler capture and header in a shared allocation. New tasks enter the FIFO without notifying
-the owner, which is already running. Remote publication still notifies it.
-The first tick installs a retained waker before entering user code.
-The root gets its first poll directly without a synthetic wake. A lease releases its slot even before
-the first poll. Abort checks a monotonically increasing generation so an old handle cannot cancel
-a replacement. Drop of an attached handle requests cancellation. Detach
-leaves cleanup with the executor. Remote wakers publish runnable objects
-under a mutex. Shutdown waits for any in-flight publisher, drops queued
-tasks on the owner and releases the queue storage. This requires eventual
-publication. Poll panics can unwind through tick. Destructors must not panic.
+## Ownership
 
-## Fresh executor measurements
+- A single pinned box holds each future and its typed result slot.
+  A private trait erases the future type. Safe projection via pin-project-lite
+  drops the future in place and fills the output. Join supplies an empty,
+  type-checked Option through Any. There is no boxed result or join channel.
+- A local registry stores the observer, generation and phase. The executor
+  takes the pinned box out before polling and holds no registry borrow
+  across a poll, callback or user destructor. A lease restores a pending
+  job or releases its slot on cancellation or panic. Ready wins a concurrent
+  cancellation request. A panic propagates to the driver.
+- An attached result retains its box and index through join or handle drop.
+  Completed results survive executor destruction. Detached jobs discard their
+  results. Outstanding handles can retain the registry's high-water capacity.
+  Very large inputs and results occupy separate fields in the same allocation.
+- Only the notification signal crosses threads. A signal uses the shared
+  verus-async machine, including wake coalescing during a poll. It refers
+  weakly to the scheduler. The executor reuses one retired signal only when
+  Arc::get_mut proves exclusive access. Pending jobs and retained wakers
+  can require additional signal allocations. A stale signal stays terminal.
 
-Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin cold`.
-[Ten samples](../perf/cold.csv) on Linux x86_64 AMD EPYC 9V74, rustc 1.101.0,
-System allocator via stats_alloc. No warmup. Every sample used a fresh
-executor within one process and the same immediate usize result. All ten
-gave the same counts. The probe excludes output formatting and records frees.
+The [Verus checks](../crates/ritsu/proofs/compact.rs) cover the production
+generation, abort, publication and extraction functions. They show a
+previous generation cannot cancel a new one and a non-Copy value can be
+transferred once given empty destinations. Pin projection, registry and
+free-list invariants, Arc uniqueness, Any type matching, callback behavior
+and destruction remain outside this witness. The crate forbids unsafe code.
 
-| Configuration | Setup | Spawn | Poll | Join | Close | Total allocations | Bytes allocated |
+## Measurements
+
+Run `bash scripts/check.sh compact` on Linux. Local measurements used
+rustc 1.101.0, x86_64 AMD EPYC 9V74 and the System allocator via stats_alloc.
+[Ten fresh executors](../perf/cold.csv) per case gave identical counts for
+an immediate usize result. Unreserved includes allocation of the first signal.
+
+| Case | Setup | Spawn | Poll | Join | Close | Total allocations | Bytes allocated |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Default reference | 2 | 5 | 1 | 1 | 0 | 9 | 480 |
-| Compact reserved for one | 4 | 1 | 0 | 0 | 0 | 5 | 296 |
-| Compact without reservation | 2 | 3 | 0 | 0 | 0 | 5 | 416 |
+| Reference | 2 | 5 | 1 | 1 | 0 | 9 | 480 |
+| Compact reserved for one | 5 | 1 | 0 | 0 | 0 | 6 | 288 |
+| Compact unreserved | 2 | 3 | 1 | 0 | 0 | 6 | 504 |
 
-The reserved spawn alone allocates 104 bytes here. This does not bound
-large futures, user allocations, queue growth, retained wakers or process
-startup. The optional dependency's allocation, pinning, reference counts,
-raw waker and destruction are trusted. The [generation proof](../crates/ritsu/proofs/compact.rs)
-checks the exact generation and abort predicates. An older handle cannot
-cancel a reused slot given the registry high-water invariant. Exhaustion
-panics before reuse. The registry invariant, free list and task storage
-are outside this proof.
-Keep this opt-in until adversarial retention and throughput are measured
-and the storage contract is verified. Disable the feature to roll back.
+The reserved spawn allocated 24 bytes. The [overlap probe](../perf/compact-signals.csv)
+shows the limit of this result. For 128 concurrent self-waking tasks,
+spawn allocated 128 bodies. Their first pending polls allocated 127 more
+signals. Ten additional rounds of polls allocated nothing. CI checks
+these phases separately.
 
-## Burst and retention checks
+[Raw burst data](../perf/burst.csv) includes 128 tasks and a preallocated
+handle vector outside the measured region. In [paired runs](../perf/compact-native.csv)
+the baseline was the release burst binary built at b783fae. Alternate
+process order for six rounds, omitting sample zero per process. Medians
+below use 66 samples per configuration. Both timestamps measure from
+before setup. Live bytes are sampled after setup, submission, polling,
+joining and shutdown.
 
-Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin burst`.
-The [burst samples](../perf/burst.csv) use 128 tasks and one fresh executor
-per sample. The handles vector is preallocated outside the measured region.
-Time begins before construction. The first timestamp includes all spawns
-and the first tick. The second includes all 128 ticks and joins. Live bytes
-are sampled after setup, submission, polling, joining and shutdown.
-
-For [paired runs](../perf/compact-ab.csv), build the same benchmark twice
-with separate target directories. In the baseline copy use compact.rs
-from d9c4c9e, keeping the rest of the sources identical. Alternate baseline
-and candidate process order for six rounds. Skip sample zero per process.
-The table reports medians of the remaining 66 samples per row in nanoseconds.
-
-| Case | Through first tick | Through all joins | Total allocations | Reallocations | Sampled peak bytes |
+| Case | First tick (ns) | All joins (ns) | Total allocations | Reallocations | Sampled peak bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reference in candidate build | 8,533 | 18,803.5 | 390 | 20 | 21,624 |
-| Prior compact reserved | 14,777.5 | 33,080 | 133 | 0 | 22,680 |
-| New compact reserved | 4,872 | 11,722.5 | 132 | 0 | 22,680 |
-| New compact unreserved | 5,828.5 | 12,744 | 132 | 10 | 22,680 |
+| Reference in current build | 8,087.5 | 17,797 | 390 | 20 | 21,624 |
+| Prior compact reserved | 4,873 | 11,703 | 132 | 0 | 22,680 |
+| Native compact reserved | 3,945.5 | 11,442 | 133 | 0 | 14,528 |
+| Native compact unreserved | 4,767.5 | 12,229 | 133 | 10 | 14,528 |
 
-Reserved spawn uses 128 allocations for 128 tasks. The improvement extends
-through join. The peak still exceeds the reference. These immediate futures
-on a shared host do not predict I/O latency or throughput under contention.
-CI asserts counts, never timings. Tests exercise pinning across registry
-growth, 8 KiB results, stale handles, remote last wake, abort before and
-during first poll, and shutdown races.
+The sampled peak fell by 36 percent, with one extra setup allocation.
+The small change through join may be noise. Immediate tasks on a shared
+host cannot establish performance under I/O contention. Keep opt-in.

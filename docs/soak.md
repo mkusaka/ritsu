@@ -86,3 +86,12 @@ The regular Linux CI job requires both tickets and the native ring for
 runs a two-hour strict release workload on manual dispatch or when this
 workflow itself changes on main. Read the final backend, elapsed time,
 counts and RSS fit from the job log. A running job is not a passing result.
+
+[Strict ticket CI at 7e91617](https://github.com/mkusaka/ritsu/actions/runs/51958064424/job/160644892533)
+passed 18 tests and ran 160,002 ms on the native ring. It completed
+1,086,960 file operations with 323,080 queued cancellations and 724,640
+jobs including 362,320 aborts. Descriptor counts were ten before and after.
+RSS was 3,780 KiB before and 4,400 KiB after. The 143 post-warmup samples
+rose from 4,192 to 4,280 KiB with a fitted +3,137 KiB/hour. This short
+debug run does not establish a leak rate. Compare the longer release
+[run](https://github.com/mkusaka/ritsu/actions/runs/51958064456) separately.

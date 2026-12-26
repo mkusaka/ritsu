@@ -237,3 +237,23 @@ poll. The claiming worker owns all later polls. Stable ran 20 integration
 tests, Ohm ran four new tests and Loom checked the rescan latch. The skew
 batch measured 2.195 ms versus 2.114 ms for existing stealing. Keep opt-in.
 The shared admission and steal operations still acquire inbox locks.
+
+## 2026-12-26 — Native compact storage and integration
+
+[Compact storage](compact.md) now pins the future and result in one owner
+allocation. The all-feature runtime graph excludes async-task, which remains
+in the independent perf project. Reserved immediate spawns allocated 24
+bytes each in the single-task probe. The 128-task burst sampled peak fell
+from 22,680 to 14,528 bytes. Overlap requires separate cross-thread signals.
+The first pending round allocated 127 for 128 tasks, then ten rounds allocated
+none. Verus checked six generation and result items. Pin projection, Arc
+exclusivity and registry invariants are trusted.
+
+Stable and Ohm each ran 103 default tests and 12 compact tests. Stable
+all-feature nextest ran 123, Loom ran 13 and 15. All passed, including
+the extended suite with iRC11, warning-denied docs and 50 repetitions
+of 40 selected tests. The integrated 160-second blocking ticket soak
+completed 1,105,056 file operations and 736,704 jobs. Descriptors stayed
+at eight. Post-warmup RSS moved from 2,064 to 2,072 KiB. The separate
+[two-hour native job](https://github.com/mkusaka/ritsu/actions/runs/51958064456)
+started at 7e91617. Its result must be read independently of the short CI run.

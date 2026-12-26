@@ -192,3 +192,60 @@ fn root_first_poll_can_wake_itself_without_an_enqueued_task() {
         }
     }));
 }
+
+#[test]
+fn ready_non_copy_result_outlives_owner_and_drops_once() {
+    let marker = Rc::new(());
+    let result = {
+        let ex = Executor::with_capacity(1);
+        let value = marker.clone();
+        let task = ex.spawn_local(async move { value });
+        ex.tick();
+        task
+    };
+    assert_eq!(Rc::strong_count(&marker), 2);
+    let value = Executor::default().run_until(result).unwrap();
+    assert!(Rc::ptr_eq(&value, &marker));
+    drop(value);
+    assert_eq!(Rc::strong_count(&marker), 1);
+}
+
+#[test]
+fn panic_after_wake_retires_signal_and_allows_new_work() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let ex = Executor::with_capacity(1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = ex.spawn_local(poll_fn::<(), _>(move |cx| {
+        cx.waker().wake_by_ref();
+        tx.send(cx.waker().clone()).unwrap();
+        panic!("poll");
+    }));
+    assert!(catch_unwind(AssertUnwindSafe(|| ex.tick())).is_err());
+    let stale = rx.recv().unwrap();
+    let next = ex.spawn_local(pending::<()>());
+    assert!(ex.tick());
+    stale.wake();
+    assert!(!ex.tick());
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    next.abort();
+    assert_eq!(ex.run_until(next), Err(Cancelled));
+}
+
+#[test]
+fn mixed_outputs_can_reenter_the_owner_on_drop() {
+    struct Reenter(Rc<Executor>, Rc<Cell<bool>>);
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            let flag = self.1.clone();
+            self.0.spawn_local(async move { flag.set(true) }).detach();
+            assert!(self.0.tick());
+        }
+    }
+    let ex = Rc::new(Executor::default());
+    let flag = Rc::new(Cell::new(false));
+    let value = Reenter(ex.clone(), flag.clone());
+    let task = ex.spawn_local(async move { value });
+    assert!(ex.tick());
+    drop(task);
+    assert!(flag.get());
+}

@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-async-task = { version = "4.8", optional = true }
+pin-project-lite = { version = "0.2", optional = true }
 async-io = "2"
 async-lock = "3"
 async-channel = "2"
@@ -17,7 +17,7 @@ name = "spawn_join"
 harness = false
 
 [features]
-compact = ["dep:async-task"]
+compact = ["dep:pin-project-lite"]
 uring = ["dep:tokio-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
