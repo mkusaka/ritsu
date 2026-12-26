@@ -6,6 +6,7 @@ pub use reply::AbortHandle;
 use reply::Observer;
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 pub type RemoteTask<T> = reply::Handle<T, Waker>;
+use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -667,7 +668,7 @@ impl Runtime {
     pub fn group<T>(&self) -> TaskGroup<T> {
         TaskGroup {
             spawner: self.spawner(),
-            children: Vec::new(),
+            children: VecDeque::new(),
         }
     }
 
@@ -700,7 +701,7 @@ impl Drop for Runtime {
 /// Await join_all to observe child cleanup.
 pub struct TaskGroup<T> {
     spawner: Spawner,
-    children: Vec<RemoteTask<T>>,
+    children: VecDeque<RemoteTask<T>>,
 }
 
 impl<T: Send + 'static> TaskGroup<T> {
@@ -709,7 +710,7 @@ impl<T: Send + 'static> TaskGroup<T> {
         &mut self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<(), SpawnError> {
-        self.children.push(self.spawner.spawn(future)?);
+        self.children.push_back(self.spawner.spawn(future)?);
         Ok(())
     }
 
@@ -720,11 +721,33 @@ impl<T: Send + 'static> TaskGroup<T> {
         }
     }
 
-    /// Wait for all children and return results in submission order.
-    pub async fn join_all(self) -> Vec<Result<T, Cancelled>> {
-        let mut results = Vec::with_capacity(self.children.len());
-        for child in self.children {
-            results.push(child.await);
+    /// Number of children whose result has not yet been collected.
+    pub fn len(&self) -> usize {
+        self.children.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+
+    /// Wait for the oldest child, even when a later child has finished.
+    /// Dropping this wait preserves the child and its result.
+    pub async fn join_next(&mut self) -> Option<Result<T, Cancelled>> {
+        let child = self.children.front_mut()?;
+        crate::coop::checkpoint().await;
+        let result = child.wait().await;
+        // No suspension between consuming the result and retiring its handle.
+        drop(verus_async::completion_queue::take_ready(
+            &mut self.children,
+        ));
+        Some(result)
+    }
+
+    /// Wait for all remaining children and return results in submission order.
+    pub async fn join_all(mut self) -> Vec<Result<T, Cancelled>> {
+        let mut results = Vec::with_capacity(self.len());
+        while let Some(result) = self.join_next().await {
+            results.push(result);
         }
         results
     }

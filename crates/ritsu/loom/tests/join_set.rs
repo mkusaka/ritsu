@@ -81,3 +81,25 @@ fn two_completions_with_abandoned_parent_preserve_both_keys() {
         assert!(first != second && q.is_empty() && waiter.is_none());
     });
 }
+
+#[test]
+fn abandoning_a_borrowed_front_races_finish_without_consuming_it() {
+    loom::model(|| {
+        let slot = Arc::new(Mutex::new(Slot::<u8, u64>::Waiting(Some(1))));
+        let worker = slot.clone();
+        let child = thread::spawn(move || finish(&mut worker.lock().unwrap(), 42).unwrap());
+        let mut group = VecDeque::from([slot, Arc::new(Mutex::new(Slot::Finished(7)))]);
+        let front = group.front().unwrap();
+        let retired = unregister(&mut front.lock().unwrap());
+        let wake = child.join().unwrap();
+        assert!(matches!((retired, wake), (Some(1), None) | (None, Some(1))));
+        for expected in [42, 7] {
+            let (result, unused) = observe(&mut group.front().unwrap().lock().unwrap(), Some(2));
+            assert!(matches!(result, Slot::Finished(n) if n == expected));
+            assert_eq!(unused, Some(2));
+            let handle = take_ready(&mut group).unwrap();
+            assert!(matches!(*handle.lock().unwrap(), Slot::Taken));
+        }
+        assert!(group.is_empty());
+    });
+}

@@ -166,3 +166,30 @@ impl<T> Future for Handle<T, Waker> {
         }
     }
 }
+
+// A TaskGroup keeps the handle when a borrowed wait is abandoned. Leave
+// the worker armed and remove only the parent waker from the join slot.
+struct Borrowed<'a, T> {
+    child: &'a mut Handle<T, Waker>,
+    armed: bool,
+}
+impl<T> Drop for Borrowed<'_, T> {
+    fn drop(&mut self) {
+        if self.armed {
+            let observer =
+                verus_async::join::unregister(&mut self.child.0.state().lock().unwrap().result);
+            drop(observer);
+        }
+    }
+}
+impl<T> Handle<T, Waker> {
+    pub(super) async fn wait(&mut self) -> Result<T, Cancelled> {
+        let mut wait = Borrowed {
+            child: self,
+            armed: true,
+        };
+        let value = (&mut *wait.child).await;
+        wait.armed = false;
+        value
+    }
+}

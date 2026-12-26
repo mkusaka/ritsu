@@ -97,3 +97,66 @@ fn two_probes<T>(key:u64, value:T,early:bool,abandon:bool,between:bool)->(out:Op
     }
 }
 }
+
+mod quota {
+    include!("budget.rs");
+}
+
+verus! {
+// A borrowed front keeps its position across cancellation. Finish may
+// have captured the old observer before the borrow was dropped.
+fn resume_front<T>(q:&mut VecDeque<u64>, value:T, early:bool) -> (out:(u64,Option<T>))
+    requires old(q)@.len()>0,
+    ensures out==(old(q)@[0],Some(value)),
+        final(q)@==old(q)@.subrange(1,old(q)@.len() as int),
+{
+    let mut slot=Slot::<T,u8>::Waiting(None);
+    let (pending, _)=observe(&mut slot,Some(1));
+    assert(pending==Slot::<T,u8>::Waiting(None));
+    if early {
+        let captured=finish(&mut slot,value);
+        let retired=unregister(&mut slot);
+        assert(captured==Ok::<Option<u8>,T>(Some(1u8)) && retired.is_none());
+    } else {
+        let retired=unregister(&mut slot);
+        assert(retired==Some(1u8));
+        let captured=finish(&mut slot,value);
+        assert(captured==Ok::<Option<u8>,T>(None));
+    }
+    let (ready, unused)=observe(&mut slot,Some(2));
+    assert(unused==Some(2u8) && slot==Slot::<T,u8>::Taken);
+    let result=match ready {
+        Slot::Finished(v)=>Some(v),
+        _=>{assert(false);None}
+    };
+    (take_ready(q).unwrap(),result)
+}
+
+// Finite FIFO rank, assuming each granted child eventually resolves and
+// a yielding parent is served with a positive fresh quota.
+fn ordered_drain(mut q:VecDeque<u64>, quota:u32, mut left:u32) -> (out:Vec<u64>)
+    requires quota>0, left<=quota,
+    ensures out@==q@,
+{
+    let ghost initial=q@;
+    let mut results=Vec::new();
+    while q.len()>0
+        invariant left<=quota,quota>0,results@+q@==initial,
+        decreases q@.len(),if left==0 {1int} else {0int},
+    {
+        let (remaining,park)=quota::charge(left);
+        if park {
+            left=quota;
+        } else {
+            left=remaining;
+            let ghost prior=q@;
+            let (id,_)=resume_front(&mut q,(),left==0);
+            assert(seq![id]+q@ =~= prior);
+            results.push(id);
+            assert(results@+q@ =~= initial);
+        }
+    }
+    assert(results@ =~= initial);
+    results
+}
+}

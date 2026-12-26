@@ -111,10 +111,25 @@ atomic transfer proof checks the shared result selection for either outcome
 of destruction through cancellation and withdrawal. It assumes Rust's
 unwind and replacement semantics and does not verify arbitrary destructors.
 
-TaskGroup owns children with a common result type. Dropping it requests
-cancellation. Use abort_all followed by join_all to wait for cleanup in
-submission order. Dropping the join future also cancels outstanding children.
-This is an owned scope and does not permit borrowing stack data.
+TaskGroup owns children with a common result type. Its borrowed join_next
+always waits for the oldest uncollected child. Dropping that wait releases
+the parent registration without consuming the child, even if publication
+raced withdrawal. Use JoinSet for completion order. Use abort_all followed
+by join_all to wait for cleanup in submission order. Dropping the group
+or the consuming join_all future cancels outstanding children. Each
+nonempty ordered join charges the ambient budget before accessing the
+result. This is an owned scope and does not permit borrowing stack data.
+
+The Verus completion queue harness checks slot publication before and
+after borrowed wait withdrawal. It composes FIFO removal with budget
+charges for arbitrary finite sequences, assuming eventual resolution and
+service of each repoll. Rust async lowering and the worker service
+assumption remain trusted. The [ordered collection benchmark](../perf/task-group.csv)
+uses the same LocalExecutor parent and checkpoint per child for all four
+variants. For 1,024 completed children, the median of twelve warm runs
+was 70.1 µs for TaskGroup, 66.0 µs for raw remote handles, 47.3 µs for
+Tokio handles and 23.5 µs for smol handles. Each allocated one result
+vector. These figures exclude submission, execution and cancellation.
 
 Shutdown closes each inbox, requests worker exit and joins threads. A worker
 invoking shutdown on its own runtime skips its own join and exits after it

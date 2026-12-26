@@ -126,3 +126,64 @@ fn budget_yield_does_not_remove_a_key_before_poll() {
     });
     assert!(keys.is_empty());
 }
+
+#[test]
+fn abandoned_ordered_wait_keeps_front_and_releases_parent() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut group = rt.group();
+        group.spawn(pending::<usize>()).unwrap();
+        group.spawn(async { 42 }).unwrap();
+        let parent = Arc::new(Counter::default());
+        {
+            let mut wait = std::pin::pin!(group.join_next());
+            let waker = Waker::from(parent.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(Arc::strong_count(&parent), 3);
+        }
+        assert_eq!(Arc::strong_count(&parent), 1);
+        assert_eq!(group.len(), 2);
+        group.abort_all();
+        assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled)));
+        assert_eq!(parent.0.load(Ordering::Relaxed), 0);
+        assert_eq!(group.len(), 1);
+        group.spawn(async { 7 }).unwrap();
+        assert!(matches!(
+            ex.run_until(group.join_next()),
+            Some(Ok(42) | Err(Cancelled))
+        ));
+        assert_eq!(ex.run_until(group.join_all()), vec![Ok(7)]);
+    }
+}
+
+#[test]
+fn already_completed_ordered_group_yields_before_next_child() {
+    use std::{cell::Cell, rc::Rc};
+    let count = ritsu::coop::DEFAULT_BUDGET as usize;
+    let rt = Runtime::new(1, count + 2).unwrap();
+    let mut group = rt.group();
+    for i in 0..=count {
+        group.spawn(async move { i }).unwrap();
+    }
+    let ex = LocalExecutor::new();
+    // Shutdown joins every worker. Even cancelled children have final results.
+    rt.shutdown();
+    let flag = Rc::new(Cell::new(false));
+    let peer = flag.clone();
+    ex.spawn_local(async move { peer.set(true) }).detach();
+    ex.run_until(async {
+        for i in 0..count {
+            let result = group.join_next().await.unwrap();
+            assert!(result == Ok(i) || result == Err(Cancelled));
+        }
+        assert_eq!(group.len(), 1);
+        assert!(!flag.get());
+        assert!(group.join_next().await.is_some());
+        assert!(flag.get());
+        assert!(group.is_empty());
+        assert!(group.join_next().await.is_none());
+    });
+}
