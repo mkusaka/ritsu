@@ -17,6 +17,9 @@ pub struct Key {
 
 include!("arena_steps.rs");
 arena_steps!(rust_items);
+include!("arena_lookup.rs");
+arena_lookup!(rust_items);
+include!("arena_claim.rs");
 
 /// Owner-local storage. Exhausted generations permanently retire their index.
 pub struct Arena<T> {
@@ -32,14 +35,7 @@ impl<T> Default for Arena<T> {
 }
 impl<T> Arena<T> {
     pub fn new() -> Self {
-        let mut id = NEXT_ARENA.load(Ordering::Relaxed);
-        loop {
-            let next = id.checked_add(1).expect("arena identifiers exhausted");
-            match NEXT_ARENA.compare_exchange(id, next, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(actual) => id = actual,
-            }
-        }
+        let id = claim_identifier(&NEXT_ARENA).expect("arena identifiers exhausted");
         Self {
             id,
             slots: Vec::new(),
@@ -66,29 +62,19 @@ impl<T> Arena<T> {
             generation,
         }
     }
+    fn index(&self, key: Key) -> Option<usize> {
+        locate(&self.slots, self.id, key.arena, key.index, key.generation)
+    }
     pub fn get(&self, key: Key) -> Option<&T> {
-        if key.arena != self.id {
-            return None;
-        }
-        let cell = self.slots.get(key.index)?;
-        if !matches_generation(key.generation, cell.generation) {
-            return None;
-        }
-        cell.value.as_ref()
+        self.slots[self.index(key)?].value.as_ref()
     }
     pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
-        if key.arena != self.id {
-            return None;
-        }
-        let cell = self.slots.get_mut(key.index)?;
-        if !matches_generation(key.generation, cell.generation) {
-            return None;
-        }
-        cell.value.as_mut()
+        let index = self.index(key)?;
+        self.slots[index].value.as_mut()
     }
     pub fn remove(&mut self, key: Key) -> Option<T> {
-        self.get(key)?;
-        let old = retire_cell(&mut self.slots[key.index], key.index, &mut self.free);
+        let index = self.index(key)?;
+        let old = retire_cell(&mut self.slots[index], index, &mut self.free);
         self.len -= 1;
         old
     }

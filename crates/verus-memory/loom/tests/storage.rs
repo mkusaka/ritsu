@@ -102,3 +102,26 @@ fn relaxed_last_owner_can_miss_a_write() {
         thread.join().unwrap();
     });
 }
+
+#[test]
+fn retirement_waits_for_last_member_of_the_last_group() {
+    loom::model(|| {
+        let slab = ConcurrentSlab::new();
+        let key = slab.insert(17);
+        let first = slab.acquire(key).unwrap();
+        let second = slab.acquire(key).unwrap();
+        let survivor = second.clone();
+        let remote = thread::spawn(move || drop((first, second)));
+        assert!(slab.retire(key));
+        assert!(slab.acquire(key).is_none());
+        assert_eq!(*survivor, 17);
+        assert_eq!(slab.occupied(), 1);
+        drop(survivor);
+        remote.join().unwrap();
+        assert_eq!(slab.occupied(), 0);
+        let next = slab.insert(21);
+        assert_ne!(next, key);
+        assert!(slab.acquire(key).is_none());
+        assert_eq!(*slab.acquire(next).unwrap(), 21);
+    });
+}

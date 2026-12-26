@@ -10,7 +10,7 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | [Shared push and pop bodies](../crates/verus-memory/proofs/ring.rs) refine generic FIFO sequences across wrap, full rejection and zero capacity. The initial slice must contain only empty slots. Tests compare wrapped histories to the standard deque. |
 | StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Cost is linear in the suffix length. Predicate evaluation, growth and external locking remain separate obligations. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | The shared successor decision and its projection onto the movable subsequence are verified. The full link invariant and paired locking are still trusted. Tests compare 100,000 operations with VecDeque under reuse. |
-| [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. Outer arena ID issuance, key dispatch and Vec allocation remain trusted. |
+| [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. Vec allocation and weak-memory refinement remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
 
@@ -421,3 +421,22 @@ stays empty with all credits free and no retained pointer permissions.
 The proof does not establish OS fairness, a time bound, or return of a
 permanently suspended worker. Allowing dispatch without service breaks
 the strict decrease in the negative control.
+
+### Slab group retirement
+
+[The SC slab proof](../crates/verus-memory/proofs/slab.rs) pairs each
+successful acquisition with a fresh linear token in an authoritative map.
+Token zero represents admission. A failed decrement CAS returns the
+borrower's token for retry. Successful retirement consumes admission, and
+a held group token rules out a zero count. The last release transfers
+authority to remove the exact arena identity.
+
+The composition witness inserts into an arbitrary well-formed arena,
+claims one group, carries its token through the checked Strong lifetime
+loop, and retires before or after that group's final release. Both paths
+return the original payload, restore the active ID set and reject the
+expired key. Bypassing the last group release violates the zero-count
+precondition. Loom also races two groups with retirement while a cloned
+member remains. The proof assumes serialization of admission and
+retirement, and does not yet refine the concrete mutex, nested allocator
+objects or unwinding behavior.

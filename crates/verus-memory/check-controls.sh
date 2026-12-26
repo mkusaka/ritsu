@@ -61,10 +61,12 @@ if "$verus" "$tmp/proofs/cell.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: duplicate pointer claim rejected.'
 
+# index_progress imports the remaining index proofs. Verify the full
+# chain once, then check the targeted mutations in the temporary copy.
+"$verus" crates/verus-memory/proofs/index_progress.rs
 # Keep the production mask transition for the affinity-specific check.
 cp crates/verus-memory/src/box_steps.rs "$tmp/src/"
 sed -i 's/n >= 1 \&\& b\[0\] < 128/n >= 1/' "$tmp/src/index_steps.rs"
-"$verus" crates/verus-memory/proofs/index_owner.rs
 if "$verus" "$tmp/proofs/index.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'Some(i) => chosen' "$tmp/log"; then
@@ -76,7 +78,6 @@ echo 'Negative control passed: a thief cannot claim a pinned ticket.'
 # A losing CAS must discard its ticket and recompute from the winner's word.
 cp crates/verus-memory/src/index_steps.rs "$tmp/src/"
 sed -i 's/Err(actual) => Err(actual)/Err(_actual) => Ok($response)/' "$tmp/src/index_steps.rs"
-"$verus" crates/verus-memory/proofs/index_atomic.rs
 if "$verus" "$tmp/proofs/index_atomic.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'encoded(after)==perm.value()' "$tmp/log"; then
@@ -88,7 +89,6 @@ echo 'Negative control passed: a failed CAS cannot expose its candidate.'
 # Omitting the final release strands a credit even after a successful drain.
 cp crates/verus-memory/src/index_steps.rs "$tmp/src/"
 sed -i '/^    release_slot(/d' "$tmp/proofs/index_lifetime.rs"
-"$verus" crates/verus-memory/proofs/index_lifetime.rs
 if "$verus" "$tmp/proofs/index_lifetime.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'free_bit(bits.value(),i)' "$tmp/log"; then
@@ -100,7 +100,6 @@ echo 'Negative control passed: the last slot credit must be restored.'
 # A load leaves stale pointer state in a cell the mask already marks free.
 cp crates/verus-memory/proofs/index_lifetime.rs "$tmp/proofs/"
 sed -i 's/let p=q.cells\[id as usize\].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/let p=q.cells[id as usize].load(Tracked(\&cell));/' "$tmp/proofs/index_history.rs"
-"$verus" crates/verus-memory/proofs/index_history.rs
 if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function extract >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'correct_cell(q,r,i)' "$tmp/log"; then
@@ -112,7 +111,6 @@ echo 'Negative control passed: every released slot must be empty.'
 # A producer cannot publish a credit whose staged pointer is absent.
 cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
 sed -i 's/let empty=q.cells\[id as usize\].swap(Tracked(\&mut cell),p);/let empty=q.cells[id as usize].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/' "$tmp/proofs/index_overlap.rs"
-"$verus" crates/verus-memory/proofs/index_overlap.rs
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'bound(q,r,i)' "$tmp/log"; then
@@ -124,7 +122,6 @@ echo 'Negative control passed: a staged slot requires its owned pointer.'
 # A dispatch that never serves its live slot is insufficient for drain.
 cp crates/verus-memory/proofs/index_overlap.rs "$tmp/proofs/"
 sed -i 's/Some(k) => k<7 .*/Some(k) => k<7,/' "$tmp/proofs/index_progress.rs"
-"$verus" crates/verus-memory/proofs/index_progress.rs
 if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function finish >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'at(r,j+1)<at(r,i)' "$tmp/log"; then
@@ -167,3 +164,28 @@ if "$verus" "$tmp/proofs/arena.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: reuse must preserve the free-list tail.'
+
+# A successful CAS must make the allocated ID unavailable immediately.
+cp crates/verus-memory/src/arena_steps.rs "$tmp/src/"
+sed -i 's/let \$next = \$id + 1;/let $next = $id;/' "$tmp/src/arena_id.rs"
+"$verus" crates/verus-memory/proofs/arena_key.rs
+if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final(perm).value()==id+1' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: arena ID allocation must advance.'
+
+# Skip final group release in the retirement-first branch. The arena
+# must reject the premature attempt to consume the cleanup authority.
+cp crates/verus-memory/src/{arena_id,count_steps,strong_steps}.rs "$tmp/src/"
+sed -i 's/^        lease_group(\&counter,Tracked(\&mut groups),lease,key,trace)$/        Some(key)/' "$tmp/proofs/slab.rs"
+"$verus" crates/verus-memory/proofs/slab.rs
+if "$verus" "$tmp/proofs/slab.rs" --verify-root --verify-function retire_entry >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'g.count.value()==0' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: outstanding lease groups prevent reclamation.'
