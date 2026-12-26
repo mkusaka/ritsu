@@ -79,3 +79,30 @@ Reproduce with the extended and fast checks in the README. Explicitly set
 IRC11_VERUS to include the separate weak-memory toolchain. Scheduler locks,
 pool ownership contracts and the integration of the models remain trusted.
 See [follow-ups](follow-ups.md) for open work.
+
+## 2026-12-26 — Join refinement, targeted notification and native Linux I/O
+
+- Verus checked 91 items in the regular proof suite, including generated items.
+  The shared executable functions now include join updates, terminal retirement,
+  turn selection and the file operation gate. The temporal suite verified three
+  Ritsu items in addition to 145 upstream items. Delivery, publication and
+  queue service have explicit weak fairness assumptions. The separate iRC11
+  visibility lemma and negative controls passed.
+- Stable and Ohm ran 56 default workspace tests each. The two Loom workspaces
+  ran six memory and twelve scheduler or I/O checks. Formatting, Clippy and
+  documentation generation with warnings denied passed.
+- The [worker experiment](fanout.md) replaces a peer broadcast with targeted
+  recruitment. The [local experiments](performance.md) measure dispatch,
+  cold storage and reuse limits. Host scheduling remains a source of noise.
+- The optional [io_uring driver](uring.md) runs on a dedicated Linux thread.
+  The local environment returned EPERM during ring setup. The strict GitHub
+  Actions job requires native support. It exercises actual positional I/O,
+  shutdown and resource return without accepting a setup skip.
+- During integration a stale Git base tree omitted earlier files from main.
+  The missing changes were restored from the preceding main revision before
+  continuing. The contributor guide now requires checking the candidate diff
+  before updating a ref.
+
+The verified predicates do not certify the kernel, tokio-uring, synchronization
+primitives or eventual executor service. [Open work](follow-ups.md) includes
+bounded scheduling latency and proving the remaining refinement steps.

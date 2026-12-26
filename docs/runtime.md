@@ -53,8 +53,7 @@ assert_eq!(sum, 5);
   spawn_preferred admits only at the named worker and allows the same
   stealing policy. With Runtime::new it behaves like spawn_on. The latter
   always pins a task to its selected worker.
-- A worker with an empty inbox and spare capacity scans peers in cyclic
-  order. It takes the newest movable inbox entry, skipping pinned jobs.
+- A worker with an empty inbox and spare capacity checks advertised victims. It takes the newest movable inbox entry, skipping pinned jobs.
   Claiming a job for a local executor ends its eligibility even before
   its first poll. A steal locks both shards in ascending index order,
   checks closure and capacity, then transfers the reservation along with
@@ -62,8 +61,7 @@ assert_eq!(sum, 5);
 - Workers register a waiter before scanning. Publishers notify peers
   after releasing the admission lock. A successful claim schedules a
   rescan so a coalesced wake cannot strand available work. Releasing a
-  full worker's slot also wakes that worker. Waking every available peer
-  costs O(workers) per movable submission. Searching a mixed queue may
+  full worker's slot also wakes that worker. [Targeted notification](fanout.md) recruits at most one peer per movable submission. Searching a mixed queue may
   scan every pinned entry. Evaluate contention before enabling this policy.
 
 ### Skew probe

@@ -71,3 +71,19 @@ of the completion sender without needing kernel support.
 The gate captures only the competition between cancellation and dispatch.
 File descriptors, channel internals, the semaphore, tokio-uring, its buffer
 contracts, the kernel and eventual completion remain trust boundaries.
+
+## Gate and concurrent file test
+
+The [executable proof](../crates/ritsu/proofs/uring.rs) checks the Rust
+transition body and a history invariant. Exactly one of dispatch or
+cancellation can win. A successful finish requires a winner, and the done
+state has no outgoing transition. The [Loom tests](../crates/ritsu/loom/tests/uring.rs)
+instantiate the actual CAS loop with Loom atomics. Verus assumes each
+successful compare-exchange linearizes one transition. Neither check
+establishes when the kernel stops accessing a buffer.
+
+The strict native suite also uses eight producers on four Ritsu workers.
+Each producer writes and reads its own 4 KiB block 16 times, reusing its
+returned vector. After 256 total requests, the test shuts down the driver
+and checks every final block through the standard file API. This checks
+offset isolation and completion routing, not crash durability.

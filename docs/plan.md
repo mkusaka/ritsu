@@ -32,3 +32,11 @@ Only extract abstractions reused by distinct clients. Do not claim end-to-end ve
 | 5 | [Comparison samples](performance.md), [worker stress](stress.md) | Repeat on isolated hardware |
 
 See [follow-ups](follow-ups.md) for outstanding engineering and proof work.
+
+## Extended checks
+
+The [join and owner cleanup proof](join.md) now covers the exclusive join
+operations. The [conditional progress theorem](temporal.md) extends from a
+surviving wake obligation through FIFO service. [Targeted notification](fanout.md)
+and [Linux file completions](uring.md) have dedicated checks. See the
+[engineering log](progress.md) for evidence and open trust boundaries.

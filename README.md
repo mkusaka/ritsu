@@ -5,8 +5,8 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 - [Architecture and verification boundaries](docs/design.md)
 - [Implementation plan and parallel work packages](docs/plan.md)
 - [Engineering log and evidence](docs/progress.md)
-- [Workers, work stealing and cancellation groups](docs/runtime.md)
-- [TCP, UDP, Unix IPC, synchronization and simulation](docs/io.md)
+- [Workers, work stealing and cancellation groups](docs/runtime.md), [targeted wakeups](docs/fanout.md) and [join refinement](docs/join.md)
+- [TCP, UDP, Unix IPC, synchronization and simulation](docs/io.md) and [Linux io_uring](docs/uring.md)
 - [Task rights and verus-tla](docs/temporal.md), [memory experiments](docs/memory.md) and [completion ownership](docs/completion.md)
 - [Recycler identity](docs/recycler.md) and [worker reservations](docs/stealing.md)
 - [Performance comparisons](docs/performance.md), [stress probes](docs/stress.md) and [follow-up notes](docs/follow-ups.md)
@@ -38,4 +38,14 @@ bash scripts/check.sh extended
 
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local iteration only. Set `WITH_OHM=0` to skip its installation and omit the fast command. The default check runs official stable formatting, Clippy, nextest, doctests, the example and standalone Verus checks. Use `stable` or `proofs` to run one suite. Override `VERUS` with an absolute executable path for a separate installation. Cargo alone does not run proofs.
 
-The extended command adds the two standalone Loom suites, verus-tla, wake and slot mutation controls and comparison harness linting. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses five independent suites on Linux. Ohm, iRC11 and timing measurements run separately.
+The extended command adds the two standalone Loom suites, verus-tla, wake and slot mutation controls and comparison harness linting. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses six independent suites on Linux. The separate strict ring suite requires kernel support and runs with the optional feature enabled. Ohm, iRC11 and timing measurements run separately.
+
+
+## Linux file operations
+
+Enable the `uring` Cargo feature and create `ritsu::uring::Driver::new(32)`.
+The driver owns a dedicated ring thread. A request takes ownership of a file
+and vector and returns a future. Cancellation is effective before dispatch.
+After dispatch the driver drains the operation even when the caller leaves.
+See the [example and limits](docs/uring.md). Run `bash scripts/check.sh uring`
+to require native I/O on a compatible host.

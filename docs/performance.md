@@ -51,3 +51,42 @@ includes a median per-round remote p99 of 26.71 microseconds. In the
 Median batch time was 5.00 ms fixed and 2.20 ms with stealing enabled.
 This synthetic skew deliberately favors redistribution. See the
 [scheduling policy](runtime.md) for bounds and submission costs.
+
+## Dispatch and storage probes
+
+The worker notification change has its own [paired benchmark](fanout.md).
+For local dispatch the owner now removes one task while holding the queue
+lock used to check readiness. A ready root takes priority without removing
+anything. A pending root allows a task tick even when it woke itself.
+This avoids losing an entry on early root return, unwind or nested tick.
+The selected task's Arc moves into the Waker. The [turn check](../crates/ritsu/proofs/turn.rs)
+verifies the Rust decision and abstract FIFO remainder, assuming an exclusive
+queue snapshot and correct deque operations.
+
+The [before](../perf/dispatch-before.csv) and [after](../perf/dispatch-after.csv)
+binaries used the same join changes and benchmark harness. On CPU 0 the
+execution order was A B B A B A A B, with A using the previous two-lock
+path. Each run used the method above. Across 40 measured samples per
+workload and version, ready throughput went from 7.71 to 7.78 M/s and
+yield throughput from 4.37 to 4.52 M/s. Yield p99.9 medians were 35.02 and
+34.01 microseconds. A shorter exploratory run had worse tails with the
+new path. Differences of this size may reflect host load.
+
+Run the [storage probe](../perf/src/bin/storage.rs) with
+`taskset -c 0 cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin storage`.
+Each row measures 64 batches of 128 tasks following one warmup batch.
+The [raw samples](../perf/storage.csv) include vector allocations and the
+cost of a new executor per batch in fresh mode. Mixed alternates two
+result types between batches. Large returns 512 bytes. Retained returns a
+cloned waker that is consumed after joining, preventing reuse.
+
+| Mode | Allocations per 8,192 tasks |
+| --- | ---: |
+| Warm | 8,256 |
+| Fresh | 25,024 |
+| Mixed | 16,448 |
+| Large | 24,640 |
+| Retained | 24,640 |
+
+These cases measure the limits of reuse. A universal single-allocation
+representation remains open.

@@ -13,8 +13,7 @@ that wait against a root wake, a task enqueue, and both publishers together.
 Testing each publisher alone prevents a second notification from masking a
 missed wake. Loom detects deadlock if the owner stays asleep after publication.
 After the publishers finish, the tests also check that the parked flag is
-clear, the task remains queued if published, and a published root wake was
-either consumed by the owner or retained for its next iteration.
+clear and each publication was either consumed exactly once or retained for the next iteration.
 
 ## Assumptions and limits
 
@@ -24,8 +23,8 @@ either consumed by the owner or retained for its next iteration.
   atomically, then reacquires it before returning. Notification happens
   after unlocking. An early publication persists in the predicate.
 - There is at most one publication of each kind. A boolean represents
-  queue nonemptiness because no task is removed during this experiment.
-- The model mirrors the production code manually. Keep both in sync.
+  the presence of the single task, which the owner can pop once.
+- The model shares the turn selection function with production. Its mutex protocol is a manual abstraction.
   It checks bounded schedules under Loom's synchronization semantics.
   It does not inject spurious wakeups, exercise repeated park cycles, or
   establish production scheduler fairness or end-to-end liveness.
