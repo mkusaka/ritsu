@@ -800,3 +800,30 @@ partial second lane, immediately reuses the old source position, and
 closes before installation. At notification it checks both masks.
 The replacement still completes with the expected result. Strict Miri
 checks the case with both embedded and separate wake storage.
+
+### Peer admission under packed CAS interference
+
+`worker_pick.rs` reuses the physical index board, lane projection and
+both oldest and newest movable policies. A successful peer response
+must come from an open word with an unpinned ticket. The returned
+index is present in the matched observation and absent from the
+committed replacement. The actual `index_attempt!` branch returns no
+grant on a CAS miss. The `miss_grants_control` mutation bypasses this
+check and violates the response contract.
+
+For a matching winning cut in the supplied history, this derives the
+removal used by the transfer proof and connects it to the acquired
+slot and both admission views. This step still takes a valid board at
+the observed cut and the publication side of the transfer as inputs.
+
+`worker_offer.rs` checks the other half using the production packed
+offer and compare-exchange decision. A committed send creates a rising
+edge for its seat. Closure leaves that seat unpublished. The
+`silent_offer_control` mutation misreports a committed publication.
+
+For a pair of successful cuts the replay compares both computed words
+and responses against the supplied history. The producer ledger labels
+same-seat posts with distinct reservations in the source lease
+interval. The mask proof excludes a second reservation, recovering the
+latest rising edge and the acquired slot. The board at each cut and
+the unique booking of labels are still premises of this replay.

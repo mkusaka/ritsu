@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_progress.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_offer.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -285,3 +285,21 @@ if "$IRC11_VERUS" --cfg reopen_worker_control --verify-root --verify-function ac
     exit 1
 fi
 echo "iRC11 rejected reopening a closed transfer destination."
+
+model=crates/verus-memory/irc11/worker_pick.rs
+if "$IRC11_VERUS" --cfg miss_grants_control --verify-root --verify-function peer_attempt "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'Ok(Some(id))=>cas.is_ok() && peer_winner' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a steal grant on CAS failure."
+
+model=crates/verus-memory/irc11/worker_offer.rs
+if "$IRC11_VERUS" --cfg silent_offer_control --verify-root --verify-function offer_attempt "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'Ok(true)=>cas.is_ok() && !ticket' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected an unbooked successful transfer."

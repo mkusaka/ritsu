@@ -23,13 +23,13 @@ spec fn emptied(p:Probe,e:Publish)->bool {
     }
 }
 
-spec fn moved_slot(x:Theft)->bool {
+spec fn inbox_context(x:Theft)->bool {
     let s=x.origin;
     let q=x.ready;
     let i=x.put;
     let j=x.steal;
-    &&& chain(q,0,j) && newest(q,ticket(s.index),i,j)
-    &&& !ticket(s.index)(q[0].previous) && removed(q[j],ticket(s.index))
+    &&& chain(q,0,j) && 0<=i<j
+    &&& !ticket(s.index)(q[0].previous)
     &&& q[i].order==commit() && q[j].order==commit()
     &&& x.initialized.contains(s.mask[s.claim].end)
     &&& x.full.start.contains(x.initialized)
@@ -37,13 +37,25 @@ spec fn moved_slot(x:Theft)->bool {
     &&& probe(x.read,x.full,false,q[j].end)
     &&& emptied(x.read,x.empty)
 }
-spec fn shipped(x:Theft,d:LeaseTrace)->bool {
+spec fn probe_context(x:Theft)->bool {
+    inbox_context(x) && newest(x.ready,ticket(x.origin.index),x.put,x.steal)
+}
+spec fn moved_slot(x:Theft)->bool {
+    probe_context(x) && removed(x.ready[x.steal],ticket(x.origin.index))
+}
+spec fn slot_context(x:Theft,d:LeaseTrace)->bool {
     let s=x.origin;
-    &&& moved_slot(x)
+    &&& inbox_context(x)
     &&& holds(s) && holds(d)
     &&& s.mask[s.claim].before.loc()!=d.mask[d.claim].before.loc()
     &&& x.ready[x.steal].start.contains(d.mask[d.claim].end)
     &&& s.mask[s.release].start.contains(x.empty.end)
+}
+spec fn transfer_context(x:Theft,d:LeaseTrace)->bool {
+    slot_context(x,d) && probe_context(x)
+}
+spec fn shipped(x:Theft,d:LeaseTrace)->bool {
+    transfer_context(x,d) && moved_slot(x)
 }
 spec fn landed(x:Theft,d:LeaseTrace)->bool {
     let released=x.origin.mask[x.origin.release].end;
