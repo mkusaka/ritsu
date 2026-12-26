@@ -104,10 +104,16 @@ notification and any displaced or withdrawn output drop, each outside
 scheduler and result locks. A throwing parent waker can still leave the
 parent asleep. Its result remains observable by polling the handle again.
 
-These guards cover separate unwinds in worker-owned operations. Dropping
+Dropping an unconsumed RemoteTask, TaskGroup or JoinSet also isolates
+each abandoned result and each displaced parent registration outside the
+result lock. This prevents independent destructor panics from unwinding
+through the rest of the collection. A result returned to the caller
+passes entirely into caller ownership.
+
+These guards cover separate unwinds in runtime-owned operations. Dropping
 a caught panic payload runs inside another guard. If that drop unwinds,
 the worker intentionally forgets non-string secondary payloads to avoid recursive
-destruction. Caller-side drops, process abort, overlapping panics during
+destruction. Drops of returned results, process abort, overlapping panics during
 unwinding and blocking destructors remain outside the guarantee. The
 atomic transfer proof checks the shared result selection for either outcome
 of destruction through cancellation and withdrawal. It assumes Rust's
@@ -122,7 +128,16 @@ or the consuming join_all future cancels outstanding children. Each
 nonempty ordered join charges the ambient budget before accessing the
 result. This is an owned scope and does not permit borrowing stack data.
 
-The Verus completion queue harness checks slot publication before and
+The [Verus completion queue harness](../crates/verus-async/proofs/completion_queue.rs)
+also checks JoinSet service with a quota and interleaved arrivals.
+Each published occurrence has finitely many older probes. A probe that
+does not complete installs one callback. Assuming the child finishes,
+the same key returns at the tail and can retrieve the physical output
+permission exactly once. This argument assumes a continuing parent
+with a positive replenished quota. The abstract callback and queue steps
+do not verify the arena or arbitrary user code.
+
+The harness checks slot publication before and
 after borrowed wait withdrawal. It composes FIFO removal with budget
 charges for arbitrary finite sequences, assuming eventual resolution and
 service of each repoll. Rust async lowering and the worker service

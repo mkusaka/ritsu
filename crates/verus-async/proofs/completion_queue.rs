@@ -223,3 +223,79 @@ fn callback_race<T>(value:T, same:bool, during_clone:bool) -> (out:Option<T>)
     }
 }
 }
+
+use vstd::simple_pptr::PPtr;
+verus! {
+// Between probes the environment may append any finite burst of later
+// keys. None stands for one parent turn. Once the supplied interleaving
+// is exhausted, fair service of the parent is assumed.
+fn serve_key<K:Copy>(q:&mut VecDeque<K>,key:K,events:Vec<Option<K>>,
+                     quota:u32,mut left:u32)->(out:(K,u32))
+    requires 0<quota,left<=quota,
+    ensures out.0==key, out.1<quota,
+{
+    let mut waiter=None::<u8>;
+    let mut ahead=q.len();
+    let _=publish(q,&mut waiter,key);
+    let mut event=0usize;
+    loop
+        invariant ahead<q@.len(),q@[ahead as int]==key,event<=events.len(),
+            0<quota,left<=quota,waiter.is_none(),
+        decreases ahead,events.len()-event,if left==0 {1int} else {0int},
+    {
+        if event<events.len() {
+            let next=events[event];
+            event+=1;
+            if let Some(later)=next {
+                let parent=publish(q,&mut waiter,later);
+                assert(parent.is_none());
+                continue;
+            }
+        }
+        let (remaining,park)=quota::charge(left);
+        if park {
+            left=quota;
+            continue;
+        }
+        left=remaining;
+        let old=take_ready(q).unwrap();
+        if ahead==0 {return (old,left);}
+        ahead-=1;
+    }
+}
+
+// The first probe either consumes the result immediately or publishes
+// one observer. Completion returns that same key only in the latter
+// case. The second probe takes the sole physical output permission.
+// Earlier probes may leave other ready keys in the queue.
+fn completed_member<T,K:Copy>(mut q:VecDeque<K>,key:K,value:T,early:bool,
+        first:Vec<Option<K>>,second:Vec<Option<K>>,quota:u32,left:u32)->(out:(K,T))
+    requires 0<quota,left<=quota,
+    ensures out==(key,value),
+{
+    let (ptr,Tracked(owned))=PPtr::new(value);
+    let mut slot=Slot::<PPtr<T>,K>::Waiting(None);
+    let mut handle=Some(key);
+    let (initial,remaining)=serve_key(&mut q,key,first,quota,left);
+    let selected=if early {
+        let done=finish(&mut slot,ptr);
+        assert(done==Ok::<Option<K>,PPtr<T>>(None));
+        initial
+    } else {
+        let (pending,_)=observe(&mut slot,Some(initial));
+        let retained=release_receipt(&mut handle,&pending);
+        assert(retained.is_none() && handle==Some(key));
+        let callback=match finish(&mut slot,ptr) {
+            Ok(Some(v))=>v,
+            _=>{assert(false);key}
+        };
+        assert(callback==key);
+        serve_key(&mut q,callback,second,quota,remaining).0
+    };
+    let (done,_)=observe(&mut slot,None);
+    let retired=release_receipt(&mut handle,&done).unwrap();
+    assert(retired==selected && handle.is_none() && slot==Slot::<PPtr<T>,K>::Taken);
+    let output=match done {Slot::Finished(p)=>p,_=>{assert(false);ptr}};
+    (retired,output.into_inner(Tracked(owned)))
+}
+}

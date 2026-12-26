@@ -49,7 +49,9 @@ impl Future for Next<'_> {
             select(queue, waiter, next)
         };
         self.registered = key.is_none();
-        drop(retired);
+        // Once removed, a key must be delivered even if the displaced
+        // registration invokes a faulty destructor.
+        discard(retired);
         match key {
             Some(key) => Poll::Ready(key),
             None => Poll::Pending,
@@ -60,7 +62,7 @@ impl Drop for Next<'_> {
     fn drop(&mut self) {
         if self.registered {
             let observer = self.ready.0.lock().unwrap().waiter.take();
-            drop(observer);
+            discard(observer);
         }
     }
 }

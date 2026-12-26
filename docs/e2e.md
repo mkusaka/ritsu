@@ -352,3 +352,23 @@ lane stays open, eligibility and capacity persist, the worker continues
 to reach peer scans, and the priority CAS eventually takes effect if
 the occurrence survives interference. It provides no wall-clock
 deadline or guarantee under permanent local saturation.
+
+## Cancellation after publication
+
+The [sticky cancellation temporal proof](../crates/verus-async/temporal/cancellation.rs)
+starts after the winning swap. A subscriber may still hold the listener
+lock after reading the old flag. Its insertion completes before the winner
+can detach the map. Duplicate swaps cannot detach another batch.
+While the listener remains interested, detachment and each earlier
+callback reduce a finite rank. The selected callback makes the listener
+eligible for a final repoll. A spurious repoll can finish earlier.
+
+The argument assumes the registering thread eventually releases its
+guard, the winner obtains that guard and dispatches callbacks, callbacks
+return or unwind to the handler, and the notified parent is eventually
+repolled. It abstracts the detached ordered iterator by repeated minimum
+extraction. Physical observer permissions survive an early repoll at the
+last representable ticket. A blocked-callback test checks the corresponding
+Rust ordering. Loom checks the weaker publication orderings separately.
+Replacing predecessor removal with a stutter fails both the temporal
+rank step and the executable map refinement.

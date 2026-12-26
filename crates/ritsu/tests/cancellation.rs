@@ -114,3 +114,42 @@ fn concurrent_cancel_has_one_winner_and_one_notification() {
     assert_eq!(signal.calls.load(Ordering::SeqCst), 1);
     assert!(task.as_mut().poll(&mut Context::from_waker(&w)).is_ready());
 }
+
+#[test]
+fn detached_batch_can_be_observed_before_its_callback_turn() {
+    use std::{sync::mpsc, time::Duration};
+    struct Gate(mpsc::Sender<()>, Arc<Barrier>);
+    impl Wake for Gate {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            self.1.wait();
+        }
+    }
+    let token = CancellationToken::new();
+    let (started, wait) = mpsc::channel();
+    let gate = Arc::new(Barrier::new(2));
+    let first = Waker::from(Arc::new(Gate(started, gate.clone())));
+    let signal = observer(&token, false);
+    let later = Waker::from(signal.clone());
+    let mut a = std::pin::pin!(token.cancelled());
+    let mut b = std::pin::pin!(token.cancelled());
+    assert!(a
+        .as_mut()
+        .poll(&mut Context::from_waker(&first))
+        .is_pending());
+    assert!(b
+        .as_mut()
+        .poll(&mut Context::from_waker(&later))
+        .is_pending());
+    let writer = token.clone();
+    let task = thread::spawn(move || writer.cancel());
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(signal.calls.load(Ordering::Acquire), 0);
+    assert!(!token.cancel());
+    assert!(b.as_mut().poll(&mut Context::from_waker(&later)).is_ready());
+    assert_eq!(signal.calls.load(Ordering::Acquire), 0);
+    gate.wait();
+    assert!(task.join().unwrap());
+    assert_eq!(signal.calls.load(Ordering::Acquire), 1);
+    assert!(a.as_mut().poll(&mut Context::from_waker(&first)).is_ready());
+}

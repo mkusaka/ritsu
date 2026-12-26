@@ -202,7 +202,10 @@ impl<T, O> Drop for Handle<T, O> {
         if let Some(waker) = waiter {
             waker.wake();
         }
-        drop(previous);
+        // An abandoned ready result may be one of many in a group.
+        // Isolate each destructor so a second failure during cleanup
+        // cannot abort the process or skip another child.
+        discard(previous);
     }
 }
 impl<T> Future for Handle<T, Waker> {
@@ -231,9 +234,12 @@ impl<T> Future for Handle<T, Waker> {
         let (previous, unused) = observe(&mut pair.result, wake);
         drop(pair);
         drop(release_receipt(&mut self.0, &previous));
-        drop(unused);
+        discard(unused);
         match previous {
-            Slot::Waiting(_) => Poll::Pending,
+            Slot::Waiting(observer) => {
+                discard(observer);
+                Poll::Pending
+            }
             Slot::Finished(result) => Poll::Ready(result),
             Slot::Taken => Poll::Ready(Err(Cancelled)),
         }
@@ -251,7 +257,7 @@ impl<T> Drop for Borrowed<'_, T> {
         if let Some(handle) = self.child.0.as_ref() {
             let observer =
                 verus_async::join::unregister(&mut handle.state().lock().unwrap().result);
-            drop(observer);
+            discard(observer);
         }
     }
 }

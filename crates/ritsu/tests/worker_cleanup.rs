@@ -127,6 +127,8 @@ mod isolation {
             Runtime::with_inline_tasks,
             #[cfg(target_has_atomic = "64")]
             Runtime::with_atomic_stealing,
+            #[cfg(target_has_atomic = "64")]
+            Runtime::with_atomic_slots,
         ] {
             let rt = start(1, capacity).unwrap();
             test(&rt);
@@ -212,6 +214,99 @@ mod isolation {
             drop(task);
             release.send(()).unwrap();
             assert_eq!(received.recv_timeout(LIMIT).unwrap(), "output");
+        });
+    }
+
+    #[test]
+    fn abandoning_multiple_completed_results_isolates_each_drop() {
+        backends(5, |rt| {
+            let (send, received) = mpsc::channel();
+            let mut group = rt.group();
+            let mut set = rt.join_set();
+            // Submit the barrier only after all four polls have begun.
+            // The sole worker must resolve the last one before it can
+            // start the barrier, regardless of initial admission order.
+            let (started, wait) = mpsc::channel();
+            let job = || {
+                let output = send.clone();
+                let started = started.clone();
+                async move {
+                    started.send(()).unwrap();
+                    Bomb(output)
+                }
+            };
+            for _ in 0..2 {
+                group.spawn(job()).unwrap();
+                set.spawn(job()).unwrap();
+            }
+            for _ in 0..4 {
+                wait.recv_timeout(LIMIT).unwrap();
+            }
+            let barrier = rt.spawn(async {}).unwrap();
+            LocalExecutor::new().run_until(barrier).unwrap();
+            assert!(received.try_recv().is_err());
+            drop(group);
+            drop(set);
+            for _ in 0..4 {
+                assert_eq!(received.recv_timeout(LIMIT).unwrap(), "output");
+            }
+            assert!(received.try_recv().is_err());
+        });
+    }
+
+    struct FaultyDrop(mpsc::Sender<()>);
+    impl Wake for FaultyDrop {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+    impl Drop for FaultyDrop {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+            panic!("faulty observer destructor");
+        }
+    }
+    #[test]
+    fn displaced_or_withdrawn_parent_can_unwind_without_losing_children() {
+        backends(3, |rt| {
+            let (send, received) = mpsc::channel();
+            let mut group = rt.group();
+            let mut set = rt.join_set();
+            group.spawn(pending::<()>()).unwrap();
+            set.spawn(pending::<()>()).unwrap();
+            let mut task = rt.spawn(pending::<()>()).unwrap();
+            {
+                let mut ordered = std::pin::pin!(group.join_next());
+                let mut ready = std::pin::pin!(set.join_next());
+                let waker = Waker::from(Arc::new(FaultyDrop(send.clone())));
+                assert!(Pin::new(&mut task)
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+                let a = Waker::from(Arc::new(FaultyDrop(send.clone())));
+                let b = Waker::from(Arc::new(FaultyDrop(send.clone())));
+                assert!(ordered
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&a))
+                    .is_pending());
+                assert!(ready
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&b))
+                    .is_pending());
+            }
+            assert!(Pin::new(&mut task)
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            for _ in 0..3 {
+                received.recv_timeout(LIMIT).unwrap();
+            }
+            assert!(received.try_recv().is_err());
+            group.abort_all();
+            set.abort_all();
+            task.abort();
+            let ex = LocalExecutor::new();
+            assert_eq!(ex.run_until(group.join_next()), Some(Err(Cancelled)));
+            assert_eq!(ex.run_until(set.join_next()).unwrap().1, Err(Cancelled));
+            assert_eq!(ex.run_until(task), Err(Cancelled));
         });
     }
 

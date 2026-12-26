@@ -26,7 +26,7 @@ fn poll_token<W>(flag:&PAtomicBool,Tracked(state):Tracked<&PermissionBool>,
     q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,observer:W)
     -> (out:(bool,Option<W>))
     requires state.id()==flag.id(), btree_map_wf(old(q)),
-        fresh(old(q)@,*old(next)), *old(next)<u128::MAX,
+        fresh(old(q)@,*old(next)), !state.value() ==> *old(next)<u128::MAX,
         !state.value() && old(ticket).is_some() ==> old(q)@.contains_key(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)), fresh(final(q)@,*final(next)),
         out.0==state.value(),
@@ -129,5 +129,36 @@ fn selected_observer<W>(q:&mut BTreeMap<u128,W>, target:u128, next:&mut u128, la
     assert(old.is_none());
     assert(q@ =~= Map::<u128,W>::empty());
     observed.1.unwrap()
+}
+}
+
+verus! {
+// A repoll may complete while an earlier callback is running. The
+// detached callback remains owned by the publisher even after the
+// listener has dropped its ticket and returned the unused observer.
+fn repoll_before_callback<T>(original:T,latest:T)->(out:(T,T))
+    ensures out==(original,latest),
+{
+    let (flag,Tracked(mut state))=PAtomicBool::new(false);
+    let (first,Tracked(delivery))=PPtr::new(original);
+    let (last,Tracked(unused))=PPtr::new(latest);
+    let mut q=BTreeMap::new();
+    let mut ticket=None;
+    let mut next=u128::MAX-1;
+    assert(fresh(q@,next));
+    let registered=poll_token(&flag,Tracked(&state),&mut q,&mut next,&mut ticket,first);
+    assert(registered==(false,None::<PPtr<T>>) && next==u128::MAX);
+    let mut batch=cancel_once(&flag,Tracked(&mut state),&mut q).unwrap();
+    let observed=poll_token(&flag,Tracked(&state),&mut q,&mut next,&mut ticket,last);
+    assert(observed.0);
+    let latest=observed.1.unwrap().into_inner(Tracked(unused));
+    let id=ticket.unwrap();
+    let old=withdraw(&mut q,id);
+    assert(old.is_none());
+    assert(ahead(batch@,id) =~= Set::<u128>::empty());
+    let (key,delivered)=service(&mut batch,id);
+    assert(key==id);
+    let original=delivered.into_inner(Tracked(delivery));
+    (original,latest)
 }
 }
