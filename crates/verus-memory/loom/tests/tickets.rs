@@ -13,12 +13,12 @@ mod tickets {
         resume: super::sync::mpsc::Receiver<()>,
     ) {
         let once = std::cell::Cell::new(false);
-        let before = tx.0.apply(|b| {
+        let before = tx.0.apply(|word| {
             if !once.replace(true) {
                 loaded.send(()).unwrap();
                 resume.recv().unwrap();
             }
-            append(b, value)
+            send_byte(word, value)
         });
         assert!(before[7] < 7);
     }

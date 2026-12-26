@@ -10,6 +10,7 @@ macro_rules! checked {
                 requires valid($b),
                 ensures valid(out),
                     $b[7] < 7 ==> out[7] == $b[7] + 1 && contents(out) == contents($b).push($v),
+                    $b[7] < 7 ==> out@ == $b@.update($b[7] as int,$v).update(7,($b[7]+1) as u8),
                     $b[7] >= 7 ==> out == $b,
             $push
 
@@ -17,6 +18,7 @@ macro_rules! checked {
                 requires valid($c),
                 ensures valid(out), closed(out) == closed($c),
                     len($c) == 0 ==> out == $c,
+                    len($c) > 0 ==> out == [$c[1],$c[2],$c[3],$c[4],$c[5],$c[6],0u8,($c[7]-1) as u8],
                     len($c) > 0 ==> out[7] + 1 == $c[7] && contents($c) == seq![$c[0]] + contents(out),
             $pop
 
@@ -24,6 +26,7 @@ macro_rules! checked {
                 requires valid($d),
                 ensures valid(out), closed(out), contents($d) == contents(out),
                     len(out) == len($d),
+                    !closed($d) ==> out@==$d@.update(7,($d[7]+8) as u8),
                     closed($d) ==> out == $d,
             $close
         }

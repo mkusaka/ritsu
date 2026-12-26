@@ -77,7 +77,7 @@ echo 'Negative control passed: a thief cannot claim a pinned ticket.'
 
 # A losing CAS must discard its ticket and recompute from the winner's word.
 cp crates/verus-memory/src/index_steps.rs "$tmp/src/"
-sed -i 's/Err(actual) => Err(actual)/Err(_actual) => Ok($response)/' "$tmp/src/index_steps.rs"
+sed -i 's/Err(actual) => Err(actual)/Err(_actual) => Ok($response)/' "$tmp/src/commit.rs"
 if "$verus" "$tmp/proofs/index_atomic.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'encoded(after)==perm.value()' "$tmp/log"; then
@@ -87,7 +87,7 @@ fi
 echo 'Negative control passed: a failed CAS cannot expose its candidate.'
 
 # Omitting the final release strands a credit even after a successful drain.
-cp crates/verus-memory/src/index_steps.rs "$tmp/src/"
+cp crates/verus-memory/src/commit.rs "$tmp/src/"
 sed -i '/^    release_slot(/d' "$tmp/proofs/index_lifetime.rs"
 if "$verus" "$tmp/proofs/index_lifetime.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -223,3 +223,38 @@ if "$verus" "$tmp/proofs/grow.rs" --multiple-errors 4 >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: growth must respect wrapped FIFO order.'
+
+# Owner claims must strip the pinned bit from the returned slot ID.
+sed -i 's/word \& 127/word \& 255/' "$tmp/src/packed_steps.rs"
+"$verus" crates/verus-memory/proofs/packed.rs
+if "$verus" "$tmp/proofs/packed.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1==Some(($u&127) as u8)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: packed pop must strip the affinity bit.'
+
+# Ordinary byte tickets must preserve their high bit.
+cp crates/verus-memory/src/packed_steps.rs "$tmp/src/"
+sed -i 's/ticket >= 128/false/' "$tmp/src/word_steps.rs"
+"$verus" crates/verus-memory/proofs/words.rs
+if "$verus" "$tmp/proofs/words.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'stamp($w,$t)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: inline tickets retain all eight bits.'
+
+# A drained closed word must not ask its consumer to retry.
+cp crates/verus-memory/src/word_steps.rs "$tmp/src/"
+sed -i 's/8 => Err(RecvError::Closed)/8 => Err(RecvError::Empty)/' "$tmp/src/word_reply.rs"
+"$verus" crates/verus-memory/proofs/word_cas.rs
+if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function receive_status >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'Err(RecvError::Closed)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a drained closed word is terminal.'

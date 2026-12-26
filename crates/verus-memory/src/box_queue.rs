@@ -7,6 +7,8 @@ macro_rules! rust_items {
 ticket_steps!(rust_items);
 include!("index_steps.rs");
 index_steps!(rust_items);
+include!("packed_steps.rs");
+packed_steps!(rust_items);
 include!("box_steps.rs");
 box_steps!(rust_items);
 mask_steps!(rust_items);
@@ -99,10 +101,15 @@ impl IndexQueue {
     // No pointers or payload reads before a successful claim. ABA of
     // the complete word merely selects the current occupant at that CAS.
     fn apply<R>(&self, step: impl Fn([u8; 8]) -> ([u8; 8], R)) -> R {
+        self.apply_word(|word| {
+            let (after, result) = step(word.to_le_bytes());
+            (u64::from_le_bytes(after), result)
+        })
+    }
+    fn apply_word<R>(&self, step: impl Fn(u64) -> (u64, R)) -> R {
         let mut current = self.0.load(Ordering::Acquire);
         loop {
-            let (after, result) = step(current.to_le_bytes());
-            let next = u64::from_le_bytes(after);
+            let (next, result) = step(current);
             match index_attempt!(
                 current,
                 next,
@@ -116,7 +123,7 @@ impl IndexQueue {
         }
     }
     fn push(&self, id: u8, local: bool) -> Result<(), u8> {
-        if self.apply(|b| offer(b, id, local)) {
+        if self.apply_word(|word| push_word(word, id, local)) {
             Ok(())
         } else {
             Err(id)
@@ -132,7 +139,7 @@ impl IndexQueue {
     }
     /// Take the oldest published ticket, including after closure.
     pub fn try_pop(&self) -> Option<u8> {
-        self.apply(owner)
+        self.apply_word(pop_word)
     }
     /// Take the newest movable ticket. Never steal after closure.
     pub fn try_steal(&self) -> Option<u8> {

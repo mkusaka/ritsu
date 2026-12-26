@@ -278,7 +278,11 @@ must separately reserve and reclaim them. BoxQueue provides that discipline
 for boxes, including reclaiming an initialized box on rejected publication.
 
 [Checked transitions](../crates/verus-memory/proofs/index.rs) share the
-Rust bodies. The [ownership proof](../crates/verus-memory/proofs/index_owner.rs)
+Rust bodies for victim selection and removal. For owner pop and publication,
+[packed arithmetic](../crates/verus-memory/proofs/packed.rs) checks the
+production operations against the reference transition on all valid words.
+It compares every resulting byte and the returned ticket or status.
+The proof allows nonzero unused bytes. The [ownership proof](../crates/verus-memory/proofs/index_owner.rs)
 erases affinity and closure to recover the six-phase slot partition.
 It checks successful claims at arbitrary positions and rejected publication.
 The negative control permits stealing a pinned first ticket and must fail.
@@ -296,8 +300,10 @@ measure one thread filling seven slots, stealing odd IDs in reverse,
 checking one failed steal and draining even IDs in order. Run
 `cargo +stable run --locked --manifest-path perf/Cargo.toml --release --bin affinity`.
 After one warmup, 12 alternating rounds of 57,344 jobs on this shared x86-64
-host with Rust 1.101.0 measured 15.31 ns/job median (14.92–16.01) for
-IndexQueue and 9.75 (9.45–17.21) for Mutex-wrapped AdmissionDeque.
+host with Rust 1.101.0 measured 10.40 ns/job median (10.09–11.49) for
+IndexQueue and 9.83 (9.48–11.65) for Mutex-wrapped AdmissionDeque.
+The [earlier array implementation](../perf/affinity_unpacked.csv) measured
+15.31 and 9.75 respectively in a separate run.
 This workload favors the uncontended lock. Keep the bounded path optional
 pending contention and runtime latency comparisons. Timing includes order
 checks and excludes construction, payload transfer and worker parking.
@@ -312,10 +318,12 @@ use the same warmup and alternating order as the single-thread comparison.
 
 | Implementation | Median ns/job | Min–max ns/job | Stolen tickets per round |
 | --- | ---: | ---: | ---: |
-| IndexQueue | 155.58 | 77.69–297.61 | 1,396–21,686 |
-| Locked AdmissionDeque | 973.87 | 607.42–1,896.19 | 6,144–21,175 |
+| IndexQueue | 128.09 | 77.57–161.29 | 8,870–22,256 |
+| Locked AdmissionDeque | 653.66 | 536.65–782.87 | 13,325–19,409 |
 
-Scheduler placement and the fraction stolen varied significantly. This
+Scheduler placement and the fraction stolen varied significantly.
+Both timings moved since the [earlier run](../perf/affinity_contended_unpacked.csv),
+so the contended results do not isolate the effect of packed arithmetic. This
 measures active contention with retries and thread joins. It gives no
 bound on individual starvation or end-to-end task latency.
 
@@ -468,3 +476,39 @@ returns a movable payload and proves every later payload is pinned.
 Other payloads stay in order. Removing the tail repair fails the unlink
 contract. These results assume successful vector growth below the
 sentinel index and serialized changes by the caller.
+
+### Inline byte tickets
+
+`tickets::Word` stores the seven-byte FIFO directly, so many words can
+share one scheduler allocation. The channel constructor wraps a single
+word in Arc for independent endpoints. The [packed transition proof](../crates/verus-memory/proofs/words.rs)
+checks send, receive and close against the original byte-array transition
+for all 256 inputs. Unlike an affinity queue, this FIFO returns the
+complete first byte from the successful pre-state. Concurrent consumers
+race on the same word and can drain after close.
+
+The [comparison](../perf/src/bin/ticket_word.rs) times 8,192 publish/drain
+batches of width one or seven with capacity seven. It validates every
+returned byte. Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin ticket_word`.
+Each row gives median nanoseconds per ticket across 12 alternating rounds
+after a warmup in each run. Construction is excluded.
+
+| Width | [Original](../perf/ticket_word_unpacked.csv) | [Packed](../perf/ticket_word.csv) | concurrent-queue in packed run |
+| --- | ---: | ---: | ---: |
+| 1 | 15.96 | 8.20 | 5.15 |
+| 7 | 15.49 | 7.63 | 6.88 |
+
+The packed word reduced single-thread costs. The preallocated comparison
+still completed sooner at both widths. Neither case measures wakeup,
+allocator overhead or contention between workers.
+
+[The inline CAS proof](../crates/verus-memory/proofs/word_cas.rs) checks
+the same commit branch as the affinity queue. It allows arbitrary valid
+interference after observation. A failed compare-exchange yields the new
+word for retry. An unchanged candidate reports rejection at the earlier
+observation. A successful update extends the current accepted or delivered
+sequence, even if the raw word has repeated since observation. The receive
+contract identifies the exact next byte from the accepted history. The
+reply functions distinguish full, temporarily empty and drained after
+close. The negative control checks for a retry after terminal drain.
+These are SC steps with the history invariant supplied at the CAS.

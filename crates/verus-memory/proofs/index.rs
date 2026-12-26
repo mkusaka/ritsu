@@ -22,6 +22,8 @@ macro_rules! checked_index {
                 ensures valid(out.0), closed(out.0) == closed($b),
                     out.1 == ($v < 128 && !closed($b) && len($b) < 7),
                     !out.1 ==> out.0 == $b,
+                    out.1 ==> out.0@ == $b@.update($b[7] as int,
+                        if $l {($v+128) as u8} else {$v}).update(7,($b[7]+1) as u8),
                     out.1 ==> contents(out.0) == contents($b).push(
                         if $l { ($v+128) as u8 } else { $v }),
             $push
@@ -30,6 +32,7 @@ macro_rules! checked_index {
                 ensures valid(out.0), closed(out.0) == closed($c),
                     out.1.is_none() == (len($c)==0),
                     out.1.is_none() ==> out.0 == $c,
+                    out.1.is_some() ==> out.0 == [$c[1],$c[2],$c[3],$c[4],$c[5],$c[6],0u8,($c[7]-1) as u8],
                     out.1.is_some() ==> contents($c) == seq![$c[0]] + contents(out.0)
                         && out.1.unwrap() < 128
                         && ($c[0] == out.1.unwrap() || $c[0] == out.1.unwrap()+128),

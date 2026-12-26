@@ -2,12 +2,17 @@ use super::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
-include!("ticket_steps.rs");
+include!("word_steps.rs");
+include!("commit.rs");
 
 macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
+    ($($i:item)*) => { $( $i)* };
 }
-ticket_steps!(rust_items);
+word_steps!(rust_items);
+include!("word_reply.rs");
+word_reply!(rust_items);
+include!("packed_steps.rs");
+packed_steps!(rust_items);
 
 pub const CAPACITY: usize = 7;
 #[derive(Debug, PartialEq, Eq)]
@@ -49,19 +54,19 @@ impl Word {
 
     // No private reservation. A failed strong CAS implies the shared state
     // changed. A successful CAS publishes the complete new FIFO in one step.
-    fn apply(&self, step: impl Fn([u8; 8]) -> [u8; 8]) -> [u8; 8] {
+    fn apply(&self, step: impl Fn(u64) -> u64) -> [u8; 8] {
         let mut current = self.0.load(Ordering::Acquire);
         loop {
             let before = current.to_le_bytes();
-            let next = u64::from_le_bytes(step(before));
-            if current == next {
-                return before;
-            }
-            match self
-                .0
-                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return before,
+            let next = step(current);
+            match index_attempt!(
+                current,
+                next,
+                before,
+                self.0
+                    .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+            ) {
+                Ok(snapshot) => return snapshot,
                 Err(actual) => current = actual,
             }
         }
@@ -69,29 +74,19 @@ impl Word {
 
     /// A rejected producer retains its ticket.
     pub fn try_send(&self, ticket: u8) -> Result<(), SendError> {
-        let before = self.apply(|b| append(b, ticket));
-        match before[7] {
-            0..=6 => Ok(()),
-            7 => Err(SendError::Full(ticket)),
-            _ => Err(SendError::Closed(ticket)),
-        }
+        send_status(self.apply(|w| send_byte(w, ticket)), ticket)
     }
 
     /// Returns true only to the caller that first closed admission.
     /// Tickets already accepted remain available to the receiver.
     pub fn close(&self) -> bool {
-        self.apply(seal)[7] < 8
+        close_status(self.apply(close_word))
     }
 
     /// Atomically take the oldest ticket. Concurrent consumers race on
     /// the complete word. Close still permits draining accepted tickets.
     pub fn try_recv(&self) -> Result<u8, RecvError> {
-        let before = self.apply(remove);
-        match before[7] {
-            0 => Err(RecvError::Empty),
-            8 => Err(RecvError::Closed),
-            _ => Ok(before[0]),
-        }
+        receive_status(self.apply(receive_byte))
     }
 }
 
