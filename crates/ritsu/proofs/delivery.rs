@@ -1,6 +1,7 @@
 // Account for retries using physical queue membership. A live key absent
 // from the waiting map owns exactly one selected retry.
 include!("composed.rs");
+include!("../src/channel/drop_retry.rs");
 include!("../src/close_channel.rs");
 include!("../src/writer_steps.rs");
 use vstd::simple_pptr::PPtr;
@@ -78,18 +79,21 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,next:u128,
         } else { final(q)@==old(q)@.remove(old(ticket).unwrap()) },
 {
     let id=ticket.unwrap();
-    let (old_waker,_)=abandon(q,ticket);
+    let (old_waker,wake)=cancel_retry!(
+        abandon(q,ticket),
+        retry_ready(sending,closed,used,limit),
+        extract(q)
+    );
     let ghost now=live.remove(id);
-    assert(live_ok(q@,now,next));
     let ghost before=live.difference(old(q)@.dom());
-    assert(now.difference(q@.dom()) =~= before.remove(id));
-    if old_waker.is_none() {
+    assert(live_ok(q@,now,next));
+    if let Some((key,_))=wake {
         assert(before.contains(id));
-        assert(q@ =~= old(q)@);
+        assert(!before.contains(key));
+        assert(now.difference(q@.dom()) =~= before.remove(id).insert(key));
+    } else {
+        assert(now.difference(q@.dom()) =~= before.remove(id));
     }
-    if closed {assert(q@.is_empty());}
-    let forward=transfer_retry(old_waker.is_some(),retry_ready(sending,closed,used,limit));
-    let wake=pick(q,next,forward,Ghost(now));
     (old_waker,wake)
 }
 

@@ -1593,3 +1593,9 @@ before and after was 30.68 and 31.12 ms for SPSC, 41.44 and 41.35 ms
 for MPSC and 53.52 and 52.63 ms for MPMC. Median process CPU stayed
 within 0.1 ms in all three. Four-core medians varied more widely and
 serve only as regression checks.
+
+[Subscription Drop](../crates/ritsu/src/channel/drop_retry.rs) uses the
+same cancellation branch as the delivery proof and Loom. Removing a
+registration returns its observer. Losing to selection can transfer one
+eligible retry under the same lock. Removing this second selection from
+the executable branch breaks the physical retry coverage postcondition.

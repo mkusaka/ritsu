@@ -9,6 +9,7 @@ include!("../../src/primitives/wait_steps.rs");
 include!("../../src/channel_steps.rs");
 include!("../../src/writer_steps.rs");
 include!("../../src/retry_steps.rs");
+include!("../../src/channel/drop_retry.rs");
 macro_rules! run {
     ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
 }
@@ -31,16 +32,20 @@ impl State {
         }
     }
     fn cancel(&mut self, writer: bool) {
-        let removed = withdraw(&mut self.pending, 0);
+        let mut ticket = Some(0);
+        let (removed, wake) = cancel_retry!(
+            abandon(&mut self.pending, &mut ticket),
+            retry_ready(writer, false, self.values.len(), 2),
+            extract(&mut self.pending)
+        );
+        assert!(ticket.is_none());
         if removed.is_none() {
             let i = self.owed.iter().position(|&v| v == 0).unwrap();
             self.owed.swap_remove(i);
         }
-        if transfer_retry(
-            removed.is_some(),
-            retry_ready(writer, false, self.values.len(), 2),
-        ) {
-            self.select();
+        if let Some((_, id)) = wake {
+            assert!(removed.is_none() && !self.owed.contains(&id));
+            self.owed.push(id);
         }
     }
 }

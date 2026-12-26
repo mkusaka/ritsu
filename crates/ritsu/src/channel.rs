@@ -34,6 +34,7 @@ include!("writer_steps.rs");
 writer_steps!(rust_items);
 include!("retry_steps.rs");
 include!("retry_cut.rs");
+include!("channel/drop_retry.rs");
 retry_steps!(rust_items);
 include!("channel/retry_role.rs");
 retry_role!(rust_items);
@@ -280,12 +281,11 @@ impl<T, const SEND: bool> Drop for Subscription<'_, T, SEND> {
             return;
         }
         let mut state = self.shared.state.lock().unwrap();
-        let (old, _) = Self::queue(&mut state).abandon(&mut self.role.ticket);
-        let forward = if transfer_retry(old.is_some(), self.ready(&state)) {
+        let (old, forward) = cancel_retry!(
+            Self::queue(&mut state).abandon(&mut self.role.ticket),
+            self.ready(&state),
             select(Self::queue(&mut state))
-        } else {
-            None
-        };
+        );
         drop(state);
         drop(old);
         if let Some(wake) = forward {

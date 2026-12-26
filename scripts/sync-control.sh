@@ -213,3 +213,13 @@ if "$verus" "$tmp/proofs/roles.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected a retry ticket routed to the opposite endpoint'
+
+cp crates/ritsu/src/channel/retry_role.rs "$tmp/src/channel/"
+sed 's/^            \$select$/            None/' crates/ritsu/src/channel/drop_retry.rs >"$tmp/src/channel/drop_retry.rs"
+if "$verus" "$tmp/proofs/delivery.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'covers(final(q)@,live.remove(old(ticket).unwrap())' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected cancellation that strands a selected channel retry'
