@@ -319,3 +319,58 @@ fn embedded_between<T>(cache:&mut Option<T>,next:T)->(old_signal:Option<T>)
     old_signal
 }
 }
+
+verus! {
+// A scan may finish early by consuming a predecessor elsewhere. With
+// earlier misses and a fixed owner snapshot it must reach this word.
+// The region counts need only overapproximate occupancy.
+pub open spec fn occupied_regions(used:Set<usize>,regions:Seq<usize>)->bool {
+    forall|x:usize| #[trigger] used.contains(x) ==>
+        x as int/56 < regions.len() && 0 < regions[x as int/56]
+}
+pub fn reach_pending(extent:usize,free:usize,capacity:usize,last:usize,
+        live:bool,draining:bool,mut cursor:usize,id:usize,regions:&Vec<usize>,
+        Ghost(used):Ghost<Set<usize>>)->(out:usize)
+    requires covers(used,extent),used.contains(id),free+used.len()==capacity,
+        cursor<extent,(live||draining)==used.contains(last),
+        occupied_regions(used,regions@),extent<=regions@.len()*8,
+    ensures out==id as int/7,out<extent,
+{
+    let count=scan_extent(extent,free,capacity);
+    assert(used.len()>0);
+    if count==1 {return 0;}
+    if count>8 {
+        if let Some((shard,_))=singleton_route(free,capacity,last,live,draining,count,cursor,Ghost(used)) {
+            assert(shard as int*7<=id<shard as int*7+7);
+            return shard;
+        }
+    }
+    let sparse=count>32 && capacity-free<count;
+    let target=locate(id).0;
+    assert(target==id as int/7);
+    let mut budget=count;
+    while budget>0
+        invariant count==extent,cursor<count,target<count,target==id as int/7,
+            used.contains(id),occupied_regions(used,regions@),extent<=regions@.len()*8,
+            distance(cursor as int,target as int,count as int)<budget<=count,
+        decreases budget,
+    {
+        let occupied=if cfg!(skip_busy_control) {0usize} else {regions[cursor/8]};
+        if sparse && occupied==0 {
+            assert forall |x:usize| #[trigger] used.contains(x) implies x as int/56!=cursor as int/8 by {
+                assert(0 < regions@[x as int/56]);
+                assert(occupied>0 || x as int/56!=cursor as int/8);
+            }
+            let next=skip_empty(cursor,count,budget,id,Ghost(used));
+            cursor=next.0;
+            budget=next.1;
+        } else {
+            if cursor==target {return cursor;}
+            cursor=visit(cursor,target,count);
+            budget-=1;
+        }
+    }
+    assert(false);
+    0
+}
+}

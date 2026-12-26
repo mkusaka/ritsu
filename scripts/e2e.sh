@@ -83,6 +83,14 @@ if "$verus" crates/ritsu/proofs/ticket_route.rs --verify-root --verify-function 
 fi
 echo 'Rejected treating a spare signal as an embedded route.'
 
+if "$verus" crates/ritsu/proofs/ticket_route.rs --verify-root --verify-function reach_pending --cfg skip_busy_control >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(occupied>0 || x as int/56!=cursor as int/8)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping a region with a pending ticket.'
+
 if "$verus" crates/ritsu/proofs/ticket_reuse.rs --verify-root --verify-function after_retirement --cfg alias_reset_control >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(owners==1)' "$tmp/log"; then
