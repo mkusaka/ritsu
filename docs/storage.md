@@ -2580,3 +2580,15 @@ control. The cycle passed 91 obligations. Four fast releases per replay
 passed in 11 native and strict Miri cases and 14 Loom cases. This client
 allows one extra active peer at a time and models retain attempts, with
 CAS retry decisions checked separately.
+
+### B204. A failed clone retry through physical retirement
+
+[Resume](../crates/verus-memory/irc11/strong_resume.rs) replays a nonempty
+sequence of failed CAS results through the production refresh decision.
+The last observation supplies the checked retain on the same typed pool.
+A successful retry yields a credit that must be retired before physical
+destruction by the sole original owner. The final view covers the first
+attempt and prior published releases. All 64 obligations and an omitted
+debit mutation passed. The input still supplies the failed iRC11 events
+with their actual observed values. The pinned executable wrapper passes
+the expected operand to the failure relation.

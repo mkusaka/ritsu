@@ -1,7 +1,8 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
     framing::{
-        accumulate, boundary, consistent, is_text, line_byte, scan_line, Boundary, LineStep,
+        boundary, consistent, head_line, head_part, is_text, line_byte, number, Boundary, HeadPart,
+        LineStep,
     },
     headers::{is_token, trim},
     message::{split_absolute, valid_target},
@@ -237,34 +238,38 @@ impl<T> Head<T> {
     ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
         let mut used = 0;
         while used < input.len() {
-            if self.total >= self.limits.head_bytes {
-                return Err(ParseError::HeadTooLarge);
-            }
             let (limit, error) = match self.start {
                 None => (self.limits.start_line, ParseError::StartLineTooLong),
                 Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
             };
-            let rest = &input[used..];
-            let len = rest.len().min(self.limits.head_bytes - self.total);
-            let (n, step) = scan_line(&mut self.line.bytes, &mut self.line.cr, &rest[..len], limit);
-            self.total += n;
+            let (n, step) = head_line(
+                &mut self.line.bytes,
+                &mut self.line.cr,
+                &input[used..],
+                limit,
+                &mut self.total,
+                self.limits.head_bytes,
+            )
+            .ok_or(ParseError::HeadTooLarge)?;
             used += n;
             if !Line::interpret(step, error)? {
                 continue;
             }
             let line = &self.line.bytes;
-            if self.start.is_none() {
-                // Two consumed bytes identify the very first line.
-                let skipped = line.is_empty() && self.skip_blank && self.total == 2;
-                if !skipped {
-                    self.start = Some(start(line)?);
+            match head_part(
+                self.start.is_some(),
+                line.is_empty(),
+                self.skip_blank,
+                self.total,
+            ) {
+                HeadPart::LeadingBlank => (),
+                HeadPart::Start => self.start = Some(start(line)?),
+                HeadPart::Field => push_header(&mut self.headers, line, self.limits.headers)?,
+                HeadPart::End => {
+                    self.total = 0;
+                    let headers = std::mem::take(&mut self.headers);
+                    return Ok((used, self.start.take().map(|start| (start, headers))));
                 }
-            } else if !line.is_empty() {
-                push_header(&mut self.headers, line, self.limits.headers)?;
-            } else {
-                self.total = 0;
-                let headers = std::mem::take(&mut self.headers);
-                return Ok((used, self.start.take().map(|start| (start, headers))));
             }
             self.line.bytes.clear();
         }
@@ -482,21 +487,11 @@ fn content_length(headers: &Headers) -> Result<Option<u64>, ParseError> {
         .get_all("content-length")
         .flat_map(|value| value.split(|&b| b == b','))
     {
-        let value = decimal(trim(value)).ok_or(ParseError::InvalidContentLength)?;
+        let value = number(trim(value), 10).ok_or(ParseError::InvalidContentLength)?;
         if !consistent(length, value) {
             return Err(ParseError::ConflictingContentLength);
         }
         length = Some(value);
     }
     Ok(length)
-}
-
-fn decimal(digits: &[u8]) -> Option<u64> {
-    if digits.is_empty() {
-        return None;
-    }
-    digits.iter().try_fold(0u64, |total, byte| {
-        let digit = byte.is_ascii_digit().then(|| u64::from(byte - b'0'))?;
-        accumulate(total, 10, digit)
-    })
 }

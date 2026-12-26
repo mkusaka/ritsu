@@ -56,3 +56,52 @@ Rust instruction implements an action or give a liveness guarantee.
 
 The second invocation must reject a transfer that leaves the source
 in the job record. It fails when checking queue and owner agreement.
+
+## Atomic lanes verification decision
+
+The single-lane partition and checked CAS clients support a separate
+inductive proof at atomic cuts. Each lane is identified by worker and
+lane number. Unconfigured tail positions are permanently reserved.
+A speculative destination consumes capacity without owning a job.
+An occupied physical cell has one logical job. After extraction the
+empty cell can still carry a live lease while an owner polls the job.
+Transfer swaps the lease before releasing the displaced source bit.
+Returning any bit requires absence of a job on that seat. Identity
+freshness is global even when positions are reused.
+
+This layer can prove disjoint ownership and capacity exclusion across
+lanes, conditional on successful physical operations matching their
+recorded cuts. It cannot identify a Rust Arc with a logical identity or
+guarantee shutdown progress for a stuck poll.
+
+[The atomic fleet proof](../crates/ritsu/proofs/atomic_fleet.rs) uses a
+map keyed by worker and lane with a separate job map keyed by physical
+seat. Each issued identity occurs at most once. Fresh staging requires
+a new identity. An unconfigured tail position never has a job. Polling
+and suspended jobs keep their credit while no longer occupying the
+transfer cell. Abort precludes another Begin, including after Pending.
+Closing a row cannot reopen it.
+
+The proof lifts reservation CAS, packed publication and claim CAS, both
+steal directions, close CAS and release fetch-or to this invariant.
+Failed attempts leave the corresponding word alone. The real
+`transfer_credit` swaps two leases. The source remains unavailable until
+its bit is returned. A separate inline exit client uses the production
+poll and cleanup selectors, typed body permission, returned mask bit
+and result publication under the same ownership map. Returning Pending
+preserves the physical mask. Rejected publication cannot authorize a poll.
+
+The finite-prefix theorem permits any ordering of these logical cuts.
+For ownership safety it overapproximates which claimed job the scheduler
+may choose. Matching a specific thief to its claim, thread delivery and
+complete implementation refinement are additional obligations. In
+particular, the SC atomic clients and separate iRC11 histories are
+distinct checks. This is not a complete weak-memory execution proof.
+
+```sh
+.tools/verus-x86-linux/verus crates/ritsu/proofs/atomic_fleet.rs
+.tools/verus-x86-linux/verus crates/ritsu/proofs/atomic_fleet.rs --cfg duplicate_lease_control --verify-root --verify-function installation
+```
+
+The control keeps both jobs after a transfer. The uniqueness assertion
+must fail.

@@ -134,11 +134,12 @@ storage and ring recovery. Group L owns the API changes above, including
 join errors and admission. Small edits to the native registration paths
 are for the registry proofs only.
 
-Notes for the registry proofs from the coverage review. Epoll keeps no
-descriptor set, so duplicate rejection there rests on EEXIST. After a
-terminal failure kqueue clears its live map but keeps descriptor numbers
-until each owner drops. Passing the live map and descriptor set to the
-filter deletion hook lets its precondition state the removal order.
+The cloud group has also connected the kqueue deletion callback to
+the registry proof. The HTTP framing proof now shares the header
+scanner, chunk counts and payload boundaries. Follow-up cloud changes
+target the encoder and iRC11 proofs of the actual rescan and return
+operations. Preserve these when integrating the corresponding Group L
+proofs. The Linux parked-worker experiment stays in the test harness.
 
 | Group L scope | Paths |
 | --- | --- |

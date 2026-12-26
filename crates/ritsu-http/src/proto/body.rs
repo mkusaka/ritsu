@@ -1,7 +1,9 @@
 //! Incremental body decoding.
 use super::{
     encode::is_forbidden_trailer,
-    framing::{accumulate, body_window, extension_total, is_text},
+    framing::{
+        chunk_data, chunk_delimiter, chunk_start, extension_total, is_text, number, take, Chunk,
+    },
     headers::is_token,
     parse::{push_header, Line},
     Framing, Headers, Limits, ParseError,
@@ -16,16 +18,6 @@ pub enum BodyEvent<'a> {
     Data(&'a [u8]),
     /// The body is complete. Unconsumed input belongs to the next message.
     End,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chunk {
-    Size,
-    Data(u64),
-    /// Expecting CRLF after data. True once CR has been seen.
-    DataEnd(bool),
-    Trailers,
-    Done,
 }
 
 /// Decoder for the chunked transfer coding. The first error is permanent.
@@ -77,11 +69,9 @@ impl ChunkedDecoder {
             let Some(&byte) = rest.first() else {
                 return Ok((used, BodyEvent::NeedInput));
             };
-            if let Chunk::Data(left) = &mut self.state {
-                let data = take(rest, left, max);
-                if *left == 0 {
-                    self.state = Chunk::DataEnd(false);
-                }
+            if let Chunk::Data(left) = self.state {
+                let (data, next) = chunk_data(rest, left, max);
+                self.state = next;
                 return Ok((used + data.len(), BodyEvent::Data(data)));
             }
             used += 1;
@@ -116,18 +106,11 @@ impl ChunkedDecoder {
                     )
                     .ok_or(error)?;
                     self.line.bytes.clear();
-                    self.state = match size {
-                        0 => Chunk::Trailers,
-                        size => Chunk::Data(size),
-                    };
+                    self.state = chunk_start(size);
                 }
             }
             Chunk::DataEnd(seen) => {
-                self.state = match (seen, byte) {
-                    (false, b'\r') => Chunk::DataEnd(true),
-                    (true, b'\n') => Chunk::Size,
-                    _ => return Err(ParseError::InvalidChunkEnd),
-                }
+                self.state = chunk_delimiter(seen, byte).ok_or(ParseError::InvalidChunkEnd)?;
             }
             Chunk::Trailers => {
                 if self.trailer_bytes >= self.limits.trailer_bytes {
@@ -155,10 +138,6 @@ impl ChunkedDecoder {
     }
 }
 
-fn take<'a>(input: &'a [u8], left: &mut u64, max: usize) -> &'a [u8] {
-    &input[..body_window(input.len(), left, max)]
-}
-
 /// Return the size and the length of the extension part.
 fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
     let end = line.iter().position(|b| !b.is_ascii_hexdigit());
@@ -166,11 +145,7 @@ fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
     if digits.is_empty() || !matches!(extension, [] | [b';', ..]) {
         return Err(ParseError::InvalidChunkSize);
     }
-    let size = digits.iter().try_fold(0u64, |size, &b| {
-        let digit = char::from(b).to_digit(16)?;
-        accumulate(size, 16, u64::from(digit))
-    });
-    let size = size.ok_or(ParseError::InvalidChunkSize)?;
+    let size = number(digits, 16).ok_or(ParseError::InvalidChunkSize)?;
     if !valid_extensions(extension) {
         return Err(ParseError::InvalidChunkExtension);
     }

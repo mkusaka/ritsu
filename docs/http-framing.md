@@ -6,8 +6,8 @@ The current Verus toolchain can check the byte decision used by the line
 reader, equivalence across arbitrary input splits for that decision sequence,
 bounded body consumption, checked numeric accumulation and the decision
 between a declared length and transfer coding. These are pure transitions.
-The proof will use the code executed by the protocol implementation. The
-encoder can share a byte classifier with validated header values.
+The proof uses code executed by the protocol implementation. The encoder
+shares the byte classifier used for validated header values.
 
 The parser also uses UTF-8 conversion, header iteration, tokenization,
 mutable collection management and formatting from the standard library.
@@ -25,14 +25,21 @@ and bounded body consumer call these functions directly.
 
 * Line input split at any index gives the same bytes, pending CR, consumed
   count and completion or error. An arbitrary suffix after a clean line
-  and its CRLF is untouched. The proof checks the production scan loop over a real
-  slice and the mutable Vec containing the partial line.
+  and its CRLF is untouched. The proof checks the production scan loop
+  over a real slice and the mutable Vec containing the partial line.
+  The total head budget limits that scan. A blank line after the start
+  terminates the head, including when its CR arrived separately. The
+  witness checks the exact one- or two-byte suffix consumption.
 * A body read consumes the minimum of available bytes, remaining length
   and requested maximum. Splitting the input and carrying the unused
   quota forward conserves the total. The bound applies to fixed bodies
-  and each data chunk individually.
-* Decimal and hexadecimal accumulation returns the exact mathematical
-  result or rejects overflow. Cumulative extension sizes reject overflow
+  and each data chunk individually. The checked data step returns a slice
+  of the original input. At the end of a nonempty chunk the next two
+  bytes must be CR then LF. A witness splits the payload and proves that
+  the two slices reconstruct it and that the following chunk is untouched.
+* The complete decimal and hexadecimal digit loop refines an unbounded
+  integer interpretation. Empty fields, malformed digits and values
+  larger than u64::MAX are rejected. Cumulative extension sizes reject overflow
   and limit violations, including when the configured limit is usize::MAX.
 * Once the headers have been identified, a conflicting repeated length
   is inconsistent. A transfer coding and any explicit length are ambiguous.
@@ -46,7 +53,10 @@ corpus at each split. Encoded fixed and chunked responses are decoded at
 every split with quotas of 1, 3 and usize::MAX. The payload includes an
 apparent ending and the exact next response must remain unread. The test
 suite also exercises malformed values, permanent errors and refusal to
-modify preexisting output on rejection.
+modify preexisting output on rejection. The [controls](../scripts/sync-control.sh)
+require the verifier to reject mutations of the byte step, body debit,
+framing conflict, extension budget, scan result, numeric fold, final
+blank line and chunk delimiter for their expected postconditions.
 
 Run the checks from the workspace root.
 

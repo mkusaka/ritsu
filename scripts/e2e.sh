@@ -144,3 +144,12 @@ if "$verus" --cfg forget_thief_control --verify-only-module execution \
     exit 1
 fi
 echo 'Rejected transfer without the new worker ownership relation.'
+
+if "$verus" --cfg duplicate_lease_control --verify-root \
+   --verify-function installation crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'unique(q,a,b)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected retaining the source job after swapping its lease.'

@@ -1707,3 +1707,21 @@ cross-platform checks are separate gates.
 - Before the parallel TLS and process update, passed 577 stable, 514 Ohm, 49 memory Loom and 162 runtime Loom tests,
   Clippy, rustdoc, temporal and synchronization controls. The refreshed
   coverage inventory checks 176 shared bodies and 372 proof roots.
+
+### Descriptor retirement, worker service and protocol boundaries
+
+- Verus checked 21 registry results. The actual macOS rollback and drop
+  paths invoke the same deletion hook. Mutating either side of that call
+  failed its precondition. Successful kernel deletion remains an assumption.
+- A self-waking single root starved a subscribed socket in the Linux
+  experiment. A nonblocking dispatch after 32 polls fixes the reproducer.
+  The four-mode sampler checks all 48 observations and rejects a missing
+  or mislabeled row. This remains outside the default driver.
+- The HTTP scanner and payload checks passed 41 Verus results and eight
+  mutations. Strong resume passed 64 iRC11 results. The worker induction
+  passed 131 Verus results and rejected duplicate leases. See
+  [the induction notes](worker-induction.md) for assumed physical cuts.
+- The integrated suite passed 637 stable, 552 Ohm, 49 memory Loom and
+  162 runtime Loom tests and rustdoc. After the starvation correction
+  Clippy and all three parked tests passed on the targeted rerun
+  (Clippy on stable, tests on stable and Ohm).

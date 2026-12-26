@@ -8,7 +8,9 @@ macro_rules! checked_registry {
      fn detach<W>($b:ident:$ty2:ty,$j:ident:u64) $remove:block
      fn lookup<W>($c:ident:$ty3:ty,$h:ident:u64)->Option<&W> $get:block
      #[cfg(target_os="macos")] fn reserve_fd($d:ident:$ty4:ty,$f:ident:i32)->bool $take:block
-     #[cfg(target_os="macos")] fn release_fd($e:ident:$ty5:ty,$g:ident:i32) $give:block) => {
+     #[cfg(target_os="macos")] fn release_fd($e:ident:$ty5:ty,$g:ident:i32) $give:block
+     #[cfg(target_os="macos")] fn retire_filter<W>($m:ident:$mty:ty,$s:ident:$sty:ty,
+        $t:ident:u64,$r:ident:i32,$del:ident:$fnty:ty) $retire:block) => {
         verus! {
             broadcast use vstd::std_specs::hash::group_hash_axioms;
             fn publish<W>($a:$ty,$k:u64,$v:W)
@@ -34,6 +36,18 @@ macro_rules! checked_registry {
                 requires hash_set_wf(old($e)),
                 ensures hash_set_wf(final($e)), final($e)@==old($e)@.remove($g),
             $give
+            fn retire_filter<W,F:Fn(&HashMap<u64,W>,&HashSet<i32>,u64,i32)>(
+                $m:$mty,$s:$sty,$t:u64,$r:i32,$del:F)
+                requires hash_map_wf(old($m)),hash_set_wf(old($s)),old($s)@.contains($r),
+                    forall|map:&HashMap<u64,W>,set:&HashSet<i32>|
+                        !map@.contains_key($t) && set@.contains($r) ==>
+                            #[trigger] $del.requires((map,set,$t,$r)),
+                ensures hash_map_wf(final($m)),hash_set_wf(final($s)),
+                    final($m)@==old($m)@.remove($t), final($s)@==old($s)@.remove($r),
+                    exists|map:&HashMap<u64,W>,set:&HashSet<i32>|
+                        !map@.contains_key($t) && set@.contains($r) &&
+                            #[trigger] $del.ensures((map,set,$t,$r),()),
+            $retire
         }
     }
 }
@@ -70,7 +84,12 @@ fn install(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,raw:i3
     }
     *high=key;
     if !success {
-        if !cfg!(leave_reserved_control) {release_fd(fds,raw);}
+        if !cfg!(leave_reserved_control) {
+            retire_filter(live,fds,key,raw,|m:&HashMap<u64,i32>,s:&HashSet<i32>,id:u64,fd:i32|
+                requires !m@.contains_key(id),s@.contains(fd),
+                { });
+        }
+        assert(live@ =~= old(live)@);
         assert(fds@ =~= old(fds)@);
         return None;
     }
@@ -91,11 +110,9 @@ fn replace(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,key:u6
         !final(live)@.contains_key(key),final(live)@.contains_key(*final(high)),
         final(live)@[*final(high)]==raw,
 {
-    detach(live,key);
-    let absent=lookup(live,key); assert(absent.is_none());
-    // The descriptor is still reserved at the deletion boundary.
-    assert(fds@.contains(raw));
-    release_fd(fds,raw);
+    retire_filter(live,fds,key,raw,|m:&HashMap<u64,i32>,s:&HashSet<i32>,id:u64,fd:i32|
+        requires !m@.contains_key(id),s@.contains(fd),
+        { });
     assert forall|k:u64| #[trigger] live@.contains_key(k) implies 0<k<=*high && fds@.contains(live@[k]) by {
         assert(old(live)@[k]!=old(live)@[key]);
     }

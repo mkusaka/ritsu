@@ -307,3 +307,9 @@ http_control extension_total 's/total <= limit/total < limit/' \
     'out.is_some()==($old+$inc<=$max)'
 http_control scan_line 's/(i, step)/(0, step)/' \
     '(0, step)'
+http_control accumulate 's/total.checked_mul(radix)/total.checked_add(radix)/' \
+    'out.is_some()==($total*$base+$digit<=u64::MAX)'
+http_control head_part 's/if empty { HeadPart::End }/if empty { HeadPart::Field }/' \
+    '(out==HeadPart::End)==($started && $empty)'
+http_control chunk_delimiter 's/Some(Chunk::DataEnd(true))/Some(Chunk::Size)/' \
+    'else if !$first && $delim==13'

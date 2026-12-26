@@ -2304,3 +2304,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a fast release inside the locked interval must retire its anchor.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_resume.rs
+    sed -i 's/if let Some(extra)=fresh {/if let Some(extra)=fresh { if false {/;s/^    assert(live.n==1);/    } assert(live.n==1);/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function finish_retry >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(live.n==1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the credit obtained after a lost retain must retire.'
+fi

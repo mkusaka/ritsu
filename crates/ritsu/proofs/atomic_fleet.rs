@@ -1,0 +1,546 @@
+// Extend the real packed FIFO and mask partition to an arbitrary
+// collection of lanes across distinct workers.
+#![allow(dead_code)]
+include!("../../verus-memory/proofs/index_atomic.rs");
+include!("../src/runtime/reply/transfer_steps.rs");
+macro_rules! checked_credit {
+    (fn transfer_credit<C>($x:ident:&mut C,mut $y:ident:C)->C $body:block)=>{
+        verus! {
+        fn transfer_credit<C>($x:&mut C,mut $y:C)->(out:C)
+            ensures *final($x)==$y,out==*old($x),
+        $body
+        }
+    }
+}
+transfer_steps!(checked_credit);
+
+verus! {
+#[derive(Clone,Copy)]
+struct Row { worker:usize, lane:usize }
+#[derive(Clone,Copy)]
+struct Seat { row:Row, index:u8 }
+struct Lane {
+    capacity:u8,
+    free:u8,
+    word:[u8;8],
+    phase:Map<u8,Phase>,
+}
+enum Mode { Staged, Installed, Polling, Discard }
+struct Job {
+    serial:nat,
+    mode:Mode,
+    aborted:bool,
+}
+
+struct Pool {
+    rows:Map<Row,Lane>,
+    jobs:Map<Seat,Job>,
+    issued:Set<nat>,
+}
+
+spec fn good(l:Lane)->bool {
+    &&& 0<l.capacity<=7
+    &&& live_word(l.free,l.word,l.phase)
+    &&& forall|k:u8| l.capacity<=k<7 ==> #[trigger] l.phase[k]==Phase::Reserved
+}
+spec fn configured(p:Pool,s:Seat)->bool {
+    p.rows.contains_key(s.row) && s.index<p.rows[s.row].capacity
+}
+spec fn phase(p:Pool,s:Seat)->Phase {
+    p.rows[s.row].phase[s.index]
+}
+spec fn linked_job(p:Pool,s:Seat)->bool {
+    &&& p.jobs.contains_key(s) ==> (
+        configured(p,s) && p.issued.contains(p.jobs[s].serial)
+        && if p.jobs[s].mode==Mode::Staged {resident(phase(p,s))}
+           else {phase(p,s)==Phase::Returned})
+    &&& configured(p,s) && resident(phase(p,s)) ==> p.jobs.contains_key(s)
+}
+spec fn unique(p:Pool,s:Seat,t:Seat)->bool {
+    p.jobs.contains_key(s) && p.jobs.contains_key(t)
+        && p.jobs[s].serial==p.jobs[t].serial ==> s==t
+}
+spec fn consistent(p:Pool)->bool {
+    &&& forall|r:Row| #[trigger] p.rows.contains_key(r) ==> good(p.rows[r])
+    &&& forall|s:Seat| #[trigger] linked_job(p,s)
+    &&& forall|s:Seat,t:Seat| #[trigger] unique(p,s,t)
+}
+
+proof fn initial_lanes(rows:Map<Row,Lane>)
+    requires forall|r:Row| #[trigger] rows.contains_key(r) ==> good(rows[r]),
+        forall|s:Seat|rows.contains_key(s.row) && s.index<rows[s.row].capacity ==>
+            #[trigger] phase(Pool{rows,jobs:Map::empty(),issued:Set::empty()},s)==Phase::Free,
+    ensures consistent(Pool{rows,jobs:Map::empty(),issued:Set::empty()}),
+{
+    let p=Pool{rows,jobs:Map::empty(),issued:Set::empty()};
+    assert forall|s:Seat| #[trigger] linked_job(p,s) by {
+        if configured(p,s) {assert(phase(p,s)==Phase::Free);}
+    }
+}
+
+// At a mask or FIFO cut only one position changes phase. Unchanged
+// entries keep their exact identity, even when another lane reuses a bit.
+spec fn cut(p:Pool,s:Seat,l:Lane)->Pool {Pool{rows:p.rows.insert(s.row,l),..p}}
+spec fn alteration(p:Pool,s:Seat,l:Lane)->bool {
+    &&& configured(p,s)
+    &&& l.capacity==p.rows[s.row].capacity && good(l)
+    &&& forall|k:u8| k<7 && k!=s.index ==> #[trigger] l.phase[k]==p.rows[s.row].phase[k]
+}
+spec fn jump(a:Phase,b:Phase)->bool {
+    ||| a==Phase::Free && b==Phase::Reserved
+    ||| a==Phase::Reserved && b==Phase::Returned
+    ||| a==Phase::Initialized && b==Phase::Published
+    ||| a==Phase::Published && b==Phase::Claimed
+    ||| a==Phase::Returned && b==Phase::Free
+}
+proof fn linear(p:Pool,s:Seat,l:Lane)
+    requires consistent(p),alteration(p,s,l),
+        jump(phase(p,s),l.phase[s.index]),
+        phase(p,s)==Phase::Returned ==> !p.jobs.contains_key(s),
+    ensures consistent(cut(p,s,l)),
+        l.phase[s.index]==Phase::Free ==> !p.jobs.contains_key(s),
+{
+    let q=cut(p,s,l);
+    assert forall|a:Seat| #[trigger] linked_job(q,a) by {
+        assert(linked_job(p,a));
+        if a!=s && configured(p,a) {assert(phase(p,a)==phase(q,a));}
+    }
+    assert forall|a:Seat,b:Seat| #[trigger] unique(q,a,b) by {assert(unique(p,a,b));}
+}
+
+spec fn mark(p:Pool,s:Seat,next:Phase)->Lane {
+    let l=p.rows[s.row];
+    Lane{phase:l.phase.insert(s.index,next),..l}
+}
+proof fn relabel(p:Pool,s:Seat,next:Phase)
+    requires consistent(p),configured(p,s),
+        phase(p,s)!=Phase::Published,phase(p,s)!=Phase::Free,
+        next!=Phase::Published,next!=Phase::Free,
+    ensures alteration(p,s,mark(p,s,next)),
+{
+    let l=p.rows[s.row];
+    preserve(l.free,plain(l.word),l.phase,l.free,plain(l.word),s.index,next);
+}
+
+spec fn stage(p:Pool,s:Seat,name:nat)->Pool {
+    Pool{rows:p.rows.insert(s.row,mark(p,s,Phase::Initialized)),
+        jobs:p.jobs.insert(s,Job{serial:name,mode:Mode::Staged,aborted:false}),
+        issued:p.issued.insert(name)}
+}
+proof fn staging(p:Pool,s:Seat,name:nat)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Reserved,!p.issued.contains(name),
+    ensures consistent(stage(p,s,name)),!p.jobs.contains_key(s),
+{
+    relabel(p,s,Phase::Initialized);
+    assert(linked_job(p,s));
+    let q=stage(p,s,name);
+    assert forall|a:Seat| #[trigger] linked_job(q,a) by {
+        assert(linked_job(p,a));
+        if a!=s && configured(p,a) {assert(phase(p,a)==phase(q,a));}
+    }
+    assert forall|a:Seat,b:Seat| #[trigger] unique(q,a,b) by {
+        assert(linked_job(p,a));assert(linked_job(p,b));assert(unique(p,a,b));
+    }
+}
+
+spec fn can_install(p:Pool,s:Seat,t:Seat,rejected:bool)->bool {
+    &&& configured(p,s) && configured(p,t)
+    &&& if rejected {phase(p,s)==Phase::Initialized && closed(p.rows[s.row].word) && s==t}
+        else {phase(p,s)==Phase::Claimed}
+    &&& s==t || (s.row.worker!=t.row.worker && phase(p,t)==Phase::Reserved)
+}
+
+spec fn install(p:Pool,s:Seat,t:Seat,rejected:bool)->Pool {
+    let rows=p.rows.insert(s.row,mark(p,s,Phase::Returned));
+    let jobs=if cfg!(duplicate_lease_control) {p.jobs} else {p.jobs.remove(s)};
+    let job=Job{mode:if rejected {Mode::Discard} else {Mode::Installed},..p.jobs[s]};
+    Pool{rows:if s==t {rows} else {rows.insert(t.row,mark(p,t,Phase::Returned))},
+        jobs:jobs.insert(t,job),..p}
+}
+proof fn installation(p:Pool,s:Seat,t:Seat,rejected:bool)
+    requires consistent(p),can_install(p,s,t,rejected),
+    ensures ({
+        let q=install(p,s,t,rejected);
+        &&& consistent(q) && q.jobs.contains_key(t)
+        &&& q.jobs[t].serial==p.jobs[s].serial && q.jobs[t].aborted==p.jobs[s].aborted
+        &&& s!=t ==> !q.jobs.contains_key(s) && !p.jobs.contains_key(t)
+        &&& phase(q,s)==Phase::Returned && phase(q,t)==Phase::Returned
+    }),
+{
+    assert(linked_job(p,s));assert(linked_job(p,t));
+    relabel(p,s,Phase::Returned);
+    if s!=t {relabel(p,t,Phase::Returned);}
+    let q=install(p,s,t,rejected);
+    assert forall|a:Seat| #[trigger] linked_job(q,a) by {
+        assert(linked_job(p,a));
+        if a!=s && a!=t && configured(p,a) {assert(phase(p,a)==phase(q,a));}
+    }
+    assert forall|a:Seat,b:Seat| #[trigger] unique(q,a,b) by {
+        assert(unique(p,a,b));assert(unique(p,s,b));assert(unique(p,a,s));
+    }
+}
+}
+
+verus! {
+enum Operation { Abort, Begin, Suspend, Destroy }
+spec fn runnable(p:Pool,s:Seat,name:nat,a:Operation)->bool {
+    let j=p.jobs[s];
+    &&& p.jobs.contains_key(s) && j.serial==name
+    &&& match a {
+        Operation::Abort=>true,
+        Operation::Begin=>j.mode==Mode::Installed && !j.aborted,
+        Operation::Suspend=>j.mode==Mode::Polling,
+        Operation::Destroy=>phase(p,s)==Phase::Returned,
+    }
+}
+spec fn lifecycle(p:Pool,s:Seat,a:Operation)->Pool {
+    let j=p.jobs[s];
+    Pool{jobs:match a {
+        Operation::Abort=>p.jobs.insert(s,Job{aborted:true,..j}),
+        Operation::Begin=>p.jobs.insert(s,Job{mode:Mode::Polling,..j}),
+        Operation::Suspend=>p.jobs.insert(s,Job{mode:Mode::Installed,..j}),
+        Operation::Destroy=>p.jobs.remove(s),
+    },..p}
+}
+proof fn owner_operation(p:Pool,s:Seat,name:nat,a:Operation)
+    requires consistent(p),runnable(p,s,name,a),
+    ensures ({
+        let q=lifecycle(p,s,a);
+        &&& consistent(q)
+        &&& q.issued.contains(name)
+        &&& a==Operation::Destroy ==> !q.jobs.contains_key(s)
+            && forall|k:Seat| #[trigger] q.jobs.contains_key(k) ==> q.jobs[k].serial!=name
+        &&& a!=Operation::Destroy ==> q.jobs.contains_key(s) && q.jobs[s].serial==name
+        &&& a==Operation::Abort || a==Operation::Begin ==> !runnable(q,s,name,Operation::Begin)
+        &&& a==Operation::Suspend && p.jobs[s].aborted ==> !runnable(q,s,name,Operation::Begin)
+    }),
+{
+    assert(linked_job(p,s));
+    let q=lifecycle(p,s,a);
+    assert forall|k:Seat| #[trigger] linked_job(q,k) by {assert(linked_job(p,k));}
+    assert forall|x:Seat,y:Seat| #[trigger] unique(q,x,y) by {assert(unique(p,x,y));}
+    if a==Operation::Destroy {
+        assert forall|k:Seat| #[trigger] q.jobs.contains_key(k) implies q.jobs[k].serial!=name by {
+            assert(unique(p,k,s));
+        }
+    }
+}
+
+// Actual production swap consumes the incoming seat and returns the old
+// lease. Neither physical bit is free yet.
+fn change_owner(current:&mut Seat,destination:Seat,Ghost(p):Ghost<Pool>)->(out:Seat)
+    requires consistent(p),can_install(p,*old(current),destination,false),
+        old(current).row.worker!=destination.row.worker,
+    ensures out==*old(current),*final(current)==destination,
+        ({
+            let q=install(p,out,destination,false);
+            &&& consistent(q) && !q.jobs.contains_key(out)
+            &&& q.jobs[*final(current)].serial==p.jobs[out].serial
+            &&& phase(q,out)==Phase::Returned
+            &&& !free_bit(q.rows[out.row].free,out.index)
+            &&& !free_bit(q.rows[destination.row].free,destination.index)
+        }),
+{
+    proof {installation(p,*current,destination,false);}
+    transfer_credit(current,destination)
+}
+
+spec fn updated(l:Lane,k:u8,after:Phase,bits:u8,word:[u8;8])->Lane {
+    Lane{free:bits,word,phase:l.phase.insert(k,after),..l}
+}
+proof fn changed_lane(p:Pool,s:Seat,after:Phase,bits:u8,word:[u8;8])
+    requires consistent(p),configured(p,s),jump(phase(p,s),after),
+        phase(p,s)==Phase::Returned ==> !p.jobs.contains_key(s),
+        live_word(bits,word,p.rows[s.row].phase.insert(s.index,after)),
+    ensures consistent(cut(p,s,updated(p.rows[s.row],s.index,after,bits,word))),
+{
+    let l=updated(p.rows[s.row],s.index,after,bits,word);
+    assert forall|k:u8| l.capacity<=k<7 implies #[trigger] l.phase[k]==Phase::Reserved by {
+        assert(k!=s.index);
+    }
+    linear(p,s,l);
+}
+
+fn reserve_lane(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,seen:u8,
+        Ghost(p):Ghost<Pool>,row:Row)->(out:Result<Option<u8>,u8>)
+    requires consistent(p),p.rows.contains_key(row),seen<128,
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[row].free,
+    ensures final(bits).id()==mask.id(),
+        match out {
+            Ok(Some(k))=>{
+                let s=Seat{row,index:k};
+                let l=updated(p.rows[row],k,Phase::Reserved,final(bits).value(),p.rows[row].word);
+                &&& configured(p,s) && phase(p,s)==Phase::Free && !p.jobs.contains_key(s)
+                &&& consistent(cut(p,s,l))
+            },
+            _=>final(bits).value()==old(bits).value(),
+        },
+{
+    let ghost l=p.rows[row];
+    let result=reserve_attempt(mask,Tracked(bits),seen,Ghost(l.word),Ghost(l.phase));
+    proof {
+        if let Ok(Some(k))=result {
+            let s=Seat{row,index:k};
+            assert(configured(p,s));
+            assert(linked_job(p,s));
+            changed_lane(p,s,Phase::Reserved,bits.value(),l.word);
+        }
+    }
+    result
+}
+
+fn return_lane(mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,s:Seat,
+        Ghost(p):Ghost<Pool>)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Returned,!p.jobs.contains_key(s),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[s.row].free,
+    ensures final(bits).id()==mask.id(),free_bit(final(bits).value(),s.index),
+        consistent(cut(p,s,updated(p.rows[s.row],s.index,Phase::Free,
+            final(bits).value(),p.rows[s.row].word))),
+{
+    let ghost l=p.rows[s.row];
+    release_slot(mask,Tracked(bits),s.index,Ghost(l.word),Ghost(l.phase));
+    proof {
+        assert(l.phase.insert(s.index,Phase::Free)[s.index]==Phase::Free);
+        changed_lane(p,s,Phase::Free,bits.value(),l.word);
+    }
+}
+}
+
+verus! {
+spec fn changed_word(p:Pool,s:Seat,next:Phase,word:[u8;8])->Pool {
+    cut(p,s,updated(p.rows[s.row],s.index,next,p.rows[s.row].free,word))
+}
+
+fn publish_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        s:Seat,seen:[u8;8],local:bool,Ghost(p):Ghost<Pool>,Ghost(before):Ghost<Lane>)
+    ->(out:Result<bool,u64>)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Initialized,
+        good(before),before.word==seen,before.phase[s.index]==Phase::Initialized,
+        closed(seen) ==> closed(p.rows[s.row].word),
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[s.row].word),
+    ensures final(word).id()==queue.id(),
+        match out {
+            Ok(true)=>exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+                && consistent(changed_word(p,s,Phase::Published,w))
+                && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
+            Ok(false)=>final(word).value()==old(word).value()
+                && can_install(p,s,s,true) && consistent(install(p,s,s,true))
+                && !runnable(install(p,s,s,true),s,p.jobs[s].serial,Operation::Begin),
+            Err(_)=>final(word).value()==old(word).value(),
+        },
+{
+    let ghost l=p.rows[s.row];
+    let result=publish_attempt(queue,Tracked(word),seen,s.index,local,
+        Ghost((before.free,before.phase)),Ghost(l.word),Ghost(l.free),Ghost(l.phase));
+    proof {
+        if result==Ok::<bool,u64>(true) {
+            let w=choose|w:[u8;8]| #[trigger] encoded(w)==word.value()
+                && live_word(l.free,w,l.phase.insert(s.index,Phase::Published))
+                && !closed(w) && (local || !blocked(w))
+                && contents(w)==contents(l.word).push(if local {(s.index+128) as u8} else {s.index})
+                && len(w)==len(l.word)+1;
+            changed_lane(p,s,Phase::Published,l.free,w);
+        } else if result==Ok::<bool,u64>(false) {
+            installation(p,s,s,true);
+        }
+    }
+    result
+}
+
+fn claim_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        row:Row,seen:[u8;8],steal:bool,priority:bool,Ghost(p):Ghost<Pool>)
+    ->(out:Result<Option<u8>,u64>)
+    requires consistent(p),p.rows.contains_key(row),valid(seen),priority ==> steal,
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[row].word),
+    ensures final(word).id()==queue.id(),
+        match out {
+            Ok(Some(k))=>{
+                let s=Seat{row,index:k};
+                &&& configured(p,s) && p.jobs.contains_key(s)
+                &&& phase(p,s)==Phase::Published && seen==p.rows[row].word
+                &&& exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+                    && consistent(changed_word(p,s,Phase::Claimed,w))
+                    && if priority {matched_oldest(seen,w,k)} else {matched(seen,w,k,steal)}
+            },
+            _=>final(word).value()==old(word).value(),
+        },
+{
+    let ghost l=p.rows[row];
+    let result=if priority {
+        oldest_attempt(queue,Tracked(word),seen,Ghost(l.word),Ghost(l.free),Ghost(l.phase))
+    } else {
+        claim_attempt(queue,Tracked(word),seen,steal,Ghost(l.word),Ghost(l.free),Ghost(l.phase))
+    };
+    proof {
+        if let Ok(Some(k))=result {
+            let s=Seat{row,index:k};
+            assert(configured(p,s));
+            assert(linked_job(p,s));
+            let w=choose|w:[u8;8]| #[trigger] encoded(w)==word.value()
+                && live_word(l.free,w,l.phase.insert(k,Phase::Claimed))
+                && (if priority {matched_oldest(seen,w,k)} else {matched(seen,w,k,steal)})
+                && len(w)+1==len(seen);
+            changed_lane(p,s,Phase::Claimed,l.free,w);
+        }
+    }
+    result
+}
+
+fn seal_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        row:Row,seen:[u8;8],Ghost(p):Ghost<Pool>,Ghost(before):Ghost<Lane>)
+    ->(out:Result<bool,u64>)
+    requires consistent(p),p.rows.contains_key(row),good(before),before.word==seen,
+        closed(seen) ==> closed(p.rows[row].word),
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[row].word),
+    ensures final(word).id()==queue.id(),
+        out.is_ok() ==> exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+            && closed(w) && ids(w)==ids(p.rows[row].word)
+            && consistent(Pool{rows:p.rows.insert(row,Lane{word:w,..p.rows[row]}),..p}),
+        out.is_err() ==> final(word).value()==old(word).value(),
+{
+    let ghost l=p.rows[row];
+    let result=close_attempt(queue,Tracked(word),seen,Ghost((before.free,before.phase)),
+        Ghost(l.word),Ghost(l.free),Ghost(l.phase));
+    proof {
+        if let Ok(changed)=result {
+            let w=if changed {
+                choose|w:[u8;8]| #[trigger] encoded(w)==word.value()
+                    && live_word(l.free,w,l.phase) && closed(w) && ids(w)==ids(l.word)
+            } else {l.word};
+            let q=Pool{rows:p.rows.insert(row,Lane{word:w,..l}),..p};
+            assert forall|s:Seat| #[trigger] linked_job(q,s) by {assert(linked_job(p,s));}
+            assert forall|s:Seat,t:Seat| #[trigger] unique(q,s,t) by {assert(unique(p,s,t));}
+            assert(consistent(q));
+        }
+    }
+    result
+}
+}
+
+// No publication before returning the lease in the current row. A
+// Pending poll preserves the body's permission and the entire row.
+mod finish {
+include!("../../verus-async/proofs/remote.rs");
+include!("shared/inline_steps.rs");
+include!("shared/inline_exit.rs");
+use super::{Pool,Seat,Operation,Mode,Phase,return_lane,owner_operation,
+    lifecycle,runnable,consistent,linked_job,phase,cut,updated};
+use vstd::atomic::{PAtomicU8, PermissionU8};
+
+verus! {
+spec fn reclaimed(p:Pool,s:Seat,bits:u8)->Pool {
+    let q=lifecycle(p,s,Operation::Destroy);
+    let l=p.rows[s.row];
+    cut(q,s,updated(l,s.index,Phase::Free,bits,l.word))
+}
+fn poll_exit<F,T,B,W>(state:&mut Exit<F,T,B,W>,credit:&mut Option<Seat>,
+        poll:Option<Result<Poll<T>,()>>,clean:bool,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        Ghost(p):Ghost<Pool>,Ghost(s):Ghost<Seat>,Ghost(name):Ghost<nat>)->(out:Poll<()>)
+    requires old(state).owns(),old(state).locked,old(state).perm@.value().is_some(),
+        old(state).returned.is_none(),old(state).sent.is_none(),old(state).rejected.is_none(),
+        *old(credit)==Some(s),consistent(p),runnable(p,s,name,Operation::Destroy),
+        poll.is_some() ==> p.jobs[s].mode==Mode::Polling,
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[s.row].free,
+    ensures final(state).owns(),final(state).body==old(state).body,final(bits).id()==mask.id(),
+        if poll==Some(Ok(Poll::<T>::Pending)) {
+            &&& out==Poll::<()>::Pending
+            &&& *final(credit)==*old(credit) && *final(state)==(Exit{locked:false,..*old(state)})
+            &&& *final(bits)==*old(bits) && consistent(lifecycle(p,s,Operation::Suspend))
+            &&& lifecycle(p,s,Operation::Suspend).jobs[s].serial==name
+        } else {
+            let q=reclaimed(p,s,final(bits).value());
+            &&& consistent(q) && phase(q,s)==Phase::Free && !q.jobs.contains_key(s)
+            &&& out==Poll::Ready(()) && final(credit).is_none()
+            &&& final(state).perm@.value().is_none() && !final(state).locked
+            &&& final(state).returned==Some(s.index as usize)
+            &&& final(state).worker.is_none() && final(state).sent.is_some()
+            &&& finished(old(state).slot,if clean {answer(poll)} else {Err(())},
+                    final(state).slot,final(state).sent.unwrap().1)
+            &&& final(state).rejected==if clean {None} else {Some(answer(poll))}
+        },
+{
+    proof {
+        assert(linked_job(p,s));
+        owner_operation(p,s,name,Operation::Destroy);
+        if poll.is_some() {owner_operation(p,s,name,Operation::Suspend);}
+    }
+    let permission=Tracked(bits);
+    let destroyed=Ghost(lifecycle(p,s,Operation::Destroy));
+    exit_steps!(credit,poll,(),
+        destroy:state.destroy(clean),unlock:state.unlock(credit.is_some()),
+        release:|c| {
+            state.release(c.index as usize);
+            return_lane(mask,permission,c,destroyed);
+        },
+        resolve:|r| state.publish(r),
+        discard:|v| state.dispose(v),
+    )
+}
+}
+}
+
+verus! {
+// Failed CAS and probes stutter. Successful cell or mask actions use
+// the single-row postconditions above. Transfer is the only two-row cut.
+enum Cut {
+    Stutter,
+    Change(Seat,Lane),
+    Stage(Seat,nat),
+    Transfer(Seat,Seat,bool),
+    Worker(Seat,nat,Operation),
+    Seal(Row,[u8;8]),
+}
+spec fn follows(p:Pool,q:Pool,action:Cut)->bool {
+    match action {
+        Cut::Stutter=>q==p,
+        Cut::Change(s,l)=>alteration(p,s,l) && jump(phase(p,s),l.phase[s.index])
+            && closed(p.rows[s.row].word)==closed(l.word)
+            && (phase(p,s)==Phase::Returned ==> !p.jobs.contains_key(s))
+            && q==cut(p,s,l),
+        Cut::Stage(s,id)=> configured(p,s) && phase(p,s)==Phase::Reserved
+            && !p.issued.contains(id) && q==stage(p,s,id),
+        Cut::Transfer(s,t,rejected)=>can_install(p,s,t,rejected) && q==install(p,s,t,rejected),
+        Cut::Worker(s,id,a)=>runnable(p,s,id,a) && q==lifecycle(p,s,a),
+        Cut::Seal(row,w)=>{
+            let l=p.rows[row];
+            &&& p.rows.contains_key(row) && closed(w) && ids(w)==ids(l.word)
+            &&& live_word(l.free,w,l.phase)
+            &&& q==Pool{rows:p.rows.insert(row,Lane{word:w,..l}),..p}
+        },
+    }
+}
+proof fn inductive(p:Pool,q:Pool,action:Cut)
+    requires consistent(p),follows(p,q,action),
+    ensures consistent(q),p.issued.subset_of(q.issued),
+        forall|r:Row| #[trigger] p.rows.contains_key(r) ==>
+            q.rows.contains_key(r) && p.rows[r].capacity==q.rows[r].capacity
+                && (closed(p.rows[r].word) ==> closed(q.rows[r].word)),
+{
+    match action {
+        Cut::Stutter=>{},
+        Cut::Change(s,l)=>linear(p,s,l),
+        Cut::Stage(s,id)=>staging(p,s,id),
+        Cut::Transfer(s,t,rejected)=>installation(p,s,t,rejected),
+        Cut::Worker(s,id,a)=>owner_operation(p,s,id,a),
+        Cut::Seal(row,w)=>{
+            assert forall|s:Seat| #[trigger] linked_job(q,s) by {assert(linked_job(p,s));}
+            assert forall|s:Seat,t:Seat| #[trigger] unique(q,s,t) by {assert(unique(p,s,t));}
+        },
+    }
+}
+
+spec fn steps(states:Seq<Pool>,events:Seq<Cut>)->bool {
+    forall|i:int|0<=i<events.len() ==> follows(states[i],states[i+1],#[trigger] events[i])
+}
+proof fn prefix(states:Seq<Pool>,events:Seq<Cut>,n:nat)
+    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0]),steps(states,events),
+    ensures consistent(states[n as int]),states[0].issued.subset_of(states[n as int].issued),
+    decreases n,
+{
+    if n>0 {
+        prefix(states,events,(n-1) as nat);
+        inductive(states[n-1],states[n as int],events[n-1]);
+    }
+}
+}

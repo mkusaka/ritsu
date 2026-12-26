@@ -656,3 +656,45 @@ fn encoded_response_splits_preserve_the_next_message() {
         }
     }
 }
+
+#[test]
+fn wire_numbers_accept_u64_max_and_reject_the_next_integer() {
+    let mut wire = Vec::new();
+    encode_response(
+        &mut wire,
+        Status::OK,
+        &Headers::new(),
+        BodyLength::Fixed(u64::MAX),
+        None,
+    )
+    .unwrap();
+    let head = response(&wire).unwrap();
+    assert_eq!(
+        response_framing(&Method::Get, &head),
+        Ok(Framing::Length(u64::MAX))
+    );
+    for digits in ["18446744073709551616", "12A", "", "-1"] {
+        let wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {digits}\r\n\r\n");
+        let head = response(wire.as_bytes()).unwrap();
+        assert_eq!(
+            response_framing(&Method::Get, &head),
+            Err(ParseError::InvalidContentLength)
+        );
+    }
+    let mut decoder = ChunkedDecoder::new(Limits::default());
+    for byte in b"0000fFfFfFfFfFfFfFfF\r\n" {
+        assert_eq!(
+            decoder.decode(&[*byte], 1).unwrap(),
+            (1, BodyEvent::NeedInput)
+        );
+    }
+    assert_eq!(
+        decoder.decode(b"ab", 1).unwrap(),
+        (1, BodyEvent::Data(b"a"))
+    );
+    let mut decoder = ChunkedDecoder::new(Limits::default());
+    assert_eq!(
+        decoder.decode(b"10000000000000000\r\n", 1),
+        Err(ParseError::InvalidChunkSize)
+    );
+}
