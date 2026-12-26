@@ -21,12 +21,20 @@ jobs:
           RITSU_FAULT_SECONDS: "1800"
         run: |
           set -euo pipefail
-          timeout 2200s cargo +stable test --release --locked -p ritsu --lib --features uring \
+          cargo +stable test --release --locked -p ritsu --lib --features uring --no-run
+          export RITSU_FD_SECONDS="$RITSU_FAULT_SECONDS"
+          timeout 2000s cargo +stable test --release --locked -p ritsu --lib --features uring \
+            uring::owner::tests::native_descriptor_exhaustion -- --exact --nocapture |& tee pressure.log &
+          pressure=$!
+          timeout 2000s cargo +stable test --release --locked -p ritsu --lib --features uring \
             uring::owner::tests::native_double_loss_endurance -- --exact --nocapture |& tee recovery.log
-          python3 scripts/fault-report.py recovery.log "$RITSU_FAULT_SECONDS" >> "$GITHUB_STEP_SUMMARY"
+          wait "$pressure"
+          python3 scripts/fault-report.py recovery.log "$RITSU_FAULT_SECONDS" pressure.log >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: double-loss-${{ github.sha }}
-          path: recovery.log
+          path: |
+            recovery.log
+            pressure.log
           retention-days: 14

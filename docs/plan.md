@@ -23,7 +23,7 @@ None of these milestones establishes production readiness.
 | M2 | [Waiters and permits](primitives.md), [bounded CAS FIFO](queue.md) | Verify waiter storage and weak-memory publication in the scheduler |
 | M3 | [Bounded mailbox](mailbox.md), composed witness, optional compact storage and [owned files](files.md) | Prove payload indexing, pinning and driver teardown |
 | M4 | [Transfer and group cleanup](worker-cleanup.md), [ticket executor](ticket-executor.md) | Connect worker locks to the model and establish conditional service |
-| M5 | [File workload](soak.md), strict ring CI, allocation and failure controls | Two-hour bounded wait and four-lane loss tails measured. Check delayed dispatch separately and test real resource pressure before promotion |
+| M5 | [File workload](soak.md), strict ring CI, allocation and failure controls | Two-hour bounded wait, six-lane loss and delay, and real descriptor exhaustion measured. Bound unresolved shutdown and test pressure during a sustained mixed workload |
 
 ## Baseline and destination
 

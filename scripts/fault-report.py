@@ -48,5 +48,26 @@ def report(log, seconds):
     )
 
 
+def pressure_report(log, seconds):
+    records = re.findall(
+        r"descriptor pressure checked requests=(\d+) elapsed_ms=(\d+) worst_ms=(\d+) "
+        r"peak_idle_fd=(\d+) before=\((\d+), (\d+)\) after=\((\d+), (\d+)\)",
+        log,
+    )
+    require(len(records) == 1, "Expected one pressure result")
+    count, elapsed, worst, peak, fd, threads, end_fd, end_threads = map(int, records[0])
+    require(count > 0 and elapsed >= seconds * 1000 and 0 < worst <= elapsed,
+            "Incomplete pressure run")
+    require(0 < end_fd <= peak == fd and 0 < end_threads <= threads, "Pressure leak")
+    return (
+        f"\n### Descriptor exhaustion during the six-lane workload\n\n"
+        f"{count:,} recoveries in {elapsed:,} ms, maximum {worst:,} ms. "
+        f"Idle FDs {fd} to {end_fd}, peak {peak}. Threads {threads} to {end_threads}."
+    )
+
+
 if __name__ == "__main__":
-    print(report(pathlib.Path(sys.argv[1]).read_text(), int(sys.argv[2])))
+    duration = int(sys.argv[2])
+    print(report(pathlib.Path(sys.argv[1]).read_text(), duration))
+    if len(sys.argv) > 3:
+        print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration))

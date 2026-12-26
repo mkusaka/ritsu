@@ -1276,3 +1276,39 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   native feature. Real ring samples require Linux CI.
 - Local integration passed 413 stable, 365 Ohm, 46 memory and 148
   runtime Loom tests, temporal and E2E controls, Clippy, TCB and docs.
+
+## Mixed failures and demand-sized staging
+
+- A99–100 cover cancellation inside a detached final-reader callback
+  and distinguish service inputs from unrelated events. B142–143
+  connect drain receipt to physical ownership exclusion and check a
+  late publication after sealing.
+- C93–95 retain the ticket executor's existing ownership route. A
+  borrowed alternative cost 1.38 times as much on the repeated two-worker
+  inline workload despite its isolated gain. The weak scan checks the
+  synchronized target word. See ticket-executor.md for the decision.
+- D89–91 allocate batch storage on demand. The shared preparation step
+  composes with frozen-prefix recovery (53 Verus checks), with a negative
+  control for slot-zero reuse. Sparse growth, cancellations and reverse
+  completion passed strict Tree Borrows Miri with file access enabled.
+  Native allocation results are still pending.
+- The six-lane 30-minute Linux run verified 52,164 writes and stable
+  endpoint FD and thread counts. See soak.md for class maxima and limits.
+  d99b3e26 passed all eight checks. Local integration passed 414 stable,
+  367 Ohm, 46 memory and 148 runtime Loom tests, Clippy, TCB, rustdoc,
+  temporal and ring controls.
+
+## Sealed retries and real descriptor pressure
+
+- A101 checks guard restoration and exclusive access. B144–145
+  bound failed strong CAS attempts under a sealed FIFO history and
+  account for refreshing the expected word. C96–98 connect target
+  dequeue and stale observers through final release. The integrated
+  worker client passed 521 iRC11 checks.
+- D92 runs repeated descriptor exhaustion in a separate process
+  alongside mixed fault injection. The report rejects short samples,
+  positive idle FD growth and thread leaks. The local ring is unavailable,
+  so the Linux pressure result remains open.
+- Local checks passed 415 stable, 368 Ohm, 46 memory and 148 runtime
+  Loom tests, TCB, rustdoc and Clippy. The pre-change native comparison
+  on 76710a39 measured 45,951 bytes at idle with capacity 256.

@@ -49,6 +49,25 @@ class Summary(unittest.TestCase):
 
 
 class RecoveryReport(unittest.TestCase):
+    def test_descriptor_exhaustion(self):
+        parse = runpy.run_path(str(pathlib.Path(__file__).with_name("fault-report.py")))["pressure_report"]
+        log = ("descriptor pressure checked requests=300 elapsed_ms=62000 "
+               "worst_ms=241 peak_idle_fd=4 before=(4, 2) after=(4, 2)")
+        self.assertIn("300 recoveries", parse(log, 60))
+        for bad in (
+            "",
+            log + "\n" + log,
+            log.replace("300", "0"),
+            log.replace("62000", "59000"),
+            log.replace("241", "0"),
+            log.replace("241", "62001"),
+            log.replace("idle_fd=4", "idle_fd=5"),
+            log.replace("after=(4, 2)", "after=(4, 3)"),
+            log.replace("after=(4, 2)", "after=(5, 2)"),
+        ):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                parse(bad, 60)
+
     def test_mixed_paths(self):
         parse = runpy.run_path(str(pathlib.Path(__file__).with_name("fault-report.py")))["report"]
         log = """fault_progress waves=256 worst_ms=241 resources=(9, 3)

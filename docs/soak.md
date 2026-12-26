@@ -272,3 +272,33 @@ came from one step. The first 2,597 readings were 2,748 KiB. At
 5,688 remaining readings. This is a finite observation. The previous
 run used another revision and runner allocation, so its higher round
 count cannot isolate a timeout cost.
+
+### Delayed dispatch alongside notification loss
+
+[The six-lane run on d80c1787](https://github.com/mkusaka/ritsu/actions/runs/51997253938/job/160768922753)
+completed 8,694 waves in 1,800,103 ms. All three wave quantiles
+(p50, p95, p99) were 207 ms, with a maximum of 212 ms and no overflow.
+Descriptors went from six to six and threads from two to two.
+
+| Fault | Writes | Reaper maximum (ms) | Spawn denied maximum (ms) |
+| --- | ---: | ---: | ---: |
+| Data and first drain notifications hidden | 34,776 | 209 | 212 |
+| Data completion held until first scan | 17,388 | 106 | 106 |
+
+Each class split evenly between reaper creation and injected denial.
+The wave measures the slowest concurrent path plus coordination.
+The 106 ms maximum applies to the delayed dispatch lanes only.
+
+### Sustained descriptor exhaustion
+
+The workflow starts a second test process alongside the six-lane run.
+Its child sets a soft descriptor limit of 64, fills all available slots
+after losing the write CQE and verifies that a real duplication fails
+with EMFILE. The first drain notification and reaper creation are
+suppressed. The child checks descriptor recovery before dropping the
+fillers, verifies the original pool address and overwrite, and checks
+the idle descriptor count after every request. The peak is sampled
+between requests. It excludes the deliberately exhausted interval.
+The report requires the requested duration and unchanged or lower
+endpoint counts. Set both RITSU_FD_SECONDS and RITSU_REQUIRE_URING for
+the timed child. The ordinary fixture executes one round.

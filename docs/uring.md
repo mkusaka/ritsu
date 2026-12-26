@@ -470,9 +470,11 @@ The [native recovery workflow](../.github/workflows/recovery-soak.yml)
 selects one test in an isolated process for 1,800 seconds. Each wave
 hides four successful data completions and suppresses the first successful
 drain notification on each ring in the real reaper loop. Two lanes inject
-thread creation denial. Each request verifies the overwrite survived,
+thread creation denial. Two more lanes hold the data CQE until the first
+scan, one with simulated spawn denial. Each request verifies the overwrite survived,
 the pool returned the original address, the observer disconnected and the
-retirement report classified one drained payload. Descriptor and thread
+retirement report classified the payload as drained or directly completed
+according to its lane. Descriptor and thread
 counts must settle to at most their starting values within five seconds
 after idle timer shutdown. An outer timeout covers a blocked owner.
 The suppression switch exists only in test builds. This exercises a lost
@@ -687,3 +689,22 @@ child in 213 ms. In the separate four-lane single-loss measurement,
 With simulated reaper creation denial the 32 samples had p50 105,675 µs
 and maximum 106,154 µs. The process descriptor limit was real. The
 test does not reproduce system-wide memory pressure or thread exhaustion.
+
+### Staging storage and completion slots
+
+The owner starts with an empty deque and vector. It swaps the deque
+with the inbox and reserves room for the detached requests before
+preparing any flight. Both buffers retain capacity between rounds.
+A larger burst can therefore trigger growth under the channel lock on
+the producer side, or before staging on the owner side. The configured
+admission bound and kernel ring depth are unchanged.
+
+The shared stage_one body assigns a tag using the current compacted
+length. A cancellation leaves that length unchanged. The
+[recovery client](../crates/ritsu/proofs/drain_batch.rs) composes the
+last preparation with the frozen submission cut, both completion scans
+and the drain witness. The callback contract binds an admitted payload
+to the assigned tag. The proof assumes this contract and successful
+reservation. It does not verify allocation failure or the kernel.
+The [six-lane run](soak.md#delayed-dispatch-alongside-notification-loss)
+predates this staging change.
