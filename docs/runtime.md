@@ -249,7 +249,9 @@ released before publication, callbacks, polling or destruction.
 Owners rotate across lanes and consume oldest first within each lane.
 Thieves rotate across victims, reserve a destination bit, then claim the
 newest movable entry in a candidate lane. Only a successful claim replaces
-the source credit. The source is notified after credit return. A losing
+the source credit. Before installation the thief rechecks destination
+closure. A closed worker cancels the claimed runner and returns its
+destination credit without polling. The source is notified after credit return. A losing
 thief returns its temporary reservation. Full includes in-flight
 reservations. This backend makes no global FIFO promise across lanes.
 A worker rescans after each tick, including stale wake drainage, before

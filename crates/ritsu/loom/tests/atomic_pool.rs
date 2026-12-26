@@ -14,6 +14,29 @@ mod protocol {
         thread,
     };
     include!("../../src/runtime/seat.rs");
+    include!("../../src/runtime/handoff_steps.rs");
+    macro_rules! items { ($($i:item)*) => { $($i)* }; }
+    handoff_steps!(items);
+
+    #[test]
+    fn destination_close_before_or_after_stolen_install() {
+        loom::model(|| {
+            let free = Arc::new(AtomicU8::new(1));
+            let target = Arc::new(IndexQueue::new());
+            let closer = target.clone();
+            let closer = thread::spawn(move || closer.close());
+            let lease = Lease::claim(&free).unwrap();
+            let mut slot = None;
+            stage_slot(&mut slot, 41usize);
+            let task = take_slot(&mut slot);
+            let closed = target.is_closed();
+            let accepted = accept_claim(Some((task, lease)), closed);
+            assert_eq!(accepted.is_err(), closed);
+            drop(accepted);
+            assert!(closer.join().unwrap());
+            assert_eq!(free.load(Ordering::Acquire), 1);
+        });
+    }
 
     #[test]
     fn transfer_vs_owner_returns_both_leases() {

@@ -216,15 +216,17 @@ abort, a retained weak handle and panicking destruction.
 
 The [atomic worker harness](../crates/ritsu/proofs/atomic_pool.rs)
 composes the verus-memory partition, reservation CAS, publication
-decision, successful thief CAS and release with the production stage,
+CAS, successful thief CAS and release with the production stage,
 take and inline settlement bodies. For a fresh source lane and any
 nonempty destination mask, it checks that the unique stolen payload is
 handed to the worker, that the source credit is restored, and that
 terminal processing restores the exact destination mask. A cancelled
 task supplies no value. After withdrawal the owner receives an unobserved
 ready value for destruction. Both cases allow arbitrary finite pending
-prefixes. The word is initialized at the successful publication cut.
-The separate index_atomic harness covers publication CAS interference.
+prefixes. A worker that observes destination closure after winning a
+steal releases the replacement lease and cancels without polling. A
+mutation admitting work after observed closure fails the postcondition.
+The separate index_atomic harness covers arbitrary CAS interference.
 
 The [Loom tests](../crates/ritsu/loom/tests/atomic_pool.rs) exercise the
 production lease and IndexQueue under competing reservation, closure,
@@ -232,3 +234,23 @@ owner and thief actions. The regular atomic_pool and ticket_pool tests
 exercise the actual worker threads under Miri. The composed proof uses
 SC atomics with one transfer. It does not yet prove arbitrary weak-memory
 histories, actual Arc deallocation or fairness of the park and scan loop.
+
+## Repeated service under peer interference
+
+The [worker history](../crates/ritsu/proofs/worker_history.rs) verifies
+arbitrary finite sequences of slot reuse. Each generation runs any finite
+number of pending turns and a terminal turn. The previous retired signal
+cannot claim a publication on the replacement. Every service uses a fresh
+claim and a coalesced wake followed by the owner's swap to idle. Every
+peer in front can immediately append itself. The target rank decreases
+on each successful dequeue, so at most seven dequeues on this shard
+suffice even with six continuously runnable peers.
+
+The inline witness invokes these service operations on the pending and
+terminal path. A wake claimed during a terminal poll may arrive after the
+admission credit has already been returned and the reply resolved. The
+executor's slot remains unavailable until the stale dequeue. The
+atomic_pool test retains real wakers across alternating cancellation and
+completion behind six self-waking peers. The rank argument assumes a
+successful publication and continued service of this shard. It gives
+no bound on time to win a CAS or OS scheduling.

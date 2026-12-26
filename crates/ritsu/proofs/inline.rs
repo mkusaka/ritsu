@@ -2,6 +2,25 @@
 // the worker permission, not the Arc allocation held by other handles.
 include!("../../verus-async/proofs/remote.rs");
 use vstd::simple_pptr::PPtr;
+use vstd::atomic::{PAtomicU8,PermissionU8};
+#[allow(unused_macros)]
+mod lease_mask {
+use vstd::prelude::*;
+include!("../../verus-memory/src/box_steps.rs");
+macro_rules! lease_bit {
+    (fn released($i:ident:u8) -> u8 $bit:block $select:item) => {
+        verus! {
+            pub fn released($i:u8) -> (out:u8)
+                requires $i < 7,
+                ensures out == 1u8 << $i,
+            $bit
+        }
+    }
+}
+box_steps!(lease_bit);
+}
+use lease_mask::released;
+mod dispatch { include!("worker_history.rs"); }
 include!("../src/runtime/reply/inline_steps.rs");
 macro_rules! checked_inline {
     (fn settle_inline<C,R>($c:ident:&mut Option<C>, $o:ident:Option<R>) -> Option<(C,R)> $b:block) => {
@@ -18,9 +37,32 @@ macro_rules! checked_inline {
 }
 inline_steps!(checked_inline);
 verus! {
-pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool)
+pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
-    ensures
+    requires index < 7, old(lease).id()==target.id(),
+    ensures final(lease).id()==target.id(),
+        final(lease).value()==old(lease).value() | (1u8 << index),
+        out==(id,None,None),
+{
+    let (marker,Tracked(perm))=PPtr::new(id);
+    let mut credit=Some(marker);
+    let mut worker=Some(None::<u8>);
+    let mut slot=Slot::<Option<T>,u8>::Waiting(None);
+    let (retiring,result)=settle_inline(&mut credit,Some(None::<T>)).unwrap();
+    let retired=retiring.into_inner(Tracked(perm));
+    let _=target.fetch_or(Tracked(lease),released(index));
+    let _=disarm(&mut worker);
+    let done=finish(&mut slot,result);
+    assert(done.is_ok() && slot==Slot::<Option<T>,u8>::Finished(None));
+    (retired,None,None)
+}
+
+pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool,
+    target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
+    -> (out:(u64,Option<T>,Option<T>))
+    requires index < 7, old(lease).id()==target.id(),
+    ensures final(lease).id()==target.id(),
+        final(lease).value()==old(lease).value() | (1u8 << index),
         out.0 == id,
         out.1 == (if cancelled || abandoned {None} else {Some(value)}),
         out.2 == (if !cancelled && abandoned {Some(value)} else {None}),
@@ -28,13 +70,20 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let (p, Tracked(perm)) = PPtr::new(id);
     let mut credit = Some(p);
     let mut worker = Some(None::<u8>);
+    let (gate,Tracked(mut signal))=PAtomicU8::new(0);
+    let mut q=[1u8,2,3,4,5,6,0,6];
+    proof {
+        assert forall |i:int| 0<=i<6 implies #[trigger] q[i]!=0 by {}
+    }
     let mut i=0usize;
     while i < polls
         invariant
             i <= polls, worker.is_some(), credit == Some(p),
+            signal.id()==gate.id(), signal.value()==0, dispatch::backlog(q),
             perm.pptr() == p, perm.is_init(), perm.value() == id,
         decreases polls-i,
     {
+        q=dispatch::service(&gate,Tracked(&mut signal),q);
         let (run, _) = arm(&mut worker, 1);
         assert(run);
         let marker = p.borrow(Tracked(&perm));
@@ -47,17 +96,23 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     if cancelled {
         let _ = disarm(&mut worker);
     }
+    q=dispatch::service(&gate,Tracked(&mut signal),q);
     let (run, _) = arm(&mut worker, 2);
     if abandoned {
         let _ = disarm(&mut worker);
         let _ = withdraw(&mut slot);
     }
+    dispatch::claim_during_poll(&gate,Tracked(&mut signal),debt);
     let outcome = if run {Some(value)} else {None};
     let (retiring, result) = settle_inline(&mut credit,Some(outcome)).unwrap();
     assert(credit.is_none());
     let retired = retiring.into_inner(Tracked(perm));
+    let _=target.fetch_or(Tracked(lease),released(index));
     let _ = disarm(&mut worker);
     let published=finish(&mut slot,result);
+    let mut free=Vec::new();
+    let _=dispatch::retire(&gate,Tracked(&mut signal),q,debt,&mut free);
+    assert(signal.value()==3 && free@==seq![0usize]);
     if abandoned {
         assert(slot == Slot::<Option<T>,u8>::Taken);
         (retired,None,published.unwrap_err())

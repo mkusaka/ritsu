@@ -200,11 +200,17 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
     let mut victim = (id + 1) % pool.len();
     while !owner.0.closed() {
         if executor.available() > 0 {
-            if let Some(job) = owner
+            let job = owner
                 .0
                 .pop(&mut lane)
-                .or_else(|| steal(pool, id, &mut victim))
-            {
+                .or_else(|| steal(pool, id, &mut victim));
+            // Destination closure can race a successful source CAS. A
+            // claimed runner already owns the new lease, so abandon it
+            // here without installing it or consuming a park notification.
+            let Ok(job) = accept_claim(job, owner.0.closed()) else {
+                break;
+            };
+            if let Some(job) = job {
                 assert!(executor.try_spawn_inline(job));
             }
         }
@@ -213,5 +219,34 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
         if !executor.try_tick() {
             thread::park();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cancelled, LocalExecutor};
+
+    #[test]
+    fn close_between_steal_and_install_returns_destination_lease() {
+        let pool = [Inbox::new(1), Inbox::new(1)];
+        let join = submit(
+            &pool,
+            [0].into_iter(),
+            async { panic!("closed worker polled") },
+            true,
+        )
+        .unwrap();
+        let job = steal(&pool, 1, &mut 0);
+        assert!(job.is_some());
+        assert_eq!(pool[0].lanes[0].free.load(Ordering::Acquire), 1);
+        assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 0);
+        pool[1].close();
+        let Err(discarded) = accept_claim(job, pool[1].closed()) else {
+            panic!("admitted after close")
+        };
+        drop(discarded);
+        assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 1);
+        assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
     }
 }

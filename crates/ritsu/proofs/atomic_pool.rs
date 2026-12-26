@@ -1,14 +1,18 @@
 // A complete successful steal from one lane. Includes the queue CAS,
 // source and destination masks, exclusive slot handoff and reply.
-include!("../../verus-memory/proofs/index_atomic.rs");
 mod worker {
     include!("inline.rs");
 }
+include!("../../verus-memory/proofs/index_lifetime.rs");
 include!("../src/runtime/handoff_steps.rs");
 macro_rules! checked_handoff {
-    (fn stage_slot<T>($s:ident:&mut Option<T>, $v:ident:T) $put:block
+    (fn accept_claim<T>($job:ident: Option<T>, $closed:ident: bool) -> Result<Option<T>, Option<T>> $accept:block
+     fn stage_slot<T>($s:ident:&mut Option<T>, $v:ident:T) $put:block
      fn take_slot<T>($t:ident:&mut Option<T>) -> T $take:block) => {
         verus! {
+            fn accept_claim<T>($job:Option<T>,$closed:bool) -> (out:Result<Option<T>,Option<T>>)
+                ensures out == (if $closed {Err($job)} else {Ok($job)}),
+            $accept
             fn stage_slot<T>($s:&mut Option<T>, $v:T)
                 requires old($s).is_none(),
                 ensures *final($s) == Some($v),
@@ -22,13 +26,13 @@ macro_rules! checked_handoff {
 }
 handoff_steps!(checked_handoff);
 verus! {
-fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool)
+fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires 0 < destination < 128,
     ensures
         out.0 == 127, out.1 == destination,
-        out.2 == (if cancelled || abandoned {None} else {Some(value)}),
-        out.3 == (if !cancelled && abandoned {Some(value)} else {None}),
+        out.2 == (if closed_worker || cancelled || abandoned {None} else {Some(value)}),
+        out.3 == (if !closed_worker && !cancelled && abandoned {Some(value)} else {None}),
 {
     let empty = [0u8;8];
     let ghost initial = Map::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8], |i:u8|Phase::Free);
@@ -45,13 +49,19 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     stage_slot(&mut slot, (name,value));
     proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
     let ghost staged = reserved.insert(id,Phase::Initialized);
-    let (word, accepted)=publish_index(empty,id,false,Ghost(free.value()),Ghost(staged));
+    let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
+    let ghost previous=(free.value(),staged);
+    let accepted=publish_attempt(&queue,Tracked(&mut tickets),empty,id,false,Ghost(previous),
+        Ghost(empty),Ghost(free.value()),Ghost(staged)).unwrap();
     assert(accepted);
     let ghost published=staged.insert(id,Phase::Published);
-    let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&word));
+    let word=snapshot(queue.load(Tracked(&tickets)));
     proof {
-        assert(len(word)==1);
-        assert(!blocked(word));
+        let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
+            && live_word(free.value(),x,published) && !closed(x) && !blocked(x)
+            && contents(x)==contents(empty).push(id) && len(x)==len(empty)+1;
+        injective(x,word);
+        assert(len(word)==1 && !blocked(word));
     }
 
     let (target,Tracked(mut available))=PAtomicU8::new(destination);
@@ -65,7 +75,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let ghost claimed=published.insert(id,Phase::Claimed);
     let ghost after=choose |after:[u8;8]| #[trigger] encoded(after)==tickets.value()
         && live_word(free.value(),after,claimed) && len(after)+1==len(word);
-    let (identity,payload)=take_slot(&mut slot);
+    let task=take_slot(&mut slot);
     proof {pointer_cut(free.value(),plain(after),claimed,taken,Phase::Returned);}
     let ghost returned=claimed.insert(taken,Phase::Returned);
     release_slot(&source,Tracked(&mut free),taken,Ghost(after),Ghost(returned));
@@ -81,10 +91,18 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             requires b < 128u8, b & (1u8 << 0u8) != 0u8, b & (1u8 << 1u8) != 0u8, b & (1u8 << 2u8) != 0u8,
                      b & (1u8 << 3u8) != 0u8, b & (1u8 << 4u8) != 0u8, b & (1u8 << 5u8) != 0u8, b & (1u8 << 6u8) != 0u8;
     }
-    let (retired,observed,discarded)=worker::settle_after_pending(identity,polls,payload,cancelled,abandoned);
+    let (retired,observed,discarded)=match accept_claim(Some(task),closed_worker) {
+        Ok(job) => {
+            let (identity,payload)=job.unwrap();
+            worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,
+                &target,Tracked(&mut available),index)
+        }
+        Err(rejected) => {
+            let (identity,payload)=rejected.unwrap();
+            worker::discard_unstarted(identity,payload,&target,Tracked(&mut available),index)
+        }
+    };
     assert(retired==name);
-    let previous=target.fetch_or(Tracked(&mut available),released(index));
-    assert(previous==remaining);
     (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
 }
 }

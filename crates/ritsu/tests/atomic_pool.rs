@@ -135,3 +135,76 @@ fn concurrent_producers_reuse_every_lane_under_contention() {
     });
     rt.shutdown();
 }
+
+#[test]
+fn six_hot_peers_do_not_starve_reused_slot_or_revive_retired_wakers() {
+    use std::{
+        future::poll_fn,
+        sync::mpsc,
+        task::{Poll, Waker},
+        time::Duration,
+    };
+    let rt = Runtime::with_atomic_stealing(1, 7).unwrap();
+    let ex = LocalExecutor::new();
+    let (start, ready) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    let mut peers = Vec::new();
+    for _ in 0..6 {
+        let mut once = Some(start.clone());
+        peers.push(
+            rt.spawn(poll_fn(move |cx| {
+                if let Some(start) = once.take() {
+                    start.send(()).unwrap();
+                }
+                cx.waker().wake_by_ref();
+                Poll::<()>::Pending
+            }))
+            .unwrap(),
+        );
+    }
+    for _ in 0..6 {
+        ready.recv_timeout(timeout).unwrap();
+    }
+    let mut stale: Option<Waker> = None;
+    for generation in 0..if cfg!(miri) { 4 } else { 64 } {
+        let (signal, started) = mpsc::channel();
+        let (unlock, gate) = mpsc::channel();
+        let mut initial = true;
+        let task = rt
+            .spawn(poll_fn(move |cx| {
+                if std::mem::take(&mut initial) {
+                    signal.send(cx.waker().clone()).unwrap();
+                    gate.recv_timeout(timeout).unwrap();
+                    Poll::Pending
+                } else {
+                    // Leave a final stale byte that must drain before reuse.
+                    cx.waker().wake_by_ref();
+                    Poll::Ready(generation)
+                }
+            }))
+            .unwrap();
+        let wake = started.recv_timeout(timeout).unwrap();
+        if let Some(previous) = stale.replace(wake.clone()) {
+            previous.wake();
+        }
+        if generation % 2 == 0 {
+            task.abort();
+        }
+        wake.wake_by_ref();
+        wake.wake();
+        unlock.send(()).unwrap();
+        assert_eq!(
+            ex.run_until(task),
+            if generation % 2 == 0 {
+                Err(Cancelled)
+            } else {
+                Ok(generation)
+            }
+        );
+    }
+    rt.shutdown();
+    stale.unwrap().wake();
+    for peer in peers {
+        assert_eq!(ex.run_until(peer), Err(Cancelled));
+    }
+}
