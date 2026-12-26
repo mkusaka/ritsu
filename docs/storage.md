@@ -1924,3 +1924,44 @@ executed mask release. Delivery decreases shutdown debt by two.
 Rollback of an installed private pointer decreases it by three,
 including its transition to a claim. These are successful internal
 transitions, not scheduler time bounds. Omitting the mask step fails.
+
+### B142. Delivering the initial publication exactly once
+
+[The delivery endpoint](../crates/verus-memory/irc11/box_drain_return.rs)
+takes the assigned claim, removes its physical pointer and returns
+the value from the original publication. The transition removes two
+units of debt, leaves a null pointer, and excludes this index from
+subsequent destructor inputs. This requires a receipt identifying the
+original cell and a recorded dispatch. Dropping that identity fails.
+
+### B143. Reservation overtaken by closure
+
+[Late placement](../crates/verus-memory/irc11/box_late_push.rs)
+uses the executable enqueue client with a reservation obtained before
+both seals. The pointer is installed, yet publication cannot succeed.
+The returned private lease retains the original allocation, and
+installation decreases shutdown debt by one. The result can still
+carry a stale failure reply that needs refresh. Removing closure
+breaks the shutdown argument.
+
+### B144. Bounded FIFO retries after seal
+
+The [closed frontier](../crates/verus-memory/irc11/box_retry_bound.rs)
+is derived from the executed packed removal and verified across every
+machine cut. After sealing, each FIFO timestamp advance consumes one
+remaining ticket. A sequence of failed strong CAS refreshes must
+therefore fit between its first observed timestamp and the sealed
+timestamp plus the initial backlog, even if unrelated mask writes
+continue. The bound includes a possible observation of the terminal
+word. It depends on the age of the first observation.
+
+### B145. End of a FIFO failure chain
+
+[Retry termination](../crates/verus-memory/irc11/box_retry_end.rs)
+uses the moving frontier to construct the last consecutive failed
+refresh even when each observation comes from a different machine
+state. It preserves the first attempt's view and bounds the number
+of further failures by the remaining timestamp budget. Omitting the
+expected-value refresh breaks the proof. This rules out infinite
+strong-CAS losses after sealing, conditional on actual reply events.
+It does not force a stalled thread to run.

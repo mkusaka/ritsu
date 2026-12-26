@@ -870,8 +870,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=release_progress
-    for child in drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=retry_end
+    for child in retry_bound late_push drain_return release_progress drain_claim survivors preserve settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -879,7 +879,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_release_progress.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_retry_end.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -1567,4 +1567,52 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: return progress requires the free-mask release after detachment.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,d.cell==s(0).b.cells\[id\],/,/' "$tmp/irc11/box_drain_return.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_drain_return.rs" --verify-root --verify-function drain_return >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'Some(out)==expected(&s(0).b,id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a delivery needs the original allocation receipt.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/closing(\*old(s)),capacity/live(old(s)),capacity/' "$tmp/irc11/box_late_push.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_late_push.rs" --verify-root --verify-function late_placement >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'one_unit(*old(s),*s,id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a pending placement decreases shutdown debt only after closure.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/timestamp+j+8/timestamp+j+9/' "$tmp/irc11/box_retry_bound.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retry_bound.rs" --verify-root --verify-function sealed_losses >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'xs[0].op.load_timestamp+j+9' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the last failure can observe the terminal closed word.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/if failed_at(a,i+1) && retry::refresh((a.reply)(i),(a.reply)(i+1)) {/if failed_at(a,i+1) {/' "$tmp/irc11/box_retry_end.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_retry_end.rs" --verify-root --verify-function end_of_losses >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'retry::fresh((a.reply)(i),(a.reply)(i+1))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed comparison must be refreshed with the actual reply.'
 fi

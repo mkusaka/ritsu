@@ -46,7 +46,9 @@ fn enqueue<T>(q:&Physical<T>,fifo:&PAtomicWeakU64,id:u8,local:bool,b:Owned<T>,
         if old(s).b.cells.dom().contains(id) {old(s).b.cells[id].last.after==put.before}
         else {put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),initial))},
     ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
+        final(s).b.cells.dom().contains(id),final(s).b.cells[id].last==put,
         final(s).b.cells[id].value.unwrap().payload==b.perm@,
+        closing(*old(s)) ==> out.is_err() && follows(*old(s),*final(s),Some(id)),
         match out {
             Ok(after)=>after==final(s).word && ticket(id)(spec_u64_from_le_bytes(after@))
                 && final(s).b.ledger.auth@[id]==Phase::Published,
@@ -56,9 +58,19 @@ fn enqueue<T>(q:&Physical<T>,fifo:&PAtomicWeakU64,id:u8,local:bool,b:Owned<T>,
 {
     let (_,t)=install_ptr(q,id,b.ptr,Tracked(&mut *p),Tracked(&mut *s),Tracked(r),b.perm,
         Ghost(put),Ghost(base),Ghost(initial),Ghost(initialized));
+    proof {t.borrow().agree(&s.b.ledger.auth);}
     let ghost placed=*s;
     let result=submit_once::<T>(fifo,id,local,Tracked(&mut *s),t,Tracked(vs));
-    proof {unchanged_cells(q,*p,&placed.b,&s.b);}
+    proof {
+        unchanged_cells(q,*p,&placed.b,&s.b);
+        if closing(*old(s)) {
+            assert(closing(placed));
+            assert(closing_action(placed.b.ledger.auth@,s.b.ledger.auth@,None));
+            assert(placed.b.ledger.auth@[id]==Phase::Initialized);
+            assert(result.is_err());
+            assert(*s==placed);
+        }
+    }
     result
 }
 }

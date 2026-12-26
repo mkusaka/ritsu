@@ -317,7 +317,7 @@ pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u
     requires snapshot(b),
     ensures (out.0[7]>=8)==(b[7]>=8),out.2==spec_u64_from_le_bytes(out.0@),
         out.1.is_none() ==> out.0==b && idle(b,peer),
-        out.1.is_some() ==> removal(b,out.0,out.1.unwrap()) && out.2!=spec_u64_from_le_bytes(b@)
+        out.1.is_some() ==> out.0[7]+1==b[7] && removal(b,out.0,out.1.unwrap()) && out.2!=spec_u64_from_le_bytes(b@)
             && (peer ==> movable(b,oldest,out.1.unwrap())),
 {
     let (after,r,next)=if !peer {owner_equivalent(b)}
@@ -338,6 +338,8 @@ pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u
             assert(peer ==> selected(b,i,oldest));
             assert(raw_id(b[i as int])==id);
             assert(contents(after)==contents(b).remove(i as int));
+            contents(b).remove_ensures(i as int);
+            assert(len(after)+1==len(b));
             if next==encoded(b) {
                 word_roundtrip(next,b);
                 word_roundtrip(next,after);

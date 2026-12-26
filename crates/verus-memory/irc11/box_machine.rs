@@ -74,6 +74,7 @@ spec fn follows<T>(s:Machine<T>,t:Machine<T>,k:Option<u8>)->bool {
     &&& s.b.layout==t.b.layout
     &&& s.bits>=128 ==> t.bits>=128
     &&& s.word[7]>=8 ==> t.word[7]>=8
+    &&& s.word[7]>=8 ==> t.fifo.last+t.word[7]==s.fifo.last+s.word[7]
     &&& (s.bits>=128 && s.word[7]>=8) ==> closing_action(s.b.ledger.auth@,t.b.ledger.auth@,k)
 }
 

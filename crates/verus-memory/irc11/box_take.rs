@@ -6,6 +6,10 @@ spec fn won_claim(c:Rmw<u64>,v:ThreadView,p:AtomicPointsTo<u64>,last:nat)->bool 
     c.end==v && c.after==p && c.op.load_timestamp==last
 }
 
+spec fn popped_header(before:[u8;8],after:[u8;8])->bool {
+    (before[7]>=8)==(after[7]>=8) && after[7]+1==before[7]
+}
+
 spec fn selected_cell<T>(a:&Board<T>,b:&Board<T>,id:u8)->bool {
     isolated(a,b,id) && a.ledger.auth@[id]==Phase::Published
         && closing_action(a.ledger.auth@,b.ledger.auth@,Some(id))
@@ -22,7 +26,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
         final(b).cells==old(b).cells,final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         match out {
             Ok(Some((after,id,r)))=> {
-                &&& head==spec_u64_from_le_bytes(before@) && (before[7]>=8)==(after[7]>=8)
+                &&& head==spec_u64_from_le_bytes(before@) && popped_header(before,after)
                 &&& advances(*old(p),*final(p),base,last+1,after)
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& held(&final(b).ledger,&r@,id,Phase::Claimed)
