@@ -35,14 +35,14 @@ pub mod future;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
 pub mod primitives;
-pub mod stream;
-pub mod supervisor;
-pub mod task_local;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;
 #[cfg(all(unix, feature = "signal"))]
 pub mod signal;
 pub mod stdio;
+pub mod stream;
+pub mod supervisor;
+pub mod task_local;
 #[cfg(target_has_atomic = "64")]
 pub mod ticket_executor;
 pub mod time;

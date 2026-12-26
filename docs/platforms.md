@@ -28,9 +28,9 @@ written. Look at its latest result before relying on that row.
 | `FileSystem` and blocking pools | Tested | Tested | Tested | Compiles |
 | Positional file driver | Tested | Tested | Tested, moves the cursor | Compiles |
 | io_uring, `uring` feature | Tested, needs kernel support | No effect | No effect | No effect |
-| Signals | Not implemented | Not implemented | Not implemented | Not implemented |
-| Child processes | Not implemented | Not implemented | Not implemented | Not implemented |
-| Async standard streams | Not implemented | Not implemented | Not implemented | Not implemented |
+| Signals | Feature `signal`, tested in CI | Feature `signal`, tested in CI | Not implemented | Not implemented |
+| Child processes | Feature `process`, tested in CI | Feature `process`, tested in CI | Not implemented | Not implemented |
+| Async standard streams | Tested in CI | Tested in CI | Not implemented | Not implemented |
 
 Timers use one Ritsu thread and the monotonic clock of the standard library
 on every target.

@@ -6,6 +6,8 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 
 - [Guide for Tokio users](docs/guide.md): tasks, blocking work, cancellation, channels, timeouts, files and current limits
 - [Runtime](docs/runtime.md), [I/O](docs/io.md), [file system](docs/fs.md), [owned file operations](docs/files.md) and [io_uring](docs/uring.md). [Platform support](docs/platforms.md)
+- [Signals, child processes and standard streams](docs/os.md)
+- Companion crates: [HTTP/1.1](crates/ritsu-http), [TLS](crates/ritsu-tls) and [entry point attributes](crates/ritsu-macros)
 
 **Changing Ritsu**
 
@@ -18,20 +20,6 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 - [End-to-end witnesses](docs/e2e.md), [task rights and progress](docs/temporal.md) and [memory model experiments](docs/memory.md)
 
 The [docs directory](docs) has notes on individual components.
-- [P0 acceptance ledger and trusted boundaries](docs/p0.md)
-- [Storage and reclamation](docs/storage.md), [file system](docs/fs.md) and [bounded streams](docs/buffered.md)
-- [Architecture and verification boundaries](docs/design.md)
-- [Implementation plan and parallel work packages](docs/plan.md)
-- [Engineering log and evidence](docs/progress.md)
-- [End-to-end witnesses](docs/e2e.md), [worker cleanup](docs/worker-cleanup.md) and [native waiters](docs/primitives.md)
-- [Ticket executor](docs/ticket-executor.md), [ticket workers](docs/ticket-pool.md), [bounded mailbox](docs/mailbox.md) and [compact task trade-offs](docs/compact.md)
-- [Owned file operations](docs/files.md) and [service soak](docs/soak.md)
-- [Workers, work stealing and cancellation groups](docs/runtime.md), [targeted wakeups](docs/fanout.md) and [join refinement](docs/join.md)
-- [TCP, UDP, Unix IPC, synchronization and simulation](docs/io.md) and [Linux io_uring](docs/uring.md)
-- [Signals, child processes and standard streams](docs/os.md)
-- [Task rights and verus-tla](docs/temporal.md), [memory experiments](docs/memory.md) and [completion ownership](docs/completion.md)
-- [Recycler identity](docs/recycler.md) and [worker reservations](docs/stealing.md)
-- [Performance comparisons](docs/performance.md), [stress probes](docs/stress.md) and [follow-up notes](docs/follow-ups.md)
 
 Ritsu runs standard Rust futures on a local executor or a bounded worker pool. Fixed placement is the default. Opt-in stealing moves only unclaimed jobs. The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
 
