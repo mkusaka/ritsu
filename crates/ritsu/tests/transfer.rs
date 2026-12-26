@@ -276,3 +276,83 @@ fn buffer_cleanup_preserves_primary_panic_and_fifo_credit() {
     drop(final_loan);
     assert_eq!(pool.available(), 1);
 }
+
+#[test]
+fn bounded_copy_resumes_without_reading_the_following_frame() {
+    let pool = ritsu::io::BufferPool::new(1, 16).unwrap();
+    let mut copy = ritsu::io::CopyState::new(pool.try_acquire().unwrap()).unwrap();
+    let ex = LocalExecutor::new();
+    let mut source = Source(b"hellonext", 0);
+    let mut sink = Sink::default();
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut sink, 0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(source.1, 0);
+    {
+        let mut op = std::pin::pin!(copy.run_to(&mut source, &mut sink, 5));
+        assert!(op
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    }
+    assert_eq!(source.0, b"next");
+    assert_eq!(copy.written(), 2);
+    assert_eq!(copy.pending(), b"llo");
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut Count(2), 3))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(copy.pending(), b"llo");
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut sink, 3))
+            .unwrap(),
+        3
+    );
+    assert_eq!(copy.pending(), b"lo");
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut sink, 2))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            ex.run_until(copy.run_to(&mut source, &mut sink, 5))
+                .unwrap(),
+            5
+        );
+    }
+    assert_eq!(source.1, 2);
+    assert_eq!(sink.0, b"hello");
+    assert_eq!(ex.run_until(copy.run(&mut source, &mut sink)).unwrap(), 9);
+    assert_eq!(sink.0, b"hellonext");
+}
+
+#[test]
+fn bounded_copy_checks_short_frames_and_terminal_repolls() {
+    let pool = ritsu::io::BufferPool::new(1, 2).unwrap();
+    let mut copy = ritsu::io::CopyState::new(pool.try_acquire().unwrap()).unwrap();
+    let mut source = Source(b"abc", 0);
+    let mut sink = Sink(Vec::new(), true);
+    let ex = LocalExecutor::new();
+    for _ in 0..2 {
+        assert_eq!(
+            ex.run_until(copy.run_to(&mut source, &mut sink, u64::MAX))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(copy.written(), 3);
+        assert_eq!(source.1, 4);
+    }
+    assert_eq!(sink.0, b"abc");
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut sink, 3))
+            .unwrap(),
+        3
+    );
+}

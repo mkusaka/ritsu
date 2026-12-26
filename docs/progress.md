@@ -1206,3 +1206,23 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   with 34,780 requests and a 207 ms wave p99. Neither result covers
   the later six-lane delayed CQE fixture.
 - Integrated local testing passed 403 stable, 358 Ohm and 191 Loom tests.
+
+## 2026-12-27 — Raw retirement and bounded stream copy
+
+- A adds exclusive endpoint receipts. After budget admission, SPSC
+  operations and MPSC receives need readiness and fair polling without
+  finite barging. Shared endpoints still require interference bounds.
+  Delayed notifications hold independent rights until callback retirement.
+- B connects the seven placement cells to checked typed recovery and
+  rejected placement rollback. The weak pointer events and their
+  correspondence to actual exchanges remain explicit premises.
+- C links in-place payload retirement to actual weak Release decrements
+  and last-owner Acquire fences, including deferred weak reclamation.
+  The counter history and the standard Arc implementation remain trusted.
+- D now carries the same initialized raw allocation witness from gate
+  admission to repeated reaper scans. The weak verifier passed 80 checks.
+  The bounded stream copy checks reject sending a buffered suffix beyond
+  the requested target. A TCP test reads the next delimiter before EOF.
+  Both cancellation and short-frame tests passed strict Tree Borrows Miri.
+- The local integrated weak checks on d80c1787 passed. After a reporting
+  failure during disk pressure the full Loom rerun passed 45 and 147 tests.

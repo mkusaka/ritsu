@@ -2,14 +2,22 @@
 include!("buffered.rs");
 include!("../src/io/copy_steps.rs");
 macro_rules! checked_copy {
-    (fn room($c:ident:usize,$t:ident:u64)->usize $room:block
+    (fn room($c:ident:usize,$t:ident:u64,$l:ident:u64)->usize $room:block
+     fn write_boundary($i:ident:usize,$j:ident:usize,$v:ident:u64,$u:ident:u64)->usize $bound:block
      fn commit_write($s:ident:&mut usize,$e:ident:usize,$b:ident:&mut u64,$n:ident:usize)->bool $write:block) => {
         verus! {
-            fn room($c:usize,$t:u64)->(out:usize)
-                ensures out<=$c,$t as int+out<=u64::MAX,
-                    out==0 <==> $c==0 || $t==u64::MAX,
-                    out<$c ==> $t as int+out==u64::MAX,
+            fn room($c:usize,$t:u64,$l:u64)->(out:usize)
+                requires $t<=$l,
+                ensures out<=$c,$t as int+out<=$l,
+                    out==0 <==> $c==0 || $t==$l,
+                    out<$c ==> $t as int+out==$l,
             $room
+            fn write_boundary($i:usize,$j:usize,$v:u64,$u:u64)->(out:usize)
+                requires $i<=$j,$v<=$u,
+                ensures $i<=out<=$j,$v as int+out-$i<=$u,
+                    out==$j || $v as int+out-$i==$u,
+                    $v<$u && $i<$j ==> $i<out,
+            $bound
             fn commit_write($s:&mut usize,$e:usize,$b:&mut u64,$n:usize)->(ok:bool)
                 ensures ok <==> $n>0 && *old($s) as int+$n<=$e && *old($b) as int+$n<=u64::MAX,
                     ok ==> *final($s)==*old($s)+$n && *final($b)==*old($b)+$n,
@@ -35,7 +43,7 @@ fn fill(total:u64,buf:&[u8],reported:usize,Ghost(done):Ghost<Seq<u8>>)->(out:Opt
         exact(done+buf@.take(reported as int),done,buf@,0,out.unwrap(),total),
         reported>buf.len() ==> out.is_none(),
 {
-    let n=room(buf.len(),total);
+    let n=room(buf.len(),total,u64::MAX);
     advance(0,n,reported)
 }
 
@@ -52,6 +60,29 @@ fn drain(buf:&[u8],start:&mut usize,end:usize,total:&mut u64,n:usize,
 {
     let ghost i=*start as int;
     let ok=commit_write(start,end,total,n);
+    if ok {
+        let ghost mid=*start as int;
+        assert(buf@.subrange(i,end as int) =~= buf@.subrange(i,mid)+buf@.subrange(mid,end as int));
+        assert(src =~= (done+buf@.subrange(i,mid))+buf@.subrange(mid,end as int));
+    }
+    ok
+}
+}
+
+verus! {
+// A caller may shorten the target after cancellation, even when the
+// loan already includes bytes beyond it. Never discard that suffix.
+fn bounded_drain(buf:&[u8],start:&mut usize,end:usize,total:&mut u64,target:u64,n:usize,
+    Ghost(src):Ghost<Seq<u8>>,Ghost(done):Ghost<Seq<u8>>)->(ok:bool)
+    requires exact(src,done,buf@,*old(start),end,*old(total)),*old(total)<=target,
+    ensures ok <==> n>0 && *old(start) as int+n<=end && *old(total) as int+n<=target,
+        ok ==> exact(src,done+buf@.subrange(*old(start) as int,*final(start) as int),buf@,*final(start),end,*final(total))
+            && *old(total)<*final(total)<=target && *final(start)==*old(start)+n,
+        !ok ==> *final(start)==*old(start) && *final(total)==*old(total),
+{
+    let ghost i=*start as int;
+    let boundary=write_boundary(*start,end,*total,target);
+    let ok=commit_write(start,boundary,total,n);
     if ok {
         let ghost mid=*start as int;
         assert(buf@.subrange(i,end as int) =~= buf@.subrange(i,mid)+buf@.subrange(mid,end as int));

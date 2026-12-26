@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_payload.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_count.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -445,3 +445,24 @@ if "$IRC11_VERUS" --cfg keep_payload_control --verify-root --verify-function 'Pa
     exit 1
 fi
 echo "iRC11 rejected retaining a retired task body."
+if "$IRC11_VERUS" --cfg mutate_write_control --verify-root --verify-function frozen_request crates/verus-memory/irc11/file_quarantine.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(holds(right,value))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected changing a submitted write image before retirement."
+if "$IRC11_VERUS" --cfg omit_release_fence_control --verify-root --verify-function acquire_last crates/verus-memory/irc11/worker_arc.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out@@.contains(q[k].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected reclaiming a worker payload without the final acquire fence."
+if "$IRC11_VERUS" --cfg double_release_control --verify-only-module counter --verify-function release_unit crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'frontier(*final(pt),base,last+1,(value-1) as usize)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected spending two counter units on a single drop."

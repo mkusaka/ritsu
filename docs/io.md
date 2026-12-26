@@ -348,6 +348,14 @@ bytes and `pending()` exposes the unsent suffix after cancellation or
 error. Drop returns the loan. A successful copy does not flush or close
 the sink. The count stops before any read beyond u64::MAX bytes.
 
+For a length-delimited body, call `run_to(&mut source, &mut sink, target)`
+with an absolute position. Retry with the same target. A fresh read
+never extends past that position. A smaller limit after cancellation
+leaves any excess pending bytes in the loan. A position below the
+confirmed count is invalid. A short frame returns UnexpectedEof.
+The loopback test separates two frames on an open connection and reads
+the delimiter directly from the socket between calls.
+
 Retry only if cancelled underlying calls cannot have unreported effects.
 In particular a dispatched file operation may advance its OS offset
 even after dropping the future. [Copy checks](../crates/ritsu/proofs/copy.rs)

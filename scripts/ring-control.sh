@@ -6,7 +6,7 @@ tmp=$(mktemp -d .tools/ring.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/src" "$tmp/proofs"
 mkdir -p "$tmp/proofs/support"
-cp crates/ritsu/proofs/support/completions.rs "$tmp/proofs/support/"
+cp crates/ritsu/proofs/support/{completions,flight}.rs "$tmp/proofs/support/"
 cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
 cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
 sed 's/expected == received/expected != received/' crates/ritsu/src/ring_steps.rs > "$tmp/src/ring_steps.rs"

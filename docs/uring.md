@@ -622,3 +622,22 @@ kernel progress or guarantee successful marker submission.
 the single-pass change. The 207 ms wave p99 includes the selected
 recovery policy. The maximum does not establish a bound for other hosts
 or a permanently stalled kernel.
+
+### Nonempty request through raw release
+
+[The common flight client](../crates/ritsu/proofs/support/flight.rs)
+pairs the typed raw allocation with its layout, provenance, initialized
+contents and deallocation right. Both the sequential and weak checks
+use the same allocation and release operations. The weak frozen_request
+client copies an initialized extent to this witness, carries it through
+the real admission and transfer decisions, models an arbitrary read
+image or unchanged write, then runs the disconnect CAS and scan loop.
+Only a qualifying event yields bytes and consumes the allocation.
+A failed admission retains the original contents. A later failure
+retains the post-operation image and both permissions.
+
+This covers one submitted slot of nonzero size. The array witnesses
+the storage rather than the allocation inside Vec. The client assumes
+the supplied SQ depths, CQEs, exclusive driver and kernel image. It
+does not verify DMA, the file descriptor table, the real allocator or
+the timing of kernel access.

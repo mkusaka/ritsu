@@ -52,7 +52,7 @@ echo 'Rejected returning a buffer containing stale bytes'
 # Simulate granting the pool credit before a terminal recovery witness.
 cp crates/ritsu/proofs/{uring,readiness,submission,padded,alignment}.rs "$tmp/crates/ritsu/proofs/"
 mkdir -p "$tmp/crates/ritsu/proofs/support"
-cp crates/ritsu/proofs/support/completions.rs "$tmp/crates/ritsu/proofs/support/"
+cp crates/ritsu/proofs/support/{completions,flight}.rs "$tmp/crates/ritsu/proofs/support/"
 model=crates/ritsu/proofs/pooled_recovery.rs
 sed 's/Err(retained)=>return Err(retained)/Err(retained)=>retained/' "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
@@ -84,3 +84,12 @@ if "$verus" "$tmp/crates/ritsu/proofs/copy.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected consuming a copy suffix without advancing the written count'
+
+sed 's/start+room(end-start,total,target)/end/' crates/ritsu/src/io/copy_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+if "$verus" "$tmp/crates/ritsu/proofs/copy.rs" --verify-root --verify-function write_boundary >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'copy_steps!(checked_copy)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected sending the buffered suffix beyond the requested position'

@@ -110,14 +110,46 @@ impl CopyState {
         source: &mut R,
         sink: &mut W,
     ) -> io::Result<u64> {
+        let total = self.pump(source, sink, u64::MAX).await?;
+        if !self.eof {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(total)
+    }
+
+    /// Copy through an absolute byte position, without reading past it.
+    /// Reuse the same target after cancellation. A smaller target than
+    /// the confirmed position is invalid. Any previously buffered bytes
+    /// beyond the target remain pending. Early EOF preserves progress
+    /// and returns UnexpectedEof. As with run, resumption requires
+    /// endpoints without unreported cancellation side effects.
+    pub async fn run_to<R: AsyncRead + ?Sized, W: AsyncWrite + ?Sized>(
+        &mut self,
+        source: &mut R,
+        sink: &mut W,
+        target: u64,
+    ) -> io::Result<u64> {
+        if target < self.total {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let total = self.pump(source, sink, target).await?;
+        if total != target {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(total)
+    }
+
+    async fn pump<R: AsyncRead + ?Sized, W: AsyncWrite + ?Sized>(
+        &mut self,
+        source: &mut R,
+        sink: &mut W,
+        target: u64,
+    ) -> io::Result<u64> {
         let buffer: &mut [u8] = &mut self.buffer;
-        while !self.eof {
+        while !self.eof && self.total < target {
             crate::coop::checkpoint().await;
             if self.start == self.end {
-                let size = room(buffer.len(), self.total);
-                if size == 0 {
-                    return Err(io::ErrorKind::FileTooLarge.into());
-                }
+                let size = room(buffer.len(), self.total, target);
                 let n = match source.read(&mut buffer[..size]).await {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,
@@ -126,14 +158,15 @@ impl CopyState {
                 self.start = 0;
                 self.eof = n == 0;
             } else {
-                let n = match sink.write(&buffer[self.start..self.end]).await {
+                let boundary = write_boundary(self.start, self.end, self.total, target);
+                let n = match sink.write(&buffer[self.start..boundary]).await {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,
                 };
                 if n == 0 {
                     return Err(io::ErrorKind::WriteZero.into());
                 }
-                if !commit_write(&mut self.start, self.end, &mut self.total, n) {
+                if !commit_write(&mut self.start, boundary, &mut self.total, n) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             }

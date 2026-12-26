@@ -74,3 +74,48 @@ fn positioned_input_streams_over_loopback_then_round_trips() -> io::Result<()> {
     fs.shutdown();
     result
 }
+
+#[test]
+fn bounded_frames_leave_the_next_byte_on_the_live_socket() -> io::Result<()> {
+    use ritsu::io::Transfer;
+    struct Collect(Vec<u8>);
+    impl AsyncWrite for Collect {
+        async fn write<'a>(&'a mut self, buf: &'a [u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+    }
+
+    let ex = LocalExecutor::new();
+    ex.run_until(timeout(Duration::from_secs(5), async {
+        let listener = Listener::bind(([127, 0, 0, 1], 0).into())?;
+        let addr = listener.local_addr()?;
+        let client = ex.spawn_local(async move {
+            let mut stream = Stream::connect(addr).await?;
+            Transfer::new(&b"first:second"[..])
+                .write_all(&mut stream)
+                .await?;
+            // The server cannot wait for EOF or swallow the separator.
+            let mut ack = [0u8; 1];
+            Transfer::new(&mut ack[..]).read_exact(&mut stream).await?;
+            assert_eq!(ack, [1]);
+            Ok::<(), io::Error>(())
+        });
+        let (mut peer, _) = listener.accept().await?;
+        let pool = BufferPool::new(1, 64)?;
+        let mut copy = CopyState::new(pool.acquire().await)?;
+        let mut out = Collect(Vec::new());
+        assert_eq!(copy.run_to(&mut peer, &mut out, 5).await?, 5);
+        assert_eq!(out.0, b"first");
+        let mut separator = [0u8; 1];
+        Transfer::new(&mut separator[..])
+            .read_exact(&mut peer)
+            .await?;
+        assert_eq!(separator, [b':']);
+        assert_eq!(copy.run_to(&mut peer, &mut out, 11).await?, 11);
+        assert_eq!(out.0, b"firstsecond");
+        Transfer::new(&[1u8][..]).write_all(&mut peer).await?;
+        client.await.unwrap()
+    }))
+    .expect("frame copy timed out")
+}
