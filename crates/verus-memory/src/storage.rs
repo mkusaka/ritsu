@@ -56,6 +56,10 @@ impl<T> Arena<T> {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Iterate over occupied cells in slot order. Scans all allocated slots.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots.iter().filter_map(|slot| slot.value.as_ref())
+    }
     pub fn insert(&mut self, value: T) -> Key {
         let index = match self.free {
             Some(index) => {

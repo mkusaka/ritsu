@@ -1,5 +1,13 @@
 use super::storage::{physical, place, remove};
 
+include!("ring_steps.rs");
+macro_rules! ring_rust {
+    ($($i:item)*) => { $($i)* };
+}
+ring_steps!(ring_rust);
+include!("erase_steps.rs");
+erase_steps!(ring_rust);
+
 /// Fixed-capacity FIFO with all slots usable. Zero capacity always rejects.
 pub struct Ring<T> {
     slots: Vec<Option<T>>,
@@ -31,22 +39,10 @@ impl<T> Ring<T> {
         physical(self.head, offset, self.capacity())
     }
     pub fn try_push(&mut self, item: T) -> Result<(), T> {
-        if self.len == self.capacity() {
-            return Err(item);
-        }
-        let index = self.index(self.len);
-        place(&mut self.slots[index], item);
-        self.len += 1;
-        Ok(())
+        push_slot(&mut self.slots, self.head, &mut self.len, item)
     }
     pub fn pop(&mut self) -> Option<T> {
-        if self.is_empty() {
-            return None;
-        }
-        let value = remove(&mut self.slots[self.head]);
-        self.head = self.index(1);
-        self.len -= 1;
-        value
+        pop_slot(&mut self.slots, &mut self.head, &mut self.len)
     }
 }
 
@@ -95,16 +91,7 @@ impl<T> StealDeque<T> {
         if selected == 0 {
             return ring.pop();
         }
-        let mut hole = ring.index(selected);
-        let job = remove(&mut ring.slots[hole]);
-        for i in selected + 1..ring.len {
-            let next = ring.index(i);
-            let value = remove(&mut ring.slots[next]).unwrap();
-            place(&mut ring.slots[hole], value);
-            hole = next;
-        }
-        ring.len -= 1;
-        job
+        erase_slot(&mut ring.slots, ring.head, &mut ring.len, selected)
     }
 }
 

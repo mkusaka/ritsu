@@ -177,3 +177,70 @@ fn strong_box_handles_borrowed_and_overaligned_values() {
     assert_eq!(std::ptr::from_ref(&*value).align_offset(128), 0);
     drop(Strong::new(()).clone());
 }
+
+#[test]
+fn full_wrapped_fifo_preserves_every_payload() {
+    for capacity in [0, 1, 2, 3, 7, 8, 31] {
+        let mut ring = Ring::with_capacity(capacity);
+        let mut model = VecDeque::new();
+        let mut next = 0;
+        for turn in 0..if cfg!(miri) { 4 } else { 128 } {
+            while model.len() < capacity {
+                ring.try_push(Box::new(next)).unwrap();
+                model.push_back(next);
+                next += 1;
+            }
+            let rejected = Box::new(next);
+            let ptr = std::ptr::from_ref(rejected.as_ref());
+            let returned = ring.try_push(rejected).unwrap_err();
+            assert_eq!(ptr, std::ptr::from_ref(returned.as_ref()));
+            for _ in 0..=turn % capacity.max(1) {
+                assert_eq!(ring.pop().map(|v| *v), model.pop_front());
+            }
+            assert_eq!(ring.len(), model.len());
+        }
+        while let Some(v) = model.pop_front() {
+            assert_eq!(ring.pop(), Some(Box::new(v)));
+        }
+        assert!(ring.is_empty());
+    }
+}
+
+#[test]
+fn stealing_across_wrap_preserves_the_unselected_sequence() {
+    for capacity in 1..=if cfg!(miri) { 3 } else { 11 } {
+        for shift in 0..capacity {
+            for selected in 0..capacity {
+                let mut q = StealDeque::with_capacity(capacity);
+                for i in 0..capacity {
+                    q.push_back(i);
+                }
+                for i in 0..shift {
+                    let item = q.pop_front().unwrap();
+                    assert_eq!(item, i);
+                    q.push_back(capacity + i);
+                }
+                let target = shift + selected;
+                assert_eq!(q.steal_matching(|i| *i <= target), Some(target));
+                for expected in (shift..shift + capacity).filter(|i| *i != target) {
+                    assert_eq!(q.pop_front(), Some(expected));
+                }
+                assert!(q.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn arena_values_skip_holes_and_follow_reused_slots() {
+    let mut arena = Arena::new();
+    assert_eq!(arena.values().count(), 0);
+    let first = arena.insert(1);
+    let second = arena.insert(2);
+    let _third = arena.insert(3);
+    assert_eq!(arena.remove(second), Some(2));
+    assert!(arena.values().copied().eq([1, 3]));
+    assert_eq!(arena.remove(first), Some(1));
+    let _fourth = arena.insert(4);
+    assert!(arena.values().copied().eq([4, 3]));
+}

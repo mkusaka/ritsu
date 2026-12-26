@@ -132,3 +132,27 @@ if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function fini
     exit 1
 fi
 echo 'Negative control passed: a dispatch without service cannot imply drain.'
+
+# Advance by exactly one, including when the last physical cell wraps.
+cp crates/verus-memory/src/storage_steps.rs "$tmp/src/"
+sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$tmp/src/ring_steps.rs"
+"$verus" crates/verus-memory/proofs/ring.rs
+if "$verus" "$tmp/proofs/ring.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'pop_slot' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: dequeue must advance the ring head.'
+
+# Reusing the previous hole would overwrite the element just moved.
+cp crates/verus-memory/src/ring_steps.rs "$tmp/src/"
+sed -i 's/hole = next;//' "$tmp/src/erase_steps.rs"
+"$verus" crates/verus-memory/proofs/erase.rs
+if "$verus" "$tmp/proofs/erase.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+    ! grep -Fq 'mut hole' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the movable gap must follow the shifted job.'
