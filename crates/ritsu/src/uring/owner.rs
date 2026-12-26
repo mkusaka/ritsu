@@ -158,7 +158,20 @@ fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
     }
 }
 
-fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool) {
+impl Recovery {
+    fn record(&self, batch: &[Option<Flight>], consumed: usize, deferred: bool, drain_armed: bool) {
+        let unresolved = batch.iter().flatten().count();
+        *self.0.lock().unwrap() = Some(RecoveryStatus {
+            batch: batch.len(),
+            consumed,
+            unresolved,
+            deferred,
+            drain_armed,
+        });
+    }
+}
+
+fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, recovery: Recovery) {
     use std::time::{Duration, Instant};
     // With no SQPOLL, the kernel consumes SQEs synchronously during
     // enter. The freshly borrowed SQ loads its head with Acquire. All
@@ -168,6 +181,7 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool) {
     } else {
         0
     };
+    recovery.record(&batch, consumed, false, false);
     drain_visible(&mut ring, &mut batch, consumed);
     if pending_prefix(&batch, consumed) {
         // Linux 6.0+. Unsupported, timed out and successful cancellation
@@ -189,10 +203,11 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool) {
     // No data SQE can be entered from here. The unsubmitted suffix is safe
     // to return, even if the consumed prefix needs a late CQE.
     release_tail(&mut batch, consumed);
+    recovery.record(&batch, consumed, false, false);
     if !pending_prefix(&batch, consumed) {
         return;
     }
-    let _ = defer(ring, batch, consumed);
+    let _ = defer(ring, batch, consumed, recovery);
 }
 
 // An empty frozen SQ is essential. A marker behind an unentered suffix
@@ -245,7 +260,9 @@ fn defer(
     mut ring: IoUring,
     mut batch: Vec<Option<Flight>>,
     consumed: usize,
+    recovery: Recovery,
 ) -> io::Result<thread::JoinHandle<()>> {
+    recovery.record(&batch, consumed, true, false);
     // Disconnect observers now, before moving the ring to the reaper.
     // Closing a reply cannot release the allocation or descriptor.
     for entry in batch.iter_mut().flatten() {
@@ -258,12 +275,15 @@ fn defer(
         move || {
             drain_visible(&mut ring, &mut batch, consumed);
             if !pending_prefix(&batch, consumed) {
+                recovery.record(&batch, consumed, true, false);
                 return;
             }
             let armed = arm_drain(&mut ring, batch.len(), consumed);
+            recovery.record(&batch, consumed, true, armed);
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
                 reap_visible(&mut ring, &mut batch, consumed, armed);
+                recovery.record(&batch, consumed, true, armed);
             }
         },
         |work| {
@@ -305,6 +325,7 @@ pub(super) fn drive(
     mut ring: IoUring,
     inbox: Arc<Inbox<Request>>,
     capacity: usize,
+    recovery: Recovery,
 ) -> io::Result<()> {
     let mut batch = Vec::with_capacity(capacity);
     let mut epoch = 0u64;
@@ -325,7 +346,7 @@ pub(super) fn drive(
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
         if let Err(err) = result {
             inbox.close();
-            recover(ring, batch, entered);
+            recover(ring, batch, entered, recovery);
             return Err(err);
         }
         // Every successful batch used an epoch below u64::MAX / 256.
@@ -558,7 +579,14 @@ mod tests {
             }
             // Inject loss immediately before reading any available CQEs.
             // The frozen SQ still has the second write for a partial enter.
-            recover(ring, batch, submitted != 0);
+            let monitor = Recovery::default();
+            assert!(monitor.snapshot().is_none());
+            recover(ring, batch, submitted != 0, monitor.clone());
+            let status = monitor.snapshot().unwrap();
+            assert_eq!(status.batch, 2);
+            assert_eq!(status.consumed, submitted as usize);
+            assert_eq!(status.unresolved, 0);
+            assert!(!status.deferred);
             let owner = LocalExecutor::new();
             let mut actual = [0u8; 2];
             file.read_exact_at(&mut actual, 0)?;
@@ -603,11 +631,15 @@ mod tests {
         job.publish(&mut ring)?;
         assert_eq!(ring.submit()?, 1);
         // Force the late-CQE path without relying on filesystem timing.
-        let reaper = defer(ring, vec![Some(job)], 1)?;
+        let monitor = Recovery::default();
+        let reaper = defer(ring, vec![Some(job)], 1, monitor.clone())?;
         let out = LocalExecutor::new().run_until(op);
         assert_eq!(out.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(handle.permits.available_permits(), 1);
         reaper.join().unwrap();
+        let status = monitor.snapshot().unwrap();
+        assert!(status.deferred);
+        assert_eq!(status.unresolved, 0);
         assert_ne!(std::fs::read_link(fd).ok(), Some(original));
         Ok(())
     }
@@ -707,6 +739,88 @@ mod tests {
         file.read_exact_at(&mut bytes, 0)?;
         assert_eq!(bytes, [5; 4]);
         assert_eq!(handle.permits.available_permits(), 1);
+        Ok(())
+    }
+    #[cfg(not(miri))]
+    #[test]
+    fn native_mixed_loss_recovers_full_batch_after_observer_disconnect() -> io::Result<()> {
+        use std::{
+            os::unix::fs::FileExt,
+            time::{Duration, Instant},
+        };
+        let mut ring = match IoUring::new(8) {
+            Ok(ring) => ring,
+            Err(e)
+                if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                    && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        };
+        let path = std::env::temp_dir().join(format!("ritsu-mixed-{}", std::process::id()));
+        let file = File::create_new(&path)?;
+        std::fs::remove_file(path)?;
+        let (handle, rx) = Handle::pair(8);
+        let pool = crate::io::BufferPool::new_aligned(8, 512, 512)?;
+        let mut operations = Vec::new();
+        let mut batch = Vec::new();
+        for i in 0..8 {
+            let mut bytes = pool.try_acquire().unwrap();
+            bytes.fill(i as u8 + 1);
+            let op = handle
+                .write_pooled(file.try_clone()?, bytes, i as u64 * 512)
+                .unwrap();
+            let mut flight = rx
+                .try_recv()
+                .unwrap()
+                .prepare(data_tag(7, i).unwrap())
+                .unwrap();
+            flight.publish(&mut ring)?;
+            batch.push(Some(flight));
+            operations.push(op);
+        }
+        assert_eq!(ring.submit_and_wait(8)?, 8);
+        // CQ order is arbitrary. Drop exactly the first three observed
+        // completions, leaving five queued for normal recovery.
+        let mut missing = [false; 8];
+        for cqe in ring.completion().take(3) {
+            assert_eq!(cqe.result(), 512);
+            missing[data_index(cqe.user_data())] = true;
+        }
+        assert_eq!(missing.iter().filter(|lost| **lost).count(), 3);
+        file.write_all_at(&[9; 4096], 0)?;
+        let monitor = Recovery::default();
+        recover(ring, batch, true, monitor.clone());
+        let ex = LocalExecutor::new();
+        for (i, op) in operations.into_iter().enumerate() {
+            let result = ex.run_until(op);
+            if missing[i] {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            } else {
+                assert_eq!(result?.result?, 512);
+            }
+        }
+        let start = Instant::now();
+        loop {
+            let state = monitor.snapshot().unwrap();
+            assert_eq!((state.batch, state.consumed), (8, 8));
+            assert!(state.deferred && state.unresolved <= 3);
+            if state.unresolved == 0 {
+                assert!(state.drain_armed);
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "stalled reaper: {state:?}"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(pool.available(), 8);
+        assert_eq!(handle.permits.available_permits(), 8);
+        let mut data = [0; 4096];
+        file.read_exact_at(&mut data, 0)?;
+        assert_eq!(data, [9; 4096]);
         Ok(())
     }
 }

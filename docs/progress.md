@@ -602,3 +602,20 @@ with seven mutation controls, two strict-provenance alignment tests and
 a required O_DIRECT round trip on the blocking backend. CI exercises
 the native variant. Handling an arbitrary kernel implementation and
 proving eventual reaper service remain open.
+
+## 2026-12-27 — Conditional retirement and failure observability
+
+- A. Reusable barrier, countdown latch and wait group use native wait
+  tickets. Release comparisons cover cancellation and notification costs
+  separately. See [primitive comparisons](primitives.md).
+- B. A retired slab group reaches its last decrement assuming finalizer
+  service and refreshed retries. The shared group transitions use a
+  linear ownership map. System scheduling is outside the guarantee.
+- C. Flattened atomic lanes avoid unused inbox allocations. At four
+  workers and 1024 slots per worker the lifecycle measurement went from
+  1821 to 646 allocations. [Samples](../perf/worker-cold.csv) include
+  thread startup and teardown, excluding application tasks.
+- D. The native monitor survives worker exit without retaining descriptors.
+  The mixed-loss case deliberately discards three of eight actual CQEs
+  before invoking recovery. The local host denies ring setup. Only the
+  strict job can exercise the full cancellation and deferred-drain path.

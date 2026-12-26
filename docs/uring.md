@@ -189,3 +189,19 @@ CQE, it cannot infer a successful read count. The proof does not derive
 that premise from Linux. It models one allocation with vstd and the shared
 decision functions. The actual Vec layout, ManuallyDrop, system calls,
 Rust atomics under weak memory and reaper progress are still trusted.
+
+### Monitoring retirement after failure
+
+Retain `let monitor = driver.recovery();` before shutdown. The native
+driver returns a cloneable monitor. The file driver returns an option
+for the selected backend on Linux with the uring feature.
+
+A snapshot is absent until a failed batch enters recovery. Each update
+is one coherent record of the frozen size, consumed prefix, payloads
+still unresolved at that checkpoint, handoff to delayed recovery and
+whether a drain was armed. A consumed prefix is conservative if head
+information is invalid. Before the unentered tail is released, unresolved
+can include those entries. At zero, the driver no longer holds payloads
+from this batch. Callers can still hold a loan or a delivered receipt.
+No snapshot establishes that a write succeeded. Observing the monitor
+never retains the ring. No successful operation updates it.

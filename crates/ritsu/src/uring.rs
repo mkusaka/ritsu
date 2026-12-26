@@ -205,9 +205,34 @@ impl Handle {
     }
 }
 
+/// Inspect a failed batch even after the worker exits. The monitor never
+/// retains the ring, a request, or a descriptor.
+#[derive(Clone, Default)]
+pub struct Recovery(Arc<std::sync::Mutex<Option<RecoveryStatus>>>);
+
+/// Last observed recovery boundary. Counts describe only the frozen
+/// batch. Completed storage may still be held by the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveryStatus {
+    pub batch: usize,
+    pub consumed: usize,
+    pub unresolved: usize,
+    pub deferred: bool,
+    pub drain_armed: bool,
+}
+
+impl Recovery {
+    /// None until recovery starts. A zero unresolved count means the
+    /// driver has no outstanding payloads in the failed batch.
+    pub fn snapshot(&self) -> Option<RecoveryStatus> {
+        *self.0.lock().unwrap()
+    }
+}
+
 /// One ring, with a bounded number of queued and running requests.
 pub struct Driver {
     handle: Handle,
+    recovery: Recovery,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
 }
 
@@ -219,6 +244,8 @@ impl Driver {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (handle, rx) = Handle::pair(capacity);
+        let recovery = Recovery::default();
+        let reporter = recovery.clone();
         let (started, ready) = crate::channel::bounded(1);
         let worker = thread::Builder::new()
             .name("ritsu-uring".into())
@@ -228,7 +255,7 @@ impl Driver {
                 if started.try_send(()).is_err() {
                     return Ok(());
                 }
-                owner::drive(ring, rx, capacity)
+                owner::drive(ring, rx, capacity, reporter)
             })?;
         if ready.recv_blocking().is_err() {
             worker
@@ -238,8 +265,13 @@ impl Driver {
         }
         Ok(Self {
             handle,
+            recovery,
             worker: Some(worker),
         })
+    }
+
+    pub fn recovery(&self) -> Recovery {
+        self.recovery.clone()
     }
 
     pub fn handle(&self) -> Handle {

@@ -475,6 +475,15 @@ impl Driver {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// A detached recovery monitor is available only on the native backend.
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    pub fn recovery(&self) -> Option<crate::uring::Recovery> {
+        match &self.owner {
+            Owner::Native(Some(ring)) => Some(ring.recovery()),
+            _ => None,
+        }
+    }
+
     pub fn backend(&self) -> Backend {
         match self.owner {
             Owner::Manual(_) => Backend::Manual,
