@@ -929,3 +929,30 @@ idle controls. Allocation counts are process-wide during the timed
 client window, so server completion can contribute. This comparison
 includes both scheduling and the default I/O driver. It does not
 measure a private reactor in production.
+
+[Linux job 160863802449](https://github.com/mkusaka/ritsu/actions/runs/52026875283/job/160863802449)
+passed the host noise check for both loaded harnesses. Minimum idle
+before and after was 97.49% and 99.00% in the public comparison,
+97.47% and 99.50% for placement. Neither recorded steal. Results
+are medians of six per-run percentiles in nanoseconds.
+
+| Client/server peers | Harness | p50 | p99 | p99.9 |
+| --- | --- | ---: | ---: | ---: |
+| 0/8 | Private fixture | 19284.5 | 27711.5 | 35308.5 |
+| 0/8 | Ritsu | 34517 | 47461.5 | 54733 |
+| 0/8 | Shared fixture | 34687 | 48528.5 | 61558 |
+| 0/8 | Tokio | 18247 | 26620.5 | 33125.5 |
+| 1/1 | Private fixture | 11653 | 19690 | 27396.5 |
+| 1/1 | Ritsu | 27737.5 | 38057.5 | 46295 |
+| 1/1 | Shared fixture | 28107.5 | 38543 | 45628.5 |
+| 1/1 | Tokio | 11232 | 17892 | 25193.5 |
+| 8/0 | Private fixture | 17791.5 | 28853.5 | 35053.5 |
+| 8/0 | Ritsu | 34552 | 48043 | 56009.5 |
+| 8/0 | Shared fixture | 34807.5 | 50226 | 110636.5 |
+| 8/0 | Tokio | 18267.5 | 26134 | 32915 |
+
+[Public comparisons](../perf/competing-3b2d735a.csv) show a median
+gap of 16.27 to 16.51 microseconds. The [placement experiment](../perf/epoll-3b2d735a.csv)
+supports prioritizing worker polling. The fixtures differ from the public
+benchmark in executor setup and allocation instrumentation. Production
+parity is still open.
