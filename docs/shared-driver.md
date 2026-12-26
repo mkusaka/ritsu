@@ -99,3 +99,16 @@ destructor panics. Tests cover both a failing registration followed
 by a failing pending child and an owner unwind through a cached value.
 The source control checks that the isolation boundary remains in place.
 User destructors and panic behavior remain outside Verus.
+
+## Terminal map and callback ownership
+
+The real visit loop can be reused because terminal publication extracts
+a complete BTreeMap before invoking any callback. The projection lowers
+take to swapping with an empty map. For the standard map iterator we
+require a strictly increasing sequence containing every detached key
+and its exact callback once. Given this iterator contract,
+`terminal_batch` applies the same visit loop as `run_batch`. Every
+registration has a corresponding invocation record, including the
+driver whose registration is destroyed. The retained failure is the
+first eligible failure and later failures are disposed. Catching an
+unwind, callback behavior and the map iterator contract are trusted.

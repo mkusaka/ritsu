@@ -123,6 +123,9 @@ def proof_cuts(source, proof):
     leave = rust("leave").split(lock)[1].split("};retire_observer")[0]
     leave = leave.replace("old", "removed").replace("observers.", "self.")
     checked("leave", leave.replace("self.select()", "self.select(first)"))
+    drain = rust("wake_all").split("run_batch(batch,")[0]
+    checked("detach", drain.replace("letbatch=std::mem::take(&mutself.0.lock().unwrap().waiting);",
+                                   "letmutbatch=BTreeMap::new();std::mem::swap(&mutself.waiting,&mutbatch);batch"))
 
 
 class State(NamedTuple):

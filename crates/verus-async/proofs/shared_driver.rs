@@ -144,3 +144,60 @@ impl<W> Observers<W> {
 }
 }
 fn main() {}
+
+// Terminal publication takes the entire map under the relay lock. The
+// standard iterator contract below specifies sorted, exact enumeration.
+include!("../../ritsu/proofs/support/failure.rs");
+include!("../../ritsu/proofs/shared/visits.rs");
+
+verus! {
+impl<W> Observers<W> {
+    fn detach(&mut self)->(batch:BTreeMap<u64,W>)
+        requires old(self).valid(),
+        ensures final(self).valid(),empty(final(self).waiting@),
+            final(self).selected==old(self).selected,
+            btree_map_wf(&batch),batch@==old(self).waiting@,
+    {
+        let mut batch=BTreeMap::new();
+        std::mem::swap(&mut self.waiting,&mut batch);
+        batch
+    }
+}
+
+spec fn enumeration<W>(batch:Map<u64,W>,items:Seq<(u64,W)>)->bool {
+    &&& forall|i:int| #![trigger items[i]] 0<=i<items.len() ==>
+        batch.contains_pair(items[i].0,items[i].1)
+    &&& forall|i:int,j:int| #![trigger items[i],items[j]]
+        0<=i<j<items.len() ==> items[i].0<items[j].0
+    &&& forall|k:u64| #[trigger] batch.contains_key(k) ==>
+        exists|i:int| #![trigger items[i]] 0<=i<items.len() && items[i].0==k
+}
+
+// run catches wake or disposal according to the driver ID. The actual
+// visit loop retains the first unguarded fault and visits every later ID.
+fn terminal_batch<W,F,R:Fn((u64,W))->Outcome<F>,D:Fn(F)>(
+        items:Vec<(u64,W)>,run:R,dispose:D,Ghost(batch):Ghost<Map<u64,W>>)
+        ->(out:(Option<F>,Ghost<Seq<Outcome<F>>>))
+    requires enumeration(batch,items@),
+        forall|item:(u64,W)| #[trigger] run.requires((item,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures out.1@.len()==items@.len(),first_failure(out.1@,out.0),disposed(dispose,out.1@),
+        forall|k:u64| #[trigger] batch.contains_key(k) ==>
+            exists|i:int| #![trigger items@[i]] 0<=i<out.1@.len() && items@[i].0==k
+                && run.ensures(((k,batch[k]),),out.1@[i]),
+{
+    let (fault,log)=visit_all(items,run,dispose);
+    proof {
+        earliest(log@);
+        assert forall|k:u64| #[trigger] batch.contains_key(k) implies
+            exists|i:int| #![trigger items@[i]] 0<=i<log@.len() && items@[i].0==k
+                && run.ensures(((k,batch[k]),),log@[i]) by {
+            let i=choose|i:int| #![trigger items@[i]] 0<=i<items@.len() && items@[i].0==k;
+            assert(batch.contains_pair(k,items@[i].1));
+            assert(items@[i]==(k,batch[k]));
+            assert(run.ensures((items@[i],),log@[i]));
+        }
+    }
+    (fault,log)
+}
+}
