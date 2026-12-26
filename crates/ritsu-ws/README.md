@@ -101,9 +101,10 @@ async fn exchange(socket: WebSocket<Stream>) -> Result<(), Error> {
 
 Dropping the `Receiver` ends the connection, since only it notices the peer.
 
-TLS streams cannot be divided, and their reads wait for unsent output. Over TLS,
-large messages in both directions at the same time can block each other. Set
-`send_timeout`, or let one side send at a time.
+The same holds over TLS. A `ritsu_tls::TlsStream` also reads while its output is
+blocked, and `TlsStream::into_split` divides it. `recv` never waits for the peer to
+read. If it returns while output is blocked, the rest stays queued for the next
+call, so end with `flush` or `close`.
 
 **Cancellation.** Dropping `recv`, `send`, `flush` or `close` at any await point
 loses, repeats and tears no frame. A dropped `send` has accepted its message
@@ -144,10 +145,13 @@ cargo run -p ritsu-ws --example http_server -- 8080
   streams compared with a separate one-shot decoder.
 - Connections: futures dropped after each small number of polls over one-byte
   streams, seeded random cancellation of divided connections, blocked peers,
-  timeouts and 48 concurrent TCP connections.
+  timeouts, 48 concurrent TCP connections and divided TCP and Unix sockets.
+- Ends of the connection: every waiting call against blocked output, closes,
+  violations, EOF, silence and dropped handles.
+- TLS and `ritsu-http`: large messages in both directions, refusals, early frames
+  and shutdown. The TLS tests are in `ritsu-tls`.
 
-Not covered: TLS streams, divided TCP streams, sustained
-load, and performance. Compression is not implemented.
+Not covered: sustained load and performance. Compression is not implemented.
 
 ### Autobahn
 

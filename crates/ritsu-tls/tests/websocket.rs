@@ -83,3 +83,86 @@ fn a_dropped_tls_stream_is_not_a_close() {
         ));
     });
 }
+
+fn big(byte: u8, size: usize) -> Message {
+    Message::Binary(vec![byte; size])
+}
+
+#[test]
+fn undivided_peers_queue_and_then_receive_large_messages() {
+    run(async {
+        let (mut client, mut server) = sockets().await;
+        // More than both socket buffers hold.
+        for size in [400_000, 8_000_000] {
+            client.queue(&big(1, size)).unwrap();
+            server.queue(&big(2, size)).unwrap();
+            // A receive that got its message may leave output behind.
+            let first = async {
+                assert!(client.recv().await? == Some(big(2, size)));
+                client.flush().await
+            };
+            let second = async {
+                assert!(server.recv().await? == Some(big(1, size)));
+                server.flush().await
+            };
+            try_join(first, second).await.unwrap();
+        }
+        // The same with sends that wait for each other.
+        let size = 8_000_000;
+        let first = async {
+            client.send(&big(1, size)).await?;
+            client.recv().await
+        };
+        let second = async {
+            server.send(&big(2, size)).await?;
+            server.recv().await
+        };
+        let (a, b) = try_join(first, second).await.unwrap();
+        assert!(a == Some(big(2, size)) && b == Some(big(1, size)));
+    });
+}
+
+#[test]
+fn a_receive_does_not_wait_for_a_peer_that_does_not_read() {
+    run(async {
+        let (mut client, mut server) = sockets().await;
+        client.send("hi").await.unwrap();
+        server.queue(&big(3, 8_000_000)).unwrap();
+        // The client is not polled here, so nothing takes the output.
+        let received = server.recv().await.unwrap();
+        assert_eq!(received, Some(Message::Text("hi".into())));
+        client.send("again").await.unwrap();
+        let received = server.recv().await.unwrap();
+        assert_eq!(received, Some(Message::Text("again".into())));
+        let (large, flushed) = join(client.recv(), server.flush()).await;
+        flushed.unwrap();
+        assert!(large.unwrap() == Some(big(3, 8_000_000)));
+    });
+}
+
+#[test]
+fn divided_tls_streams_carry_both_directions() {
+    run(async {
+        let (client, server) = sockets().await;
+        let side = |socket: Secure, own: u8, other: u8| async move {
+            let (mut receiver, mut sender) = socket.into_split(TlsStream::into_split);
+            let send = async {
+                for _ in 0..8 {
+                    sender.send(&big(own, 1_000_000)).await?;
+                }
+                Ok(())
+            };
+            let receive = async {
+                for _ in 0..8 {
+                    assert!(receiver.recv().await? == Some(big(other, 1_000_000)));
+                }
+                Ok::<_, Error>(())
+            };
+            try_join(send, receive).await?;
+            receiver.close(CloseFrame::from(CloseCode::NORMAL)).await
+        };
+        try_join(Box::pin(side(client, 1, 2)), Box::pin(side(server, 2, 1)))
+            .await
+            .unwrap();
+    });
+}
