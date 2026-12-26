@@ -1,5 +1,5 @@
-//! The CAS decision is shared with the Linux file driver. A successful CAS
-//! linearizes one change. A failed CAS retries from the observed phase.
+// The CAS decision is shared with the Linux file driver. A successful CAS
+// linearizes one change. A failed CAS retries from the observed phase.
 use vstd::prelude::*;
 include!("../src/uring_transition.rs");
 

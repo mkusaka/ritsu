@@ -37,7 +37,7 @@ A second run with RSS sampling completed in 150,002 ms on the blocking backend. 
 | Open descriptors | 8 | 8 | 8 |
 | Resident memory (KiB) | 1,504 | 1,984 | 1,968 |
 
-The last between-batch RSS reading was 1,968 KiB. These are short, paced runs on cached regular files. Multi-hour behavior remains unmeasured.
+The last between-batch RSS reading was 1,968 KiB. These are short, paced runs on cached regular files. See the separate release baseline below.
 
 ## Strict Linux CI
 
@@ -121,3 +121,28 @@ Set `RITSU_ATOMIC_STEALING=1` instead of `RITSU_TICKET_STEALING` to
 use inline tasks with atomic admission and stealing. The two flags are
 mutually exclusive. The strict suite runs an additional 30-second native
 pass in this mode. The historical two-hour job still selects ticket workers.
+
+## Completed native release baseline
+
+[7e916174](https://github.com/mkusaka/ritsu/actions/runs/51958064456/job/160644799335)
+ran the ticket scheduler for 7,200,001 ms. Rechecking its terminal records
+with `scripts/soak-report.py` at 7,200 seconds gave 2,215,873 rounds,
+35,453,968 jobs (17,726,984 aborted) and 53,180,952 file operations
+(16,889,615 cancelled). Descriptors started and ended at ten with a sampled
+peak of fourteen. RSS before and after was 2,652 and 3,360 KiB. The 8,619
+post-warmup observations went from 3,212 to 3,240 KiB with a fitted
++7.84 KiB/hour. This predates the new recovery and pooled workloads.
+A finite run cannot establish leak freedom.
+
+[Strict CI at c682741e](https://github.com/mkusaka/ritsu/actions/runs/51971917110/job/160688613458)
+passed 41 tests including mixed loss after observer disconnection. Its
+160-second ticket and 30-second atomic passes completed 1,148,808 and
+216,672 file operations respectively. Both held final descriptor counts
+at seven. These short runs exercise the updated code separately.
+
+A local release build during the atomic scheduler work used pooled
+buffers with the blocking backend for 1,800,003 ms. It completed 517,752
+rounds, 8,284,032 jobs and 12,426,048 file operations with 2,489,928 file
+cancellations and 4,142,016 aborts. Descriptor counts stayed at five.
+RSS started at 1,528 and ended at 1,564 KiB. This workspace build predates
+the latest worker changes and supplies no evidence about kernel rings.

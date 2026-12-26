@@ -56,3 +56,15 @@ if "$verus" "${tla_args[@]}" "$tmp/bad_registration.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo "Rejected a registered wake that fails to make progress."
+
+recovery="$root/temporal/recovery.rs"
+"$verus" "${tla_args[@]}" "$recovery"
+sed -e "s|include!(\"../../ritsu/|include!(\"$PWD/crates/ritsu/|" \
+    -e 's/claim_completion(slot,id,token)/None/' "$recovery" >"$tmp/bad_recovery.rs"
+if "$verus" "${tla_args[@]}" "$tmp/bad_recovery.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.is_some() <==> ahead==0' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected consuming a terminal data CQE without retiring the slot."

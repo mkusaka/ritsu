@@ -619,3 +619,22 @@ proving eventual reaper service remain open.
   The mixed-loss case deliberately discards three of eight actual CQEs
   before invoking recovery. The local host denies ring setup. Only the
   strict job can exercise the full cancellation and deferred-drain path.
+
+### Recovery service and worker cleanup
+
+- A. OnceCell rechecks publication under a permit. Condvar registers
+  before unlock and forwards cancelled selections across the verified
+  broadcast boundary. OnceLock and actual wake delivery remain trusted.
+- B. Admission removal preserves FIFO and the movable subsequence.
+  Wrapped growth transfers boxes directly and keeps identity. See
+  [storage](storage.md) for the executable cuts and mutation controls.
+- C. Inline ticket words reduced four-worker, 1024-slot setup from 646
+  to 134 allocations. [Cleanup tests](../crates/ritsu/tests/worker_cleanup.rs)
+  cover unwinding across five backends. Aborting and overlapping panics
+  remain outside the recovery contract.
+- D. [Recovery progress](uring.md) separates kernel arrival from fair
+  consumption. The [two-hour baseline](soak.md) completed 53,180,952
+  file operations. Mixed completion loss passed separately on Linux.
+- A. Selected retries now recheck availability and transfer payloads
+  under the same channel lock. [CPU samples](../perf/retry-cpu.csv)
+  show mixed costs even where elapsed time improved.

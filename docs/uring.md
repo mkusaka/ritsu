@@ -205,3 +205,19 @@ can include those entries. At zero, the driver no longer holds payloads
 from this batch. Callers can still hold a loan or a delivered receipt.
 No snapshot establishes that a write succeeded. Observing the monitor
 never retains the ring. No successful operation updates it.
+
+## Conditional progress after disconnection
+
+[The temporal proof](../crates/verus-async/temporal/recovery.rs) projects
+one occupied slot through the executable data claim and drain decisions.
+Once a matching completion or authorized drain is visible, the number of
+entries ahead of that event decreases with each reaper step. Weak fairness
+of consumption then implies release. The drain event represents the end
+of a scan with all submissions consumed. The proof requires a finite prefix
+and a stable order up to the event. The mutation control rejects ignoring
+the data claim.
+
+Starting before visibility needs a separate arrival assumption. The
+kernel may never produce an observable witness. No fairness of the
+worker alone suffices in that case. The ring iterator, OS scheduling,
+pointer validity and actual thread startup are outside this projection.
