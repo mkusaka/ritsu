@@ -63,6 +63,15 @@ fn cancel_partial_join() {
 }
 
 #[test]
+fn cancel_partial_join_macro() {
+    let log = Log::default();
+    let value = |i| ready(Hostile(log.clone(), i));
+    // Branches are dropped in reverse order.
+    let join = async { ritsu::join!(value(1), value(0), pending::<()>()) };
+    abandon(join, &log, 2);
+}
+
+#[test]
 fn cancel_buffered() {
     let log = Log::default();
     let input = (0..=N).map(|i| {

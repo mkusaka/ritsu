@@ -97,6 +97,21 @@ fn macros_are_flat_biased_and_release_borrows() {
         );
         assert_eq!((a, b, c), (1, "two", 3.0));
         assert_eq!(ritsu::join!(ready(1)), (1,));
+        for biased in [false, true] {
+            let order = RefCell::new(Vec::new());
+            let twice = async |id: u32| {
+                order.borrow_mut().push(id);
+                ritsu::coop::yield_now().await;
+                order.borrow_mut().push(id);
+            };
+            if biased {
+                ritsu::join!(biased; twice(1), twice(2), twice(3));
+                assert_eq!(*order.borrow(), [1, 2, 3, 1, 2, 3]);
+            } else {
+                ritsu::join!(twice(1), twice(2), twice(3));
+                assert_eq!(*order.borrow(), [1, 2, 3, 2, 3, 1]);
+            }
+        }
         let mut value = 1;
         let mut edit = async || {
             value += 1;
@@ -509,6 +524,88 @@ fn sendable_children_make_sendable_sets() {
     check(join_all([ready(1)]));
     check(race_all([ready(1)]));
     check(select(ready(1), ready(2)));
+    check(async { ritsu::join!(ready(1), ritsu::coop::yield_now()) });
+}
+
+/// A future that keeps its captures after it completed.
+fn keep_until_dropped<T: Unpin, O: Unpin + Clone>(kept: T, output: O) -> impl Future<Output = O> {
+    poll_fn(move |_| {
+        let _ = &kept;
+        Poll::Ready(output.clone())
+    })
+}
+
+#[test]
+fn a_completed_side_is_dropped_before_its_sibling_ends() {
+    async fn drain(rx: ritsu::channel::Receiver<()>) -> Result<(), ()> {
+        while rx.recv().await.is_ok() {}
+        Ok(())
+    }
+    let finished = |future: Pin<Box<dyn Future<Output = ()>>>| {
+        let mut future = future;
+        (0..5).any(|_| poll(&mut future, Waker::noop()).is_ready())
+    };
+    let (tx, rx) = ritsu::channel::bounded(1);
+    assert!(finished(Box::pin(async {
+        let left = keep_until_dropped(tx, Ok(()));
+        ritsu::future::try_join(left, drain(rx)).await.unwrap();
+    })));
+    let (tx, rx) = ritsu::channel::bounded(1);
+    assert!(finished(Box::pin(async {
+        let _ = ritsu::future::join(drain(rx), keep_until_dropped(tx, ())).await;
+    })));
+    let (tx, rx) = ritsu::channel::bounded(1);
+    assert!(finished(Box::pin(async {
+        let _ = ritsu::join!(ready(1), keep_until_dropped(tx, ()), drain(rx));
+    })));
+}
+
+#[test]
+fn joins_give_every_branch_a_budget() {
+    // Each branch but one spends every budget until that one has passed a
+    // checkpoint.
+    async fn hog(stop: Rc<Cell<bool>>) {
+        while !stop.get() {
+            ritsu::coop::checkpoint().await;
+        }
+    }
+    async fn victim(stop: Rc<Cell<bool>>) {
+        ritsu::coop::checkpoint().await;
+        stop.set(true);
+    }
+    type Case = fn(Rc<Cell<bool>>) -> Pin<Box<dyn Future<Output = ()>>>;
+    let finishes = |make: Case| {
+        let ex = LocalExecutor::new();
+        let stop = Rc::new(Cell::new(false));
+        let mut task = Box::pin(ex.spawn_local(make(stop.clone())));
+        (0..20).any(|_| {
+            ex.tick();
+            poll(&mut task, Waker::noop()).is_ready()
+        })
+    };
+    assert!(finishes(|s| Box::pin(async move {
+        ritsu::future::join(hog(s.clone()), victim(s)).await;
+    })));
+    assert!(finishes(|s| Box::pin(async move {
+        let left = async {
+            hog(s.clone()).await;
+            Ok::<_, ()>(())
+        };
+        let right = async {
+            victim(s.clone()).await;
+            Ok::<_, ()>(())
+        };
+        ritsu::future::try_join(left, right).await.unwrap();
+    })));
+    assert!(finishes(|s| Box::pin(async move {
+        ritsu::join!(hog(s.clone()), victim(s.clone()));
+    })));
+    assert!(finishes(|s| Box::pin(async move {
+        ritsu::join!(hog(s.clone()), victim(s.clone()), hog(s.clone()));
+    })));
+    assert!(finishes(|s| Box::pin(async move {
+        ritsu::join!(hog(s.clone()), hog(s.clone()), victim(s.clone()));
+    })));
 }
 
 #[test]

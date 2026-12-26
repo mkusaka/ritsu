@@ -7,8 +7,8 @@ task to join after cancellation.
 | Operation | Selection | Cleanup |
 | --- | --- | --- |
 | race | Poll left first, return the first ready value | Drop loser before returning |
-| join | Wait for both, keep input order | Never poll a completed child again |
-| try_join | First observed error, left first on ties | Drop sibling and any completed value |
+| join | Wait for both, keep output order | Drop each child as soon as it completes |
+| try_join | First observed error | Drop each child as soon as it completes, on error also the sibling and any value |
 | either | race for different output types | Drop loser before returning |
 | select | Poll left first, return the winner and the unfinished loser | Caller owns the loser |
 | race_all | First output of a collection, None if empty | Drop losers in input order before returning |
@@ -54,7 +54,11 @@ original panic and every other clone panics with a fixed message.
 
 ## Macros
 
-join! returns a flat tuple. select! polls branches from top to bottom, drops
+join! returns a flat tuple. join, try_join and join! rotate which branch is
+polled first, so a branch that spends the cooperative budget cannot starve the
+others. `biased;` turns this off for join!. race, either, select and select!
+keep a fixed order. There, a branch that spends every budget without completing
+belongs last. select! polls branches from top to bottom, drops
 every future, then runs the handler of the winner. Both are plain
 macro_rules over join and either. Patterns must be irrefutable and there are
 no branch guards. Use Fuse for a branch that is finished or disabled.
@@ -141,8 +145,9 @@ crashing runtime task and drains it.
 ## Rate limits and retries
 
 [RateLimiter](../crates/ritsu/src/time/rate.rs) is a token bucket with
-integer accounting. The front waiter holds a FIFO lock while it sleeps, so a
-large request is not starved by small ones. Tokens are taken only when an
+integer accounting. The front waiter holds a FIFO turn while it sleeps, so a
+large request is not starved by small ones. Its tokens count from the time
+they accrued, even if its task runs late. Tokens are taken only when an
 acquire completes. A cancelled acquire takes none and passes its turn on.
 try_acquire fails instead of overtaking a waiter.
 

@@ -20,6 +20,10 @@ pub use set::{FutureSet, Key, OrderedSet};
 pub use shared::{shared, Shared};
 
 /// Poll left before right. Drop the losing future before returning.
+///
+/// The order is fixed. If the left future never completes but spends the
+/// cooperative budget of every poll, operations on the right that need
+/// budget starve. Put such a future on the right.
 pub async fn race<T>(left: impl Future<Output = T>, right: impl Future<Output = T>) -> T {
     let (mut left, mut right) = (pin!(left), pin!(right));
     poll_fn(|cx| match left.as_mut().poll(cx) {
@@ -29,25 +33,30 @@ pub async fn race<T>(left: impl Future<Output = T>, right: impl Future<Output = 
     .await
 }
 
-/// A successful side is never polled again. If both sides fail on the
-/// same poll, the left error wins. An error drops the sibling immediately.
+/// Run both futures until both succeed or one fails.
+///
+/// The side that is polled first alternates, starting with the left, so
+/// neither can use up the cooperative budget of the other. Each future is
+/// dropped as soon as it completes. The first observed error drops the
+/// sibling and any completed value before this returns.
 pub async fn try_join<A, B, E>(
     left: impl Future<Output = Result<A, E>>,
     right: impl Future<Output = Result<B, E>>,
 ) -> Result<(A, B), E> {
-    let (mut left, mut right) = (pin!(left), pin!(right));
+    let (mut left, mut right) = (pin!(fuse(left)), pin!(fuse(right)));
     let (mut a, mut b) = (Member(None), Member(None));
+    let mut left_first = true;
     poll_fn(|cx| {
-        if a.0.is_none() {
-            if let Poll::Ready(out) = left.as_mut().poll(cx) {
-                a.0 = Some(out?);
-            }
-        }
-        if b.0.is_none() {
-            if let Poll::Ready(out) = right.as_mut().poll(cx) {
+        for left_turn in [left_first, !left_first] {
+            if left_turn {
+                if let Poll::Ready(out) = left.as_mut().poll(cx) {
+                    a.0 = Some(out?);
+                }
+            } else if let Poll::Ready(out) = right.as_mut().poll(cx) {
                 b.0 = Some(out?);
             }
         }
+        left_first = !left_first;
         if a.0.is_some() && b.0.is_some() {
             Poll::Ready(Ok((a.0.take().unwrap(), b.0.take().unwrap())))
         } else {
@@ -58,6 +67,7 @@ pub async fn try_join<A, B, E>(
 }
 
 /// Poll both futures to completion, returning outputs in argument order.
+/// Polling alternates and futures are dropped early as in [try_join].
 pub async fn join<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B>) -> (A, B) {
     let Ok(pair) = try_join(
         async { Ok::<_, std::convert::Infallible>(left.await) },
@@ -121,7 +131,7 @@ pub async fn either<A, B>(
 }
 
 /// Wait for either future and return the unfinished loser with the output.
-/// Left is polled first and wins ties. The winner is dropped before this
+/// Left is polled first and wins ties, with the caveat of [race]. The winner is dropped before this
 /// returns. Dropping the select drops both futures if passed by value.
 ///
 /// Both futures must be `Unpin`. Wrap others in [Box::pin], or in
@@ -222,9 +232,73 @@ impl<F: Future> Future for Fuse<F> {
     }
 }
 
+pin_project_lite::pin_project! {
+    /// One branch of [join!](crate::join!). It keeps the output and drops
+    /// the future.
+    #[doc(hidden)]
+    pub struct __JoinBranch<F: Future> {
+        #[pin]
+        future: Fuse<F>,
+        // An abandoned output must not interrupt cleanup of its siblings.
+        output: Member<F::Output>,
+    }
+}
+#[doc(hidden)]
+pub fn __join_branch<F: std::future::IntoFuture>(future: F) -> __JoinBranch<F::IntoFuture> {
+    __JoinBranch {
+        future: fuse(future.into_future()),
+        output: Member(None),
+    }
+}
+impl<F: Future> __JoinBranch<F> {
+    #[doc(hidden)]
+    pub fn __take(self: Pin<&mut Self>) -> F::Output {
+        self.project()
+            .output
+            .0
+            .take()
+            .expect("the branch completed")
+    }
+}
+impl<F: Future> Future for __JoinBranch<F> {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.project();
+        if this.output.0.is_none() {
+            this.output.0 = Some(std::task::ready!(this.future.poll(cx)));
+        }
+        Poll::Ready(())
+    }
+}
+
+/// Poll all branches once, beginning with number `first`.
+#[doc(hidden)]
+pub fn __poll_join(
+    first: usize,
+    branches: &mut [Pin<&mut dyn Future<Output = ()>>],
+    cx: &mut Context<'_>,
+) -> Poll<()> {
+    let (before, after) = branches.split_at_mut(first % branches.len());
+    let mut done = true;
+    for branch in after.iter_mut().chain(before) {
+        done &= branch.as_mut().poll(cx).is_ready();
+    }
+    if done {
+        Poll::Ready(())
+    } else {
+        Poll::Pending
+    }
+}
+
 /// Run several futures on this task and return a flat tuple of outputs.
-/// All futures are polled in argument order until each completes. Dropping
-/// the enclosing future drops the unfinished ones and collected outputs.
+///
+/// The first branch to be polled rotates with every poll, so one that spends
+/// the cooperative budget cannot starve the others. Start with `biased;` to
+/// always poll in argument order. Then a branch that uses up every budget
+/// can starve the ones after it.
+///
+/// Each future is dropped as soon as it completes. Dropping the enclosing
+/// future drops the unfinished ones and collected outputs.
 ///
 /// ```
 /// # ritsu::LocalExecutor::new().run_until(async {
@@ -234,30 +308,31 @@ impl<F: Future> Future for Fuse<F> {
 /// ```
 #[macro_export]
 macro_rules! join {
-    (@future) => { ::std::future::ready(()) };
-    (@future $future:expr $(, $($rest:tt)*)?) => {
-        $crate::future::join($future, $crate::join!(@future $($($rest)*)?))
-    };
-    // Every expansion introduces a distinct hygienic `head`.
-    (@flat $outputs:expr; ($($head:ident)*)) => {{
-        let () = $outputs;
-        ($($head,)*)
+    // Pin one branch per step. Hygiene gives each step a distinct `branch`.
+    (@pin $step:literal [$($branch:ident)*]) => {{
+        let mut first = 0usize;
+        ::std::future::poll_fn(|cx| {
+            let polled = $crate::future::__poll_join(first, &mut [$($branch.as_mut()),*], cx);
+            first = first.wrapping_add($step);
+            polled
+        })
+        .await;
+        ($($branch.as_mut().__take(),)*)
     }};
-    (@flat $outputs:expr; ($($head:ident)*) $future:expr $(, $($rest:tt)*)?) => {{
-        let (head, tail) = $outputs;
-        $crate::join!(@flat tail; ($($head)* head) $($($rest)*)?)
+    (@pin $step:literal [$($pinned:ident)*] $future:expr $(, $($rest:tt)*)?) => {{
+        let mut branch = ::std::pin::pin!($crate::future::__join_branch($future));
+        $crate::join!(@pin $step [$($pinned)* branch] $($($rest)*)?)
     }};
     (@ $($invalid:tt)*) => { ::std::compile_error!("expected futures separated by commas") };
-    ($($futures:tt)+) => {{
-        let outputs = $crate::join!(@future $($futures)+).await;
-        $crate::join!(@flat outputs; () $($futures)+)
-    }};
+    (biased; $($futures:tt)+) => { $crate::join!(@pin 0 [] $($futures)+) };
+    ($($futures:tt)+) => { $crate::join!(@pin 1 [] $($futures)+) };
 }
 
 /// Wait for the first of several futures, then run its handler.
 ///
-/// Branches are polled from top to bottom, so earlier ones win ties. All
-/// futures are dropped before the handler starts. The handler can therefore
+/// Branches are polled from top to bottom, so earlier ones win ties. A
+/// future that spends every budget without completing starves the branches
+/// below it, so put it last. All futures are dropped before the handler starts. The handler can therefore
 /// use values the futures borrowed, and can use `.await`, `?` and `return`.
 /// Patterns must be irrefutable. A loser may lose progress, so pass
 /// `&mut future` in a loop unless the operation is safe to restart. Use
