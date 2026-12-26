@@ -619,6 +619,10 @@ impl<T> Sender<T> {
     /// Dropping the future before it completes discards the unsent value. To
     /// keep the value, use [`Sender::try_send`].
     ///
+    /// Freed capacity wakes one waiting sender. A pending send that is neither
+    /// polled nor dropped can delay other senders in the same way as described
+    /// for [`Receiver::recv`].
+    ///
     /// # Panics
     /// The future panics if polled again after completing.
     pub fn send(
@@ -636,7 +640,12 @@ impl<T> Receiver<T> {
     }
     /// Wait for the oldest value. Fails once the channel is closed and drained.
     ///
-    /// Dropping the future before it completes consumes nothing.
+    /// Dropping the future before it completes consumes nothing. A wake it
+    /// received but did not use passes to another waiting receiver.
+    ///
+    /// Each value wakes one waiting receiver. If that future is neither polled
+    /// nor dropped, the value waits in the queue while other receivers sleep.
+    /// Drop a pending receive, instead of keeping it across unrelated work.
     ///
     /// # Panics
     /// The future panics if polled again after completing.

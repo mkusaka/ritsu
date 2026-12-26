@@ -32,14 +32,29 @@ pub trait Stream {
     /// again after that unless the implementation allows it.
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>;
 
+    /// Give up a place in a queue shared with other consumers.
+    ///
+    /// A pending receiver can be the one selected for the next value. If its
+    /// task stops polling, other receivers miss that wake. Dropping a pending
+    /// [next](Self::next) calls this. Call it yourself after a pending
+    /// [poll_next](Self::poll_next) if the stream will stay idle. No element
+    /// or other progress is lost, and the next poll queues again.
+    ///
+    /// The default does nothing. Adapters forward to their source.
+    fn release(self: Pin<&mut Self>) {}
+
     /// Wait for the next element. Dropping the returned future keeps the
-    /// stream and any partial progress. Pin a stream that is not `Unpin`
+    /// stream and any partial progress, and [releases](Self::release) its
+    /// place in a shared queue. Pin a stream that is not `Unpin`
     /// with [pin!](std::pin::pin) or [Box::pin] first.
     fn next(&mut self) -> Next<'_, Self>
     where
         Self: Sized + Unpin,
     {
-        Next { stream: self }
+        Next {
+            stream: self,
+            pending: false,
+        }
     }
 
     /// Transform each element.
@@ -185,13 +200,23 @@ pub trait Stream {
 
 /// See [Stream::next].
 #[must_use = "futures do nothing unless polled"]
-pub struct Next<'a, S> {
+pub struct Next<'a, S: Stream + Unpin> {
     stream: &'a mut S,
+    pending: bool,
 }
 impl<S: Stream + Unpin> Future for Next<'_, S> {
     type Output = Option<S::Item>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
-        Pin::new(&mut *self.stream).poll_next(cx)
+        let next = Pin::new(&mut *self.stream).poll_next(cx);
+        self.pending = next.is_pending();
+        next
+    }
+}
+impl<S: Stream + Unpin> Drop for Next<'_, S> {
+    fn drop(&mut self) {
+        if self.pending {
+            Pin::new(&mut *self.stream).release();
+        }
     }
 }
 
@@ -247,11 +272,17 @@ impl<S: Stream + Unpin + ?Sized> Stream for &mut S {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
         Pin::new(&mut **self.get_mut()).poll_next(cx)
     }
+    fn release(self: Pin<&mut Self>) {
+        Pin::new(&mut **self.get_mut()).release();
+    }
 }
 impl<S: Stream + Unpin + ?Sized> Stream for Box<S> {
     type Item = S::Item;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
         Pin::new(&mut **self.get_mut()).poll_next(cx)
+    }
+    fn release(self: Pin<&mut Self>) {
+        Pin::new(&mut **self.get_mut()).release();
     }
 }
 impl<P> Stream for Pin<P>
@@ -261,6 +292,9 @@ where
     type Item = <P::Target as Stream>::Item;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.as_deref_mut().poll_next(cx)
+    }
+    fn release(self: Pin<&mut Self>) {
+        self.as_deref_mut().release();
     }
 }
 
@@ -274,6 +308,9 @@ pin_project! {
 }
 impl<S: Stream, T, F: FnMut(S::Item) -> T> Stream for Map<S, F> {
     type Item = T;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
         let this = self.project();
         this.stream.poll_next(cx).map(|item| item.map(this.f))
@@ -290,6 +327,9 @@ pin_project! {
 }
 impl<S: Stream, F: FnMut(&S::Item) -> bool> Stream for Filter<S, F> {
     type Item = S::Item;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
         let mut this = self.project();
         loop {
@@ -314,6 +354,9 @@ pin_project! {
 }
 impl<S: Stream, Fut: Future, F: FnMut(S::Item) -> Fut> Stream for Then<S, Fut, F> {
     type Item = Fut::Output;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Fut::Output>> {
         let mut this = self.project();
         loop {
@@ -340,6 +383,9 @@ pin_project! {
 }
 impl<S: Stream> Stream for Take<S> {
     type Item = S::Item;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
         let this = self.project();
         if *this.left == 0 {
@@ -363,6 +409,9 @@ pin_project! {
 }
 impl<S: Stream> Stream for Chunks<S> {
     type Item = Vec<S::Item>;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Vec<S::Item>>> {
         let mut this = self.project();
         while !*this.ended && this.items.0.len() < this.size.get() {
@@ -389,6 +438,9 @@ pin_project! {
 }
 impl<S: Stream<Item: Future>> Stream for BufferUnordered<S> {
     type Item = <S::Item as Future>::Output;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
         while !*this.ended && this.active.len() < this.limit.get() {
@@ -420,6 +472,9 @@ pin_project! {
 }
 impl<S: Stream<Item: Future>> Stream for Buffered<S> {
     type Item = <S::Item as Future>::Output;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
         while !*this.ended && !this.active.is_full() {
@@ -449,6 +504,9 @@ pin_project! {
 }
 impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
     type Item = Result<S::Item, Elapsed>;
+    fn release(self: Pin<&mut Self>) {
+        self.project().stream.release();
+    }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
         if let Poll::Ready(next) = this.stream.poll_next(cx) {
@@ -549,17 +607,49 @@ where
     }
 }
 
+pin_project! {
+    // A step that only waits in a queue. It can be dropped and started again
+    // from a copy of its state without losing anything.
+    struct Requeue<S, F, Fut> {
+        #[pin]
+        steps: Unfold<S, F, Fut>,
+        state: S,
+    }
+}
+impl<S: Clone, T, F, Fut> Stream for Requeue<S, F, Fut>
+where
+    F: FnMut(S) -> Fut,
+    Fut: Future<Output = Option<(T, S)>>,
+{
+    type Item = T;
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        self.project().steps.poll_next(cx)
+    }
+    fn release(self: Pin<&mut Self>) {
+        let this = self.project();
+        let mut steps = this.steps.project();
+        if steps.step.is_some() {
+            // Dropping a pending receive passes a wake it holds to a peer.
+            steps.step.set(None);
+            *steps.state = Some(this.state.clone());
+        }
+    }
+}
+
 /// Receive from an MPMC channel until it is closed and drained.
 ///
-/// A pending stream keeps its place among the receivers. While it is idle
-/// it can hold a wake that another receiver needs, so keep polling it or
-/// drop it. Dropping it while pending consumes nothing. This also applies to
-/// the other channel adapters.
+/// While pending, the stream waits in line with the other receivers. An
+/// abandoned [next](Stream::next) leaves the line, so an idle stream does not
+/// hold back its peers. Code that calls [poll_next](Stream::poll_next)
+/// directly should call [release](Stream::release) or drop the stream before
+/// it stops polling.
 pub fn from_receiver<T>(rx: channel::Receiver<T>) -> impl Stream<Item = T> {
-    unfold(rx, |rx| async move {
+    let state = rx.clone();
+    let steps = unfold(rx, |rx| async move {
         let item = rx.recv().await.ok()?;
         Some((item, rx))
-    })
+    });
+    Requeue { steps, state }
 }
 
 /// Receive from an SPSC or MPSC channel until it is closed and drained.
@@ -580,6 +670,11 @@ pub fn from_priority<T>(rx: priority::Receiver<T>) -> impl Stream<Item = (u8, T)
 }
 
 /// Receive from a rendezvous channel until it is closed.
+///
+/// A pending stream stays matched with the next sender, also after an
+/// abandoned [next](Stream::next). Leaving the line could lose a value that
+/// a sender already handed over, so the stream keeps the value for its next
+/// poll instead. Drop an idle stream to leave the line.
 pub fn from_rendezvous<T>(rx: rendezvous::Receiver<T>) -> impl Stream<Item = T> {
     unfold(rx, |rx| async move {
         let item = rx.recv().await.ok()?;

@@ -79,9 +79,20 @@ next poll. timeout_with takes a [clock](../crates/ritsu/src/time.rs), which
 is either the system clock or the simulated one at one tick per nanosecond.
 
 Adapters exist for MPMC, SPSC, MPSC, priority, rendezvous, broadcast and
-watch receivers and for real and virtual intervals. An adapter with a pending
-receive stays registered while idle. It may hold a wake that another MPMC
-receiver could use, so poll it or drop it.
+watch receivers and for real and virtual intervals. 
+A value in an MPMC channel wakes one waiting receiver. Dropping a receive
+that was woken passes the wake on, so a plain receive in select! is safe. A
+stream outlives an abandoned next, so dropping the future alone is not
+enough. next therefore calls Stream::release, which adapters forward to
+their source, and the MPMC adapter leaves the line. Code that calls
+poll_next directly must call release or drop the stream before it goes idle.
+
+One case is inherent. A receive or send future that is kept pending, neither
+polled nor dropped, can hold the only wake for a queued value. No queue of
+futures can detect this. SPSC and MPSC have no competing receiver, and
+priority, broadcast and watch channels wake every waiting receiver. A
+rendezvous stream stays in line on purpose, since a sender may already have
+handed it a value.
 
 ## Task-local values
 

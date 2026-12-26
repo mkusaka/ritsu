@@ -11,10 +11,13 @@ use std::{
     cell::{Cell, RefCell},
     future::{pending, ready, Future},
     num::{NonZeroU64, NonZeroUsize},
-    pin::pin,
+    pin::{pin, Pin},
     rc::Rc,
-    sync::Arc,
-    task::{Context, Poll, Waker},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -197,6 +200,8 @@ fn timeouts_restart_per_item() {
     assert_eq!(run(items.next()), None);
     let mut never = pin!(stream::poll_fn(|_| Poll::<Option<()>>::Pending).timeout(limit));
     assert_eq!(run(never.next()), Some(Err(Elapsed)));
+    // Miri reports a timer thread that outlives the process.
+    ritsu::io::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -237,6 +242,91 @@ fn channel_adapters() {
     });
 }
 
+#[derive(Default)]
+struct Woken(AtomicBool);
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn an_abandoned_next_leaves_the_line() {
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    // Both the bare adapter and one below other combinators.
+    for nested in [false, true] {
+        let (tx, rx) = mpmc::unbounded();
+        let source = stream::from_receiver(rx.clone());
+        let mut idle: Pin<Box<dyn Stream<Item = i32>>> = if nested {
+            let jobs = source.map(ready).buffer_unordered(size(2));
+            Box::pin(jobs.filter(|_| true).chunks(size(1)).map(|v| v[0]))
+        } else {
+            Box::pin(source)
+        };
+        cancel_next(&mut idle);
+        let mut peer = Box::pin(rx.recv());
+        let mut cx = Context::from_waker(&waker);
+        assert!(peer.as_mut().poll(&mut cx).is_pending());
+        tx.try_send(1).unwrap();
+        assert!(woken.0.swap(false, Ordering::SeqCst), "nested {nested}");
+        assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+        // The idle stream still works, and ends with the channel.
+        tx.try_send(2).unwrap();
+        assert_eq!(run(idle.next()), Some(2));
+        cancel_next(&mut idle);
+        assert!(tx.close());
+        assert_eq!(run(idle.next()), None);
+        idle.as_mut().release();
+        assert_eq!(run(idle.next()), None);
+    }
+}
+
+/// What a queue of futures cannot avoid. Only the owner of a selected
+/// receive can pass its wake on, by dropping it.
+#[test]
+fn a_kept_receive_holds_its_wake_until_dropped() {
+    let (tx, rx) = mpmc::unbounded();
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut idle = Box::pin(rx.recv());
+    let mut peer = Box::pin(rx.recv());
+    assert!(idle
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    let mut cx = Context::from_waker(&waker);
+    assert!(peer.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(1).unwrap();
+    assert!(!woken.0.load(Ordering::SeqCst));
+    drop(idle);
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+}
+
+/// A priority channel wakes every waiting receiver, so none can hold back
+/// another. A rendezvous value stays with the stream that was matched.
+#[test]
+fn other_competing_channels_lose_nothing() {
+    let (tx, rx) = priority::bounded(2);
+    let mut idle = Box::pin(stream::from_priority(rx.clone()));
+    cancel_next(&mut idle);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut peer = Box::pin(rx.recv());
+    let mut cx = Context::from_waker(&waker);
+    assert!(peer.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(1, 'a').unwrap();
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok((1, 'a'))));
+
+    let (tx, rx) = rendezvous::channel();
+    let mut matched = Box::pin(stream::from_rendezvous(rx));
+    cancel_next(&mut matched);
+    tx.try_send(7).unwrap();
+    assert_eq!(run(matched.next()), Some(7));
+}
+
 #[test]
 fn a_dropped_receiver_stream_consumes_nothing() {
     let (tx, rx) = mpmc::unbounded();
@@ -262,6 +352,8 @@ fn interval_adapters() {
     let (start, period) = (Instant::now(), Duration::from_millis(1));
     let real = stream::from_interval(Interval::at(start, period).unwrap());
     assert_eq!(run(real.take(2).collect()), [start, start + period]);
+    // Miri reports a timer thread that outlives the process.
+    ritsu::io::shutdown_idle_timer().unwrap();
 }
 
 #[test]
