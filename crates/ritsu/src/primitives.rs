@@ -36,6 +36,8 @@ include!("primitives/grant_steps.rs");
 grant_steps!(rust_items);
 include!("primitives/listener_steps.rs");
 listener_steps!(rust_items);
+include!("primitives/failure_steps.rs");
+failure_steps!(rust_items);
 include!("primitives/subscription_steps.rs");
 subscription_steps!(rust_items);
 include!("primitives/reset_steps.rs");
@@ -177,14 +179,27 @@ impl Event {
     }
 }
 
-// Drain a detached batch even if one callback unwinds.
+// A guard can return a resource during unwinding. A second callback
+// panic must not replace the original panic or abort the process.
+pub(crate) fn wake_selected(waker: Waker) {
+    if std::thread::panicking() {
+        let _ = crate::blocking::isolated(|| waker.wake());
+    } else {
+        waker.wake();
+    }
+}
+
+// Drain a detached batch even if multiple callbacks unwind. A secondary
+// panic payload can itself execute arbitrary code when destroyed.
 pub(crate) fn wake_batch(observers: impl IntoIterator<Item = Waker>) {
     let mut failure = None;
     for waker in observers {
         if let Err(payload) =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
         {
-            failure.get_or_insert(payload);
+            if let Some(discard) = retain_failure(&mut failure, payload, std::thread::panicking()) {
+                let _ = crate::blocking::isolated(|| drop(discard));
+            }
         }
     }
     if let Some(payload) = failure {
@@ -248,7 +263,7 @@ fn release(pool: &Shared) {
     let wake = give(&mut queue.pending, free, *coalesce);
     drop(state);
     if let Some((_, Some(w))) = wake {
-        w.wake();
+        wake_selected(w);
     }
 }
 
@@ -382,7 +397,7 @@ impl Drop for Acquire {
             drop(state);
             drop(old);
             if let Some((_, Some(w))) = wake {
-                w.wake();
+                wake_selected(w);
             }
         }
     }

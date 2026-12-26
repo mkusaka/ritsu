@@ -267,3 +267,68 @@ fn broadcast_completes_other_callbacks_before_propagating_panic() {
     assert_eq!(event.notify_all(), 1);
     assert!(poll(&mut later, &normal).is_ready());
 }
+
+#[test]
+fn hostile_secondary_payload_cannot_interrupt_a_detached_batch() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("secondary destructor");
+        }
+    }
+    struct Fail(bool);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            if self.0 {
+                panic!("first callback");
+            }
+            std::panic::panic_any(Bomb);
+        }
+    }
+    let event = Event::new();
+    let mut first = event.listen();
+    let mut second = event.listen();
+    let mut last = event.listen();
+    let count = Arc::new(Count::default());
+    assert!(poll(&mut first, &Waker::from(Arc::new(Fail(true)))).is_pending());
+    assert!(poll(&mut second, &Waker::from(Arc::new(Fail(false)))).is_pending());
+    assert!(poll(&mut last, &Waker::from(count.clone())).is_pending());
+    let error = std::panic::catch_unwind(|| event.notify_all()).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"first callback"));
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert!(poll(&mut last, Waker::noop()).is_ready());
+}
+
+#[test]
+fn unwinding_guard_and_broadcast_preserve_original_failure() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("callback during unwind");
+        }
+    }
+    struct Broadcast(Event);
+    impl Drop for Broadcast {
+        fn drop(&mut self) {
+            self.0.notify_all();
+        }
+    }
+    let semaphore = Semaphore::new(1);
+    let held = semaphore.try_acquire().unwrap();
+    let mut next = semaphore.acquire();
+    let event = Event::new();
+    let mut wait = event.listen();
+    let bad = Waker::from(Arc::new(Fail));
+    assert!(poll(&mut next, &bad).is_pending());
+    assert!(poll(&mut wait, &bad).is_pending());
+    let error = std::panic::catch_unwind(move || {
+        let _broadcast = Broadcast(event);
+        let _guard = held;
+        panic!("outer");
+    })
+    .unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"outer"));
+    assert!(poll(&mut next, Waker::noop()).is_ready());
+    assert!(poll(&mut wait, Waker::noop()).is_ready());
+    assert_eq!(semaphore.available_permits(), 1);
+}

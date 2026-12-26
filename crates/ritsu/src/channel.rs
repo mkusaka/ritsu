@@ -255,7 +255,7 @@ impl<T> Drop for Subscription<'_, T> {
         drop(state);
         drop(old);
         if let Some(wake) = forward {
-            wake.wake()
+            crate::primitives::wake_selected(wake)
         }
     }
 }

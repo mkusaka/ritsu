@@ -56,3 +56,27 @@ fn merged_publishers_store_only_one_token() {
         assert_eq!(p.signal.load(Ordering::Acquire), IDLE);
     });
 }
+
+#[test]
+fn coalesced_release_preserves_earlier_publishers_view() {
+    loom::model(|| {
+        let parker = Arc::new(ParkState::default());
+        let message = Arc::new(AtomicUsize::new(0));
+        let producer = {
+            let other = parker.clone();
+            let value = message.clone();
+            thread::spawn(move || {
+                value.store(42, Ordering::Relaxed);
+                other.wake();
+            })
+        };
+        // A Release RMW alone does not acquire the previous writer's
+        // message. A successful claim must acquire that release sequence.
+        let old = parker.signal.swap(SIGNAL, Ordering::Release);
+        assert!(parker.claim());
+        if old == SIGNAL {
+            assert_eq!(message.load(Ordering::Relaxed), 42);
+        }
+        producer.join().unwrap();
+    });
+}

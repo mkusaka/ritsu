@@ -92,3 +92,33 @@ fn lifetime<T>(a:T, b:T, c:T, cancel_pending:bool, cancel_selected:bool)
     (a,live.into_inner(Tracked(second)),unused.into_inner(Tracked(last)))
 }
 }
+
+include!("../src/primitives/failure_steps.rs");
+macro_rules! checked_fault {
+    (fn retain_failure<F>($s:ident:&mut Option<F>,$f:ident:F,$u:ident:bool)->Option<F> $body:block) => {
+        verus! {
+            fn retain_failure<F>($s:&mut Option<F>,$f:F,$u:bool)->(out:Option<F>)
+                ensures if $u || old($s).is_some() {
+                    *final($s)==*old($s) && out==Some($f)
+                } else {
+                    *final($s)==Some($f) && out.is_none()
+                },
+            $body
+        }
+    }
+}
+failure_steps!(checked_fault);
+
+verus! {
+fn callback_failures<T>(first:T,second:T,unwinding:bool)->(out:(T,T))
+    ensures out==(first,second),
+{
+    let (a,Tracked(one))=PPtr::new(first);
+    let (b,Tracked(two))=PPtr::new(second);
+    let mut saved=None;
+    let immediate=retain_failure(&mut saved,a,unwinding);
+    let discard=retain_failure(&mut saved,b,unwinding).unwrap();
+    let recovered=if unwinding {immediate.unwrap()} else {saved.unwrap()};
+    (recovered.into_inner(Tracked(one)),discard.into_inner(Tracked(two)))
+}
+}

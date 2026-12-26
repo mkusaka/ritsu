@@ -51,7 +51,7 @@ impl<const WRITE: bool> Drop for Half<WRITE> {
         let own = claim(&mut ring.observers[usize::from(WRITE)]);
         drop(ring);
         if let Some(peer) = peer {
-            peer.wake();
+            crate::primitives::wake_selected(peer);
         }
         drop(own);
     }

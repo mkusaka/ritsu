@@ -119,7 +119,7 @@ impl<T> Drop for Lock<'_, T> {
             drop(state);
             drop(removed);
             if let Some(waker) = wake {
-                waker.wake();
+                crate::primitives::wake_selected(waker);
             }
         }
     }
@@ -159,7 +159,7 @@ impl<T> Drop for MutexGuard<'_, T> {
         let wake = queue.select_lock(reserved);
         drop(state);
         if let Some(waker) = wake {
-            waker.wake();
+            crate::primitives::wake_selected(waker);
         }
     }
 }
@@ -306,7 +306,7 @@ impl<T> Drop for RwLockReadGuard<'_, T> {
             finish_reader(references, writer)
         };
         if let Some(wake) = wake {
-            wake.wake();
+            crate::primitives::wake_selected(wake);
         }
     }
 }

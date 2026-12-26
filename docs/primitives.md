@@ -1021,3 +1021,38 @@ one-shot transactions fell from 1.249 to 0.550 ms per 16,384 calls
 one allocation throughout. Actor calls fell from 1.626 to 1.243 ms
 (Tokio 1.371 ms in the second run). These local results do not measure
 cross-thread or executor latency.
+
+## Coalesced Parker publication
+
+The [iRC11 client](../crates/verus-memory/irc11/park.rs) reuses the
+atomic queue's proof for adjacent read-modify-write operations. Every
+Release swap in a consecutive run of publishers contributes its thread
+view to the Acquire that consumes the signal. This covers fast claims
+and the final swap after sleeping. A publisher immediately following
+a waiting registration observes WAITING, and the next sees SIGNAL.
+The proof checks 17 items including imports. Substituting a relaxed
+final operation with `--cfg park_relaxed_control` fails the assertion
+that the consumer observes each publisher's starting view.
+
+[Loom](../crates/ritsu/loom/tests/parker.rs) checks an earlier payload
+through a coalescing Release swap followed by the actual consumer claim,
+before joining the producer. The source-to-iRC11 mapping, modification
+order selection and condition variable progress remain assumptions.
+
+## Unwind during notification
+
+A selected wake from guard release, grant cancellation or pipe drop
+preserves an in-flight panic. During ordinary execution, single callbacks
+can still propagate failure. A detached broadcast attempts all callbacks
+and resumes the first failure only if the thread was not unwinding.
+Secondary failures are discarded through the same bounded isolation
+helper as blocking work. A hostile secondary payload destructor cannot
+skip the remaining callbacks. Arbitrary nested destructor failures,
+panic hooks, abort-on-panic builds and eventual callback service remain
+outside this guarantee.
+
+The [listener client](../crates/ritsu/proofs/listener.rs) checks selection
+of the retained payload and linear recovery of two distinct failures (18
+items with imports). [Miri tests](../crates/ritsu/tests/primitives.rs)
+exercise an outer panic during a broadcast and permit return, and a
+secondary callback whose panic payload panics when dropped.
