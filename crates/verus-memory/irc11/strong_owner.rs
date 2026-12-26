@@ -9,8 +9,10 @@ fn finish_owner<T>(x:Initial<T>,Ghost(value):Ghost<T>)->(out:T)
     let Initial{owner,anchor,lock,gate,roots,root,payload,active,view}=x;
     let Tracked(mut gate)=gate;
     let Tracked(mut view)=view;
+    let Tracked(mut live)=payload;
+    let credit=last_probe(owner,Tracked(&mut live),active,Tracked(&mut view));
     let (p,rest,last)=clear(owner,anchor,&lock,Tracked(&mut gate),Tracked(roots.borrow()),Tracked(root.borrow()),
-        payload,active,Tracked(&mut view));
+        Tracked(live),credit,Tracked(&mut view));
     let result=release(p,rest,last,Tracked(&mut view),|v:T|->(x:T) ensures x==v, {v}).unwrap();
     let ghost cell=roots@.credit.resource().value().value;
     release(anchor,roots,root,Tracked(&mut view),move |s:Slot<T>| requires s==cell, {

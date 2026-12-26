@@ -274,3 +274,8 @@ fn failed_second_retain_releases_the_anchor() {
     // is exercised by the native test and Miri instead.
     loom::model(|| weak::check_partial_clone(false));
 }
+
+#[test]
+fn upgrade_overtakes_a_pending_final_release() {
+    loom::model(weak::check_takeover);
+}

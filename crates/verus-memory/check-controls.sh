@@ -775,7 +775,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     client=cycle
-    for child in fork fanout observers churn excursion peer owner initialize retire denials reenter clear locked busy guard upgrade collect; do
+    for child in takeover fork fanout observers churn excursion peer owner initialize retire denials reenter clear locked busy guard upgrade collect; do
         if ! grep -Fxq "include!(\"strong_${child}.rs\");" "crates/verus-memory/irc11/strong_${client}.rs"; then
             echo "Missing strong proof include from $client to $child" >&2
             exit 1
@@ -2140,7 +2140,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i 's/slot, remaining);/slot, 1);/' "$tmp/src/upgrade_steps.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/strong_peer.rs" --verify-root --verify-function drop_peer >"$tmp/log" 2>&1 ||
+    if "$IRC11_VERUS" "$tmp/irc11/strong_peer.rs" --verify-root --verify-function settle_peer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(removed.is_none())' "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -2211,8 +2211,8 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/payload.n==2,/payload.n>=2,/' "$tmp/irc11/strong_clear.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function clear >"$tmp/log" 2>&1 ||
+    sed -i 's/old(payload).n==2,/old(payload).n>=2,/' "$tmp/irc11/strong_clear.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_clear.rs" --verify-root --verify-function last_probe >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(candidate.is_err())' "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -2267,4 +2267,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the provisional release must carry the view from the failed payload retain.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let ghost settled=original@;/a\    proof {original=ViewSeen::new();}' "$tmp/irc11/strong_takeover.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_takeover.rs" --verify-root --verify-function takeover >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest@.seen.contains(settled))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the replaced owner must publish its release view before retiring.'
 fi

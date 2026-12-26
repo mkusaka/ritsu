@@ -57,3 +57,8 @@ fn failed_second_retain_releases_the_anchor() {
 fn failed_upgrade_releases_the_provisional_anchor_and_recovers_poison() {
     weak::check_partial_clone(true);
 }
+
+#[test]
+fn upgrade_overtakes_a_pending_final_release() {
+    weak::check_takeover();
+}

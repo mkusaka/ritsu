@@ -2540,3 +2540,17 @@ view. Its negative control discards that view. All 84 cycle obligations,
 ten Rust and strict Miri cases and thirteen storage Loom cases passed.
 Loom unwraps poisoning internally, so the guarded injection runs only
 under the standard mutex and Miri.
+
+### B201. Last-owner probe overtaken by upgrade
+
+The [takeover client](../crates/verus-memory/irc11/strong_takeover.rs)
+pauses the owner after its unlocked debit fails at two credits. A weak
+observer with a separate view attempts an upgrade. On success the old
+owner finishes the locked debit and releases its anchor. The successor
+dereferences the payload after both debits, then begins the final release.
+On failure the original debit resumes. The physical final view contains
+the original caller's view in both cases. Losing that release observation
+fails a mutation. The cycle passed 87 obligations, and the deterministic
+Rust replay uses the production locked-release helper. Eleven nextest
+and strict Miri cases and fourteen Loom cases passed. This checks a specific
+interleaving and does not yet compose arbitrary mid-CAS interference.

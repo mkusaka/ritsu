@@ -1,6 +1,6 @@
 // Both physical allocations originate here. One actual weak observer
 // supplies the reentrant denial check and survives until final service.
-include!("strong_fork.rs");
+include!("strong_takeover.rs");
 verus! {
 fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,Ghost(delay):Ghost<nat>,Ghost(wait):Ghost<nat>)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
@@ -24,14 +24,27 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,Ghost(delay):Gho
         Tracked(&observer),payload,Tracked(&mut caller),attempts,contenders);
     let (Tracked(mut current),payload)=fork(anchor,owner,&lock,Tracked(&mut gate),Tracked(current),
         Tracked(root.borrow()),payload,Tracked(active.borrow()),Tracked(&mut caller));
-    let (rights,views,count)=fanout(anchor,Tracked(&mut current),Tracked(root.borrow()),
+    let (rights,Tracked(mut views),count)=fanout(anchor,Tracked(&mut current),Tracked(root.borrow()),
         Tracked(observer),Tracked(&mut caller),extra);
     proof {
         ordered(count as nat,delay,wait);
         member(count as nat,0);
     }
-    let (result,_,_)=retire(owner,anchor,lock,Tracked(gate),Tracked(current),root,payload,active,
-        Tracked(caller),rights,views,count,Ghost(observer_order(count as nat,delay,wait)),Ghost(0nat));
+    let ghost origin=caller@;
+    let tracked mut observer_view=views.tracked_remove(0nat);
+    let (Tracked(current),root,payload,active,Tracked(caller))=takeover(anchor,owner,&lock,
+        Tracked(&mut gate),Tracked(current),root,payload,active,Tracked(caller),
+        Tracked(rights.borrow().tracked_borrow(0nat)),Tracked(&mut observer_view));
+    proof {views.tracked_insert(0nat,observer_view);assert(views.dom() =~= rights@.dom());}
+    let (result,Tracked(last),_)=retire(owner,anchor,lock,Tracked(gate),Tracked(current),root,payload,active,
+        Tracked(caller),rights,Tracked(views),count,Ghost(observer_order(count as nat,delay,wait)),Ghost(0nat));
+    proof {
+        if !caller@.contains(origin) {
+            let prior=choose|v:ThreadView| #[trigger] current.seen.contains(v) && v.contains(origin);
+            ThreadView::contains_trans(last@,prior,origin);
+        } else {ThreadView::contains_trans(last@,caller@,origin);}
+        assert(last@.contains(origin));
+    }
     result
 }
 }

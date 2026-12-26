@@ -3,6 +3,18 @@
 // that will invoke the payload destructor.
 include!("strong_locked.rs");
 verus! {
+// A stale snapshot can provoke an attempted CAS but cannot grant
+// the unlocked debit when only the active owner and the anchor remain.
+fn last_probe<T>(owner:*mut Allocation<T>,Tracked(payload):Tracked<&mut Pool<T>>,
+    Tracked(active):Tracked<Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>)->(out:Tracked<Share<T>>)
+    requires linked(owner,old(payload)),owns(old(payload),&active),old(payload).n==2,
+    ensures *final(payload)==*old(payload),out@==active,final(vs)@.contains(old(vs)@),
+{
+    let candidate=try_shared_release(owner,Tracked(payload),Tracked(active),Tracked(vs));
+    assert(candidate.is_err());
+    candidate.unwrap_err()
+}
+
 fn clear<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,
     Tracked(g):Tracked<&mut Gate<T>>,Tracked(roots):Tracked<&Pool<Slot<T>>>,
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(payload):Tracked<Pool<T>>,
@@ -18,19 +30,12 @@ fn clear<T>(owner:*mut Allocation<T>,a:*mut Allocation<Slot<T>>,lock:&AtomicUsiz
         payload.seen.subset_of(out.1@.seen),
         forall|v:ThreadView| #[trigger] payload.seen.contains(v) ==> final(vs)@.contains(v),
 {
-    // The last active owner cannot win the unlocked debit, even when
-    // snapshot() reads a larger count from a previous upgrade.
-    let tracked mut live=payload;
-    let candidate=try_shared_release(owner,Tracked(&mut live),Tracked(active),Tracked(&mut *vs));
-    assert(candidate.is_err());
-    let credit=candidate.unwrap_err();
-    let ghost probed=vs@;
     let Tracked(mut entry)=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
     let ghost acquired=vs@;
-    proof {root.agree(&roots.credit);ThreadView::contains_trans(acquired,probed,old(vs)@);}
+    proof {root.agree(&roots.credit);}
     let slot=&ptr_ref(a as *const Allocation<Slot<T>>,Tracked(root.borrow())).value;
     let held=slot.borrow(Tracked(&entry)).as_ref().unwrap();
-    let Tracked(rest)=release(owner,Tracked(live),credit,Tracked(&mut *vs),
+    let Tracked(rest)=release(owner,Tracked(payload),Tracked(active),Tracked(&mut *vs),
         |_ignored:T| ()).unwrap_err();
     let ghost debited=vs@;
     let ghost observed;
