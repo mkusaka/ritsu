@@ -6,10 +6,10 @@ pub use reply::AbortHandle;
 use reply::Observer;
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 pub type RemoteTask<T> = reply::Handle<T, Waker>;
+use crate::blocking::isolated;
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -63,11 +63,11 @@ cleanup_steps!(runtime_items);
 // Pin::set installs None even when dropping the old value unwinds. This
 // prevents the subsequent field drop from attempting a second destruction.
 fn destroy<F>(mut payload: Pin<&mut Option<F>>) -> bool {
-    catch_unwind(AssertUnwindSafe(|| payload.set(None))).is_ok()
+    isolated(|| payload.set(None)).is_ok()
 }
 
 fn discard<T>(value: T) {
-    let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
+    let _ = isolated(|| drop(value));
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ impl<F: Future, O: Observer> Future for Submitted<F, O> {
             return Poll::Ready(());
         }
         let future = this.payload.as_mut().as_pin_mut().unwrap();
-        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+        match isolated(|| future.poll(cx)) {
             Ok(Poll::Pending) => Poll::Pending,
             Err(_) => Poll::Ready(()),
             Ok(Poll::Ready(value)) => {

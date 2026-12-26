@@ -104,8 +104,10 @@ notification and any displaced or withdrawn output drop, each outside
 scheduler and result locks. A throwing parent waker can still leave the
 parent asleep. Its result remains observable by polling the handle again.
 
-These guards cover separate unwinds in worker-owned operations. Caller-side
-drops, panicking panic payloads, process abort, overlapping panics during
+These guards cover separate unwinds in worker-owned operations. Dropping
+a caught panic payload runs inside another guard. If that drop unwinds,
+the worker intentionally forgets non-string secondary payloads to avoid recursive
+destruction. Caller-side drops, process abort, overlapping panics during
 unwinding and blocking destructors remain outside the guarantee. The
 atomic transfer proof checks the shared result selection for either outcome
 of destruction through cancellation and withdrawal. It assumes Rust's

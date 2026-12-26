@@ -130,7 +130,7 @@ where
             None => Some(Err(Cancelled)),
             Some(cx) => {
                 let future = pinned.as_mut().as_pin_mut().expect("live worker");
-                match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+                match isolated(|| future.poll(cx)) {
                     Ok(Poll::Pending) => None,
                     Ok(Poll::Ready(value)) => Some(Ok(value)),
                     Err(_) => Some(Err(Cancelled)),

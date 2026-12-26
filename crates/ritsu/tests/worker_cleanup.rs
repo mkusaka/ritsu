@@ -240,4 +240,26 @@ mod isolation {
             assert_eq!(LocalExecutor::new().run_until(task), Ok(42));
         });
     }
+
+    #[test]
+    fn caught_panic_payload_may_itself_panic_during_drop() {
+        struct Fault(mpsc::Sender<()>);
+        impl Drop for Fault {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+                std::panic::panic_any(());
+            }
+        }
+        backends(1, |rt| {
+            let (send, received) = mpsc::channel();
+            let task = rt
+                .spawn(async move { std::panic::panic_any(Fault(send)) })
+                .unwrap();
+            received.recv_timeout(LIMIT).unwrap();
+            assert!(matches!(
+                LocalExecutor::new().run_until(task),
+                Err(Cancelled)
+            ));
+        });
+    }
 }

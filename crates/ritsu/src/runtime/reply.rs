@@ -49,7 +49,7 @@ fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Result<T, Cancelle
     // not unwind through the worker and strand unrelated submissions.
     match outcome {
         Ok(Some(waiter)) => {
-            let _ = catch_unwind(AssertUnwindSafe(|| waiter.signal()));
+            let _ = isolated(|| waiter.signal());
         }
         Ok(None) => {}
         Err(value) => discard(value),

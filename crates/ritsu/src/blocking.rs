@@ -1,7 +1,28 @@
 //! Fixed worker count and bounded admission for blocking operations.
 use crate::channel::{bounded, Sender, TrySendError};
 use crate::oneshot::{channel, Receiver};
-use std::{io, thread};
+use std::{
+    io,
+    panic::{catch_unwind, AssertUnwindSafe},
+    thread,
+};
+include!("blocking_steps.rs");
+macro_rules! plain {
+    ($item:item) => {
+        $item
+    };
+}
+blocking_steps!(plain);
+
+// A panic payload can itself panic on Drop. Limit disposal to one
+// attempt so a hostile destructor cannot recursively kill a worker.
+fn dispose(value: impl Sized) {
+    if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+        if !secondary.is::<String>() && !secondary.is::<&'static str>() {
+            std::mem::forget(secondary);
+        }
+    }
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 pub struct Pool {
@@ -12,6 +33,10 @@ pub struct Pool {
 pub enum Rejected {
     Full,
     Closed,
+}
+
+pub(crate) fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(dispose)
 }
 
 impl Pool {
@@ -32,7 +57,7 @@ impl Pool {
                     .spawn(move || loop {
                         let next = rx.recv_blocking();
                         let Ok(job) = next else { break };
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                        let _ = isolated(job);
                     })?,
             );
         }
@@ -48,7 +73,17 @@ impl Pool {
             .as_ref()
             .unwrap()
             .try_send(Box::new(move || {
-                let _ = tx.send(f());
+                // Keep the sender outside the job's unwind. Its notification
+                // may itself panic when the receiver registered a custom waker.
+                match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
+                    Ok((sender, value)) => {
+                        let _ = sender.send(value);
+                    }
+                    Err((sender, payload)) => {
+                        let _ = isolated(|| drop(sender));
+                        dispose(payload);
+                    }
+                }
             }))
             .map_err(|err| match err {
                 TrySendError::Full(_) => Rejected::Full,
