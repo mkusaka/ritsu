@@ -41,10 +41,14 @@ fn dispose_empty<T>(q:Physical<T>,mask:PAtomicWeakU8,fifo:PAtomicWeakU64,
         let cell=cells.pop().unwrap();
         let id=cells.len() as u8;
         proof {pop_cell(prior,previous,id);}
-        let tracked receipt=held.tracked_remove(id);
+        let tracked mut receipt=held.tracked_remove(id);
         assert(held==previous.remove(id));
-        let ptr=cell.into_inner(Tracked(receipt));
-        assert(ptr.addr()==0);
+        let grant=Tracked(&mut receipt);
+        let ptr=box_swap!(take cell,T,weak grant);
+        let recovered=box_extract!(ptr,ptr);
+        assert(recovered.is_none());
+        let last=cell.into_inner(Tracked(receipt));
+        assert(last.addr()==0);
         disposed+=1;
     }
     (bits,word,disposed)

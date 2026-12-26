@@ -110,7 +110,7 @@ echo 'Negative control passed: every released slot must be empty.'
 
 # A producer cannot publish a credit whose staged pointer is absent.
 cp crates/verus-memory/proofs/index_history.rs "$tmp/proofs/"
-sed -i 's/let empty=box_swap!(put q.cells\[id as usize\],p,sc .*;/let empty=q.cells[id as usize].swap(Tracked(\&mut cell),core::ptr::null_mut::<T>());/' "$tmp/proofs/index_overlap.rs"
+sed -i '/^    let (empty,vacant)=box_install!(box_swap!(put q.cells/c\    let (empty,vacant)=box_install!(q.cells[id as usize].swap(Tracked(&mut cell),core::ptr::null_mut::<T>()));' "$tmp/proofs/index_overlap.rs"
 if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'bound(q,r,i)' "$tmp/log"; then
@@ -2695,3 +2695,13 @@ if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function seale
     exit 1
 fi
 echo 'Negative control passed: a sealed owner claim also needs credit return.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/previous.addr() == 0/previous.addr() != 0/' "$tmp/src/box_extract.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function store_step >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(vacant)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: the reserved cell itself satisfies the vacancy check.'

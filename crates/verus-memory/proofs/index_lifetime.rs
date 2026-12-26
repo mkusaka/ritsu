@@ -35,7 +35,8 @@ fn lifecycle<T>(value:T, close:bool, steal:bool)->(out:(T,bool))
     let attempt=reserve_attempt(&mask,Tracked(&mut bits),seen,Ghost(b),Ghost(initial));
     let id=attempt.unwrap().unwrap();
     let ghost reserved=initial.insert(id,Phase::Reserved);
-    let old=box_swap!(put cell,ptr,sc verus_exec_expr!(Tracked(&mut slot)));
+    let (old,vacant)=box_install!(box_swap!(put cell,ptr,sc verus_exec_expr!(Tracked(&mut slot))));
+    assert(vacant);
     assert(old==empty);
     proof { pointer_cut(bits.value(),plain(b),reserved,id,Phase::Initialized); }
     let ghost prepared=reserved.insert(id,Phase::Initialized);

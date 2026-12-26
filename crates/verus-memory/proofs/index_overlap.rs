@@ -98,7 +98,8 @@ fn store_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         assert(bound(q,r,id));
     }
     let tracked mut cell=r.cells.tracked_remove(id);
-    let empty=box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell)));
+    let (empty,vacant)=box_install!(box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell))));
+    assert(vacant);
     assert(empty==core::ptr::null_mut::<T>());
     proof {
         pointer_cut(r.bits.value(),plain(r.bytes),r.slots,id,Phase::Initialized);

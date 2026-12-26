@@ -113,7 +113,8 @@ fn insert<T>(
     let ghost before=r.slots;
     proof { assert(correct_cell(q,old(r),id)); }
     let tracked mut cell=r.cells.tracked_remove(id);
-    let previous=box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell)));
+    let (previous,vacant)=box_install!(box_swap!(put q.cells[id as usize],p,sc verus_exec_expr!(Tracked(&mut cell))));
+    assert(vacant);
     assert(previous==core::ptr::null_mut::<T>());
     proof {
         pointer_cut(r.bits.value(),plain(b),before.insert(id,Phase::Reserved),id,Phase::Initialized);

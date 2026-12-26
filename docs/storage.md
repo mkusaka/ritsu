@@ -3089,3 +3089,23 @@ whose FIFO was already closed by a suspended closer. It must report
 which caller closed the FIFO and recover the original values in order.
 The caller holds the pool permissions throughout. Interleavings while
 other workers hold leases remain subject to the separate service proof.
+
+### B245. Shared vacancy assertion throughout physical insertion
+
+The production cell checks the address returned by its destructive
+exchange. The isolated cell proof already checks this shared branch.
+Using the same expression in the SC lifetime, history and suspended
+producer clients also makes the assertion a consequence of the actual
+reservation and the corresponding pointer permission. Reversing the
+vacancy test should now fail at the suspended producer itself. Allocation
+and native pointer provenance boundaries are unchanged.
+
+### B246. Empty pointer teardown through the shared extraction branch
+
+Exclusive teardown after a fair drain has enough permissions to execute
+the same null exchange and guard as the production cell destructor. The
+weak client uses a PCell replacement, checks that no recovery branch
+runs, then consumes the cell and verifies that it still contains null.
+Its reverse traversal makes no callbacks because every cell is empty.
+This checks the terminal physical projection. Native AtomicPtr event
+correspondence during concurrent operations remains separate.
