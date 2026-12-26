@@ -2,7 +2,10 @@
 
 use crate::{Cancelled, LocalExecutor};
 mod reply;
-pub use reply::{AbortHandle, RemoteTask};
+pub use reply::AbortHandle;
+use reply::Observer;
+/// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
+pub type RemoteTask<T> = reply::Handle<T, Waker>;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -86,15 +89,15 @@ impl Drop for Reservation {
 // Keep this order: even when the executor shuts down before the first poll,
 // destroy the payload and release capacity before closing the result channel.
 pin_project_lite::pin_project! {
-struct Submitted<F: Future> {
+struct Submitted<F: Future,O:Observer> {
     #[pin]
     payload: Option<F>,
     reservation: Option<Reservation>,
-    result: reply::Completion<F::Output>,
+    result: reply::Completion<F::Output,O>,
 }
 
 }
-impl<F: Future + Send> Job for Submitted<F>
+impl<F: Future + Send, O: Observer> Job for Submitted<F, O>
 where
     F::Output: Send,
 {
@@ -103,7 +106,7 @@ where
     }
 }
 
-impl<F: Future> Future for Submitted<F> {
+impl<F: Future, O: Observer> Future for Submitted<F, O> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -218,6 +221,17 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        self.spawn_observed(future)
+    }
+
+    fn spawn_observed<F, O: Observer>(
+        &self,
+        future: F,
+    ) -> Result<reply::Handle<F::Output, O>, SpawnError>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.shards.len();
         self.submit(
             (start..self.shards.len()).chain(0..start),
@@ -251,12 +265,12 @@ impl Spawner {
         self.submit(std::iter::once(worker), future, self.directory.is_some())
     }
 
-    fn submit<F>(
+    fn submit<F, O: Observer>(
         &self,
         targets: impl Iterator<Item = usize>,
         future: F,
         movable: bool,
-    ) -> Result<RemoteTask<F::Output>, SpawnError>
+    ) -> Result<reply::Handle<F::Output, O>, SpawnError>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -593,11 +607,7 @@ impl Runtime {
     }
 
     pub fn join_set<T>(&self) -> JoinSet<T> {
-        JoinSet {
-            spawner: self.spawner(),
-            tasks: Default::default(),
-            order: Vec::new(),
-        }
+        JoinSet::new(self.spawner())
     }
 
     /// Create a cancellation group of owned children with a common output type.
@@ -667,54 +677,9 @@ impl<T: Send + 'static> TaskGroup<T> {
     }
 }
 
-/// A cancellation-safe collection. Results are returned in observed
-/// readiness order. Simultaneously ready children have no ordering guarantee.
-pub struct JoinSet<T> {
-    spawner: Spawner,
-    tasks: verus_memory::Arena<RemoteTask<T>>,
-    order: Vec<verus_memory::Key>,
-}
-impl<T: Send + 'static> JoinSet<T> {
-    pub fn len(&self) -> usize {
-        self.tasks.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
-    }
-    pub fn spawn(
-        &mut self,
-        future: impl Future<Output = T> + Send + 'static,
-    ) -> Result<verus_memory::Key, SpawnError> {
-        let key = self.tasks.insert(self.spawner.spawn(future)?);
-        self.order.push(key);
-        Ok(key)
-    }
-    pub fn abort_handle(&self, key: verus_memory::Key) -> Option<AbortHandle> {
-        self.tasks.get(key).map(RemoteTask::abort_handle)
-    }
-    pub fn abort_all(&self) {
-        for key in &self.order {
-            self.tasks.get(*key).unwrap().abort();
-        }
-    }
-    pub async fn join_next(&mut self) -> Option<(verus_memory::Key, Result<T, Cancelled>)> {
-        if self.order.is_empty() {
-            return None;
-        }
-        crate::coop::checkpoint().await;
-        poll_fn(|cx| {
-            for (i, key) in self.order.iter().copied().enumerate() {
-                if let Poll::Ready(result) = Pin::new(self.tasks.get_mut(key).unwrap()).poll(cx) {
-                    self.order.swap_remove(i);
-                    self.tasks.remove(key);
-                    return Poll::Ready(Some((key, result)));
-                }
-            }
-            Poll::Pending
-        })
-        .await
-    }
-}
+mod join_set;
+pub use join_set::JoinSet;
+
 #[cfg(test)]
 mod tests {
     use super::{Bits, WORD};

@@ -1,0 +1,137 @@
+use super::*;
+use std::collections::VecDeque;
+use verus_async::completion_queue::{publish, select, take_ready};
+use verus_memory::{Arena, Key};
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Key>,
+    waiter: Option<Waker>,
+}
+#[derive(Default)]
+struct Ready(Mutex<State>);
+impl Ready {
+    fn push(&self, key: Key) {
+        let waiter = {
+            let mut guard = self.0.lock().unwrap();
+            let State { queue, waiter } = &mut *guard;
+            publish(queue, waiter, key)
+        };
+        if let Some(waiter) = waiter {
+            waiter.wake();
+        }
+    }
+}
+
+// Installed once for a pending child. Only finish can invoke this waker.
+// Withdrawal drops it without publishing. No child retains the parent waker.
+struct Completion {
+    key: Key,
+    ready: Arc<Ready>,
+}
+impl Observer for Completion {
+    fn signal(self) {
+        self.ready.push(self.key);
+    }
+}
+
+struct Next<'a> {
+    ready: &'a Ready,
+    registered: bool,
+}
+impl Future for Next<'_> {
+    type Output = Key;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Key> {
+        let next = cx.waker().clone();
+        let (key, retired) = {
+            let mut guard = self.ready.0.lock().unwrap();
+            let State { queue, waiter } = &mut *guard;
+            select(queue, waiter, next)
+        };
+        self.registered = key.is_none();
+        drop(retired);
+        match key {
+            Some(key) => Poll::Ready(key),
+            None => Poll::Pending,
+        }
+    }
+}
+impl Drop for Next<'_> {
+    fn drop(&mut self) {
+        if self.registered {
+            let observer = self.ready.0.lock().unwrap().waiter.take();
+            drop(observer);
+        }
+    }
+}
+
+/// A cancellation-safe collection. Simultaneously ready children have
+/// no ordering guarantee. Dropping the set aborts its remaining children.
+pub struct JoinSet<T> {
+    spawner: Spawner,
+    tasks: Arena<reply::Handle<T, Completion>>,
+    ready: Arc<Ready>,
+}
+impl<T> JoinSet<T> {
+    pub(super) fn new(spawner: Spawner) -> Self {
+        Self {
+            spawner,
+            tasks: Arena::new(),
+            ready: Arc::default(),
+        }
+    }
+}
+impl<T: Send + 'static> JoinSet<T> {
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+    pub fn spawn(
+        &mut self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Result<Key, SpawnError> {
+        let key = self.tasks.insert(self.spawner.spawn_observed(future)?);
+        self.ready.push(key);
+        Ok(key)
+    }
+    pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
+        self.tasks.get(key).map(reply::Handle::abort_handle)
+    }
+    pub fn abort_all(&self) {
+        for task in self.tasks.values() {
+            task.abort();
+        }
+    }
+    pub async fn join_next(&mut self) -> Option<(Key, Result<T, Cancelled>)> {
+        while !self.tasks.is_empty() {
+            crate::coop::checkpoint().await;
+            // Pop a ready key without cloning the parent waker. On a
+            // miss, Next rechecks under the registration lock.
+            let available = take_ready(&mut self.ready.0.lock().unwrap().queue);
+            let key = match available {
+                Some(key) => key,
+                None => {
+                    Next {
+                        ready: &self.ready,
+                        registered: false,
+                    }
+                    .await
+                }
+            };
+            // No suspension between removing a key and either taking its
+            // result or installing the sole callback for its next appearance.
+            let task = self.tasks.get_mut(key).expect("live join key");
+            let result = task.poll_member(|| Completion {
+                key,
+                ready: self.ready.clone(),
+            });
+            if let Poll::Ready(result) = result {
+                self.tasks.remove(key);
+                return Some((key, result));
+            }
+        }
+        None
+    }
+}

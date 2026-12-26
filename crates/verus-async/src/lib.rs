@@ -40,3 +40,10 @@ pub mod remote {
 }
 
 include!("cancellation.rs");
+
+/// FIFO completion announcements with one cancellation-safe parent waiter.
+pub mod completion_queue {
+    use std::collections::VecDeque;
+    include!("completion_queue.rs");
+    completion_steps!(rust_items);
+}

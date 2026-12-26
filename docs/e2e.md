@@ -143,12 +143,12 @@ delivery, physical allocation release or OS fairness. The separate TLA
 FIFO and permit models reason about conditional service.
 
 Remote submission now stores the input future inline in the pinned
-submission. A generational JoinSet scans for a ready result and removes
+submission. A generational [JoinSet](join-set.md) probes queued keys and removes
 the selected key only after observing Ready. Dropping a pending join_next
 retains the task. A split abort handle retains only a weak reference.
 These paths have [runtime tests](../crates/ritsu/tests/cooperative.rs).
-The one-box local body guarantee belongs to compact. Remote submission
-still allocates separate scheduling and join state.
+The compact executor uses a boxed local body. Default remote submission
+keeps separate scheduling and join state. Inline admission is opt-in.
 
 ## Shared publication storage
 

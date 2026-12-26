@@ -1,0 +1,83 @@
+//! Shared join-slot and completion FIFO operations under concurrent
+//! resolution, initial probing and cancellation of the parent wait.
+#![allow(dead_code)]
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+use std::collections::VecDeque;
+include!("../../../verus-async/src/join.rs");
+include!("../../../verus-async/src/completion_queue.rs");
+macro_rules! items { ($($i:item)*) => { $($i)* }; }
+join_transitions!(items);
+completion_steps!(items);
+
+#[test]
+fn child_finish_racing_initial_probe_delivers_once() {
+    loom::model(|| {
+        let slot = Arc::new(Mutex::new(Slot::<u8, u64>::Waiting(None)));
+        let queue = Arc::new(Mutex::new((VecDeque::<u64>::new(), None::<u8>)));
+        let result = slot.clone();
+        let ready = queue.clone();
+        let child = thread::spawn(move || {
+            let observer = finish(&mut result.lock().unwrap(), 42).unwrap();
+            if let Some(key) = observer {
+                let (q, waiter) = &mut *ready.lock().unwrap();
+                publish(q, waiter, key)
+            } else {
+                None
+            }
+        });
+        let (first, _) = observe(&mut slot.lock().unwrap(), Some(9));
+        if let Slot::Finished(value) = first {
+            assert_eq!(value, 42);
+            assert_eq!(child.join().unwrap(), None);
+        } else {
+            let fast = take_ready(&mut queue.lock().unwrap().0);
+            let key = fast.or_else(|| {
+                let (q, waiter) = &mut *queue.lock().unwrap();
+                select(q, waiter, 1).0
+            });
+            let wake = child.join().unwrap();
+            if key.is_none() {
+                assert_eq!(wake, Some(1));
+                assert_eq!(take_ready(&mut queue.lock().unwrap().0), Some(9));
+            } else {
+                assert_eq!((key, wake), (Some(9), None));
+            }
+            assert!(matches!(
+                observe(&mut slot.lock().unwrap(), None).0,
+                Slot::Finished(42)
+            ));
+        }
+        assert!(queue.lock().unwrap().0.is_empty());
+        assert!(matches!(
+            observe(&mut slot.lock().unwrap(), None).0,
+            Slot::Taken
+        ));
+    });
+}
+
+#[test]
+fn two_completions_with_abandoned_parent_preserve_both_keys() {
+    loom::model(|| {
+        let queue = Arc::new(Mutex::new((VecDeque::new(), Some(1u8))));
+        let mut workers = Vec::new();
+        for key in 1..=2 {
+            let ready = queue.clone();
+            workers.push(thread::spawn(move || {
+                let (q, waiter) = &mut *ready.lock().unwrap();
+                publish(q, waiter, key)
+            }));
+        }
+        let mut claimed = queue.lock().unwrap().1.take().is_some() as usize;
+        for worker in workers {
+            claimed += worker.join().unwrap().is_some() as usize;
+        }
+        assert_eq!(claimed, 1);
+        let (q, waiter) = &mut *queue.lock().unwrap();
+        let first = select(q, waiter, 2).0.unwrap();
+        let second = select(q, waiter, 2).0.unwrap();
+        assert!(first != second && q.is_empty() && waiter.is_none());
+    });
+}

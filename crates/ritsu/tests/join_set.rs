@@ -1,0 +1,128 @@
+use ritsu::{Cancelled, LocalExecutor, Runtime};
+use std::{
+    future::{pending, Future},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Wake, Waker},
+};
+
+#[derive(Default)]
+struct Counter(AtomicUsize);
+impl Wake for Counter {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn pools() -> Vec<Runtime> {
+    vec![
+        Runtime::new(2, 8).unwrap(),
+        Runtime::with_work_stealing(2, 8).unwrap(),
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_ticket_stealing(2, 8).unwrap(),
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_inline_tasks(2, 8).unwrap(),
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_atomic_stealing(2, 8).unwrap(),
+    ]
+}
+
+#[test]
+fn abandoned_join_removes_parent_then_abort_retains_key() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let keys: Vec<_> = (0..8)
+            .map(|_| set.spawn(pending::<usize>()).unwrap())
+            .collect();
+        let one = Arc::new(Counter::default());
+        let two = Arc::new(Counter::default());
+        {
+            let mut wait = std::pin::pin!(set.join_next());
+            let first = Waker::from(one.clone());
+            let second = Waker::from(two.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&first))
+                .is_pending());
+            assert_eq!(Arc::strong_count(&one), 3);
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&second))
+                .is_pending());
+            assert_eq!(Arc::strong_count(&one), 2);
+            assert_eq!(Arc::strong_count(&two), 3);
+        }
+        assert_eq!(Arc::strong_count(&one), 1);
+        assert_eq!(Arc::strong_count(&two), 1);
+        for key in keys.into_iter().rev() {
+            set.abort_handle(key).unwrap().abort();
+            assert_eq!(ex.run_until(set.join_next()), Some((key, Err(Cancelled))));
+            assert!(set.abort_handle(key).is_none());
+            let fresh = set.spawn(async { 42 }).unwrap();
+            assert_ne!(key, fresh);
+            assert!(set.abort_handle(key).is_none());
+            assert_eq!(ex.run_until(set.join_next()), Some((fresh, Ok(42))));
+        }
+        assert_eq!(
+            one.0.load(Ordering::Relaxed) + two.0.load(Ordering::Relaxed),
+            0
+        );
+        rt.shutdown();
+    }
+}
+
+#[test]
+fn abort_all_and_shutdown_deliver_each_member_once() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        let mut set = rt.join_set();
+        let mut keys: Vec<_> = (0..8)
+            .map(|_| set.spawn(pending::<usize>()).unwrap())
+            .collect();
+        {
+            let mut wait = std::pin::pin!(set.join_next());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        set.abort_all();
+        rt.shutdown();
+        while let Some((key, value)) = ex.run_until(set.join_next()) {
+            assert_eq!(value, Err(Cancelled));
+            let pos = keys.iter().position(|k| *k == key).unwrap();
+            keys.swap_remove(pos);
+        }
+        assert!(keys.is_empty());
+    }
+}
+
+#[test]
+fn budget_yield_does_not_remove_a_key_before_poll() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let mut set = rt.join_set();
+    let mut keys: Vec<_> = (0..193)
+        .map(|_| set.spawn(pending::<()>()).unwrap())
+        .collect();
+    let ex = LocalExecutor::new();
+    ex.run_until(async {
+        let mut wait = std::pin::pin!(set.join_next());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    });
+    assert_eq!(set.len(), keys.len());
+    set.abort_all();
+    ex.run_until(async {
+        while let Some((key, value)) = set.join_next().await {
+            assert_eq!(value, Err(Cancelled));
+            let pos = keys.iter().position(|k| *k == key).unwrap();
+            keys.swap_remove(pos);
+        }
+    });
+    assert!(keys.is_empty());
+}

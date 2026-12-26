@@ -1,6 +1,9 @@
 //! Movable and fixed admission share one bounded atomic ticket word per
 //! lane. A claimed bit remains unavailable through task retirement.
-use super::{Inline, RemoteTask, SpawnError};
+use super::{
+    reply::{Handle, Observer},
+    Inline, SpawnError,
+};
 use crate::ticket_executor::TicketExecutor;
 use std::{
     future::Future,
@@ -130,12 +133,12 @@ impl Inbox {
     }
 }
 
-pub(super) fn submit<F: Future + Send + 'static>(
+pub(super) fn submit<F: Future + Send + 'static, O: Observer>(
     pool: &[Inbox],
     targets: impl Iterator<Item = usize>,
     future: F,
     movable: bool,
-) -> Result<RemoteTask<F::Output>, SpawnError>
+) -> Result<Handle<F::Output, O>, SpawnError>
 where
     F::Output: Send + 'static,
 {
@@ -273,7 +276,7 @@ mod tests {
     #[test]
     fn close_between_steal_and_install_returns_destination_lease() {
         let pool = [Inbox::new(1), Inbox::new(1)];
-        let join = submit(
+        let join = submit::<_, std::task::Waker>(
             &pool,
             [0].into_iter(),
             async { panic!("closed worker polled") },

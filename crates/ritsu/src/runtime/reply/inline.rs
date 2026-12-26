@@ -12,22 +12,22 @@ include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 inline_steps!(items);
 
-struct Allocation<F: Future> {
+struct Allocation<F: Future, O> {
     // The hidden lock supplies Sync for a Send-only future and rejects any
     // overlapping projection. Neither receipt nor cancellation uses it.
     body: Mutex<Option<F>>,
-    control: Mutex<Pair<F::Output>>,
+    control: Mutex<Pair<F::Output, O>>,
 }
-impl<F: Future> Cancel for Allocation<F> {
+impl<F: Future, O> Cancel for Allocation<F, O> {
     fn request(&self) {
         self.control.request();
     }
 }
-impl<F: Future + Send> Receipt<F::Output> for Allocation<F>
+impl<F: Future + Send, O: Observer> Receipt<F::Output, O> for Allocation<F, O>
 where
     F::Output: Send,
 {
-    fn state(&self) -> &Mutex<Pair<F::Output>> {
+    fn state(&self) -> &Mutex<Pair<F::Output, O>> {
         &self.control
     }
 }
@@ -44,28 +44,28 @@ pub(crate) struct Inline {
 }
 
 impl Inline {
-    pub(in crate::runtime) fn new<F: Future + Send + 'static>(
+    pub(in crate::runtime) fn new<F: Future + Send + 'static, O: Observer>(
         future: F,
         reservation: Reservation,
-    ) -> (Self, RemoteTask<F::Output>)
+    ) -> (Self, Handle<F::Output, O>)
     where
         F::Output: Send + 'static,
     {
         Self::allocate(future, Credit::Legacy(reservation))
     }
-    pub(in crate::runtime) fn atomic<F: Future + Send + 'static>(
+    pub(in crate::runtime) fn atomic<F: Future + Send + 'static, O: Observer>(
         future: F,
         lease: Lease,
-    ) -> (Self, RemoteTask<F::Output>)
+    ) -> (Self, Handle<F::Output, O>)
     where
         F::Output: Send + 'static,
     {
         Self::allocate(future, Credit::Atomic(lease))
     }
-    fn allocate<F: Future + Send + 'static>(
+    fn allocate<F: Future + Send + 'static, O: Observer>(
         future: F,
         reservation: Credit,
-    ) -> (Self, RemoteTask<F::Output>)
+    ) -> (Self, Handle<F::Output, O>)
     where
         F::Output: Send + 'static,
     {
@@ -78,7 +78,7 @@ impl Inline {
                 runner: storage.clone(),
                 reservation: Some(reservation),
             },
-            RemoteTask(storage),
+            Handle(storage),
         )
     }
     pub(in crate::runtime) fn reservation(&mut self) -> &mut Reservation {
@@ -105,7 +105,7 @@ impl Drop for Inline {
     }
 }
 
-impl<F: Future + Send> Runner for Allocation<F>
+impl<F: Future + Send, O: Observer> Runner for Allocation<F, O>
 where
     F::Output: Send,
 {

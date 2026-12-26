@@ -5,39 +5,48 @@ use verus_async::{
     remote::{arm, disarm, withdraw},
 };
 
-struct Pair<T> {
+pub(super) trait Observer: Send + 'static {
+    fn signal(self);
+}
+impl Observer for Waker {
+    fn signal(self) {
+        self.wake();
+    }
+}
+
+struct Pair<T, O> {
     worker: Option<Option<Waker>>,
-    result: Slot<Result<T, Cancelled>, Waker>,
+    result: Slot<Result<T, Cancelled>, O>,
 }
-type Shared<T> = Arc<Mutex<Pair<T>>>;
-trait Receipt<T>: Cancel + Send + Sync {
-    fn state(&self) -> &Mutex<Pair<T>>;
+type Shared<T, O> = Arc<Mutex<Pair<T, O>>>;
+trait Receipt<T, O>: Cancel + Send + Sync {
+    fn state(&self) -> &Mutex<Pair<T, O>>;
 }
-impl<T: Send> Receipt<T> for Mutex<Pair<T>> {
-    fn state(&self) -> &Mutex<Pair<T>> {
+impl<T: Send, O: Send> Receipt<T, O> for Mutex<Pair<T, O>> {
+    fn state(&self) -> &Mutex<Pair<T, O>> {
         self
     }
 }
-fn empty<T>() -> Mutex<Pair<T>> {
+fn empty<T, O>() -> Mutex<Pair<T, O>> {
     Mutex::new(Pair {
         worker: Some(None),
         result: Slot::Waiting(None),
     })
 }
-fn begin<T>(pair: &Mutex<Pair<T>>, cx: &Context<'_>) -> bool {
+fn begin<T, O>(pair: &Mutex<Pair<T, O>>, cx: &Context<'_>) -> bool {
     let next = cx.waker().clone();
     let (poll, old) = arm(&mut pair.lock().unwrap().worker, next);
     drop(old);
     poll
 }
-fn resolve<T>(shared: &Mutex<Pair<T>>, value: Result<T, Cancelled>) {
+fn resolve<T, O: Observer>(shared: &Mutex<Pair<T, O>>, value: Result<T, Cancelled>) {
     let mut pair = shared.lock().unwrap();
     let old = disarm(&mut pair.worker);
     let outcome = finish(&mut pair.result, value);
     drop(pair);
     drop(old);
     if let Ok(Some(waiter)) = outcome {
-        waiter.wake();
+        waiter.signal();
     }
 }
 #[cfg(target_has_atomic = "64")]
@@ -45,15 +54,15 @@ mod inline;
 #[cfg(target_has_atomic = "64")]
 pub(crate) use inline::Inline;
 
-pub(super) fn pair<T: Send + 'static>() -> (Completion<T>, RemoteTask<T>) {
+pub(super) fn pair<T: Send + 'static, O: Observer>() -> (Completion<T, O>, Handle<T, O>) {
     let shared = Arc::new(empty());
-    (Completion(Some(shared.clone())), RemoteTask(shared))
+    (Completion(Some(shared.clone())), Handle(shared))
 }
 
 // This field must follow the payload and reservation in Submitted.
 // Unwind, never-polled shutdown and cancellation all take this drop path.
-pub(super) struct Completion<T>(Option<Shared<T>>);
-impl<T> Completion<T> {
+pub(super) struct Completion<T, O: Observer>(Option<Shared<T, O>>);
+impl<T, O: Observer> Completion<T, O> {
     pub(super) fn begin(&self, cx: &Context<'_>) -> bool {
         begin(self.0.as_ref().unwrap(), cx)
     }
@@ -62,7 +71,7 @@ impl<T> Completion<T> {
         resolve(&shared, value);
     }
 }
-impl<T> Drop for Completion<T> {
+impl<T, O: Observer> Drop for Completion<T, O> {
     fn drop(&mut self) {
         self.resolve(Err(Cancelled));
     }
@@ -70,12 +79,12 @@ impl<T> Drop for Completion<T> {
 
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 #[must_use = "keep the handle until completion or the task will be cancelled"]
-pub struct RemoteTask<T>(Arc<dyn Receipt<T>>);
+pub struct Handle<T, O>(Arc<dyn Receipt<T, O>>);
 
 trait Cancel {
     fn request(&self);
 }
-impl<T> Cancel for Mutex<Pair<T>> {
+impl<T, O> Cancel for Mutex<Pair<T, O>> {
     fn request(&self) {
         let waiter = disarm(&mut self.lock().unwrap().worker);
         if let Some(waker) = waiter {
@@ -95,11 +104,27 @@ impl AbortHandle {
     }
 }
 
-impl<T> RemoteTask<T> {
+impl<T, O> Handle<T, O> {
+    // The set supplies a private callback factory. Already finished
+    // children consume their result without allocating a callback.
+    pub(super) fn poll_member(&mut self, make: impl FnOnce() -> O) -> Poll<Result<T, Cancelled>> {
+        let mut pair = self.0.state().lock().unwrap();
+        let observer = matches!(pair.result, Slot::Waiting(_)).then(make);
+        let (previous, unused) = observe(&mut pair.result, observer);
+        drop(pair);
+        drop(unused);
+        match previous {
+            Slot::Waiting(_) => Poll::Pending,
+            Slot::Finished(value) => Poll::Ready(value),
+            Slot::Taken => unreachable!("one join consumer"),
+        }
+    }
+
     /// Splitting cancellation does not allocate or retain the payload.
     pub fn abort_handle(&self) -> AbortHandle
     where
         T: Send + 'static,
+        O: 'static,
     {
         let weak = Arc::downgrade(&self.0);
         AbortHandle(weak)
@@ -110,7 +135,7 @@ impl<T> RemoteTask<T> {
     }
 }
 
-impl<T> Drop for RemoteTask<T> {
+impl<T, O> Drop for Handle<T, O> {
     fn drop(&mut self) {
         let mut pair = self.0.state().lock().unwrap();
         let waiter = disarm(&mut pair.worker);
@@ -122,7 +147,7 @@ impl<T> Drop for RemoteTask<T> {
         drop(previous);
     }
 }
-impl<T> Future for RemoteTask<T> {
+impl<T> Future for Handle<T, Waker> {
     type Output = Result<T, Cancelled>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let wake = cx.waker().clone();
