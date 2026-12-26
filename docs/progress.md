@@ -214,3 +214,12 @@ and contention tests. Verus checked three generation items.
 Local extended checks with iRC11, fast Ohm, all-feature nextest and warning-
 denied rustdoc passed. Stable and Ohm default suites each ran 96 tests,
 all features ran 113, and the Loom suites ran 13 and 14 respectively.
+
+## 2026-12-26 — Owned buffers across the file paths
+
+[Driver ownership](files.md) now shares the executable buffer transfer and
+length guards across native, manual and blocking dispatch. The Verus client
+checks 23 items including imports. A reversed bound failed verification.
+The [160-second local soak](soak.md) ran 1,109,976 operations on blocking
+workers with allocation identity intact and eight descriptors before and
+after. CI requires native execution. Kernel behavior is still trusted.

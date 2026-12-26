@@ -48,3 +48,32 @@ including 10,216 queued file cancellations and 11,320 aborted jobs.
 Descriptors returned from ten to ten, with a sampled peak of fourteen.
 RSS changed from 3,704 to 4,220 KiB. This debug smoke run confirms
 native execution. It cannot be compared to local release throughput.
+
+## Multi-hour protocol
+
+Build the release binary above on a Linux host with ring access and log the
+strict run. Keep the outer timeout longer than the requested duration.
+
+```sh
+set -o pipefail
+RITSU_REQUIRE_URING=1 RITSU_SOAK_SECONDS=7200 timeout 7500s target/release/examples/soak | tee native-soak.log
+cargo +stable test --locked -p ritsu --example soak
+```
+
+The soak compares the address of each allocation after all three file
+operations. It keeps a constant-space linear fit of RSS against actual
+elapsed seconds. It excludes the first 30 seconds and reports KiB/hour
+only for samples spanning at least another 120 seconds. Missing readings
+are skipped. The summary includes the sample count, first and last
+post-warmup readings and the slope, separate from shutdown RSS. A positive
+slope merits inspection of the raw time series across repeated runs.
+It can reflect startup, allocator growth or file-system effects. The
+slope test covers unavailable estimates and a decreasing synthetic trace.
+
+A 160,014 ms local release run with these checks used the blocking backend.
+It completed 46,249 rounds, 739,984 jobs and 1,109,976 file operations.
+Cancellation won before dispatch 244,032 times. All address checks passed.
+Descriptors remained at eight. RSS rose from 1,620 to 2,116 KiB. Across
+146 post-warmup samples, first and last RSS were both 2,116 KiB and the
+fitted slope was +2.03 KiB/hour. This short-window estimate cannot predict
+multi-hour behavior. Strict local setup still failed with EPERM.

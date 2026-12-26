@@ -19,6 +19,8 @@ macro_rules! items {
     ($($i:item)*) => { $($i)* };
 }
 file_policy!(items);
+include!("buffer_steps.rs");
+buffer_steps!(items);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -160,18 +162,25 @@ impl Request {
     fn execute(self) {
         let Self {
             file,
-            mut buffer,
+            buffer,
             offset,
             write,
             reply,
         } = self;
-        let result = match dispatch(reply.start(), buffer.len(), write) {
-            Dispatch::Cancelled => Err(io::ErrorKind::Interrupted.into()),
-            Dispatch::Empty => Ok(0),
-            Dispatch::Read => positional(&file, &mut buffer, offset, false),
-            Dispatch::Write => positional(&file, &mut buffer, offset, true),
+        let (buffer, result) = match route_buffer(reply.start(), write, buffer) {
+            Transfer::Cancelled(buffer) => (buffer, Err(io::ErrorKind::Interrupted.into())),
+            Transfer::Empty(buffer) => (buffer, Ok(0)),
+            Transfer::Read(mut buffer, len) => {
+                let result = positional(&file, &mut buffer[..len], offset, false);
+                (buffer, result)
+            }
+            Transfer::Write(mut buffer) => {
+                let result = positional(&file, &mut buffer, offset, true);
+                (buffer, result)
+            }
         };
         drop(file);
+        let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         reply.complete(Completion { result, buffer });
     }
 }
@@ -439,5 +448,26 @@ impl std::ops::Deref for Driver {
     type Target = Handle;
     fn deref(&self) -> &Handle {
         &self.handle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_buffer;
+
+    #[test]
+    fn malformed_count_never_exposes_spare_capacity_as_initialized() {
+        let mut bytes = Vec::with_capacity(128);
+        bytes.extend_from_slice(b"abc");
+        let ptr = bytes.as_ptr();
+        let (bytes, outcome) = checked_buffer(bytes, Ok(4), "invalid");
+        assert_eq!(outcome, Err("invalid"));
+        assert_eq!(bytes.as_ptr(), ptr);
+        assert_eq!(bytes, b"abc");
+        let (bytes, outcome) = checked_buffer(bytes, Err("syscall"), "invalid");
+        assert_eq!(outcome, Err("syscall"));
+        let (bytes, outcome) = checked_buffer(bytes, Ok(3), "invalid");
+        assert_eq!(outcome, Ok(3));
+        assert_eq!(bytes.as_ptr(), ptr);
     }
 }

@@ -58,3 +58,30 @@ owner loss without issuing a kernel request. The argument assumes reliable
 channel closure, normal waker callbacks and destruction, and eventual
 cleanup of any operation submitted to the kernel. A permanently blocked
 worker still owns its inbox.
+
+## Buffer delivery and reuse
+
+Both [manual/blocking execution](../crates/ritsu/src/files.rs) and
+[native execution](../crates/ritsu/src/uring.rs) call the same
+[buffer transitions](../crates/ritsu/src/buffer_steps.rs). Each route owns a
+vector. A cancelled or empty operation returns it directly. A read uses
+its initialized length, including when capacity is larger. A successful
+count greater than the returned length becomes `InvalidData`. Existing
+syscall errors pass through. No failure causes a retry.
+
+The [executable witness](../crates/ritsu/proofs/files.rs) composes the
+gate decision, vector transfer, count check and actual one-shot slot
+transitions. During a shutdown drain, the model handles receiver loss
+before publication, after publication and normal delivery. A second take
+cannot succeed. A cancelled operation can transfer its vector into a new
+request. The real syscall is a boundary. The witness accepts a separate
+returned vector and proves preservation from that point. It does not
+prove OS read contents, allocation identity, kernel release timing, or
+the Rust channel and lock machinery.
+
+`bash scripts/buffer-control.sh` checks the witness and requires a reversed
+length guard to fail the completion postcondition. Tests check addresses
+and spare capacity through repeated cancellation and a short shutdown
+read, plus permit recovery after a receiver abandons a blocking operation.
+The [soak](soak.md) checks address stability across each write, read and
+cancellation race. Address equality is runtime evidence only.

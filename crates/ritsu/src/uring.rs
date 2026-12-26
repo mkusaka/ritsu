@@ -13,7 +13,7 @@ use std::{
 };
 use tokio_uring::buf::BoundedBuf;
 
-use crate::files::{dispatch, Dispatch, Inbox, Reply};
+use crate::files::{checked_buffer, route_buffer, Inbox, Reply, Transfer};
 use crate::uring_state::Gate;
 
 /// A completed request returns its original vector, including on syscall error.
@@ -84,30 +84,30 @@ impl Request {
             buffer,
             reply,
         } = self;
-        let decision = dispatch(reply.start(), buffer.len(), matches!(kind, Kind::Write));
-        let (result, buffer) = match decision {
-            Dispatch::Cancelled => {
-                drop(file);
-                (Err(io::ErrorKind::Interrupted.into()), buffer)
-            }
-            Dispatch::Empty => {
-                drop(file);
-                (Ok(0), buffer)
-            }
-            Dispatch::Read | Dispatch::Write => {
-                let file = tokio_uring::fs::File::from_std(file);
-                let (result, buffer) = if matches!(decision, Dispatch::Read) {
-                    // Vec's io_uring capacity can exceed its initialized length.
-                    let len = buffer.len();
+        let (buffer, result) =
+            match route_buffer(reply.start(), matches!(kind, Kind::Write), buffer) {
+                Transfer::Cancelled(buffer) => {
+                    drop(file);
+                    (buffer, Err(io::ErrorKind::Interrupted.into()))
+                }
+                Transfer::Empty(buffer) => {
+                    drop(file);
+                    (buffer, Ok(0))
+                }
+                Transfer::Read(buffer, len) => {
+                    let file = tokio_uring::fs::File::from_std(file);
                     let (result, slice) = file.read_at(buffer.slice(..len), offset).await;
-                    (result, slice.into_inner())
-                } else {
-                    file.write_at(buffer, offset).submit().await
-                };
-                let closed = file.close().await;
-                (result.and_then(|n| closed.map(|()| n)), buffer)
-            }
-        };
+                    let closed = file.close().await;
+                    (slice.into_inner(), result.and_then(|n| closed.map(|()| n)))
+                }
+                Transfer::Write(buffer) => {
+                    let file = tokio_uring::fs::File::from_std(file);
+                    let (result, buffer) = file.write_at(buffer, offset).submit().await;
+                    let closed = file.close().await;
+                    (buffer, result.and_then(|n| closed.map(|()| n)))
+                }
+            };
+        let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         reply.complete(Completion { result, buffer });
     }
 }

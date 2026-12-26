@@ -61,4 +61,105 @@ proof fn single_dispatch(state:u8, length:usize, write:bool)
         forall |event:Action| decide(3u8,event).is_none(),
 {}
 }
+
+include!("../src/buffer_steps.rs");
+macro_rules! owned {
+    (pub(crate) enum Transfer<T> $variants:tt
+     pub(crate) fn route_buffer<T>($s:ident: bool, $w:ident: bool, $b:ident: Vec<T>) -> Transfer<T> $route:block
+     pub(crate) fn checked_buffer<T, E>($v:ident: Vec<T>, $r:ident: Result<usize, E>, $e:ident: E)
+         -> (Vec<T>, Result<usize, E>) $check:block
+    ) => {
+        verus! {
+            enum Transfer<T> $variants
+            fn route_buffer<T>($s: bool, $w: bool, $b: Vec<T>) -> (out: Transfer<T>)
+                ensures match out {
+                    Transfer::Cancelled(b) => !$s && b == $b,
+                    Transfer::Empty(b) => $s && b == $b && b@.len() == 0,
+                    Transfer::Read(b, n) => $s && !$w && b == $b && n == b@.len() && n > 0,
+                    Transfer::Write(b) => $s && $w && b == $b && b@.len() > 0,
+                },
+            $route
+            fn checked_buffer<T, E>($v: Vec<T>, $r: Result<usize,E>, $e: E)
+                -> (out: (Vec<T>,Result<usize,E>))
+                ensures
+                    out.0 == $v,
+                    match out.1 { Ok(count) => count <= out.0@.len(), Err(_) => true },
+                    out.1 == match $r {
+                        Ok(n) => if n <= $v@.len() { Ok(n) } else { Err($e) },
+                        Err(e) => Err(e),
+                    },
+            $check
+        }
+    }
+}
+buffer_steps!(owned);
+
+mod channel {
+    include!("../../verus-memory/proofs/publication.rs");
+    verus! {
+        // Closing before send rejects publication. Closing after send
+        // discards the payload. A live receiver can take exactly once.
+        pub fn deliver<T>(value: T, before: bool, after: bool) -> (out: Option<T>)
+            ensures out == if before || after { None } else { Some(value) },
+        {
+            let mut slot = Slot::Empty;
+            if before { let _ = close(&mut slot); }
+            let sent = publish(&mut slot, value);
+            assert(sent.is_err() == before);
+            if after { let _ = close(&mut slot); }
+            let result = match take(&mut slot) {
+                Ok(v) => Some(v),
+                Err(_) => None,
+            };
+            let duplicate = take(&mut slot);
+            assert(duplicate.is_err());
+            result
+        }
+    }
+}
+
+verus! {
+// A shutdown drain can process a cancelled request or finish an actual
+// operation. For real I/O the caller supplies the backend's returned vector
+// separately. No claim about kernel identity or read contents is assumed.
+fn drain<T>(state: u8, write: bool, input: Vec<T>, returned: Vec<T>,
+            syscall: Result<usize,u8>, early: bool, late: bool)
+    -> (out: Option<(Vec<T>, Result<usize,u8>)>)
+    requires state == 0 || state == 2,
+    ensures
+        out.is_none() <==> early || late,
+        out.is_some() ==> {
+            let (v, r) = out.unwrap();
+            &&& match r { Ok(count) => count <= v@.len(), Err(_) => true }
+            &&& state == 2 ==> v == input && r == Err(1u8)
+            &&& state == 0 && input@.len() == 0 ==> v == input && r == Ok(0usize)
+            &&& state == 0 && input@.len() > 0 ==> v == returned
+        },
+{
+    let started = state == 0;
+    assert(started == decide(state, Action::Start).is_some());
+    let (buffer, result) = match route_buffer(started, write, input) {
+        Transfer::Cancelled(b) => (b, Err(1u8)),
+        Transfer::Empty(b) => (b, Ok(0usize)),
+        Transfer::Read(_, _) | Transfer::Write(_) => (returned, syscall),
+    };
+    let pair = checked_buffer(buffer, result, 2u8);
+    assert(decide(try_start(state), Action::Finish) == Some(3u8));
+    assert(decide(3u8, Action::Lose).is_none());
+    channel::deliver(pair, early, late)
+}
+
+fn cancel_reuse<T>(input: Vec<T>, write: bool) -> (out: Transfer<T>)
+    ensures match out {
+        Transfer::Cancelled(_) => false,
+        Transfer::Empty(b) => b == input && b@.len() == 0,
+        Transfer::Read(b, n) => b == input && n == input@.len() && !write,
+        Transfer::Write(b) => b == input && write,
+    },
+{
+    let (returned, status) = drain(2, write, input, Vec::new(), Ok(0), false, false).unwrap();
+    assert(status == Err(1u8));
+    route_buffer(true, write, returned)
+}
+}
 fn main() {}

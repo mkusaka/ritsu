@@ -38,6 +38,39 @@ fn rss_kib() -> Option<usize> {
     })
 }
 
+// Online covariance and variance keep sampling memory constant over long runs.
+#[derive(Default)]
+struct Trend {
+    samples: usize,
+    mean_time: f64,
+    mean_rss: f64,
+    variance: f64,
+    covariance: f64,
+    first: Option<(Duration, usize)>,
+    latest: Option<(Duration, usize)>,
+}
+impl Trend {
+    fn add(&mut self, elapsed: Duration, rss: usize) {
+        self.first.get_or_insert((elapsed, rss));
+        self.latest = Some((elapsed, rss));
+        self.samples += 1;
+        let t = elapsed.as_secs_f64();
+        let y = rss as f64;
+        let dt = t - self.mean_time;
+        self.mean_time += dt / self.samples as f64;
+        self.mean_rss += (y - self.mean_rss) / self.samples as f64;
+        self.variance += dt * (t - self.mean_time);
+        self.covariance += dt * (y - self.mean_rss);
+    }
+    fn rate(&self) -> Option<f64> {
+        // Avoid extrapolating a short smoke run or allocator warmup.
+        if self.latest?.0 - self.first?.0 < Duration::from_secs(120) {
+            return None;
+        }
+        Some(self.covariance * 3600.0 / self.variance)
+    }
+}
+
 async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Result<usize> {
     let mut tasks = rt.group();
     for id in 0..WIDTH {
@@ -49,11 +82,13 @@ async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Re
                 let marker = (round as u8).wrapping_add(id as u8);
                 let mut bytes = vec![marker; SIZE];
                 bytes[..8].copy_from_slice(&round.to_le_bytes());
+                let address = bytes.as_ptr().addr();
                 let write = io
                     .write_at(target.try_clone()?, bytes, offset)
                     .unwrap()
                     .await?;
                 assert_eq!(write.result?, SIZE);
+                assert_eq!(write.buffer.as_ptr().addr(), address);
                 bytes = write.buffer;
                 bytes.fill(!marker);
                 let read = io
@@ -61,11 +96,13 @@ async fn batch(rt: &Runtime, driver: &Driver, file: &File, round: u64) -> io::Re
                     .unwrap()
                     .await?;
                 assert_eq!(read.result?, SIZE);
+                assert_eq!(read.buffer.as_ptr().addr(), address);
                 assert_eq!(&read.buffer[..8], &round.to_le_bytes());
                 assert!(read.buffer[8..].iter().all(|b| *b == marker));
                 let pending = io.read_at(target, read.buffer, offset).unwrap();
                 let cancelled = pending.cancel();
                 let last = pending.await?;
+                assert_eq!(last.buffer.as_ptr().addr(), address);
                 if cancelled {
                     assert_eq!(last.result.unwrap_err().kind(), io::ErrorKind::Interrupted);
                 } else {
@@ -125,6 +162,7 @@ fn main() -> io::Result<()> {
     let backend = driver.backend();
     let mut peak = 0;
     let mut rss_peak = None;
+    let mut trend = Trend::default();
     let mut rounds = 0;
     let mut cancelled = 0;
     let start = Instant::now();
@@ -142,6 +180,12 @@ fn main() -> io::Result<()> {
             }
             let rss = rss_kib();
             rss_peak = rss_peak.max(rss);
+            if let Some(kib) = rss {
+                let elapsed = start.elapsed();
+                if elapsed >= Duration::from_secs(30) {
+                    trend.add(elapsed, kib);
+                }
+            }
             println!(
                 "ms={} rounds={rounds} file_cancel={cancelled} sampled_peak_fd={peak} rss_kib={rss:?}",
                 start.elapsed().as_millis()
@@ -157,6 +201,13 @@ fn main() -> io::Result<()> {
     if let (Some(a), Some(b)) = (before, after) {
         assert!(b <= a, "descriptor leak {a} -> {b}");
     }
+    println!(
+        "post_warmup_samples={} rss_kib_per_hour={:?} first_kib={:?} latest_kib={:?}",
+        trend.samples,
+        trend.rate(),
+        trend.first.map(|(_, n)| n),
+        trend.latest.map(|(_, n)| n),
+    );
     drop(file);
     drop(temp);
     let clients = rounds * WIDTH as u64;
@@ -170,4 +221,15 @@ fn main() -> io::Result<()> {
         clients * 3,
     );
     Ok(())
+}
+
+#[test]
+fn rss_slope_excludes_short_windows_and_preserves_sign() {
+    let mut trend = Trend::default();
+    assert_eq!(trend.rate(), None);
+    trend.add(Duration::from_secs(30), 2010);
+    trend.add(Duration::from_secs(90), 2008);
+    assert_eq!(trend.rate(), None);
+    trend.add(Duration::from_secs(150), 2006);
+    assert_eq!(trend.rate(), Some(-120.0));
 }

@@ -149,3 +149,80 @@ fn invalid_capacity_cannot_silently_fall_back() {
         );
     }
 }
+
+#[test]
+fn cancelled_buffer_can_be_reused_until_shutdown() -> io::Result<()> {
+    let (_temp, file) = scratch()?;
+    let ex = LocalExecutor::new();
+    let mut driver = Driver::new(Policy::Manual, 1)?;
+    let mut bytes = Vec::with_capacity(4096);
+    bytes.extend_from_slice(b"reuse");
+    let address = bytes.as_ptr();
+    let capacity = bytes.capacity();
+
+    for _ in 0..64 {
+        let pending = driver.write_at(file.try_clone()?, bytes, 0).unwrap();
+        assert!(pending.cancel());
+        assert!(driver.step()?);
+        let done = ex.run_until(pending)?;
+        assert_eq!(done.result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        bytes = done.buffer;
+        assert_eq!(bytes.as_ptr(), address);
+        assert_eq!(bytes.capacity(), capacity);
+        assert_eq!(bytes, b"reuse");
+    }
+
+    assert_eq!(file.metadata()?.len(), 0);
+    let write = driver.write_at(file.try_clone()?, bytes, 0).unwrap();
+    assert!(driver.step()?);
+    let done = ex.run_until(write)?;
+    assert_eq!(done.result?, 5);
+    let mut bytes = done.buffer;
+    bytes.fill(0);
+    let read = driver.read_at(file, bytes, 2).unwrap();
+    driver.shutdown()?;
+    let done = ex.run_until(read)?;
+    assert_eq!(done.result?, 3);
+    assert_eq!(done.buffer.as_ptr(), address);
+    assert_eq!(done.buffer.capacity(), capacity);
+    assert_eq!(done.buffer, b"use\0\0");
+    Ok(())
+}
+
+#[test]
+fn abandoned_response_releases_single_flight_credit() -> io::Result<()> {
+    let (_temp, file) = scratch()?;
+    let driver = Driver::new(Policy::Blocking, 1)?;
+    let ex = LocalExecutor::new();
+    let mut bytes = Vec::with_capacity(2048);
+    bytes.extend_from_slice(&[5; 64]);
+    let address = bytes.as_ptr();
+    let write = driver.write_at(file.try_clone()?, bytes, 0).unwrap();
+    let done = ex.run_until(write)?;
+    assert_eq!(done.result?, 64);
+    assert_eq!(done.buffer.as_ptr(), address);
+    let read = driver.read_at(file.try_clone()?, done.buffer, 0).unwrap();
+    drop(read);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut target = file;
+    let mut empty = Vec::with_capacity(64);
+    let original = empty.as_ptr();
+    let op = loop {
+        match driver.read_at(target, empty, 0) {
+            Ok(request) => break request,
+            Err(e) => {
+                assert_eq!(e.error.kind(), io::ErrorKind::WouldBlock);
+                assert!(std::time::Instant::now() < deadline, "credit leaked");
+                target = e.file;
+                empty = e.buffer;
+                std::thread::yield_now();
+            }
+        }
+    };
+    driver.shutdown()?;
+    let done = ex.run_until(op)?;
+    assert_eq!(done.result?, 0);
+    assert!(done.buffer.is_empty());
+    assert_eq!(done.buffer.as_ptr(), original);
+    Ok(())
+}
