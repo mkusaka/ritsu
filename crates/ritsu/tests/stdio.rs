@@ -15,11 +15,16 @@ use std::{
 const ROLE: &str = "RITSU_STDIO_ROLE";
 const LIMIT: Duration = Duration::from_secs(60);
 
-fn start(role: &str) -> Child {
-    // macOS cannot create close-on-exec pipes atomically. A launch in another
-    // test thread could inherit this child's pipes and keep them open.
+/// A child being launched by another test thread briefly holds a copy of
+/// every descriptor, and macOS cannot create close-on-exec pipes atomically.
+/// Hold this to launch, or to close the last reader of a pipe for certain.
+fn exclude_launches() -> std::sync::MutexGuard<'static, ()> {
     static LAUNCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _launch = LAUNCH.lock().unwrap_or_else(|error| error.into_inner());
+    LAUNCH.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn start(role: &str) -> Child {
+    let _launch = exclude_launches();
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "role", "--nocapture"])
         .env(ROLE, role)
@@ -138,7 +143,10 @@ fn a_closed_output_is_an_error() {
     let mut line = String::new();
     lines.read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
-    drop(child.stdout.take());
+    {
+        let _launch = exclude_launches();
+        drop(child.stdout.take());
+    }
     child.stdin.take().unwrap().write_all(b"x").unwrap();
     line.clear();
     lines.read_to_string(&mut line).unwrap();
