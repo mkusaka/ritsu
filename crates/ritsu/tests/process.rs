@@ -3,6 +3,7 @@ use ritsu::{
     future::{join, try_join},
     io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite},
     process::{Child, Command},
+    signal::SignalKind,
     LocalExecutor, Runtime,
 };
 use rustix::process::{test_kill_process, Pid};
@@ -157,6 +158,28 @@ fn a_cancelled_wait_can_be_repeated_until_killed() {
     assert_eq!(within(child.wait()).unwrap(), status);
     child.start_kill().unwrap();
     within(child.kill()).unwrap();
+}
+
+#[test]
+fn a_child_can_handle_a_termination_request() {
+    let _guard = shared();
+    let mut child = shell("trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut line = [0; 6];
+    let stdout = child.stdout.as_mut().unwrap();
+    assert_ne!(within(stdout.read(&mut line)).unwrap(), 0);
+    for number in [0, -1, 100_000] {
+        let error = child.send_signal(SignalKind::from_raw(number)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    child.send_signal(SignalKind::TERMINATE).unwrap();
+    assert_eq!(within(child.wait()).unwrap().code(), Some(7));
+    // Nothing is sent to a PID that no longer belongs to the child.
+    assert_eq!(child.id(), None);
+    child.send_signal(SignalKind::TERMINATE).unwrap();
 }
 
 #[test]

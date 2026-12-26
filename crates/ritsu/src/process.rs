@@ -327,13 +327,18 @@ impl Handle {
         }
     }
 
-    fn kill(&mut self) -> io::Result<()> {
-        // Notice a lost child before its PID is used.
+    /// Use the PID only if it still belongs to the child.
+    fn guarded(
+        &mut self,
+        send: impl FnOnce(&mut std::process::Child) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // Notice a lost child first.
         self.try_wait()?;
-        match self.running() {
-            Some(process) => process.kill(),
-            None => Ok(()),
-        }
+        self.running().map_or(Ok(()), send)
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.guarded(std::process::Child::kill)
     }
 }
 
@@ -481,6 +486,19 @@ impl Child {
         })
     }
 
+    /// Send any named signal, for example [SignalKind::TERMINATE] to ask
+    /// for an orderly exit. Succeeds without sending anything if the child
+    /// has already exited. Numbers without a name, including zero and
+    /// realtime signals, are refused with InvalidInput. The signal goes to
+    /// this process only, not to its descendants.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()> {
+        use rustix::process::{kill_process, Pid, Signal};
+        let signal = Signal::from_named_raw(kind.as_raw()).ok_or(io::ErrorKind::InvalidInput)?;
+        self.handle
+            .guarded(|process| Ok(kill_process(Pid::from_child(process), signal)?))
+    }
+
     /// Send SIGKILL without waiting. Succeeds without sending anything if
     /// the child has already exited. Call [Child::wait] to reap it.
     pub fn start_kill(&mut self) -> io::Result<()> {
@@ -545,6 +563,7 @@ mod tests {
         // Another part of the program steals the exit status.
         let pid = rustix::process::Pid::from_raw(child.id().unwrap() as i32);
         rustix::process::waitpid(pid, rustix::process::WaitOptions::empty()).unwrap();
+        assert!(child.send_signal(SignalKind::TERMINATE).is_err());
         assert!(child.start_kill().is_err());
         assert_eq!(child.id(), None);
         assert!(child.try_wait().is_err());

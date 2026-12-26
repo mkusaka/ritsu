@@ -62,6 +62,7 @@ let output = Command::new("git").args(["status", "-s"]).output().await?;
 | Stdin | `wait` closes `child.stdin` unless you took it. `output` uses an empty stdin by default |
 | Cancelling `wait` | Loses nothing except the open stdin. Call it again, or kill the child |
 | Cancelling `status` or `output` | Drops the child. It keeps running unless `kill_on_drop(true)` was set |
+| Signals | `send_signal(SignalKind::TERMINATE)` asks for an orderly exit. Realtime signals are refused |
 | Killing | `start_kill` only sends SIGKILL, `kill` also reaps. Descendants are not killed. Use `as_std_mut` to set a process group if you need one |
 | Blocking | `spawn` blocks the calling thread until the program is loaded. Outside Linux, launches are serialized |
 
@@ -82,14 +83,14 @@ exit, as with the standard library.
 **PID reuse.** An unreaped PID cannot be recycled. After reaping, `id`
 returns None and no method sends a signal. This breaks if the program
 ignores SIGCHLD or calls `waitpid(-1)` elsewhere. Ritsu checks for a lost
-child before each kill, which narrows that race but cannot close it.
+child before each signal, which narrows that race but cannot close it.
 
 **Pipe inheritance.** macOS cannot create a pipe that is closed on exec in one
 step. A launch at the same moment could pass it to an unrelated child, which
 then delays EOF until it exits. Ritsu serializes its own launches there.
 Launches through `std::process` or other libraries can still interfere.
 
-Not provided: signals other than SIGKILL, connecting the output pipe of one
+Not provided: signals to process groups, connecting the output pipe of one
 child to the stdin of another, and pseudo-terminals.
 
 ## Standard streams
