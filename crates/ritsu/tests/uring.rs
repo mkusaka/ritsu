@@ -182,3 +182,49 @@ fn native_shutdown_preserves_buffer_identity_and_cancel_outcome() -> io::Result<
     assert_eq!(bytes, expected);
     Ok(())
 }
+
+#[test]
+fn stall_timeout_validates_before_setup() {
+    use std::time::Duration;
+    for limit in [
+        Duration::ZERO,
+        Duration::MAX,
+        Duration::from_nanos(i64::MAX as u64 + 1),
+    ] {
+        assert_eq!(
+            Driver::with_stall_timeout(1, limit).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn timed_owner_completes_regular_batches() -> io::Result<()> {
+    let driver = match Driver::with_stall_timeout(2, std::time::Duration::from_secs(5)) {
+        Ok(d) => d,
+        Err(e)
+            if (matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                || e.kind() == io::ErrorKind::Unsupported)
+                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    };
+    let file = temporary_file("timed")?;
+    let ex = LocalExecutor::new();
+    for i in 0..16 {
+        let op = driver
+            .write_at(file.try_clone()?, vec![i; 8], 0)
+            .map_err(|e| e.error)?;
+        assert_eq!(ex.run_until(op)?.result?, 8);
+        let op = driver
+            .read_at(file.try_clone()?, vec![0; 8], 0)
+            .map_err(|e| e.error)?;
+        let done = ex.run_until(op)?;
+        assert_eq!(done.result?, 8);
+        assert_eq!(done.buffer, vec![i; 8]);
+    }
+    assert!(driver.recovery().snapshot().is_none());
+    driver.shutdown()
+}

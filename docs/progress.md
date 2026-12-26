@@ -844,3 +844,22 @@ proving eventual reaper service remain open.
   imports. Reversing lease release failed the linear permission check.
   [CI on 247b6d03](https://github.com/mkusaka/ritsu/actions/runs/51979140694)
   passed all eight jobs.
+
+### Batch reception, shard placement and stall detection
+
+- A. The ring now uses the public blocking batch receiver. In the
+  [four-producer test](../perf/blocking-receivers.csv) the median
+  dropped from 12.49 to 5.20 ms per 16,384 transfers. Batching remains
+  explicit because the one-CPU result depends on producer count.
+- B. [ShardedSlab](storage.md) provides explicit placement and per-shard
+  leases without a global routing counter. This is a P1 building block.
+  Unrestricted P0 memory refinement remains open.
+- C. [Embedded wakes](../perf/embedded-wakes.csv) reduce allocations
+  for 256 retained wakers from 511 to 256. The 4 KiB capture case holds
+  about 1 MiB after shutdown. Keep this mode opt-in.
+- D. The [optional stall timer](uring.md) spends a fixed budget across
+  interrupts. It cannot authorize retirement. Verus checked 35 items
+  including imports, 14 ring Loom tests passed and renewal without
+  progress failed the negative control. Native execution is a separate
+  CI gate. [0291f713](https://github.com/mkusaka/ritsu/actions/runs/51979757634)
+  passed all eight jobs before the timer change.

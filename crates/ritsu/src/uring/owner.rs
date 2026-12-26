@@ -111,18 +111,54 @@ fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()>
     flight.finish(result);
     Ok(())
 }
+include!("../stall_steps.rs");
+stall_steps!(rust_items);
+stall_reset!(rust_items);
+
+struct Watch {
+    limit: u64,
+    last: std::time::Instant,
+}
+impl Watch {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            last: std::time::Instant::now(),
+        }
+    }
+}
+
+fn enter(ring: &IoUring, watch: Option<&Watch>) -> io::Result<usize> {
+    let Some(watch) = watch else {
+        return ring.submit_and_wait(1);
+    };
+    let elapsed = u64::try_from(watch.last.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let left = stall_remaining(watch.limit, elapsed).ok_or(io::ErrorKind::TimedOut)?;
+    let ts = types::Timespec::from(std::time::Duration::from_nanos(left));
+    let args = types::SubmitArgs::new().timespec(&ts);
+    match ring.submitter().submit_with_args(1, &args) {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::TIME.raw_os_error()) => {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+        other => other,
+    }
+}
+
 fn run_batch(
     ring: &mut IoUring,
     batch: &mut [Option<Flight>],
     entered: &mut bool,
+    stall_ns: Option<u64>,
 ) -> io::Result<()> {
     for slot in &mut *batch {
         slot.as_mut().unwrap().publish(ring)?;
     }
     *entered = true;
     let mut outstanding = batch.len();
+    let mut watch = stall_ns.map(Watch::new);
     while outstanding != 0 {
-        match ring.submit_and_wait(1) {
+        let before = outstanding;
+        match enter(ring, watch.as_ref()) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
@@ -130,6 +166,9 @@ fn run_batch(
         for cqe in ring.completion() {
             complete(batch, cqe.user_data(), cqe.result())?;
             outstanding -= 1;
+        }
+        if reset_after_progress(before, outstanding) {
+            watch = stall_ns.map(Watch::new);
         }
     }
     Ok(())
@@ -351,6 +390,7 @@ pub(super) fn drive(
     inbox: Arc<Inbox<Request>>,
     capacity: usize,
     recovery: Recovery,
+    stall_ns: Option<u64>,
 ) -> io::Result<()> {
     let mut batch = Vec::with_capacity(capacity);
     let mut epoch = 0u64;
@@ -366,7 +406,7 @@ pub(super) fn drive(
                     batch.push(Some(flight));
                 }
             }
-            run_batch(&mut ring, &mut batch, &mut entered)
+            run_batch(&mut ring, &mut batch, &mut entered, stall_ns)
         }))
         .unwrap_or_else(|_| Err(io::Error::other("ring batch panicked")));
         if let Err(err) = result {
@@ -712,6 +752,70 @@ mod tests {
             19
         );
         assert!(after_drain(&mut slot, true).is_none());
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn native_stalled_completion_enters_recovery() -> io::Result<()> {
+        use std::{os::unix::fs::FileExt, time::Duration};
+        let mut ring = match IoUring::new(8) {
+            Ok(ring) => ring,
+            Err(e)
+                if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                    && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        };
+        if !ring.params().is_feature_ext_arg() && std::env::var_os("RITSU_REQUIRE_URING").is_none()
+        {
+            return Ok(());
+        }
+        let path = std::env::temp_dir().join(format!("ritsu-stall-{}", std::process::id()));
+        let file = File::create_new(&path)?;
+        std::fs::remove_file(path)?;
+        let (handle, rx) = Handle::pair(1);
+        let pool = crate::io::BufferPool::new(1, 4)?;
+        let mut lease = pool.try_acquire().unwrap();
+        lease.fill(8);
+        let address = lease.as_ptr();
+        let op = handle
+            .write_pooled(file.try_clone()?, lease, 0)
+            .map_err(|e| e.error)?;
+        let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
+        job.publish(&mut ring)?;
+        assert_eq!(ring.submit_and_wait(1)?, 1);
+        assert_eq!(ring.completion().next().unwrap().result(), 4);
+        file.write_all_at(&[5; 4], 0)?;
+        let watch = Watch::new(5_000_000);
+        loop {
+            match enter(&ring, Some(&watch)) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
+                other => panic!("expected timeout with empty CQ, got {other:?}"),
+            }
+        }
+        assert!(pool.try_acquire().is_none());
+        let monitor = Recovery::default();
+        recover(ring, vec![Some(job)], true, monitor.clone());
+        let ex = LocalExecutor::new();
+        assert!(ex.run_until(op).is_err());
+        let final_state = ex
+            .run_until(crate::io::timeout(
+                Duration::from_secs(5),
+                monitor.wait_for_retirement(),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!((final_state.consumed, final_state.unresolved), (1, 0));
+        assert!(final_state.deferred && final_state.drain_armed);
+        let returned = pool.try_acquire().unwrap();
+        assert_eq!(returned.as_ptr(), address);
+        let mut image = [0; 4];
+        file.read_exact_at(&mut image, 0)?;
+        assert_eq!(image, [5; 4]);
+        Ok(())
     }
 
     #[cfg(not(miri))]

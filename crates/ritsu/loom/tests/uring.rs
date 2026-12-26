@@ -277,3 +277,22 @@ fn lazy_registration_observes_terminal_report() {
 fn unchecked_registration_can_miss_terminal_report() {
     retirement_monitor(false)
 }
+
+include!("../../src/stall_steps.rs");
+stall_steps!(items);
+stall_reset!(items);
+
+#[test]
+fn stalled_wait_does_not_retire_consumed_storage() {
+    loom::model(|| {
+        let slot = Arc::new(loom::sync::Mutex::new(Some(9usize)));
+        let local = slot.clone();
+        let late = thread::spawn(move || claim_completion(&mut local.lock().unwrap(), 7, 7));
+        assert_eq!(stall_remaining(10, 7), Some(3));
+        assert!(!reset_after_progress(1, 1));
+        assert_eq!(stall_remaining(10, 10), None);
+        assert_eq!(withdraw(&mut slot.lock().unwrap(), 0, 1), None);
+        assert_eq!(late.join().unwrap(), Some(9));
+        assert!(slot.lock().unwrap().is_none());
+    });
+}

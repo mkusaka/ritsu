@@ -284,6 +284,21 @@ impl Driver {
     /// Start a dedicated ring owner. Accepts 1 to 256 outstanding operations.
     /// Returns the OS setup error on a restricted or unsupported host.
     pub fn new(capacity: usize) -> io::Result<Self> {
+        Self::start(capacity, None)
+    }
+
+    /// Fail the ring if a batch makes no completion progress for this interval.
+    /// Requires Linux extended enter arguments. Does not cancel a syscall on
+    /// demand, authorize early buffer reuse or guarantee bounded shutdown.
+    pub fn with_stall_timeout(capacity: usize, timeout: std::time::Duration) -> io::Result<Self> {
+        let nanos = u64::try_from(timeout.as_nanos()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        if nanos == 0 || nanos > i64::MAX as u64 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Self::start(capacity, Some(nanos))
+    }
+
+    fn start(capacity: usize, stall_ns: Option<u64>) -> io::Result<Self> {
         if !(1..=256).contains(&capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -296,10 +311,13 @@ impl Driver {
             .spawn(move || {
                 let depth = capacity.max(8).next_power_of_two() as u32;
                 let ring = io_uring::IoUring::new(depth)?;
+                if stall_ns.is_some() && !ring.params().is_feature_ext_arg() {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
                 if started.try_send(()).is_err() {
                     return Ok(());
                 }
-                owner::drive(ring, rx, capacity, reporter)
+                owner::drive(ring, rx, capacity, reporter, stall_ns)
             })?;
         if ready.recv_blocking().is_err() {
             worker

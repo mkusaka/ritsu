@@ -302,3 +302,28 @@ coalesce several removals. With weakly fair removal and observation, a
 nonempty frozen batch reaches observation. These assumptions require
 terminal evidence, owner service and eventual poll. No theorem supplies
 kernel progress or verifies the entire owner loop.
+
+### Detecting a stalled batch
+
+`Driver::with_stall_timeout(capacity, interval)` opts into extended
+enter arguments. Setup reports Unsupported if the ring lacks EXT_ARG.
+The interval must be positive and fit in signed 64-bit nanoseconds.
+`Driver::new` keeps the original enter path and has no stall deadline.
+
+The budget starts after publication. Only a validated completion that
+reduces a still-nonempty batch renews it. Interrupts, empty returns and
+partial submission do not renew it. Expiry seals the whole driver and
+uses the same frozen-SQ recovery as an enter failure. Shutdown reports
+TimedOut. A completion racing expiry may still reach its observer during
+recovery. Unsubmitted writes are never replayed. A timeout cannot prove
+that an earlier write had no effect.
+
+The interval bounds a kernel completion wait under normal scheduling.
+It cannot preempt a blocking submission, callback, worker or kernel fault.
+It is neither a per-operation deadline nor an upper bound on retirement.
+[Shared timing decisions](../crates/ritsu/proofs/stall.rs) check
+monotonic budget loss, renewal and the consumed prefix boundary.
+The clock, EXT_ARG implementation and Linux completion contract remain
+external. The strict native fixture consumes a write CQE without
+dispatching it, waits on the empty CQ, then checks actual recovery,
+pool identity and a later write that must survive without replay.

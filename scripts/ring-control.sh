@@ -84,3 +84,14 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Rejected arming an unconsumed drain marker"
+
+cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+cp crates/ritsu/proofs/stall.rs "$tmp/proofs/"
+sed 's/after<before/after<=before/' crates/ritsu/src/stall_steps.rs >"$tmp/src/stall_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/stall.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '0<$a<$b' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected renewing the wait deadline without a completion'
