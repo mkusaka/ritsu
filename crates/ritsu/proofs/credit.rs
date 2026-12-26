@@ -60,7 +60,7 @@ macro_rules! checked_credit {
 
             fn poll_credit<W>($q:&mut BTreeMap<u128,W>,$n:&mut u128,$t:&mut Option<u128>,
                 $u:&mut usize,$w:W)->(out:(bool,Option<W>))
-                requires btree_map_wf(old($q)),fresh(old($q)@,*old($n)), *old($n)<u128::MAX,
+                requires btree_map_wf(old($q)),fresh(old($q)@,*old($n)), *old($n)<u128::MAX || old($t).is_some() || *old($u)>0,
                 ensures btree_map_wf(final($q)),fresh(final($q)@,*final($n)),
                     out.0==final($t).is_none(),
                     if in_queue(old($q)@,*old($t)) {
@@ -122,7 +122,7 @@ proof fn initial<W>(q:Map<u128,W>, cap:usize)
 
 fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,free:&mut usize,
     wake:W,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,cap:usize)->(out:(bool,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,
+    requires btree_map_wf(old(q)),*old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
@@ -133,6 +133,8 @@ fn attempt<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,fr
         *final(next)==*old(next)+(if old(ticket).is_none() && !out.0 {1int}else{0int}),
         !out.0 ==> *final(ticket)==if old(ticket).is_some(){*old(ticket)}else{Some(*old(next))},
         out.0 ==> final(q)@==old(q)@ && out.1==Some(wake),
+        !out.0 ==> final(q)@==old(q)@.insert(final(ticket).unwrap(),wake)
+            && out.1==if old(ticket).is_some() {Some(old(q)@[old(ticket).unwrap()])} else {None},
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0{
@@ -218,6 +220,7 @@ fn try_now<W>(free:&mut usize, next:u128,cap:usize,Ghost(q):Ghost<Map<u128,W>>,
     requires balanced(q,live,next,*old(free),held,cap),
     ensures balanced(q,live,next,*final(free),if out {held+1} else {held},cap),
         out ==> q.is_empty(),
+        out==(*old(free)>0),
 {
     take_signal(free)
 }

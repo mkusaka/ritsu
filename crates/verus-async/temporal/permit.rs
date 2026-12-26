@@ -276,3 +276,4 @@ include!("closed_fifo.rs");
 include!("close_dispatch.rs");
 }
 mod mutex_projection { include!("lock_service.rs"); }
+mod credit_projection { include!("credit_service.rs"); }

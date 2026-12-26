@@ -1,4 +1,4 @@
-include!("credit.rs");
+include!("credit_handles.rs");
 
 verus! {
 // Every published signal is either stored, assigned to one live ticket,
@@ -45,10 +45,14 @@ fn wait_signal<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128
     free:&mut usize,wake:W,Ghost(live):Ghost<Set<u128>>,Ghost(p):Ghost<nat>,
     Ghost(c):Ghost<nat>,Ghost(m):Ghost<nat>)->(out:(bool,Option<W>))
     requires btree_map_wf(old(q)),accounted(old(q)@,live,*old(next),*old(free),p,c,m),
-        *old(next)<u128::MAX,old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
+        *old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),out.0==final(ticket).is_none(),
         accounted(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),*final(free),
             p,if out.0 {c+1} else {c},m),
+        old(ticket).is_none() ==> out.0==(*old(free)>0),
+        out.0 ==> out.1==Some(wake) && final(q)@==old(q)@,
+        !out.0 ==> *final(ticket)==if old(ticket).is_some() {*old(ticket)}else{Some(*old(next))},
+        !out.0 ==> final(q)@==old(q)@.insert(final(ticket).unwrap(),wake),
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0 {
@@ -102,7 +106,7 @@ fn consume_stored<W>(free:&mut usize,next:u128,Ghost(q):Ghost<Map<u128,W>>,
     ->(out:bool)
     requires accounted(q,live,next,*old(free),p,c,m),
     ensures accounted(q,live,next,*final(free),p,if out {c+1} else {c},m),
-        out ==> q.is_empty(),
+        out ==> q.is_empty(),out==(*old(free)>0),
 {
     take_signal(free)
 }

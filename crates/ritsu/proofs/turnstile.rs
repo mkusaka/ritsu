@@ -52,7 +52,7 @@ impl Gate {
         ensures final(self).ok(),old(self).owner().is_some() ==> final(self).owner()==old(self).owner(),
             final(self).owner()!=old(self).owner() ==> final(self).owner()==old(self).requested(r),
     {
-        if self.0.next==u128::MAX {return;}
+        if self.0.next==u128::MAX && self.0.free==0 && r.is_ok() {return;}
         if let Err(id)=r {
             if !self.0.futures.contains_key(&id) {return;}
         }

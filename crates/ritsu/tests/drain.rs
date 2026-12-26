@@ -72,3 +72,48 @@ fn writer_cancellation_unregisters_before_handing_off_the_turn() {
     assert_eq!(old.0.load(Ordering::Relaxed), 0);
     assert_eq!(*ritsu::LocalExecutor::new().run_until(queued), 7);
 }
+
+struct ReentrantDrop {
+    lock: Arc<RwLock<usize>>,
+    called: Arc<AtomicUsize>,
+}
+impl Wake for ReentrantDrop {
+    fn wake(self: Arc<Self>) {
+        self.called.fetch_add(10, Ordering::Relaxed);
+    }
+}
+impl Drop for ReentrantDrop {
+    fn drop(&mut self) {
+        // The old observer is detached but the writer still owns its
+        // permit. An immediate read would bypass the active turn.
+        if self.lock.try_read().is_some() {
+            self.called.fetch_add(2, Ordering::Relaxed);
+        } else {
+            self.called.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+fn retiring_writer_observer_cannot_bypass_the_turnstile() {
+    let lock = Arc::new(RwLock::new(7));
+    let reader = lock.try_read().unwrap();
+    let called = Arc::new(AtomicUsize::new(0));
+    {
+        let mut writer = std::pin::pin!(lock.write());
+        let observer = Waker::from(Arc::new(ReentrantDrop {
+            lock: lock.clone(),
+            called: called.clone(),
+        }));
+        assert!(writer
+            .as_mut()
+            .poll(&mut Context::from_waker(&observer))
+            .is_pending());
+        drop(observer);
+        assert_eq!(called.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(called.load(Ordering::Relaxed), 1);
+    assert_eq!(*lock.try_read().unwrap(), 7);
+    drop(reader);
+    assert!(lock.try_write().is_some());
+}

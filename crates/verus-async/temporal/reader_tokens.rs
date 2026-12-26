@@ -23,11 +23,14 @@ struct Turnstile<T,W> {
     strong:Tracked<PermissionUsize>,
     readers:Tracked<GhostMapAuth<int,(bool,T)>>,
     next:Ghost<int>,
+    returns:Tracked<GhostMapAuth<(),()>>,
 }
 
 impl<T,W> Turnstile<T,W> {
     spec fn inv(&self)->bool {
         &&& self.gate.ok()
+        &&& self.returns@@.contains_key(()) ==> self.gate.owner()==Some(Turn::Write)
+            && self.writer.is_none() && self.observer.is_none()
         &&& self.count.id()==self.strong@.id() && self.data@.is_init()
         &&& accounts(active(self.readers@@),self.readers@@.dom(),self.strong@.value(),self.refs)
         &&& 1<=self.strong@.value()<=self.refs
@@ -52,15 +55,16 @@ impl<T,W> Turnstile<T,W> {
     {
         let (ptr,Tracked(data))=PPtr::new(value);
         let (count,Tracked(strong))=PAtomicUsize::new(1);
+        let tracked (returns,_)=GhostMapAuth::<(),()>::new(Map::empty());
         let tracked (readers,_)=GhostMapAuth::<int,(bool,T)>::new(Map::empty());
         assert(active(readers@) =~= Set::empty());
-        Self{gate:Gate::new(),slot:Some(ptr),writer:None,count,refs:1,observer:None,
+        Self{returns:Tracked(returns),gate:Gate::new(),slot:Some(ptr),writer:None,count,refs:1,observer:None,
             data:Tracked(data),strong:Tracked(strong),readers:Tracked(readers),next:Ghost(0)}
     }
 
     fn admit(&mut self)->(out:Tracked<Reader<T>>)
         requires old(self).inv(),old(self).gate.owner()!=Some(Turn::Write),old(self).refs<usize::MAX,
-        ensures final(self).inv(),final(self).issued(out@,true),out@.value().1==old(self).data@.value(),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,true),out@.value().1==old(self).data@.value(),
             out@.key()==old(self).next@,final(self).readers@.id()==old(self).readers@.id(),
             final(self).refs==old(self).refs+1,final(self).gate==old(self).gate,
     {
@@ -77,7 +81,7 @@ impl<T,W> Turnstile<T,W> {
 
     fn release(&mut self,Tracked(handle):Tracked<Reader<T>>)->(out:Tracked<Reader<T>>)
         requires old(self).inv(),old(self).issued(handle,true),
-        ensures final(self).inv(),final(self).issued(out@,false),out@.key()==handle.key(),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).issued(out@,false),out@.key()==handle.key(),
             out@.value().1==handle.value().1,final(self).readers@.id()==old(self).readers@.id(),
             old(self).data@.value()==handle.value().1,final(self).refs==old(self).refs,
             final(self).observer==old(self).observer,final(self).gate==old(self).gate,
@@ -102,7 +106,7 @@ impl<T,W> Turnstile<T,W> {
 
     fn finish(&mut self,Tracked(debt):Tracked<Reader<T>>)->(out:Option<W>)
         requires old(self).inv(),old(self).issued(debt,false),
-        ensures final(self).inv(),final(self).readers@.id()==old(self).readers@.id(),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@.id()==old(self).readers@.id(),
             final(self).readers@@==old(self).readers@@.remove(debt.key()),
             final(self).refs+1==old(self).refs,final(self).gate==old(self).gate,
             writer_service()(old(self).progress(),final(self).progress()),
@@ -133,7 +137,7 @@ verus! {
 impl<T,W> Turnstile<T,W> {
     fn poll_gate(&mut self,request:Result<Turn,u128>,wake:u128)
         requires old(self).inv(),
-        ensures final(self).inv(),final(self).readers@==old(self).readers@,
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
             old(self).gate.owner().is_some() ==> final(self).gate.owner()==old(self).gate.owner(),
             final(self).progress()==old(self).progress(),
     {
@@ -142,7 +146,7 @@ impl<T,W> Turnstile<T,W> {
 
     fn cancel_gate(&mut self,id:u128)
         requires old(self).inv(),
-        ensures final(self).inv(),final(self).readers@==old(self).readers@,
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
             final(self).gate.owner()==old(self).gate.owner(),final(self).progress()==old(self).progress(),
     {
         self.gate.cancel(id);
@@ -150,7 +154,7 @@ impl<T,W> Turnstile<T,W> {
 
     fn try_gate(&mut self,turn:Turn)->(out:bool)
         requires old(self).inv(),
-        ensures final(self).inv(),final(self).readers@==old(self).readers@,
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@==old(self).readers@,
             final(self).progress()==old(self).progress(),
             if out {final(self).gate.owner()==Some(turn) && old(self).gate.owner().is_none()}
                 else {final(self).gate.owner()==old(self).gate.owner()},
@@ -161,7 +165,7 @@ impl<T,W> Turnstile<T,W> {
     fn read(&mut self,direct:bool)->(out:Option<Tracked<Reader<T>>>)
         requires old(self).inv(),old(self).refs<usize::MAX,
             !direct ==> old(self).gate.owner()==Some(Turn::Read),
-        ensures final(self).inv(),final(self).readers@.id()==old(self).readers@.id(),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).readers@.id()==old(self).readers@.id(),
             if let Some(h)=out {
                 &&& final(self).issued(h@,true) && h@.value().1==old(self).data@.value()
                 &&& final(self).refs==old(self).refs+1 && final(self).gate.owner().is_none()
@@ -188,8 +192,8 @@ impl<T,W> Turnstile<T,W> {
 
     fn first_probe(&mut self)->(ready:bool)
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),
-            old(self).writer.is_none(),old(self).observer.is_none(),
-        ensures final(self).inv(),final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            old(self).writer.is_none(),old(self).observer.is_none(),!old(self).returns@@.contains_key(()),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
             writer_service()(Writer::Gate(Wait::Observed),final(self).progress()),
             ready==final(self).writer.is_some(),ready==old(self).readers@@.is_empty(),
     {
@@ -199,7 +203,8 @@ impl<T,W> Turnstile<T,W> {
 
     fn poll_writer(&mut self,wake:W)->(out:(bool,Option<W>))
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),old(self).writer.is_none(),
-        ensures final(self).inv(),final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
+            !old(self).returns@@.contains_key(()),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
             writer_next()(old(self).progress(),final(self).progress()),
             out.0==final(self).writer.is_some(),out.0==old(self).readers@@.is_empty(),
             if out.0 {out.1==Some(wake) && final(self).strong@.value()==1}
@@ -213,7 +218,7 @@ impl<T,W> Turnstile<T,W> {
 
     fn replace(&mut self,value:T)->(out:T)
         requires old(self).inv(),old(self).writer.is_some(),
-        ensures final(self).inv(),final(self).data@.value()==value,out==old(self).data@.value(),
+        ensures final(self).inv(),final(self).returns@==old(self).returns@,final(self).data@.value()==value,out==old(self).data@.value(),
             final(self).gate==old(self).gate,final(self).readers@==old(self).readers@,
             final(self).readers@@.is_empty(),final(self).strong@.value()==1,
     {
@@ -221,18 +226,36 @@ impl<T,W> Turnstile<T,W> {
         self.writer.unwrap().replace(Tracked(self.data.borrow_mut()),value)
     }
 
-    fn end_writer(&mut self)->(out:Option<W>)
+    // Restore or claim under the data mutex. Dropping the permit is a
+    // separate cut. Queued peers may run during observer destruction.
+    fn clean_writer(&mut self)->(out:(Option<W>,Tracked<GhostPointsTo<(),()>>))
         requires old(self).inv(),old(self).gate.owner()==Some(Turn::Write),
-        ensures final(self).inv(),out==old(self).observer,final(self).observer.is_none(),
-            final(self).gate.owner().is_none(),final(self).writer.is_none(),final(self).slot.is_some(),
+            !old(self).returns@@.contains_key(()),
+        ensures final(self).inv(),out.0==old(self).observer,final(self).observer.is_none(),
+            final(self).gate==old(self).gate,final(self).writer.is_none(),final(self).slot.is_some(),
             final(self).data@==old(self).data@,final(self).readers@==old(self).readers@,
+            final(self).returns@.id()==out.1@.id(),final(self).returns@@.contains_key(()),
     {
         let old_waker=if self.writer.is_some() {
             restore_guard(&mut self.slot,&mut self.writer);
             None
         } else {claim(&mut self.observer)};
+        let tracked permit=self.returns.borrow_mut().insert((),());
+        (old_waker,Tracked(permit))
+    }
+
+    fn return_gate(&mut self,Tracked(permit):Tracked<GhostPointsTo<(),()>>)
+        requires old(self).inv(),old(self).returns@.id()==permit.id(),
+        ensures final(self).inv(),old(self).observer.is_none(),old(self).writer.is_none(),
+            final(self).gate.owner().is_none(),final(self).observer.is_none(),
+            final(self).data@==old(self).data@,final(self).readers@==old(self).readers@,
+            !final(self).returns@@.contains_key(()),final(self).returns@.id()==permit.id(),
+    {
+        proof {
+            permit.agree(self.returns.borrow());
+            self.returns.borrow_mut().delete_points_to(permit);
+        }
         self.gate.release();
-        old_waker
     }
 
     fn consume(self)->(out:T)

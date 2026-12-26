@@ -109,7 +109,7 @@ spec fn queued<W>(q:Map<u128,W>,target:u128)->Writer {
 fn start<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,free:&mut usize,
     wake:W,source:&mut Option<P>,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>)
     ->(out:(Option<P>,Option<u128>,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,old(source).is_some(),
+    requires btree_map_wf(old(q)),*old(next)<u128::MAX || *old(free)>0,old(source).is_some(),
         balanced(old(q)@,live,*old(next),*old(free),held,1),
     ensures balanced(final(q)@,advance(live,None,out.1),*final(next),
             *final(free),held+if out.0.is_some(){1nat}else{0nat},1),
@@ -193,7 +193,7 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut usize,ne
 fn poll<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
     free:&mut usize,wake:W,source:&mut Option<P>,Ghost(live):Ghost<Set<u128>>,
     Ghost(held):Ghost<nat>,target:u128)->(out:(Option<P>,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,old(source).is_some(),
+    requires btree_map_wf(old(q)),*old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,old(source).is_some(),
         balanced(old(q)@,live,*old(next),*old(free),held,1),live.contains(target),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),

@@ -27,7 +27,7 @@ verus! {
 fn acquire_lease<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
     free:&mut usize,wake:W,source:&mut Option<P>,Ghost(live):Ghost<Set<u128>>,
     Ghost(held):Ghost<nat>,cap:usize)->(out:(Option<P>,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,old(source).is_some(),
+    requires btree_map_wf(old(q)),*old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,old(source).is_some(),
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),out.0.is_some()==final(ticket).is_none(),

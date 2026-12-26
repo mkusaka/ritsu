@@ -139,3 +139,51 @@ impl Unparker {
         self.0.wake();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{poll_credit, stage_lease, Delivery};
+    use super::*;
+    use std::task::Waker;
+
+    #[test]
+    fn staged_signal_unwind_merges_only_when_no_peer_is_waiting() {
+        for with_peer in [false, true] {
+            let event = AutoResetEvent::default();
+            let mut first = event.wait();
+            let mut second = event.wait();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+            if with_peer {
+                assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+            }
+            event.set();
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut state = first.0.pool.as_ref().unwrap().lock().unwrap();
+                let Pool { free, queue, .. } = &mut *state;
+                let (ready, retired) = poll_credit(
+                    &mut queue.pending,
+                    &mut queue.next,
+                    &mut first.0.ticket,
+                    free,
+                    Some(Waker::noop().clone()),
+                );
+                drop(state);
+                let _delivery = Delivery(stage_lease(&mut first.0.pool, ready));
+                drop(retired);
+                // A publication can occur during disposal of the unused
+                // observer. Force the unwind before commit_lease.
+                event.set();
+                panic!("observer disposal");
+            }));
+            assert!(failure.is_err());
+            assert!(first.0.pool.is_none() && first.0.ticket.is_none());
+            drop(first);
+            if with_peer {
+                assert!(Pin::new(&mut second).poll(&mut cx).is_ready());
+            }
+            assert!(event.try_wait());
+            assert!(!event.try_wait());
+        }
+    }
+}

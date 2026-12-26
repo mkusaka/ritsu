@@ -222,3 +222,73 @@ fn direct_reader_cannot_cross_a_reserved_or_active_writer() {
         assert_eq!(*shared.1.lock().unwrap(), Some(43));
     });
 }
+
+#[test]
+fn final_ticket_can_refresh_receive_and_return_a_permit() {
+    loom::model(|| {
+        let mut pool = State {
+            next: u128::MAX - 1,
+            ..State::default()
+        };
+        let mut ticket = None;
+        assert!(!pool.poll(&mut ticket, 10));
+        assert_eq!(pool.next, u128::MAX);
+        let state = Arc::new(Mutex::new(pool));
+        let remote = state.clone();
+        let release = thread::spawn(move || remote.lock().unwrap().release(false));
+        let received = state.lock().unwrap().poll(&mut ticket, 20);
+        assert_eq!(
+            release.join().unwrap(),
+            Some((u128::MAX - 1, if received { 10 } else { 20 }))
+        );
+        let mut pool = state.lock().unwrap();
+        if !received {
+            assert!(pool.poll(&mut ticket, 30));
+        }
+        assert!(ticket.is_none());
+        assert!(pool.release(false).is_none());
+        assert!(pool.poll(&mut ticket, 40));
+        assert!(ticket.is_none() && pool.q.is_empty());
+        assert_eq!(pool.next, u128::MAX);
+    });
+}
+
+#[test]
+fn notify_rollback_races_publication_after_selection() {
+    for with_peer in [false, true] {
+        loom::model(move || {
+            let mut pool = State::default();
+            let mut first = None;
+            let mut second = None;
+            assert!(!pool.poll(&mut first, 1));
+            if with_peer {
+                assert!(!pool.poll(&mut second, 2));
+            }
+            assert_eq!(pool.release(true), Some((0, 1)));
+            let mut source = Some(1);
+            let mut delivery = stage_lease(&mut source, pool.poll(&mut first, 11));
+            assert!(first.is_none() && source.is_none());
+            let state = Arc::new(Mutex::new(pool));
+            let remote = state.clone();
+            let publish = thread::spawn(move || remote.lock().unwrap().release(true));
+            assert_eq!(delivery.take(), Some(1));
+            let rollback = state.lock().unwrap().release(true);
+            let wakes = [rollback, publish.join().unwrap()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            let mut pool = state.lock().unwrap();
+            if with_peer {
+                assert_eq!(wakes, [(1, 2)]);
+                assert!(pool.poll(&mut second, 22));
+            } else {
+                assert!(wakes.is_empty());
+            }
+            // With a peer, one signal was reserved and one buffered.
+            // Without one, two publications coalesced into one.
+            assert_eq!(pool.free, 1);
+            assert!(pool.poll(&mut None, 3));
+            assert_eq!(pool.free, 0);
+        });
+    }
+}

@@ -1990,5 +1990,50 @@ released handle live failed the physical count invariant.
 
 The atomic permission represents the Arc count under sequential
 consistency. Library Arc ordering and access to a returned reference
-are trusted. The proof composes writer return and gate release as one
-operation. Rust can run other mutex cuts between those two actions.
+are trusted. Writer cleanup restores the slot or claims the observer before
+issuing a single-use right to release the gate. Peers can poll or cancel
+and readers can retire during this interval. A control that skipped
+observer withdrawal failed verification. A reentrant observer destructor
+in the public tests checks that the gate stays held until cleanup ends.
+
+Only a fresh queued semaphore acquisition needs ticket headroom.
+Refresh, grant consumption and immediate acquisition still operate
+when the counter reaches its maximum. Loom races a refresh of the last
+valid ticket with release and checks a subsequent immediate acquisition.
+
+### Staged semaphore ownership
+
+[The credit handles](../crates/ritsu/proofs/credit_handles.rs) replace
+caller-supplied counts with two affine registries. Each pending future
+owns a ticket bound to its pool reference. When the grant is consumed,
+the delivery guard holds a distinct charged identity. Commit transfers
+that identity to the permit. Either an unwinding guard or a permit
+destructor can consume it, exactly once. The proof allows the pool lock
+to be released between staging and commit. A capacity-one client admits
+a second caller during observer disposal. Both normal delivery and
+unwind wake that caller and recover both pool references. Retaining the
+charge during return failed verification. Rust Arc, Drop scheduling,
+callback behavior and the lock surrounding each cut remain trusted.
+
+[The delivery progress proof](../crates/verus-async/temporal/credit_service.rs)
+covers arbitrary capacity, including multiple simultaneously selected
+tickets. The rank counts physical predecessors, selection and observer
+disposal. Other arrivals and refreshes stutter. Returning a credit
+or forwarding a cancelled grant advances a queued target. Once
+selected, only its own poll can stage that target's grant. Fair offers
+or earlier withdrawals, target polling and eventual return or caught
+unwind imply resolution. Resolution means a committed permit or a
+returned credit, so this does not guarantee success when callbacks fail.
+Counting stalled disposal as fair service failed the rank proof.
+
+### Auto-reset delivery
+
+[Signal handles](../crates/ritsu/proofs/signal_handles.rs) separate
+staged deliveries from successful consumption. A failed delivery
+forwards its grant or merges it with a signal already buffered. That
+rollback never increments the publication count. At quiescence every
+publication corresponds to a consumed signal, a merge, or the single
+buffered signal. Verus rejected omitting the merge during rollback.
+Loom races an independent publication with rollback after selection.
+The actual AutoResetEvent test injects a panic in the disposal interval
+and covers the same paths under Miri, with and without a waiting peer.

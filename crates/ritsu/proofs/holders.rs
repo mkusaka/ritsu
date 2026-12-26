@@ -36,7 +36,7 @@ impl<P,W> Holders<P,W> {
     // slot before any potentially unwinding observer disposal.
     fn poll(&mut self,request:Result<P,u128>,owner:u128,wake:W)
         ->(out:(Option<u128>,Option<W>))
-        requires old(self).valid(),old(self).next<u128::MAX,
+        requires old(self).valid(),old(self).next<u128::MAX || request.is_err() || old(self).free>0,
             !old(self).owned@.contains_key(owner),
             if let Err(id)=request {old(self).futures@.contains_key(id)} else {true},
         ensures final(self).valid(),final(self).cap==old(self).cap,
@@ -183,7 +183,7 @@ verus! {
 fn unwind_selected<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
     free:&mut usize,wake:W,source:&mut Option<P>,Ghost(live):Ghost<Set<u128>>,
     Ghost(held):Ghost<nat>,cap:usize)->(out:(P,Option<(u128,W)>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,old(source).is_some(),
+    requires btree_map_wf(old(q)),old(source).is_some(),
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(ticket).is_some(),live.contains(old(ticket).unwrap()),
         !old(q)@.contains_key(old(ticket).unwrap()),
