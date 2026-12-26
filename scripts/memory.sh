@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_commit.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_recycle.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -158,3 +158,30 @@ if "$IRC11_VERUS" --cfg misroute_control --verify-root --verify-function commit_
     exit 1
 fi
 echo "iRC11 rejected a mismatched publication response."
+
+model=crates/verus-memory/irc11/worker_receive.rs
+if "$IRC11_VERUS" --cfg empty_after_wake_control --verify-root --verify-function observed_timestamp "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'point.get_timestamp(start).is_some()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing the timestamp after wake."
+
+model=crates/verus-memory/irc11/worker_dequeue.rs
+if "$IRC11_VERUS" --cfg wrong_head_control --verify-root --verify-function commit_receive "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'Ok(id)=>cas.is_some()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected an incorrect worker head."
+
+model=crates/verus-memory/irc11/worker_recycle.rs
+if "$IRC11_VERUS" --cfg lost_drain_control --verify-root --verify-function discard_stale "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures out==*old($d)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a lost stale ticket."

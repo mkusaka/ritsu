@@ -38,6 +38,56 @@ mod bytes {
         next
     }
 
+    pub closed spec fn taken(w:u64)->u64 { recv_bits(w) }
+
+    pub proof fn zero_header()
+        ensures spec_u64_to_le_bytes(0)[7]==0,
+    {
+        header(0);
+        assert((0u64>>56)==0) by(bit_vector);
+    }
+
+    pub proof fn headers(w:u64,id:u8)
+        requires spec_u64_to_le_bytes(w)[7]<16,
+        ensures spec_u64_to_le_bytes(planned(w,id))[7]<16,
+            spec_u64_to_le_bytes(taken(w))[7]<16,
+            spec_u64_to_le_bytes(w | (1u64<<59))[7]<16,
+    {
+        header(w);
+        header(planned(w,id));
+        header(taken(w));
+        header(w | (1u64<<59));
+        if w>>56<7 {stamp_bit(w,id,0);}
+        if w>>56>0 {shift_bit(w,0);}
+        assert((w | (1u64<<59))>>56<16) by(bit_vector) requires w>>56<16;
+    }
+
+    pub fn take_candidate(w:u64)->(out:u64)
+        requires spec_u64_to_le_bytes(w)[7]<16,
+        ensures out==taken(w),
+            (out==w)==(spec_u64_to_le_bytes(w)[7]==0 || spec_u64_to_le_bytes(w)[7]==8),
+            out!=w ==> rows(w)==seq![spec_u64_to_le_bytes(w)[0]]+rows(out),
+    {
+        let next=receive_byte(w);
+        let v=u64_to_le_bytes(w);
+        let b=[v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]];
+        proof {
+            assert(v@ =~= b@);
+            word_roundtrip(w,b);
+            assert(enc(b)==w);
+            identity(b);
+        }
+        let (_,take,_)=fifo_equivalence(b,0);
+        proof {
+            identity(take);
+            if len(b)>0 {
+                assert(rows(w)==seq![b[0]]+rows(next));
+                assert(rows(w).len()==rows(next).len()+1);
+            }
+        }
+        next
+    }
+
     // Bridge the actual send, receive and close bodies to the projection.
     fn changes(b:[u8;8],v:u8)->(out:(u64,u64,u64))
         requires valid(b),

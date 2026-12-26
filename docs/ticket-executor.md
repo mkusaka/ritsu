@@ -237,3 +237,38 @@ signal and on the owner receiving the matching FIFO entry. It does not
 model Arc internals or OS scheduling. Loom exercises both sides of
 the swap and multiple writers. Ignoring the flag in the proof
 (`--cfg abort_ignore_control`) violates the skip postcondition.
+
+### Several survivors after a burst
+
+Above 32 scanned shards, when fewer slots remain occupied than the
+number of scanned shards, the owner skips groups of eight empty words.
+Each group has a private machine-word counter alongside its existing
+Arc. No extra allocation or cross-thread write is needed. A quarantined
+slot remains counted until stale delivery, including unwinding polls.
+A sparse pass still takes linear time in the number of groups.
+
+The shared [region transitions](../crates/ritsu/src/region_steps.rs)
+are [checked](../crates/ritsu/proofs/ticket_route.rs) for count updates,
+strictly decreasing scan budget and preservation of an occupied target
+through a skip. The proof takes the region membership invariant at each
+call as input. An integration test exercises a short tail, simultaneous
+wakes, panic, debt and recycling the entire allocation.
+
+`cargo run --release --manifest-path perf/Cargo.toml --bin sparse_workers`
+times only self-waking survivors after reaching full occupancy. One
+pinned local comparison using stable release builds and eight measured
+rounds per case gave the following median nanoseconds per delivered tick.
+
+| Initial capacity | Survivors | Previous scan | Region scan |
+| ---: | ---: | ---: | ---: |
+| 1024 | 2 | 176 | 58 |
+| 4096 | 2 | 670 | 132 |
+| 4096 | 4 | 339 | 83 |
+| 4096 | 16 | 97 | 48 |
+| 4096 | 64 | 39 | 38 |
+
+At capacity 64, two survivors measured about 29 ns in both builds.
+The owner pays bookkeeping on admission and release. In three local
+paired probes, median single-slot recycling rose from roughly 51 to
+54 ns per task. These host-specific measurements exclude reactor work
+and do not establish a general throughput improvement.

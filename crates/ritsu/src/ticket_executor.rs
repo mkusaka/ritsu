@@ -19,6 +19,7 @@ include!("ticket_abort.rs");
 include!("ticket_words.rs");
 include!("ticket_route.rs");
 include!("extent_steps.rs");
+include!("region_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
@@ -26,6 +27,7 @@ ticket_route!(rust_items);
 owner_steps!(rust_items);
 abort_steps!(rust_items);
 extent_steps!(rust_items);
+region_steps!(rust_items);
 const _: () = assert!(CAPACITY == 7);
 
 pub(crate) struct Signal {
@@ -131,6 +133,7 @@ struct PollGuard<'a> {
     id: usize,
     free: &'a mut Vec<usize>,
     live: &'a mut usize,
+    occupied: &'a mut usize,
     pending: bool,
 }
 impl Drop for PollGuard<'_> {
@@ -141,6 +144,9 @@ impl Drop for PollGuard<'_> {
         if let Some(job) = self.slot.job.take() {
             self.slot.draining = job.signal().gate.retire();
             finish_slot(self.id, self.slot.draining, self.live, self.free);
+            if !self.slot.draining {
+                release_region(self.occupied);
+            }
             if thread::panicking() {
                 let _ = crate::blocking::isolated(|| drop(job));
                 return;
@@ -262,6 +268,7 @@ impl TicketExecutor {
         self.extent = extend(self.extent, shard);
         job.bind(Signal::new(&self.shards, shard, slot));
         self.live += 1;
+        claim_region(self.shards.occupied(id));
         let installed = self.slots[id].job.insert(Job::Embedded(job));
         installed.signal().notify();
         true
@@ -284,6 +291,7 @@ impl TicketExecutor {
             })
             .unwrap_or_else(|| Arc::new(Signal::new(&self.shards, shard, slot)));
         self.live += 1;
+        claim_region(self.shards.occupied(id));
         self.slots[id].job = Some(Job::Routed(signal.clone(), future));
         signal.wake_by_ref();
         AbortHandle(signal)
@@ -315,12 +323,33 @@ impl TicketExecutor {
                 return Some(restore(shard, byte));
             }
         }
+        if count > 32 && self.capacity() - self.available() < count {
+            return self.scan_sparse(count);
+        }
         for _ in 0..count {
             let shard = self.cursor;
             self.cursor = advance(shard, count);
             if let Ok(byte) = self.shards.get(shard).try_recv() {
                 self.last = restore(shard, byte);
                 return Some(self.last);
+            }
+        }
+        None
+    }
+
+    fn scan_sparse(&mut self, count: usize) -> Option<usize> {
+        let mut budget = count;
+        while budget > 0 {
+            let shard = self.cursor;
+            if self.shards.empty_region(shard) {
+                (self.cursor, budget) = skip_region(shard, count, budget);
+            } else {
+                self.cursor = advance(shard, count);
+                if let Ok(byte) = self.shards.get(shard).try_recv() {
+                    self.last = restore(shard, byte);
+                    return Some(self.last);
+                }
+                budget -= 1;
             }
         }
         None
@@ -334,6 +363,7 @@ impl TicketExecutor {
         };
         let slot = &mut self.slots[id];
         if discard_stale(id, &mut slot.draining, &mut self.free) {
+            release_region(self.shards.occupied(id));
             return true;
         }
         let mut guard = PollGuard {
@@ -341,6 +371,7 @@ impl TicketExecutor {
             id,
             free: &mut self.free,
             live: &mut self.live,
+            occupied: self.shards.occupied(id),
             pending: false,
         };
         let job = guard.slot.job.as_mut().expect("ticket must have an owner");

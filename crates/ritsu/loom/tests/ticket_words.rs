@@ -226,3 +226,25 @@ fn rearmed_wake_cannot_read_the_full_word_preceding_dequeue() {
         assert_eq!(gate.retire(), posted);
     });
 }
+
+#[test]
+fn notified_owner_drains_through_racing_append_and_close() {
+    loom::model(|| {
+        let word = Arc::new(tickets::Word::new());
+        let owner = thread::current();
+        let tx = Arc::clone(&word);
+        let publisher = thread::spawn(move || {
+            tx.try_send(4).unwrap();
+            owner.unpark();
+            tx.try_send(1).unwrap();
+            tx.close();
+        });
+        // This test has one token source. The real driver repeats on a
+        // spurious return and may have to scan multiple words.
+        thread::park();
+        assert_eq!(word.try_recv(), Ok(4));
+        publisher.join().unwrap();
+        assert_eq!(word.try_recv(), Ok(1));
+        assert_eq!(word.try_recv(), Err(tickets::RecvError::Closed));
+    });
+}

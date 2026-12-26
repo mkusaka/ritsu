@@ -564,3 +564,44 @@ The client takes the actual final CAS result and its iRC11 relation
 as input. It does not force eventual success or inspect a machine
 instruction. The negative control `--cfg misroute_control` changes the
 offered byte and fails the response contract.
+
+### Owner observation after notification
+
+The [receive client](../crates/verus-memory/irc11/worker_receive.rs)
+follows an outstanding publication through unrelated appends, pops and
+closure. An owner snapshot that carries the publishing thread's view
+cannot report Empty or Closed before consuming that byte. A failed
+receive CAS also retains that bound in the refreshed snapshot. The
+negative control `--cfg empty_after_wake_control` removes the matching
+view and loses the timestamp bound.
+
+This assumes synchronization with a matching unpark or another edge
+carrying that view. It says nothing about the timing of that edge or
+spurious park returns. Loom exercises the real word under a single
+publisher's notification, a racing append and closure.
+
+### Matching the winning dequeue
+
+[The packed dequeue](../crates/verus-memory/irc11/worker_dequeue.rs)
+checks the real receive, comparison, refresh and status decisions. For
+a trace starting with zero whose RMWs follow the packed operations, it
+derives the header bound by induction. The byte returned on a winning
+compare identifies one publication and the same physical generation.
+The owner acquires that publication's gate view. Reading the head from
+the replacement word instead fails `--cfg wrong_head_control`.
+
+The trace supplies the successful RMW, the Rust comparison result and
+worker frame transitions. This result covers the local byte within one
+shard and does not certify every driver iteration.
+
+### Returning a quarantined slot
+
+[The recycle client](../crates/verus-memory/irc11/worker_recycle.rs)
+composes the receive result with the production shard mapping and
+`discard_stale`. The owner either selects the live generation and
+preserves the free vector or clears the quarantine and appends the
+restored physical index. Both cases discharge the byte and preserve
+uniqueness of the free vector. This takes owner bookkeeping at the
+start of the operation as a premise, including capacity, absence of the
+occupied index from the free vector and agreement on the draining bit.
+The negative control `--cfg lost_drain_control` skips the release.

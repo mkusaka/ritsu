@@ -467,3 +467,63 @@ fn one_slot_can_recycle_at_a_full_word_behind_stale_signals() {
     assert_eq!(rx.try_iter().count(), CAPACITY);
     assert_eq!(ex.available(), CAPACITY);
 }
+
+#[test]
+fn sparse_regions_preserve_order_and_drain_after_unwind() {
+    // Fill one partial final block and leave holes spanning full blocks.
+    const N: usize = 56 * 8 + 1;
+    let mut ex = TicketExecutor::with_capacity(N);
+    let (tx, rx) = mpsc::channel();
+    let (done, order) = mpsc::channel();
+    for id in 0..N {
+        if matches!(id, 0 | 55 | 56 | 280) || id == N - 1 {
+            let (tx, done) = (tx.clone(), done.clone());
+            let mut first = true;
+            assert!(ex
+                .try_spawn(poll_fn(move |cx| {
+                    if std::mem::take(&mut first) {
+                        tx.send((id, cx.waker().clone())).unwrap();
+                        return Poll::Pending;
+                    }
+                    done.send(id).unwrap();
+                    cx.waker().wake_by_ref();
+                    assert_ne!(id, 280, "unwind after wake");
+                    Poll::Ready(())
+                }))
+                .is_ok());
+        } else {
+            assert!(ex.try_spawn(ready(())).is_ok());
+        }
+    }
+    while ex.try_tick() {}
+    assert_eq!(ex.available(), N - 5);
+    let mut survivors = rx.try_iter().collect::<Vec<_>>();
+    survivors.sort_by_key(|(id, _)| *id);
+    for (_, wake) in survivors.iter().rev() {
+        wake.wake_by_ref();
+    }
+    let mut panics = 0;
+    loop {
+        match catch_unwind(AssertUnwindSafe(|| ex.try_tick())) {
+            Ok(false) => break,
+            Ok(true) => (),
+            Err(_) => panics += 1,
+        }
+    }
+    assert_eq!(panics, 1);
+    let mut seen = order.try_iter().collect::<Vec<_>>();
+    assert_eq!(seen.len(), 5);
+    let offset = seen.iter().position(|&id| id == 0).unwrap();
+    seen.rotate_left(offset);
+    assert_eq!(seen, [0, 55, 56, 280, N - 1]);
+    assert_eq!(ex.available(), N);
+    // Replace every occupant. Old wakers cannot revive any retired job.
+    for _ in 0..N {
+        assert!(ex.try_spawn(ready(())).is_ok());
+    }
+    for (_, wake) in survivors {
+        wake.wake();
+    }
+    ex.run();
+    assert_eq!(ex.available(), N);
+}

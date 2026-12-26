@@ -199,3 +199,66 @@ pub fn singleton_route(free:usize,capacity:usize,last:usize,live:bool,draining:b
     }
 }
 }
+
+include!("../src/region_steps.rs");
+macro_rules! checked_region {
+    (fn claim_region($c:ident:&mut usize) $claim:block
+     fn release_region($r:ident:&mut usize) $release:block
+     fn skip_region($s:ident:usize,$n:ident:usize,$b:ident:usize)->(usize,usize) $skip:block) => {
+        verus! {
+            fn claim_region($c:&mut usize)
+                requires *old($c)<56,
+                ensures *final($c)==*old($c)+1,
+            $claim
+            fn release_region($r:&mut usize)
+                requires 0<*old($r),
+                ensures *final($r)+1==*old($r),
+            $release
+            fn skip_region($s:usize,$n:usize,$b:usize)->(out:(usize,usize))
+                requires $s<$n,0<$b<=$n,
+                ensures out.0<$n,out.1<$b,{
+                    let len=$b-out.1;
+                    &&& $s+len<=$n
+                    &&& $s+len<=($s as int/8+1)*8
+                    &&& out.0==if $s+len==$n {0int} else {$s+len}
+                },
+            $skip
+        }
+    }
+}
+region_steps!(checked_region);
+
+verus! {
+// The count covers both live and quarantined members. Retiring with a
+// wake in flight preserves membership until the stale dequeue.
+fn enter_region(used:&mut usize,id:usize,Ghost(members):Ghost<Set<usize>>)
+    requires *old(used)==members.len(),members.len()<56,!members.contains(id),
+    ensures *final(used)==members.insert(id).len(),
+{
+    claim_region(used);
+}
+
+fn exit_region(used:&mut usize,id:usize,debt:bool,Ghost(members):Ghost<Set<usize>>)
+    requires *old(used)==members.len(),members.contains(id),
+    ensures debt ==> *final(used)==members.len() && *final(used)>0,
+        !debt ==> *final(used)==members.remove(id).len(),
+{
+    if !debt {release_region(used);}
+}
+
+// A survivor's word can never lie in the skipped part of an empty
+// region, including the short final block and a wrapped scan.
+fn skip_empty(cursor:usize,count:usize,budget:usize,id:usize,Ghost(used):Ghost<Set<usize>>)
+        ->(out:(usize,usize))
+    requires cursor<count,0<budget<=count,used.contains(id),id as int/7<count,
+        forall|x:usize| #[trigger] used.contains(x) ==> x as int/56!=cursor as int/8,
+    ensures out.0<count,out.1<budget,
+        !(cursor<=id as int/7<cursor+budget-out.1),
+        distance(cursor as int,id as int/7,count as int)<budget ==>
+            distance(out.0 as int,id as int/7,count as int)<out.1,
+{
+    let step=skip_region(cursor,count,budget);
+    assert(id as int/56!=cursor as int/8);
+    step
+}
+}
