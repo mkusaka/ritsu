@@ -17,8 +17,9 @@ jobs:
       matrix:
         suite: [stable, proofs]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
+          ref: ${{ github.ref }}
           persist-credentials: false
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
       - run: bash scripts/check.sh ${{ matrix.suite }}

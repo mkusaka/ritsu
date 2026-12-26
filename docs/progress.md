@@ -28,3 +28,7 @@ Ran the README benchmark on stable 1.101.0, optimized, Linux x86_64, AMD EPYC 9V
 This includes allocation and result checks. It does not measure remote wake latency or support comparisons with other runtimes.
 
 Next parallel work: track a unique queue obligation through cancellation and cleanup, test a release/acquire handoff in isolation, and build a deterministic scheduler harness. Integrate verus-tla fairness arguments only after specifying the observable queue steps.
+
+## 2026-12-26 — CI checkout
+
+The first observed Actions run failed before setup because Git could not fetch the event object ID. Use the explicit event ref for checkout and cancel superseded runs on each ref. If a branch moves during startup, checkout may resolve its newer tip. Check the logged checkout revision before attributing a result to a specific commit.
