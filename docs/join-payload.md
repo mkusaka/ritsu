@@ -1,0 +1,68 @@
+# Join panic payload ownership
+
+**Feasibility.** Verus can check the actual panic selection methods,
+the inline poll decision and the result selector shared by both
+worker representations. Payloads are opaque values with separate
+linear permissions. The proof can track which one is returned and
+which one is passed to disposal, including two consecutive panics.
+Catching an unwind, pin replacement, locking, allocation and invocation
+of arbitrary destructors are external contracts. The join error's
+private boxed mutex is represented by ownership of its contents.
+
+[The proof client](../crates/ritsu/proofs/panic_payload.rs) verifies
+the [shared methods](../crates/ritsu/src/runtime/cleanup_steps.rs) used
+to record failures and take a reason, then checks both task layouts.
+The inline case runs the production exit macro. The separate case
+uses its outcome and cleanup methods with the same payload inputs.
+Pending retains its lease. Among terminal outcomes the selection is
+as follows.
+
+| Poll | Future destruction | Join result | Displaced resource |
+| --- | --- | --- | --- |
+| Value | Clean | Value | None |
+| Value | Panic | Destructor panic | Value |
+| Cancelled before poll | Clean | Cancellation | None |
+| Cancelled before poll | Panic | Destructor panic | Empty cancellation |
+| Panic | Clean | Poll panic | None |
+| Panic | Panic | Poll panic | Destructor panic |
+
+The client uses the serialized reply operations to route a terminal
+result through publication, withdrawal and observation. Withdrawal
+before publication leaves the result with the worker. Later abandonment
+transfers it to handle cleanup. Observation returns it to the caller.
+The proof consumes distinct pointer permissions for both failures,
+or for a destructor failure and a displaced value. It also covers
+cancellation followed by a destructor failure. Pointer permissions are
+proof witnesses. Production moves Rust values directly.
+
+The [worker cleanup regression](../crates/ritsu/tests/worker_cleanup.rs)
+uses two payloads whose destructors panic. It waits for the secondary
+payload to be destroyed on the worker before consuming the primary
+one on the caller and checks that the worker still accepts work.
+Two CI controls corrupt the destination of the secondary payload
+and the extraction of the primary payload. The proof covers the
+routing decisions under serialized access. The executor, observation
+scheduling, callback adapters and the rest of the unwind machinery
+remain outside this client.
+
+## Cancellation while collecting a group
+
+**Feasibility.** The completed prefix of a pending join_all still belongs
+to the runtime. Verus can check the transfer of that vector on success
+or cancellation and the consuming loop that calls the isolated disposal
+adapter for each element. The adapter's containment of Rust unwinding
+needs independent regression coverage.
+
+The regression first reproduced an escaping destructor panic with
+one completed child followed by a pending child. The corrected test
+collects three failures before a suspended wait and cancels the group
+on each worker backend. Each payload reports disposal on the cancelling
+thread before panicking, and the worker accepts another submission.
+
+The collection guard now transfers the complete vector to its caller
+only on success. Drop consumes any remaining prefix in submission
+order with one isolated call per result. The shared transfer and loop
+proofs establish that a successful handoff leaves no work for Drop
+and an abandoned wait passes every collected element to disposal.
+A negative control removes the vector transfer. This guarantee ends
+once the application owns the returned vector.

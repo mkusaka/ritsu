@@ -1,6 +1,7 @@
 use crate::Cancelled;
 use std::{
     any::Any,
+    borrow::Cow,
     fmt,
     sync::{Mutex, PoisonError},
 };
@@ -85,12 +86,17 @@ impl JoinError {
         let Reason::Panic(payload) = &self.0 else {
             return None;
         };
-        let payload = payload.lock().unwrap_or_else(PoisonError::into_inner);
-        let text = payload
-            .downcast_ref::<&'static str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-        Some(show(text))
+        // Formatting can reenter this error through a user-supplied
+        // writer. Snapshot owned text before calling it without the lock.
+        let text = {
+            let payload = payload.lock().unwrap_or_else(PoisonError::into_inner);
+            payload
+                .downcast_ref::<&'static str>()
+                .copied()
+                .map(Cow::Borrowed)
+                .or_else(|| payload.downcast_ref::<String>().cloned().map(Cow::Owned))
+        };
+        Some(show(text.as_deref()))
     }
 }
 
@@ -127,3 +133,39 @@ impl fmt::Display for JoinError {
 }
 
 impl std::error::Error for JoinError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write;
+
+    struct Inspect<'a> {
+        error: &'a JoinError,
+    }
+    impl Write for Inspect<'_> {
+        fn write_str(&mut self, _: &str) -> fmt::Result {
+            // A formatter may recursively log this same error. Check the
+            // lock directly so that a regression fails instead of hanging.
+            let Reason::Panic(payload) = &self.error.0 else {
+                unreachable!()
+            };
+            assert!(
+                payload.try_lock().is_ok(),
+                "payload locked across formatting"
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn formatting_does_not_hold_the_payload_lock() {
+        for payload in [
+            Box::new("static") as Payload,
+            Box::new(String::from("owned")),
+            Box::new(13u32),
+        ] {
+            let error = JoinError::panic(payload);
+            write!(Inspect { error: &error }, "{error} {error:?}").unwrap();
+        }
+    }
+}

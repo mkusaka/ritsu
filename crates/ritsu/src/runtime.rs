@@ -75,6 +75,15 @@ return_steps!(runtime_items);
 include!("runtime/returns.rs");
 include!("runtime/cleanup_steps.rs");
 cleanup_steps!(runtime_items);
+collection_steps!(runtime_items);
+
+struct Collected<T>(Vec<T>);
+
+impl<T> Drop for Collected<T> {
+    fn drop(&mut self) {
+        retire_collected(take_collected(&mut self.0), discard);
+    }
+}
 
 // Pin::set installs None even when dropping the old value unwinds. This
 // prevents the subsequent field drop from attempting a second destruction.
@@ -92,28 +101,11 @@ struct Panics {
     later: Option<Payload>,
 }
 impl Panics {
-    // Return whether an earlier panic already explains the result.
-    fn record(&mut self, payload: Payload) -> bool {
-        if std::mem::replace(&mut self.caught, true) {
-            self.later = Some(payload);
-            return true;
-        }
-        self.reported = Some(payload);
-        false
-    }
-
-    // A destructor failure replaces a value or a cancellation.
-    fn keeps_result(&mut self, destroyed: Result<(), Payload>) -> bool {
-        match destroyed {
-            Ok(()) => true,
-            Err(payload) => self.record(payload),
-        }
-    }
+    panic_steps!(runtime_items);
 
     // Take the pending panic, if any. Each payload is reported once.
     fn reason(&mut self) -> JoinError {
-        self.reported
-            .take()
+        self.take_reason()
             .map_or_else(JoinError::cancelled, JoinError::panic)
     }
 }
@@ -174,7 +166,7 @@ impl<F: Future, O: Observer> PinnedDrop for Submitted<F, O> {
 impl<F: Future, O: Observer> Submitted<F, O> {
     fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {
         let this = self.project();
-        let outcome = value.ok_or_else(|| panics.reason());
+        let outcome = panics.outcome(value);
         let clean = panics.keeps_result(destroy(this.payload));
         drop(this.reservation.take());
         let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);
@@ -954,12 +946,14 @@ impl<T: Send + 'static> TaskGroup<T> {
     }
 
     /// Wait for all remaining children and return results in submission order.
+    /// Dropping this wait cancels outstanding children and disposes of each
+    /// already collected result under separate panic isolation.
     pub async fn join_all(mut self) -> Vec<Result<T, JoinError>> {
-        let mut results = Vec::with_capacity(self.len());
+        let mut results = Collected(Vec::with_capacity(self.len()));
         while let Some(result) = self.join_next().await {
-            results.push(result);
+            results.0.push(result);
         }
-        results
+        take_collected(&mut results.0)
     }
 }
 

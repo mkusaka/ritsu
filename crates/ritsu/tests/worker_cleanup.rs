@@ -461,6 +461,78 @@ mod isolation {
     }
 
     #[test]
+    fn cancelling_join_all_isolates_already_collected_payloads() {
+        backends(4, |rt| {
+            let (send, received) = mpsc::channel();
+            let (started, wait) = mpsc::channel();
+            let mut group = rt.group::<()>();
+            let count = 3;
+            for _ in 0..count {
+                let send = send.clone();
+                group
+                    .spawn(async move { std::panic::panic_any(Fault(send)) })
+                    .unwrap();
+            }
+            // One FIFO lane. The earlier failures have been published when
+            // the final child starts and prevents join_all from returning.
+            group
+                .spawn(async move {
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                })
+                .unwrap();
+            wait.recv_timeout(LIMIT).unwrap();
+            let mut all = Box::pin(group.join_all());
+            assert!(all
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            assert!(received.try_recv().is_err());
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(all)));
+            assert!(dropped.is_ok(), "an unobserved join result escaped cleanup");
+            for _ in 0..count {
+                assert_eq!(
+                    received.recv_timeout(LIMIT).unwrap(),
+                    thread::current().id()
+                );
+            }
+            assert!(received.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn secondary_panic_is_disposed_on_worker_while_first_is_still_owned() {
+        struct Twice(mpsc::Sender<ThreadId>, mpsc::Sender<ThreadId>);
+        impl Future for Twice {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+                std::panic::panic_any(Fault(self.0.clone()));
+            }
+        }
+        impl Drop for Twice {
+            fn drop(&mut self) {
+                std::panic::panic_any(Fault(self.1.clone()));
+            }
+        }
+
+        backends(1, |rt| {
+            let (poll, first) = mpsc::channel();
+            let (destroy, second) = mpsc::channel();
+            let task = rt.spawn(Twice(poll, destroy)).unwrap();
+            let error = LocalExecutor::new().run_until(task).unwrap_err();
+            assert_ne!(second.recv_timeout(LIMIT).unwrap(), thread::current().id());
+            assert!(first.try_recv().is_err());
+            let payload = error.into_panic().downcast::<Fault>().unwrap();
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drop(payload);
+            }))
+            .is_err());
+            assert_eq!(first.recv_timeout(LIMIT).unwrap(), thread::current().id());
+            assert!(first.try_recv().is_err() && second.try_recv().is_err());
+        });
+    }
+
+    #[test]
     fn first_panic_wins_and_every_collection_reports_it() {
         struct Twice;
         impl Future for Twice {
