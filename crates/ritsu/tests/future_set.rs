@@ -1021,6 +1021,8 @@ fn a_panicked_child_cannot_take_the_next_parent_registration() {
 #[test]
 fn a_panicking_final_registration_does_not_abort_pending_child_cleanup() {
     struct Observer;
+    // Not Waker::noop: its destructor panics.
+    #[allow(clippy::manual_noop_waker)]
     impl Wake for Observer {
         fn wake(self: Arc<Self>) {
             // This registration is only retired, never selected.
