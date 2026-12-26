@@ -210,3 +210,17 @@ fn sleep_until<W>(q:&mut BTreeMap<K,W>,now:u64)->(out:(Option<u64>,Option<W>))
     check_clock(q,now)
 }
 }
+
+include!("../src/io/race_steps.rs");
+macro_rules! checked_race {
+    (fn resolve<T,E>($v:ident:Option<T>,$e:ident:bool,$err:ident:E)->Option<Result<T,E>> $body:block) => {
+        verus! {
+            fn resolve<T,E>($v:Option<T>,$e:bool,$err:E)->(out:Option<Result<T,E>>)
+                ensures out.is_some()==($v.is_some() || $e),
+                    $v.is_some() ==> out==Some(Ok::<T,E>($v.unwrap())),
+                    $v.is_none() && $e ==> out==Some(Err::<T,E>($err)),
+            $body
+        }
+    };
+}
+race_steps!(checked_race);

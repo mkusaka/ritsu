@@ -96,3 +96,17 @@ echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/abort.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
+
+mkdir -p "$tmp/clock/src/io" "$tmp/clock/proofs"
+cp crates/ritsu/proofs/deadline.rs "$tmp/clock/proofs/"
+cp crates/ritsu/src/io/deadline_steps.rs "$tmp/clock/src/io/"
+sed 's/Some(v)=>Some(Ok(v))/Some(v)=>if expired {Some(Err(error))} else {Some(Ok(v))}/' \
+    crates/ritsu/src/io/race_steps.rs >"$tmp/clock/src/io/race_steps.rs"
+if "$verus" "$tmp/clock/proofs/deadline.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'race_steps!(checked_race)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a timer taking precedence over a ready value'

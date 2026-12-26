@@ -77,3 +77,26 @@ fn cancelling_the_earliest_sleeper_does_not_hide_a_new_deadline() {
         assert_eq!(check_clock(&mut state.0, 7), (Some(12), None));
     });
 }
+
+include!("../../src/io/race_steps.rs");
+race_steps!(items);
+#[test]
+fn ready_value_wins_while_driver_detaches_or_cancels() {
+    loom::model(|| {
+        let key = (4u64, 7u64);
+        let mut pending = BTreeMap::new();
+        pending.insert(key, 19u8);
+        let queue = Arc::new(Mutex::new(pending));
+        let shared = queue.clone();
+        let detacher = thread::spawn(move || check_clock(&mut shared.lock().unwrap(), 4).1);
+        let delivery = resolve(Some(9), true, ());
+        let stopped = remove_timer(&mut queue.lock().unwrap(), key);
+        let notified = detacher.join().unwrap();
+        assert_eq!(delivery, Some(Ok(9)));
+        assert!(matches!(
+            (notified, stopped),
+            (Some(19), None) | (None, Some(19))
+        ));
+        assert!(queue.lock().unwrap().is_empty());
+    });
+}

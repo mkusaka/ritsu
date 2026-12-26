@@ -303,3 +303,21 @@ rose from 17.7 to 27.2 µs and UDP from 16.9 to 22.5 µs. The unchanged
 smol client's TCP moved from 25.0 to 22.2 µs and UDP from 20.1 to 22.1 µs.
 Keep the broadcast path as default. Investigate scheduling and syscall
 retry counts on isolated cores before promotion.
+
+### Deadline disposition
+
+Both absolute and relative deadlines poll the operation first. If a
+value is ready the timer is never polled on that turn. A pending
+operation loses to an elapsed timer. Dropping the wrapper cancels
+observation and cannot undo completed side effects.
+
+The [deadline service proof](../crates/verus-async/temporal/deadline.rs)
+starts when the driver has examined a time at or past the target.
+The rank counts due registrations plus a final observation step.
+Each driver turn removes a due key. Competing cancellation or late
+registration cannot increase the rank. Fair driver turns, callback
+delivery, terminating polls and eventual repoll of a live target are
+required. A reset changes the target and starts a new obligation.
+The Rust mapping of Instant to ordered ticks and the Condvar remain
+external. Miri checks a pending operation dropped once and a ready owned
+value surviving a tie. Loom checks competing detach and cancellation.

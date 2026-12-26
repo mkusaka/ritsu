@@ -27,15 +27,33 @@ pub struct Elapsed;
 /// Prefer the operation if both are ready. Expiration drops the future.
 /// Dropping a future does not roll back writes or stop running blocking jobs.
 pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
-    let mut f = std::pin::pin!(future);
-    let mut deadline = std::pin::pin!(Timer::after(duration));
-    poll_fn(|cx| {
-        if let Poll::Ready(v) = f.as_mut().poll(cx) {
-            return Poll::Ready(Ok(v));
-        }
-        deadline.as_mut().poll(cx).map(|_| Err(Elapsed))
-    })
-    .await
+    let mut operation = std::pin::pin!(future);
+    let mut timer = Timer::after(duration);
+    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
+}
+
+include!("io/race_steps.rs");
+macro_rules! race_item {
+    ($item:item) => {
+        $item
+    };
+}
+race_steps!(race_item);
+
+fn poll_race<F: Future>(
+    operation: std::pin::Pin<&mut F>,
+    timer: &mut Timer,
+    cx: &mut std::task::Context<'_>,
+) -> Poll<Result<F::Output, Elapsed>> {
+    let value = match operation.poll(cx) {
+        Poll::Ready(v) => Some(v),
+        Poll::Pending => None,
+    };
+    let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
+    match resolve(value, expired, Elapsed) {
+        Some(v) => Poll::Ready(v),
+        None => Poll::Pending,
+    }
 }
 
 pub struct Listener(Async<TcpListener>);
@@ -124,17 +142,9 @@ pub use buffers::{BufferPool, OwnedBuffer};
 
 /// Deadline with operation-first tie breaking.
 pub async fn deadline<F: Future>(at: std::time::Instant, future: F) -> Result<F::Output, Elapsed> {
-    let mut f = std::pin::pin!(future);
+    let mut operation = std::pin::pin!(future);
     let mut timer = Timer::at(at);
-    poll_fn(|cx| {
-        if let Poll::Ready(v) = f.as_mut().poll(cx) {
-            return Poll::Ready(Ok(v));
-        }
-        std::pin::Pin::new(&mut timer)
-            .poll(cx)
-            .map(|_| Err(Elapsed))
-    })
-    .await
+    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
 }
 
 /// Borrowed byte streams. A successful read of zero on a nonempty buffer

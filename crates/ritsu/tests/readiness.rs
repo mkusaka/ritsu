@@ -195,3 +195,26 @@ fn cancelling_or_resetting_timers_releases_every_registration() {
     // No stale earliest entry may prevent the next short deadline.
     ex.run_until(Timer::after(Duration::from_millis(2)));
 }
+
+#[test]
+fn expiration_drops_pending_once_and_ties_return_the_owned_value() {
+    struct Tracked(Arc<AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let count = Arc::new(AtomicUsize::new(0));
+    let value = Tracked(count.clone());
+    let ex = LocalExecutor::new();
+    let first = ex
+        .run_until(io::timeout(Duration::ZERO, async move { value }))
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let result = ex.run_until(io::deadline(Instant::now(), async move {
+        pending::<()>().await;
+        first
+    }));
+    assert!(matches!(result, Err(io::Elapsed)));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
