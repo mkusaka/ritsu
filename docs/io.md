@@ -824,3 +824,23 @@ direction. The wrapper registers a shared waker there and forwards it to every
 waiting state. Linux and macOS CI do not compile this file. It was exercised
 on macOS in a temporary copy with the native driver disabled. No other target
 has been built.
+
+`PollRead` and `PollWrite` expose this for TCP and Unix streams and their
+halves. The [compatibility crate](../crates/ritsu-compat/README.md) builds
+other ecosystems' traits on them.
+
+## Split streams
+
+`Stream::split` and `UnixStream::split` borrow a stream as a read half and a
+write half for concurrent use within one task. `into_split` moves the halves to
+separate tasks through one shared allocation. All halves implement AsyncRead or
+AsyncWrite, so Transfer, CopyState and BufReader accept them. Use `as_ref` for
+socket options and addresses.
+
+Dropping an owned write half shuts down writes. The peer sees EOF even when the
+task was cancelled in the middle of a message, so framed protocols must check
+for truncation. `forget` releases the half without a shutdown. The descriptor
+closes after both halves are gone. `reunite` restores the stream without
+affecting either direction, for example before `close_gracefully`. Halves of
+different streams are returned in the error. Borrowed halves never shut down
+on drop.

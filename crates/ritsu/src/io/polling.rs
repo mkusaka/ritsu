@@ -1,6 +1,10 @@
 //! Registrations owned by callers that poll a descriptor by hand.
 use crate::primitives::{Event, Listener};
-use std::sync::Mutex;
+use std::{
+    io,
+    sync::Mutex,
+    task::{Context, Poll},
+};
 
 /// Wait state for `Async::poll_read_with` and `Async::poll_write_with`.
 ///
@@ -33,6 +37,44 @@ impl std::fmt::Debug for PollState {
             .field("write_pending", &self.write.is_some())
             .finish()
     }
+}
+
+/// Reads for hand-written futures and adapters. Implemented by the socket
+/// streams and their halves. Pending keeps the wait in the given state and
+/// consumes no data. Dropping the state cancels the wait.
+pub trait PollRead: Send {
+    /// Read a prefix. Zero on a nonempty buffer means EOF.
+    fn poll_read(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>>;
+}
+
+/// Writes for hand-written futures and adapters. Pending has written nothing
+/// and keeps the wait in the given state. Sockets have no userspace buffer to
+/// flush.
+pub trait PollWrite: Send {
+    /// Write a possibly partial prefix.
+    fn poll_write(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>>;
+
+    /// Write a possibly partial prefix of the concatenated slices.
+    fn poll_write_vectored(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        src: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>>;
+
+    /// Send EOF without waiting for the peer. An already disconnected
+    /// socket counts as success. Later writes fail.
+    fn close_write(&mut self) -> io::Result<()>;
 }
 
 /// Broadcast for one direction, allocated on the first pending poll. The

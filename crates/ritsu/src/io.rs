@@ -17,7 +17,7 @@ mod portable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use driver::shutdown_idle_reactor;
 pub use driver::Async;
-pub use polling::PollState;
+pub use polling::{PollRead, PollState, PollWrite};
 mod interval;
 mod time;
 pub use interval::{Interval, MissedTick};
@@ -99,6 +99,8 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
 }
 
 pub struct Listener(Async<TcpListener>);
+/// Nonblocking TCP connection. Dropping it closes the socket.
+#[derive(Debug)]
 pub struct Stream(Async<TcpStream>);
 impl Listener {
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
@@ -188,6 +190,7 @@ impl Datagram {
 
 /// Local stream IPC. The peer is created atomically with the first endpoint.
 #[cfg(unix)]
+#[derive(Debug)]
 pub struct UnixStream(Async<std::os::unix::net::UnixStream>);
 #[cfg(unix)]
 impl UnixStream {
@@ -221,6 +224,8 @@ impl UnixListener {
     }
 }
 
+mod split;
+pub use split::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, ReuniteError, WriteHalf};
 mod transfer;
 pub use transfer::{CopyState, Transfer};
 mod buffered;
@@ -311,6 +316,16 @@ macro_rules! byte_stream {
             }
         }
         impl $kind {
+            /// Borrow independent halves for concurrent use within one task.
+            /// Dropping them does not shut down the stream.
+            pub fn split(&mut self) -> (ReadHalf<&Self>, WriteHalf<&Self>) {
+                split::borrow(self)
+            }
+            /// Split into halves that separate tasks can own. This allocates
+            /// once. Dropping the write half shuts down writes.
+            pub fn into_split(self) -> (OwnedReadHalf<Self>, OwnedWriteHalf<Self>) {
+                split::own(self)
+            }
             /// Fill the slice or report early EOF. Use Transfer for progress after cancellation.
             pub async fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
                 Transfer::new(bytes).read_exact(self).await
