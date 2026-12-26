@@ -3,6 +3,19 @@
 mod jobs {
     include!("channel.rs");
     verus! {
+        pub fn admit<S>(queue:&mut VecDeque<S>,closed:bool,capacity:usize,value:S)->(out:Option<S>)
+            requires old(queue)@.len()<=capacity,
+            ensures out.is_none() <==> !closed && old(queue)@.len()<capacity,
+                out.is_none() ==> final(queue)@==old(queue)@.push(value),
+                out.is_some() ==> final(queue)@==old(queue)@ && out==Some(value),
+        {
+            match commit(queue,closed,capacity,value) {
+                Ok(())=>None,
+                Err(TrySendError::Full(v))=>Some(v),
+                Err(TrySendError::Closed(v))=>Some(v),
+            }
+        }
+
         pub fn dispatch<S>(queue:&mut VecDeque<S>,closed:bool)->(sender:S)
             requires old(queue)@.len()>0,
             ensures sender==old(queue)@[0],
@@ -44,6 +57,20 @@ fn complete<T,E>(queue:&mut VecDeque<Slot<T>>,closed:bool,result:Result<T,E>)
         },
 {
     let sender=jobs::dispatch(queue,closed);
+    settle(sender,result)
+}
+
+fn settle<T,E>(sender:Slot<T>,result:Result<T,E>)->(out:(Slot<T>,Option<T>,Option<E>))
+    requires !(sender is Full),
+    ensures match result {
+        Ok(v)=>out.2.is_none() && if sender is Empty {
+            out.0==Slot::Full(v) && out.1.is_none()
+        } else {
+            out.0==Slot::<T>::Closed && out.1==Some(v)
+        },
+        Err(e)=>out.0==Slot::<T>::Closed && out.1.is_none() && out.2==Some(e),
+    },
+{
     match finish_job(sender,result) {
         Ok((mut slot,value))=>{
             let discarded=match publish(&mut slot,value) {Ok(())=>None, Err(v)=>Some(v)};

@@ -50,3 +50,29 @@ fn cursor_completion<E>(bytes:Vec<u8>,reported:Result<usize,E>,abandoned:bool)
     (lease.into_inner(Tracked(right)),count,lost)
 }
 }
+
+// Interpret the two explicit drops as consumption of distinct linear
+// permissions in source order. Arc and semaphore destructors are external.
+use vstd::simple_pptr::PointsTo;
+macro_rules! ordered {
+    (fn release_cursor<F,P,T>($f:ident:F,$p:ident:P,$o:ident:T)->T {
+        drop($first:ident);
+        drop($second:ident);
+        $ret:ident
+    }) => {
+        verus! {
+            fn release_cursor<W,T>($f:PPtr<W>,$p:PPtr<W>,$o:T,
+                Tracked(file_right):Tracked<PointsTo<W>>,Tracked(permit_right):Tracked<PointsTo<W>>)
+                ->(out:(W,W,T))
+                requires file_right.pptr()==$f,permit_right.pptr()==$p,
+                    file_right.is_init(),permit_right.is_init(),
+                ensures out==(file_right.value(),permit_right.value(),$o),
+            {
+                let a=$first.into_inner(Tracked(file_right));
+                let b=$second.into_inner(Tracked(permit_right));
+                (a,b,$ret)
+            }
+        }
+    };
+}
+cursor_release!(ordered);

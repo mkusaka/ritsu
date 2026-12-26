@@ -152,3 +152,12 @@ if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected stale reactor cancellation removing a successor'
+
+sed 's/drop(file);/drop(TMP);/;s/drop(permit);/drop(file);/;s/drop(TMP);/drop(permit);/' crates/ritsu/src/fs_steps.rs >"$tmp/src/fs_steps.rs"
+if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'into_inner(Tracked(file_right))' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected releasing the serial permit before the descriptor reference'

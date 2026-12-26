@@ -828,3 +828,19 @@ proving eventual reaper service remain open.
   executable and temporal checks. The third [native run](soak.md) passed
   two hours. [CI on 55fd6d8d](https://github.com/mkusaka/ritsu/actions/runs/51978411007)
   passed eight jobs including the physical retirement count.
+
+### Closed transport and service across components
+
+- A. AtomicWaker registration, detach and callback delivery now have
+  separate temporal checks. Blocking single and batch receivers share
+  enrollment. Pending notifications and spurious returns are explicit.
+- B. Closing a transport seals reservations. Rejected producers can no
+  longer add shutdown work after the seal. Both inline and boxed variants
+  share a conditional progress argument. Stalled owners can still block.
+- C. [Abort progress](../crates/verus-async/temporal/abort.rs) checks
+  service through the packed FIFO and retained join. The SC history
+  includes peer rotation, cancellation and a delayed stale ticket.
+- D. [Cursor service](fs.md) passed with 41 verified items including
+  imports. Reversing lease release failed the linear permission check.
+  [CI on 247b6d03](https://github.com/mkusaka/ritsu/actions/runs/51979140694)
+  passed all eight jobs.

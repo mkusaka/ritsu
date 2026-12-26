@@ -32,3 +32,15 @@ logic or generated code. Inspect safety comments on every change.
   an explicit premise. No equivalence to that wrapper is claimed.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
+
+### Recent ownership and service boundaries
+
+- InlineQueue inherits the AtomicSlot contract. The seal excludes new
+  reservations. Progress assumes every in-flight holder returns its right.
+  Raw header checks include layout and provenance for a typed allocation.
+  The mapping to production Box and all concurrent clients is still open.
+- Optional inline readiness relies on a descriptor-local mutex and
+  OnceLock overflow path. Both paths require syscall recheck. The
+  generation checks do not establish kernel event delivery.
+- Cursor checks interpret explicit file and permit drops using linear
+  permissions. Actual destructor behavior, unwind and syscalls are trusted.

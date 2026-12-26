@@ -106,3 +106,22 @@ directions. Requested bytes measure allocation traffic, not physical
 memory use. This seek-heavy workload does not characterize sequential
 streaming. Retain borrowed calls for convenience and prefer owned
 buffers for repeated operations with reusable storage.
+
+### Progress after cursor acquisition
+
+[Cursor service](../crates/verus-async/temporal/cursor.rs) starts after a
+serial permit is acquired. Its rank is queue capacity plus two during
+admission, FIFO position plus two for an accepted request, one while
+executing and zero at disposition. Full retries stutter. Admission,
+dispatch of a predecessor, rejection on shutdown and reply settlement
+decrease the rank. The argument requires eventual admission or closure,
+worker service, terminating system calls and eventual reply disposition.
+It cannot rule out indefinite barging or a hung filesystem.
+
+The executable witness places descriptor, permit and buffer identities
+in the real FIFO operations. It transfers the complete preceding sequence
+to peers before dispatch. It models bytes at syscall return, consumes
+two distinct permissions in the order of the explicit drops, then
+publishes or discards the original allocation. Reversing the drops fails
+verification. Mapping the tracked identities to Arc, Semaphore, Vec and
+the boxed closure is trusted. The unwind path relies on Rust field order.

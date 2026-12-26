@@ -14,8 +14,22 @@ macro_rules! cursor_steps {
     };
 }
 #[allow(unused_macros)]
+macro_rules! cursor_release {
+    ($emit:ident) => {
+        $emit! {
+            fn release_cursor<F,P,T>(file:F,permit:P,output:T)->T {
+                drop(file);
+                drop(permit);
+                output
+            }
+        }
+    };
+}
+#[allow(unused_macros)]
 macro_rules! cursor_lease {
     () => {
+        macro_rules! emit_release { ($item:item) => {$item}; }
+        cursor_release!(emit_release);
         struct CursorLease<F,P> {
             file:F,
             permit:P,
@@ -23,9 +37,7 @@ macro_rules! cursor_lease {
         impl<F,P> CursorLease<F,P> {
             fn execute<T>(self, operation: impl FnOnce(&F)->T)->T {
                 let output = operation(&self.file);
-                drop(self.file);
-                drop(self.permit);
-                output
+                release_cursor(self.file,self.permit,output)
             }
         }
     }

@@ -53,3 +53,9 @@
   redesign. A pending-credit counter alone does not make stealing lock-free.
 - Measure recovery latency under concurrent failures and quota exhaustion.
   Track missing CQEs separately from delayed completions and setup denial.
+
+- Keep inline readiness opt-in. Repeat [paired loopback](io.md) with
+  isolated CPUs, record syscall retries and compare context switches
+  before promotion. Evaluate the one-CPU gap against smol separately.
+- Relate serial admission to the concrete semaphore checkout before
+  claiming progress across the entire file cursor API.
