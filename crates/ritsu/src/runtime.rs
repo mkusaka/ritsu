@@ -23,6 +23,7 @@ struct Entry {
 #[derive(Default)]
 struct Inbox {
     queue: VecDeque<Entry>,
+    movable: usize,
     waiter: Option<Waker>,
     live: usize,
     closed: bool,
@@ -124,13 +125,78 @@ pub enum SpawnError {
     InvalidWorker,
 }
 
+// Discovery hints only. The two inbox locks still authorize each transfer.
+// Publish before checking idle, register before checking work. SeqCst keeps
+// the two checks from both missing the opposing publication.
+const WORD: usize = usize::BITS as usize;
+struct Bits(Box<[AtomicUsize]>);
+impl Bits {
+    fn new(n: usize) -> Self {
+        // With only one possible peer, direct notification and scanning
+        // are cheaper than maintaining discovery hints.
+        if n == 2 {
+            return Self(Box::default());
+        }
+        Self((0..n.div_ceil(WORD)).map(|_| AtomicUsize::new(0)).collect())
+    }
+
+    fn set(&self, id: usize) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.0[id / WORD].fetch_or(1 << (id % WORD), Ordering::SeqCst);
+        // Use an explicit store-to-load barrier in both paths so Loom
+        // (which weakens SeqCst accesses) checks the same handshake.
+        std::sync::atomic::fence(Ordering::SeqCst);
+    }
+
+    fn clear(&self, id: usize) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let bit = 1 << (id % WORD);
+        self.0[id / WORD].fetch_and(!bit, Ordering::SeqCst) & bit != 0
+    }
+
+    // Snapshot one word at a time. A failed claim can only discard a stale
+    // hint. The worker accepting the notification always scans for itself.
+    fn peers(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        let first = id / WORD;
+        let candidates = (0..self.0.len()).flat_map(move |offset| {
+            let index = (first + offset) % self.0.len();
+            let mut bits = self.0[index].load(Ordering::SeqCst);
+            if first == index {
+                bits &= !(1 << (id % WORD));
+            }
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let peer = index * WORD + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(peer)
+            })
+        });
+        self.0
+            .is_empty()
+            .then_some(id ^ 1)
+            .into_iter()
+            .chain(candidates)
+    }
+}
+
+struct Directory {
+    work: Bits,
+    idle: Bits,
+}
+
 /// A shareable submission endpoint. It does not keep worker threads alive.
 #[derive(Clone)]
 pub struct Spawner {
     shards: Arc<[Shard]>,
     cursor: Arc<AtomicUsize>,
     capacity: usize,
-    stealing: bool,
+    directory: Option<Arc<Directory>>,
 }
 
 impl Spawner {
@@ -142,13 +208,9 @@ impl Spawner {
     {
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.shards.len();
         self.submit(
-            self.shards
-                .iter()
-                .cycle()
-                .skip(start)
-                .take(self.shards.len()),
+            (start..self.shards.len()).chain(0..start),
             future,
-            self.stealing,
+            self.directory.is_some(),
         )
     }
 
@@ -158,8 +220,8 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let shard = self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
-        self.submit(std::iter::once(shard), future, false)
+        self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
+        self.submit(std::iter::once(worker), future, false)
     }
 
     /// Admit only at this index. Other workers may claim the job before it
@@ -173,13 +235,13 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let shard = self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
-        self.submit(std::iter::once(shard), future, self.stealing)
+        self.shards.get(worker).ok_or(SpawnError::InvalidWorker)?;
+        self.submit(std::iter::once(worker), future, self.directory.is_some())
     }
 
-    fn submit<'a, F>(
+    fn submit<F>(
         &self,
-        targets: impl Iterator<Item = &'a Shard>,
+        targets: impl Iterator<Item = usize>,
         future: F,
         movable: bool,
     ) -> Result<RemoteTask<F::Output>, SpawnError>
@@ -188,7 +250,8 @@ impl Spawner {
         F::Output: Send + 'static,
     {
         let mut error = SpawnError::Closed;
-        for shard in targets {
+        for id in targets {
+            let shard = &self.shards[id];
             let mut inbox = shard.lock().unwrap();
             if inbox.closed {
                 continue;
@@ -207,22 +270,36 @@ impl Spawner {
                     cancel,
                     reservation: Some(Reservation(
                         Arc::downgrade(shard),
-                        self.stealing.then_some(self.capacity),
+                        self.directory.is_some().then_some(self.capacity),
                     )),
                     result: Some(result),
                 }),
             });
+            if let Some(dir) = &self.directory {
+                if movable {
+                    inbox.movable += 1;
+                    if inbox.movable == 1 {
+                        dir.work.set(id);
+                    }
+                }
+                if inbox.queue.len() == 1 {
+                    dir.idle.clear(id);
+                }
+            }
             let waiter = inbox.waiter.take();
             drop(inbox);
             if let Some(waker) = waiter {
                 waker.wake();
             }
             if movable {
-                // Register-before-scan on the peer pairs with publish-before-wake.
-                for peer in self.shards.iter().filter(|peer| !Arc::ptr_eq(peer, shard)) {
-                    let waiter = peer.lock().unwrap().waiter.take();
-                    if let Some(waker) = waiter {
-                        waker.wake();
+                let dir = self.directory.as_ref().unwrap();
+                for peer in dir.idle.peers(id) {
+                    if dir.idle.clear(peer) {
+                        let waiter = self.shards[peer].lock().unwrap().waiter.take();
+                        if let Some(waker) = waiter {
+                            waker.wake();
+                            break;
+                        }
                     }
                 }
             }
@@ -246,11 +323,15 @@ fn close(shard: &Shard) {
     }
 }
 
-struct Owner(Shard);
+struct Owner(Shard, usize, Option<Arc<Directory>>);
 
 impl Drop for Owner {
     fn drop(&mut self) {
         close(&self.0);
+        if let Some(dir) = &self.2 {
+            dir.work.clear(self.1);
+            dir.idle.clear(self.1);
+        }
         let discarded = std::mem::take(&mut self.0.lock().unwrap().queue);
         drop(discarded);
     }
@@ -259,8 +340,8 @@ impl Drop for Owner {
 impl Spawner {
     fn steal(&self, id: usize) -> Option<Entry> {
         let local = &self.shards[id];
-        for distance in 1..self.shards.len() {
-            let victim = (id + distance) % self.shards.len();
+        let dir = self.directory.as_ref()?;
+        for victim in dir.work.peers(id) {
             let remote = &self.shards[victim];
             // Lock both inboxes in index order. Transfer the reservation
             // atomically with removing the job, before any local polling.
@@ -273,10 +354,15 @@ impl Spawner {
             if dst.closed || dst.live == self.capacity || !dst.queue.is_empty() {
                 break;
             }
-            if !src.closed {
+            if !src.closed && src.movable > 0 {
                 if let Some(index) = src.queue.iter().rposition(|entry| entry.movable) {
                     let mut entry = src.queue.remove(index).unwrap();
                     entry.job.reservation().0 = Arc::downgrade(local);
+                    src.movable -= 1;
+                    if src.movable == 0 {
+                        dir.work.clear(victim);
+                    }
+                    dir.idle.clear(id);
                     src.live -= 1;
                     dst.live += 1;
                     return Some(entry);
@@ -297,8 +383,26 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
         let job = inbox.queue.pop_front();
         let more = !inbox.queue.is_empty();
         inbox.waiter = Some(cx.waker().clone());
+        let mut scan = false;
+        if let Some(pool) = &pool {
+            let dir = pool.directory.as_ref().unwrap();
+            if job.as_ref().is_some_and(|e| e.movable) {
+                inbox.movable -= 1;
+                if inbox.movable == 0 {
+                    dir.work.clear(id);
+                }
+            }
+            if job.is_none() && inbox.live < pool.capacity {
+                dir.idle.set(id);
+                scan = true;
+            }
+        }
         drop(inbox);
-        let job = job.or_else(|| pool.as_ref()?.steal(id));
+        let job = if scan {
+            pool.as_ref().unwrap().steal(id)
+        } else {
+            job
+        };
         let rescan = pool.is_some() && job.is_some();
         if let Some(entry) = job {
             let future: Pin<Box<dyn Job>> = Box::into_pin(entry.job);
@@ -341,12 +445,17 @@ impl Runtime {
                 shards: (0..workers).map(|_| Shard::default()).collect(),
                 cursor: Arc::default(),
                 capacity: capacity_per_worker,
-                stealing,
+                directory: stealing.then(|| {
+                    Arc::new(Directory {
+                        work: Bits::new(workers),
+                        idle: Bits::new(workers),
+                    })
+                }),
             },
             threads: Vec::new(),
         };
         for (id, shard) in runtime.spawner.shards.iter().enumerate() {
-            let owner = Owner(shard.clone());
+            let owner = Owner(shard.clone(), id, runtime.spawner.directory.clone());
             let pool = stealing.then(|| runtime.spawner.clone());
             let worker = thread::Builder::new()
                 .name(format!("ritsu-{id}"))
@@ -428,5 +537,25 @@ impl<T: Send + 'static> TaskGroup<T> {
             results.push(child.await);
         }
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bits, WORD};
+
+    #[test]
+    fn directory_wraps_across_words_and_excludes_self() {
+        let hints = Bits::new(2 * WORD + 1);
+        for id in [0, WORD - 1, WORD, 2 * WORD] {
+            hints.set(id);
+        }
+        assert_eq!(
+            hints.peers(WORD).collect::<Vec<_>>(),
+            [2 * WORD, 0, WORD - 1]
+        );
+        assert!(hints.clear(2 * WORD));
+        assert!(!hints.clear(2 * WORD));
+        assert_eq!(hints.peers(0).collect::<Vec<_>>(), [WORD - 1, WORD]);
     }
 }

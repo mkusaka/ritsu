@@ -310,3 +310,35 @@ fn concurrent_movable_submissions_survive_repeated_rescans() {
         producer.join().unwrap();
     }
 }
+
+#[test]
+fn concentrated_work_recruits_every_available_peer() {
+    let rt = Runtime::with_work_stealing(4, 4).unwrap();
+    let submit = rt.spawner();
+    let (tx, rx) = mpsc::channel();
+    let mut jobs = Vec::new();
+    // Keep the source and each successful thief blocked until all have
+    // started. Each additional submission must find another eligible peer.
+    for i in 0..4 {
+        let (release, gate) = mpsc::channel();
+        let ready = tx.clone();
+        let job = async move {
+            ready.send(thread::current().id()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+        };
+        let task = if i == 0 {
+            submit.spawn_on(0, job)
+        } else {
+            submit.spawn_preferred(0, job)
+        }
+        .unwrap();
+        let id = rx.recv_timeout(LIMIT).unwrap();
+        jobs.push((release, task, id));
+    }
+    let ids: std::collections::HashSet<_> = jobs.iter().map(|j| j.2).collect();
+    assert_eq!(ids.len(), 4);
+    for (release, task, _) in jobs {
+        release.send(()).unwrap();
+        LocalExecutor::new().run_until(task).unwrap();
+    }
+}
