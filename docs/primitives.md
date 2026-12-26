@@ -1082,3 +1082,40 @@ repoll of a selected live target. FIFO order cannot force a holder to
 release or another task to publish a signal. The proofs still require
 a trace of correctly synchronized calls, unique ticket ownership, no
 counter exhaustion and eventual callback delivery.
+
+## Live listener progress
+
+The [listener temporal client](../crates/verus-async/temporal/listener.rs)
+tracks physical registration keys and one listener ticket. A fresh
+registration cannot overtake it. Other cancellations never add a
+predecessor. Actual minimum extraction and broadcast detach both reduce
+the rank while the target remains in the map. Replacing the waker
+preserves rank. Polling an absent ticket consumes the final observation
+step and installs the ready sentinel.
+
+Under weak fairness for notification while pending and repoll after
+detachment, a listener retained by its caller eventually reports Ready.
+The verifier checked 25 items including imports. Letting notification
+leave its selected key in place fails the rank proof. The claim requires
+a serviceable stream of notifications until selection, and assumes
+correct mutex serialization and actual callback delivery. It does not
+require the publisher to continue after the tracked ticket is detached.
+
+## Parker sleep and timeout progress
+
+The [temporal Parker client](../crates/verus-async/temporal/parker.rs)
+covers one active park. The consumer holds the sleeping mutex from its
+final WAITING check until atomic condition-variable enrollment. A wake
+that publishes during this interval cannot retire its notification
+obligation before enrollment. The model allows coalescing, spurious
+returns and timeout racing publication. The final swap returns success
+exactly when it consumes a signal. A later signal belongs to a new park.
+Allowing notification during the protected interval breaks inductiveness
+(14 verified items including imports before mutation).
+
+After publication or expiry, progress requires weak fairness for
+releasing the mutex into the wait, resumption by notification or timeout,
+and finishing a runnable check. The proof does not assume an unpark
+will happen or establish a real-time bound. The atomic cuts use SC
+permissions. The separate iRC11 lemma covers release-sequence visibility.
+The standard condvar, mutex behavior, clocks and scheduler remain trusted.
