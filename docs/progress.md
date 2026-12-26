@@ -50,3 +50,32 @@ Ran `bash scripts/check.sh extended` with IRC11_VERUS set to the separately buil
 The local iRC11 build used the pinned source archive with a local path override for the same getopts revision. See [memory assumptions](memory.md). None of the proof counts constitute an end-to-end verification claim.
 
 Replaced the task hash table with reusable owner slots. A signal's Arc identity protects against stale queue entries. A lease keeps its slot reserved through reentrant calls and returns it on unwind. Conditional notification checks the parked flag under the queue lock. Re-ran the stable tests after each change. The [measurements](performance.md) include the original, intermediate and final samples. Outstanding work is tracked in [follow-ups](follow-ups.md).
+
+## 2026-12-26 — Concrete transitions and scheduling
+
+The executable dispatch decision now drives insertion in Signal::apply. The
+same generic publish, take and close functions used by Rust are checked
+against abstract publication histories. The iRC11 experiment now derives the
+observed flag write and maximum data timestamp from initial conditions.
+See [memory](memory.md) and [temporal](temporal.md) for assumptions.
+
+Added [bounded metadata reuse](recycler.md), [optional stealing](stealing.md),
+direct admission of already boxed remote jobs, TCP service validation, UDP,
+Unix streams, cancellation broadcasts and async synchronization adapters.
+Review reproduced an abandoned join retaining the sender required for its own
+child to progress. Both detach and drop now unregister the observer before
+returning. Explicit abort preserves a joinable handle.
+
+| Check | Local evidence |
+| --- | --- |
+| Stable and Ohm | 49 tests each, no skips. Repeated executor, runtime, sync and I/O suites 30 times |
+| Concrete workload | 20 release runs of the counter example, 128 acknowledged loopback increments each |
+| Stock Verus | 75 verified items across eight files including generated items. Repeated checks in control scripts excluded |
+| Loom | Six slot and memory checks, eight park, cancellation and stealing checks |
+| Temporal and iRC11 | FIFO and strengthened visibility lemmas verified separately. Wake loss, empty-slot corruption and weakened visibility rejected at expected postconditions |
+| Performance | [Samples and scope](performance.md). Same-type warmed local allocations fell from 49,280 to 16,512 per 16,384 tasks |
+
+Reproduce with the extended and fast checks in the README. Explicitly set
+IRC11_VERUS to include the separate weak-memory toolchain. Scheduler locks,
+pool ownership contracts and the integration of the models remain trusted.
+See [follow-ups](follow-ups.md) for open work.

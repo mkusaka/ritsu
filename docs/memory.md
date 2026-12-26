@@ -75,3 +75,10 @@ atomic specifications. It does not construct permissions for Rust threads,
 establish the premises from runtime code, verify the compiler mapping to
 hardware, or justify replacing the mutex. A future optimization needs a
 refinement proof for ownership, abandonment and destruction as well.
+
+## Mutation check
+
+Run `bash scripts/slot-control.sh`. In a temporary copy the script removes
+the assignment that restores Empty after an unsuccessful take. It requires
+the unmodified proof to pass and the modified proof to fail at the take
+postcondition. The temporal CI suite runs this check alongside the wake control.

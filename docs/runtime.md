@@ -120,3 +120,16 @@ notification, owner-thread destruction, cancellation, group and shutdown
 tests. These are executable checks. The complete worker protocol, OS
 scheduling, destructor behavior and progress remain outside the current
 mechanized proofs. The baseline uses mutexes and per-job allocations.
+
+## Local storage and cleanup
+
+The [recycler](recycler.md) accepts consumed handles with exclusive signal
+and join ownership. Cached entries contain no user payloads. Remote jobs
+already carry a result channel. Worker admission pins their original job box
+without creating a second join handle. An observer that detaches or drops a
+local task relinquishes its registered waker immediately. This matters when
+the waker owns a resource needed by the pending child. Explicit abort leaves
+the handle joinable.
+
+See the [reservation model](stealing.md) and [bounded race checks](../crates/ritsu/loom/README.md)
+for the exact coverage of transfer and shutdown.
