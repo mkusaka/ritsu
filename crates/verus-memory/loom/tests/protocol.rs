@@ -85,3 +85,17 @@ fn concurrent_close_drops_payload_once() {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     });
 }
+
+#[test]
+fn racing_abandonment_never_produces_a_payload() {
+    loom::model(|| {
+        let (tx, rx) = oneshot::<u32>();
+        let sender = thread::spawn(move || drop(tx));
+        assert!(matches!(
+            rx.try_take(),
+            Err(TryTakeError::Empty | TryTakeError::Closed)
+        ));
+        sender.join().unwrap();
+        assert_eq!(rx.try_take(), Err(TryTakeError::Closed));
+    });
+}
