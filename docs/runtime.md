@@ -287,9 +287,10 @@ closure. A closed worker cancels the claimed runner and returns its
 destination credit without polling. The source is notified after credit return. A losing
 thief returns its temporary reservation. Full includes in-flight
 reservations. This backend makes no global FIFO promise across lanes.
-A worker checks local admission after each tick, including stale wake
-drainage. When capacity and local demand allow, it scans peers every 32
-busy ticks and before parking. Movable submission can notify the owner
+A worker continues scanning local admission while draining a backlog.
+After a miss, publication provides a hint. A full scan every 32 busy
+ticks and before parking ignores this hint. When capacity and local
+demand allow, the same turns scan peers. Movable submission can notify the owner
 and at most one waiting thief. A saturated worker remains eligible for
 owner notifications. Large pools still need measurements of scan costs.
 

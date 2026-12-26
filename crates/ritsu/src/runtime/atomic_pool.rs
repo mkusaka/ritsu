@@ -8,7 +8,7 @@ use crate::ticket_executor::TicketExecutor;
 use std::{
     future::Future,
     sync::{
-        atomic::{fence, AtomicU8, AtomicUsize, Ordering},
+        atomic::{fence, AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     thread::{self, Thread},
@@ -69,6 +69,7 @@ pub(super) struct Inbox {
     slots: Slots,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
+    published: AtomicBool,
     idle: Idle,
 }
 impl Inbox {
@@ -88,6 +89,7 @@ impl Inbox {
             },
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
             idle: Idle::default(),
         }
     }
@@ -161,6 +163,9 @@ where
         let position = lease.position;
         let (task, join) = Inline::atomic(future, lease);
         inbox.publish(position, task, movable)?;
+        // Only a scheduling hint. The owner always checks every lane
+        // on its final scan before park and every 32nd busy tick.
+        inbox.published.store(true, Ordering::Release);
         Idle::published();
         inbox.signal(false);
         if movable {
@@ -219,12 +224,24 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
     let mut victim = (id + 1) % pool.len();
     let mut armed = false;
     let mut turns = 0u8;
+    let mut draining = true;
     while !owner.0.closed() {
         if executor.available() > 0 {
-            let local = owner.0.pop(&mut lane);
+            let full_scan = scan_peers(armed, turns);
+            let hinted = !draining && owner.0.published.load(Ordering::Acquire);
+            let local = if scan_local(full_scan, draining, hinted) {
+                if hinted {
+                    owner.0.published.store(false, Ordering::Relaxed);
+                }
+                let job = owner.0.pop(&mut lane);
+                draining = job.is_some();
+                job
+            } else {
+                None
+            };
             // Avoid a complete peer scan on every hot task poll. An idle
             // worker always does a full scan, as does every 32nd busy tick.
-            let job = if local.is_none() && scan_peers(armed, turns) {
+            let job = if local.is_none() && full_scan {
                 steal(pool, id, &mut victim)
             } else {
                 local
@@ -322,5 +339,43 @@ mod tests {
         drop(discarded);
         assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 1);
         assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+    }
+
+    #[test]
+    fn a_missing_hint_under_continuous_ticks_cannot_hide_admission() {
+        use std::{future::poll_fn, sync::mpsc, task::Poll, time::Duration};
+        let rt = crate::Runtime::with_atomic_slots(1, 1024).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let ticks = count.clone();
+        let (started, wait) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let hot = rt
+            .spawn(poll_fn(move |cx| {
+                let tick = ticks.fetch_add(1, Ordering::Relaxed);
+                if tick == 2 {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                cx.waker().wake_by_ref();
+                Poll::<()>::Pending
+            }))
+            .unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (send, received) = mpsc::channel();
+        let next = rt
+            .spawn(async move { send.send(count.load(Ordering::Relaxed)).unwrap() })
+            .unwrap();
+        let pool = rt.spawner();
+        pool.atomic.as_ref().unwrap()[0]
+            .published
+            .store(false, Ordering::Relaxed);
+        release.send(()).unwrap();
+        // By tick 32 the next full scan admits the child. At most one
+        // older self-wake is ahead of the child in the ticket FIFO.
+        assert!(received.recv_timeout(Duration::from_secs(5)).unwrap() <= 33);
+        hot.abort();
+        let ex = LocalExecutor::new();
+        ex.run_until(next).unwrap();
+        assert_eq!(ex.run_until(hot), Err(Cancelled));
     }
 }

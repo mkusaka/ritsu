@@ -17,11 +17,13 @@ use verus_memory::tickets::{self, SendError};
 include!("ticket_gate.rs");
 include!("ticket_words.rs");
 include!("ticket_route.rs");
+include!("extent_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 ticket_route!(rust_items);
 owner_steps!(rust_items);
+extent_steps!(rust_items);
 const _: () = assert!(CAPACITY == 7);
 
 struct Signal {
@@ -112,6 +114,7 @@ pub struct TicketExecutor {
     slots: Box<[Slot]>,
     shards: Words,
     cursor: usize,
+    extent: usize,
     free: Vec<usize>,
     live: usize,
 }
@@ -134,6 +137,7 @@ impl TicketExecutor {
             slots: (0..capacity).map(|_| Slot::default()).collect(),
             shards,
             cursor: 0,
+            extent: 0,
             free: (0..capacity).rev().collect(),
             live: 0,
         }
@@ -205,6 +209,8 @@ impl TicketExecutor {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
         // A stale waker or abort handle forbids reusing its allocation.
+        let (shard, slot) = locate(id);
+        self.extent = extend(self.extent, shard);
         let signal = self.slots[id]
             .spare
             .take()
@@ -215,7 +221,6 @@ impl TicketExecutor {
                 Some(previous)
             })
             .unwrap_or_else(|| {
-                let (shard, slot) = locate(id);
                 let (block, offset) = self.shards.route(shard);
                 Arc::new(Signal {
                     slot,
@@ -236,7 +241,14 @@ impl TicketExecutor {
     }
 
     fn next_ticket(&mut self) -> Option<usize> {
-        let count = self.shards.count;
+        // A live count of zero is insufficient here. Even the very last
+        // task can leave a delayed wake with a quarantined physical slot.
+        let count = scan_extent(self.extent, self.available(), self.capacity());
+        if count == 0 {
+            self.extent = 0;
+            self.cursor = 0;
+            return None;
+        }
         for _ in 0..count {
             let shard = self.cursor;
             self.cursor = advance(shard, count);

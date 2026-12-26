@@ -134,3 +134,38 @@ host differed substantially. In [12 alternating pairs](../perf/ticket-word-pairs
 pinned to CPU 3, excluding round zero and taking the median of process
 medians, reuse took 58.22 ns before and 58.07 ns after. These measurements
 support an allocation reduction. They do not demonstrate a speedup.
+
+## Sparse scheduling
+
+The owner tracks the highest installed shard since its last completely
+free scan. It never shrinks that bound in the presence of live jobs or
+an outstanding stale ticket. A growing scan range keeps the cursor in
+bounds. The [routing proof](../crates/ritsu/proofs/ticket_route.rs) uses
+the full reservation as a fixed upper bound on distance to the target
+even if the active range expands between ticks. Previously high occupancy
+can still force long scans until every slot becomes available.
+
+Atomic workers also avoid a full local admission scan after an empty
+pass, until they see a publication hint or a mandatory scan. They keep
+draining the inbox while a scan succeeds. A stale hint cannot skip the
+final pre-park check or the next periodic scan. The [idle proof](../crates/ritsu/proofs/idle.rs)
+bounds the delay by 31 intervening busy ticks when there is physical
+room. The forced-miss test suppresses the hint behind a self-waking
+task and observes the newly admitted child.
+
+The release sparse_ticks benchmark keeps one self-waker active for
+16,384 polls with the remaining reserved slots unused. Median ns per
+poll over [eight alternating process pairs](../perf/sparse-pairs.csv),
+CPU 3, each with eight warm rounds, follow. [Initial](../perf/sparse-before.csv)
+and [updated](../perf/sparse-ticks.csv) raw samples are separate runs.
+
+| Capacity | Local before | Local after | Atomic slots before | Atomic slots after |
+| ---: | ---: | ---: | ---: | ---: |
+| 7 | 26.1 | 27.8 | 54.5 | 56.0 |
+| 64 | 41.5 | 28.3 | 75.7 | 57.6 |
+| 1,024 | 352.8 | 25.9 | 746.8 | 62.9 |
+| 4,096 | 1,310.3 | 26.9 | 2,769.6 | 92.4 |
+
+The small reservation pays for additional state checks. These samples
+measure sparse self-wake costs and exclude worker setup, concurrent
+submissions and tail latency.

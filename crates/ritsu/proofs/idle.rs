@@ -9,6 +9,7 @@ macro_rules! checked_idle {
      fn interested($s:ident:u8,$t:ident:bool)->bool $wake:block
      fn refresh_capacity($o:ident:bool,$n:ident:bool)->bool $retry:block
      fn scan_peers($r:ident:bool,$i:ident:u8)->bool $scan:block
+     fn scan_local($full:ident:bool,$draining:ident:bool,$hint:ident:bool)->bool $local:block
      fn next_turn($j:ident:u8)->u8 $next:block) => {
         verus! {
             $a $b $c
@@ -24,6 +25,9 @@ macro_rules! checked_idle {
             fn scan_peers($r:bool,$i:u8)->(out:bool)
                 ensures out==($r || $i==0),
             $scan
+            fn scan_local($full:bool,$draining:bool,$hint:bool)->(out:bool)
+                ensures out==($full || $draining || $hint),
+            $local
             fn next_turn($j:u8)->(out:u8)
                 requires $j<32,
                 ensures out<32, out==(if $j==31 {0int} else {$j+1}),
@@ -128,5 +132,26 @@ pub fn compete(marker:&PAtomicU8,Tracked(perm):Tracked<&mut PermissionU8>,other:
         marker.compare_exchange(Tracked(perm),AVAILABLE,ACTIVE).is_ok()
     } else {false};
     (chosen,competing)
+}
+}
+
+verus! {
+// The producer hint can be stale or lost without delaying admission
+// indefinitely. The final scan and every periodic scan ignore the hint.
+fn until_local(initial:u8,armed:bool,draining:bool,hinted:bool)->(out:u8)
+    requires initial<32,
+    ensures out<=31,(armed||draining||hinted) ==> out==0,
+{
+    let mut turns=initial;
+    let mut ticks=0u8;
+    while !scan_local(scan_peers(armed,turns),draining,hinted)
+        invariant turns<32, ticks<=31, (armed||draining||hinted) ==> ticks==0,
+            turns>0 ==> ticks<turns,
+        decreases if turns==0 {0int} else {32-turns},
+    {
+        turns=next_turn(turns);
+        ticks+=1;
+    }
+    ticks
 }
 }

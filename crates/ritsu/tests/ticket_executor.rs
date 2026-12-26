@@ -360,3 +360,29 @@ fn every_byte_in_nine_full_shards_gets_service_then_drains_debt() {
     assert!(!ex.try_tick());
     assert!(polls.iter().all(|n| n.get() == 2));
 }
+
+#[test]
+fn sparse_growth_and_idle_reset_retain_the_highest_quarantined_ticket() {
+    let mut ex = TicketExecutor::with_capacity(512);
+    for _ in 0..2 {
+        let mut handles = Vec::new();
+        for _ in 0..56 {
+            handles.push(ex.try_spawn(pending()).ok().unwrap());
+            assert!(ex.try_tick());
+        }
+        assert!(ex
+            .try_spawn(poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                Poll::Ready(())
+            }))
+            .is_ok());
+        assert!(ex.try_tick());
+        assert_eq!(ex.available(), 512 - 57);
+        for h in handles {
+            h.abort();
+        }
+        ex.run();
+        assert_eq!(ex.available(), 512);
+        assert!(!ex.try_tick());
+    }
+}

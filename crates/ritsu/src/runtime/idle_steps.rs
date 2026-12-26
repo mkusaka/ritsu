@@ -16,6 +16,9 @@ macro_rules! idle_steps {
             fn scan_peers(armed: bool, turns: u8) -> bool {
                 armed || turns == 0
             }
+            fn scan_local(full:bool,draining:bool,hinted:bool)->bool {
+                full || draining || hinted
+            }
             fn next_turn(turns: u8) -> u8 {
                 (turns + 1) % 32
             }

@@ -109,3 +109,61 @@ pub fn reach(mut cursor:usize,target:usize,count:usize)->(out:(usize,usize))
     (advance(cursor,count),visits+1)
 }
 }
+
+include!("../src/extent_steps.rs");
+macro_rules! checked_extent {
+    (fn extend($n:ident:usize,$s:ident:usize)->usize $inc:block
+     fn scan_extent($h:ident:usize,$f:ident:usize,$c:ident:usize)->usize $scan:block) => {
+        verus! {
+            fn extend($n:usize,$s:usize)->(out:usize)
+                requires $s<usize::MAX,
+                ensures out>=$n,out>$s,out==$n || out==$s+1,
+            $inc
+            fn scan_extent($h:usize,$f:usize,$c:usize)->(out:usize)
+                ensures out==if $f==$c {0usize} else {$h},
+            $scan
+        }
+    }
+}
+extent_steps!(checked_extent);
+verus! {
+// Include every occupied slot, including a job whose last wake still
+// owes publication. A slot outside the bound must be completely free.
+spec fn covers(occupied:Set<usize>,extent:usize)->bool {
+    forall |id:usize| #[trigger] occupied.contains(id) ==> id<extent as int*7
+}
+fn install_extent(extent:usize,id:usize,count:usize,Ghost(before):Ghost<Set<usize>>)->(out:usize)
+    requires covers(before,extent),extent<=count,id<count as int*7,
+    ensures covers(before.insert(id),out),out>=extent,out<=count,
+{
+    let (shard,_)=locate(id);
+    let next=extend(extent,shard);
+    assert forall |slot:usize| #[trigger] before.insert(id).contains(slot) implies
+        slot<next as int*7 by {
+        if slot!=id { assert(before.contains(slot)); }
+    }
+    next
+}
+fn scan_bound(extent:usize,free:usize,capacity:usize,Ghost(live):Ghost<Set<usize>>,
+    Ghost(stale):Ghost<Set<usize>>)->(out:usize)
+    requires covers(live.union(stale),extent),free+live.len()+stale.len()==capacity,
+    ensures covers(live.union(stale),out),stale.len()>0 ==> out==extent,
+        out==0 ==> live.is_empty() && stale.is_empty(),
+{
+    if extent==0 {
+        assert(live.union(stale) =~= Set::<usize>::empty());
+        assert(live =~= Set::<usize>::empty());
+        assert(stale =~= Set::<usize>::empty());
+    }
+    scan_extent(extent,free,capacity)
+}
+// Growth may change the wrap point on every tick. Use the allocated
+// capacity as a fixed upper bound on distance to the selected shard.
+fn visit_with_growth(cursor:usize,target:usize,extent:usize,count:usize)->(out:usize)
+    requires cursor<extent,target<extent,extent<=count,cursor!=target,
+    ensures out<extent,distance(out as int,target as int,count as int)
+        <distance(cursor as int,target as int,count as int),
+{
+    advance(cursor,extent)
+}
+}
