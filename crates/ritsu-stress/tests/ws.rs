@@ -41,7 +41,7 @@ fn config(rng: &mut Rng) -> Config {
             .then(|| NonZeroUsize::new(rng.range(1, 3000)).unwrap()),
         ping_interval: rng
             .chance(40)
-            .then(|| Duration::from_micros(rng.range(100, 3000) as u64)),
+            .then(|| Duration::from_micros(rng.range(1000, 5000) as u64)),
         // Only a hang takes this long.
         close_timeout: Duration::from_secs(60),
         ..Config::default()

@@ -280,11 +280,8 @@ async fn talk<C: Connect>(mut rng: Rng, session: Arc<Session<C>>, ids: std::ops:
         let count = lock(&session.log).get(&id).copied().unwrap_or(0);
         let repeats = if method.is_idempotent() { 2 } else { 1 };
         assert!(count <= repeats, "request {id} was handled {count} times");
-        // The server announces the end of the connection in most cases.
-        let mut closes = matches!(style, Style::Close | Style::Fail);
         let result = match result {
             Ok(mut response) => {
-                closes |= response.head().headers.has_token("connection", "close");
                 let status = response.head().status;
                 if style == Style::Fail {
                     assert_eq!(status, Status::INTERNAL_SERVER_ERROR);
@@ -323,13 +320,6 @@ async fn talk<C: Connect>(mut rng: Rng, session: Arc<Session<C>>, ids: std::ops:
             // The server may close before it has read a long body.
             let unread = style == Style::Early || style == Style::Fail;
             let excused = unread && len > 0 || session.stops;
-            // See `closing_response_over_tls_is_complete`.
-            let ended = match &error {
-                Error::UnexpectedEof => true,
-                Error::Io(error) => error.kind() == io::ErrorKind::UnexpectedEof,
-                _ => false,
-            };
-            let excused = excused || ended && closes && session.base.starts_with("https");
             assert!(
                 excused,
                 "request {id} ({method:?} {name}, {len} bytes) failed: {error}"
@@ -583,9 +573,8 @@ fn pipelined_requests() {
 }
 
 /// A response that ends its connection must reach a slow client completely.
-/// The TLS stream still holds the last records when the server drops it.
+/// The server once dropped the TLS stream with 64 KiB of it.
 #[test]
-#[ignore = "bug: ritsu-http drops a TLS stream without flushing it"]
 fn closing_response_over_tls_is_complete() {
     const SIZE: usize = 8 << 20;
     let runtime = ritsu::Runtime::new(1, 8).unwrap();

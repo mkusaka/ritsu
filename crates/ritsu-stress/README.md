@@ -24,6 +24,7 @@ the seed and a command that replays it.
 | `RITSU_STRESS_STEPS` | Steps of a model case, to replay a shortened one | set by the test |
 | `RITSU_STRESS_HANG_SECS` | Time limit of one case. A hang ends the process with an error | 120 |
 | `RITSU_STRESS_IO` | `worker` lets every runtime and local executor wait for its own sockets, see [driver](../../docs/driver.md) | thread |
+| `RITSU_STRESS_TCP` | TCP connections that one test process may open. Zero disables TCP | 200 |
 | `RITSU_STRESS_SHOW_INJECTED` | Also print the panics that tests cause on purpose | |
 
 ```sh
@@ -37,6 +38,17 @@ A seed fixes every choice of a test. For tests ending in `_model` this
 reproduces the run exactly. After a failure they also search for the smallest
 number of steps that still fails. Tests with threads, timers or sockets depend
 on the schedule as well, so repeat their seeds. They may still not fail again.
+
+## TCP connections
+
+A closed TCP connection blocks a local port for some time, and every program on
+the machine shares about 16,000 of them on macOS. The suites therefore use Unix
+sockets for almost every case. Each test process opens at most 200 TCP
+connections and at most 100 per minute, also in long runs. A test that needs TCP
+stops when that is used up. New tests must ask `socket::allow_tcp` first.
+
+If no port is free, the report says `ENVIRONMENT PROBLEM`. That is not a bug of
+ritsu. Wait a minute and repeat the test.
 
 ## Suites
 

@@ -872,19 +872,32 @@ struct Rate {
     period: u64,
     tokens: u32,
     since: u64,
-    /// Waiters in the order of their first pending poll.
-    queue: Vec<(usize, u32)>,
+    /// Waiters and their arrival, in the order of their first pending poll.
+    queue: Vec<(usize, u32, u64)>,
     next: usize,
 }
 impl Rate {
-    fn refill(&mut self) {
-        let gained = (self.clock.now() - self.since) / self.period;
+    /// Take tokens for a request that arrived at `arrival`, or return when
+    /// they are there. The bucket overflows only until the arrival. A waiter
+    /// that is served late does not cost the others any tokens.
+    fn take(&mut self, count: u32, arrival: u64) -> Result<(), u64> {
+        let gained = arrival.saturating_sub(self.since) / self.period;
         if gained >= u64::from(self.capacity - self.tokens) {
-            (self.tokens, self.since) = (self.capacity, self.clock.now());
+            (self.tokens, self.since) = (self.capacity, self.since.max(arrival));
         } else {
             self.tokens += gained as u32;
             self.since += gained * self.period;
         }
+        if count <= self.tokens {
+            self.tokens -= count;
+            return Ok(());
+        }
+        let due = self.since + u64::from(count - self.tokens) * self.period;
+        if self.clock.now() < due {
+            return Err(due);
+        }
+        (self.tokens, self.since) = (0, due);
+        Ok(())
     }
 }
 impl World<'static> for Rate {
@@ -903,17 +916,14 @@ impl World<'static> for Rate {
             4 | 5 => {
                 let result = self.limiter.try_acquire(count);
                 note(|| format!("try {count}: {result:?}"));
-                self.refill();
+                let now = self.clock.now();
                 let expected = if count > self.capacity {
                     Err(Limited::ExceedsCapacity)
                 } else if !self.queue.is_empty() {
                     Err(Limited::Queued)
-                } else if count <= self.tokens {
-                    self.tokens -= count;
-                    Ok(())
                 } else {
-                    let due = self.since + u64::from(count - self.tokens) * self.period;
-                    Err(Limited::RetryAfter(nanos(due - self.clock.now())))
+                    self.take(count, now)
+                        .map_err(|due| Limited::RetryAfter(nanos(due - now)))
                 };
                 assert_eq!(result, expected);
             }
@@ -929,31 +939,27 @@ impl World<'static> for Rate {
         if !granted {
             return;
         }
-        if let Some(index) = self.queue.iter().position(|&(other, _)| other == id) {
+        let mut arrival = self.clock.now();
+        if let Some(index) = self.queue.iter().position(|waiter| waiter.0 == id) {
             assert_eq!(index, 0, "{id} overtook the queue");
-            self.queue.remove(0);
+            arrival = self.queue.remove(0).2;
         } else {
             assert!(self.queue.is_empty(), "{id} overtook the queue");
         }
-        self.refill();
-        assert!(count <= self.tokens, "too fast");
-        self.tokens -= count;
+        assert_eq!(self.take(count, arrival), Ok(()), "too fast");
     }
     fn pending(&mut self, &(id, count): &Self::Tag) {
-        if !self.queue.iter().any(|&(other, _)| other == id) {
-            self.queue.push((id, count));
+        if !self.queue.iter().any(|waiter| waiter.0 == id) {
+            self.queue.push((id, count, self.clock.now()));
         }
     }
     fn cancelled(&mut self, (id, _): Self::Tag, _: bool, _: bool) {
-        self.queue.retain(|&(other, _)| other != id);
+        self.queue.retain(|waiter| waiter.0 != id);
     }
     fn idle(&mut self, _: &Probes<'static, Self::Tag, bool>) {
-        self.refill();
-        if let Some(&(id, count)) = self.queue.first() {
-            assert!(
-                count > self.tokens,
-                "{id} sleeps although its tokens are there"
-            );
+        if let Some(&(id, count, arrival)) = self.queue.first() {
+            let result = self.take(count, arrival);
+            assert!(result.is_err(), "{id} sleeps although its tokens are there");
         }
     }
 }
