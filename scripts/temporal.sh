@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run independent protocol controls and the pinned verus-tla experiment.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+verus=${VERUS:-.tools/verus-x86-linux/verus}
+root=crates/verus-async
+mkdir -p .tools
+tmp=$(mktemp -d .tools/temporal.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+
+# Run the same theorem against the original and a mutation. A parser error
+# or an unrelated toolchain failure must never count as a rejected mutation.
+"$verus" "$root/proofs/lifecycle.rs"
+mkdir -p "$tmp/src" "$tmp/proofs"
+cp "$root/proofs/lifecycle.rs" "$tmp/proofs/"
+sed '/(State::Running, Event::Wake)/s/(State::Notified, Effect::None)/(State::Running, Effect::None)/' \
+    "$root/src/machine.rs" > "$tmp/src/machine.rs"
+if "$verus" "$tmp/proofs/lifecycle.rs" > "$tmp/mutant.log" 2>&1; then
+    echo 'Wake-dropping mutant was accepted' >&2
+    exit 1
+fi
+if ! grep -q 'postcondition not satisfied' "$tmp/mutant.log" ||
+   ! grep -q 'wake_during_poll' "$tmp/mutant.log"; then
+    cat "$tmp/mutant.log" >&2
+    exit 1
+fi
+echo 'Negative control passed: dropping an in-poll wake violates wake_during_poll.'
+if [[ ${1:-} == --negative-only ]]; then exit 0; fi
+
+revision=ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8
+digest=4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864
+archive=".tools/verus-tla-$revision.tar.gz"
+if ! echo "$digest  $archive" | sha256sum --check --status 2>/dev/null; then
+    curl --retry 3 -fsSL "https://codeload.github.com/anvil-verifier/verus-tla/tar.gz/$revision" \
+        -o "$tmp/archive.tgz"
+    echo "$digest  $tmp/archive.tgz" | sha256sum --check
+    mv "$tmp/archive.tgz" "$archive"
+fi
+mkdir -p "$tmp/upstream"
+tar -xzf "$archive" --strip-components=1 -C "$tmp/upstream"
+"$verus" --crate-type=lib --crate-name verus_temporal_logic \
+    --export "$tmp/tla.vir" --compile --out-dir "$tmp" "$tmp/upstream/src/lib.rs"
+"$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
+    --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/fifo.rs"
