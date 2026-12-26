@@ -301,7 +301,8 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
         let job = job.or_else(|| pool.as_ref()?.steal(id));
         let rescan = pool.is_some() && job.is_some();
         if let Some(entry) = job {
-            executor.spawn_local(entry.job).detach();
+            let future: Pin<Box<dyn Job>> = Box::into_pin(entry.job);
+            executor.admit(future);
         }
         // One admission per root poll leaves one tick for runnable local jobs.
         if more || rescan {

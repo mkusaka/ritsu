@@ -252,6 +252,15 @@ struct Registry {
     free: Vec<usize>,
 }
 
+impl Registry {
+    fn reserve(&mut self) -> usize {
+        self.free.pop().unwrap_or_else(|| {
+            self.slots.push(None);
+            self.slots.len() - 1
+        })
+    }
+}
+
 // Keep the slot reserved across a reentrant spawn or tick. Return it on unwind.
 struct Lease<'a> {
     registry: &'a RefCell<Registry>,
@@ -284,10 +293,7 @@ impl LocalExecutor {
     /// Queue a future without polling it. Each task has a unique signal even when storage is reused.
     pub fn spawn_local<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
         let mut registry = self.jobs.borrow_mut();
-        let id = registry.free.pop().unwrap_or_else(|| {
-            registry.slots.push(None);
-            registry.slots.len() - 1
-        });
+        let id = registry.reserve();
         let parts = self.recycler.acquire(id, &self.queue);
         let signal = &parts.signal;
         let sender = Sender(parts.join.clone());
@@ -305,6 +311,24 @@ impl LocalExecutor {
             parts: Some(parts),
             recycler: self.recycler.clone(),
         }
+    }
+
+    // Worker submissions already own cancellation and result channels. Keep
+    // their original allocation and avoid creating a second local join handle.
+    pub(crate) fn admit(&self, future: Pin<Box<dyn Future<Output = ()>>>) {
+        let mut registry = self.jobs.borrow_mut();
+        let id = registry.reserve();
+        let signal = Arc::new(Signal {
+            id,
+            state: Mutex::new(State::Queued),
+            queue: Arc::downgrade(&self.queue),
+        });
+        registry.slots[id] = Some(Job {
+            signal: signal.clone(),
+            future,
+        });
+        drop(registry);
+        self.queue.enqueue(signal);
     }
 
     /// Process one queued task or cancellation. Return false when idle.
