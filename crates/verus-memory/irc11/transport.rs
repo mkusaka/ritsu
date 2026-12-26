@@ -87,3 +87,35 @@ proof fn reuse<T>(
     reused_cell(old,put,take,mask,release,reserve,fifo,publish,claim,empty,initialized);
 }
 }
+
+verus! {
+// Mask modification order contains reservation CAS successes and ORs.
+// Once the seal OR is present no successful CAS can consume a credit,
+// even if its speculative Relaxed load observed an earlier open byte.
+spec fn mask_write(c:Rmw<u8>)->bool {
+    (c.order==reserve_order() && c.previous<128)
+    || (c.order==recycle_order() && exists |bits:u8|c.next==c.previous|bits)
+}
+proof fn sealed(mask:Seq<Rmw<u8>>,seal:int,j:int)
+    requires chain(mask,seal,j),
+        mask[seal].next==mask[seal].previous | 128u8,
+        mask[seal].order==recycle_order(),
+        forall|k:int|seal<k<=j ==> mask_write(#[trigger] mask[k]),
+    ensures mask[j].next>=128,mask[j].order==recycle_order(),
+    decreases j-seal,
+{
+    reveal(linked);
+    let current=mask[j];
+    let old=current.previous;
+    let new=current.next;
+    if j==seal {
+        assert(new>=128u8) by(bit_vector) requires new==old|128u8;
+    } else {
+        sealed(mask,seal,j-1);
+        link(mask[j-1],current);
+        assert(old>=128);
+        let bits=choose|bits:u8|new==old|bits;
+        assert(new>=128u8) by(bit_vector) requires new==old|bits,old>=128u8;
+    }
+}
+}

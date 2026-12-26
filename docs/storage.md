@@ -745,3 +745,32 @@ duration of the call. Moving deallocation before the callback must fail
 the linear ownership check. The witness assumes a nonzero header layout
 and normal return from the callback. It does not model unwinding in
 Rust's Box drop glue or independently prove allocator correctness.
+
+### Sealing capacity during shutdown
+
+BoxQueue and InlineQueue now stop new reservations when close returns.
+Previously, a producer arriving after closure could reserve a free slot,
+stage a payload and roll it back. A continuous stream of rejected
+producers could therefore add shutdown work indefinitely.
+
+Each closer first closes the ticket word, then sets bit seven of the
+reservation mask with a release OR, even if another caller already
+closed the word. Existing holders still return their low bits. A stale
+open mask cannot win CAS against a sealed byte. `is_closed` observes
+ticket closure and can become true before the seal completes.
+
+[The SC projection](../crates/verus-memory/proofs/transport_close.rs)
+checks that stripping the seal recovers the original partition,
+including during low-bit returns. The [iRC11 induction](../crates/verus-memory/irc11/transport.rs)
+excludes later successful reservations from the modification order.
+This establishes the last-reservation boundary once close returns.
+Drain still needs eventual service of outstanding holders and queued items.
+
+[The inline shutdown proof](../crates/verus-memory/proofs/inline_progress.rs)
+uses the [same rank](../crates/verus-memory/proofs/support/slot_progress.rs)
+as the boxed transport. Given a sealed mask and closed ticket word,
+the history must preserve the occupancy invariant, permit stuttering
+and eventually service each outstanding slot. Then the mask eventually
+stays at 255, all seven cells stay empty, the ticket sequence is empty
+and all slot rights have returned to the pool. Fair dispatch is still
+a premise. A stalled holder can prevent shutdown.

@@ -3,6 +3,9 @@ use loom::{sync, thread};
 use sync::Arc;
 mod queue {
     include!("../../src/box_queue.rs");
+    pub fn mask<T>(queue: &BoxQueue<T>) -> u8 {
+        queue.0.free.load(Ordering::Acquire)
+    }
 }
 use queue::BoxQueue;
 
@@ -139,5 +142,25 @@ fn priority_and_newest_claim_opposite_ends_without_moving_pins() {
         assert_eq!(q.try_pop(), Some(Box::new(0)));
         assert_eq!(q.try_pop(), Some(Box::new(2)));
         assert!(q.is_empty());
+    });
+}
+
+#[test]
+fn seal_excludes_new_reservations_and_accepts_all_credit_returns() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push(Box::new(1)).unwrap();
+        let peer = q.clone();
+        let worker = thread::spawn(move || peer.try_push(Box::new(2)));
+        assert!(q.close());
+        assert!(queue::mask(&q) >= 128);
+        assert_eq!(q.try_push(Box::new(3)), Err(Box::new(3)));
+        assert_eq!(q.try_pop(), Some(Box::new(1)));
+        if worker.join().unwrap().is_ok() {
+            assert_eq!(q.try_pop(), Some(Box::new(2)));
+        }
+        assert_eq!(queue::mask(&q), 255);
+        assert!(!q.close());
+        assert_eq!(queue::mask(&q), 255);
     });
 }

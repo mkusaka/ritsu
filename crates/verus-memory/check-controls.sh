@@ -121,7 +121,7 @@ echo 'Negative control passed: a staged slot requires its owned pointer.'
 
 # A dispatch that never serves its live slot is insufficient for drain.
 cp crates/verus-memory/proofs/index_overlap.rs "$tmp/proofs/"
-sed -i 's/Some(k) => k<7 .*/Some(k) => k<7,/' "$tmp/proofs/index_progress.rs"
+sed -i 's/Some(k) => k<7 .*/Some(k) => k<7,/' "$tmp/proofs/support/slot_progress.rs"
 if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function finish >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'at(r,j+1)<at(r,i)' "$tmp/log"; then
@@ -392,7 +392,7 @@ fi
 echo 'Negative control passed: a priority probe must choose the oldest movable ticket.'
 
 # Rollback must return both the inline payload and the mask credit.
-"$verus" crates/verus-memory/proofs/inline_overlap.rs
+"$verus" crates/verus-memory/proofs/inline_progress.rs
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 sed -i '/release_slot(.*Ghost(b),Ghost(returned));/d' "$tmp/proofs/inline_queue.rs"
 if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
@@ -414,3 +414,14 @@ if "$verus" "$tmp/proofs/strong_raw.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: finalization must precede deallocation.'
+
+# Ticket closure alone permits endless new reservations and rollbacks.
+"$verus" crates/verus-memory/proofs/transport_close.rs
+sed -i 's/128u8/0u8/' "$tmp/src/transport_close.rs"
+if "$verus" "$tmp/proofs/transport_close.rs" --verify-root --verify-function close_both >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'final(bits).value()>=128' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: close must stop new reservations.'

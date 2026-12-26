@@ -36,7 +36,7 @@ macro_rules! transport_api {
             }
             /// Stop publishing and stealing. Remaining items may be drained by try_pop.
             pub fn close(&self) -> bool {
-                self.0.fifo.close()
+                self.0.close()
             }
             pub fn is_closed(&self) -> bool {
                 self.0.fifo.is_closed()

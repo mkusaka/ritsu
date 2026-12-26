@@ -1,6 +1,7 @@
 use super::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::{marker::PhantomData, ptr};
 include!("queue_orders.rs");
+include!("transport_close.rs");
 ticket_orderings!(rust_ticket_orderings);
 macro_rules! rust_box_orderings {
     ($swap:ident, $load:ident, $claim:ident, $return_id:ident) => {
@@ -206,6 +207,9 @@ impl<C: Transfer> Transport<C> {
             fifo: IndexQueue::new(),
             cells: std::array::from_fn(|_| C::default()),
         }
+    }
+    pub(super) fn close(&self) -> bool {
+        close_transport!(self.fifo.close(), bit, self.free.fetch_or(bit, RECLAIM))
     }
     fn reserve(&self) -> Option<usize> {
         let mut bits = self.free.load(MASK_READ);
