@@ -1,10 +1,10 @@
 #![cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
 use loom::{sync, thread};
 use sync::Arc;
-mod slot {
+#[allow(dead_code)]
+mod atomic_slot {
     include!("support/slot.rs");
 }
-use slot::AtomicSlot;
 #[allow(dead_code)]
 mod box_queue {
     include!("../../src/box_queue.rs");

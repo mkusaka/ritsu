@@ -2232,3 +2232,34 @@ positive retry budget bounds continuations independently of service.
 Exhaustion can leave only a private reservation or extraction with
 the exact value and corresponding access rights. A control that stops
 debiting the retry budget fails the termination check.
+
+### B175. Private leased swaps
+
+InlineQueue now stores private LeasedSlot cells. The public AtomicSlot
+API still uses compare-exchange. Both expand the same cell replacement
+and Release publication. A leased transfer swaps to BUSY with Acquire.
+A mismatched occupancy restores the previous tag before returning the
+input. An observed BUSY belongs to another caller and is never released
+by the loser. No assertion runs with an outstanding claim.
+
+[The SC proof](../crates/verus-memory/proofs/leased_slot.rs) checks
+exclusive access and restoration even with competing claims. The
+[iRC11 client](../crates/verus-memory/irc11/inline_lease.rs) uses the
+actual swap result, prior tag view and slot permission to prove that
+a legitimate lease cannot hit the mismatch branch. This avoids using
+the pinned weak compare-exchange failure specification for private
+transfers. The raw replacement has one source site and two expansions.
+Loom checks queue races and lease handoff, including a rejected duplicate
+write. Miri exercises non-Copy restoration and reuse. An earlier
+prototype exposed the private operation directly on the public slot.
+Loom observed a stale BUSY when these two APIs raced on the same cell.
+The private wrapper prevents that combination by construction.
+
+Four alternating release runs on a shared host used the existing
+`slot_roundtrip` and `queue --inline` workloads. Median nanoseconds
+per transfer for CAS, swap and the concurrent-queue control in the swap
+runs were 672/510/334 with one producer-consumer pair, 2840/3017/4726
+with two and 2846/2298/1699 with four (32 samples each). Same-owner
+round trips were 15.0/15.5 ns (48 samples). Control times varied
+substantially across builds. These results do not establish a speedup
+or justify switching the default scheduler.

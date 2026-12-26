@@ -1,17 +1,20 @@
 use super::{
+    atomic_slot::LeasedSlot,
     box_queue::{Transfer, Transport},
-    AtomicSlot,
 };
 
-impl<T> Transfer for AtomicSlot<T> {
+impl<T> Transfer for LeasedSlot<T> {
     type Value = T;
     fn place(&self, value: T) {
         // Only a successful reservation reaches this slot. Retirement
         // consumes the old payload before returning its reservation.
-        assert!(self.try_push(value).is_ok(), "occupied reservation");
+        assert!(
+            matches!(self.exchange(Some(value)), Ok(None)),
+            "occupied reservation"
+        );
     }
     fn remove(&self) -> Option<T> {
-        self.try_pop()
+        self.exchange(None).ok().flatten()
     }
 }
 
@@ -26,6 +29,6 @@ impl<T> Transfer for AtomicSlot<T> {
 /// queue.try_push(std::rc::Rc::new(7)).unwrap();
 /// std::thread::spawn(move || queue.try_pop().is_some());
 /// ```
-pub struct InlineQueue<T>(Transport<AtomicSlot<T>>);
+pub struct InlineQueue<T>(Transport<LeasedSlot<T>>);
 include!("transport_api.rs");
 transport_api!(InlineQueue, T);

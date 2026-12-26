@@ -1,6 +1,6 @@
 // Combine an actual tag CAS and PCell replacement with the slot lease.
 // Only the selected slot can advance, with other seats unchanged.
-include!("inline_board.rs");
+include!("inline_lease.rs");
 verus! {
 spec fn source_phase(push:bool)->Phase {if push {Phase::Reserved} else {Phase::Claimed}}
 spec fn target_phase(push:bool)->Phase {if push {Phase::Initialized} else {Phase::Returned}}
@@ -25,7 +25,7 @@ fn transfer<T>(q:&Vec<Slot<T>>,id:u8,next:Option<T>,Tracked(t):Tracked<&mut Tabl
     Tracked(token):Tracked<&mut Lease>,Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<Option<T>,Option<T>>)
     requires complete(q@,old(t)),held(&old(t).ledger,old(token),id,source_phase(next.is_some())),
         old(vs)@.contains(old(t).seats[id].view),
-    ensures complete(q@,final(t)),unchanged(old(t),final(t),id),
+    ensures out.is_ok(),complete(q@,final(t)),unchanged(old(t),final(t),id),
         final(vs)@.contains(old(vs)@),
         match out {
             Ok(x)=> {
@@ -43,7 +43,7 @@ fn transfer<T>(q:&Vec<Slot<T>>,id:u8,next:Option<T>,Tracked(t):Tracked<&mut Tabl
     proof {token.agree(&t.ledger.auth);}
     assert(matches(q@,t,id));
     let tracked mut right=t.seats.tracked_remove(id);
-    let reply=q[id as usize].execute(next,Tracked(&mut right),Tracked(vs));
+    let reply=q[id as usize].execute_held(next,Tracked(&mut right),Tracked(vs));
     proof {
         t.seats.tracked_insert(id,right);
         assert(t.seats =~= old(t).seats.insert(id,right));

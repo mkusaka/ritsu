@@ -75,3 +75,36 @@ fn full_hands_off_initialization_and_empty_hands_off_reuse() {
         producer.join().unwrap();
     });
 }
+
+#[test]
+#[cfg(target_has_atomic = "64")]
+fn private_transfer_hands_off_via_exclusive_lease() {
+    use sync::atomic::{AtomicBool, Ordering};
+    loom::model(|| {
+        let cell = Arc::new(slot::LeasedSlot::default());
+        let lease = Arc::new(AtomicBool::new(false));
+        let peer = cell.clone();
+        let guard = lease.clone();
+        let sender = thread::spawn(move || {
+            if !guard.swap(true, Ordering::Acquire) {
+                let result = peer.exchange(Some(1));
+                guard.store(false, Ordering::Release);
+                result.unwrap_or_else(|x| x)
+            } else {
+                Some(1)
+            }
+        });
+        let local = if !lease.swap(true, Ordering::Acquire) {
+            let result = cell.exchange(Some(2));
+            lease.store(false, Ordering::Release);
+            result.unwrap_or_else(|x| x)
+        } else {
+            Some(2)
+        };
+        let remote = sender.join().unwrap();
+        let winner = cell.exchange(None).unwrap().unwrap();
+        assert_eq!(local.or(remote), Some(3 - winner));
+        assert!(local.is_none() || remote.is_none());
+        assert_eq!(cell.exchange(None), Err(None));
+    });
+}

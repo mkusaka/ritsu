@@ -186,3 +186,14 @@ to race with a replacement. The same queue word can reappear with new
 contents. A successful replacement must observe the prior consumer's
 marker and the next thief must receive the new value. The projection
 still requires complete RMW histories and stable pooled payloads.
+
+## Private transport variant
+
+InlineQueue uses an internal LeasedSlot wrapper whose field cannot be
+accessed by the queue. Only this path swaps to BUSY under a unique
+transport lease. The shared replacement and Release publication have
+the same safety contract as the public operation. A swap observing a
+wrong occupancy restores the old tag without touching the payload.
+A swap observing BUSY leaves it for the current owner. The public CAS
+operations do not expose or share cells with this private path.
+See [private leased swaps](storage.md#b175-private-leased-swaps).

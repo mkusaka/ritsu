@@ -13,7 +13,8 @@ pub struct AtomicSlot<T> {
 }
 
 // SAFETY: the sole cell access follows a successful EMPTY or FULL to
-// BUSY CAS. Other callers cannot claim BUSY. The following release store
+// BUSY transition. A swap that finds BUSY or the wrong occupancy never
+// touches the cell. The following release store
 // publishes the finished transfer to the next acquiring claim. No
 // user code runs inside a claim, and no cell reference is exposed.
 // The payload only crosses threads by ownership transfer.
@@ -34,6 +35,39 @@ macro_rules! slot_methods {
     };
 }
 atomic_slot_steps!(slot_methods);
+
+// Only the queue can supply the lease. The defensive mismatch branch
+// keeps this method safe even with a stale or missing reservation.
+#[cfg(target_has_atomic = "64")]
+macro_rules! leased_method {
+    ($empty:item $full:item $busy:item $($exchange:tt)*) => {
+        impl<T> AtomicSlot<T> {
+            #[allow(unsafe_code)]
+            $($exchange)*
+        }
+    };
+}
+#[cfg(target_has_atomic = "64")]
+atomic_slot_steps!(leased_method, leased);
+
+// The private field prevents callers from mixing the public CAS API
+// with transport exchanges on a shared cell.
+#[cfg(target_has_atomic = "64")]
+pub(crate) struct LeasedSlot<T>(AtomicSlot<T>);
+
+#[cfg(target_has_atomic = "64")]
+impl<T> Default for LeasedSlot<T> {
+    fn default() -> Self {
+        Self(AtomicSlot::new())
+    }
+}
+
+#[cfg(target_has_atomic = "64")]
+impl<T> LeasedSlot<T> {
+    pub(crate) fn exchange(&self, next: Option<T>) -> Result<Option<T>, Option<T>> {
+        self.0.exchange_held(next)
+    }
+}
 
 impl<T> Default for AtomicSlot<T> {
     fn default() -> Self {

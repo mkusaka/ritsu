@@ -579,7 +579,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
     client=budget
-    for child in repair reclaim single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
+    for child in repair reclaim single recover roundtrip cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer lease board finish api exec phase history; do
         if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
             echo "Missing inline proof include from $client to $child" >&2
             exit 1
@@ -1971,4 +1971,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: recovery must debit every continuation from its retry budget.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/c.start.contains(r.view),valid(c),/valid(c),/' "$tmp/irc11/inline_lease.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_lease.rs" --verify-root --verify-function held_tag >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'c.before.get_timestamp_monotonic(c.start,r.view)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a leased swap requires the previous tag view.'
 fi
