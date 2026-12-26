@@ -11,3 +11,4 @@ pub use runtime::Runtime;
 pub mod blocking;
 pub mod io;
 pub mod sim;
+pub mod sync;
