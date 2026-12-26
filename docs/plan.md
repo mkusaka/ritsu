@@ -127,6 +127,15 @@ integrates in batches. Avoid these paths until the row is removed, or keep
 edits small. Everything else is open, including item 3, Linux measurements,
 io_uring, storage and proof upkeep.
 
+The cloud group is integrating broadcast history reclamation
+(channel/fanout.rs and fanout_steps.rs) and opt-in diagnostics (including
+three cfg-gated counter sites in coop.rs). Preserve those changes when
+merging watch or cooperative budget work. The cloud group also covers
+Linux TCP controls, readiness registry proofs for epoll and kqueue, and
+storage and ring recovery. Group L owns the API changes above, including
+join errors and admission. Small edits to the native registration paths
+are for the registry proofs only.
+
 | Group L scope | Paths |
 | --- | --- |
 | Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
