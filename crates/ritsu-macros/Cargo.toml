@@ -1,0 +1,12 @@
+[package]
+name = "ritsu-macros"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Entry point and test attributes for Ritsu"
+
+[lib]
+proc-macro = true
+
+[dev-dependencies]
+ritsu = { path = "../ritsu", features = ["macros"] }

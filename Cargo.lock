@@ -152,9 +152,17 @@ dependencies = [
  "async-io",
  "io-uring",
  "pin-project-lite",
+ "ritsu-macros",
  "rustix",
  "verus-async",
  "verus-memory",
+]
+
+[[package]]
+name = "ritsu-macros"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
 ]
 
 [[package]]

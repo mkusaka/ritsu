@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 pin-project-lite = "0.2"
+ritsu-macros = { path = "../ritsu-macros", optional = true }
 verus-async = { path = "../verus-async" }
 verus-memory = { path = "../verus-memory" }
 
@@ -14,6 +15,7 @@ name = "spawn_join"
 harness = false
 
 [features]
+macros = ["dep:ritsu-macros"]
 compact = []
 inline-readiness = []
 uring = ["dep:io-uring"]

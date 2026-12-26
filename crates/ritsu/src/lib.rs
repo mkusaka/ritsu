@@ -4,6 +4,10 @@
 
 use verus_async as state;
 
+/// Run an async main function or test on a [LocalExecutor].
+#[cfg(feature = "macros")]
+pub use ritsu_macros::{main, test};
+
 mod executor;
 pub use executor::{Cancelled, LocalExecutor, Task};
 pub mod oneshot;

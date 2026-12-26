@@ -8,6 +8,7 @@ crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]
 crates/ritsu/src/uring/owner.rs  unsafe { ring.submission().push(&entry) }
 crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]
 crates/ritsu/src/uring/owner.rs  if unsafe { sq.push(&marker) }.is_err() {
+crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]
 crates/verus-async/src/lib.rs  #![forbid(unsafe_code)]
 crates/verus-memory/src/atomic_slot.rs  #[allow(unsafe_code)]
 crates/verus-memory/src/atomic_slot.rs  unsafe fn replace_cell<T>(cell: &UnsafeCell<Option<T>>, next: Option<T>) -> Option<T> {
