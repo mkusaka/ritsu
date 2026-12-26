@@ -1,0 +1,518 @@
+//! An accept loop with a connection limit and graceful shutdown.
+use crate::{
+    transport::{race, Either},
+    Error, Exchange, ServerConfig, ServerConnection,
+};
+use ritsu::{
+    io::{sleep, timeout, AsyncRead, AsyncWrite, Listener, Stream},
+    primitives::OwnedPermit,
+    runtime::{RemoteTask, SpawnError, Spawner},
+    sync::{CancellationToken, Semaphore, WaitGroup, Worker},
+};
+use std::{
+    collections::HashMap,
+    future::Future,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+/// Limits for a listening server.
+#[derive(Debug, Clone)]
+pub struct ServeConfig {
+    /// Limits for each connection.
+    pub connection: ServerConfig,
+    /// Most connections open at once. Further clients wait in the listen
+    /// backlog. The runtime needs capacity for this many tasks. If it is
+    /// full, an accepted connection waits for a place.
+    pub max_connections: usize,
+    /// Longest time for the setup function of [serve_with].
+    pub setup_timeout: Duration,
+    /// Time for active requests to finish after shutdown begins. Handlers
+    /// still running afterwards are dropped.
+    pub grace: Duration,
+    /// First delay after running out of a resource. It doubles up to
+    /// max_backoff while the condition lasts.
+    pub min_backoff: Duration,
+    /// Longest delay between attempts.
+    pub max_backoff: Duration,
+}
+impl Default for ServeConfig {
+    fn default() -> Self {
+        Self {
+            connection: ServerConfig::default(),
+            max_connections: 1024,
+            setup_timeout: Duration::from_secs(10),
+            grace: Duration::from_secs(30),
+            min_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_secs(1),
+        }
+    }
+}
+
+/// What a server did until it stopped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServeReport {
+    /// Accepted connections.
+    pub accepted: u64,
+    /// Accept attempts that failed without ending the server.
+    pub accept_errors: u64,
+    /// Connections that ended with an error, including client mistakes.
+    pub failed: u64,
+    /// Connections still active when the grace period ended.
+    pub aborted: usize,
+}
+
+/// Accept TCP connections and serve each one as a task on the runtime.
+///
+/// Runs until the token is cancelled. It then stops accepting, lets active
+/// requests finish within the grace period, and waits until every
+/// connection task has been destroyed. A handler that blocks its thread
+/// delays this. Temporary accept errors, such as a full descriptor table,
+/// are retried. Returns an error if the listener or runtime fails for good,
+/// after stopping in the same way.
+///
+/// Dropping this future closes the listener and cancels every connection
+/// without waiting.
+pub async fn serve<H, F>(
+    listener: Listener,
+    spawner: Spawner,
+    config: ServeConfig,
+    shutdown: CancellationToken,
+    handler: H,
+) -> io::Result<ServeReport>
+where
+    H: Fn(Exchange<Stream>) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let setup = |stream| async move { Ok(stream) };
+    serve_with(listener, spawner, config, shutdown, setup, handler).await
+}
+
+/// As [serve], converting each accepted stream first. Use this for a TLS
+/// handshake. The conversion runs in the task of its connection, so a slow
+/// client does not delay others.
+pub async fn serve_with<W, G, S, H, F>(
+    listener: Listener,
+    spawner: Spawner,
+    config: ServeConfig,
+    shutdown: CancellationToken,
+    setup: W,
+    handler: H,
+) -> io::Result<ServeReport>
+where
+    W: Fn(Stream) -> G + Send + Sync + 'static,
+    G: Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + 'static,
+    H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let shared = Arc::new((setup, handler, config.clone()));
+    let connect = move |stream: Stream, peer, closing: CancellationToken| {
+        let shared = shared.clone();
+        async move {
+            let (setup, handler, config) = &*shared;
+            // Responses are written whole, so delaying them gains nothing.
+            let _ = stream.set_nodelay(true);
+            let ready = timeout(config.setup_timeout, setup(stream));
+            let stream = match race(ready, closing.cancelled()).await {
+                Either::Left(ready) => ready.map_err(|_| Error::Timeout("connection setup"))??,
+                Either::Right(()) => return Ok(()),
+            };
+            ServerConnection::new(stream, config.connection.clone())
+                .peer(peer)
+                .shutdown(closing)
+                .run(handler)
+                .await
+        }
+    };
+    accept_loop(listener, spawner, config, shutdown, connect).await
+}
+
+/// A source of connections, replaced in tests to produce rare errors.
+trait Accept {
+    type Stream;
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>> + Send;
+}
+impl Accept for Listener {
+    type Stream = Stream;
+    async fn accept(&self) -> io::Result<(Stream, SocketAddr)> {
+        Listener::accept(self).await
+    }
+}
+
+/// Held by a connection task until it is destroyed.
+struct Seat {
+    id: u64,
+    finished: Arc<Mutex<Vec<u64>>>,
+    _permit: OwnedPermit,
+    _worker: Worker,
+}
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.finished.lock().unwrap().push(self.id);
+    }
+}
+
+async fn accept_loop<A: Accept, C, F>(
+    listener: A,
+    spawner: Spawner,
+    config: ServeConfig,
+    shutdown: CancellationToken,
+    connect: C,
+) -> io::Result<ServeReport>
+where
+    C: Fn(A::Stream, SocketAddr, CancellationToken) -> F,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    if config.max_connections == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let seats = Semaphore::new(config.max_connections);
+    let active = WaitGroup::new();
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let failed = Arc::new(AtomicU64::new(0));
+    // Also stops connections when the server ends for another reason.
+    let closing = CancellationToken::new();
+    // A dropped handle cancels its task, so keep one per live connection.
+    let mut tasks = HashMap::new();
+    let mut report = ServeReport::default();
+    let mut backoff = config.min_backoff;
+
+    let result = 'serving: loop {
+        let ended = std::mem::take(&mut *finished.lock().unwrap());
+        for id in ended {
+            tasks.remove(&id);
+        }
+        let Either::Right(permit) = race(shutdown.cancelled(), seats.acquire()).await else {
+            break Ok(());
+        };
+        let Either::Right(accepted) = race(shutdown.cancelled(), listener.accept()).await else {
+            break Ok(());
+        };
+        let (stream, peer) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                match classify(&error) {
+                    Failure::Permanent => break Err(error),
+                    Failure::Connection => report.accept_errors += 1,
+                    Failure::Resource => {
+                        report.accept_errors += 1;
+                        drop(permit);
+                        if !pause(&mut backoff, &config, &shutdown).await {
+                            break Ok(());
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+        backoff = config.min_backoff;
+        report.accepted += 1;
+        let id = report.accepted;
+        let seat = Seat {
+            id,
+            finished: finished.clone(),
+            _permit: permit,
+            _worker: active.worker(),
+        };
+        let serving = connect(stream, peer, closing.clone());
+        let failed = failed.clone();
+        let mut connection = Box::pin(async move {
+            let _seat = seat;
+            if serving.await.is_err() {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        loop {
+            match spawn_connection(&spawner, connection) {
+                Ok(task) => {
+                    tasks.insert(id, task);
+                    break;
+                }
+                Err(Rejected { closed: true, .. }) => {
+                    break 'serving Err(io::Error::other("the runtime is closed"));
+                }
+                Err(rejected) => connection = rejected.connection,
+            }
+            if !pause(&mut backoff, &config, &shutdown).await {
+                break 'serving Ok(());
+            }
+        }
+        backoff = config.min_backoff;
+    };
+
+    // Refuse new clients before waiting for the present ones.
+    drop(listener);
+    closing.cancel();
+    if timeout(config.grace, active.wait()).await.is_err() {
+        report.aborted = active.remaining();
+        tasks.clear();
+        active.wait().await;
+    }
+    report.failed = failed.load(Ordering::Relaxed);
+    result.map(|()| report)
+}
+
+/// Wait before another attempt. Returns false if shutdown began instead.
+async fn pause(backoff: &mut Duration, config: &ServeConfig, stop: &CancellationToken) -> bool {
+    let delay = *backoff;
+    *backoff = delay.saturating_mul(2).min(config.max_backoff);
+    matches!(
+        race(stop.cancelled(), sleep(delay)).await,
+        Either::Right(())
+    )
+}
+
+struct Rejected<F> {
+    connection: Pin<Box<F>>,
+    closed: bool,
+}
+
+/// The only use of the runtime's spawn interface.
+///
+/// A rejected spawn currently drops its future, which would lose an accepted
+/// connection. The shared slot recovers it. Once SpawnError returns the
+/// future, or spawn can wait for capacity, only this function changes.
+fn spawn_connection<F>(
+    spawner: &Spawner,
+    connection: Pin<Box<F>>,
+) -> Result<RemoteTask<()>, Rejected<F>>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let slot = Arc::new(Mutex::new(Some(connection)));
+    let task = slot.clone();
+    let spawned = spawner.spawn(async move {
+        let connection = task.lock().unwrap().take();
+        if let Some(connection) = connection {
+            connection.await;
+        }
+    });
+    spawned.map_err(|error| Rejected {
+        connection: slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("a rejected task never runs"),
+        closed: !matches!(error, SpawnError::Full),
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Failure {
+    /// Only the connection being accepted is lost.
+    Connection,
+    /// The system lacks something that may be released later.
+    Resource,
+    /// The listener will not work again.
+    Permanent,
+}
+
+fn classify(error: &io::Error) -> Failure {
+    use io::ErrorKind::*;
+    match error.kind() {
+        ConnectionAborted | ConnectionReset | Interrupted => return Failure::Connection,
+        // Linux reports pending network errors and firewall refusals here.
+        OutOfMemory | TimedOut | NetworkDown | NetworkUnreachable | HostUnreachable
+        | PermissionDenied => return Failure::Resource,
+        _ => (),
+    }
+    const TABLE_FULL: [i32; 2] = [23, 24]; // ENFILE and EMFILE
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const OTHERS: [i32; 2] = [105, 71]; // ENOBUFS and EPROTO
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const OTHERS: [i32; 2] = [55, 100];
+    match error.raw_os_error() {
+        Some(code) if TABLE_FULL.contains(&code) || OTHERS.contains(&code) => Failure::Resource,
+        _ => Failure::Permanent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ritsu::{LocalExecutor, Runtime};
+    use std::{collections::VecDeque, future::pending, sync::atomic::AtomicUsize};
+
+    /// Yields the scripted results, then waits forever.
+    struct Fake(Mutex<VecDeque<io::Result<u32>>>);
+    impl Fake {
+        fn new(results: impl IntoIterator<Item = io::Result<u32>>) -> Self {
+            Self(Mutex::new(results.into_iter().collect()))
+        }
+    }
+    impl Accept for Fake {
+        type Stream = u32;
+        async fn accept(&self) -> io::Result<(u32, SocketAddr)> {
+            let next = self.0.lock().unwrap().pop_front();
+            match next {
+                Some(result) => result.map(|n| (n, ([127, 0, 0, 1], 1).into())),
+                None => pending().await,
+            }
+        }
+    }
+
+    fn config() -> ServeConfig {
+        ServeConfig {
+            min_backoff: Duration::from_millis(1),
+            max_backoff: Duration::from_millis(4),
+            ..ServeConfig::default()
+        }
+    }
+
+    fn within<T>(future: impl Future<Output = T>) -> T {
+        LocalExecutor::new()
+            .run_until(timeout(Duration::from_secs(30), future))
+            .expect("test timed out")
+    }
+
+    #[test]
+    fn temporary_accept_errors_do_not_stop_the_server() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        let os = io::Error::from_raw_os_error;
+        let listener = Fake::new([
+            Ok(1),
+            Err(os(24)),
+            Err(os(24)),
+            Err(os(23)),
+            Err(io::ErrorKind::ConnectionAborted.into()),
+            Ok(2),
+        ]);
+        let stop = CancellationToken::new();
+        let sum = Arc::new(AtomicUsize::new(0));
+        let (seen, token) = (sum.clone(), stop.clone());
+        let connect = move |n: u32, _, _| {
+            let (seen, token) = (seen.clone(), token.clone());
+            async move {
+                if seen.fetch_add(n as usize, Ordering::Relaxed) + n as usize == 3 {
+                    token.cancel();
+                }
+                Err(Error::UnexpectedEof)
+            }
+        };
+        let report = within(accept_loop(
+            listener,
+            runtime.spawner(),
+            config(),
+            stop,
+            connect,
+        ));
+        let expected = ServeReport {
+            accepted: 2,
+            accept_errors: 4,
+            failed: 2,
+            aborted: 0,
+        };
+        assert_eq!(report.unwrap(), expected);
+    }
+
+    #[test]
+    fn a_broken_listener_stops_active_connections_and_reports() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        let listener = Fake::new([Ok(1), Err(io::ErrorKind::InvalidInput.into())]);
+        let ended = Arc::new(AtomicUsize::new(0));
+        let count = ended.clone();
+        let connect = move |_, _, closing: CancellationToken| {
+            let count = count.clone();
+            async move {
+                closing.cancelled().await;
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        };
+        let stop = CancellationToken::new();
+        let result = within(accept_loop(
+            listener,
+            runtime.spawner(),
+            config(),
+            stop,
+            connect,
+        ));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(ended.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_connection_limit_holds_and_a_full_runtime_loses_nothing() {
+        // The limit is above the capacity of the runtime in the second run.
+        for (capacity, limit) in [(16, 2), (2, 16)] {
+            let runtime = Runtime::new(1, capacity).unwrap();
+            let listener = Fake::new((0..20).map(Ok));
+            let stop = CancellationToken::new();
+            let live = Arc::new(AtomicUsize::new(0));
+            let done = Arc::new(AtomicUsize::new(0));
+            let token = stop.clone();
+            let total = done.clone();
+            let connect = move |_, _, _| {
+                let (live, done, token) = (live.clone(), done.clone(), token.clone());
+                async move {
+                    assert!(live.fetch_add(1, Ordering::SeqCst) < 2);
+                    for _ in 0..10 {
+                        ritsu::coop::yield_now().await;
+                    }
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    if done.fetch_add(1, Ordering::SeqCst) == 19 {
+                        token.cancel();
+                    }
+                    Ok(())
+                }
+            };
+            let mut config = config();
+            config.max_connections = limit;
+            let report = within(accept_loop(
+                listener,
+                runtime.spawner(),
+                config,
+                stop,
+                connect,
+            ));
+            assert_eq!(report.unwrap().accepted, 20);
+            assert_eq!(total.load(Ordering::SeqCst), 20);
+        }
+    }
+
+    #[test]
+    fn stuck_connections_are_dropped_after_the_grace_period() {
+        struct Count(Arc<AtomicUsize>);
+        impl Drop for Count {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let runtime = Runtime::new(1, 8).unwrap();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let stop = CancellationToken::new();
+        let (counter, token) = (drops.clone(), stop.clone());
+        let connect = move |_, _, _| {
+            let (count, token) = (Count(counter.clone()), token.clone());
+            async move {
+                let _count = count;
+                token.cancel();
+                pending().await
+            }
+        };
+        let mut config = config();
+        config.grace = Duration::from_millis(5);
+        let serving = accept_loop(Fake::new([Ok(1)]), runtime.spawner(), config, stop, connect);
+        let report = within(serving).unwrap();
+        // The task was destroyed before the server returned.
+        assert_eq!((report.aborted, drops.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    #[test]
+    fn a_closed_runtime_ends_the_server() {
+        let runtime = Runtime::new(1, 8).unwrap();
+        let spawner = runtime.spawner();
+        runtime.shutdown();
+        let stop = CancellationToken::new();
+        let connect = |_, _, _| async { Ok(()) };
+        let serving = accept_loop(Fake::new([Ok(1)]), spawner, config(), stop, connect);
+        assert!(within(serving).is_err());
+    }
+}

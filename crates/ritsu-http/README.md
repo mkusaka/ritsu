@@ -64,3 +64,16 @@ connection. Requests on one connection are handled strictly in order.
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. A client that sends its body slowly but steadily is bounded only
 by a timeout around the handler.
+
+## Listening
+
+`serve` accepts from a `ritsu::io::Listener` and runs each connection as a
+task on a `ritsu::runtime::Spawner`. `serve_with` first converts each stream
+inside its own task, which suits a TLS handshake.
+
+- At most `max_connections` are open. Others wait in the listen backlog
+- Running out of descriptors or memory delays the next accept, from
+  `min_backoff` doubling up to `max_backoff`. Open connections continue
+- A runtime at capacity delays an accepted connection instead of dropping it
+- Cancelling the token stops accepting and waits up to `grace` for active
+  requests. The remaining handlers are then dropped and counted as aborted
