@@ -108,3 +108,14 @@ macro_rules! owner_count {
         $owner.allocation($($loan),*).owners.load(COUNT_READ $(, $arg)*)
     };
 }
+
+// A fresh credit follows the exact original pointer, including provenance.
+#[allow(unused_macros)]
+macro_rules! cloned_owner {
+    ($kind:ident, $source:expr, $credit:expr) => {
+        $kind {
+            ptr: $source.ptr,
+            ownership: $credit,
+        }
+    };
+}

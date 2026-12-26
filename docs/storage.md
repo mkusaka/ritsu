@@ -2918,3 +2918,27 @@ The SC borrow, weak window and weak cycle roots passed 22, 54 and 97
 obligations. Format, Clippy, Ohm, the unchanged safety ledger, 19 native
 tests, eight tests per strict Miri mode and 14 Loom tests passed.
 Box allocation and NonNull access still rely on Rust contracts.
+
+### B229. Borrowed handles and actual sibling storage
+
+The [weak lifetime client](../crates/verus-memory/irc11/strong_lifetime.rs)
+binds the pointer and fractional right in one handle. A borrow of the
+handle stays live across a vector of sibling handles created by the
+production clone constructor and executable retry prefix. Each sibling
+release uses its own stored pointer, credit and originating thread view.
+All 52 obligations passed. Substituting a null pointer, surrendering the
+borrowed handle early or discarding a sibling view fails. Format,
+Clippy, Ohm, 19 native tests, eight tests in each strict Miri mode, 14
+Loom tests and the unchanged safety ledger passed.
+
+### B230. Retiring the original owner first
+
+A [second lifetime client](../crates/verus-memory/irc11/strong_lifetime.rs)
+repeatedly moves a successful clone into its predecessor's place. The
+successor's loan crosses the predecessor release. The eventual last
+owner observes every retired predecessor's supplied view and consumes
+the same allocation. A rejected or interrupted retain ends the sequence
+without losing the current handle. The 54-obligation root passed and
+discarding a predecessor view fails. A native regression checks eight
+successive remote releases. Format, Clippy, Ohm, 20 native tests, nine
+tests per strict Miri mode and 14 Loom tests passed.

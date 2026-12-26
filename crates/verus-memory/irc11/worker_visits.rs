@@ -1,7 +1,7 @@
 // One thief's service of a movable entry in another worker's lane.
 // A probe is one victim visit, not a full scan. A tick closes an
 // iteration and can occur with no visit when the local path wins.
-include!("worker_priority.rs");
+include!("worker_tour.rs");
 
 verus! {
 #[derive(Clone,Copy)]
@@ -142,7 +142,7 @@ spec fn occasion(ops:Seq<Mutation>,s:BusyFrame,t:BusyFrame,r:Ring)->bool {
         exists|k:int|s.end@<k<=t.end@ && #[trigger] priority(ops[k])))
 }
 
-proof fn counted(ops:Seq<Mutation>,i:int,j:int,k:int)
+proof fn count_priorities(ops:Seq<Mutation>,i:int,j:int,k:int)
     requires 0<=i<=j<=k<ops.len(),
     ensures priority_count(ops,i,j)<=priority_count(ops,i,k),
         (exists|u:int|j<u<=k && #[trigger] priority(ops[u]))
@@ -150,7 +150,7 @@ proof fn counted(ops:Seq<Mutation>,i:int,j:int,k:int)
     decreases k-j,
 {
     if j<k {
-        counted(ops,i,j,k-1);
+        count_priorities(ops,i,j,k-1);
         if exists|u:int|j<u<=k && #[trigger] priority(ops[u]) {
             let u=choose|u:int|j<u<=k && #[trigger] priority(ops[u]);
             if u<k {assert(exists|v:int|j<v<=k-1 && #[trigger] priority(ops[v]));}
@@ -183,7 +183,7 @@ proof fn spend(ops:Seq<Mutation>,i:int,s:BusyFrame,t:BusyFrame,r:Ring)
     ensures allowance(t,r,priority_count(ops,i,t.end@))+(if t.visited {0int} else {1int})
                <=allowance(s,r,priority_count(ops,i,s.end@)),
 {
-    counted(ops,i,s.end@,t.end@);
+    count_priorities(ops,i,s.end@,t.end@);
     let a=priority_count(ops,i,s.end@);
     let b=priority_count(ops,i,t.end@);
     let total=r.workers as int*r.lanes;
@@ -362,3 +362,4 @@ proof fn local_service(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,fs:Seq<BusyFrame>,r:Rin
     range_service(fs.last(),r,priority_count(heads(ops),i,j));
 }
 }
+include!("worker_first.rs");

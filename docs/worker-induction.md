@@ -231,3 +231,36 @@ stealing on a full scan are rejected by the two mutation checks.
 ```sh
 python3 scripts/drive-proof.py
 ```
+
+## First receipt decision
+
+The posted-ticket proof and the admission clock can be composed at
+an installation boundary. The worker FIFO may already contain older
+tickets at that point. First establish the exact source of a successful
+pop and exclude a stale receipt for the new occupant. This requires
+the worker to respect its rule that retirement follows a poll or
+teardown. No retirement is allowed before the new job's first pop
+during ordinary service. Then combine the two finite service measures.
+Identity across thread dispatch and actual OS service remain assumptions.
+
+The iRC11 root `worker_visits.rs` now includes `worker_first.rs`.
+`admission_to_receipt` gives two separate bounds for a transferred
+task. A busy prefix ending before the matching claim has fewer than
+`238 * workers * lanes` successful ticks. After publication the first
+matching live receipt is within `13 * allocated ticket words` visits.
+The proof identifies the ticket's exact posting and generation even
+with older bytes ahead of it. The receive view contains both the
+original initialization and the destination's reservation. Allowing
+a retirement in the protected interval fails the mutation check in
+`scripts/memory.sh`.
+
+The inputs still include a successful transfer, source release before
+the first wake, an active schedule with removals clearing the lane's
+ticket, and a sufficiently long service log (padding allowed after
+selection). Each successful receive on the target word is backed by
+the physical history before the first target pop. The premises exclude
+retirement in that interval. This covers ordinary first dispatch.
+Shutdown, a stalled worker, and arbitrary time between observations
+have no such bound. The program-order edge carries visibility. Matching
+the installed future's identity to this dispatch remains a caller
+obligation.

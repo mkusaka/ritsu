@@ -99,10 +99,7 @@ impl<T> Clone for Strong<T> {
                 count, previous, [], reply => reply,
                 panic!("strong count exhausted"),
                 continue,
-                return Self {
-                    ptr: self.ptr,
-                    ownership: PhantomData,
-                },
+                return cloned_owner!(Self, self, PhantomData),
             );
         }
     }

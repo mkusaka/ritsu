@@ -349,3 +349,22 @@ fn wrapped_steal_keeps_stateful_predicate_order_and_unwind_safety() {
     assert_eq!(queue.pop_front(), Some(4));
     assert!(queue.is_empty());
 }
+
+#[test]
+fn strong_successor_loan_survives_every_predecessor() {
+    use verus_memory::Strong;
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut current = Strong::new(Probe(drops.clone()));
+    let original = std::ptr::from_ref(&*current);
+    for _ in 0..8 {
+        let successor = current.clone();
+        let loan = &*successor;
+        std::thread::spawn(move || drop(current)).join().unwrap();
+        assert_eq!(std::ptr::from_ref(loan), original);
+        assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+        assert_eq!(successor.strong_count(), 1);
+        current = successor;
+    }
+    drop(current);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

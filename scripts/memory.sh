@@ -600,6 +600,14 @@ if "$IRC11_VERUS" --cfg count_tail_head_control --verify-root --verify-function 
 fi
 echo 'Rejected counting a tail removal toward owner FIFO service.'
 
+if "$IRC11_VERUS" --cfg retire_before_first_control --verify-root --verify-function remains_live "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq '!g.states[n].draining' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected retiring the fresh occupant before first receipt.'
+
 model=crates/verus-memory/irc11/worker_reclaimed.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg release_before_move_control --verify-root --verify-function refused_offer "$model" >"$log" 2>&1 ||

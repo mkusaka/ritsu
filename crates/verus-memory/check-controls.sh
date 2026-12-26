@@ -2545,3 +2545,39 @@ if "$verus" "$tmp/proofs/strong_raw.rs" --verify-root --verify-function new_raw 
     exit 1
 fi
 echo 'Negative control passed: one new handle supplies only one initial credit.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/ptr: \$source.ptr,/ptr: core::ptr::null_mut(),/' "$tmp/src/strong_layout.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_lifetime.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(peer.ptr==p)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a fresh share must follow the borrowed pointer.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let Tracked(owner)=root.ownership;/d; /let current=use_ref(loan);/i\    let Tracked(owner)=root.ownership;' "$tmp/irc11/strong_lifetime.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_lifetime.rs" --verify-root --verify-function lifecycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0505]' "$tmp/log" ||
+       ! grep -Fq 'root.ownership' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a borrowed handle cannot surrender its own credit.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/let tracked mut prior=\*remote.tracked_borrow(i);/let tracked mut prior=ViewSeen::new();/' "$tmp/irc11/strong_lifetime.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_lifetime.rs" --verify-root --verify-function successor >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest.seen.contains(remote[i]@))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a successor must preserve each predecessor release.'
+fi
