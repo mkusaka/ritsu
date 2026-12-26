@@ -912,3 +912,22 @@ It models a single retired group in an arbitrary valid arena. It assumes
 access granted by the arena mutex and abstracts the arena and node
 retention fields in Claim. The proof does not claim a concrete layout
 match between its receipt and the entire Rust Claim.
+
+### B53. Raw node inside the raw lease callback
+
+`proofs/slab_node.rs` extends B52 to two allocations. The arena entry
+holds a physical share of the node containing the logical group counter
+and payload. Acquisition clones this share before incrementing the group
+counter. The lease carries the other share through the physical history.
+On last release it consumes the logical ticket, removes the retired entry
+and releases the arena's share. The original payload remains readable
+through the claim after the key becomes stale. Only then can the claim
+return the last node share and finish its own allocation callback.
+
+The arena proof now exposes both fresh and reused identities, including
+the reused generation. The witness restores the original membership in
+an arbitrary valid arena and verifies the returned payload. A mutation
+attempting both releases with the same physical node right fails. The
+outer slab handle and mutex are still represented by exclusive arena
+access. The witness transfers the payload out of the node and assumes
+normal return, leaving Rust destructor behavior separate.

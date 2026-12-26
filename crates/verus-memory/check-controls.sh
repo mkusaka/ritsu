@@ -496,6 +496,7 @@ fi
 echo 'Negative control passed: outstanding borrows prevent final release.'
 
 # Using the pre-decrement count would leave the last anchor still open.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/weak_raw.rs
 sed -i 's/let count=body.owners.load(Tracked(\&owners.count));/let count=2usize;/' "$tmp/proofs/weak_raw.rs"
 if "$verus" "$tmp/proofs/weak_raw.rs" --verify-root --verify-function anchor_lifetime >"$tmp/log" 2>&1 ||
@@ -507,6 +508,7 @@ fi
 echo 'Negative control passed: stale count prevents final detachment.'
 
 # The raw group finalizer must present the exact generation to removal.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/slab_raw.rs
 sed -i 's/\&mut free,token.0,right.unwrap()/\&mut free,token.0,(token.0,token.1,0u64)/' "$tmp/proofs/slab_raw.rs"
 if "$verus" "$tmp/proofs/slab_raw.rs" --verify-root --verify-function finalize >"$tmp/log" 2>&1 ||
@@ -516,3 +518,15 @@ if "$verus" "$tmp/proofs/slab_raw.rs" --verify-root --verify-function finalize >
     exit 1
 fi
 echo 'Negative control passed: final group release cannot discard the generation.'
+
+# The claim cannot use the arena's already consumed physical node credit.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+"$verus" crates/verus-memory/proofs/slab_node.rs
+sed -i 's/release_share(p,Tracked(rest),share,/release_share(p,Tracked(rest),slot,/' "$tmp/proofs/slab_node.rs"
+if "$verus" "$tmp/proofs/slab_node.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'use of moved value: `slot`' "$tmp/log" ||
+   ! grep -Fq 'release_share(p,Tracked(rest),slot,' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: node release requires a separate physical credit.'
