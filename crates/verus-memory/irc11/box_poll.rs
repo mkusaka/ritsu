@@ -13,6 +13,7 @@ fn poll_once<T>(fifo:&PAtomicWeakU64,peer:bool,oldest:bool,Tracked(s):Tracked<&m
             Ok(Some((after,id,t)))=>{
                 &&& follows(*old(s),*final(s),Some(id))
                 &&& old(s).word==out.1 && final(s).word==after
+                &&& old(s).b.ledger.auth@[id]==Phase::Published
                 &&& held(&final(s).b.ledger,&t@,id,Phase::Claimed)
                 &&& peer ==> packed::movable(out.1,oldest,id)
                 &&& match final(s).b.edges[id] {

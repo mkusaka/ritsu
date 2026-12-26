@@ -2,6 +2,18 @@
 // unique allocation receipt. The release OR occurs before consuming it.
 include!("box_physical.rs");
 verus! {
+spec fn release_cut<T>(a:Machine<T>,b:Machine<T>,id:u8,take:Rmw<*mut T>,mid:Machine<T>)->bool {
+    &&& follows(a,mid,Some(id)) && follows(mid,b,Some(id))
+    &&& mid.b.ledger.auth@[id]==Phase::Returned && mid.b.cells[id].last==take
+    &&& mid.mask==a.mask && mid.fifo==a.fifo && mid.word==a.word && mid.bits==a.bits
+}
+
+spec fn released_cell<T>(a:Machine<T>,b:Machine<T>,id:u8,take:Rmw<*mut T>)->bool {
+    &&& a.b.ledger.auth@[id]==Phase::Claimed && b.b.ledger.auth@[id]==Phase::Free
+    &&& a.b.layout==b.b.layout
+    &&& exists|mid:Machine<T>| #[trigger] release_cut(a,b,id,take,mid)
+}
+
 fn reclaim<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut Pointers<T>>,
     Tracked(s):Tracked<&mut Machine<T>>,Tracked(token):Tracked<Lease>,
     Tracked(vs):Tracked<&mut ViewSeen>,Ghost(take):Ghost<Rmw<*mut T>>)->(out:T)
@@ -14,11 +26,12 @@ fn reclaim<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut P
             Edge::Aborting=>take.start.contains(old(s).b.cells[id].last.end),
             _=>false,
         },
-    ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
+    ensures released_cell(*old(s),*final(s),id,take),live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
         final(s).fifo==old(s).fifo,final(s).word==old(s).word,final(s).bits==old(s).bits|(1u8<<id),
         final(s).b.ledger.auth@[id]==Phase::Free,*final(p)[id].value()==ptr_null_mut::<T>(),
         out==old(s).b.cells[id].value.unwrap().payload.body.value(),
 {
+    proof {token.agree(&s.b.ledger.auth);}
     let (ptr,receipt)=remove_ptr::<T>(q,id,Tracked(p),Tracked(&mut *s),Tracked(token),Ghost(take));
     let selected=box_extract!(ptr,receipt).unwrap();
     let ghost before=*s;
@@ -26,6 +39,7 @@ fn reclaim<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut P
     assert forall|k:u8|k<7 implies #[trigger] points(q,*p,&s.b,k) by {
         assert(points(q,*p,&before.b,k));
     }
+    assert(release_cut(*old(s),*s,id,take,before));
     consume(ptr,permission)
 }
 }

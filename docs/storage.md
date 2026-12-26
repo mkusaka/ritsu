@@ -1895,3 +1895,32 @@ satisfy this stronger condition. [Preservation](../crates/verus-memory/irc11/box
 then traces any remaining publication back to its exact cell at
 shutdown, including the typed allocation receipt and pointer event.
 Removing the frame condition fails verification.
+
+### B139. Exact unclaimed payloads at final destruction
+
+[The terminal client](../crates/verus-memory/irc11/box_survivors.rs)
+consumes a balanced snapshot from a sealed run. It returns one
+destructor input precisely for each initially published slot not
+claimed during the run. For each of these slots it retains the
+original typed payload, cell identity and initialization visibility.
+Ignoring a dispatch fails. The check uses the terminal permissions
+and the supplied weak pointer events.
+
+### B140. Owner claim within a shutdown history
+
+The [drain client](../crates/verus-memory/irc11/box_drain_claim.rs)
+propagates the published predecessor through the executed FIFO CAS,
+poll and delivery selection. A successful owner claim yields a linear
+lease tied to the same cell and payload recorded at the seal. Once
+recorded as a dispatch, this claim excludes the slot from all later
+destructor inputs. Removing the correspondence between the machine
+and its history fails.
+
+### B141. Shutdown progress of physical payload return
+
+The [return client](../crates/verus-memory/irc11/box_release_progress.rs)
+uses the intermediate machine from pointer detachment and the
+executed mask release. Delivery decreases shutdown debt by two.
+Rollback of an installed private pointer decreases it by three,
+including its transition to a claim. These are successful internal
+transitions, not scheduler time bounds. Omitting the mask step fails.

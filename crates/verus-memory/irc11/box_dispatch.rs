@@ -52,6 +52,7 @@ fn receive_slot<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,
         match out {
             Ok(Some((after,id,t)))=> {
                 &&& final(s).word==after && old(s).word==before && (before[7]>=8)==(after[7]>=8)
+                &&& old(s).b.ledger.auth@[id]==Phase::Published
                 &&& held(&final(s).b.ledger,&t@,id,Phase::Claimed)
                 &&& closing_action(old(s).b.ledger.auth@,final(s).b.ledger.auth@,Some(id))
                 &&& peer ==> packed::movable(before,oldest,id)

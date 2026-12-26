@@ -2,6 +2,10 @@
 // consumers may empty the FIFO before rollback reaches the pointer.
 include!("box_push.rs");
 verus! {
+spec fn rollback_trace<T>(a:Machine<T>,b:Machine<T>,id:u8,take:Rmw<*mut T>,claimed:Machine<T>)->bool {
+    follows(a,claimed,Some(id)) && released_cell(claimed,b,id,take)
+}
+
 fn rollback_owned<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut Pointers<T>>,
     Tracked(s):Tracked<&mut Machine<T>>,Tracked(t):Tracked<Lease>,
     Tracked(vs):Tracked<&mut ViewSeen>,Ghost(take):Ghost<Rmw<*mut T>>)->(out:T)
@@ -11,13 +15,17 @@ fn rollback_owned<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),
         old(s).b.cells[id].last.after==take.before,old(vs)@.contains(take.end),
         take.start.contains(old(s).b.cells[id].last.end),
-    ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
+    ensures exists|m:Machine<T>| #[trigger] rollback_trace(*old(s),*final(s),id,take,m),
+        live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
         final(s).fifo==old(s).fifo,final(s).word==old(s).word,final(s).bits==old(s).bits|(1u8<<id),
         final(s).b.ledger.auth@[id]==Phase::Free,*final(p)[id].value()==ptr_null_mut::<T>(),
         out==old(s).b.cells[id].value.unwrap().payload.body.value(),
 {
     let token=abort_slot::<T>(Ghost(s.word),id,Tracked(&mut *s),Tracked(t));
     proof {unchanged_cells(q,*p,&old(s).b,&s.b);}
-    reclaim(q,mask,id,Tracked(p),Tracked(s),token,Tracked(vs),Ghost(take))
+    let ghost claimed=*s;
+    let value=reclaim(q,mask,id,Tracked(p),Tracked(&mut *s),token,Tracked(vs),Ghost(take));
+    assert(rollback_trace(*old(s),*s,id,take,claimed));
+    value
 }
 }

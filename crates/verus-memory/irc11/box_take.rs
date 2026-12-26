@@ -6,6 +6,11 @@ spec fn won_claim(c:Rmw<u64>,v:ThreadView,p:AtomicPointsTo<u64>,last:nat)->bool 
     c.end==v && c.after==p && c.op.load_timestamp==last
 }
 
+spec fn selected_cell<T>(a:&Board<T>,b:&Board<T>,id:u8)->bool {
+    isolated(a,b,id) && a.ledger.auth@[id]==Phase::Published
+        && closing_action(a.ledger.auth@,b.ledger.auth@,Some(id))
+}
+
 fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Tracked<&mut Board<T>>,
     Tracked(p):Tracked<&mut AtomicPointsTo<u64>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(bits):Ghost<u8>,Ghost(head):Ghost<u64>)
@@ -22,8 +27,7 @@ fn take<T>(a:&PAtomicWeakU64,before:[u8;8],peer:bool,oldest:bool,Tracked(b):Trac
                 &&& available(final(b),final(p).hist().get(last+1).unwrap().1)
                 &&& held(&final(b).ledger,&r@,id,Phase::Claimed)
                 &&& packed::repr(bits,after,final(b).ledger.auth@)
-                &&& isolated(old(b),final(b),id)
-                &&& closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id))
+                &&& selected_cell(old(b),final(b),id)
                 &&& peer ==> packed::movable(before,oldest,id)
                 &&& match final(b).edges[id] {
                     Edge::Taking(c)=>won_claim(c,final(vs)@,*final(p),last),

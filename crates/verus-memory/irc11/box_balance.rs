@@ -17,11 +17,14 @@ proof fn central<T>(s:&Machine<T>,i:u8)
     assert(s.b.ledger.central@.dom().contains(i)==pooled(s.b.ledger.auth@[i]));
 }
 
+spec fn final_events<T>(s:&Machine<T>,swaps:Map<u8,Rmw<*mut T>>)->bool {
+    forall|i:u8|i<7 ==> #[trigger] swaps.dom().contains(i) && final_event(&s.b,i,swaps[i],boundary(s))
+}
 fn dispose_balanced<T>(q:Queue<T>,Tracked(s):Tracked<Machine<T>>,Tracked(p):Tracked<Pointers<T>>,
     Ghost(swaps):Ghost<Map<u8,Rmw<*mut T>>>)->(out:(u8,u64,Vec<Option<T>>,Tracked<ViewSeen>))
     requires live(&s),s.b.layout==layout(&q),mirrors(&q.slots,p,&s.b),
         balanced(s.bits,spec_u64_from_le_bytes(s.word@)),
-        forall|i:u8|i<7 ==> #[trigger] swaps.dom().contains(i) && final_event(&s.b,i,swaps[i],boundary(&s)),
+        final_events(&s,swaps),
     ensures out.0==s.bits,out.1==spec_u64_from_le_bytes(s.word@),out.2.len()==7,
         out.3@@==boundary(&s),
         forall|k:u64|k<((out.1>>56u64)&7u64) ==> #[trigger] covered_lane(out.2@,out.1,k),

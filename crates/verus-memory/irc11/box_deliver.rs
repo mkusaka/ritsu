@@ -21,6 +21,7 @@ fn select_delivery<T>(q:&Physical<T>,fifo:&PAtomicWeakU64,peer:bool,oldest:bool,
     ensures live(final(s)),capacity(final(s)),mirrors(q,*p,&final(s).b),
         match out {
             Ok(Some((id,d)))=>assigned(&final(s).b,id,&d@) && d@.cell==old(s).b.cells[id]
+                && follows(*old(s),*final(s),Some(id)) && old(s).b.ledger.auth@[id]==Phase::Published
                 && d@.winner.end==final(vs)@ && d@.winner.after==final(s).fifo.p
                 && (peer ==> packed::movable(old(s).word,oldest,id)),
             _=>*final(s)==*old(s),
@@ -62,7 +63,7 @@ fn deliver<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut P
         mask.loc()==old(s).b.layout.mask,assigned(&old(s).b,id,&d),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),
         d.cell.last.after==take.before,old(vs)@.contains(take.end),take.start.contains(d.winner.end),
-    ensures live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
+    ensures released_cell(*old(s),*final(s),id,take),live(final(s)),capacity(final(s)),mirrors(q,*final(p),&final(s).b),
         final(s).fifo==old(s).fifo,final(s).bits==old(s).bits|(1u8<<id),
         final(s).b.ledger.auth@[id]==Phase::Free,*final(p)[id].value()==ptr_null_mut::<T>(),
         out==d.cell.value.unwrap().payload.body.value(),
