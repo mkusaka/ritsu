@@ -3,8 +3,7 @@
 include!("index_atomic.rs");
 include!("../src/box_extract.rs");
 use vstd::atomic::PAtomicPtr;
-use vstd::raw_ptr::{allocate,deallocate,ptr_mut_read,ptr_mut_write};
-use vstd::layout::layout_for_type_is_valid;
+include!("support/raw_box.rs");
 verus! {
 fn snapshot(word:u64)->(b:[u8;8])
     ensures encoded(b)==word,
@@ -19,17 +18,9 @@ fn snapshot(word:u64)->(b:[u8;8])
 }
 
 fn lifecycle<T>(value:T, close:bool, steal:bool)->(out:(T,bool))
-    requires vstd::layout::size_of::<T>()>0,
     ensures out.0==value, out.1 == !close,
 {
-    layout_for_type_is_valid::<T>();
-    let size=core::mem::size_of::<T>();
-    let align=core::mem::align_of::<T>();
-    let (raw,Tracked(region),Tracked(free))=allocate(size,align);
-    let tracked mut owned=region.into_typed::<T>(raw.addr());
-    let ptr=raw as *mut T;
-    ptr_mut_write(ptr,Tracked(&mut owned),value);
-    proof { owned.is_nonnull(); }
+    let (ptr,owned)=pack(value);
     let empty=core::ptr::null_mut::<T>();
     let (cell,Tracked(mut slot))=PAtomicPtr::new(empty);
     let b=[0u8;8];
@@ -119,9 +110,7 @@ fn lifecycle<T>(value:T, close:bool, steal:bool)->(out:(T,bool))
                 restored & (1u8 << 2u8) != 0u8, restored & (1u8 << 3u8) != 0u8,
                 restored & (1u8 << 4u8) != 0u8, restored & (1u8 << 5u8) != 0u8, restored & (1u8 << 6u8) != 0u8;
     }
-    let result=ptr_mut_read(claimed,Tracked(&mut owned));
-    let tracked bytes=owned.into_raw();
-    deallocate(claimed as *mut u8,size,align,Tracked(bytes),Tracked(free));
+    let result=box_extract!(claimed,consume(claimed,owned)).unwrap();
     (result,sent)
 }
 }

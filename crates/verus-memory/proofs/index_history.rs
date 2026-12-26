@@ -2,7 +2,6 @@
 // boundary. Slot permissions are linear, including for equal ZST addresses.
 include!("index_lifetime.rs");
 use vstd::atomic::PermissionPtr;
-use vstd::raw_ptr::PointsTo;
 verus! {
 struct Pool<T> {
     fifo:PAtomicU64,
@@ -13,7 +12,7 @@ tracked struct Rights<T> {
     tracked word:PermissionU64,
     tracked bits:PermissionU8,
     tracked cells:Map<u8,PermissionPtr<T>>,
-    tracked owned:Map<u8,PointsTo<T>>,
+    tracked owned:Map<u8,RawBox<T>>,
     ghost bytes:[u8;8],
     ghost slots:Map<u8,Phase>,
 }
@@ -23,7 +22,7 @@ spec fn correct_cell<T>(q:&Pool<T>,r:&Rights<T>,i:u8)->bool {
     &&& r.cells[i].id()==q.cells[i as int].id()
     &&& (r.owned.dom().contains(i) <==> r.slots[i]==Phase::Published)
     &&& if r.owned.dom().contains(i) {
-        r.owned[i].is_init() && r.owned[i].ptr()==r.cells[i].value()
+        allocated(r.cells[i].value(),&r.owned[i])
     } else {
         r.slots[i]==Phase::Free && r.cells[i].value()==core::ptr::null_mut::<T>()
     }
@@ -78,9 +77,9 @@ fn pool<T>()->(out:(Pool<T>,Tracked<Rights<T>>))
 verus! {
 fn insert<T>(
     q:&Pool<T>, Tracked(r):Tracked<&mut Rights<T>>,
-    p:*mut T, Tracked(payload):Tracked<PointsTo<T>>, local:bool,
-)->(out:Result<u8,Tracked<PointsTo<T>>>)
-    requires ready(q,old(r)), payload.ptr()==p, payload.is_init(),
+    p:*mut T, Tracked(payload):Tracked<RawBox<T>>, local:bool,
+)->(out:Result<u8,Tracked<RawBox<T>>>)
+    requires ready(q,old(r)), allocated(p,&payload),
     ensures ready(q,final(r)), closed(final(r).bytes)==closed(old(r).bytes),
         out.is_ok() == (!closed(old(r).bytes) && old(r).bits.value()!=0),
         match out {
@@ -92,7 +91,7 @@ fn insert<T>(
                 && final(r).bytes==old(r).bytes,
         },
 {
-    proof { payload.is_nonnull(); }
+    assert(p.addr()!=0);
     let b=snapshot(q.fifo.load(Tracked(&r.word)));
     proof { injective(b,r.bytes); }
     let bits=q.mask.load(Tracked(&r.bits));
@@ -157,14 +156,14 @@ fn insert<T>(
 
 verus! {
 fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
-    ->(out:Option<(u8,*mut T,Tracked<PointsTo<T>>)>)
+    ->(out:Option<(u8,*mut T,Tracked<RawBox<T>>)>)
     requires ready(q,old(r)),
     ensures ready(q,final(r)), closed(final(r).bytes)==closed(old(r).bytes),
         match out {
             None => final(r).bytes==old(r).bytes && final(r).owned==old(r).owned
                 && (if steal {blocked(old(r).bytes)} else {len(old(r).bytes)==0}),
             Some((id,p,right)) => old(r).owned.dom().contains(id)
-                && right@==old(r).owned[id] && right@.is_init() && right@.ptr()==p
+                && right@==old(r).owned[id] && allocated(p,&right@)
                 && final(r).owned==old(r).owned.remove(id)
                 && matched(old(r).bytes,final(r).bytes,id,steal)
                 && len(final(r).bytes)+1==len(old(r).bytes),
@@ -200,8 +199,8 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
     let tracked payload=r.owned.tracked_remove(id);
     let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
     proof {
-        payload.is_nonnull();
-        assert(payload.ptr()==p && p.addr()!=0);
+        assert(allocated(p,&payload));
+        assert(payload.body.ptr()==p && p.addr()!=0);
         r.cells.tracked_insert(id,cell);
         pointer_cut(r.bits.value(),plain(actual),r.slots,id,Phase::Returned);
         r.slots=r.slots.insert(id,Phase::Returned);
@@ -259,16 +258,16 @@ proof fn head_tail(b:[u8;8],after:[u8;8],id:u8)
     assert(ids(b) =~= seq![id]+ids(after));
 }
 
-spec fn delivered<T>(start:&Rights<T>,out:Seq<(u8,*mut T,Tracked<PointsTo<T>>)>,i:int)->bool {
+spec fn delivered<T>(start:&Rights<T>,out:Seq<(u8,*mut T,Tracked<RawBox<T>>)>,i:int)->bool {
     let id=out[i].0;
     &&& ids(start.bytes)[i]==id
     &&& start.owned.dom().contains(id)
     &&& out[i].2@==start.owned[id]
-    &&& out[i].2@.is_init() && out[i].2@.ptr()==out[i].1
+    &&& allocated(out[i].1,&out[i].2@)
 }
 
 fn drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)
-    -> (out:Vec<(u8,*mut T,Tracked<PointsTo<T>>)>)
+    -> (out:Vec<(u8,*mut T,Tracked<RawBox<T>>)>)
     requires ready(q,old(r)),
     ensures ready(q,final(r)), closed(final(r).bytes),len(final(r).bytes)==0,
         final(r).owned.dom()==Set::<u8>::empty(),
@@ -330,5 +329,115 @@ fn drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)
             }
         }
     }
+}
+}
+
+// The owner drains FIFO, then consumes the returned vector from its
+// tail. Each element carries a distinct permission even when two
+// zero-sized boxes have identical addresses.
+verus! {
+spec fn original<T>(r:&Rights<T>,j:int)->T {
+    r.owned[ids(r.bytes)[j]].body.value()
+}
+fn reclaim<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)->(out:Vec<T>)
+    requires ready(q,old(r)),
+    ensures ready(q,final(r)),closed(final(r).bytes),len(final(r).bytes)==0,
+        final(r).owned.dom()==Set::<u8>::empty(),out.len()==len(old(r).bytes),
+        forall|i:int| 0<=i<out.len() ==> #[trigger] out@[i]==original(old(r),out.len()-1-i),
+{
+    let mut batch=drain(q,Tracked(&mut *r));
+    let mut out=Vec::<T>::new();
+    while batch.len()>0
+        invariant
+            batch.len()+out.len()==len(old(r).bytes),
+            forall|i:int| 0<=i<batch.len() ==> #[trigger] delivered(old(r),batch@,i),
+            forall|i:int| 0<=i<out.len() ==> #[trigger] out@[i]==original(old(r),len(old(r).bytes)-1-i),
+        decreases batch.len(),
+    {
+        let ghost before=batch@;
+        let (_,p,right)=batch.pop().unwrap();
+        assert(delivered(old(r),before,batch.len() as int));
+        let value=box_extract!(p,consume(p,right)).unwrap();
+        assert(value==original(old(r),batch.len() as int));
+        out.push(value);
+        assert forall|i:int| 0<=i<batch.len() implies #[trigger] delivered(old(r),batch@,i) by {
+            assert(delivered(old(r),before,i));
+        }
+    }
+    out
+}
+}
+
+verus! {
+// The caller supplies a value, not a pointer witness. Ownership of both
+// the initialized memory and the receipt crosses the same acceptance cut.
+fn offer_box<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,value:T,local:bool)
+    ->(out:Result<u8,T>)
+    requires ready(q,old(r)),
+    ensures ready(q,final(r)),closed(final(r).bytes)==closed(old(r).bytes),
+        out.is_ok()==(!closed(old(r).bytes) && old(r).bits.value()!=0),
+        match out {
+            Ok(id)=>id<7 && !old(r).owned.dom().contains(id)
+                && final(r).owned.dom().contains(id) && final(r).owned[id].body.value()==value
+                && final(r).owned.remove(id)==old(r).owned
+                && contents(final(r).bytes)==contents(old(r).bytes).push(if local {(id+128) as u8} else {id}),
+            Err(v)=>v==value && final(r).owned==old(r).owned && final(r).bytes==old(r).bytes,
+        },
+{
+    let (p,token)=pack(value);
+    match insert(q,Tracked(&mut *r),p,token,local) {
+        Ok(id)=>{
+            assert(r.owned.remove(id) =~= old(r).owned);
+            Ok(id)
+        },
+        Err(right)=>Err(consume(p,right)),
+    }
+}
+}
+
+verus! {
+spec fn occupied_value<T>(r:&Rights<T>,id:u8)->Option<T> {
+    if r.owned.dom().contains(id) {Some(r.owned[id].body.value())} else {None}
+}
+
+// Exclusive drop traverses physical cells in array order, even if
+// queue closure and FIFO drain were never requested. No pointer or
+// weak event is supplied to the SC exchange.
+fn dispose_pool<T>(q:Pool<T>,Tracked(r):Tracked<Rights<T>>)->(out:Vec<Option<T>>)
+    requires ready(&q,&r),
+    ensures out.len()==7,
+        forall|i:int| 0<=i<7 ==> #[trigger] out@[i]==occupied_value(&r,i as u8),
+{
+    assert forall|id:u8| id<7 implies #[trigger] r.cells.dom().contains(id) by {
+        assert(correct_cell(&q,&r,id));
+    }
+    let tracked mut cells=r.cells;
+    let tracked mut pending=r.owned;
+    let mut values=Vec::new();
+    while values.len()<7
+        invariant ready(&q,&r),values.len()<=7,
+            forall|i:int| 0<=i<values.len() ==> #[trigger] values@[i]==occupied_value(&r,i as u8),
+            forall|id:u8| values.len()<=id<7 ==> #[trigger] cells.dom().contains(id) && cells[id]==r.cells[id],
+            forall|id:u8| #[trigger] pending.dom().contains(id)==(values.len()<=id && r.owned.dom().contains(id)),
+            forall|id:u8| #[trigger] pending.dom().contains(id) ==> pending[id]==r.owned[id],
+        decreases 7-values.len(),
+    {
+        let id=values.len() as u8;
+        assert(correct_cell(&q,&r,id));
+        assert(cells.dom().contains(id));
+        let tracked mut perm=cells.tracked_remove(id);
+        let claimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut perm)));
+        assert(claimed==r.cells[id].value());
+        assert(perm.value()==core::ptr::null_mut::<T>());
+        assert((claimed.addr()!=0)==pending.dom().contains(id));
+        let item=box_extract!(claimed,verus_exec_expr!({
+            let tracked raw=pending.tracked_remove(id);
+            consume(claimed,Tracked(raw))
+        }));
+        assert(item==occupied_value(&r,id));
+        values.push(item);
+    }
+    assert(pending.dom() =~= Set::<u8>::empty());
+    values
 }
 }

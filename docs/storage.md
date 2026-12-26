@@ -2953,3 +2953,44 @@ permission before handing the exact credit to the reentrant callback.
 The 97-obligation cycle passed with six controls, including a premature
 destructor and an abandoned slow release. Format, Clippy, Ohm, 20 native
 tests, nine tests per strict Miri mode and 14 Loom tests passed.
+
+### B233. SC pointer ownership through physical reclamation
+
+SC can carry a typed raw permission and its matching deallocator
+receipt together across the pointer swaps, including a receipt-free
+case for zero-sized values. This removes the nonzero premise in the
+single-cell client and the need to track the deallocator separately
+from each queue cell. Box conversion and weak pointer histories remain
+outside the SC claim.
+
+The [SC history](../crates/verus-memory/proofs/index_history.rs)
+now packs an input, returns the original value on rejection and drains
+the accepted boxes in FIFO order. The reclamation client consumes that
+vector from its tail and recovers the reverse sequence of original
+payloads. Overlapping reservations carry the same typed receipts.
+The progress root passed 109 obligations and five controls. The retry,
+inline queue, transport close and worker pool roots passed 81, 88,
+84 and 344 obligations.
+
+### B234. Slot reuse before caller deallocation
+
+[The SC overlap client](../crates/verus-memory/proofs/index_overlap.rs)
+claims a box while all other seats are occupied, returns the mask bit,
+reserves that exact cell again, installs a new allocation and only then
+consumes the old one. Both receipts remain distinct even at the same
+zero-sized address. Reusing the successor receipt fails the move check.
+The progress root passed 111 obligations. The regression covers
+4096-aligned boxes of zero and nonzero size with remote predecessor
+destruction. Format, Clippy, Ohm, nine native tests, nine Loom cases
+and the new test in both strict Miri modes passed.
+
+### B235. Physical drop without prior shutdown
+
+[The SC destructor](../crates/verus-memory/proofs/index_history.rs)
+now visits all seven atomic pointers in array order in a quiescent
+queue. Each exchange leaves null. The non-null branch consumes that
+cell's own typed receipt and returns its exact payload for destruction.
+There is no incoming event map, closure requirement or prior FIFO drain.
+The progress root passed 113 obligations and replacing the destructive
+exchange with a load fails. User destructor unwinding remains covered
+by tests rather than this proof.

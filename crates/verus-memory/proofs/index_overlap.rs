@@ -9,7 +9,7 @@ spec fn bound<T>(q:&Pool<T>,r:&Rights<T>,i:u8)->bool {
     &&& r.cells[i].id()==q.cells[i as int].id()
     &&& (r.owned.dom().contains(i)==resident(r.slots[i]))
     &&& if resident(r.slots[i]) {
-        r.owned[i].is_init() && r.owned[i].ptr()==r.cells[i].value()
+        allocated(r.cells[i].value(),&r.owned[i])
     } else { r.cells[i].value()==core::ptr::null_mut::<T>() }
 }
 spec fn shared<T>(q:&Pool<T>,r:&Rights<T>,l:&Ledger)->bool {
@@ -44,9 +44,9 @@ fn reserve_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         shared(q,final(r),final(l)), final(l).auth.id()==old(l).auth.id(),
         final(r).owned==old(r).owned,final(r).bytes==old(r).bytes,
         match out {
-            Ok(Some((id,t)))=>held(final(l),&t@,id,Phase::Reserved),
+            Ok(Some((id,t)))=>held(final(l),&t@,id,Phase::Reserved) && old(r).slots[id]==Phase::Free,
             Ok(None)=>seen==0,
-            Err(actual)=>actual!=seen && actual==final(r).bits.value(),
+            Err(actual)=>actual!=seen && actual==final(r).bits.value() && actual==old(r).bits.value(),
         },
 {
     let res=reserve_attempt(&q.mask,Tracked(&mut r.bits),seen,Ghost(r.bytes),Ghost(r.slots));
@@ -74,9 +74,9 @@ fn reserve_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
 
 fn store_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<&mut Lease>,
-    p:*mut T,Tracked(payload):Tracked<PointsTo<T>>)
+    p:*mut T,Tracked(payload):Tracked<RawBox<T>>)
     requires shared(q,old(r),old(l)),held(old(l),old(t),id,Phase::Reserved),
-        payload.ptr()==p, payload.is_init(),
+        allocated(p,&payload),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
         closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
         debt(final(r).slots)+1==debt(old(r).slots),
@@ -208,15 +208,16 @@ fn claim_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
 verus! {
 fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<&mut Lease>)
-    ->(out:(*mut T,Tracked<PointsTo<T>>))
+    ->(out:(*mut T,Tracked<RawBox<T>>))
     requires shared(q,old(r),old(l)),held(old(l),old(t),id,Phase::Claimed),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
         closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
         debt(final(r).slots)+1==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         held(final(l),final(t),id,Phase::Returned),
+        final(r).slots==old(r).slots.insert(id,Phase::Returned),
         old(r).owned.dom().contains(id), final(r).owned==old(r).owned.remove(id),
-        out.1@==old(r).owned[id],out.1@.ptr()==out.0,out.1@.is_init(),
+        out.1@==old(r).owned[id],allocated(out.0,&out.1@),
 {
     proof {
         t.agree(&l.auth);
@@ -226,7 +227,7 @@ fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     let tracked payload=r.owned.tracked_remove(id);
     let p=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
     proof {
-        payload.is_nonnull();
+        assert(allocated(p,&payload));
         assert(p.addr()!=0);
         pointer_cut(r.bits.value(),plain(r.bytes),r.slots,id,Phase::Returned);
         advance(l,t,Phase::Claimed,Phase::Returned);
@@ -247,7 +248,7 @@ fn release_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
         debt(final(r).slots)+1==debt(old(r).slots),
         shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
         final(r).slots[id]==Phase::Free,final(r).owned==old(r).owned,
-        free_bit(final(r).bits.value(),id),
+        free_bit(final(r).bits.value(),id),final(r).slots==old(r).slots.insert(id,Phase::Free),
 {
     proof { t.agree(&l.auth); }
     release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(r.bytes),Ghost(r.slots));
@@ -319,5 +320,40 @@ proof fn quiescent<T>(q:&Pool<T>,r:&Rights<T>,l:&Ledger)
         assert(bound(q,r,i));
         assert(l.central@.dom().contains(i));
     }
+}
+}
+
+verus! {
+// The caller can hold a returned Box after the mask permits reuse.
+// With all other slots occupied, the very next reservation necessarily
+// chooses the same cell. Destroying the old allocation cannot consume
+// the successor's payload or its receipt, even for equal ZST addresses.
+fn recycle_cell<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
+    Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<Lease>,value:T)
+    ->(out:(T,Tracked<Lease>))
+    requires shared(q,old(r),old(l)),held(old(l),&t,id,Phase::Claimed),
+        forall|k:u8| k<7 && k!=id ==> #[trigger] old(r).slots[k]!=Phase::Free,
+    ensures shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        held(final(l),&out.1@,id,Phase::Initialized),
+        old(r).owned.dom().contains(id),out.0==old(r).owned[id].body.value(),
+        final(r).owned.dom().contains(id),final(r).owned[id].body.value()==value,
+        final(r).owned.remove(id)==old(r).owned.remove(id),
+        closed(final(r).bytes)==closed(old(r).bytes),
+{
+    let tracked mut claim=t;
+    let (old_ptr,prior)=take_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(&mut claim));
+    release_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(claim));
+    let mask=q.mask.load(Tracked(&r.bits));
+    assert(mask!=0) by(bit_vector) requires mask & (1u8 << id)!=0u8;
+    let (index,Tracked(mut fresh))=reserve_step(q,Tracked(&mut *r),Tracked(&mut *l),mask).unwrap().unwrap();
+    if index!=id {
+        assert(old(r).slots[index]!=Phase::Free);
+        assert(false);
+    }
+    let (p,token)=pack(value);
+    store_step(q,Tracked(&mut *r),Tracked(&mut *l),index,Tracked(&mut fresh),p,token);
+    assert(r.owned.remove(id) =~= old(r).owned.remove(id));
+    let original=box_extract!(old_ptr,consume(old_ptr,prior)).unwrap();
+    (original,Tracked(fresh))
 }
 }

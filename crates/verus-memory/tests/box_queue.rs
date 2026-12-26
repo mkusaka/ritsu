@@ -302,3 +302,35 @@ fn exclusive_destruction_matches_every_sparse_layout() {
         }
     }
 }
+
+#[test]
+fn returned_box_can_drop_after_the_same_cell_is_reused() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    #[repr(align(4096))]
+    struct Item<const N: usize>([u8; N]);
+    impl<const N: usize> Drop for Item<N> {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn cycle<const N: usize>() {
+        let queue = BoxQueue::new();
+        for id in 0..7 {
+            assert!(queue.try_push(Box::new(Item([id; N]))).is_ok());
+        }
+        let old = queue.try_pop().unwrap();
+        let new = Box::new(Item([7; N]));
+        let identity = std::ptr::from_ref(&*new);
+        assert_eq!(identity == std::ptr::from_ref(&*old), N == 0);
+        assert!(queue.try_push(new).is_ok());
+        thread::spawn(move || drop(old)).join().unwrap();
+        assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+        let successor = queue.try_steal().unwrap();
+        assert_eq!(std::ptr::from_ref(&*successor), identity);
+        assert_eq!(successor.0, [7; N]);
+        drop((successor, queue));
+        assert_eq!(DROPS.swap(0, Ordering::Relaxed), 8);
+    }
+    cycle::<0>();
+    cycle::<1>();
+}

@@ -2605,3 +2605,33 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: the detached destructor must not run before unlock.'
 fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/consume(p,right)/consume(core::ptr::null_mut(),right)/' "$tmp/proofs/index_history.rs"
+if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function reclaim >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'consume(core::ptr::null_mut(),right)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: each drained receipt requires its own pointer.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/consume(old_ptr,prior)/consume(old_ptr,token)/' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function recycle_cell >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 'consume(old_ptr,token)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: recycling does not duplicate the new allocation receipt.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/let claimed=box_swap!(take q.cells.*;/let claimed=q.cells[id as usize].load(Tracked(\&perm));/' "$tmp/proofs/index_history.rs"
+if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function dispose_pool >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(perm.value()==core::ptr::null_mut::<T>())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: destruction must remove the pointer before reclaiming it.'
