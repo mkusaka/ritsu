@@ -16,24 +16,35 @@ word_reply!(rust_items);
 include!("packed_steps.rs");
 packed_steps!(rust_items);
 
+/// Maximum number of queued tickets.
 pub const CAPACITY: usize = 7;
+/// Why a ticket was not accepted. Both cases return it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
+    /// The queue holds [`CAPACITY`] tickets.
     Full(u8),
+    /// The queue is closed.
     Closed(u8),
 }
+/// Why no ticket was returned.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecvError {
+    /// The queue is empty but still open.
     Empty,
+    /// The queue is closed and drained.
     Closed,
 }
 
+/// A cloneable sending endpoint. Dropping the last one does not close the
+/// queue.
 #[derive(Clone)]
 pub struct Sender(Arc<Word>);
+/// The only receiving endpoint. Dropping it closes the queue.
 pub struct Receiver {
     sender: Sender,
 }
 
+/// Create an empty, open queue.
 pub fn channel() -> (Sender, Receiver) {
     let sender = Sender(Arc::new(Word::new()));
     (sender.clone(), Receiver { sender })
@@ -50,6 +61,7 @@ impl Default for Word {
 }
 
 impl Word {
+    /// Create an empty, open queue.
     pub fn new() -> Self {
         Self(AtomicU64::new(0))
     }
@@ -92,9 +104,12 @@ impl Word {
 }
 
 impl Sender {
+    /// Append a ticket. The error returns it when the queue is full or closed.
     pub fn try_send(&self, ticket: u8) -> Result<(), SendError> {
         self.0.try_send(ticket)
     }
+    /// Reject further tickets and leave accepted ones readable. Returns true only
+    /// for the call that closed the queue.
     pub fn close(&self) -> bool {
         self.0.close()
     }

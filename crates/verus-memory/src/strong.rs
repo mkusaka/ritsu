@@ -74,6 +74,7 @@ impl<T> Strong<T> {
         Err(self)
     }
 
+    /// Allocate a value with one owner.
     pub fn new(value: T) -> Self {
         let allocation = Box::new(Allocation {
             owners: AtomicUsize::new(1),

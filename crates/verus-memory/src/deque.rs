@@ -22,6 +22,7 @@ pub struct Ring<T> {
 }
 
 impl<T> Ring<T> {
+    /// Create an empty ring with exactly this many slots.
     pub fn with_capacity(capacity: usize) -> Self {
         let mut slots = Vec::with_capacity(capacity);
         slots.resize_with(capacity, || None);
@@ -31,19 +32,24 @@ impl<T> Ring<T> {
             len: 0,
         }
     }
+    /// Number of slots.
     pub fn capacity(&self) -> usize {
         self.slots.len()
     }
+    /// Number of stored items.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether the ring stores nothing.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// Append an item, or return it if the ring is full.
     pub fn try_push(&mut self, item: T) -> Result<(), T> {
         push_slot(&mut self.slots, self.head, &mut self.len, item)
     }
+    /// Remove the oldest item.
     pub fn pop(&mut self) -> Option<T> {
         pop_slot(&mut self.slots, &mut self.head, &mut self.len)
     }
@@ -60,15 +66,19 @@ impl<T> Default for StealDeque<T> {
 }
 
 impl<T> StealDeque<T> {
+    /// Create an empty deque with room for this many items before it grows.
     pub fn with_capacity(capacity: usize) -> Self {
         Self(Ring::with_capacity(capacity))
     }
+    /// Number of stored items.
     pub fn len(&self) -> usize {
         self.0.len()
     }
+    /// Whether the deque stores nothing.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// Append an item, doubling the storage when it is full.
     pub fn push_back(&mut self, item: T) {
         if let Err(item) = self.0.try_push(item) {
             let capacity = self.len().checked_mul(2).expect("deque overflow").max(4);
@@ -77,6 +87,7 @@ impl<T> StealDeque<T> {
             self.0 = larger;
         }
     }
+    /// Remove the oldest item.
     pub fn pop_front(&mut self) -> Option<T> {
         self.0.pop()
     }
@@ -113,6 +124,7 @@ impl<T> Default for AdmissionDeque<T> {
     }
 }
 impl<T> AdmissionDeque<T> {
+    /// Create an empty deque with room for this many items before it grows.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             cells: Vec::with_capacity(capacity),
@@ -124,9 +136,11 @@ impl<T> AdmissionDeque<T> {
             len: 0,
         }
     }
+    /// Number of stored items, movable or not.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether the deque stores nothing.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

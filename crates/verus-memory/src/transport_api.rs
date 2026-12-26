@@ -7,7 +7,9 @@ macro_rules! transport_api {
             }
         }
         impl<T> $queue<T> {
+            /// Maximum number of items, including pushes and pops in progress.
             pub const CAPACITY: usize = 7;
+            /// Create an empty, open queue.
             pub fn new() -> Self {
                 Self(Transport::new())
             }
@@ -38,6 +40,7 @@ macro_rules! transport_api {
             pub fn close(&self) -> bool {
                 self.0.close()
             }
+            /// Whether pushes and steals are rejected.
             pub fn is_closed(&self) -> bool {
                 self.0.fifo.is_closed()
             }
@@ -45,6 +48,7 @@ macro_rules! transport_api {
             pub fn len(&self) -> usize {
                 self.0.fifo.len()
             }
+            /// Whether no published item was queued at the time of the call.
             pub fn is_empty(&self) -> bool {
                 self.0.fifo.is_empty()
             }

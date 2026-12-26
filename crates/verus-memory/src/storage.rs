@@ -34,6 +34,10 @@ impl<T> Default for Arena<T> {
     }
 }
 impl<T> Arena<T> {
+    /// Create an empty arena with its own identity.
+    ///
+    /// # Panics
+    /// Panics if the process has exhausted arena identities.
     pub fn new() -> Self {
         let id = claim_identifier(&NEXT_ARENA).expect("arena identifiers exhausted");
         Self {
@@ -43,9 +47,11 @@ impl<T> Arena<T> {
             len: 0,
         }
     }
+    /// Number of stored values.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Whether the arena stores nothing.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -53,6 +59,7 @@ impl<T> Arena<T> {
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }
+    /// Store a value and return its key.
     pub fn insert(&mut self, value: T) -> Key {
         let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
         self.len += 1;
@@ -65,13 +72,16 @@ impl<T> Arena<T> {
     fn index(&self, key: Key) -> Option<usize> {
         locate(&self.slots, self.id, key.arena, key.index, key.generation)
     }
+    /// Look up a value. None for a removed value or a key of another arena.
     pub fn get(&self, key: Key) -> Option<&T> {
         self.slots[self.index(key)?].value.as_ref()
     }
+    /// Look up a value for modification, like [`Arena::get`].
     pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
         let index = self.index(key)?;
         self.slots[index].value.as_mut()
     }
+    /// Remove a value. Its key never becomes valid again.
     pub fn remove(&mut self, key: Key) -> Option<T> {
         let index = self.index(key)?;
         let old = retire_cell(&mut self.slots[index], index, &mut self.free);

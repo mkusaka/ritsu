@@ -12,6 +12,9 @@ macro_rules! admission_links {
 
             /// Intrusive indices into a single owner-local vector. The caller holds
             /// the same reservation lock for the classification and the removal.
+            /// `push_back` appends an item and marks whether it may be stolen,
+            /// `pop_front` removes the oldest item of either kind, and `steal`
+            /// removes the newest movable one.
             pub struct AdmissionDeque<T> {
                 cells: Vec<Link<T>>,
                 head: usize,

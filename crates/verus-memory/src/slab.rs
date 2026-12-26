@@ -62,9 +62,11 @@ impl<T> Default for ConcurrentSlab<T> {
     }
 }
 impl<T> ConcurrentSlab<T> {
+    /// Create an empty slab.
     pub fn new() -> Self {
         Self(Strong::new(Mutex::new(Arena::new())))
     }
+    /// Store a value and return its key.
     pub fn insert(&self, value: T) -> Key {
         let node = Strong::new(Node {
             count: AtomicUsize::new(1),
@@ -106,6 +108,8 @@ impl<T> ConcurrentSlab<T> {
         node.retain();
         Some(Claim { key, node, arena })
     }
+    /// Reject new lookups of this key. The value is dropped once its last lease
+    /// ends. Returns false for an unknown or already retired key.
     pub fn retire(&self, key: Key) -> bool {
         let mut arena = self.0.lock().unwrap();
         let Some(entry) = arena.get_mut(key) else {

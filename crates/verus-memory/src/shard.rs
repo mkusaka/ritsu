@@ -23,10 +23,12 @@ pub struct ShardedSlab<T> {
 }
 
 impl<T> ShardedSlab<T> {
+    /// Create this many empty shards.
     pub fn new(count: NonZeroUsize) -> Self {
         let shards = (0..count.get()).map(|_| ConcurrentSlab::new()).collect();
         Self { shards }
     }
+    /// Number of shards.
     pub fn shard_count(&self) -> usize {
         self.shards.len()
     }
@@ -40,6 +42,8 @@ impl<T> ShardedSlab<T> {
         let index = route(key.index, self.shard_count())?;
         Some(&self.shards[index])
     }
+    /// Take a lease on a value, unless it is retired or unknown. See
+    /// [`ConcurrentSlab::acquire`].
     pub fn acquire(&self, key: ShardedKey) -> Option<Lease<T>> {
         self.resolve(key)?.acquire(key.key)
     }
@@ -47,6 +51,7 @@ impl<T> ShardedSlab<T> {
     pub fn with<R>(&self, key: ShardedKey, f: impl FnOnce(&T) -> R) -> Option<R> {
         self.resolve(key)?.with(key.key, f)
     }
+    /// Reject new lookups of this key. See [`ConcurrentSlab::retire`].
     pub fn retire(&self, key: ShardedKey) -> bool {
         self.resolve(key).is_some_and(|shard| shard.retire(key.key))
     }

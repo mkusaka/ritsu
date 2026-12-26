@@ -81,7 +81,9 @@ impl Default for IndexQueue {
     }
 }
 impl IndexQueue {
+    /// Maximum number of queued tickets.
     pub const CAPACITY: usize = 7;
+    /// Create an empty, open queue.
     pub fn new() -> Self {
         Self(AtomicU64::new(0))
     }
@@ -101,12 +103,15 @@ impl IndexQueue {
     fn snapshot(&self) -> u8 {
         self.0.load(SNAPSHOT).to_le_bytes()[7]
     }
+    /// Number of queued tickets at the time of the call.
     pub fn len(&self) -> usize {
         (self.snapshot() & 7) as usize
     }
+    /// Whether no ticket was queued at the time of the call.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Whether pushes and steals are rejected.
     pub fn is_closed(&self) -> bool {
         self.snapshot() >= 8
     }

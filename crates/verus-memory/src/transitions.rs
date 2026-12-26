@@ -10,6 +10,7 @@ macro_rules! slot_transitions {
                 Closed,
             }
 
+            /// Why a take returned no value.
             #[derive(Debug, PartialEq, Eq)]
             pub enum TryTakeError {
                 /// The publisher may still commit a value.

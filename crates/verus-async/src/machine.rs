@@ -22,20 +22,30 @@ macro_rules! define_machine {
             /// Input at a serialized transition point.
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub enum Event {
+                /// A waker was invoked.
                 Wake,
+                /// A worker claims the queued task for a poll.
                 Begin,
+                /// The poll returned without a result.
                 Pending,
+                /// The poll returned a result.
                 Ready,
+                /// Cancellation was requested.
                 Cancel,
             }
 
             /// Action owed by the caller after recording the new state.
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub enum Effect {
+                /// Nothing to do.
                 None,
+                /// Publish one queue entry for the task.
                 Enqueue,
+                /// Poll the future.
                 Poll,
+                /// Drop the future without a result.
                 Drop,
+                /// Publish the result.
                 Complete,
             }
 

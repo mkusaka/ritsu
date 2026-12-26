@@ -3,9 +3,13 @@
 macro_rules! join_transitions {
     ($wrapper:ident) => {
         $wrapper! {
+            /// The result of a task together with the waker of its observer.
             pub enum Slot<R, W> {
+                /// No result yet, with the registered observer if any.
                 Waiting(Option<W>),
+                /// The result is available and has not been taken.
                 Finished(R),
+                /// The result was taken or the observer withdrew.
                 Taken,
             }
 

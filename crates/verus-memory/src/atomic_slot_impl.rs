@@ -75,6 +75,7 @@ impl<T> Default for AtomicSlot<T> {
     }
 }
 impl<T> AtomicSlot<T> {
+    /// Create an empty slot.
     pub fn new() -> Self {
         Self {
             state: AtomicU8::new(EMPTY),

@@ -11,6 +11,7 @@ slot_transitions!(rust_items);
 /// Implementations must return normally. Receivers recheck the slot
 /// after registering because notifications need not be buffered.
 pub trait Observer {
+    /// React to a possible change of the slot.
     fn notify(&self);
 }
 impl Observer for () {
@@ -68,6 +69,7 @@ impl<T, O: Observer> Drop for Publisher<T, O> {
 }
 
 impl<T, O> Receiver<T, O> {
+    /// The observer stored with the slot.
     pub fn observer(&self) -> &O {
         &self.0.observer
     }

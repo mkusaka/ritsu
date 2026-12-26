@@ -24,6 +24,7 @@ pub struct Weak<T> {
 }
 
 impl<T> StrongWithWeak<T> {
+    /// Allocate a value with one owner.
     pub fn new(value: T) -> Self {
         let owner = Strong::new(value);
         let anchor = Strong::new(Mutex::new(Some(owner.clone())));
@@ -32,6 +33,7 @@ impl<T> StrongWithWeak<T> {
             anchor,
         }
     }
+    /// Create a handle that does not keep the value alive.
     pub fn downgrade(&self) -> Weak<T> {
         Weak {
             anchor: self.anchor.clone(),

@@ -37,6 +37,7 @@ pub struct TimingWheel<T> {
 }
 
 impl<T> TimingWheel<T> {
+    /// Create an empty wheel at tick `now` that covers the next `width` ticks.
     pub fn new(now: u64, width: NonZeroUsize) -> Self {
         Self {
             now,
@@ -46,12 +47,15 @@ impl<T> TimingWheel<T> {
             occupied: vec![0; width.get().div_ceil(64)].into_boxed_slice(),
         }
     }
+    /// The current tick.
     pub fn now(&self) -> u64 {
         self.now
     }
+    /// Number of pending entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+    /// Whether nothing is pending.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
