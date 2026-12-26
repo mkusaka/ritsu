@@ -9,12 +9,13 @@ use ritsu::io::{
 };
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, until};
-use ritsu_stress::harness::Tracer;
+use ritsu_stress::harness::{enough, Tracer};
+use ritsu_stress::socket::{allow_tcp, local_ports, loopback, Door};
 use ritsu_stress::{explore, model, note, stress, Probe, Probes, Rng, Slot, World};
 use std::{
     collections::{BTreeSet, VecDeque},
     io::{ErrorKind, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream},
+    net::Shutdown,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -247,30 +248,16 @@ fn unix_conversations() {
     });
 }
 
-/// Loopback connections use up local ports, so wait for some to return.
-fn retry<T>(mut open: impl FnMut() -> std::io::Result<T>) -> T {
-    loop {
-        match open() {
-            Ok(value) => return value,
-            Err(error) if error.kind() == ErrorKind::AddrNotAvailable => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
-}
-
-fn local() -> SocketAddr {
-    ([127, 0, 0, 1], 0).into()
-}
-
 #[test]
 fn tcp_conversations() {
     stress("tcp_conversations", |rng| {
-        let listener = Listener::bind(local()).unwrap();
+        if !allow_tcp(5) {
+            return enough();
+        }
+        let listener = local_ports(Listener::bind(loopback())).unwrap();
         let address = listener.local_addr().unwrap();
         pairs(rng, |rng| {
-            let client = retry(|| block_on(Stream::connect(address)));
+            let client = local_ports(block_on(Stream::connect(address))).unwrap();
             // A dropped accept must leave the connection in the queue.
             let server = loop {
                 if let Some(result) = block_on(maybe(rng, listener.accept())) {
@@ -339,23 +326,23 @@ fn full_duplex() {
 #[test]
 fn accept_keeps_every_connection() {
     stress("accept_keeps_every_connection", |rng| {
-        let listener = Listener::bind(local()).unwrap();
-        let address = listener.local_addr().unwrap();
         let count = rng.range(1, 20) as u8;
+        let door = Door::open(rng.chance(2) && allow_tcp(count.into()));
+        let dialer = door.dialer();
         let clients = std::thread::spawn(move || {
             for id in 0..count {
-                let mut stream = retry(|| TcpStream::connect(address));
-                stream.write_all(&[id]).unwrap();
+                let mut stream = block_on(dialer.connect()).unwrap();
+                assert_eq!(block_on(stream.write(&[id])).unwrap(), 1);
             }
         });
         let mut ids = BTreeSet::new();
         while ids.len() < count.into() {
-            let Some(result) = block_on(maybe(rng, listener.accept())) else {
+            let Some(result) = block_on(maybe(rng, door.accept())) else {
                 continue;
             };
-            let mut stream = result.unwrap().0;
+            let mut stream = result.unwrap();
             let mut id = [0];
-            block_on(stream.read_exact(&mut id)).unwrap();
+            assert_eq!(block_on(stream.read(&mut id)).unwrap(), 1);
             assert!(ids.insert(id[0]), "accepted twice");
         }
         clients.join().unwrap();

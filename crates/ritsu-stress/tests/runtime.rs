@@ -216,7 +216,6 @@ impl Expect {
 struct Started {
     handle: Handle<Cargo>,
     expect: Expect,
-    compact: bool,
 }
 impl Started {
     fn finish(self, closing: bool) {
@@ -254,11 +253,7 @@ fn launch(site: &Site, rng: &mut Rng, workers: usize, closing: bool) -> Option<S
     note(|| format!("spawn at {place:?}: {expect:?}"));
     let before = address(&job);
     match try_spawn(&site.spawner, place, job) {
-        Ok(handle) => Some(Started {
-            handle,
-            expect,
-            compact: false,
-        }),
+        Ok(handle) => Some(Started { handle, expect }),
         Err((refused, job)) => {
             assert!(refused == Refused::Full || closing && refused == Refused::Closed);
             check_refusal(site, &expect, before, job);
@@ -287,7 +282,6 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
                 let right = if rng.chance(50) {
                     task.handle.abort_handle()
                 } else {
-                    task.compact = true;
                     task.handle.compact_abort_handle()
                 };
                 rights.push((task.expect.result, right));
@@ -304,9 +298,7 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
             }
             5 => {
                 let task = tasks.swap_remove(index);
-                // See `compact_abort_handle_survives_detach` for the exception.
-                let stoppable = task.expect.plan.ends() || !task.compact;
-                let detach = stoppable && rng.chance(60);
+                let detach = rng.chance(60);
                 note(|| format!("release {}, detach {detach}", task.expect.result));
                 if !detach {
                     drop(task);
@@ -706,10 +698,9 @@ fn cross_runtime_ping_pong() {
     });
 }
 
-/// `RemoteTask::detach` documents that an existing abort handle can still
-/// cancel the task. One from `compact_abort_handle` cannot.
+/// An existing abort handle can still cancel a detached task. This once failed
+/// for handles from `compact_abort_handle`.
 #[test]
-#[ignore = "bug: detach disconnects compact abort handles"]
 fn compact_abort_handle_survives_detach() {
     for &(name, make) in CONSTRUCTORS {
         let runtime = make(1, 1).unwrap();

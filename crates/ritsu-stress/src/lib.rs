@@ -11,6 +11,8 @@ pub mod ledger;
 pub mod loan;
 pub mod probe;
 pub mod rng;
+#[cfg(unix)]
+pub mod socket;
 
 pub use explore::{explore, Probes, World};
 pub use harness::{model, note, stress};

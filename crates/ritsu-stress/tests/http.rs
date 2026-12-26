@@ -1,10 +1,14 @@
 //! HTTP and HTTPS end to end. Every response names its request and repeats a
 //! function of the body, so a mixed up or altered response is found.
 
+#![cfg(unix)]
+
 mod wire;
 
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, Stream},
+    future::{either, Either},
+    io::{AsyncRead, AsyncWrite, Transfer},
+    runtime::Spawner,
     sync::CancellationToken,
 };
 use ritsu_http::{
@@ -12,19 +16,21 @@ use ritsu_http::{
         response_framing, BodyDecoder, BodyEvent, Headers, Limits, Method, ResponseParser, Status,
     },
     Client, ClientConfig, ClientResponse, Connect, Error, Exchange, Origin, Response, ServeConfig,
+    ServerConfig, ServerConnection,
 };
 use ritsu_stress::adapter::{admit, join, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, pause};
 use ritsu_stress::harness::{lock, Tracer};
+use ritsu_stress::socket::{allow_tcp, Dialer, Door, Socket};
 use ritsu_stress::{note, stress, Rng};
 use ritsu_tls::TlsStream;
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Write},
-    net::{Shutdown, SocketAddr},
+    future::Future,
+    io::{self, Write},
     sync::{Arc, Mutex},
 };
-use wire::{listen, name, tls, Choppy};
+use wire::{name, tls, Choppy};
 
 /// How the server treats a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,31 +155,66 @@ async fn handle<S: AsyncRead + AsyncWrite>(
 }
 
 /// Plain connections with random pieces.
-struct Plain(SocketAddr, Mutex<Rng>);
-async fn dial(address: SocketAddr) -> io::Result<Stream> {
-    loop {
-        match Stream::connect(address).await {
-            // Loopback connections use up local ports.
-            Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
-                ritsu::io::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            result => return result,
-        }
-    }
-}
+struct Plain(Dialer, Mutex<Rng>);
 impl Connect for Plain {
-    type Stream = Choppy<Stream>;
+    type Stream = Choppy<Socket>;
     async fn connect(&self, _: &Origin) -> io::Result<Self::Stream> {
-        let stream = dial(self.0).await?;
+        let stream = self.0.connect().await?;
         Ok(Choppy::new(stream, &mut lock(&self.1)))
     }
 }
 struct Secure(Plain);
 impl Connect for Secure {
-    type Stream = TlsStream<Choppy<Stream>>;
+    type Stream = TlsStream<Choppy<Socket>>;
     async fn connect(&self, origin: &Origin) -> io::Result<Self::Stream> {
         let stream = self.0.connect(origin).await?;
         tls().0.connect(name(), stream).await
+    }
+}
+
+/// Serve any kind of listener. `ritsu_http::serve_with` only takes TCP, so
+/// Unix sockets get a small loop with the same behavior.
+async fn serve<W, G, S, H, F>(
+    door: Door,
+    spawner: Spawner,
+    token: CancellationToken,
+    setup: W,
+    handler: H,
+) where
+    W: Fn(Socket) -> G + Send + Sync + 'static,
+    G: Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + 'static,
+    H: Fn(Exchange<S>) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let door = match door {
+        Door::Tcp(listener) => {
+            let setup = move |stream| setup(Socket::Tcp(stream));
+            let config = ServeConfig::default();
+            let service = ritsu_http::serve_with(listener, spawner, config, token, setup, handler);
+            let report = service.await.expect("the server failed");
+            assert_eq!(report.aborted, 0, "a connection outlived the grace period");
+            return;
+        }
+        door => door,
+    };
+    let shared = Arc::new((setup, handler));
+    let mut connections = spawner.group();
+    while let Either::Right(stream) = either(token.cancelled(), door.accept()).await {
+        let (stream, shared, token) = (stream.unwrap(), shared.clone(), token.clone());
+        let work = async move {
+            let (setup, handler) = &*shared;
+            if let Either::Right(Ok(stream)) = either(token.cancelled(), setup(stream)).await {
+                let connection = ServerConnection::new(stream, ServerConfig::default());
+                // Errors of the client and planned ones end up here.
+                drop(connection.shutdown(token.clone()).run(handler).await);
+            }
+        };
+        assert!(connections.spawn(work).is_ok(), "there is room");
+    }
+    drop(door);
+    for result in connections.join_all().await {
+        result.expect("a connection failed");
     }
 }
 
@@ -307,7 +348,10 @@ macro_rules! conversation {
                 note(|| format!("server on {server_name}, clients on {client_name}"));
                 let server = make(rng.range(1, 3), 64).unwrap();
                 let clients = make_client(rng.range(1, 3), 32).unwrap();
-                let (listener, address) = listen();
+                // Sixty is the most that a case can open.
+                let tcp = rng.chance(3) && allow_tcp(60);
+                let door = Door::open(tcp);
+                let dialer = door.dialer();
                 let log = Log::default();
                 let token = CancellationToken::new();
                 let dice = Arc::new(Mutex::new(rng.fork()));
@@ -323,28 +367,19 @@ macro_rules! conversation {
                         result
                     }
                 };
-                let setup = move |stream| {
+                let setup = move |stream: Socket| {
                     let stream = Choppy::new(stream, &mut lock(&streams));
                     $setup(stream)
                 };
                 let (spawner, stop) = (server.spawner(), token.clone());
-                let mut service = Some(ritsu_http::serve_with(
-                    listener,
-                    spawner.clone(),
-                    ServeConfig::default(),
-                    stop,
-                    setup,
-                    handler,
-                ));
+                let mut service = Some(serve(door, spawner.clone(), stop, setup, handler));
                 let service = block_on(admit(&spawner, move || service.take().unwrap()));
                 let stops = rng.chance(20);
                 let mut config = ClientConfig {
                     max_idle_per_origin: rng.below(4),
-                    // See `dial` for the reason to wait.
-                    connect_timeout: std::time::Duration::from_secs(100),
                     ..ClientConfig::default()
                 };
-                if stops {
+                if stops && tcp {
                     // macOS answers few unexpected resets per second. Beyond
                     // that a client is not told that the server has closed,
                     // and only these limits help.
@@ -353,8 +388,8 @@ macro_rules! conversation {
                     config.connection.body_timeout = std::time::Duration::from_secs(2);
                 }
                 let session = Arc::new(Session {
-                    client: Client::new($connector(address, rng.fork()), config),
-                    base: format!("{}://localhost:{}", $scheme, address.port()),
+                    client: Client::new($connector(dialer, rng.fork()), config),
+                    base: format!("{}://localhost", $scheme),
                     log,
                     stops,
                     tracer: Tracer::current(),
@@ -378,8 +413,7 @@ macro_rules! conversation {
                 }
                 drop(session);
                 token.cancel();
-                let report = block_on(join(service)).expect("the server failed").unwrap();
-                assert_eq!(report.aborted, 0, "a connection outlived the grace period");
+                block_on(join(service)).expect("the server failed");
                 clients.shutdown();
                 server.shutdown();
             });
@@ -389,14 +423,14 @@ macro_rules! conversation {
 conversation!(
     http_conversations,
     "http",
-    |address, rng| Plain(address, Mutex::new(rng)),
-    |stream: Choppy<Stream>| async { Ok(stream) }
+    |dialer, rng| Plain(dialer, Mutex::new(rng)),
+    |stream: Choppy<Socket>| async { Ok(stream) }
 );
 conversation!(
     https_conversations,
     "https",
-    |address, rng| Secure(Plain(address, Mutex::new(rng))),
-    |stream: Choppy<Stream>| tls().1.accept(stream)
+    |dialer, rng| Secure(Plain(dialer, Mutex::new(rng))),
+    |stream: Choppy<Socket>| tls().1.accept(stream)
 );
 
 /// Write several requests at once in random pieces, with random framing.
@@ -407,17 +441,18 @@ fn pipelined_requests() {
         let (server_name, make) = CONSTRUCTORS[rng.below(CONSTRUCTORS.len())];
         note(|| format!("server on {server_name}"));
         let server = make(1, 8).unwrap();
-        let (listener, address) = listen();
+        let door = Door::open(rng.chance(2) && allow_tcp(1));
+        let dialer = door.dialer();
         let token = CancellationToken::new();
         let dice = Arc::new(Mutex::new(rng.fork()));
         let log = Log::default();
         let entries = log.clone();
         let (spawner, stop) = (server.spawner(), token.clone());
-        let mut service = Some(ritsu_http::serve(
-            listener,
+        let mut service = Some(serve(
+            door,
             spawner.clone(),
-            ServeConfig::default(),
             stop,
+            |stream| async { Ok(stream) },
             move |exchange| {
                 let rng = lock(&dice).fork();
                 handle(exchange, entries.clone(), rng)
@@ -466,22 +501,38 @@ fn pipelined_requests() {
             };
             expected.push((id, head_only, body));
         }
-        let mut stream = retry(address);
-        let mut writer = stream.try_clone().unwrap();
-        let mut pieces = rng.fork();
-        let sender = std::thread::spawn(move || {
+        let mut stream = block_on(dialer.connect()).unwrap();
+        let mut input: Vec<u8> = Vec::new();
+        block_on(async {
             let mut rest = &output[..];
             while !rest.is_empty() {
-                let most = rest.len().min(if pieces.chance(50) { 20 } else { 5000 });
-                let (piece, tail) = rest.split_at(pieces.range(1, most));
-                writer.write_all(piece).unwrap();
+                let most = rest.len().min(if rng.chance(50) { 20 } else { 5000 });
+                let (piece, tail) = rest.split_at(rng.range(1, most));
+                let mut transfer = Transfer::new(piece);
+                loop {
+                    // Read while writing, so that neither side blocks.
+                    let write = transfer.write_all(&mut stream);
+                    let limit = std::time::Duration::from_millis(1);
+                    if let Ok(result) = ritsu::io::timeout(limit, write).await {
+                        break result.unwrap();
+                    }
+                    let mut buffer = [0; 4096];
+                    let read = stream.read(&mut buffer);
+                    if let Ok(count) = ritsu::io::timeout(limit, read).await {
+                        input.extend(&buffer[..count.unwrap()]);
+                    }
+                }
                 rest = tail;
             }
-            writer.shutdown(Shutdown::Write).unwrap();
+            stream.close_write().await.unwrap();
+            let mut buffer = [0; 4096];
+            loop {
+                match stream.read(&mut buffer).await.unwrap() {
+                    0 => break,
+                    count => input.extend(&buffer[..count]),
+                }
+            }
         });
-        let mut input = Vec::new();
-        stream.read_to_end(&mut input).unwrap();
-        sender.join().unwrap();
         let mut rest = &input[..];
         for (id, head_only, body) in expected {
             let mut parser = ResponseParser::new(Limits::default());
@@ -526,21 +577,9 @@ fn pipelined_requests() {
             "handled twice"
         );
         token.cancel();
-        block_on(join(service)).expect("the server failed").unwrap();
+        block_on(join(service)).expect("the server failed");
         server.shutdown();
     });
-}
-
-fn retry(address: SocketAddr) -> std::net::TcpStream {
-    loop {
-        match std::net::TcpStream::connect(address) {
-            Ok(stream) => return stream,
-            Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
 }
 
 /// A response that ends its connection must reach a slow client completely.
@@ -550,15 +589,15 @@ fn retry(address: SocketAddr) -> std::net::TcpStream {
 fn closing_response_over_tls_is_complete() {
     const SIZE: usize = 8 << 20;
     let runtime = ritsu::Runtime::new(1, 8).unwrap();
-    let (listener, address) = listen();
+    let door = Door::open(false);
+    let dialer = door.dialer();
     let token = CancellationToken::new();
     let service = runtime
-        .spawn(ritsu_http::serve_with(
-            listener,
+        .spawn(serve(
+            door,
             runtime.spawner(),
-            ServeConfig::default(),
             token.clone(),
-            |stream| tls().1.accept(stream),
+            |stream| tls().1.accept(stream.into_split()),
             |mut exchange| async move {
                 exchange.close();
                 let response = Response::new(Status::OK).body(vec![7; SIZE]);
@@ -567,8 +606,8 @@ fn closing_response_over_tls_is_complete() {
         ))
         .unwrap();
     let received = block_on(async {
-        let stream = dial(address).await.unwrap();
-        let mut stream = tls().0.connect(name(), stream).await.unwrap();
+        let stream = dialer.connect().await.unwrap();
+        let mut stream = tls().0.connect(name(), stream.into_split()).await.unwrap();
         let request = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         stream.write_all(request).await.unwrap();
         let mut input: Vec<u8> = Vec::new();

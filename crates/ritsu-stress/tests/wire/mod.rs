@@ -2,14 +2,15 @@
 #![allow(dead_code)]
 
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
-use ritsu::io::{AsyncRead, AsyncWrite, Listener};
+use ritsu::io::{AsyncRead, AsyncWrite};
 use ritsu_stress::chaos::pause;
+use ritsu_stress::socket::{Socket, SocketReader, SocketWriter};
 use ritsu_stress::Rng;
 use ritsu_tls::rustls::{
     pki_types::{PrivatePkcs8KeyDer, ServerName},
     RootCertStore,
 };
-use ritsu_tls::{Acceptor, Connector};
+use ritsu_tls::{Acceptor, Connector, Transport};
 use std::{
     io,
     sync::{Arc, OnceLock},
@@ -79,6 +80,14 @@ impl<S: AsyncWrite> AsyncWrite for Choppy<S> {
     }
 }
 
+impl Transport for Choppy<Socket> {
+    type Reader = Choppy<SocketReader>;
+    type Writer = Choppy<SocketWriter>;
+    fn into_halves(self) -> (Self::Reader, Self::Writer) {
+        self.divide(Socket::into_split)
+    }
+}
+
 pub fn name() -> ServerName<'static> {
     ServerName::try_from("localhost").unwrap()
 }
@@ -106,10 +115,4 @@ pub fn tls() -> &'static (Connector, Acceptor) {
             Acceptor::new(Arc::new(server)),
         )
     })
-}
-
-pub fn listen() -> (Listener, std::net::SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let address = listener.local_addr().unwrap();
-    (listener, address)
 }

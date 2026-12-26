@@ -5,9 +5,7 @@ use ritsu::{
     future::{shared, FutureSet, Key, OrderedSet, Shared},
     sim,
     stream::{self, Stream},
-    supervisor::{
-        supervise, BoxChild, ChildSpec, Failure, Reason, Restart, RestartLimit, Supervisor,
-    },
+    supervisor::{supervise, ChildSpec, Failure, Reason, Restart, RestartLimit, Supervisor},
     sync::CancellationToken,
     time::{Backoff, Limited, RateLimiter},
 };
@@ -788,17 +786,15 @@ fn supervisor_model() {
     model("supervisor_model", 12, |rng, steps| {
         let clock = sim::Clock::default();
         let shutdown = CancellationToken::new();
-        let mut supervisor: Supervisor<BoxChild<'static, u64>> = Supervisor::new(shutdown.clone());
+        let supervisor = Supervisor::<u64, _>::with_clock(shutdown.clone(), clock.clone());
         let mut plans = Vec::new();
         for _ in 0..steps {
             let (length, fails) = (rng.range(1, 60) as u64, rng.chance(20));
             let patience = rng.below(10) as u64;
             let timer = clock.clone();
-            let child = supervise(
+            let child = supervisor.add(
                 ChildSpec::new(Restart::Never),
-                clock.clone(),
-                supervisor.token(),
-                move |token| {
+                move |token: CancellationToken| {
                     let timer = timer.clone();
                     async move {
                         // A stopped child still takes a while.
@@ -819,7 +815,7 @@ fn supervisor_model() {
                     }
                 },
             );
-            plans.push((supervisor.add(Box::pin(child)), length, fails, patience));
+            plans.push((child, length, fails, patience));
         }
         let outside = rng.chance(30).then(|| rng.range(1, 60) as u64);
         note(|| format!("{plans:?}, stop at {outside:?}"));

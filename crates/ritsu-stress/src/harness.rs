@@ -51,7 +51,31 @@ static WATCHED: Mutex<BTreeMap<u64, Watched>> = Mutex::new(BTreeMap::new());
 static START: Once = Once::new();
 static START_TIME: OnceLock<Instant> = OnceLock::new();
 
+static ENVIRONMENT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Record that the machine and not the library fails. The report of the
+/// failure that follows says so.
+pub fn environment_problem(text: &str) {
+    lock(&ENVIRONMENT).get_or_insert_with(|| text.into());
+}
+
+/// End the current test after this case, for example because the case may not
+/// use a scarce resource again.
+pub fn enough() {
+    ENOUGH.with(|enough| enough.set(true));
+}
+
+fn failed(name: &str, seed: u64) -> String {
+    match &*lock(&ENVIRONMENT) {
+        Some(text) => format!(
+            "\nritsu-stress: ENVIRONMENT PROBLEM in {name}, not a bug of ritsu: {text}\nseed {seed}"
+        ),
+        None => format!("\nritsu-stress: FAILED {name} with seed {seed}"),
+    }
+}
+
 thread_local! {
+    static ENOUGH: Cell<bool> = const { Cell::new(false) };
     static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
@@ -197,7 +221,7 @@ fn drive(name: &str, mut each: impl FnMut(u64)) {
     loop {
         each(seeds.next_u64());
         cases += 1;
-        if begin.elapsed() >= limit {
+        if begin.elapsed() >= limit || ENOUGH.with(Cell::take) {
             break;
         }
     }
@@ -210,10 +234,7 @@ fn drive(name: &str, mut each: impl FnMut(u64)) {
 pub fn stress(name: &str, case: impl Fn(&mut Rng)) {
     drive(name, |seed| {
         if let Err(payload) = attempt(name, seed, &case) {
-            report(&format!(
-                "\nritsu-stress: FAILED {name} with seed {seed}\n{}",
-                replay(name, seed)
-            ));
+            report(&format!("{}\n{}", failed(name, seed), replay(name, seed)));
             resume_unwind(payload);
         }
     });
@@ -235,7 +256,8 @@ pub fn model(name: &str, max_steps: usize, case: impl Fn(&mut Rng, usize)) {
             .unwrap_or(steps);
         QUIET.with(|quiet| quiet.set(false));
         report(&format!(
-            "\nritsu-stress: FAILED {name} with seed {seed}, fails from {least} steps\nRITSU_STRESS_STEPS={least} {}",
+            "{}, fails from {least} steps\nRITSU_STRESS_STEPS={least} {}",
+            failed(name, seed),
             replay(name, seed)
         ));
         resume_unwind(payload);

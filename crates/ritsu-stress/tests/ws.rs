@@ -2,19 +2,23 @@
 //! fragments, pings and dropped operations. Accepted messages arrive once,
 //! complete and in order.
 
+#![cfg(unix)]
+
 mod wire;
 
 use ritsu::io::{AsyncRead, AsyncWrite, Stream, UnixStream};
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe};
+use ritsu_stress::harness::enough;
+use ritsu_stress::socket::{allow_tcp, tcp_pair, Socket};
 use ritsu_stress::{note, stress, Rng};
 use ritsu_ws::{
     handshake::{ClientRequest, ServerOptions},
     CloseCode, CloseFrame, Config, Error, Message, Receiver, Sender, WebSocket,
 };
 use std::{future::Future, io::ErrorKind, num::NonZeroUsize, time::Duration};
-use wire::{listen, name, tls, Choppy};
+use wire::{name, tls, Choppy};
 
 fn go<F>(runtime: &Runtime, future: F) -> Handle<F::Output>
 where
@@ -84,20 +88,6 @@ async fn open<S: AsyncRead + AsyncWrite>(
         (Some("one"), Some("one"))
     );
     (client, server)
-}
-
-async fn tcp() -> (Stream, Stream) {
-    let (listener, address) = listen();
-    loop {
-        match Stream::connect(address).await {
-            Ok(client) => return (client, listener.accept().await.unwrap().0),
-            // Loopback connections use up local ports.
-            Err(error) if error.kind() == ErrorKind::AddrNotAvailable => {
-                ritsu::io::sleep(Duration::from_millis(100)).await;
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
 }
 
 const END: &str = "that was all";
@@ -208,7 +198,10 @@ fn chat_over_unix_sockets() {
 #[test]
 fn chat_over_tcp() {
     stress("chat_over_tcp", |rng| {
-        chat(rng, block_on(tcp()), Stream::into_split);
+        if !allow_tcp(1) {
+            return enough();
+        }
+        chat(rng, block_on(tcp_pair()), Stream::into_split);
     });
 }
 
@@ -283,13 +276,19 @@ async fn questions<S: AsyncRead + AsyncWrite>(
 }
 
 #[test]
-fn questions_over_tcp_and_tls() {
-    stress("questions_over_tcp_and_tls", |rng| {
+fn questions_with_and_without_tls() {
+    stress("questions_with_and_without_tls", |rng| {
         let secure = rng.chance(50);
         let configs = (config(rng), config(rng));
         note(|| format!("secure {secure}, {configs:?}"));
         block_on(async {
-            let (a, b) = tcp().await;
+            let (a, b) = if rng.chance(5) && allow_tcp(1) {
+                let (a, b) = tcp_pair().await;
+                (Socket::Tcp(a), Socket::Tcp(b))
+            } else {
+                let (a, b) = UnixStream::pair().unwrap();
+                (Socket::Unix(a), Socket::Unix(b))
+            };
             let (a, b) = (Choppy::new(a, rng), Choppy::new(b, rng));
             if secure {
                 let (connector, acceptor) = tls();

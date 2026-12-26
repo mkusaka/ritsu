@@ -2,23 +2,20 @@
 #![cfg(unix)]
 
 use ritsu::io::{
-    self, Async, AsyncWrite, Datagram, Listener, OwnedReadHalf, OwnedWriteHalf, PollRead,
-    PollState, PollWrite, Stream, Transfer, UnixDatagram, UnixStream,
+    self, Async, AsyncRead, AsyncWrite, Datagram, Listener, OwnedReadHalf, OwnedWriteHalf,
+    PollRead, PollState, PollWrite, Stream, Transfer, UnixDatagram, UnixStream,
 };
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, until};
-use ritsu_stress::harness::Tracer;
+use ritsu_stress::harness::{enough, Tracer};
+use ritsu_stress::socket::{allow_tcp, local_ports, loopback, tcp_pair, Door, Temp};
 use ritsu_stress::{note, stress, Probe, Rng};
 use std::{
     future::{poll_fn, Future},
     io::{ErrorKind, Read, Write},
-    net::{Shutdown, SocketAddr},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    net::Shutdown,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -46,28 +43,9 @@ fn finish<T: Send + 'static>(handle: Handle<T>) -> T {
     block_on(join(handle)).expect("a task failed")
 }
 
-fn local() -> SocketAddr {
-    ([127, 0, 0, 1], 0).into()
-}
-
 fn pattern(seed: u64, len: usize) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
-}
-
-fn tcp_pair() -> (Stream, Stream) {
-    let listener = Listener::bind(local()).unwrap();
-    let address = listener.local_addr().unwrap();
-    loop {
-        match block_on(Stream::connect(address)) {
-            Ok(client) => return (client, block_on(listener.accept()).unwrap().0),
-            // Loopback connections use up local ports.
-            Err(error) if error.kind() == ErrorKind::AddrNotAvailable => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
 }
 
 /// Write some bytes with a random method and return how many were taken.
@@ -127,11 +105,14 @@ async fn read_part<H: PollRead>(mut rng: Rng, mut half: H, len: usize) -> (H, Ve
 }
 
 macro_rules! split_streams {
-    ($name:ident, $stream:ty, $pair:expr) => {
+    ($name:ident, $stream:ty, $tcp:literal, $pair:expr) => {
         #[test]
         fn $name() {
             type Halves = (OwnedReadHalf<$stream>, OwnedWriteHalf<$stream>);
             stress(stringify!($name), |rng| {
+                if $tcp && !allow_tcp(1) {
+                    return enough();
+                }
                 let runtimes = runtimes(rng);
                 let (a, b): ($stream, $stream) = $pair;
                 let mut ends: [Option<Halves>; 2] = [Some(a.into_split()), Some(b.into_split())];
@@ -210,8 +191,8 @@ macro_rules! split_streams {
         }
     };
 }
-split_streams!(split_unix, UnixStream, UnixStream::pair().unwrap());
-split_streams!(split_tcp, Stream, tcp_pair());
+split_streams!(split_unix, UnixStream, false, UnixStream::pair().unwrap());
+split_streams!(split_tcp, Stream, true, block_on(tcp_pair()));
 
 /// Tasks share a descriptor. Each polls with a state of its own.
 #[test]
@@ -364,29 +345,12 @@ fn graceful_close() {
                 drop(peer.join().unwrap());
             }};
         }
-        if rng.chance(50) {
-            run!(UnixStream::pair().unwrap())
+        if rng.chance(5) && allow_tcp(1) {
+            run!(block_on(tcp_pair()))
         } else {
-            run!(tcp_pair())
+            run!(UnixStream::pair().unwrap())
         }
     });
-}
-
-struct Temp(PathBuf);
-impl Temp {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        // Socket paths must be short.
-        let path = PathBuf::from(format!("/tmp/rs-{}-{id}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// A packet that carries its number twice.
@@ -468,7 +432,7 @@ fn unix_datagrams() {
 #[test]
 fn udp_requests() {
     stress("udp_requests", |rng| {
-        let server = Datagram::bind(local()).unwrap();
+        let server = Datagram::bind(loopback()).unwrap();
         let address = server.local_addr().unwrap();
         let stop = ritsu::sync::CancellationToken::new();
         let token = stop.clone();
@@ -491,7 +455,7 @@ fn udp_requests() {
             };
             block_on(ritsu::future::race(work, token.cancelled()));
         });
-        let client = Datagram::bind(local()).unwrap();
+        let client = Datagram::bind(loopback()).unwrap();
         let connected = rng.chance(50);
         if connected {
             client.connect(address).unwrap();
@@ -534,15 +498,18 @@ fn udp_requests() {
 #[test]
 fn connect_any_takes_the_first_that_answers() {
     stress("connect_any_takes_the_first_that_answers", |rng| {
+        if !allow_tcp(2) {
+            return enough();
+        }
         let listeners: Vec<_> = (0..rng.below(4))
-            .map(|_| Listener::bind(local()).unwrap())
+            .map(|_| Listener::bind(loopback()).unwrap())
             .collect();
         let mut addresses = Vec::new();
         let mut expected = None;
         for listener in &listeners {
             for _ in 0..rng.below(3) {
                 // Nobody listens on the address of a closed listener.
-                let gone = Listener::bind(local()).unwrap().local_addr().unwrap();
+                let gone = Listener::bind(loopback()).unwrap().local_addr().unwrap();
                 if listeners.iter().all(|l| l.local_addr().unwrap() != gone) {
                     addresses.push(gone);
                 }
@@ -556,17 +523,17 @@ fn connect_any_takes_the_first_that_answers() {
             // A dropped attempt must not disturb the next one.
             drop(block_on(maybe(rng, Stream::connect_any(&addresses, limit))));
         }
-        match (block_on(Stream::connect_any(&addresses, limit)), expected) {
+        let connected = local_ports(block_on(Stream::connect_any(&addresses, limit)));
+        match (connected, expected) {
             (Ok(stream), Some(address)) => {
                 assert_eq!(stream.peer_addr().unwrap(), address, "not the first");
             }
             (Err(error), None) => assert_eq!(error.kind(), ErrorKind::InvalidInput),
-            // The system may run out of local ports.
-            (Err(error), Some(_)) => assert_eq!(error.kind(), ErrorKind::AddrNotAvailable),
+            (Err(error), Some(_)) => panic!("{error}"),
             (Ok(_), None) => panic!("connected to nobody"),
         }
         let dead: Vec<_> = (0..rng.range(1, 3))
-            .map(|_| Listener::bind(local()).unwrap().local_addr().unwrap())
+            .map(|_| Listener::bind(loopback()).unwrap().local_addr().unwrap())
             .collect();
         assert!(block_on(Stream::connect_any(&dead, limit)).is_err());
     });
@@ -577,23 +544,25 @@ fn connect_any_takes_the_first_that_answers() {
 #[test]
 fn vanishing_peers() {
     stress("vanishing_peers", |rng| {
-        let listener = Listener::bind(local()).unwrap();
-        let address = listener.local_addr().unwrap();
+        // At most six clients with five connections each.
+        let door = Door::open(rng.chance(1) && allow_tcp(30));
+        let dialer = door.dialer();
         let clients: Vec<_> = (0..rng.range(1, 6))
             .map(|id| {
                 let (mut rng, tracer) = (rng.fork(), Tracer::current());
+                let dialer = dialer.clone();
                 std::thread::spawn(move || {
                     tracer.enter();
                     block_on(async {
                         for _ in 0..rng.range(1, 5) {
                             note(|| format!("client {id} connects"));
-                            let Ok(mut stream) = Stream::connect(address).await else {
+                            let Ok(mut stream) = dialer.connect().await else {
                                 note(|| format!("client {id} was refused"));
                                 continue;
                             };
                             note(|| format!("client {id} writes"));
                             let data = vec![1; rng.range(1, 2000)];
-                            let sent = stream.write_all(&data).await;
+                            let sent = Transfer::new(&data[..]).write_all(&mut stream).await;
                             note(|| format!("client {id} wrote: {sent:?}"));
                             let mut buffer = [0; 100];
                             while stream.read(&mut buffer).await.is_ok_and(|count| count > 0) {}
@@ -608,10 +577,10 @@ fn vanishing_peers() {
             for _ in 0..accepted {
                 // Clients may already have finished.
                 let wait = Duration::from_micros(rng.below(400) as u64);
-                let Ok(result) = io::timeout(wait, listener.accept()).await else {
+                let Ok(result) = io::timeout(wait, door.accept()).await else {
                     continue;
                 };
-                let mut stream = result.unwrap().0;
+                let mut stream = result.unwrap();
                 note(|| "accepted".into());
                 if rng.chance(50) {
                     let mut buffer = vec![0; rng.range(1, 3000)];
@@ -623,7 +592,7 @@ fn vanishing_peers() {
             }
         });
         note(|| "the listener closes".into());
-        drop(listener);
+        drop(door);
         for client in clients {
             client.join().unwrap();
         }
