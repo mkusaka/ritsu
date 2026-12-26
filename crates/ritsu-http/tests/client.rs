@@ -542,3 +542,68 @@ fn client_and_server_agree_over_tcp() {
         assert!(report.accepted <= 5);
     });
 }
+
+#[test]
+fn bytes_sent_between_requests_never_answer_the_next_one() {
+    use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
+    let evil = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil";
+    // Budget spent by the application in the same poll as the check.
+    for spent in [0, 1, DEFAULT_BUDGET - 2, DEFAULT_BUDGET - 1, DEFAULT_BUDGET] {
+        let first = || vec![Step::Data(OK.into()), Step::Data(evil.into()), Step::Stall];
+        within(async {
+            let mut c = connection(Script::new(first()).0);
+            c.send(&Method::Get, "/1", &host(), b"").await.unwrap();
+            assert_eq!(c.read_to_end(9).await.unwrap(), b"ok");
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                checkpoint().await;
+            }
+            let second = c.send(&Method::Get, "/2", &host(), b"").await;
+            assert!(matches!(second, Err(Error::InvalidState(_))), "{spent}");
+            assert!(!c.is_reusable());
+
+            let scripts = [first(), vec![Step::Data(OK.into())]];
+            let (client, scripts) = Scripts::client(scripts, ClientConfig::default());
+            fetch(&client, Method::Get, "http://a/1").await.unwrap();
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                checkpoint().await;
+            }
+            let body = fetch(&client, Method::Post, "http://a/2").await.unwrap();
+            assert_eq!(
+                (body, scripts.opened().len()),
+                (b"ok".to_vec(), 2),
+                "{spent}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_body_that_spends_the_budget_does_not_hide_stray_bytes() {
+    // Each step is one read, so the server decides how much budget is used.
+    let run = |reads: usize, odd: bool| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", reads * 100);
+        let mut steps = vec![Step::Data(head.into())];
+        steps.extend((0..reads).map(|_| Step::Data(vec![b'x'; 100])));
+        steps.push(Step::Data(OK.replace("ok", "no").into()));
+        steps.push(Step::Stall);
+        let scripts = [steps, vec![Step::Data(OK.into())]];
+        let (client, _) = Scripts::client(scripts, ClientConfig::default());
+        within(async {
+            let mut first = client.get("http://a/1").await.unwrap();
+            first.read_to_end(1 << 20).await.unwrap();
+            drop(first);
+            // Reads cost an even number of units.
+            if odd {
+                ritsu::coop::checkpoint().await;
+            }
+            fetch(&client, Method::Get, "http://a/2").await.unwrap()
+        })
+    };
+    for reads in 1..140 {
+        for odd in [false, true] {
+            assert_eq!(run(reads, odd), b"ok", "{reads}");
+        }
+    }
+}

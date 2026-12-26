@@ -10,7 +10,10 @@ use crate::{
     upgrade::{Upgrade, Upgraded},
     Error,
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::{
+    coop::unconstrained,
+    io::{AsyncRead, AsyncWrite},
+};
 use std::{io, time::Duration};
 
 /// Informational responses skipped before one final response.
@@ -69,6 +72,8 @@ pub struct ClientConnection<S> {
     reading: bool,
     body: BodyDecoder,
     open: bool,
+    /// A request has been sent before.
+    used: bool,
 }
 
 /// What a request asks of the connection.
@@ -104,11 +109,13 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
             open: true,
+            used: false,
         }
     }
 
     /// True if another request can be sent now. The server may still have
-    /// closed the connection in the meantime.
+    /// closed the connection or sent stray bytes in the meantime, which only
+    /// [send](Self::send) detects.
     pub fn is_reusable(&self) -> bool {
         // Bytes after a response answer no request. They could otherwise be
         // mistaken for the next response.
@@ -120,7 +127,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     /// Send a request and wait for the head of its final response.
     ///
-    /// The headers must contain exactly one Host. Length and connection
+    /// A connection that the server closed since the last response is refused
+    /// without sending anything. The headers must contain exactly one Host. Length and connection
     /// fields are added here and rejected if present. CONNECT has its own
     /// [method](Self::connect). Informational responses are skipped.
     pub async fn send(
@@ -130,6 +138,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         headers: &Headers,
         body: impl Into<Body>,
     ) -> Result<ResponseHead, Error> {
+        self.check_idle().await?;
         self.attempt(method, target, headers, body.into())
             .await
             .map_err(|failed| failed.error)
@@ -176,6 +185,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         target: &str,
         headers: &Headers,
     ) -> Result<Upgrade<S>, Error> {
+        self.check_idle().await?;
         let head = self
             .transact(purpose, method, target, headers, Body::empty())
             .await
@@ -225,6 +235,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             .map_err(Error::from)?;
         // Restored only by a complete head.
         self.open = false;
+        self.used = true;
         self.upload = Upload::new(out, body);
         let mut received = false;
         let head = match self.next_head(purpose, &mut received).await {
@@ -376,10 +387,21 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         self.body.trailers()
     }
 
+    /// Refuse a used connection that has since closed or received bytes.
+    /// Those bytes would otherwise become the answer to the next request.
+    async fn check_idle(&mut self) -> Result<(), Error> {
+        if self.used && self.is_reusable() && self.is_stale().await {
+            self.open = false;
+            return Err(Error::InvalidState("the server ended the idle connection"));
+        }
+        Ok(())
+    }
+
     /// Check an idle connection without waiting. Any input is a close, an
-    /// error or data that belongs to no request.
+    /// error or data that belongs to no request. A spent poll budget must not
+    /// pass for silence.
     pub(crate) async fn is_stale(&mut self) -> bool {
-        now(self.io.fill()).await.is_some()
+        now(unconstrained(self.io.fill())).await.is_some()
     }
 }
 
