@@ -3027,3 +3027,54 @@ slot phase, typed allocation receipt, FIFO entry and affinity survives.
 Skipping the credit return breaks phase restoration. Progress, retry and
 runtime pool roots passed 123, 81 and 344 obligations. This execution
 stops the closer before its separate free-mask seal.
+
+### B239. Returning a credit after the high-bit seal
+
+The rollback client can now interleave a helper between pointer removal
+and credit return. The helper repeats close on a closed FIFO and seals
+the physical mask through the production transport macro. A low-bit
+atomic return restores exactly the original seven bits, proved from the
+phase map. The original free snapshot still loses its reservation CAS.
+The SC progress root passed 133 obligations. Omitting either kind of
+credit return fails. The progression of other outstanding workers
+remains a scheduling premise.
+
+### B240. Sealed rollback to exclusive destruction
+
+The physical destructor now requires the seven cell permissions and
+their matching receipts independently of the free mask or FIFO word.
+An executable SC client starts with arbitrary prior publications, loses
+the next publish to closure, recovers its payload, and consumes all
+preexisting boxes by physical index after the helper seals admission.
+Every returned slot matches the initial allocation ledger. The progress
+root passed 134 obligations. The model returns payloads for caller-side
+destruction and excludes arbitrary destructor behavior.
+
+### B241. Physical convergence of a sealed suffix
+
+The SC progress root also covers states after admission is sealed. Under
+the existing dispatch and shutdown assumptions every later state after
+a finite point has an empty closed FIFO, mask 255, seven null pointers,
+no pool-owned allocation receipts and the physical permissions required
+for disposal. The theorem does not claim external handles or user
+destructors have completed. Removing the high-bit premise fails. All 138
+obligations passed.
+
+### B242. Executable owner removal after sealing
+
+The owner claim and pointer exchange accept both physical mask forms.
+With the seal present the SC client takes the oldest published entry,
+consumes exactly that receipt, preserves all remaining affinities and
+returns the low credit. The shutdown rank falls by three. Skipping
+the return fails even though the raw receipt is already out of the
+pool. The progress root passed 140 obligations.
+
+### B243. Sealed FIFO drain without an external scheduler
+
+The sealed drain client takes exclusive access to the queue rights when
+no lease is outstanding. It uses the closed FIFO length as its loop
+bound and the physical owner operation for each entry. Its obligations
+cover delivery in original FIFO order, no remaining receipt in the pool,
+no shutdown debt and an intact admission seal. A suspended claimant
+still needs the separate progress argument. This client does not
+execute user destructors.

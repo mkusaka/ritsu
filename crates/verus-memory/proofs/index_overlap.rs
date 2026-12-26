@@ -13,10 +13,16 @@ spec fn bound<T>(q:&Pool<T>,r:&Rights<T>,i:u8)->bool {
     } else { r.cells[i].value()==core::ptr::null_mut::<T>() }
 }
 spec fn shared<T>(q:&Pool<T>,r:&Rights<T>,l:&Ledger)->bool {
+    shared_mask(q,r,l,r.bits.value())
+}
+spec fn sealed_pool<T>(q:&Pool<T>,r:&Rights<T>,l:&Ledger)->bool {
+    r.bits.value()>=128 && closed(r.bytes) && shared_mask(q,r,l,low(r.bits.value()))
+}
+spec fn shared_mask<T>(q:&Pool<T>,r:&Rights<T>,l:&Ledger,mask:u8)->bool {
     &&& sound(l) && l.auth@==r.slots
     &&& r.word.id()==q.fifo.id() && r.bits.id()==q.mask.id()
     &&& r.word.value()==encoded(r.bytes)
-    &&& live_word(r.bits.value(),r.bytes,r.slots)
+    &&& live_word(mask,r.bytes,r.slots)
     &&& q.cells.len()==7
     &&& forall|i:u8| i<7 ==> #[trigger] bound(q,r,i)
     &&& forall|i:u8| #[trigger] r.owned.dom().contains(i) ==> i<7
@@ -168,27 +174,31 @@ fn publish_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
 fn claim_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     Tracked(l):Tracked<&mut Ledger>,seen:[u8;8],steal:bool)
     ->(out:Result<Option<(u8,Tracked<Lease>)>,u64>)
-    requires shared(q,old(r),old(l)),valid(seen),
+    requires shared(q,old(r),old(l)) || sealed_pool(q,old(r),old(l)),valid(seen),
     ensures closed(final(r).bytes)==closed(old(r).bytes),
         closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
         debt(final(r).slots)+(if out.is_ok() && out.unwrap().is_some() {1nat} else {0nat})==debt(old(r).slots),
-        shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        shared(q,old(r),old(l)) ==> shared(q,final(r),final(l)),
+        sealed_pool(q,old(r),old(l)) ==> sealed_pool(q,final(r),final(l)),
+        final(l).auth.id()==old(l).auth.id(),
         final(r).owned==old(r).owned,
         match out {
             Err(actual)=>actual!=encoded(seen) && actual==final(r).word.value() && actual==old(r).word.value() && final(r).bytes==old(r).bytes,
             Ok(None)=>final(r).bytes==old(r).bytes && (if steal {blocked(seen)} else {len(seen)==0}),
             Ok(Some((id,t)))=>held(final(l),&t@,id,Phase::Claimed)
+                && final(r).slots==old(r).slots.insert(id,Phase::Claimed)
                 && seen==old(r).bytes && matched(seen,final(r).bytes,id,steal),
         },
 {
+    proof {projection_mask(r.bits.value(),0);}
     let res=claim_attempt(&q.fifo,Tracked(&mut r.word),seen,steal,Ghost(r.bytes),
-        Ghost(r.bits.value()),Ghost(r.slots));
+        Ghost(low(r.bits.value())),Ghost(r.slots));
     match res {
         Ok(Some(id))=>{
             let tracked token=checkout(l,id,Phase::Claimed);
             proof {
                 let x=choose|x:[u8;8]| #[trigger] encoded(x)==r.word.value()
-                    && live_word(r.bits.value(),x,l.auth@) && matched(seen,x,id,steal);
+                    && live_word(low(r.bits.value()),x,l.auth@) && matched(seen,x,id,steal);
                 r.bytes=x;
                 r.slots=l.auth@;
                 assert forall|i:u8| i<7 implies #[trigger] bound(q,r,i) by {
@@ -213,18 +223,21 @@ verus! {
 fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<&mut Lease>)
     ->(out:(*mut T,Tracked<RawBox<T>>))
-    requires shared(q,old(r),old(l)),held(old(l),old(t),id,Phase::Claimed),
+    requires shared(q,old(r),old(l)) || sealed_pool(q,old(r),old(l)),held(old(l),old(t),id,Phase::Claimed),
     ensures final(r).bytes==old(r).bytes,
         closed(final(r).bytes)==closed(old(r).bytes),
         closed(old(r).bytes) ==> shutdown_cut(old(r).slots,final(r).slots),
         debt(final(r).slots)+1==debt(old(r).slots),
-        shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        shared(q,old(r),old(l)) ==> shared(q,final(r),final(l)),
+        sealed_pool(q,old(r),old(l)) ==> sealed_pool(q,final(r),final(l)),
+        final(l).auth.id()==old(l).auth.id(),
         held(final(l),final(t),id,Phase::Returned),
         final(r).slots==old(r).slots.insert(id,Phase::Returned),
         old(r).owned.dom().contains(id), final(r).owned==old(r).owned.remove(id),
         out.1@==old(r).owned[id],allocated(out.0,&out.1@),
 {
     proof {
+        projection_mask(r.bits.value(),0);
         t.agree(&l.auth);
         assert(bound(q,r,id));
     }
@@ -234,7 +247,7 @@ fn take_step<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     proof {
         assert(allocated(p,&payload));
         assert(p.addr()!=0);
-        pointer_cut(r.bits.value(),plain(r.bytes),r.slots,id,Phase::Returned);
+        pointer_cut(low(r.bits.value()),plain(r.bytes),r.slots,id,Phase::Returned);
         advance(l,t,Phase::Claimed,Phase::Returned);
         r.slots=l.auth@;
         r.cells.tracked_insert(id,cell);
@@ -375,6 +388,13 @@ proof fn restored_mask<T>(q:&Pool<T>,r:&Rights<T>)
         assert(correct_cell(q,r,i));
         assert(r.slots[i]==Phase::Free);
     }
+    all_free_bits(b);
+}
+
+proof fn all_free_bits(b:u8)
+    requires b<128,forall|i:u8| i<7 ==> #[trigger] free_bit(b,i),
+    ensures b==127,
+{
     assert(free_bit(b,0));
     assert(free_bit(b,1));
     assert(free_bit(b,2));
@@ -490,17 +510,77 @@ fn same_word<T>(first:T,second:T,thief:bool,pinned:bool)->(out:(T,T,bool))
 }
 
 verus! {
+// Resume a closer (or a helper) after the pointer exchange. Restore
+// the low credit while retaining the high bit, then try the original
+// open reservation snapshot against the restored low bits.
+fn seal_and_return<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
+    Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<Lease>,seen:u8)
+    requires shared(q,old(r),old(l)),closed(old(r).bytes),held(old(l),&t,id,Phase::Returned),
+        0<seen<128,
+    ensures sealed_pool(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        final(r).bytes==old(r).bytes,final(r).owned==old(r).owned,
+        final(r).slots==old(r).slots.insert(id,Phase::Free),
+        debt(final(r).slots)+1==debt(old(r).slots),
+{
+    proof {t.agree(&l.auth);projection_mask(r.bits.value(),id);}
+    let ghost now=r.bytes;
+    let ghost prior=r.slots;
+    let again=close_both(&q.fifo,&q.mask,Tracked(&mut r.word),Tracked(&mut r.bits),Ghost(now),Ghost(prior));
+    assert(!again);
+    proof {
+        let after=choose|after:[u8;8]| #[trigger] encoded(after)==r.word.value() && closed(after)
+            && live_word(low(r.bits.value()),after,prior) && ids(now)==ids(after);
+        injective(after,now);
+    }
+    return_after_close(&q.mask,Tracked(&mut r.bits),id,Ghost(now),Ghost(prior));
+    let stale=rejected_reservation(&q.mask,Tracked(&mut r.bits),seen);
+    assert(stale.is_err());
+    proof {
+        checkin(l,t,Phase::Free);
+        r.slots=l.auth@;
+        assert forall|i:u8| i<7 implies #[trigger] bound(q,r,i) by {
+            assert(bound(q,old(r),i));
+        }
+    }
+}
+
+proof fn unique_mask(a:u8,b:u8,m:Map<u8,Phase>,x:[u8;8],y:[u8;8])
+    requires live_word(a,x,m),live_word(b,y,m),
+    ensures a==b,
+{
+    assert forall|i:u8| i<7 implies #[trigger] free_bit(a,i)==free_bit(b,i) by {
+        assert(m.dom().contains(i));
+        assert((m[i]==Phase::Free)==free_bit(a,i));
+    }
+    assert(free_bit(a,0)==free_bit(b,0));
+    assert(free_bit(a,1)==free_bit(b,1));
+    assert(free_bit(a,2)==free_bit(b,2));
+    assert(free_bit(a,3)==free_bit(b,3));
+    assert(free_bit(a,4)==free_bit(b,4));
+    assert(free_bit(a,5)==free_bit(b,5));
+    assert(free_bit(a,6)==free_bit(b,6));
+    assert(a==b) by(bit_vector)
+        requires a<128u8,b<128u8,
+        (a&(1u8<<0u8)!=0u8)==(b&(1u8<<0u8)!=0u8),
+        (a&(1u8<<1u8)!=0u8)==(b&(1u8<<1u8)!=0u8),
+        (a&(1u8<<2u8)!=0u8)==(b&(1u8<<2u8)!=0u8),
+        (a&(1u8<<3u8)!=0u8)==(b&(1u8<<3u8)!=0u8),
+        (a&(1u8<<4u8)!=0u8)==(b&(1u8<<4u8)!=0u8),
+        (a&(1u8<<5u8)!=0u8)==(b&(1u8<<5u8)!=0u8),
+        (a&(1u8<<6u8)!=0u8)==(b&(1u8<<6u8)!=0u8);
+}
+
 // The closer suspends after sealing the FIFO, before setting the high
 // mask bit. The producer loses the CAS, refreshes, and rolls back its
 // private cell without disturbing any prior publications or claims.
 fn stale_publish<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
-    Tracked(l):Tracked<&mut Ledger>,value:T,local:bool)->(out:T)
+    Tracked(l):Tracked<&mut Ledger>,value:T,local:bool,seal:bool)->(out:T)
     requires shared(q,old(r),old(l)),!closed(old(r).bytes),old(r).bits.value()!=0,
-    ensures shared(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+    ensures (if seal {sealed_pool(q,final(r),final(l))} else {shared(q,final(r),final(l))}),final(l).auth.id()==old(l).auth.id(),
         closed(final(r).bytes),ids(final(r).bytes)==ids(old(r).bytes),
         contents(final(r).bytes)==contents(old(r).bytes),final(r).slots==old(r).slots,
         final(r).owned==old(r).owned,debt(final(r).slots)==debt(old(r).slots),
-        out==value,
+        low(final(r).bits.value())==old(r).bits.value(),out==value,
 {
     let mask=q.mask.load(Tracked(&r.bits));
     let (id,Tracked(mut lease))=reserve_step(q,Tracked(&mut *r),Tracked(&mut *l),mask).unwrap().unwrap();
@@ -519,9 +599,97 @@ fn stale_publish<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
     let Ok(Err(Tracked(mut claim)))=publish_step(q,Tracked(&mut *r),Tracked(&mut *l),id,
         Tracked(retry),local,latest,Ghost(view)) else {assert(false);unreachable!()};
     let (ptr,receipt)=take_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(&mut claim));
-    release_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(claim));
+    if seal {
+        seal_and_return(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(claim),mask);
+    } else {
+        release_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(claim));
+    }
     assert(r.owned =~= old(r).owned);
     assert(r.slots =~= old(r).slots);
+    proof {
+        projection_mask(r.bits.value(),id);
+        unique_mask(mask,low(r.bits.value()),r.slots,old(r).bytes,r.bytes);
+    }
     box_extract!(ptr,consume(ptr,receipt)).unwrap()
+}
+}
+
+verus! {
+// The helper can seal the mask while a producer is rolling back. Once
+// its low credit returns, preexisting publications can be destroyed in
+// array order. No FIFO service by another worker is required.
+fn rollback_and_dispose<T>(q:Pool<T>,Tracked(r):Tracked<Rights<T>>,value:T,local:bool)
+    ->(out:(T,Vec<Option<T>>))
+    requires ready(&q,&r),!closed(r.bytes),r.bits.value()!=0,
+    ensures out.0==value,out.1.len()==7,
+        forall|i:int| 0<=i<7 ==> #[trigger] out.1@[i]==occupied_value(&r,i as u8),
+{
+    let tracked mut state=r;
+    let tracked mut ledger=share(&q,&state);
+    let rejected=stale_publish(&q,Tracked(&mut state),Tracked(&mut ledger),value,local,true);
+    proof {
+        assert forall|i:u8| i<7 implies #[trigger] correct_cell(&q,&state,i) by {
+            assert(bound(&q,&state,i));
+            assert(correct_cell(&q,&r,i));
+        }
+    }
+    let batch=dispose_pool(q,Tracked(state));
+    assert forall|i:int| 0<=i<7 implies #[trigger] batch@[i]==occupied_value(&r,i as u8) by {
+        assert(batch@[i]==occupied_value(&state,i as u8));
+    }
+    (rejected,batch)
+}
+}
+
+verus! {
+// After mask closure the owner may still drain published cells.
+// A raw receipt is removed before its low credit becomes visible.
+fn sealed_release<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,
+    Tracked(l):Tracked<&mut Ledger>,id:u8,Tracked(t):Tracked<Lease>)
+    requires sealed_pool(q,old(r),old(l)),held(old(l),&t,id,Phase::Returned),
+    ensures sealed_pool(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        final(r).bytes==old(r).bytes,final(r).owned==old(r).owned,
+        final(r).slots==old(r).slots.insert(id,Phase::Free),
+        debt(final(r).slots)+1==debt(old(r).slots),
+{
+    proof { t.agree(&l.auth); }
+    return_after_close(&q.mask,Tracked(&mut r.bits),id,Ghost(r.bytes),Ghost(r.slots));
+    proof {
+        checkin(l,t,Phase::Free);
+        r.slots=l.auth@;
+        assert forall|i:u8| i<7 implies #[trigger] bound(q,r,i) by {
+            assert(bound(q,old(r),i));
+        }
+    }
+}
+
+fn sealed_pop<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,Tracked(l):Tracked<&mut Ledger>)
+    ->(out:T)
+    requires sealed_pool(q,old(r),old(l)),len(old(r).bytes)>0,
+    ensures sealed_pool(q,final(r),final(l)),final(l).auth.id()==old(l).auth.id(),
+        final(r).slots==old(r).slots.insert(ids(old(r).bytes)[0],Phase::Free),
+        final(r).owned==old(r).owned.remove(ids(old(r).bytes)[0]),
+        contents(final(r).bytes)==contents(old(r).bytes).remove(0),
+        ids(final(r).bytes)==ids(old(r).bytes).remove(0),
+        len(final(r).bytes)+1==len(old(r).bytes),
+        debt(final(r).slots)+3==debt(old(r).slots),out==original(old(r),0),
+{
+    let seen=snapshot(q.fifo.load(Tracked(&r.word)));
+    proof {injective(seen,r.bytes);projection(seen);}
+    let (id,Tracked(mut claim))=claim_step(q,Tracked(&mut *r),Tracked(&mut *l),seen,false).unwrap().unwrap();
+    proof {
+        assert(id==ids(seen)[0]);
+        projection(r.bytes);
+        assert(len(r.bytes)+1==len(seen));
+        assert(ids(r.bytes) =~= ids(seen).remove(0)) by {
+            assert forall|i:int| 0<=i<len(r.bytes) implies #[trigger] ids(r.bytes)[i]==ids(seen)[i+1] by {
+                assert(contents(r.bytes)[i]==contents(seen)[i+1]);
+            }
+        }
+    }
+    let (ptr,token)=take_step(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(&mut claim));
+    sealed_release(q,Tracked(&mut *r),Tracked(&mut *l),id,Tracked(claim));
+    assert(r.slots =~= old(r).slots.insert(id,Phase::Free));
+    box_extract!(ptr,consume(ptr,token)).unwrap()
 }
 }

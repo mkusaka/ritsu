@@ -24,6 +24,7 @@ fn close_both(fifo:&PAtomicU64,mask:&PAtomicU8,Tracked(word):Tracked<&mut Permis
     requires old(word).id()==fifo.id(),old(bits).id()==mask.id(),
         old(word).value()==encoded(now),live_word(low(old(bits).value()),now,slots),
     ensures final(word).id()==fifo.id(),final(bits).id()==mask.id(),
+        !first ==> final(word).value()==old(word).value(),
         first==!closed(now),final(bits).value()>=128,low(final(bits).value())==low(old(bits).value()),
         exists|after:[u8;8]| #[trigger] encoded(after)==final(word).value() && closed(after)
             && live_word(low(final(bits).value()),after,slots) && ids(now)==ids(after),

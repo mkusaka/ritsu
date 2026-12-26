@@ -1,6 +1,6 @@
 // Inductive SC composition. Each operation starts and ends at a quiescent
 // boundary. Slot permissions are linear, including for equal ZST addresses.
-include!("index_lifetime.rs");
+include!("transport_close.rs");
 use vstd::atomic::PermissionPtr;
 verus! {
 struct Pool<T> {
@@ -406,11 +406,19 @@ spec fn occupied_value<T>(r:&Rights<T>,id:u8)->Option<T> {
     if r.owned.dom().contains(id) {Some(r.owned[id].body.value())} else {None}
 }
 
+// No mask value or FIFO state is needed once the caller owns every
+// physical cell and there are no outstanding reservations or claims.
+spec fn destructible<T>(q:&Pool<T>,r:&Rights<T>)->bool {
+    &&& q.cells.len()==7
+    &&& forall|i:u8| i<7 ==> #[trigger] correct_cell(q,r,i)
+    &&& forall|i:u8| #[trigger] r.owned.dom().contains(i) ==> i<7
+}
+
 // Exclusive drop traverses physical cells in array order, even if
 // queue closure and FIFO drain were never requested. No pointer or
 // weak event is supplied to the SC exchange.
 fn dispose_pool<T>(q:Pool<T>,Tracked(r):Tracked<Rights<T>>)->(out:Vec<Option<T>>)
-    requires ready(&q,&r),
+    requires destructible(&q,&r),
     ensures out.len()==7,
         forall|i:int| 0<=i<7 ==> #[trigger] out@[i]==occupied_value(&r,i as u8),
 {
@@ -421,7 +429,7 @@ fn dispose_pool<T>(q:Pool<T>,Tracked(r):Tracked<Rights<T>>)->(out:Vec<Option<T>>
     let tracked mut pending=r.owned;
     let mut values=Vec::new();
     while values.len()<7
-        invariant ready(&q,&r),values.len()<=7,
+        invariant destructible(&q,&r),values.len()<=7,
             forall|i:int| 0<=i<values.len() ==> #[trigger] values@[i]==occupied_value(&r,i as u8),
             forall|id:u8| values.len()<=id<7 ==> #[trigger] cells.dom().contains(id) && cells[id]==r.cells[id],
             forall|id:u8| #[trigger] pending.dom().contains(id)==(values.len()<=id && r.owned.dom().contains(id)),

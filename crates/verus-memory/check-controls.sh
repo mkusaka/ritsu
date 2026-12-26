@@ -2665,3 +2665,33 @@ if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function stale
     exit 1
 fi
 echo 'Negative control passed: close rollback must return its reservation.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i '/^    return_after_close(\&q.mask/d' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function seal_and_return >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'sealed_pool(q,final(r),final(l))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: sealed rollback must perform the low-bit atomic return.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/r.bits.value()>=128 \&\& closed(r.bytes)/closed(r.bytes)/' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_progress.rs" --verify-root --verify-function eventually_sealed_empty >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'requires not satisfied' "$tmp/log" ||
+   ! grep -Fq 'm>=128u8' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a closed FIFO alone cannot prove a sealed final mask.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i '/^    sealed_release(q,/d' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function sealed_pop >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(r.slots =~= old(r).slots.insert(id,Phase::Free))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a sealed owner claim also needs credit return.'
