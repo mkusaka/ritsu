@@ -17,13 +17,22 @@ spec fn trace_work(r:Resume,k:int,words:nat)->Work {
     Work{task:point(r,k),tour:Tour{search,distance:0,words}}
 }
 
+#[verifier::spinoff_prover]
 proof fn work_at(r:Resume,k:int,words:nat)
     requires resuming(r),r.put-3<=k<=r.take+3,words>0,
     ensures aligned(trace_work(r,k,words)),
 {
-    reveal(linked);
     if r.put<=k<r.take {
-        probe_ready(r.f,r.id,r.put,k);
+        // Limit the physical trace quantifiers to the resident branch.
+        let f=r.f;
+        assert(probe::valid(searching(f.q[k].next,r.id))
+            && phase::legal(projected(f.q[k].next,r.id))) by {
+            reveal(linked);
+            assert(physical(f,k));
+            assert(pending_byte(f,r.id,r.put,k));
+            probe_ready(f,r.id,r.put,k);
+            pending_rank(f,r.id,r.put,k);
+        }
     }
 }
 

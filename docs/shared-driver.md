@@ -62,3 +62,27 @@ original panic takes priority. The regression
 `a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic`
 in `crates/ritsu/tests/future_set.rs` covers both outcomes. The model
 checks the delivery set. It assumes the unwind behavior of the guards.
+
+## Arbitrary waiter maps
+
+A local invariant over a real BTreeMap is feasible without modeling
+either mutex. The cut starts after locking and ends before callback
+delivery. A notified relay either has no remaining waiters or has
+selected a removed registration. While a driver owns a poll, it is
+registered before a wake and selected afterwards. A different ID may
+register or leave in either state. Leaving a selected turn forwards
+the notification exactly when another registration is present.
+
+`crates/verus-async/proofs/shared_driver.rs` checks these actions for
+arbitrary callback values and map sizes. The source checker compares
+five normalized executable bodies with the current Rust. It moves
+the driver's membership query out of the match guard, changes Boolean
+take to replace with false, and passes in a fallback member instead
+of relying on a minimum-key specification. Any present member works
+for this safety claim. An additional mutation removes selection from
+the checked body.
+
+The proof requires serialized access, a distinct busy registrant,
+and a valid fallback when needed. It does not prove minimum-key order,
+eventual service, callback invocation or the combined mutex protocol.
+The older wake-all liveness argument still does not apply here.

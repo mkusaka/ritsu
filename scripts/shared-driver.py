@@ -79,6 +79,42 @@ def cuts(text):
             "resume_unwind(payload)")
 
 
+def proof_cuts(source, proof):
+    """Map the same production statements to the executable Verus clients."""
+    def rust(name):
+        return body(source, "fn " + name + "(")
+
+    def checked(name, expected):
+        # Extract executable bodies only. Contracts contain Rust blocks too.
+        item = proof.split("\n    fn " + name + "(")
+        if len(item) != 2:
+            raise ValueError(f"expected one checked {name}")
+        actual = item[1].split("\n    {\n", 1)[-1].split("\n    }\n", 1)[0]
+        if compact(actual) != compact(expected):
+            raise ValueError(f"relay proof drift in {name}")
+
+    # The library minimum-key query is replaced by a supplied member.
+    # The verifier receives the effectful map lookup before the guard.
+    priority = "self.waiting.contains_key(&id)"
+    cached = "let registered=match self.driver {Some(id)=>" + priority + ",None=>false,};"
+    selector = rust("select").replace(priority, "registered")
+    selector = selector.replace("*self.waiting.first_key_value()?.0",
+                                "match first {Some(k)=>k,None=>return None}")
+    checked("select", cached + selector)
+    lock = "letmutobservers=self.0.lock().unwrap();"
+    checked("register", rust("register").replace("self.0.lock().unwrap().", "self."))
+    drive = rust("drive").split(lock)[1].replace("observers.", "self.")
+    drive = drive.replace("old", "old_waker").replace("std::mem::take(&mutself.notified)",
+                                                     "std::mem::replace(&mutself.notified,false)")
+    checked("drive", drive)
+    wake = rust("wake_by_ref").split(lock)[1].split("};ifletSome(next)")[0]
+    wake = wake.replace("return;", "returnNone;").replace("observers.", "self.")
+    checked("signal", wake.replace("self.select()", "self.select(first)"))
+    leave = rust("leave").split(lock)[1].split("};retire_observer")[0]
+    leave = leave.replace("old", "removed").replace("observers.", "self.")
+    checked("leave", leave.replace("self.select()", "self.select(first)"))
+
+
 class State(NamedTuple):
     live: int
     waiting: int
@@ -150,6 +186,14 @@ def explore(fault=None):
 if __name__ == "__main__":
     source = compact((ROOT / "crates/ritsu/src/future/shared.rs").read_text())
     cuts(source)
+    proof = (ROOT / 'crates/verus-async/proofs/shared_driver.rs').read_text()
+    proof_cuts(source, proof)
+    try:
+        proof_cuts(source, proof.replace('self.selected=Some(id);', ''))
+    except ValueError:
+        pass
+    else:
+        raise ValueError('missing checked selection escaped comparison')
     for cut in ("observers.select()", "observers.selected=None;", "core.relay.drive(self.id,waker)",
                 "run_batch(batch,", "crate::blocking::isolated("):
         try:
@@ -164,4 +208,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"surviving mutation: {broken}")
-    print(f"Shared selected driver: {count} states, eight mutations rejected")
+    print(f"Shared selected driver: {count} states, nine mutations rejected")
