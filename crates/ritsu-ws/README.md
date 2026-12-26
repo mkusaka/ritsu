@@ -53,8 +53,25 @@ async fn serve_one(listener: &Listener) -> Result<(), Box<dyn std::error::Error>
 }
 ```
 
-After an HTTP server has done the upgrade, use `WebSocket::new` with the stream
-and the bytes it read beyond the request head.
+### Behind an HTTP server
+
+After another component has done the upgrade, pass `WebSocket::new` the stream and
+the bytes read beyond the request head. With `ritsu-http`:
+
+```rust,ignore
+let request = exchange.request();
+let upgrade = options.respond(&UpgradeRequest::new(
+    request.method.as_str(),
+    &request.target,
+    request.headers.iter(),
+))?;
+let headers = Headers::from_pairs(upgrade.headers())?;
+let (stream, early) = exchange.upgrade(headers).await?.into_parts();
+let socket = WebSocket::new(stream, Role::Server, Config::default(), early)?;
+```
+
+The `http_server` example is complete. It also answers refusals, serves a page
+that connects, and closes sockets when the server stops.
 
 **Progress.** Pings are answered, close frames returned and keepalive pings sent
 only while a receive is pending. `send` waits for the peer to read. While it is
@@ -118,6 +135,7 @@ earlier is reported as `Error::Eof`, since data may be missing.
 ```sh
 cargo run -p ritsu-ws --example echo_server -- 127.0.0.1:9001
 cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
+cargo run -p ritsu-ws --example http_server -- 8080
 ```
 
 ## Test coverage

@@ -271,24 +271,17 @@ impl Rejection {
             Self::Target | Self::Header(_) | Self::Body => 400,
         }
     }
-    /// The complete list of response headers. The response has no body and
-    /// closes the connection.
+    /// The headers that explain the refusal. The response has no body. An HTTP
+    /// server adds the fields that frame it. It may keep the connection, except
+    /// after [`Self::Body`], unless it discards that body.
     pub fn headers(self) -> Vec<(&'static str, String)> {
-        let mut headers = vec![("Content-Length", "0".to_owned())];
-        let mut connection = "close";
         match self {
-            Self::Method => headers.push(("Allow", "GET".to_owned())),
-            Self::Version => {
-                headers.push(("Sec-WebSocket-Version", "13".to_owned()));
-                headers.push(("Upgrade", "websocket".to_owned()));
-                connection = "Upgrade, close";
-            }
-            _ => {}
+            Self::Method => vec![("Allow", "GET".to_owned())],
+            Self::Version => vec![("Sec-WebSocket-Version", "13".to_owned())],
+            _ => Vec::new(),
         }
-        headers.push(("Connection", connection.to_owned()));
-        headers
     }
-    /// The response head as sent on the wire.
+    /// A complete response that closes the connection, for servers without HTTP.
     pub fn to_bytes(self) -> Vec<u8> {
         let status = match self.status() {
             403 => "403 Forbidden",
@@ -296,7 +289,16 @@ impl Rejection {
             426 => "426 Upgrade Required",
             _ => "400 Bad Request",
         };
-        response(status, &self.headers())
+        let mut headers = self.headers();
+        headers.push(("Content-Length", "0".to_owned()));
+        let connection = if self == Self::Version {
+            headers.push(("Upgrade", "websocket".to_owned()));
+            "Upgrade, close"
+        } else {
+            "close"
+        };
+        headers.push(("Connection", connection.to_owned()));
+        response(status, &headers)
     }
 }
 

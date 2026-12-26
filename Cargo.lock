@@ -778,6 +778,7 @@ dependencies = [
  "getrandom 0.4.4",
  "pin-project-lite",
  "ritsu",
+ "ritsu-http",
  "sha1",
 ]
 
