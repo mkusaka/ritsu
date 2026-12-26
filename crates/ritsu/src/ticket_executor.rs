@@ -129,11 +129,8 @@ struct Slot {
 // On completion, cancellation or unwind, retire before dropping user code.
 // A wake may already own publication rights, even before its ticket arrives.
 struct PollGuard<'a> {
-    slot: &'a mut Slot,
+    owner: &'a mut TicketExecutor,
     id: usize,
-    free: &'a mut Vec<usize>,
-    live: &'a mut usize,
-    occupied: &'a mut usize,
     pending: bool,
 }
 impl Drop for PollGuard<'_> {
@@ -141,18 +138,24 @@ impl Drop for PollGuard<'_> {
         if self.pending {
             return;
         }
-        if let Some(job) = self.slot.job.take() {
-            self.slot.draining = job.signal().gate.retire();
-            finish_slot(self.id, self.slot.draining, self.live, self.free);
-            if !self.slot.draining {
-                release_region(self.occupied);
+        let slot = &mut self.owner.slots[self.id];
+        if let Some(job) = slot.job.take() {
+            slot.draining = job.signal().gate.retire();
+            finish_slot(
+                self.id,
+                slot.draining,
+                &mut self.owner.live,
+                &mut self.owner.free,
+            );
+            if !slot.draining {
+                release_region(self.owner.shards.occupied(self.id));
             }
             if thread::panicking() {
                 let _ = crate::blocking::isolated(|| drop(job));
                 return;
             }
             if let Job::Routed(signal, _) = job {
-                self.slot.spare = Some(signal);
+                slot.spare = Some(signal);
             }
         }
     }
@@ -301,6 +304,12 @@ impl TicketExecutor {
         // A live count of zero is insufficient here. Even the very last
         // task can leave a delayed wake with a quarantined physical slot.
         let count = scan_extent(self.extent, self.available(), self.capacity());
+        if count == 1 {
+            // The sole shard wraps to itself and byte equals physical id.
+            let byte = self.shards.get(0).try_recv().ok()?;
+            self.last = restore(0, byte);
+            return Some(self.last);
+        }
         if count == 0 {
             self.extent = 0;
             self.cursor = 0;
@@ -367,14 +376,14 @@ impl TicketExecutor {
             return true;
         }
         let mut guard = PollGuard {
-            slot,
+            owner: self,
             id,
-            free: &mut self.free,
-            live: &mut self.live,
-            occupied: self.shards.occupied(id),
             pending: false,
         };
-        let job = guard.slot.job.as_mut().expect("ticket must have an owner");
+        let job = guard.owner.slots[id]
+            .job
+            .as_mut()
+            .expect("ticket must have an owner");
         job.signal().gate.begin();
         if can_poll(&job.signal().aborted) {
             let waker = job.waker();

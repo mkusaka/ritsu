@@ -262,3 +262,19 @@ fn skip_empty(cursor:usize,count:usize,budget:usize,id:usize,Ghost(used):Ghost<S
     step
 }
 }
+
+verus! {
+// Specializing a one-word scan leaves the same cursor and index as the
+// full scan, even after an idle reset followed by growth.
+fn sole_word(cursor:usize,count:usize,byte:u8)->(out:usize)
+    requires cursor<count,count==1,byte<7,
+    ensures out==byte,
+{
+    let next=advance(cursor,count);
+    assert(next==cursor);
+    let slot=restore(0,byte);
+    let regular=restore(cursor,byte);
+    assert(slot==regular);
+    slot
+}
+}

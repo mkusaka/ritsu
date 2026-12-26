@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_recycle.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_install.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -185,3 +185,30 @@ if "$IRC11_VERUS" --cfg lost_drain_control --verify-root --verify-function disca
     exit 1
 fi
 echo "iRC11 rejected a lost stale ticket."
+
+model=crates/verus-memory/irc11/worker_region.rs
+if "$IRC11_VERUS" --cfg lost_region_control --verify-root --verify-function on_dequeue "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures *final(count)+if released' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing a region count."
+
+model=crates/verus-memory/irc11/worker_poll.rs
+if "$IRC11_VERUS" --cfg ignore_swap_control --verify-root --verify-function retirement "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out==(s.owed || resident)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected ignoring an outstanding worker receipt."
+
+model=crates/verus-memory/irc11/worker_install.rs
+if "$IRC11_VERUS" --cfg ignored_claim_control --verify-root --verify-function claim_region "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures *final($r)==*old($r)+1,' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected omitting a block claim."

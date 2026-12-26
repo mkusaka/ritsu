@@ -272,3 +272,18 @@ The owner pays bookkeeping on admission and release. In three local
 paired probes, median single-slot recycling rose from roughly 51 to
 54 ns per task. These host-specific measurements exclude reactor work
 and do not establish a general throughput improvement.
+
+### Compact poll guard
+
+The poll guard keeps an exclusive owner borrow and slot index. Pending
+polls no longer resolve the group counter. A one-word scan leaves its
+cursor at zero and uses the same byte restoration as a general scan.
+Verus checks that specialization against the shared advance step.
+
+A follow-up comparison rotated three binaries on the same core over
+six passes. Medians for one continuously running job were 22.9 ns
+before group counts, 23.3 ns with counts, then 21.8 ns with the compact
+guard and one-word path. Respective single-slot recycling medians were
+52.2, 53.5 and 52.9 ns. The extra count maintenance can still show up
+on very short jobs. The 4096-slot two-survivor case stayed at 132 ns
+after the guard change.

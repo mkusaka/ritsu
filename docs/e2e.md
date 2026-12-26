@@ -605,3 +605,41 @@ uniqueness of the free vector. This takes owner bookkeeping at the
 start of the operation as a premise, including capacity, absence of the
 occupied index from the free vector and agreement on the draining bit.
 The negative control `--cfg lost_drain_control` skips the release.
+
+### Preserving regional occupancy
+
+[The sparse-owner client](../crates/verus-memory/irc11/worker_region.rs)
+starts with the complement of the free vector in a 56-slot block. It
+uses the packed receipt, generation selection and actual stale discard
+to re-establish the count after dequeue. A live receipt remains a
+member and a stale receipt removes exactly its own slot. The proof also
+covers a short final block. Dropping the count adjustment fails the
+`--cfg lost_region_control` postcondition.
+
+The entry invariant still depends on correct bookkeeping at admission
+and at the end of an owner poll. This client covers the dequeue edge
+and leaves the scheduling of other threads unconstrained.
+
+### Finishing a worker poll
+
+[The retirement client](../crates/verus-memory/irc11/worker_poll.rs)
+starts from the owner swap and its iRC11 relation. A queued prior byte
+means there is either a publication still owed or a resident ticket.
+The exact quarantine decision and `finish_slot` decrease the live count
+once, returning the physical slot only when neither kind of debt exists.
+The block membership and free vector agree after both branches.
+Replacing the returned gate byte by Idle fails `--cfg ignore_swap_control`.
+The proof assumes the poll guard invokes this path once on terminal
+exit. Rust unwinding and user destructors remain outside that model.
+
+### Admission from an empty word
+
+[The install client](../crates/verus-memory/irc11/worker_install.rs)
+checks the free stack pop, global slot split, live and regional counts.
+The free-vector complement gives the 56-member bound, including a short
+tail, so successful admission always has a spare regional count. The
+initial publication client takes a fresh singleton FIFO history, a gate
+claim and a winning compare. It derives the observed zero word, then
+the exact singleton byte and owner gate view using the shared offer
+path. A zero-length free vector rejects without touching either count.
+`--cfg ignored_claim_control` breaks the admission count postcondition.
