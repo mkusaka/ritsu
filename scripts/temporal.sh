@@ -95,7 +95,7 @@ echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
-"$verus" "${tla_args[@]}" "$root/temporal/runnable.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/repoll.rs"
 if "$verus" "${tla_args[@]}" --cfg unbounded_pending_control --verify-root --verify-function pending_reduces "$root/temporal/runnable.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'ensures task_rank(t)<task_rank(s)' "$tmp/log"; then
@@ -130,3 +130,19 @@ if "$verus" "$tmp/clock/proofs/clock_owner.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected shutdown with live timer registrations'
+
+if "$verus" "${tla_args[@]}" --cfg stuck_predecessor_control --verify-root --verify-function decrease "$root/temporal/repoll.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'driver(n)(s,t) ==> bounded' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a stuck FIFO predecessor'
+
+if "$verus" "${tla_args[@]}" --cfg repeat_turn_control --verify-root --verify-function service_step "$root/temporal/repoll.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'round_action(n)(s,t) ==> by_turn' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected service that repeats a turn indefinitely'

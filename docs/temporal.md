@@ -186,3 +186,33 @@ future that never receives another wake, never returns from a poll, or
 returns Pending forever is outside this completion theorem. The ghost
 bound is independent of the runtime's per-poll cooperative budget.
 Shutdown and abandonment can end the observation obligation instead.
+
+## FIFO service on weak-memory histories
+
+`worker_progress.rs` imports the same posting, service and rank
+predicates as `temporal/abort.rs`. For a physical seven-byte FIFO
+history with an initially empty word and a first operation at the latest
+timestamp, each append or close preserves a pending byte's position.
+A successful pop either claims it or reduces its position by one. The
+first matching pop therefore occurs after exactly one more successful
+pop than the number of predecessors at publication, at most seven pops
+including its own. The proof recovers the source publication, unchanged
+generation and acquired gate view, even if the trace later reuses the
+byte. A control that keeps a predecessor on a peer pop breaks the
+service rank decrease.
+
+This bound counts successful removals on the same word. It gives no
+wall-clock bound on waking the owner, visiting a sparse shard, winning a
+CAS or returning from a user poll.
+
+## Repeated service without a completion bound
+
+`temporal/repoll.rs` proves a separate leads-to property for every
+requested turn. A turn reaches a claim, terminal cleanup, or a later
+turn under fair posting and owner service. A new turn can start only
+after a claim. No bound on Pending returns or fairness of the join
+observer is needed for this property. The executable one-step checks
+from the finite proof lift to this model. Reusing a turn number on
+Pending breaks the service invariant. This theorem gives repeated
+service conditional on wakes and returning polls, even for tasks
+that never produce a result.
