@@ -135,3 +135,12 @@ if "$verus" crates/ritsu/proofs/inline_exit.rs --cfg hold_guard_control --verify
     exit 1
 fi
 echo 'Rejected publishing a terminal result before releasing its guard.'
+
+if "$verus" --cfg forget_thief_control --verify-only-module execution \
+   --verify-function preserve crates/verus-async/proofs/fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'ties(g,w,k)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected transfer without the new worker ownership relation.'

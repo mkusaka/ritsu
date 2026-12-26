@@ -1,0 +1,257 @@
+// Inductive closure over arbitrarily many locked inboxes. See
+// docs/worker-induction.md for the cuts and implementation assumptions.
+#![allow(dead_code)]
+include!("stealing.rs");
+
+mod execution {
+use super::{Job,Inbox,eligible,admit,remove,claim,receive};
+include!("remote.rs");
+
+verus! {
+struct Record {
+    owner: nat,
+    local: bool,
+    aborted: bool,
+    released: bool,
+    rights: Rights,
+}
+
+struct Fleet {
+    workers: Map<nat,Inbox>,
+    jobs: Map<Job,Record>,
+}
+
+spec fn fresh()->Rights {
+    Rights { state:State::Queued, owed:1, queued:0, claimed:0, polling:0,
+        cleanup:0, destroyed:0, written:0, available:0, consumed:0 }
+}
+
+spec fn sound(r:Record)->bool {
+    &&& valid(r.rights)
+    &&& !r.local && !r.released ==> r.rights==fresh()
+    &&& r.released ==> r.rights.state==State::Terminal || r.rights.polling==1
+    &&& r.rights.destroyed==1 ==> r.released
+    &&& r.rights.written==1 ==> r.released
+}
+
+spec fn ties(f:Fleet,w:nat,j:Job)->bool {
+    let member=f.jobs.contains_key(j) && f.jobs[j].owner==w && !f.jobs[j].released;
+    &&& f.workers[w].held.contains(j)==member
+    &&& f.workers[w].queued.contains(j)==(member && !f.jobs[j].local)
+}
+
+spec fn consistent(f:Fleet,cap:nat)->bool {
+    &&& 0<cap<=usize::MAX
+    &&& forall|w:nat| #[trigger] f.workers.contains_key(w) ==> (
+        f.workers[w].worker==w && super::valid(f.workers[w],cap))
+    &&& forall|j:Job| #[trigger] f.jobs.contains_key(j) ==> (
+        sound(f.jobs[j]) && f.workers.contains_key(f.jobs[j].owner))
+    &&& forall|w:nat,j:Job| f.workers.contains_key(w) ==> #[trigger] ties(f,w,j)
+}
+
+proof fn initial(workers:Set<nat>,cap:nat)
+    requires 0<cap<=usize::MAX,
+    ensures consistent(Fleet{
+        workers:Map::new(workers,|w:nat|Inbox{
+            worker:w,closed:false,live:0,held:Set::empty(),queued:Set::empty()}),
+        jobs:Map::empty(),
+    },cap),
+{}
+
+proof fn exclusive(f:Fleet,cap:nat,w:nat,v:nat)
+    requires consistent(f,cap),w!=v,f.workers.contains_key(w),f.workers.contains_key(v),
+    ensures f.workers[w].held.disjoint(f.workers[v].held),
+{
+    assert forall|j:Job| #[trigger] f.workers[w].held.contains(j) implies
+        !f.workers[v].held.contains(j) by {
+        assert(ties(f,w,j));
+        assert(ties(f,v,j));
+    }
+}
+
+enum Action {
+    Admit,
+    Install(nat),
+    Request,
+    Local(Event,Rights),
+    Release,
+    Stop(nat),
+}
+
+spec fn allowed(f:Fleet,cap:nat,j:Job,a:Action)->bool {
+    let r=f.jobs[j];
+    let s=f.workers[r.owner];
+    match a {
+        Action::Admit=> !f.jobs.contains_key(j) && f.workers.contains_key(j.home)
+            && !f.workers[j.home].closed && f.workers[j.home].live<cap,
+        Action::Stop(w)=>f.workers.contains_key(w),
+        _=>f.jobs.contains_key(j) && match a {
+            Action::Install(w)=> !r.released && !r.local && f.workers.contains_key(w)
+                && if w==r.owner {!s.closed} else {eligible(s,f.workers[w],j,cap)},
+            Action::Request=>true,
+            Action::Local(e,t)=> {
+                &&& r.local || r.released
+                &&& dispatch(r.rights,e,t) || queue_or_join(r.rights,t)
+                // An aborted registration skips user polling. A request
+                // racing a previously authorized poll may lose to Ready.
+                &&& e==Event::Begin && dispatch(r.rights,e,t) ==> !r.aborted
+                &&& !r.released ==> t.written==0 && t.destroyed==0
+                &&& r.released ==> !(e==Event::Pending && dispatch(r.rights,e,t))
+            },
+            Action::Release=> !r.released && (s.closed || r.rights.polling==1 || r.rights.cleanup==1 || (r.local && r.aborted && r.rights.claimed==1)),
+            _=>false,
+        },
+    }
+}
+
+spec fn evolve(f:Fleet,j:Job,a:Action)->Fleet {
+    let r=f.jobs[j];
+    let s=f.workers[r.owner];
+    let (workers,next)=match a {
+        Action::Admit=>(f.workers.insert(j.home,admit(f.workers[j.home],j)),
+            Record{owner:j.home,local:false,aborted:false,released:false,rights:fresh()}),
+        Action::Install(w)=>(
+            if w==r.owner {f.workers.insert(w,claim(s,j))}
+            else {f.workers.insert(r.owner,remove(s,j)).insert(w,receive(f.workers[w],j))},
+            Record{owner:if cfg!(forget_thief_control) {r.owner} else {w},local:true,..r}),
+        Action::Request=>(f.workers,Record{aborted:true,..r}),
+        Action::Local(_,t)=>(f.workers,Record{rights:t,..r}),
+        Action::Release=>(f.workers.insert(r.owner,remove(s,j)),Record{
+            released:true,rights:if r.rights.polling==1 {r.rights} else {owner_retire(r.rights)},..r}),
+        Action::Stop(w)=>(f.workers.insert(w,Inbox{closed:true,..f.workers[w]}),r),
+    };
+    Fleet{workers,jobs:if a is Stop {f.jobs} else {f.jobs.insert(j,next)}}
+}
+
+proof fn preserve(f:Fleet,cap:nat,j:Job,a:Action)
+    requires consistent(f,cap),allowed(f,cap,j,a),
+    ensures consistent(evolve(f,j,a),cap),
+{
+    let g=evolve(f,j,a);
+    let r=f.jobs[j];
+    let s=f.workers[r.owner];
+    match a {
+        Action::Admit=>{
+            assert(ties(f,j.home,j));
+            super::admission(f.workers[j.home],j,cap);
+            spawn();
+        },
+        Action::Install(w)=>{
+            assert(ties(f,r.owner,j));
+            if w==r.owner {super::local_claim(s,j,cap);}
+            else {
+                exclusive(f,cap,r.owner,w);
+                super::transfer(s,f.workers[w],j,cap);
+            }
+        },
+        Action::Local(e,t)=>{
+            conservation(r.rights,t,e);
+            if dispatch(r.rights,e,t) {apply_refines_dispatch(r.rights,e,t);}
+        },
+        Action::Release=>{
+            assert(ties(f,r.owner,j));
+            super::release(s,j,cap);
+            if r.rights.polling!=1 {retire_invalidates_tickets(r.rights);}
+        },
+        _=>{},
+    }
+    assert forall |w:nat| #[trigger] g.workers.contains_key(w) implies
+        g.workers[w].worker==w && super::valid(g.workers[w],cap) by {
+        match a {Action::Stop(v)=>{if v==w {super::close(f.workers[w],f.workers[w],j,cap);}},_=>{}}
+    }
+    assert forall |k:Job| #[trigger] g.jobs.contains_key(k) implies
+        sound(g.jobs[k]) && g.workers.contains_key(g.jobs[k].owner) by {
+        if k==j {match a { Action::Local(e,t)=>{assert(sound(r));}, _=>{} }}
+    }
+    assert forall|w:nat,k:Job| g.workers.contains_key(w) implies #[trigger] ties(g,w,k) by {
+        assert(ties(f,w,k));
+        match a {Action::Install(v)=>{if v==w || r.owner==w {}}, _=>{}}
+    }
+}
+proof fn no_reuse(f:Fleet,cap:nat,j:Job,a:Action,k:Job)
+    requires consistent(f,cap),allowed(f,cap,j,a),f.jobs.contains_key(k),
+    ensures ({
+        let g=evolve(f,j,a);
+        let r=f.jobs[k];
+        let t=g.jobs[k];
+        &&& g.jobs.contains_key(k) && !allowed(g,cap,k,Action::Admit)
+        &&& r.aborted ==> t.aborted
+        &&& r.local ==> t.local && r.owner==t.owner
+        &&& r.released ==> t.released && !allowed(g,cap,k,Action::Release)
+        &&& r.rights.destroyed<=t.rights.destroyed<=1
+        &&& r.rights.written<=t.rights.written<=1
+        &&& r.rights.consumed<=t.rights.consumed<=1
+        &&& t.aborted ==> forall|u:Rights| #![trigger dispatch(t.rights,Event::Begin,u)]
+            !allowed(g,cap,k,Action::Local(Event::Begin,u))
+                || !dispatch(t.rights,Event::Begin,u)
+    }),
+{
+    preserve(f,cap,j,a);
+    if j==k {
+        match a {
+            Action::Local(e,t)=>conservation(f.jobs[k].rights,t,e),
+            Action::Release=>{
+                if f.jobs[k].rights.polling!=1 {retire_invalidates_tickets(f.jobs[k].rights);}
+            },
+            _=>{},
+        }
+    }
+}
+
+fn abort<W>(Ghost(f):Ghost<Fleet>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,
+            worker:&mut Option<Option<W>>)->(out:Option<W>)
+    requires consistent(f,cap),allowed(f,cap,j,Action::Request),
+        f.jobs[j].aborted ==> old(worker).is_none(),
+    ensures consistent(evolve(f,j,Action::Request),cap),
+        evolve(f,j,Action::Request).jobs[j].aborted && final(worker).is_none(),
+        out==match *old(worker) {Some(w)=>w,None=>None},
+{
+    proof { preserve(f,cap,j,Action::Request); }
+    disarm(worker)
+}
+
+// At the cut after taking both locks and draining the destination's
+// deferred returns, the executable counter updates agree with the transfer.
+fn move_credit(Ghost(f): Ghost<Fleet>, Ghost(cap): Ghost<nat>,
+        Ghost(j): Ghost<Job>, Ghost(w): Ghost<nat>, src: &mut usize, dst: &mut usize)
+    requires consistent(f,cap), allowed(f,cap,j,Action::Install(w)),
+        w!=f.jobs[j].owner,
+        *old(src)==f.workers[f.jobs[j].owner].live, *old(dst)==f.workers[w].live,
+    ensures ({
+        let g=evolve(f,j,Action::Install(w));
+        &&& consistent(g,cap) && g.jobs[j].owner==w
+        &&& *final(src)==g.workers[f.jobs[j].owner].live && *final(dst)==g.workers[w].live
+        &&& *final(src)+*final(dst)==*old(src)+*old(dst)
+    }),
+{
+    proof {
+        preserve(f,cap,j,Action::Install(w));
+        exclusive(f,cap,f.jobs[j].owner,w);
+        super::transfer(f.workers[f.jobs[j].owner],f.workers[w],j,cap);
+    }
+    transfer_live(src,dst);
+}
+
+spec fn follows(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat)->bool {
+        forall|i:int| 0<=i<events.len() ==> (
+            allowed(states[i],cap,events[i].0,events[i].1)
+            && #[trigger] states[i+1]==evolve(states[i],events[i].0,events[i].1))
+}
+
+proof fn trace(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,n:nat)
+    requires states.len()==events.len()+1, n<=events.len(), consistent(states[0],cap),
+        follows(states,events,cap),
+    ensures consistent(states[n as int],cap),
+    decreases n,
+{
+    if n>0 {
+        trace(states,events,cap,(n-1) as nat);
+        let i=n-1;
+        let (j,a)=events[i];
+        assert(states[i+1]==evolve(states[i],j,a));
+        preserve(states[i],cap,j,a);
+    }
+}
+
+}
+}

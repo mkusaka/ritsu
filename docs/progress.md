@@ -1653,3 +1653,20 @@ cross-platform checks are separate gates.
 - After integrating HTTP and combinators, 571 stable and 508 Ohm tests
   passed with Clippy and rustdoc. The stream cancellation test now pins
   its local future on the stack to meet the warning gate.
+
+## 2026-12-27 — Ownership induction and HTTP integration
+
+- The [worker invariant](worker-induction.md) covers arbitrary finite
+  interleavings at locked admission, transfer, execution, cancellation
+  and exit cuts. It assumes a serialized transfer. Atomic lane publication
+  and user poll termination need separate arguments.
+- A weak retain between a losing unlocked probe and the locked final debit
+  preserves the surviving owner. The iRC11 cycle passed 87 checks. The
+  21 Strong negative controls and the concurrent storage case passed.
+- HTTP now checks cumulative extension length and validates the connection
+  field before output. Both regression cases failed before correction.
+  The [framing proof boundary](http-framing.md) separates these tests
+  from the subsequent executable proof.
+- The snapshot passed 574 stable, 511 Ohm, 49 memory Loom and 159 runtime
+  Loom tests with Clippy and rustdoc. The [native macOS run](https://github.com/mkusaka/ritsu/actions/runs/52011753745/job/160815520358)
+  passed after the filter rollback and token changes.
