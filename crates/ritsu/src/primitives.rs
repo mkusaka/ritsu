@@ -230,16 +230,40 @@ impl DeferredEvent {
     }
 }
 
-/// A broadcast reaches all existing listeners. It stores no credit for later listeners.
+/// A broadcast that reaches all existing listeners and stores nothing for
+/// later ones.
+///
+/// Check the condition after calling [`Event::listen`] and before awaiting, so
+/// a notification between the two is not missed. Clones share the same event.
+///
+/// ```
+/// use ritsu::{primitives::Event, LocalExecutor};
+/// use std::sync::atomic::{AtomicBool, Ordering};
+///
+/// let ready = AtomicBool::new(false);
+/// let event = Event::new();
+///
+/// let listener = event.listen();
+/// ready.store(true, Ordering::Release);
+/// assert_eq!(event.notify_all(), 1);
+///
+/// LocalExecutor::new().run_until(async {
+///     if !ready.load(Ordering::Acquire) {
+///         listener.await;
+///     }
+/// });
+/// ```
 #[derive(Clone, Default)]
 pub struct Event(Arc<Mutex<EventQueue>>);
 
 impl Event {
+    /// Create an event without listeners.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Subscribe immediately, even before the first poll.
+    /// Subscribe immediately, even before the first poll. The listener completes
+    /// on the next notification.
     pub fn listen(&self) -> Listener {
         Listener(Enrollment {
             ticket: self.subscribe(),
@@ -341,7 +365,10 @@ pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnM
     }
 }
 
-/// Dropping a pending listener unregisters it.
+/// A future for the next notification of an [`Event`] or [`WaitQueue`].
+///
+/// Dropping a pending listener unregisters it. Dropping one that was already
+/// selected does not pass the notification to another listener.
 #[must_use]
 pub struct Listener(Enrollment<Arc<Mutex<EventQueue>>>);
 
@@ -431,11 +458,32 @@ impl Drop for Delivery {
     }
 }
 
-/// Fixed capacity shared by all clones. FIFO order starts at the first pending poll.
+/// A fixed number of permits shared by all clones.
+///
+/// A returned permit goes directly to the oldest waiting acquisition, so new
+/// callers cannot overtake the queue. The order is that of the first pending
+/// poll, not of the call to [`Semaphore::acquire`]. The number of permits
+/// cannot change and the semaphore cannot be closed.
+///
+/// ```
+/// use ritsu::{sync::Semaphore, LocalExecutor};
+///
+/// let slots = Semaphore::new(2);
+/// LocalExecutor::new().run_until(async {
+///     let first = slots.acquire().await;
+///     let _second = slots.acquire().await;
+///     assert!(slots.try_acquire().is_none());
+///
+///     drop(first);
+///     assert_eq!(slots.available_permits(), 1);
+/// });
+/// ```
 #[derive(Clone)]
 pub struct Semaphore(Shared);
 
 impl Semaphore {
+    /// Create a semaphore with this many permits. With zero permits no
+    /// acquisition ever completes.
     pub fn new(permits: usize) -> Self {
         Self(Arc::new(Mutex::new(Pool {
             coalesce: false,
@@ -444,7 +492,8 @@ impl Semaphore {
         })))
     }
 
-    /// Excludes grants whose recipients have yet to poll again.
+    /// Number of free permits. Excludes permits already handed to waiters that
+    /// have yet to poll again.
     pub fn available_permits(&self) -> usize {
         self.0.lock().unwrap().free
     }
@@ -473,18 +522,23 @@ impl Semaphore {
         Some((OwnedPermit(self.0.clone()), value))
     }
 
+    /// The same as [`Semaphore::try_acquire`]. Every permit is already owned.
     pub fn try_acquire_arc(&self) -> Option<OwnedPermit> {
         self.try_acquire()
     }
+    /// The same as [`Semaphore::acquire`]. Every permit is already owned.
     pub fn acquire_arc(&self) -> Acquire {
         self.acquire()
     }
 
+    /// Take a permit if one is free. This never overtakes queued waiters, because
+    /// a permit is only free when nobody is queued.
     pub fn try_acquire(&self) -> Option<OwnedPermit> {
         let mut state = self.0.lock().unwrap();
         take_signal(&mut state.free).then(|| OwnedPermit(self.0.clone()))
     }
 
+    /// Wait for a permit. The future joins the queue on its first pending poll.
     pub fn acquire(&self) -> Acquire {
         Acquire {
             pool: Some(self.0.clone()),
@@ -493,7 +547,10 @@ impl Semaphore {
     }
 }
 
-/// Returning a permit transfers it directly to the oldest queued acquisition.
+/// A permit that owns its semaphore and can move to another task or thread.
+///
+/// Dropping it returns the permit to the oldest queued acquisition. Forgetting
+/// it removes the permit permanently.
 #[must_use]
 pub struct OwnedPermit(Shared);
 
@@ -503,7 +560,13 @@ impl Drop for OwnedPermit {
     }
 }
 
-/// Cancellation removes a pending request or forwards an unobserved grant.
+/// The future returned by [`Semaphore::acquire`].
+///
+/// Dropping it leaves the queue. If a permit was already assigned to it, the
+/// permit passes to the next waiter, so none is lost.
+///
+/// # Panics
+/// Panics if polled again after completing.
 #[must_use]
 pub struct Acquire {
     pool: Option<Shared>,

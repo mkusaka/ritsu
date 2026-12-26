@@ -12,21 +12,26 @@ macro_rules! run {
 }
 group_steps!(run);
 
-/// Reusable FIFO registration barrier. Dropping a pending participant
-/// withdraws it from the current round. A target of zero acts like one.
+/// A reusable meeting point for a fixed number of tasks.
+///
+/// [`Barrier::wait`] completes once `target` tasks are waiting. Dropping a
+/// pending wait withdraws it from the current round.
 pub struct Barrier {
     target: usize,
     queue: Mutex<RegisteredTickets>,
 }
+/// The outcome of [`Barrier::wait`].
 #[derive(Debug)]
 pub struct BarrierWaitResult(bool);
 impl BarrierWaitResult {
+    /// Whether this task was the last to arrive. True for one task per round.
     pub fn is_leader(&self) -> bool {
         self.0
     }
 }
 
 impl Barrier {
+    /// Create a barrier for this many tasks. Zero acts like one.
     pub fn new(target: usize) -> Self {
         Self {
             target: target.max(1),
@@ -34,8 +39,10 @@ impl Barrier {
         }
     }
 
-    /// The last arrival is leader. Earlier participants remain ready
-    /// even if another round starts before their next poll.
+    /// Wait for the round to fill. The last arrival is the leader.
+    ///
+    /// The wait counts from its first poll. Earlier participants remain ready even
+    /// if another round starts before their next poll.
     pub async fn wait(&self) -> BarrierWaitResult {
         Arrival {
             barrier: self,
@@ -156,37 +163,65 @@ impl InlineLatch {
     }
 }
 
-/// A fixed countdown. Once open, this latch stays open.
+/// A counter that releases all waiters when it reaches zero and then stays
+/// open. Clones share the counter.
 #[derive(Clone)]
 pub struct CountdownLatch(Arc<InlineLatch>);
 impl CountdownLatch {
+    /// Create a latch. A count of zero is already open.
     pub fn new(count: usize) -> Self {
         Self(Arc::new(InlineLatch::new(count)))
     }
+    /// The current count.
     pub fn remaining(&self) -> usize {
         self.0.remaining()
     }
 
-    /// Return true only on the transition from one to zero.
+    /// Decrease the count unless it is zero. Returns true only for the call that
+    /// opened the latch.
     pub fn count_down(&self) -> bool {
         self.0.count_down()
     }
+    /// Wait until the count is zero. Dropping the wait does not change the count.
     pub async fn wait(&self) {
         self.0.wait().await
     }
 }
 
-/// Dynamic work tracking. Create one worker guard per unit before
-/// starting it. A dropped guard completes its unit even on cancellation.
+/// Tracks a changing number of work units. Clones share the count.
+///
+/// Create a [`Worker`] for each unit before starting the work and before
+/// waiting. A wait on an empty group completes immediately.
+///
+/// ```
+/// use ritsu::{sync::WaitGroup, LocalExecutor};
+///
+/// let group = WaitGroup::new();
+/// for _ in 0..3 {
+///     let worker = group.worker();
+///     std::thread::spawn(move || {
+///         // Dropping the worker finishes its unit, even on panic.
+///         let _worker = worker;
+///     });
+/// }
+/// LocalExecutor::new().run_until(group.wait());
+/// assert_eq!(group.remaining(), 0);
+/// ```
 #[derive(Clone, Default)]
 pub struct WaitGroup(Shared);
 impl WaitGroup {
+    /// Create an empty group.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Number of unfinished units.
     pub fn remaining(&self) -> usize {
         self.0.lock().unwrap().remaining
     }
+    /// Register one unit of work.
+    ///
+    /// # Panics
+    /// Panics if the count would overflow.
     pub fn worker(&self) -> Worker {
         let registered = add_work(&mut self.0.lock().unwrap().remaining);
         assert!(registered, "worker count exhausted");
@@ -207,6 +242,7 @@ impl WaitGroup {
 #[must_use]
 pub struct Worker(Shared);
 impl Worker {
+    /// Finish this unit. The same as dropping the worker.
     pub fn done(self) {
         drop(self);
     }

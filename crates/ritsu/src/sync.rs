@@ -1,4 +1,18 @@
-//! Asynchronous synchronization independent of the calling executor.
+//! Locks and signals for tasks. They work with any executor.
+//!
+//! | Type | Use it for |
+//! | --- | --- |
+//! | [`Mutex`], [`RwLock`], [`Condvar`] | Shared state held across an await |
+//! | [`Semaphore`] | Limiting concurrency |
+//! | [`Notify`], [`AutoResetEvent`] | Waking one task, with one stored signal |
+//! | [`Event`], [`ManualResetEvent`], [`VersionedEvent`] | Waking all tasks |
+//! | [`CancellationToken`] | Asking tasks to stop |
+//! | [`Barrier`], [`Phaser`], [`CountdownLatch`], [`WaitGroup`] | Meeting points and completion counts |
+//! | [`OnceCell`] | Asynchronous initialization |
+//!
+//! Channels are also exported here. Their documentation is in
+//! [`crate::channel`]. Use the standard library's locks for short critical
+//! sections without an await.
 pub use crate::channel::{
     bounded, broadcast, mpmc, mpsc, rendezvous, spsc, unbounded, watch, Receiver, RecvError,
     SendError, Sender, TryRecvError, TrySendError,
@@ -38,15 +52,38 @@ struct Flag {
     waiting: Cell<RegisteredTickets>,
 }
 
-/// A sticky, shareable signal. Cancellation never interrupts a running poll.
+/// A signal that, once raised, stays raised for all clones.
+///
+/// It only informs tasks that check or await it. It does not stop a future by
+/// itself. Dropping a token does not cancel, and there are no child tokens.
+///
+/// ```
+/// use ritsu::{future, sync::CancellationToken, LocalExecutor};
+///
+/// let token = CancellationToken::new();
+/// let stop = token.clone();
+/// let outcome = LocalExecutor::new().run_until(future::race(
+///     async {
+///         stop.cancelled().await;
+///         "stopped"
+///     },
+///     async {
+///         token.cancel();
+///         std::future::pending().await
+///     },
+/// ));
+/// assert_eq!(outcome, "stopped");
+/// ```
 #[derive(Default, Clone)]
 pub struct CancellationToken(Arc<Flag>);
 impl CancellationToken {
+    /// Create a token that is not cancelled.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Returns true only to the caller that performed the transition.
+    /// Raise the signal and wake all current waiters. Returns true only to the
+    /// caller that raised it.
     pub fn cancel(&self) -> bool {
         let batch = sticky_broadcast!(publish set_token(&self.0.cancelled),
             self.0.waiting.lock().unwrap().batch());
@@ -57,12 +94,13 @@ impl CancellationToken {
         true
     }
 
+    /// Whether the signal has been raised.
     pub fn is_cancelled(&self) -> bool {
         read_token(&self.0.cancelled)
     }
 
-    /// Existing and future callers all observe cancellation. Dropping the
-    /// wait unregisters this listener without consuming the signal.
+    /// Wait until the signal is raised. Completes at once if it already was.
+    /// Dropping the wait does not affect the signal or other waiters.
     pub async fn cancelled(&self) {
         if self.is_cancelled() {
             return;

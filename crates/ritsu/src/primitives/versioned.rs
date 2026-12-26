@@ -48,6 +48,7 @@ impl Drop for Publishers {
 pub struct VersionedEvent(Arc<Publishers>);
 
 impl VersionedEvent {
+    /// Create an open event at revision zero.
     pub fn new() -> Self {
         Self::default()
     }
@@ -90,6 +91,7 @@ pub struct VersionListener {
     seen: u64,
 }
 impl VersionListener {
+    /// The last revision this listener observed.
     pub fn last_seen(&self) -> u64 {
         self.seen
     }

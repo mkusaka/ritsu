@@ -18,9 +18,22 @@ struct Signals {
     published: Cell<Option<CancellationToken>>,
 }
 
-/// A shared, asynchronously initialized cell. An error or cancellation
-/// gives the next caller a turn. Recursively initializing the same cell
-/// from an initializer will deadlock.
+/// A cell initialized at most once by an asynchronous function.
+///
+/// Concurrent callers wait for the running initializer. If it fails, panics or
+/// is cancelled, the next caller runs its own. Initializing the same cell from
+/// within its initializer deadlocks.
+///
+/// ```
+/// use ritsu::{sync::OnceCell, LocalExecutor};
+///
+/// let cell = OnceCell::new();
+/// LocalExecutor::new().run_until(async {
+///     assert_eq!(cell.get_or_try_init(|| async { Err::<u8, _>("no") }).await, Err("no"));
+///     assert_eq!(*cell.get_or_init(|| async { 1 }).await, 1);
+///     assert_eq!(*cell.get_or_init(|| async { 2 }).await, 1);
+/// });
+/// ```
 pub struct OnceCell<T> {
     value: Storage<T>,
     signals: Storage<Signals>,
@@ -36,21 +49,26 @@ impl<T> Default for OnceCell<T> {
     }
 }
 impl<T> OnceCell<T> {
+    /// Create an empty cell. Usable in a static.
     pub const fn new() -> Self {
         Self {
             value: Storage::new(),
             signals: Storage::new(),
         }
     }
+    /// The value, or None if it is not initialized yet.
     pub fn get(&self) -> Option<&T> {
         self.value.get()
     }
+    /// The value for modification, or None if it is not initialized.
     pub fn get_mut(&mut self) -> Option<&mut T> {
         self.value.get_mut()
     }
+    /// Consume the cell and return the value, if any.
     pub fn into_inner(self) -> Option<T> {
         self.value.into_inner()
     }
+    /// Remove the value and leave the cell empty for another initialization.
     pub fn take(&mut self) -> Option<T> {
         self.signals.take();
         self.value.take()
@@ -81,7 +99,8 @@ impl<T> OnceCell<T> {
         drop(turn);
         self.get().unwrap()
     }
-    /// Wait for publication without becoming an initializer.
+    /// Wait for another caller to initialize the cell. Never completes if nobody
+    /// does.
     pub async fn wait(&self) -> &T {
         if let Some(value) = self.get() {
             return value;
@@ -98,7 +117,12 @@ impl<T> OnceCell<T> {
         observer.cancelled().await;
         self.get().unwrap()
     }
-    /// Return the original value if another caller published first.
+    /// Initialize the cell with this value. Returns it if the cell already has
+    /// one.
+    ///
+    /// If an initializer is running, this waits for it and stores the value only
+    /// if that initializer does not succeed. Dropping a pending call discards the
+    /// value.
     pub async fn set(&self, value: T) -> Result<(), T> {
         match self.turn().await {
             Ok(turn) => {
@@ -108,6 +132,9 @@ impl<T> OnceCell<T> {
             Err(_) => Err(value),
         }
     }
+    /// Return the value, running `init` if the cell is empty and no other
+    /// initializer succeeds first. Dropping the future while it runs `init` drops
+    /// that work and gives the next caller a turn.
     pub async fn get_or_init<F, Fut>(&self, init: F) -> &T
     where
         F: FnOnce() -> Fut,
@@ -124,6 +151,8 @@ impl<T> OnceCell<T> {
             Err(never) => match never {},
         }
     }
+    /// Like [`OnceCell::get_or_init`] with a fallible initializer. An error is
+    /// returned only to its own caller and leaves the cell empty.
     pub async fn get_or_try_init<F, Fut, E>(&self, init: F) -> Result<&T, E>
     where
         F: FnOnce() -> Fut,
@@ -143,18 +172,42 @@ struct Queue {
     broadcast_end: Ticket,
 }
 
-/// Condition variable for the asynchronous Mutex. Notifications are
-/// unbuffered. Always check the predicate while holding its mutex.
+/// A condition variable for the asynchronous [`Mutex`].
+///
+/// Notifications are not stored. Always check the condition while holding the
+/// mutex, or use [`Condvar::wait_while`].
+///
+/// ```
+/// use ritsu::{future, sync::{Condvar, Mutex}, LocalExecutor};
+///
+/// let ready = Mutex::new(false);
+/// let changed = Condvar::new();
+/// LocalExecutor::new().run_until(future::join(
+///     async {
+///         let guard = ready.lock().await;
+///         let guard = changed.wait_while(guard, |ready| !*ready).await;
+///         assert!(*guard);
+///     },
+///     async {
+///         *ready.lock().await = true;
+///         changed.notify_one();
+///     },
+/// ));
+/// ```
 #[derive(Default)]
 pub struct Condvar(Cell<Queue>);
 impl Condvar {
+    /// Create a condition variable without waiters.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register before releasing the guard and reacquire its mutex
-    /// before returning. Cancellation while reacquiring forwards a
-    /// selected single notification to the next waiter if possible.
+    /// Release the mutex, wait for a notification and lock the mutex again.
+    ///
+    /// The first poll registers before releasing the mutex, so a notification sent
+    /// after the release is not missed. Dropping the future leaves the mutex
+    /// released. If it was selected by [`Condvar::notify_one`], the notification
+    /// passes to the next waiter if there is one.
     pub async fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
         let lock = guard.source();
         let ticket = self.0.lock().unwrap().waits.insert(None);
@@ -186,6 +239,8 @@ impl Condvar {
         result
     }
 
+    /// Wait until the predicate returns false. It runs with the mutex held, first
+    /// before any waiting and then after each notification.
     pub async fn wait_while<'a, T>(
         &self,
         mut guard: MutexGuard<'a, T>,
@@ -197,6 +252,7 @@ impl Condvar {
         guard
     }
 
+    /// Wake the oldest waiter. Returns false if there was none.
     pub fn notify_one(&self) -> bool {
         let next = self.0.lock().unwrap().waits.select();
         if let Some((_, observer)) = next {
@@ -209,6 +265,7 @@ impl Condvar {
         }
     }
 
+    /// Wake every current waiter and return their count.
     pub fn notify_all(&self) -> usize {
         let mut state = self.0.lock().unwrap();
         state.broadcast_end = state.waits.watermark();

@@ -1,9 +1,17 @@
-//! Per-poll work quotas. Only operations reaching a checkpoint cooperate.
+//! Per-poll work quotas that keep a busy task from starving its peers.
+//!
+//! Each poll of a task starts with [`DEFAULT_BUDGET`] units. Operations that
+//! reach a checkpoint spend one and yield once the budget is gone. These
+//! include socket I/O, [`crate::fs`], the queues in [`crate::channel`] and
+//! joins on a `JoinSet` or `TaskGroup`. The locks, semaphore, notifications,
+//! [`crate::oneshot`] and [`crate::mailbox`] do not. A loop that only uses
+//! those needs its own [`checkpoint`]. Computation is never interrupted.
 use std::{
     cell::Cell,
     future::poll_fn,
     task::{Context, Poll},
 };
+/// Units of work available to one poll of a task or root future.
 pub const DEFAULT_BUDGET: u32 = 64;
 thread_local! {
     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
@@ -21,8 +29,11 @@ pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
     poll()
 }
 
-/// Spend a unit of work, or yield before making any external change.
-/// Outside a Ritsu poll there is no ambient limit.
+/// Spend one unit of the current poll's budget. If none is left, wake the task
+/// and yield before continuing.
+///
+/// Add this to loops that may never wait. Outside a Ritsu poll there is no
+/// limit and this completes at once.
 pub async fn checkpoint() {
     poll_fn(poll_checkpoint).await
 }
@@ -44,7 +55,7 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     }
 }
 
-/// Relinquish one turn even if budget remains.
+/// Let other tasks run once, even if budget remains.
 pub async fn yield_now() {
     let mut first = true;
     poll_fn(|cx| {

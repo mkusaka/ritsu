@@ -13,12 +13,15 @@ struct Gate {
     waiters: Tickets,
 }
 
-/// Calling set releases every registered wait and leaves the gate open.
-/// Reset affects only future calls to wait. It cannot revoke a release.
+/// A gate that stays open until it is reset. Clones share the same gate.
+///
+/// Opening it releases every registered wait. A later reset affects only
+/// future calls to [`ManualResetEvent::wait`] and cannot revoke a release.
 #[derive(Clone, Default)]
 pub struct ManualResetEvent(Arc<Mutex<Gate>>);
 
 impl ManualResetEvent {
+    /// Create a gate that is initially open if `raised` is true.
     pub fn new(raised: bool) -> Self {
         Self(Arc::new(Mutex::new(Gate {
             raised,
@@ -26,7 +29,8 @@ impl ManualResetEvent {
         })))
     }
 
-    /// Register synchronously, including before the first poll.
+    /// Wait for the gate to open. Completes immediately if it is open now.
+    /// Registration happens in this call, before the first poll.
     pub fn wait(&self) -> ManualWait {
         let mut state = self.0.lock().unwrap();
         let Gate { raised, waiters } = &mut *state;
@@ -37,11 +41,13 @@ impl ManualResetEvent {
         }
     }
 
+    /// Whether the gate is open.
     pub fn is_set(&self) -> bool {
         self.0.lock().unwrap().raised
     }
 
-    /// Return true on a closed-to-open transition. Callbacks run unlocked.
+    /// Open the gate and release all current waits. Returns true if it was
+    /// closed.
     pub fn set(&self) -> bool {
         let batch = {
             let mut state = self.0.lock().unwrap();
@@ -56,7 +62,7 @@ impl ManualResetEvent {
         }
     }
 
-    /// Return true if the gate was open.
+    /// Close the gate for later waits. Returns true if it was open.
     pub fn reset(&self) -> bool {
         reset_flag(&mut self.0.lock().unwrap().raised)
     }

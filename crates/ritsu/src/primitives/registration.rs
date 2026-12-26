@@ -2,23 +2,30 @@ use super::{Event, Listener};
 use std::{sync::Mutex, task::Waker};
 use verus_async::waiter::{claim, register};
 
-/// Single registration, linearized by a mutex. Register before inspecting
-/// a sticky readiness flag. A wake without a registration is not buffered.
+/// A slot for the waker of one waiting task, for writing futures by hand.
+///
+/// Register before checking the readiness flag. A wake without a registration
+/// is not remembered. A new registration replaces the previous one without
+/// waking it. Despite the name, a mutex protects the slot.
 #[derive(Default)]
 pub struct AtomicWaker(Mutex<Option<Waker>>);
 
 impl AtomicWaker {
+    /// Create an empty slot.
     pub const fn new() -> Self {
         Self(Mutex::new(None))
     }
+    /// Store a clone of the waker, replacing any earlier one.
     pub fn register(&self, observer: &Waker) {
         let next = observer.clone();
         let old = register(&mut *self.0.lock().unwrap(), next);
         super::retire_observer(old);
     }
+    /// Remove the stored waker without waking it.
     pub fn take(&self) -> Option<Waker> {
         claim(&mut *self.0.lock().unwrap())
     }
+    /// Remove and wake the stored waker, if any.
     pub fn wake(&self) {
         if let Some(waker) = self.take() {
             super::wake_selected(waker);
@@ -42,12 +49,17 @@ impl Drop for AtomicWaker {
 #[derive(Clone, Default)]
 pub struct WaitQueue(Event);
 impl WaitQueue {
+    /// Create an empty queue.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Join the back of the queue immediately, before the first poll.
     pub fn register(&self) -> Listener {
         self.0.listen()
     }
+    /// Complete the oldest listener. Returns false if nobody was registered, in
+    /// which case nothing is remembered. Returning true does not mean the listener
+    /// still runs. It may be dropped after being selected, losing the wake.
     #[inline]
     pub fn wake_one(&self) -> bool {
         let queue = &self.0;
@@ -61,14 +73,17 @@ impl WaitQueue {
             false
         }
     }
+    /// Complete every current listener and return their count.
     pub fn wake_all(&self) -> usize {
         self.0.notify_all()
     }
+    /// Number of registered listeners that have not been selected.
     pub fn len(&self) -> usize {
         let queue = &self.0;
         let guard = queue.0.lock().unwrap();
         guard.tail.len() + usize::from(guard.head.is_some())
     }
+    /// Whether no listener is registered.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

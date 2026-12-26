@@ -30,8 +30,34 @@ struct State<T> {
     queue: RegisteredTickets,
     reserved: bool,
 }
+/// A mutual exclusion lock whose guard can be held across an await.
+///
+/// Waiters acquire it in the order of their first pending poll, and new
+/// callers cannot overtake them. There is no poisoning. If a task panics
+/// while holding the guard, the next owner sees the value as it was left.
+///
+/// The guard holds the value itself, so locking and unlocking move `T`. Put
+/// large values in a `Box`. Forgetting a guard loses the value. Later locks then
+/// wait forever.
+///
+/// ```
+/// use ritsu::{future, sync::Mutex, LocalExecutor};
+///
+/// let counter = Mutex::new(0);
+/// let add = |n| {
+///     let counter = &counter;
+///     async move {
+///         let mut value = counter.lock().await;
+///         ritsu::coop::yield_now().await;
+///         *value += n;
+///     }
+/// };
+/// LocalExecutor::new().run_until(future::join(add(1), add(2)));
+/// assert_eq!(counter.into_inner(), 3);
+/// ```
 pub struct Mutex<T>(Cell<State<T>>);
 impl<T> Mutex<T> {
+    /// Create an unlocked mutex.
     pub fn new(value: T) -> Self {
         Self(Cell::new(State {
             data: Some(value),
@@ -39,6 +65,8 @@ impl<T> Mutex<T> {
             reserved: false,
         }))
     }
+    /// Wait for the lock. The future joins the queue on its first pending poll.
+    /// Locking again while holding the guard deadlocks.
     #[inline(always)]
     pub fn lock(&self) -> Lock<'_, T> {
         Lock {
@@ -46,6 +74,7 @@ impl<T> Mutex<T> {
             ticket: None,
         }
     }
+    /// Take the lock if it is free and not reserved for a waiter.
     #[inline(always)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let mut state = self.0.lock().unwrap();
@@ -55,9 +84,17 @@ impl<T> Mutex<T> {
             value: Some(crate::primitives::try_lock_slot(&mut state.data, reserved)?),
         })
     }
+    /// Consume the mutex and return the value.
+    ///
+    /// # Panics
+    /// Panics if a guard was forgotten.
     pub fn into_inner(self) -> T {
         take_slot(self.0.into_inner().unwrap().data)
     }
+    /// Access the value without locking, using the exclusive borrow.
+    ///
+    /// # Panics
+    /// Panics if a guard was forgotten.
     pub fn get_mut(&mut self) -> &mut T {
         edit_slot(&mut self.0.get_mut().unwrap().data)
     }
@@ -67,6 +104,8 @@ impl<T: Default> Default for Mutex<T> {
         Self::new(T::default())
     }
 }
+/// The future returned by [`Mutex::lock`]. Dropping it leaves the queue. If the
+/// lock was already reserved for it, the reservation passes to the next waiter.
 #[must_use]
 pub struct Lock<'a, T> {
     lock: &'a Mutex<T>,
@@ -148,6 +187,8 @@ impl<T> Drop for Lock<'_, T> {
         }
     }
 }
+/// Exclusive access to the value. Dropping it unlocks the mutex and wakes the
+/// oldest waiter.
 #[must_use]
 pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
@@ -194,6 +235,29 @@ struct Shared<T> {
     writer: Option<Waker>,
 }
 
+/// A lock allowing many readers or one writer, held across awaits.
+///
+/// Readers and writers queue in one FIFO order. Once a writer waits, later
+/// readers wait behind it. Therefore a task that holds a read guard and awaits
+/// another read of the same lock can deadlock with a writer between them.
+/// There is no poisoning, as with [`Mutex`]. Forgetting a guard blocks later
+/// writers forever, and a forgotten write guard also blocks readers.
+///
+/// ```
+/// use ritsu::{sync::RwLock, LocalExecutor};
+///
+/// let config = RwLock::new(vec!["a"]);
+/// LocalExecutor::new().run_until(async {
+///     {
+///         let first = config.read().await;
+///         let second = config.read().await;
+///         assert_eq!(*first, *second);
+///         assert!(config.try_write().is_none());
+///     }
+///     config.write().await.push("b");
+///     assert_eq!(*config.read().await, ["a", "b"]);
+/// });
+/// ```
 pub struct RwLock<T> {
     gate: Semaphore,
     data: Cell<Shared<T>>,
@@ -234,6 +298,7 @@ impl<T> Drop for Drain<'_, T> {
 }
 
 impl<T> RwLock<T> {
+    /// Create an unlocked lock.
     pub fn new(value: T) -> Self {
         Self {
             gate: Semaphore::new(1),
@@ -244,6 +309,7 @@ impl<T> RwLock<T> {
             }),
         }
     }
+    /// Wait for shared access. Dropping a pending call leaves the queue.
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
         if let Some(reader) = self.try_read() {
             return reader;
@@ -251,6 +317,8 @@ impl<T> RwLock<T> {
         let _turn = self.gate.acquire().await;
         self.reader()
     }
+    /// Take shared access without waiting. Returns None while a writer holds the
+    /// lock or anyone is queued.
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
         self.gate.with_free_turn(|| self.reader())
     }
@@ -271,6 +339,8 @@ impl<T> RwLock<T> {
         let count = cell.references;
         reserve(&mut cell.value, count)
     }
+    /// Take exclusive access without waiting. Returns None while any guard exists
+    /// or anyone is queued.
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
         let (permit, value) = self.gate.try_acquire_if(|| self.take_exclusive())?;
         Some(RwLockWriteGuard {
@@ -279,6 +349,8 @@ impl<T> RwLock<T> {
             _permit: permit,
         })
     }
+    /// Wait for exclusive access. While waiting for existing readers to finish it
+    /// already holds back new ones. Dropping a pending call lets them continue.
     pub async fn write(&self) -> RwLockWriteGuard<'_, T> {
         let mut permit = self.gate.acquire().await;
         let value = match self.take_exclusive() {
@@ -300,9 +372,17 @@ impl<T> RwLock<T> {
             _permit: permit,
         }
     }
+    /// Access the value without locking, using the exclusive borrow.
+    ///
+    /// # Panics
+    /// Panics if a guard was forgotten.
     pub fn get_mut(&mut self) -> &mut T {
         Arc::get_mut(edit_slot(&mut self.data.get_mut().unwrap().value)).unwrap()
     }
+    /// Consume the lock and return the value.
+    ///
+    /// # Panics
+    /// Panics if a guard was forgotten.
     pub fn into_inner(self) -> T {
         Arc::into_inner(take_slot(self.data.into_inner().unwrap().value)).unwrap()
     }
@@ -312,6 +392,8 @@ impl<T: Default> Default for RwLock<T> {
         Self::new(T::default())
     }
 }
+/// Shared access to the value. Dropping the last one lets a waiting writer
+/// proceed.
 #[must_use]
 pub struct RwLockReadGuard<'a, T> {
     lock: &'a RwLock<T>,
@@ -339,6 +421,8 @@ impl<T> Drop for RwLockReadGuard<'_, T> {
         }
     }
 }
+/// Exclusive access to the value. Dropping it releases the lock to the next
+/// task in the queue.
 #[must_use]
 pub struct RwLockWriteGuard<'a, T> {
     lock: &'a RwLock<T>,

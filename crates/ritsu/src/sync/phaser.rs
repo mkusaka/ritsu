@@ -25,6 +25,7 @@ struct State {
 pub struct Phaser(Arc<State>);
 
 impl Phaser {
+    /// Create a phaser at phase zero without parties.
     pub fn new() -> Self {
         Self::default()
     }
@@ -32,6 +33,7 @@ impl Phaser {
     pub fn phase(&self) -> u64 {
         self.0.round.lock().unwrap().phase
     }
+    /// Number of registered parties.
     pub fn registered(&self) -> usize {
         self.0.round.lock().unwrap().parties
     }

@@ -11,8 +11,25 @@ use std::{
     time::Duration,
 };
 
-/// Wake one queued listener in FIFO order, or remember one signal for later.
-/// Repeated signals with no pending listener coalesce.
+/// A signal for one waiting task at a time.
+///
+/// [`Notify::notify_one`] wakes the oldest queued waiter, or stores one signal
+/// if nobody is queued. Further signals while one is stored merge into it, so
+/// keep the actual state elsewhere and recheck it after waking. Clones share
+/// the same signal. There is no broadcast. Use
+/// [`Event`](crate::primitives::Event) or
+/// [`CancellationToken`](crate::sync::CancellationToken) for that.
+///
+/// ```
+/// use ritsu::{sync::Notify, LocalExecutor};
+///
+/// let notify = Notify::new();
+/// let remote = notify.clone();
+/// let worker = std::thread::spawn(move || remote.notify_one());
+/// // Works in either order, because an early signal is stored.
+/// LocalExecutor::new().run_until(notify.notified());
+/// worker.join().unwrap();
+/// ```
 #[derive(Clone)]
 pub struct Notify(Shared);
 
@@ -31,17 +48,19 @@ impl Notify {
         })))
     }
 
+    /// Create an instance without a stored signal.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Wake the oldest queued waiter, or store a signal for the next one.
     #[inline]
     pub fn notify_one(&self) {
         release(&self.0);
     }
 
-    /// Queue on the first pending poll. Dropping a selected future forwards
-    /// its signal or merges it with an already stored signal.
+    /// Wait for a signal and consume it. The future joins the queue on its first
+    /// pending poll.
     pub fn notified(&self) -> Notified {
         Notified(Acquire {
             pool: Some(self.0.clone()),
@@ -50,6 +69,13 @@ impl Notify {
     }
 }
 
+/// The future returned by [`Notify::notified`] and [`AutoResetEvent::wait`].
+///
+/// Dropping it leaves the queue. If it was already selected, its signal passes
+/// to the next waiter or merges with a stored one.
+///
+/// # Panics
+/// Panics if polled again after completing.
 #[must_use]
 pub struct Notified(Acquire);
 
@@ -63,32 +89,37 @@ impl Future for Notified {
     }
 }
 
-/// One stored signal, consumed by one successful wait. Setting an already
-/// signaled event coalesces. A queued waiter receives a reserved signal.
+/// A flag that one successful wait consumes. Setting a flag that is already
+/// set has no effect. This is [`Notify`] with an initial state and a
+/// nonblocking check.
 #[derive(Clone, Default)]
 pub struct AutoResetEvent(Notify);
 
 impl AutoResetEvent {
+    /// Create an event that is initially set if `raised` is true.
     pub fn new(raised: bool) -> Self {
         Self(Notify::with_signal(raised))
     }
 
+    /// Release the oldest queued waiter, or set the flag if nobody is queued.
     pub fn set(&self) {
         self.0.notify_one();
     }
 
-    /// Register on first poll. Cancellation forwards a reserved signal.
+    /// Wait for the flag and clear it. The future joins the queue on its first
+    /// pending poll. Cancellation passes a reserved signal on.
     pub fn wait(&self) -> Notified {
         self.0.notified()
     }
 
-    /// Consume a buffered signal without bypassing an earlier waiter.
+    /// Clear the flag and return whether it was set. This never takes a signal
+    /// already assigned to a waiter.
     pub fn try_wait(&self) -> bool {
         let notify = &self.0;
         take_signal(&mut notify.0.lock().unwrap().free)
     }
 
-    /// Reserved signals are excluded.
+    /// Whether the flag is set. Signals assigned to a waiter are excluded.
     pub fn is_set(&self) -> bool {
         let notify = &self.0;
         notify.0.lock().unwrap().free != 0
@@ -97,25 +128,32 @@ impl AutoResetEvent {
 
 include!("park.rs");
 
-/// A single blocking consumer with one buffered wake. A parked thread
-/// cannot drive other tasks. Use Notify inside an asynchronous task.
+/// Blocks one thread until it is unparked, with one buffered wake.
+///
+/// A parked thread cannot drive other tasks. Use [`Notify`] inside an
+/// asynchronous task.
 #[derive(Default)]
 pub struct Parker(Arc<ParkState>);
 
 impl Parker {
+    /// Create a parker without a buffered wake.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Create a handle that can wake this parker from any thread.
     pub fn unparker(&self) -> Unparker {
         Unparker(self.0.clone())
     }
 
+    /// Block the thread until a wake arrives and consume it. Returns immediately
+    /// if one is buffered.
     pub fn park(&mut self) {
         self.0.park();
     }
 
-    /// Return true if a signal was consumed, false on timeout.
+    /// Like [`Parker::park`] with a limit. Returns true if a wake was consumed and
+    /// false on timeout.
     pub fn park_timeout(&mut self, duration: Duration) -> bool {
         if self.0.claim() {
             return true;
@@ -130,11 +168,13 @@ impl Parker {
     }
 }
 
-/// Shareable wake handle. Multiple wakes before a park merge into one.
+/// A cloneable wake handle for a [`Parker`]. Multiple wakes before a park merge
+/// into one.
 #[derive(Clone)]
 pub struct Unparker(Arc<ParkState>);
 
 impl Unparker {
+    /// Wake the parked thread, or buffer the wake for its next park.
     pub fn unpark(&self) {
         self.0.wake();
     }
