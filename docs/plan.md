@@ -52,7 +52,7 @@ Open rows are free to take. Remove a row once its fix is on main.
 | Entry point | ritsu::main has no worker option | workers argument once the builder lands | L |
 | Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
-| Platforms | Windows uses async-io and has no CI | A support statement, then CI | Open |
+| Platforms | Windows CI is new and its fallback has gaps, see [platforms](platforms.md) | Passing CI, then an independent cursor for positional I/O | L |
 | Release | No license | Owner decision | Owner |
 
 ### Comparison with Tokio and smol
@@ -98,7 +98,7 @@ abstract client that does not close a row has low priority.
 | 4 | Channel, rendezvous and budget fixes from the usability backlog | Queue position survives a lost race, accepted values are never lost, and every loop yields within its budget |
 | 5 | Woken-child sets and shared futures, once merged | A wake during a poll causes another poll. A removed child is never polled |
 | 6 | Child process signalling, once merged | Kill and reap exclude each other, so a reused process ID is never signalled |
-| 7 | Proof coverage is tracked by hand. At a834982, 86 of 120 proof roots included production source directly | A script lists each shared body with its proofs, and production state transitions with none |
+| 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. Wake handshakes in runtime/returns.rs and runtime/rescan.rs have Loom checks only | Both handshakes have proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
 
 **Partly provable.** Split the row and state which part remains assumed.
 
@@ -134,6 +134,12 @@ storage and ring recovery. Group L owns the API changes above, including
 join errors and admission. Small edits to the native registration paths
 are for the registry proofs only.
 
+Notes for the registry proofs from the coverage review. Epoll keeps no
+descriptor set, so duplicate rejection there rests on EEXIST. After a
+terminal failure kqueue clears its live map but keeps descriptor numbers
+until each owner drops. Passing the live map and descriptor set to the
+filter deletion hook lets its precondition state the removal order.
+
 | Group L scope | Paths |
 | --- | --- |
 | Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
@@ -144,8 +150,7 @@ are for the registry proofs only.
 | WebSocket | crates/ritsu-ws |
 | Pausable clock and timer storage | crates/ritsu/src/io/time.rs, clock_owner.rs, interval.rs |
 | Randomized cross-backend stress tests | crates/ritsu-stress |
-| Windows support statement and CI | cfg gates and .github/workflows/windows.yml |
-| Proof coverage report | scripts/proof-coverage.py |
+| Proofs of the returns and rescan handshakes, HTTP length kernels | crates/ritsu/proofs, docs/proof-coverage.md, docs/p0.md wording |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
 ## Implementation milestones
