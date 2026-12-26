@@ -1,5 +1,7 @@
 # Ritsu roadmap
 
+See the [P0 ledger](p0.md) for per-component gaps, dependencies and promotion gates.
+
 Updated 2026-12-26. This plan expands the original five implementation passes
 into seven phases. Earlier results remain in the [engineering log](progress.md).
 Phase numbers describe dependencies and scope. Phases 2, 3 and 4 run together.
