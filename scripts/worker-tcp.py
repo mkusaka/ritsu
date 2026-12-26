@@ -11,6 +11,7 @@ import time
 
 LABELS = {
     "fixed-native", "atomic-native", "embedded-native",
+    "fixed-worker", "embedded-worker",
     "split-native", "split-tokio", "split-dedicated",
     "shared-native", "shared-tokio", "shared-dedicated",
 }

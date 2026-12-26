@@ -205,15 +205,14 @@ fn an_owner_leaving_park_ends_the_rest() {
     });
 }
 
-// Where the descriptor is registered. THREAD is always served, OWNER only
-// while attended. An event for an unattended queue reaches nobody.
+// Where the descriptor is registered. HERE and THREAD are always served, OWNER
+// only by a thread that stays. An event for a queue without owner reaches nobody.
 const HERE: usize = 0;
 const OWNER: usize = 1;
 const THREAD: usize = 2;
 struct Socket {
     place: AtomicUsize,
     data: AtomicBool,
-    attended: AtomicBool,
     // Registrations, and whether the queue still holds an event.
     queues: Mutex<[Option<bool>; 3]>,
     // A subscription and its notification.
@@ -225,7 +224,6 @@ impl Socket {
         Arc::new(Self {
             place: AtomicUsize::new(HERE),
             data: AtomicBool::new(false),
-            attended: AtomicBool::new(true),
             queues: Mutex::new([Some(false), None, None]),
             waiter: Mutex::new((false, false)),
             notified: Condvar::new(),
@@ -273,44 +271,62 @@ impl Socket {
     }
 }
 
-// The owner moves the socket to itself and stops at once, while another
-// thread subscribes and data arrives.
-#[test]
-fn a_waiter_survives_a_move_to_an_owner_that_leaves() {
-    bounded(|| {
+/// Wait for the data from a thread whose own queue is HERE.
+fn read(socket: &Socket) {
+    let mut subscribed = false;
+    while !socket.data.load(Ordering::SeqCst) {
+        if !subscribed {
+            *socket.waiter.lock().unwrap() = (true, false);
+            subscribed = true;
+            // The production order: subscribe, check, try again.
+            if socket.place.load(Ordering::SeqCst) == OWNER {
+                socket.relocate(THREAD);
+                socket.serve(THREAD);
+            }
+            continue;
+        }
+        let mut waiter = socket.waiter.lock().unwrap();
+        while !waiter.1 {
+            waiter = socket.notified.wait(waiter).unwrap();
+        }
+        *waiter = (false, false);
+        subscribed = false;
+    }
+}
+
+// The owner moves the socket to itself while another thread subscribes and
+// data arrives. Then it stops at once, or stays and serves its queue.
+fn moved_socket(stays: bool) {
+    bounded(move || {
         let socket = Socket::new();
-        let owner = {
-            let socket = socket.clone();
-            thread::spawn(move || {
-                socket.relocate(OWNER);
-                socket.attended.store(false, Ordering::SeqCst);
-                socket.notify();
-            })
-        };
         let peer = {
             let socket = socket.clone();
             thread::spawn(move || socket.arrive())
         };
-        let mut subscribed = false;
-        while !socket.data.load(Ordering::SeqCst) {
-            if !subscribed {
-                *socket.waiter.lock().unwrap() = (true, false);
-                subscribed = true;
-                // The production order: subscribe, check, try again.
-                if socket.place.load(Ordering::SeqCst) == OWNER {
-                    socket.relocate(THREAD);
-                    socket.serve(THREAD);
+        let owner = {
+            let socket = socket.clone();
+            thread::spawn(move || {
+                socket.relocate(OWNER);
+                if stays {
+                    peer.join().unwrap();
+                    socket.serve(OWNER);
+                } else {
+                    socket.notify();
+                    peer.join().unwrap();
                 }
-                continue;
-            }
-            let mut waiter = socket.waiter.lock().unwrap();
-            while !waiter.1 {
-                waiter = socket.notified.wait(waiter).unwrap();
-            }
-            *waiter = (false, false);
-            subscribed = false;
-        }
+            })
+        };
+        read(&socket);
         owner.join().unwrap();
-        peer.join().unwrap();
     });
+}
+
+#[test]
+fn a_waiter_survives_a_move_to_an_owner_that_leaves() {
+    moved_socket(false);
+}
+
+#[test]
+fn a_waiter_survives_a_move_to_an_owner_that_stays() {
+    moved_socket(true);
 }

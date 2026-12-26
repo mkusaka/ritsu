@@ -2,7 +2,10 @@
 #![forbid(unsafe_code)]
 #[path = "../../../crates/ritsu/tests/support/backends.rs"]
 mod backends;
-use ritsu::io::{Listener, Stream};
+use ritsu::{
+    io::{IoDriver, Listener, Stream},
+    runtime::ExperimentalBackend as Backend,
+};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, io, net::SocketAddr, thread, time::Instant};
 use tokio::{
@@ -129,6 +132,17 @@ async fn measure(mut socket: Socket, round: usize, label: &str) {
         stats.bytes_allocated
     );
 }
+// Like the fixed controls, with readiness polled by the parked workers.
+fn worker(backend: Backend) -> io::Result<ritsu::Runtime> {
+    ritsu::Runtime::builder()
+        .workers(2)
+        .capacity(8)
+        .work_stealing(backend != Backend::Mutex)
+        .experimental_backend(backend)
+        .max_embedded_size(usize::MAX)
+        .io_driver(IoDriver::Worker)
+        .build()
+}
 fn sample(round: usize, label: &'static str) {
     let native = !label.ends_with("-tokio");
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -174,9 +188,14 @@ fn sample(round: usize, label: &'static str) {
         "fixed-native" => ritsu::Runtime::new(2, 8),
         "atomic-native" => backends::slots(2, 8),
         "embedded-native" => backends::embedded(2, 8),
+        "fixed-worker" => worker(Backend::Mutex),
+        "embedded-worker" => worker(Backend::Embedded),
         _ => unreachable!(),
     }
     .unwrap();
+    // Never label a fallback sample as the worker driver.
+    let polling = if label.ends_with("-worker") { 2 } else { 0 };
+    assert_eq!(rt.polling_workers(), polling);
     let sp = rt.spawner();
     let server = sp.spawn_on(0, echo(server)).unwrap();
     let client = sp.spawn_on(1, client(addr, true, round, label)).unwrap();
@@ -322,7 +341,9 @@ fn main() {
         "shared-tokio",
         "split-native",
         "shared-dedicated",
+        "fixed-worker",
         "split-dedicated",
+        "embedded-worker",
     ];
     for round in 0..labels.len() {
         for label in labels {
