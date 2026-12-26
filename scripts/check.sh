@@ -68,6 +68,7 @@ case "${1:-all}" in
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth_loans
+      cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin ring_start
     fi
     ;;
   temporal)

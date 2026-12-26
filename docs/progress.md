@@ -1259,3 +1259,20 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   actual descriptor exhaustion. Local integration passed 410 stable,
   364 Ohm, 46 memory and 148 runtime Loom tests, Clippy, TCB and docs.
   Three bounded-copy tests passed strict-provenance Tree Borrows Miri.
+
+## Handoff and ownership across cancellation
+
+- A96–98 connect FIFO writer selection, refreshed observers and the
+  reader ledger through cancellation and a final exclusive mutation.
+  The temporal drain client passed 164 checks.
+- B139–141 follow the sealed publication history through FIFO selection
+  and final disposal. Delivery and rollback have distinct debt decreases
+  across intermediate machine states. The iRC11 client passed 287 checks.
+- C94 proves the sparse scan cannot skip the target under its occupancy
+  invariant. The integration script now rejects an empty summary for a
+  busy region. Concurrent visibility is a separate obligation.
+- D88 adds a native Linux allocation comparison for startup, first read
+  and a burst, counting through owner join. Local Clippy passed with the
+  native feature. Real ring samples require Linux CI.
+- Local integration passed 413 stable, 365 Ohm, 46 memory and 148
+  runtime Loom tests, temporal and E2E controls, Clippy, TCB and docs.
