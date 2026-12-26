@@ -9,7 +9,8 @@ macro_rules! checked_subscription {
         verus! {
             fn poll_retry<W>($q:&mut BTreeMap<u128,W>, $n:&mut u128, $t:&mut Option<u128>, $v:W, $r:bool)
                 -> (out:(bool,Option<W>))
-                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX,
+                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX ||
+                    $r || (old($t).is_some() && old($q)@.contains_key(old($t).unwrap())),
                 ensures btree_map_wf(final($q)), fresh(final($q)@,*final($n)),
                     if old($t).is_some() && old($q)@.contains_key(old($t).unwrap()) {
                         let id = old($t).unwrap();
@@ -43,7 +44,8 @@ spec fn add_ticket(live:Set<u128>, t:Option<u128>) -> Set<u128> {
 
 fn repoll_channel<W>(q:&mut BTreeMap<u128,W>, next:&mut u128, ticket:&mut Option<u128>,
     value:W, ready:bool, Ghost(live):Ghost<Set<u128>>) -> (out:(bool,Option<W>))
-    requires btree_map_wf(old(q)), live_ok(old(q)@,live,*old(next)), *old(next)<u128::MAX,
+    requires btree_map_wf(old(q)), live_ok(old(q)@,live,*old(next)), *old(next)<u128::MAX ||
+        ready || (old(ticket).is_some() && old(q)@.contains_key(old(ticket).unwrap())),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures btree_map_wf(final(q)),
         ({
@@ -98,5 +100,30 @@ fn cancel_channel<W>(q:&mut BTreeMap<u128,W>, ticket:&mut Option<u128>, next:u12
     let out=abandon(q,ticket);
     assert(live.remove(id).difference(q@.dom()) =~= live.difference(old(q)@.dom()).remove(id));
     out
+}
+}
+
+verus! {
+// The last representable reservation can be refreshed, detached and
+// observed without allocating a successor. A fresh ready caller also
+// completes without changing the exhausted counter.
+fn final_ticket<W>(first:W,second:W,last:W,other:W)->(out:(W,W,W,W))
+    ensures out==(first,second,last,other),
+{
+    let mut queue=BTreeMap::new();
+    let mut next=u128::MAX-1;
+    let mut ticket=None;
+    assert(fresh(queue@,next));
+    let _=poll_retry(&mut queue,&mut next,&mut ticket,first,false);
+    assert(next==u128::MAX);
+    let replaced=poll_retry(&mut queue,&mut next,&mut ticket,second,false);
+    assert(!replaced.0);
+    let mut batch=detach(&mut queue);
+    let selected=withdraw(&mut batch,ticket.unwrap());
+    assert(fresh(queue@,next));
+    let completion=poll_retry(&mut queue,&mut next,&mut ticket,last,true);
+    let fresh=poll_retry(&mut queue,&mut next,&mut ticket,other,true);
+    assert(completion.0 && fresh.0 && ticket.is_none() && next==u128::MAX);
+    (replaced.1.unwrap(),selected.unwrap(),completion.1.unwrap(),fresh.1.unwrap())
 }
 }

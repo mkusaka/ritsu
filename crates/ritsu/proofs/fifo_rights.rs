@@ -59,7 +59,8 @@ fn new_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
 fn poll_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     state:&mut Suspended<PPtr<T>,true>,wake:W,waited:bool,Ghost(f):Ghost<nat>)
     ->(out:(Option<Result<(),T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
-    requires safe(old(q),old(r)),old(q).owns(f,*old(state)),old(q).wn<u128::MAX,
+    requires safe(old(q),old(r)),old(q).owns(f,*old(state)),
+            may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),
         !waited ==> old(state).role.ticket.is_none() &&
             (old(q).closed || old(q).fifo@.len()<old(q).limit),
     ensures final(q).closed==old(q).closed,
@@ -128,7 +129,8 @@ fn cancel_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
 fn poll_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     state:&mut Suspended<(),false>,wake:W,Ghost(f):Ghost<nat>)
     ->(out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
-    requires safe(old(q),old(r)),old(state).payload.is_some(),old(q).rn<u128::MAX,
+    requires safe(old(q),old(r)),old(state).payload.is_some(),
+            may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
         assigned(old(q).log@.rl,f,old(state).role.ticket),
     ensures final(q).closed==old(q).closed,
         advances(old(q).log@.rl,f,old(state).role.ticket,final(state).role.ticket),

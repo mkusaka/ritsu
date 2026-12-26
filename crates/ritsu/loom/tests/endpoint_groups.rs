@@ -13,6 +13,7 @@ macro_rules! run {
 }
 channel_steps!(run);
 retire_fifo!(run);
+close_policy!(run);
 
 #[derive(Default)]
 struct State {
@@ -24,7 +25,9 @@ struct State {
 }
 struct Shared(Mutex<State>);
 impl Shared {
-    fn close(&self, discard: bool) {
+    fn close(&self, kind: CloseKind) {
+        let (discard, guarded) = policy(kind);
+        assert!(guarded);
         let mut lock = self.0.lock().unwrap();
         let State {
             fifo,

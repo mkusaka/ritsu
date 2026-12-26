@@ -46,7 +46,8 @@ fn registered<P,W,const SEND:bool>(state:&mut Suspended<P,SEND>,
     wake:W,ready:bool,Ghost(m):Ghost<Owners>,Ghost(f):Ghost<nat>)
     -> (out:(Option<P>,Option<W>))
     requires old(state).payload.is_some(),assigned(m,f,old(state).role.ticket),
-        btree_map_wf(old(readers)),btree_map_wf(old(writers)),*old(next)<u128::MAX,
+        btree_map_wf(old(readers)),btree_map_wf(old(writers)),*old(next)<u128::MAX ||
+            ready || queued(if SEND {old(writers)@}else{old(readers)@},old(state).role.ticket),
         live_ok(if SEND {old(writers)@} else {old(readers)@},m.dom(),*old(next)),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         *old(next)<=*final(next)<=*old(next)+1,

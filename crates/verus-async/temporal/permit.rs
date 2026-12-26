@@ -187,7 +187,7 @@ fn close_cut<T,W>(fifo:&mut VecDeque<T>,closed:&mut bool,discard:bool,
 // must not run even when an unrelated retry currently has capacity.
 fn spurious<W,P,const SEND:bool>(q:&mut BTreeMap<u128,W>,next:&mut u128,state:&mut Suspended<P,SEND>,
     observer:W,ready:bool,Ghost(left):Ghost<nat>) -> (out:(Option<P>,Option<W>))
-    requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),*old(next)<u128::MAX,
+    requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),
         queued(old(q)@,old(state).role.ticket),old(state).payload.is_some(),
     ensures out.0.is_none(),*final(state)==*old(state),
         in_queue(old(q)@,old(state).role.ticket.unwrap(),left)
@@ -215,7 +215,7 @@ fn retry_sender<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeM
     requires old(state).payload.is_some(),btree_map_wf(old(q)),btree_map_wf(old(readers)),
         covers(old(readers)@,rl.dom(),rn,old(fifo)@.len() as int,limit,closed,false),
         covers(old(q)@,wl.dom(),*old(next),old(fifo)@.len() as int,limit,closed,true),
-        *old(next)<u128::MAX,old(state).role.ticket.is_some(),assigned(wl,f,old(state).role.ticket),
+        may_poll(old(q)@,old(state).role.ticket,*old(next),closed,old(fifo)@.len(),limit,true),old(state).role.ticket.is_some(),assigned(wl,f,old(state).role.ticket),
         !queued(old(q)@,old(state).role.ticket),
         !closed && old(fifo)@.len()==limit ==> left>0,
     ensures retry_step()(Retry::Selected(left),outcome(final(q)@,final(state).role.ticket,left)),
@@ -246,7 +246,7 @@ fn retry_reader<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeM
     requires old(state).payload.is_some(),btree_map_wf(old(q)),btree_map_wf(old(writers)),
         covers(old(writers)@,wl.dom(),wn,old(fifo)@.len() as int,limit,closed,true),
         covers(old(q)@,rl.dom(),*old(next),old(fifo)@.len() as int,limit,closed,false),
-        *old(next)<u128::MAX,old(state).role.ticket.is_some(),assigned(rl,f,old(state).role.ticket),
+        may_poll(old(q)@,old(state).role.ticket,*old(next),closed,old(fifo)@.len(),limit,false),old(state).role.ticket.is_some(),assigned(rl,f,old(state).role.ticket),
         !queued(old(q)@,old(state).role.ticket),
         !closed && old(fifo)@.len()==0 ==> left>0,
     ensures retry_step()(Retry::Selected(left),outcome(final(q)@,final(state).role.ticket,left)),

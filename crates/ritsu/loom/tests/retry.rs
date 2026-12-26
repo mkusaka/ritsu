@@ -535,3 +535,50 @@ fn concrete_future_owns_one_payload_after_selected_retry_races_a_newcomer() {
         assert!(readers.is_empty() && writers.is_empty() && fifo.is_empty());
     });
 }
+
+#[test]
+fn last_ticket_refresh_and_close_need_no_new_registration() {
+    loom::model(|| {
+        let mut q = BTreeMap::new();
+        let mut next = u128::MAX - 1;
+        let mut ticket = None;
+        assert_eq!(
+            poll_retry(&mut q, &mut next, &mut ticket, 1, false),
+            (false, None)
+        );
+        assert_eq!(next, u128::MAX);
+        let shared = Arc::new(Mutex::new((q, false)));
+        let peer = shared.clone();
+        let close = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            assert!(seal(&mut state.1));
+            detach(&mut state.0)
+        });
+        let refreshed = {
+            let mut state = shared.lock().unwrap();
+            let ready = state.1;
+            poll_retry(&mut state.0, &mut next, &mut ticket, 2, ready)
+        };
+        let detached = close.join().unwrap();
+        if refreshed.0 {
+            assert_eq!(refreshed.1, Some(2));
+            assert_eq!(detached[&(u128::MAX - 1)], 1);
+        } else {
+            assert_eq!(refreshed.1, Some(1));
+            assert_eq!(detached[&(u128::MAX - 1)], 2);
+            assert_eq!(
+                poll_retry(
+                    &mut shared.lock().unwrap().0,
+                    &mut next,
+                    &mut ticket,
+                    3,
+                    true
+                ),
+                (true, Some(3))
+            );
+        }
+        assert!(ticket.is_none());
+        assert_eq!(next, u128::MAX);
+        assert!(shared.lock().unwrap().0.is_empty());
+    });
+}

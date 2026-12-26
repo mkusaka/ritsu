@@ -202,7 +202,7 @@ fn write_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>
     state:&mut Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>,wake:W,waited:bool)
     ->(out:(Option<Result<(),T>>,Tracked<Option<Token<PPtr<T>>>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).writes,&h,old(state)),
-        old(q).wn<u128::MAX,!waited ==> old(state).role.ticket.is_none() &&
+        may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),!waited ==> old(state).role.ticket.is_none() &&
             (old(q).closed || old(q).fifo@.len()<old(q).limit),
     ensures final(q).closed==old(q).closed,
         final(s).reads==old(s).reads,final(s).writes.next==old(s).writes.next,
@@ -244,7 +244,8 @@ fn write_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>
 fn read_poll<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
     state:&mut Suspended<(),false>,Tracked(h):Tracked<Token<()>>,wake:W)
     ->(out:(Option<Option<T>>,Tracked<Option<Token<()>>>,Option<W>,Option<(u128,W)>))
-    requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,old(state)),old(q).rn<u128::MAX,
+    requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,old(state)),
+            may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
     ensures final(q).closed==old(q).closed,
         final(s).writes==old(s).writes,final(s).reads.next==old(s).reads.next,
         old(s).reads.live@.contains_key(h.key()),

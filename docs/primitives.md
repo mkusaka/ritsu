@@ -1881,7 +1881,12 @@ independent of the resulting population. Assuming weak fairness for
 turns granted to that set, the number of original operations remaining
 eventually reaches zero. This post-close result has no finite barging
 premise. It still assumes that pending operations are repolled past
-budget admission or cancelled and that ticket counters have headroom.
+budget admission or cancelled. A fresh ticket is needed only for a new
+physical registration on an open queue. A refresh or a ready attempt
+can finish even with an exhausted counter. The shared Verus boundary
+client registers the last available ticket, refreshes its observer and
+detaches the map before checking both a selected and an unregistered
+caller. Loom races that refresh against close at the counter limit.
 The retry theorem for an open channel keeps its finite interference
 bound. A control that retained a serviced writer failed both the
 progress argument and the concrete removal correspondence.
@@ -1906,3 +1911,15 @@ close expression and FIFO mutations with both direct and shared groups.
 The counter proof models the reference-count contract with SC atomic
 permissions. Rust borrow exclusivity, Arc internals and invocation of
 Drop remain trusted.
+
+Implicit FIFO and rendezvous shutdown isolates each observer before
+dropping buffered payloads. The last reader can otherwise start unwinding
+from a writer's wake while a second panic from the payload destructor
+aborts the process. Explicit close still visits the whole batch and
+resumes the first observer failure. The shared FIFO policy verifies that
+discard always selects isolation. Pipe half teardown also protects the
+peer notification. A native and Miri regression forces two writer
+failures followed by a payload destructor panic, and checks that the
+payload failure remains observable. Multiple independent payload
+destructors panicking during unwind are still subject to Rust's abort
+semantics.

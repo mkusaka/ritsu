@@ -4,6 +4,19 @@ include!("fifo_handles.rs");
 include!("../src/channel/group_drop.rs");
 use vstd::atomic::{PAtomicUsize,PermissionUsize};
 
+macro_rules! checked_policy {
+    ($enum:item fn policy($k:ident:CloseKind)->(bool,bool) $body:block)=>{
+        verus! {
+            $enum
+            fn policy($k:CloseKind)->(out:(bool,bool))
+                ensures out.0==($k==CloseKind::ConsumersGone),
+                    out.1==($k!=CloseKind::Explicit),out.0 ==> out.1,
+            $body
+        }
+    }
+}
+close_policy!(checked_policy);
+
 verus! {
 type Member=GhostPointsTo<nat,()>;
 type Last=GhostPointsTo<bool,()>;
@@ -130,20 +143,23 @@ impl<T,W> Pair<T,W> {
         (Self{channel,session,groups:Tracked(groups)},writers,readers)
     }
 
-    fn close(&mut self,discard:bool)->(out:(Batch<W>,Option<Vec<T>>))
+    fn close(&mut self,kind:CloseKind)->(out:(Batch<W>,Option<Vec<T>>,bool))
         requires old(self).valid(),
         ensures final(self).valid(),final(self).channel.closed,
             final(self).groups@==old(self).groups@,
             final(self).session@.reads==old(self).session@.reads,
             final(self).session@.writes==old(self).session@.writes,
-            if discard {
+            out.2==(kind!=CloseKind::Explicit),
+            if kind==CloseKind::ConsumersGone {
                 final(self).session@.rights.fifo.len()==0 && out.1.is_some()
                     && out.1.unwrap()@==view_values(old(self).session@.rights.fifo)
             } else {
                 final(self).session@.rights.fifo==old(self).session@.rights.fifo && out.1.is_none()
             },
     {
-        close_session(&mut self.channel,Tracked(self.session.borrow_mut()),discard)
+        let (discard,guarded)=policy(kind);
+        let (batch,values)=close_session(&mut self.channel,Tracked(self.session.borrow_mut()),discard);
+        (batch,values,guarded)
     }
 
     fn finish<const SEND:bool>(&mut self,Tracked(h):Tracked<Last>)->(out:(Batch<W>,Option<Vec<T>>))
@@ -160,12 +176,13 @@ impl<T,W> Pair<T,W> {
                     && out.1.unwrap()@==view_values(old(self).session@.rights.fifo)
             },
     {
-        let result=final_endpoint!(self,SEND);
+        let (batch,values,guarded)=final_endpoint!(self,SEND);
+        assert(guarded);
         proof {
             h.agree(self.groups.borrow());
             self.groups.borrow_mut().delete_points_to(h);
         }
-        result
+        (batch,values)
     }
 
     // A borrowed member of a single-sided wrapper must not overlap
@@ -224,7 +241,7 @@ fn late_commit<T,W,const SINGLE:bool>(pair:&mut Pair<T,W>,rx:Side<false,SINGLE>,
         rx.rights@.members.id()==member.id(),rx.rights@.destructor.id()==old(pair).groups@.id(),
         bound_token(&old(pair).session@.writes,&ticket,old(state)),
         !old(pair).channel.closed,old(pair).channel.fifo@.len()<old(pair).channel.limit,
-        old(pair).channel.wn<u128::MAX,old(state).role.ticket.is_none(),
+        old(state).role.ticket.is_none(),
     ensures final(pair).valid(),final(pair).channel.closed,
         !final(pair).groups@@.contains_key(false),
         final(pair).session@.rights.fifo.len()==0,

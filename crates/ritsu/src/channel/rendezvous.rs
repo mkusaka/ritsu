@@ -3,7 +3,7 @@
 //! Dropping an unmatched future withdraws it. Dropping a matched receive
 //! discards its private delivery without changing the sender's success.
 use super::{RecvError, SendError, TryRecvError, TrySendError};
-use crate::primitives::{retire_committed, wake_batch, wake_committed};
+use crate::primitives::{retire_committed, wake_committed};
 use std::{
     collections::BTreeMap,
     future::poll_fn,
@@ -36,7 +36,7 @@ struct State<T> {
 struct Endpoint<T>(Arc<Mutex<State<T>>>);
 
 impl<T> Endpoint<T> {
-    fn close(&self) -> bool {
+    fn close(&self, guarded: bool) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.closed {
             return false;
@@ -47,13 +47,13 @@ impl<T> Endpoint<T> {
         let readers = detach(&mut state.readers);
         let writers = detach(&mut state.writers);
         drop(state);
-        wake_batch(readers.into_values().chain(writers.into_values()));
+        super::close_observers(readers.into_values().chain(writers.into_values()), guarded);
         true
     }
 }
 impl<T> Drop for Endpoint<T> {
     fn drop(&mut self) {
-        self.close();
+        self.close(true);
     }
 }
 pub struct Sender<T>(Arc<Endpoint<T>>);
@@ -67,7 +67,7 @@ macro_rules! endpoint {
         }
         impl<T> $name<T> {
             pub fn close(&self) -> bool {
-                self.0.close()
+                self.0.close(false)
             }
             pub fn is_closed(&self) -> bool {
                 self.0 .0.lock().unwrap().closed

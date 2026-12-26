@@ -122,7 +122,8 @@ impl<T> Shared<T> {
         }
     }
 
-    fn close(&self, discard: bool) -> bool {
+    fn close(&self, kind: CloseKind) -> bool {
+        let (discard, guarded) = policy(kind);
         let mut state = self.state.lock().unwrap();
         let State { queue, closed, .. } = &mut *state;
         let (batch, discarded) = close_channel!(
@@ -134,7 +135,10 @@ impl<T> Shared<T> {
         let changed = batch.is_some();
         if let Some((readers, writers)) = batch {
             self.available.notify_all();
-            wake_batch(readers.into_values().chain(writers.into_values()).flatten());
+            close_observers(
+                readers.into_values().chain(writers.into_values()).flatten(),
+                guarded,
+            );
         }
         drop(discarded);
         changed
@@ -144,6 +148,17 @@ impl<T> Shared<T> {
 // single endpoint owns the corresponding group directly. Both forms
 // run the same group destructor exactly once.
 include!("channel/group_drop.rs");
+close_policy!(rust_items);
+
+fn close_observers(observers: impl Iterator<Item = Waker>, guarded: bool) {
+    // A destructor must finish notifications before dropping the remaining
+    // payloads. Otherwise a callback panic can overlap a payload panic.
+    if guarded {
+        observers.for_each(wake_committed);
+    } else {
+        wake_batch(observers);
+    }
+}
 struct EndpointGroup<T, const SEND: bool> {
     shared: Arc<Shared<T>>,
 }
@@ -170,7 +185,7 @@ macro_rules! common {
             }
             /// Stop admission and preserve all accepted values for draining.
             pub fn close(&self) -> bool {
-                self.shared().close(false)
+                self.shared().close(CloseKind::Explicit)
             }
             pub fn is_closed(&self) -> bool {
                 self.shared().state.lock().unwrap().closed
@@ -567,7 +582,7 @@ impl<T> SingleSender<T> {
         self.0.send(value)
     }
     pub fn close(&self) -> bool {
-        self.0.shared.close(false)
+        self.0.shared.close(CloseKind::Explicit)
     }
     pub fn is_closed(&self) -> bool {
         self.0.shared.state.lock().unwrap().closed
@@ -594,7 +609,7 @@ impl<T> SingleReceiver<T> {
         self.0.recv_batch_blocking(out)
     }
     pub fn close(&self) -> bool {
-        self.0.shared.close(false)
+        self.0.shared.close(CloseKind::Explicit)
     }
     pub fn is_closed(&self) -> bool {
         self.0.shared.state.lock().unwrap().closed

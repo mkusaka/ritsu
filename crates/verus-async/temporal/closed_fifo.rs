@@ -124,7 +124,7 @@ fn sealed_writer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<
     state:&mut Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>,wake:W,Ghost(cut):Ghost<Cut>)
     ->(out:T)
     requires coupled(old(q),old(s)),bound_token(&old(s).writes,&h,old(state)),
-        old(q).closed,old(q).wn<u128::MAX,started(old(s),cut),
+        old(q).closed,started(old(s),cut),
     ensures coupled(final(q),final(s)),final(q).closed,started(final(s),cut),
         retirements()(cohort(old(s),cut),cohort(final(s),cut)),
         cohort(final(s),cut)==handled(cohort(old(s),cut),Turn::Write(h.key())),
@@ -140,7 +140,7 @@ fn sealed_reader<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<
     state:&mut Suspended<(),false>,Tracked(h):Tracked<Token<()>>,wake:W,Ghost(cut):Ghost<Cut>)
     ->(out:Option<T>)
     requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,old(state)),
-        old(q).closed,old(q).rn<u128::MAX,started(old(s),cut),
+        old(q).closed,started(old(s),cut),
     ensures coupled(final(q),final(s)),final(q).closed,started(final(s),cut),
         retirements()(cohort(old(s),cut),cohort(final(s),cut)),
         cohort(final(s),cut)==handled(cohort(old(s),cut),Turn::Read(h.key())),

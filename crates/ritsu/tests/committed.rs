@@ -125,3 +125,73 @@ fn byte_counts_and_order_survive_peer_wake_failure() {
     assert_eq!(executor.run_until(reader.read(&mut byte)).unwrap(), 1);
     assert_eq!(&byte, b"c");
 }
+
+#[test]
+fn closing_last_reader_finishes_all_callbacks_before_dropping_payloads() {
+    #[derive(Debug)]
+    struct Message(bool);
+    impl Drop for Message {
+        fn drop(&mut self) {
+            if self.0 {
+                panic!("discarded payload");
+            }
+        }
+    }
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(Message(true)).unwrap();
+    let mut first = std::pin::pin!(tx.send(Message(false)));
+    let mut second = std::pin::pin!(tx.send(Message(false)));
+    let a = park(first.as_mut());
+    let b = park(second.as_mut());
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(rx))).unwrap_err();
+    assert_eq!(
+        failure.downcast_ref::<&'static str>(),
+        Some(&"discarded payload")
+    );
+    assert_eq!(a.0.load(Ordering::Relaxed), 1);
+    assert_eq!(b.0.load(Ordering::Relaxed), 1);
+    let executor = LocalExecutor::new();
+    assert!(executor.run_until(first).is_err());
+    assert!(executor.run_until(second).is_err());
+}
+
+#[test]
+fn final_producer_drop_isolates_observers_in_both_queue_kinds() {
+    let executor = LocalExecutor::new();
+    let (tx, rx) = channel::bounded::<u8>(1);
+    let mut recv = std::pin::pin!(rx.recv());
+    let count = park(recv.as_mut());
+    drop(tx);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(executor.run_until(recv), Err(channel::RecvError));
+
+    let (tx, rx) = rendezvous::channel::<u8>();
+    let mut recv = std::pin::pin!(rx.recv());
+    let count = park(recv.as_mut());
+    drop(tx);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(executor.run_until(recv), Err(channel::RecvError));
+}
+
+#[test]
+fn pipe_half_drop_preserves_eof_and_broken_pipe() {
+    let executor = LocalExecutor::new();
+    let (mut reader, writer) = pipe(1);
+    let mut buf = [0u8; 1];
+    let mut read = std::pin::pin!(reader.read(&mut buf));
+    let count = park(read.as_mut());
+    drop(writer);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(executor.run_until(read).unwrap(), 0);
+
+    let (reader, mut writer) = pipe(1);
+    executor.run_until(writer.write_all(b"a")).unwrap();
+    let mut write = std::pin::pin!(writer.write(b"b"));
+    let count = park(write.as_mut());
+    drop(reader);
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        executor.run_until(write).unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+}

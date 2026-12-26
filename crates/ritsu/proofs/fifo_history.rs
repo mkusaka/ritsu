@@ -140,7 +140,8 @@ impl<T,W> Channel<T,W> {
     // Registration, spurious repolls and selected retry all use waited.
     fn send_turn(&mut self,state:&mut Suspended<T,true>,wake:W,waited:bool,Ghost(f):Ghost<nat>)
         ->(out:(Option<Result<(),T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
-        requires old(self).inv(),old(self).owns(f,*old(state)),old(self).wn<u128::MAX,
+        requires old(self).inv(),old(self).owns(f,*old(state)),
+            may_poll(old(self).writers@,old(state).role.ticket,old(self).wn,old(self).closed,old(self).fifo@.len(),old(self).limit,true),
             !waited ==> old(state).role.ticket.is_none() &&
                 (old(self).closed || old(self).fifo@.len()<old(self).limit),
         ensures final(self).inv(),final(self).log@.offered==old(self).log@.offered,
@@ -206,7 +207,8 @@ impl<T,W> Channel<T,W> {
 
     fn receive_turn(&mut self,state:&mut Suspended<(),false>,wake:W,Ghost(f):Ghost<nat>)
         ->(out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
-        requires old(self).inv(),old(state).payload.is_some(),old(self).rn<u128::MAX,
+        requires old(self).inv(),old(state).payload.is_some(),
+            may_poll(old(self).readers@,old(state).role.ticket,old(self).rn,old(self).closed,old(self).fifo@.len(),old(self).limit,false),
             assigned(old(self).log@.rl,f,old(state).role.ticket),
         ensures final(self).inv(),final(self).log@.accepted==old(self).log@.accepted,
             final(self).closed==old(self).closed,final(self).log@.wl==old(self).log@.wl,

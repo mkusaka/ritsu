@@ -27,7 +27,7 @@ verus! {
 fn probe_and_register<W>(q:&mut BTreeMap<u128,W>, next:&mut u128,
     ticket:&mut Option<u128>, value:W, sending:bool, misses:u16,
     samples:&Vec<bool>, actually_ready:bool) -> (out:(bool,Option<W>))
-    requires btree_map_wf(old(q)), fresh(old(q)@,*old(next)), *old(next)<u128::MAX,
+    requires btree_map_wf(old(q)), fresh(old(q)@,*old(next)), actually_ready || *old(next)<u128::MAX,
         old(ticket).is_none(), samples.len()>=128,
     ensures out.0==actually_ready, btree_map_wf(final(q)),
         if actually_ready {

@@ -82,11 +82,17 @@ spec fn queued<W>(q:Map<u128,W>,ticket:Option<u128>)->bool {
     ticket.is_some() && q.contains_key(ticket.unwrap())
 }
 
+// Ticket space is needed only when a new physical registration is
+// unavoidable. Refresh, immediate commit and closure never allocate one.
+spec fn may_poll<W>(q:Map<u128,W>,t:Option<u128>,next:u128,closed:bool,used:nat,limit:usize,send:bool)->bool {
+    next<u128::MAX || queued(q,t) || closed || (if send {used<limit} else {used>0})
+}
+
 fn send_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u128,W>,
     next:&mut u128,ticket:&mut Option<u128>,wake:W,value:&mut Option<T>)
     -> (out:(Option<Result<(),T>>,Option<W>))
     requires old(fifo)@.len()<=limit,old(value).is_some(),btree_map_wf(old(q)),
-        fresh(old(q)@,*old(next)),*old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+        fresh(old(q)@,*old(next)),may_poll(old(q)@,*old(ticket),*old(next),closed,old(fifo)@.len(),limit,true),closed ==> old(q)@.is_empty(),
     ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
         out.0.is_some()==final(ticket).is_none(),
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
@@ -115,7 +121,7 @@ fn receive_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMa
     next:&mut u128,ticket:&mut Option<u128>,wake:W)
     -> (out:(Option<Option<T>>,Option<W>))
     requires old(fifo)@.len()<=limit,btree_map_wf(old(q)),fresh(old(q)@,*old(next)),
-        *old(next)<u128::MAX,closed ==> old(q)@.is_empty(),
+        may_poll(old(q)@,*old(ticket),*old(next),closed,old(fifo)@.len(),limit,false),closed ==> old(q)@.is_empty(),
     ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
         out.0.is_some()==final(ticket).is_none(),
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
