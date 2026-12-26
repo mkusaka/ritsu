@@ -96,7 +96,7 @@ fn change(queue: &OwnedFd, fd: RawFd, flags: Flags, token: u64) -> rustix::io::R
                 return match receipts {
                     [read, write] => Ok([read.data(), write.data()]),
                     _ => Err(Errno::IO),
-                }
+                };
             }
         }
     }
@@ -243,9 +243,12 @@ impl<T: AsFd> Drop for Async<T> {
     fn drop(&mut self) {
         // Keep the number reserved until its filters are gone.
         let mut table = self.reactor.table.lock().unwrap();
-        detach(&mut table.live, self.token);
-        let _ = change(&self.reactor.queue, self.raw, Flags::DELETE, self.token);
-        release_fd(&mut table.descriptors, self.raw);
+        let Table {
+            live, descriptors, ..
+        } = &mut *table;
+        retire_filter(live, descriptors, self.token, self.raw, |_, _, key, raw| {
+            let _ = change(&self.reactor.queue, raw, Flags::DELETE, key);
+        });
     }
 }
 impl<T: AsFd> Async<T> {
@@ -289,8 +292,12 @@ impl<T: AsFd> Async<T> {
                 });
             if let Err(error) = result {
                 // Even a failed syscall can have applied one of the changes.
-                let _ = update(&reactor.queue, raw, Flags::DELETE, token);
-                release_fd(&mut table.descriptors, raw);
+                let Table {
+                    live, descriptors, ..
+                } = &mut *table;
+                retire_filter(live, descriptors, token, raw, |_, _, key, fd| {
+                    let _ = update(&reactor.queue, fd, Flags::DELETE, key);
+                });
                 return Err(error);
             }
             publish(&mut table.live, token, Arc::downgrade(&interest));

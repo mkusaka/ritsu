@@ -59,11 +59,11 @@ def report(output):
 
 def parked(rows):
     samples = [line.split(",") for line in rows.splitlines() if line.startswith("epoll_sample,")]
-    labels = ["Shared", "Dedicated", "Parked"]
-    if len(samples) != 27:
+    labels = ["Shared", "Dedicated", "Parked", "Interruptible"]
+    if len(samples) != 12 * len(labels):
         raise ValueError("incomplete epoll sample")
     for i, (_, label, number, count, median, tail, high) in enumerate(samples):
-        if int(number) != i // 3 or label != labels[(i + i // 3) % 3] or int(count) != 4096:
+        if int(number) != i // len(labels) or label != labels[(i + i // len(labels)) % len(labels)] or int(count) != 4096:
             raise ValueError("unbalanced epoll sample")
         if not 0 < int(median) <= int(tail) <= int(high):
             raise ValueError("invalid epoll percentile")

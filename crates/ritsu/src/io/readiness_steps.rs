@@ -54,6 +54,14 @@ macro_rules! registry_steps {
             fn release_fd(set:&mut std::collections::HashSet<i32>,fd:i32) {
                 set.remove(&fd);
             }
+            #[cfg(target_os="macos")]
+            fn retire_filter<W>(live:&mut std::collections::HashMap<u64,W>,
+                fds:&mut std::collections::HashSet<i32>,token:u64,fd:i32,
+                delete:impl Fn(&std::collections::HashMap<u64,W>,&std::collections::HashSet<i32>,u64,i32)) {
+                detach(live,token);
+                delete(live,fds,token,fd);
+                release_fd(fds,fd);
+            }
         }
     };
 }

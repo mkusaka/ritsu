@@ -704,6 +704,10 @@ The [registry proof](../crates/ritsu/proofs/registry.rs) checks the
 actual HashMap insert, remove and lookup bodies and the HashSet operations
 used on macOS. A descriptor projection couples fresh tokens to distinct
 reservations. A failed installation restores the set and burns its token.
+The shared macOS retirement function passes both tables to its deletion
+hook. Verus checks that the token is absent and the descriptor still
+reserved at the call, including rollback and an already drained live map.
+Moving either table operation across the call fails the hook precondition.
 After detach and reuse, a stale lookup returns None. Loom also races the
 real lookup against replacement. The macOS fault test injects failure
 after real filter installation and requires a deletion attempt on both
@@ -712,23 +716,25 @@ platform check. The proof does not cover failures of the deletion syscall.
 
 ### Parked endpoint experiment
 
-The experiment gives each endpoint its own executor and one established
-TCP stream. While an endpoint has no runnable work, it may block in its
-private epoll instance only when the next wake must come from that stream.
-A task that yields to itself stays runnable. All three variants use the same
-nonblocking stream, readiness subscription and dispatch. The thread
-driving epoll and the number of epoll instances vary. Timers, external spawns and cross-thread wakes would
-need an independent interrupt mechanism. Keep this restriction in the
-test harness until those wakes are covered.
+Run `python3 scripts/worker-tcp.py --parked` on Linux for twelve rotating
+rounds, each with 256 warmups and 4,096 measured trips. All four modes
+use the same nonblocking stream, readiness subscription and payload.
 
-Run `python3 scripts/worker-tcp.py --parked` on Linux for nine rotating
-rounds, each with 256 warmups and 4,096 measured trips. Shared uses the
-process reactor, Dedicated a private reactor thread per endpoint and
-Parked the endpoint thread itself. Dedicated versus Parked holds the
-number of epoll instances constant. Parked checks the local queue with
-tick before sleeping and performs a bounded epoll wait. The other two
-use the executor's condition-variable wait. The private loop does not
-run arbitrary application futures.
+Shared uses the process reactor, Dedicated a private reactor thread per
+endpoint and Parked the endpoint thread itself. All three run one local
+task per endpoint. Dedicated versus Parked holds the number of epoll
+instances constant. Parked checks the local queue before sleeping and
+waits only for socket readiness. It cannot serve external wakeups.
+
+Interruptible polls a single root directly and registers a private eventfd.
+It skips the local task queue, so comparing it to Parked cannot isolate
+the cost of eventfd. The timed exchange exercises socket wakes. External
+wakers and timers are tested separately. The interruptible loop also
+checks for ready events after 32 consecutive polls without sleeping.
+A regression test arms a reader before writing to its peer and keeps
+self-waking. Without this check the reader never observes its edge.
+The bound counts completed root polls, not time spent inside a poll.
+These modes are test-only.
 
 For an externally woken root, a parked thread must own a second source of
 readiness. The pending bit is authoritative and eventfd interrupts a wait.
@@ -740,7 +746,7 @@ but reading it cannot consume the pending bit. Wake handles borrow the
 interrupt through Weak so retaining a handle cannot hold a descriptor
 open after the driver exits.
 
-The [four-CPU repeat](https://github.com/mkusaka/ritsu/actions/runs/52012176208/job/160816864676)
+The earlier three-mode, nine-round [four-CPU repeat](https://github.com/mkusaka/ritsu/actions/runs/52012176208/job/160816864676)
 passed the noise screen in both stages. Minimum idle around the parked
 experiment was 99.5%, with no reported steal. The [placement repeat](../perf/worker-tcp-repeat.csv)
 put fixed Ritsu at 55.84 µs and split Tokio at 33.41 µs. In the

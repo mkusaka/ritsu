@@ -9,6 +9,7 @@ enum Mode {
     Shared,
     Dedicated,
     Parked,
+    Interruptible,
 }
 
 async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
@@ -41,6 +42,11 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
     }
     .unwrap();
     let socket = Stream(Async::register(fd, driver.clone()).unwrap());
+    // Isolate the cost of the interruptible single-root path. This arm
+    // also skips local task dispatch, so it is not an eventfd-only delta.
+    if let Mode::Interruptible = mode {
+        return drive(&driver, exchange(socket, client, count));
+    }
     let ex = LocalExecutor::new();
     let done = Rc::new(Cell::new(false));
     let signal = done.clone();
@@ -50,6 +56,7 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
         times
     });
     match mode {
+        Mode::Interruptible => unreachable!(),
         Mode::Shared => ex.run_until(job).unwrap(),
         Mode::Dedicated => {
             use rustix::event::{eventfd, EventfdFlags};
@@ -95,8 +102,13 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
 fn worker_epoll_placement() {
     let measure = std::env::var_os("RITSU_EPOLL_SAMPLE").is_some();
     let count = if measure { 4096 } else { 64 };
-    let mut variants = [Mode::Shared, Mode::Dedicated, Mode::Parked];
-    for round in 0..if measure { 9 } else { 1 } {
+    let mut variants = [
+        Mode::Shared,
+        Mode::Dedicated,
+        Mode::Parked,
+        Mode::Interruptible,
+    ];
+    for round in 0..if measure { 12 } else { 1 } {
         for mode in variants {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -170,21 +182,32 @@ fn drive<F: Future>(driver: &Reactor, future: F) -> F::Output {
         tv_sec: 5,
         tv_nsec: 0,
     };
+    // A self-waking root may also have an armed socket listener. Once
+    // the burst ends, service a batch without consuming the pending bit.
+    const BURST: u8 = 32;
+    let mut remaining = BURST;
+    let immediate = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     loop {
-        if root.ready.claim() {
+        if remaining != 0 && root.ready.claim() {
+            remaining -= 1;
             if let Poll::Ready(out) = crate::coop::scoped(|| task.as_mut().poll(&mut cx)) {
                 epoll::delete(&driver.epoll, &*fd).unwrap();
                 return out;
             }
             continue;
         }
-        match epoll::wait(&driver.epoll, spare_capacity(&mut events), Some(&limit)) {
+        let timeout = if remaining == 0 { &immediate } else { &limit };
+        match epoll::wait(&driver.epoll, spare_capacity(&mut events), Some(timeout)) {
             Err(Errno::INTR) => continue,
             result => {
                 result.unwrap();
             }
         }
-        assert!(!events.is_empty(), "missed interrupt");
+        assert!(remaining == 0 || !events.is_empty(), "missed interrupt");
+        remaining = BURST;
         // A control message must not discard data edges in the same batch.
         events.retain(|event| {
             if !is_stop(event.data.u64()) {
@@ -241,4 +264,32 @@ fn parked_root_handles_timer_socket_and_external_wakes() {
     });
     let escaped = peer.join().unwrap();
     thread::spawn(move || escaped.wake()).join().unwrap();
+}
+
+#[test]
+fn busy_root_services_subscribed_socket() {
+    use std::io::Write;
+    let driver = Reactor::create().unwrap();
+    let (mut sender, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let socket = Async::register(reader, driver.clone()).unwrap();
+    let mut pending = std::pin::pin!(socket.readable());
+    let mut attempts = 0;
+    drive(
+        &driver,
+        std::future::poll_fn(|cx| {
+            attempts += 1;
+            if let Poll::Ready(result) = pending.as_mut().poll(cx) {
+                result.unwrap();
+                return Poll::Ready(());
+            }
+            if attempts == 1 {
+                sender.write_all(b"x").unwrap();
+            }
+            assert!(attempts < 65, "self-wakes starved a subscribed socket");
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }),
+    );
+    assert!(attempts > 1);
 }

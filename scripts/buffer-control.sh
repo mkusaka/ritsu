@@ -121,3 +121,26 @@ for mutation in retarget_control leave_reserved_control; do
     fi
     echo "Rejected registration mutation $mutation"
 done
+
+# Verify the callback's actual precondition on the shared production body.
+cp "$model" "$tmp/$model"
+sed 's|../src/io/readiness_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"
+for operation in 'detach(live,token);' 'release_fd(fds,fd);'; do
+    awk -v move="$operation" '
+        $1 == move { next }
+        /delete\(live,fds,token,fd\);/ {
+            if (move ~ /^release_fd/) print move
+            print
+            if (move ~ /^detach/) print move
+            next
+        }
+        { print }
+    ' crates/ritsu/src/io/readiness_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+    if "$verus" "$tmp/$model" --verify-root --verify-function retire_filter >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'Call to non-static function fails to satisfy' "$tmp/log" ||
+        ! grep -Fq 'delete(live,fds,token,fd)' "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo "Rejected moving $operation across filter deletion"
+done
