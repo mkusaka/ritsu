@@ -8,5 +8,14 @@ description = "Seeded stress and model tests for the public API of ritsu"
 [dependencies]
 ritsu = { path = "../ritsu" }
 
+[features]
+# Kept apart, because workspace builds would otherwise enable it for every
+# crate that uses ritsu.
+test-clock = ["ritsu/test-clock"]
+
+[[test]]
+name = "clock"
+required-features = ["test-clock"]
+
 [lints.rust]
 unsafe_code = "forbid"
