@@ -57,5 +57,5 @@
 - Keep inline readiness opt-in. Repeat [paired loopback](io.md) with
   isolated CPUs, record syscall retries and compare context switches
   before promotion. Evaluate the one-CPU gap against smol separately.
-- Relate serial admission to the concrete semaphore checkout before
-  claiming progress across the entire file cursor API.
+- Extend the serial cursor witness to concurrent positional requests and
+  independent descriptor clones. Keep filesystem offset semantics external.

@@ -125,3 +125,22 @@ two distinct permissions in the order of the explicit drops, then
 publishes or discards the original allocation. Reversing the drops fails
 verification. Mapping the tracked identities to Arc, Semaphore, Vec and
 the boxed closure is trusted. The unwind path relies on Rust field order.
+
+### Serial acquisition and cancellation
+
+The [serial witness](../crates/verus-async/temporal/serial.rs)
+starts with one free permit. An earlier holder consumes it. A cursor
+and its successor register, and the first release selects the cursor.
+The selected permit identity enters the queued loan. A competing poll
+must still fail during service. After ordered release the next user
+takes the grant and eventually restores the single credit. The same
+witness covers a discarded result.
+
+For an arbitrary registered target, the temporal rank adds a poll
+and the number of pending predecessors plus selection to the admission
+bound. Cancellation of a peer cannot increase the rank. Dropping a
+selected predecessor forwards service. This progress argument assumes
+the target remains live, fair releases, callback delivery and repoll.
+The [runtime test](../crates/ritsu/src/fs.rs) removes both a queued and
+a selected predecessor and checks the original destination and read
+offset. The argument does not verify file contents or CPU scheduling.

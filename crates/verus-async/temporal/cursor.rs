@@ -4,6 +4,7 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 include!("../../ritsu/proofs/owned_cursor.rs");
+mod serial {include!("serial.rs");}
 
 verus! {
 spec fn cursor_step()->ActionPred<nat>{ |n:nat,m:nat|m<=n }
@@ -52,6 +53,7 @@ fn dispatch_loan<W,E>(q:&mut VecDeque<(PPtr<W>,PPtr<W>,PPtr<Vec<u8>>)>,
 {
     let (f,Tracked(fr))=PPtr::new(file);
     let (p,Tracked(pr))=PPtr::new(permit);
+    let (guard,p)=serial::selected(p);
     let size=bytes.len();
     let (b,Tracked(br))=PPtr::new(bytes);
     let job=(f,p,b);
@@ -77,6 +79,7 @@ fn dispatch_loan<W,E>(q:&mut VecDeque<(PPtr<W>,PPtr<W>,PPtr<Vec<u8>>)>,
     let (fd,serial,loan)=advance_cursor(q,false,Ghost(0nat));
     let result=finish_cursor(loan,size,reported);
     let (released,returned,payload)=release_cursor(fd,serial,result,Tracked(fr),Tracked(pr));
+    let returned=serial::finish(guard,returned);
     let sender=if abandoned {Slot::Closed} else {Slot::Empty};
     let (mut slot,discard,_)=settle(sender,Ok::<_,()>(payload));
     assert(service()(1,if slot is Empty {1nat} else {0nat}));
@@ -108,5 +111,15 @@ proof fn cursor_progress(model:TempPred<nat>,capacity:nat)
     }
     leads_to_rank_step_one(model,p);
     assert(model.entails(p(capacity+2).leads_to(p(0))));
+}
+}
+
+verus! {
+proof fn serialized_progress(model:TempPred<nat>,keys:Set<u128>,id:u128,capacity:nat)
+    requires model.entails(always(lift_action(cursor_step()))),
+        model.entails(weak_fairness(service())),
+    ensures model.entails(lift_state(within(serial::rank(keys,id,capacity))).leads_to(lift_state(within(0)))),
+{
+    cursor_progress(model,(serial::rank(keys,id,capacity)-2) as nat);
 }
 }

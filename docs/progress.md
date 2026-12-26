@@ -863,3 +863,18 @@ proving eventual reaper service remain open.
   progress failed the negative control. Native execution is a separate
   CI gate. [0291f713](https://github.com/mkusaka/ritsu/actions/runs/51979757634)
   passed all eight jobs before the timer change.
+
+### Serial grants and bounded wake placement
+
+- A. Live handle registries and staged permit transfer cover unwind,
+  delivery and finite discharge. The physical map and drop order remain
+  distinct from runtime callback and scheduler assumptions.
+- B. The P1 wheel checks horizon bounds and neighbor changes. See
+  [wheel data](../perf/wheel.csv). The timer driver still uses its tree.
+- C. A 512-byte embedded-wake limit kept the small batch at one
+  allocation per job and reduced 4 KiB escaped-waker retention from
+  1,083,480 to 10,328 bytes. Large tasks used 512 allocations for 256
+  jobs. [Measurements](../perf/embedded-wakes.csv) include both layouts.
+- D. The combined serial and worker cursor check verified 87 items
+  including imports. The selected predecessor cancellation test passed
+  on stable and Ohm. OS-level work remains outside the proof.

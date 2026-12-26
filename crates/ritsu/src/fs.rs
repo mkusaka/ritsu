@@ -359,4 +359,36 @@ mod tests {
         ex.run_until(file.close()).unwrap();
         fs.shutdown();
     }
+
+    #[test]
+    fn cancelled_selected_cursor_forwards_to_next_owned_read() {
+        let fs = FileSystem::new(1, 1).unwrap();
+        let ex = crate::LocalExecutor::new();
+        let file = ex.run_until(fs.open("Cargo.toml")).unwrap();
+        let held = ex.run_until(file.serial.acquire());
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut first = Box::pin(file.read_owned(vec![0; 7]));
+        let mut middle = Box::pin(file.read_owned(vec![0; 2]));
+        let bytes = vec![0; 16];
+        let address = bytes.as_ptr();
+        let mut last = Box::pin(file.read_owned(bytes));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(middle.as_mut().poll(&mut cx).is_pending());
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        drop(middle);
+        drop(held);
+        assert_eq!(file.serial.available_permits(), 0);
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        drop(first);
+        let (bytes, count) = ex
+            .run_until(crate::io::timeout(Duration::from_secs(5), last))
+            .unwrap()
+            .unwrap();
+        assert_eq!(count.unwrap(), 16);
+        assert_eq!(bytes.as_ptr(), address);
+        assert_eq!(&bytes[..], &std::fs::read("Cargo.toml").unwrap()[..16]);
+        assert_eq!(file.serial.available_permits(), 1);
+        ex.run_until(file.close()).unwrap();
+        fs.shutdown();
+    }
 }
