@@ -947,3 +947,62 @@ sequential filling and 1.430 versus 1.879 on varied masks. Always
 selecting slot zero in an empty queue cost 1.401 versus 1.265. This
 tradeoff concerns the pure decision only. The measurement excludes CAS
 contention and does not establish a scheduler throughput improvement.
+
+### B61. Conditional progress to physical reclamation
+
+The [shared retirement suffix](../crates/verus-memory/proofs/support/retirement.rs)
+begins after the last successful clone and new borrow. It tracks finite
+sets of live owners and loans indexed by owner and loan identity.
+A step may stutter, end one loan, release an unborrowed owner, or finish
+finalization after the live set empties. Service means outstanding loans
+eventually end, enabled owners eventually release and finalization
+eventually returns. No deadline or bounded delay is assumed.
+
+The rank counts live owners, outstanding loans and the outstanding
+finalization. It decreases at every productive step. An initially
+nonempty live set therefore has one last release with no loans
+remaining, followed by one finalization and a permanently freed state.
+A forgotten credit, a cycle, an unending borrow or a nonreturning
+destructor can violate service.
+
+[The raw drain](../crates/verus-memory/proofs/strong_progress.rs)
+consumes one typed fractional share per owner in that schedule. It
+skips stutters and loan returns when selecting the next release.
+The last share recovers the full pointer permission, invokes the
+callback and passes the original provenance and deallocator to
+`deallocate`. [The iRC11 projection](../crates/verus-memory/irc11/strong_progress.rs)
+indexes releases by the remaining count. The resulting last RMW sees
+every earlier release, including across a prefix with Relaxed clones.
+For an outstanding loan its return precedes the unique release of
+its owner. The owner's release view carries that loan's accesses to
+the finalizer.
+
+Both proofs use the same schedule. They assume its correspondence to
+the Rust borrows and complete RMW history. The raw model retains the
+allocator, permission and normal-return boundaries in B42. Controls
+reject releasing a borrowed handle and removing the view order from
+borrow to release. Loom checks two owners' publications at the final
+destructor. Miri keeps a loan across two remote drops before releasing
+its last owner.
+
+### B62. Executable weak-atomic destruction
+
+[The iRC11 drop client](../crates/verus-memory/irc11/strong_drop.rs)
+combines B61's service schedule, per-owner view tokens and fractional
+raw pointer permissions in one executable proof. It uses
+`PAtomicWeakUsize::fetch_sub_wrapping` with the production release order.
+The contiguous counter history forces the RMW to read the last count.
+Every release imports earlier views and adds the current owner's view.
+The zero transition alone recovers the full pointer permission. The
+callback requires the acquired views and borrows the live deallocator
+before the client returns the exact region to the allocator.
+
+The drain takes an initial count from the supplied owners and consumes
+their permissions in schedule order. Its final view contains all
+supplied views and all prior releases. Removing Acquire or invoking
+the callback after deallocation fails a control. The client assumes
+a valid initial pool, contiguous history, a per-owner view covering
+the corresponding loan returns and normal user callback completion.
+It reasons over serialized release cuts under weak atomic semantics.
+The Rust thread scheduler, Box conversion and destructor glue remain
+outside that client.

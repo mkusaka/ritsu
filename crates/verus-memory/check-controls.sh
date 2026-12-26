@@ -626,3 +626,50 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a pooled slot retains its publication.'
 fi
+
+# Releasing an owner with a live loan would orphan that loan.
+cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+"$verus" crates/verus-memory/proofs/strong_progress.rs
+sed -i 's/ \&\& clean(x,h) \&\&$/ \&\&/' "$tmp/proofs/support/retirement.rs"
+if "$verus" "$tmp/proofs/strong_progress.rs" --verify-root --verify-function account >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(!x.loans.contains((h,pair.1)))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: outstanding loans require a live owner.'
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp crates/verus-memory/proofs/support/retirement.rs "$tmp/proofs/support/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_progress.rs
+    sed -i 's/c\[index(c,r,i)\].start.contains(read)/true/' "$tmp/irc11/strong_progress.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_progress.rs" --verify-root --verify-function loan >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ThreadView::contains_trans(c.last().end,c[a].start,read)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a loan must precede its owner release.'
+fi
+
+# The executable weak-atomic drop requires both visibility and storage.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_drop.rs
+    sed -i 's/AcqRel/Release/' "$tmp/src/strong_orders.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_drop.rs" --verify-root --verify-function imported >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ThreadView::contains_trans(c.end,c.op.store_message_view,c.op.load_message_view)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: physical release needs the acquire edge.'
+    cp crates/verus-memory/src/strong_orders.rs "$tmp/src/"
+    sed -i '/let result=invoke(p,allocation.value,finish/ {h;d;}; /deallocate(p as \*mut u8/ G' "$tmp/irc11/strong_drop.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_drop.rs" --verify-root --verify-function release >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0382]' "$tmp/log" ||
+       ! grep -Fq 's.free' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: weak-atomic release keeps storage through finalization.'
+fi

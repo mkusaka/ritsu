@@ -57,12 +57,14 @@ fn final_owner_observes_released_writes() {
     use sync::atomic::{AtomicUsize, Ordering};
     struct Probe {
         published: AtomicUsize,
+        returned: AtomicUsize,
         destroyed: Arc<AtomicUsize>,
     }
     impl Drop for Probe {
         fn drop(&mut self) {
             // The final RMW must acquire an earlier owner's release.
             assert_eq!(self.published.load(Ordering::Relaxed), 19);
+            assert_eq!(self.returned.load(Ordering::Relaxed), 23);
             assert_eq!(self.destroyed.fetch_add(1, Ordering::Relaxed), 0);
         }
     }
@@ -70,6 +72,7 @@ fn final_owner_observes_released_writes() {
         let destroyed = Arc::new(AtomicUsize::new(0));
         let value = Strong::new(Probe {
             published: AtomicUsize::new(0),
+            returned: AtomicUsize::new(0),
             destroyed: destroyed.clone(),
         });
         let peer = value.clone();
@@ -78,7 +81,12 @@ fn final_owner_observes_released_writes() {
             drop(peer);
         });
         let copy = value.clone();
+        let outstanding = &*copy;
         drop(value);
+        // A separate owner can already have released its credit.
+        // This loan still prevents physical reclamation.
+        assert_eq!(outstanding.destroyed.load(Ordering::Relaxed), 0);
+        outstanding.returned.store(23, Ordering::Relaxed);
         drop(copy);
         writer.join().unwrap();
         assert_eq!(destroyed.load(Ordering::Relaxed), 1);

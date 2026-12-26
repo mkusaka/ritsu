@@ -299,3 +299,21 @@ fn scoped_last_release_after_nested_retirement_and_unwind() {
     assert_eq!(slab.occupied(), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn strong_borrow_keeps_allocation_live_after_remote_releases() {
+    use verus_memory::Strong;
+    let drops = Arc::new(AtomicUsize::new(0));
+    let owner = Strong::new(Probe(drops.clone()));
+    let rights = [owner.clone(), owner.clone()];
+    let loan = &*owner;
+    std::thread::scope(|scope| {
+        for right in rights {
+            scope.spawn(move || drop(right));
+        }
+    });
+    assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+    assert_eq!(owner.strong_count(), 1);
+    drop(owner);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
