@@ -668,3 +668,21 @@ proving eventual reaper service remain open.
 - Integration. The Ohm run passed 239 tests and stable all-features
   passed 270 on the workspace during integration. Rustdoc passed with
   warnings denied. Native Linux cases still require the strict job.
+
+### Physical lifetime and buffer return
+
+- A. Native zero-capacity rendezvous pairs FIFO senders and receivers.
+  The matching proof checks payload ownership. Fair service across
+  cancellation remains open.
+- C. Tracked rights reach final strong and weak reclamation under the
+  SC control contract. [Escaped weak rights](../perf/weak-release.csv)
+  can retain a large inline allocation after payload destruction.
+- D. [Buffer return](io.md) now includes executable clearing and
+  cancellation accounting. The verified loop matched the previous
+  p50 across three sizes. A secondary panic during observer cleanup can
+  no longer interrupt unrelated file completions. Synthetic ring cleanup
+  passed Miri, with kernel execution checked separately on Linux.
+- A. A bounded byte pipe implements the shared stream traits. Tests
+  cover cancellation, wrapped transfers, EOF and reader loss.
+- B. StrongWithWeak uses a separate anchor. [Upgrade samples](../perf/weak.csv)
+  show a substantial cost relative to Arc. Keep this extension opt-in.

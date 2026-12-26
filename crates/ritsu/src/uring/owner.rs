@@ -398,7 +398,13 @@ mod tests {
         struct Fault;
         impl Wake for Fault {
             fn wake(self: Arc<Self>) {
-                panic!("pool callback fault")
+                struct Payload;
+                impl Drop for Payload {
+                    fn drop(&mut self) {
+                        panic!("secondary callback fault");
+                    }
+                }
+                std::panic::panic_any(Payload)
             }
         }
         for marker in [true, false] {

@@ -197,7 +197,7 @@ impl Drop for Retirement {
 // Never allow an observer callback to terminate the worker or prevent
 // another queued request from retiring. Internal invariants stay outside.
 pub(crate) fn isolate(f: impl FnOnce()) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    let _ = crate::blocking::isolated(f);
 }
 struct Receipt<T>(Option<oneshot::Sender<T>>);
 impl<T> Drop for Receipt<T> {

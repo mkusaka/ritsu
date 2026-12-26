@@ -306,7 +306,13 @@ fn callback_panics_cannot_abort_later_file_receipts() -> io::Result<()> {
     struct Fault;
     impl Wake for Fault {
         fn wake(self: Arc<Self>) {
-            panic!("observer fault")
+            struct Payload;
+            impl Drop for Payload {
+                fn drop(&mut self) {
+                    panic!("secondary callback fault");
+                }
+            }
+            std::panic::panic_any(Payload)
         }
     }
     let (_temp, file) = scratch()?;

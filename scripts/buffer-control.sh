@@ -34,3 +34,17 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected retrying EINTR after driver failure'
+
+# Require every initialized byte, including private alignment padding,
+# to be cleared before the cache entry is reused.
+model=crates/ritsu/proofs/recycle.rs
+cp crates/ritsu/proofs/{credit,grant,wait_queue,recycle}.rs "$tmp/crates/ritsu/proofs/"
+sed 's|../src/io/buffer_pool_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"
+sed 's/bytes\[i\] = 0;/bytes[i] = 1;/' crates/ritsu/src/io/buffer_pool_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+    ! grep -Fq '$b@[j]==0' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected returning a buffer containing stale bytes'

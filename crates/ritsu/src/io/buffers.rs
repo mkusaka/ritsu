@@ -9,6 +9,7 @@ use std::{
 include!("buffer_pool_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 pool_steps!(rust_items);
+clear_steps!(rust_items);
 include!("alignment_steps.rs");
 alignment_steps!(rust_items);
 struct Storage {
@@ -93,7 +94,7 @@ impl DerefMut for OwnedBuffer {
 }
 impl Drop for OwnedBuffer {
     fn drop(&mut self) {
-        self.bytes.fill(0);
+        clear_bytes(&mut self.bytes);
         recycle(
             &mut self.cache.free.lock().unwrap(),
             std::mem::take(&mut self.bytes),

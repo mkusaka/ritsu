@@ -208,3 +208,32 @@ finite earlier callbacks, fair batch service, an effective wake, poll
 budget and a returning syscall. This proof does not cover kernel delivery,
 the iterator, a nonreturning callback or descriptor reuse in the OS.
 The negative control accepts no restart on a terminal interrupt.
+
+### Buffer return and cancellation
+
+[The recycling proof](../crates/ritsu/proofs/recycle.rs) checks every
+iteration of the production clearing loop. It covers the initialized prefix
+used for alignment as well as the exposed bytes. Spare capacity is outside
+the claim. Recycling happens before dropping the permit. At a lock boundary
+each cached entry corresponds to a free credit, a selected waiter, a permit
+in transit to checkout or an unpublished return. The credit accounting
+uses actual live and queued ticket counts. It includes poll and cancellation
+and proves a successful poll has backing storage. Loom interleaves
+cancellation, clearing and release. The two mutexes, field destruction order,
+allocation identity and execution of destructors remain trusted.
+
+A one-slot reuse benchmark alternates Ritsu with the same vector cache
+using Tokio's owned semaphore. On the same host and toolchain as the
+blocking comparison, each size ran one warmup and seven measured rounds
+of 8,192 uncontended cycles. These are median p50 / p99 times in ns.
+Both implementations recorded zero allocations after construction.
+
+| Bytes | [Original fill](../perf/buffer-pool-fill.csv) | [Verified loop](../perf/buffer-pool.csv) | Tokio permit with fill |
+| ---: | ---: | ---: | ---: |
+| 64 | 60 / 81 | 60 / 71 | 50 / 51 |
+| 4096 | 100 / 101 | 100 / 110 | 70 / 90 |
+| 65536 | 661 / 811 | 661 / 681 | 641 / 701 |
+
+Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin buffer_pool`.
+The loop preserved median latency here. The small-buffer gap warrants
+testing a single lock for free entries and grants before changing defaults.

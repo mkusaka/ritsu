@@ -89,3 +89,41 @@ fn selected_signal_cancellation_merges_with_concurrent_set() {
         assert_eq!(pool.free, 0);
     });
 }
+
+include!("../../src/io/buffer_pool_steps.rs");
+pool_steps!(run);
+clear_steps!(run);
+
+#[test]
+fn published_credit_always_has_a_clean_buffer_after_cancellation() {
+    loom::model(|| {
+        let mut state = State::default();
+        let mut ticket = None;
+        assert!(!state.poll(&mut ticket, 0));
+        let rights = Arc::new(Mutex::new(state));
+        let storage = Arc::new(Mutex::new(Vec::new()));
+        let entries = storage.clone();
+        let available = rights.clone();
+        let producer = thread::spawn(move || {
+            let mut bytes = vec![42u8; 4];
+            clear_bytes(&mut bytes);
+            recycle(&mut entries.lock().unwrap(), bytes);
+            available.lock().unwrap().release(false);
+        });
+        let mut second = None;
+        let ready = {
+            let mut state = rights.lock().unwrap();
+            state.cancel(&mut ticket, false);
+            state.poll(&mut second, 1)
+        };
+        if !ready {
+            producer.join().unwrap();
+            assert!(rights.lock().unwrap().poll(&mut second, 1));
+        } else {
+            assert_eq!(checkout(&mut storage.lock().unwrap()), Some(vec![0; 4]));
+            producer.join().unwrap();
+            return;
+        }
+        assert_eq!(checkout(&mut storage.lock().unwrap()), Some(vec![0; 4]));
+    });
+}
