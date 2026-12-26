@@ -4,3 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 description = "WebSocket (RFC 6455) for Ritsu byte streams"
+
+[dependencies]
+# Key encoding, masking keys and the accept digest of the handshake.
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+getrandom = { version = "0.4", features = ["std"] }
+sha1 = { version = "0.11", default-features = false }
