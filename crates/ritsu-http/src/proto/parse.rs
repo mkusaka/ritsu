@@ -1,6 +1,8 @@
 //! Incremental message heads and the framing rules of RFC 9112 section 6.
 use super::{
-    framing::{accumulate, boundary, consistent, is_text, line_byte, Boundary, LineStep},
+    framing::{
+        accumulate, boundary, consistent, is_text, line_byte, scan_line, Boundary, LineStep,
+    },
     headers::{is_token, trim},
     message::{split_absolute, valid_target},
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
@@ -145,7 +147,14 @@ impl Line {
         limit: usize,
         too_long: ParseError,
     ) -> Result<bool, ParseError> {
-        match line_byte(&mut self.bytes, &mut self.cr, byte, limit) {
+        Self::interpret(
+            line_byte(&mut self.bytes, &mut self.cr, byte, limit),
+            too_long,
+        )
+    }
+
+    fn interpret(step: LineStep, too_long: ParseError) -> Result<bool, ParseError> {
+        match step {
             LineStep::Complete => Ok(true),
             LineStep::More => Ok(false),
             LineStep::BareCr => Err(ParseError::BareCr),
@@ -214,51 +223,52 @@ impl<T> Head<T> {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        for (index, &byte) in input.iter().enumerate() {
-            match self.step(byte, start) {
-                Ok(None) => (),
-                Ok(done) => return Ok((index + 1, done)),
-                Err(error) => {
-                    self.failure = Some(error);
-                    return Err(error);
-                }
-            }
+        let result = self.read_head(input, start);
+        if let Err(error) = result {
+            self.failure = Some(error);
         }
-        Ok((input.len(), None))
+        result
     }
 
-    fn step(
+    fn read_head(
         &mut self,
-        byte: u8,
+        input: &[u8],
         start: fn(&[u8]) -> Result<T, ParseError>,
-    ) -> Result<Option<(T, Headers)>, ParseError> {
-        if self.total >= self.limits.head_bytes {
-            return Err(ParseError::HeadTooLarge);
-        }
-        self.total += 1;
-        let (limit, error) = match self.start {
-            None => (self.limits.start_line, ParseError::StartLineTooLong),
-            Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
-        };
-        if !self.line.push(byte, limit, error)? {
-            return Ok(None);
-        }
-        let line = &self.line.bytes;
-        if self.start.is_none() {
-            // Two consumed bytes identify the very first line.
-            let skipped = line.is_empty() && self.skip_blank && self.total == 2;
-            if !skipped {
-                self.start = Some(start(line)?);
+    ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
+        let mut used = 0;
+        while used < input.len() {
+            if self.total >= self.limits.head_bytes {
+                return Err(ParseError::HeadTooLarge);
             }
-        } else if !line.is_empty() {
-            push_header(&mut self.headers, line, self.limits.headers)?;
-        } else {
-            self.total = 0;
-            let headers = std::mem::take(&mut self.headers);
-            return Ok(self.start.take().map(|start| (start, headers)));
+            let (limit, error) = match self.start {
+                None => (self.limits.start_line, ParseError::StartLineTooLong),
+                Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
+            };
+            let rest = &input[used..];
+            let len = rest.len().min(self.limits.head_bytes - self.total);
+            let (n, step) = scan_line(&mut self.line.bytes, &mut self.line.cr, &rest[..len], limit);
+            self.total += n;
+            used += n;
+            if !Line::interpret(step, error)? {
+                continue;
+            }
+            let line = &self.line.bytes;
+            if self.start.is_none() {
+                // Two consumed bytes identify the very first line.
+                let skipped = line.is_empty() && self.skip_blank && self.total == 2;
+                if !skipped {
+                    self.start = Some(start(line)?);
+                }
+            } else if !line.is_empty() {
+                push_header(&mut self.headers, line, self.limits.headers)?;
+            } else {
+                self.total = 0;
+                let headers = std::mem::take(&mut self.headers);
+                return Ok((used, self.start.take().map(|start| (start, headers))));
+            }
+            self.line.bytes.clear();
         }
-        self.line.bytes.clear();
-        Ok(None)
+        Ok((used, None))
     }
 }
 

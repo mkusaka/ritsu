@@ -1,13 +1,13 @@
 // After a locked debit, another active owner can retain without taking
-// the mutex. The load can see the debit or the successful retain.
-include!("strong_fork.rs");
+// the mutex. The load can see any debit or retain in this suffix.
+include!("strong_pulse.rs");
 verus! {
 fn concurrent_count<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&Pool<T>>,
     Tracked(anchor):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Ghost(old_count):Ghost<AtomicPointsTo<usize>>,Ghost(prior):Ghost<nat>)->(out:usize)
     requires linked(p,pool),owns(pool,anchor),old_count.loc()==pool.count.loc(),
         old_count.get_timestamp(old(vs)@).is_some(),prior<=old_count.get_timestamp(old(vs)@).unwrap(),
-        prior<=pool.last<=prior+1,pool.count.hist().get(prior).unwrap().0==2,2<=pool.n<=3,
+        bounded_suffix(pool,prior),
     ensures 2<=out<=3,final(vs)@.contains(old(vs)@),
 {
     proof {
@@ -17,7 +17,7 @@ fn concurrent_count<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&Pool<T>>,
     let header=ptr_ref(p as *const Allocation<T>,Tracked(anchor.borrow()));
     let (remaining,_,Ghost(ld))=header.owners.load(COUNT_READ,Tracked(vs),Tracked(&pool.count));
     assert(pool.count.hist().contains_timestamp(ld.timestamp));
-    assert(ld.timestamp==prior || ld.timestamp==pool.last);
+    assert(prior<=ld.timestamp<=pool.last);
     remaining
 }
 }
@@ -31,7 +31,7 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
     Tracked(root):Tracked<&Share<Slot<T>>>,Tracked(payload):Tracked<Pool<T>>,
     Tracked(peer):Tracked<Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,
     Tracked(successor):Tracked<&Share<Slot<T>>>,Tracked(survivor):Tracked<&Share<T>>,
-    Tracked(remote):Tracked<&mut ViewSeen>)->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
+    Tracked(remote):Tracked<&mut ViewSeen>,rounds:usize)->(out:(Tracked<Pool<Slot<T>>>,Tracked<Pool<T>>))
     requires linked(a,&roots),owns(&roots,root),owns(&roots,successor),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),old(g).snapshot.value().unwrap().0==p,
         owns(&payload,&peer),owns(&payload,survivor),payload.n==3,roots.n>=2,
@@ -48,14 +48,9 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
     let ghost debited=vs@;
     let ghost prior=live.last;
     let ghost count=live.count;
-    let tracked mut current=roots;
-    let extra=try_clone(a,Tracked(&mut current),Tracked(successor),Tracked(&mut *remote));
-    let ghost reserved=remote@;
-    let copy=if extra.is_some() {
-        let result=try_clone(p,Tracked(&mut live),Tracked(survivor),Tracked(&mut *remote));
-        proof {ThreadView::contains_trans(remote@,reserved,old(remote)@);}
-        result
-    } else {None};
+    assert(bounded_suffix(&live,prior));
+    let (Tracked(current),Tracked(mut live),extra)=pulse(a,p,Tracked(roots),Tracked(successor),
+        Tracked(live),Tracked(survivor),Tracked(&mut *remote),Ghost(prior),rounds);
     let held=slot.borrow(Tracked(&entry)).as_ref().unwrap();
     let ghost checked;
     let removed=detach_then_unlock!(
@@ -70,17 +65,20 @@ fn during_release<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&Atomi
         ThreadView::contains_trans(checked,debited,acquired);
         handoff(g,old(vs)@,published(old(g)),acquired,checked,vs@);
     }
-    let Some(anchor)=extra else{return (Tracked(current),Tracked(live));};
-    if let Some(active)=copy {
-        let ghost before=remote@;
-        let ghost gate=published(g);
-        let Tracked(after)=drop_peer(a,lock,Tracked(&mut *g),Tracked(&current),
-            Tracked(anchor.borrow()),p,Tracked(live),active,Tracked(&mut *remote));
-        proof {
-            ThreadView::contains_trans(remote@,before,old(remote)@);
-            ThreadView::contains_trans(published(g),gate,published(old(g)));
-            live=after;
-        }
+    let Some((anchor,active,pending))=extra else{return (Tracked(current),Tracked(live));};
+    let ghost before=remote@;
+    let ghost gate=published(g);
+    let Tracked(after)=if pending {
+        settle_peer(a,lock,Tracked(&mut *g),Tracked(&current),
+            Tracked(anchor.borrow()),p,Tracked(live),active,Tracked(&mut *remote))
+    } else {
+        drop_peer(a,lock,Tracked(&mut *g),Tracked(&current),
+            Tracked(anchor.borrow()),p,Tracked(live),active,Tracked(&mut *remote))
+    };
+    proof {
+        ThreadView::contains_trans(remote@,before,old(remote)@);
+        ThreadView::contains_trans(published(g),gate,published(old(g)));
+        live=after;
     }
     let ghost last=remote@;
     let remainder=release(a,Tracked(current),anchor,Tracked(&mut *remote),|_ignored:Slot<T>| ()).unwrap_err();

@@ -74,6 +74,16 @@ if "$IRC11_VERUS" --cfg gate_relaxed_control "$model" >"$log" 2>&1 ||
 fi
 echo "iRC11 rejected a relaxed failed file gate CAS."
 
+model=crates/verus-memory/irc11/future_gate.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg weak_child_claim_control --verify-root --verify-function burst "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'error: assertion failed' "$log" ||
+   ! grep -Fq 'q[end].end.contains(q[i].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a relaxed child poll claim."
+
 model=crates/verus-memory/irc11/ticket_gate.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg ticket_relaxed_control "$model" >"$log" 2>&1 ||

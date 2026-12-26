@@ -2566,3 +2566,17 @@ partial retain, then resumes the physical takeover and teardown. Removing
 the timestamp bound on the load fails the new control. The cycle passed
 89 obligations. The Rust test replays each observation at the private
 count callback. Production calls `Strong::strong_count` there.
+
+### B203. Repeated releases during one locked interval
+
+[Pulse](../crates/verus-memory/irc11/strong_pulse.rs) composes a finite
+number of successive clone and fast-release attempts during the same
+locked debit. Each step extends the physical count history, preserving
+every older timestamp. The load can select any entry since the debit.
+A missed fast release returns both credits and resumes on the locked
+path after unlock. A failed payload retain rolls back its anchor before
+the load. Removing that rollback or the lower timestamp bound fails a
+control. The cycle passed 91 obligations. Four fast releases per replay
+passed in 11 native and strict Miri cases and 14 Loom cases. This client
+allows one extra active peer at a time and models retain attempts, with
+CAS retry decisions checked separately.

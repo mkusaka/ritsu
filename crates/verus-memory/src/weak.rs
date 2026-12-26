@@ -184,6 +184,13 @@ fn check_interleaving(stale: bool) {
     let mut concurrent = None;
     release_locked(&anchor, pending, |held| {
         let before = held.strong_count();
+        // Each fast debit must leave the upgrading owner and anchor live.
+        for _ in 0..4 {
+            let peer = replacement.clone();
+            assert_eq!(held.strong_count(), 3);
+            drop(peer);
+            assert_eq!(held.strong_count(), 2);
+        }
         concurrent = Some(replacement.clone());
         if stale {
             before

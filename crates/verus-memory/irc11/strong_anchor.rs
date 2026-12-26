@@ -15,6 +15,8 @@ fn fast_cas<T>(header:&Allocation<T>,previous:usize,next:usize,Tracked(s):Tracke
         final(s).count.loc()==header.owners.loc(),dense(final(s).count,final(s).base,final(s).last,final(s).n),
         forall|v:ThreadView|#[trigger] final(s).seen.contains(v) ==>
             final(s).count.hist().get(final(s).last).unwrap().1.contains(v),
+        final(s).last==old(s).last+if out.is_ok() {1nat} else {0nat},
+        forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         out.is_ok() ==> final(s).n+1==old(s).n && final(s).n>=2 &&
             final(s).seen.contains(origin) && old(s).seen.subset_of(final(s).seen),
         out.is_err() ==> *final(s)==*old(s),
@@ -56,6 +58,8 @@ fn try_shared_release<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     ensures linked(p,final(s)),final(s).credit.id()==old(s).credit.id(),
         final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
         final(vs)@.contains(old(vs)@),
+        final(s).last==old(s).last+if out.is_ok() {1nat} else {0nat},
+        forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         match out {
             Ok(())=>final(s).n+1==old(s).n && final(s).n>=2 &&
                 final(s).seen.contains(old(vs)@) && old(s).seen.subset_of(final(s).seen),

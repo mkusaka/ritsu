@@ -341,6 +341,18 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
+future_service="$root/temporal/future_service.rs"
+"$verus" "${tla_args[@]}" "$future_service"
+for control in poll_removed_control:child_step skip_recheck_control:relay_step; do
+    if "$verus" "${tla_args[@]}" --cfg "${control%:*}" --verify-root --verify-function "${control#*:}" "$future_service" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "proof fn ${control#*:}(" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+done
+echo "Rejected repolling a removed child and skipping a shared wake recheck."
+
 "$verus" "${tla_args[@]}" "$root/temporal/worker_idle.rs"
 if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

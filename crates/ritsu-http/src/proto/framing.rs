@@ -30,6 +30,17 @@ framing! {
         LineStep::More
     }
 
+    // Stop before any bytes belonging to the next line, body or message.
+    pub(super) fn scan_line(bytes: &mut Vec<u8>, cr: &mut bool, input: &[u8], limit: usize) -> (usize, LineStep) {
+        let mut i = 0usize;
+        let mut step = LineStep::More;
+        while i < input.len() && matches!(step, LineStep::More) {
+            step = line_byte(bytes, cr, input[i], limit);
+            i += 1;
+        }
+        (i, step)
+    }
+
     pub(super) fn extension_total(previous: usize, count: usize, limit: usize) -> Option<usize> {
         match previous.checked_add(count) {
             Some(total) if total <= limit => Some(total),

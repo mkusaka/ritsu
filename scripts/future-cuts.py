@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Check the production statements projected by the set and relay proofs."""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def compact(text):
+    return re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", text))
+
+
+def source(path):
+    return compact((ROOT / path).read_text())
+
+
+def body(text, signature):
+    """Extract one method, including nested Rust blocks."""
+    prefix = compact(signature)
+    if text.count(prefix) != 1:
+        raise ValueError(f"expected one {signature}")
+    tail = text.split(prefix, 1)[1].split("{", 1)[1]
+    depth = 1
+    for i, char in enumerate(tail):
+        depth += (char == "{") - (char == "}")
+        if not depth:
+            return tail[:i]
+    raise ValueError(f"unclosed {signature}")
+
+
+def ordered(text, *operations):
+    for operation in operations:
+        before, found, text = text.partition(compact(operation))
+        if not found or "return" in before:
+            raise ValueError(f"missing, bypassed or reordered: {operation}")
+
+
+def check(child, relay, weak):
+    wake = body(child, "fn wake_by_ref(")
+    poll = body(child, "fn poll_next_with_key(")
+    publish = re.fullmatch(
+        r"ifself\.queued\.swap\((true,Ordering::\w+)\)\{return;\}"
+        r"letSome\(queue\)=self\.queue\.upgrade\(\)else\{return;\};"
+        r"letparent=\{letmutwoken=queue\.0\.lock\(\)\.unwrap\(\);"
+        r"woken\.children\.push_back\(self\.clone\(\)\);woken\.parent\.take\(\)\};"
+        r"ifletSome\(parent\)=parent\{parent\.wake\(\);\}", wake)
+    claim = re.findall(r"child\.queued\.swap\((false,Ordering::\w+)\);", poll)
+    if not publish or len(claim) != 1:
+        raise ValueError("child swap control flow changed")
+    swaps = re.findall(r"cell\.swap\(((?:true|false),Ordering::\w+),Tracked", weak)
+    if swaps != [publish[1], claim[0]]:
+        raise ValueError("production and weak-atomic swaps differ")
+    ordered(poll,
+            "if self.is_empty() {return Poll::Ready(None);}",
+            "self.queue.register(cx.waker()); let mut quota=self.len();",
+            "while let Some(child)=self.queue.pop(){",
+            "if !self.children.contains_key(&child.key){continue;}",
+            "if quota==0 {self.queue.unpop(child);cx.waker().wake_by_ref();return Poll::Pending;}",
+            "if crate::coop::poll_checkpoint(cx).is_pending(){self.queue.unpop(child);return Poll::Pending;}",
+            f"quota-=1;child.queued.swap({claim[0]});",
+            "let mut entry=self.children.remove(&child.key).unwrap();",
+            "entry.future.as_mut().poll(&mut cx)",
+            "Poll::Pending=>{self.children.insert(child.key,entry);}",
+            "Poll::Ready(output)=>{drop(entry);return Poll::Ready(Some((child.key,output)));}")
+    ordered(body(child, "fn push("),
+            "self.next=self.next.checked_add(1)", "queued:AtomicBool::new(true)",
+            "self.children.insert(key,entry);",
+            "self.queue.0.lock().unwrap().children.push_back(child);")
+    ordered(body(relay, "fn wake_by_ref("),
+            "self.0.lock().unwrap().notified=true;self.wake_all();")
+    ordered(body(relay, "fn take_notified("),
+            "std::mem::take(&mut self.0.lock().unwrap().notified)")
+    ordered(body(relay, "fn is_notified("),
+            "self.0.lock().unwrap().notified")
+    ordered(body(relay, "fn register("),
+            "self.0.lock().unwrap().waiting.insert(id,next)")
+    ordered(body(child, "fn remove("),
+            "self.children.remove(&key).map(|entry|entry.future)")
+    ordered(body(relay, "fn wake_all("),
+            "let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);",
+            "wake_batch(batch.into_values());")
+    shared_poll = body(relay, "fn poll(")
+    ordered(shared_poll,
+            "core.relay.register(self.id,cx.waker());let mut state=core.state.lock().unwrap();",
+            "State::Polling=>return Poll::Pending,")
+    ordered(shared_poll.split("State::Idle(_)=>{", 1)[1],
+            "if !core.relay.take_notified(){return Poll::Pending;}",
+            "match std::mem::replace(&mut *state,State::Polling)",
+            "drop(state);", "match future.poll(&mut Context::from_waker(&waker)){",
+            "Poll::Pending=>{core.publish(State::Idle(attempt.future.take().unwrap()));",
+            "attempt.settled=true;if core.relay.is_notified(){core.relay.wake_all();}Poll::Pending")
+
+
+if __name__ == "__main__":
+    child = source("crates/ritsu/src/future/set.rs")
+    relay = source("crates/ritsu/src/future/shared.rs")
+    weak = source("crates/verus-memory/irc11/future_gate.rs")
+    check(child, relay, weak)
+    for changed, other in [
+        (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), relay),
+        (child.replace("!self.children.contains_key", "self.children.contains_key"), relay),
+        (child, relay.replace("ifcore.relay.is_notified()", "iffalse")),
+    ]:
+        try:
+            check(changed, other, weak)
+        except ValueError:
+            continue
+        raise ValueError("source drift control unexpectedly succeeded")
+    print("FutureSet and Shared cuts matched, three source mutations rejected")

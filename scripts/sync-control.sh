@@ -305,3 +305,5 @@ http_control boundary 's/Boundary::Ambiguous/Boundary::CheckCoding/' \
     '(out==Boundary::Ambiguous)'
 http_control extension_total 's/total <= limit/total < limit/' \
     'out.is_some()==($old+$inc<=$max)'
+http_control scan_line 's/(i, step)/(0, step)/' \
+    '(0, step)'

@@ -69,7 +69,7 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
         final(vs)@.contains(old(vs)@),
         final(s).last==old(s).last+if out.is_some() {1nat} else {0nat},
-        final(s).count.hist().get(old(s).last)==old(s).count.hist().get(old(s).last),
+        forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         match out {
             None=>final(s).n==old(s).n && final(s).count==old(s).count,
             Some(new)=>seen==old(s).n && final(s).n==old(s).n+1 && owns(final(s),&new@),

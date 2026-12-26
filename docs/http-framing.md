@@ -25,7 +25,7 @@ and bounded body consumer call these functions directly.
 
 * Line input split at any index gives the same bytes, pending CR, consumed
   count and completion or error. An arbitrary suffix after a clean line
-  and its CRLF is untouched. The proof also checks a loop over a real
+  and its CRLF is untouched. The proof checks the production scan loop over a real
   slice and the mutable Vec containing the partial line.
 * A body read consumes the minimum of available bytes, remaining length
   and requested maximum. Splitting the input and carrying the unused

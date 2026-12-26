@@ -8,6 +8,7 @@ case "${1:-all}" in
     ;;
   stable)
     python3 scripts/tcb.py
+    python3 scripts/future-cuts.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
