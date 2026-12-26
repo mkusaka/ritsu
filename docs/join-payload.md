@@ -66,3 +66,12 @@ proofs establish that a successful handoff leaves no work for Drop
 and an abandoned wait passes every collected element to disposal.
 A negative control removes the vector transfer. This guarantee ends
 once the application owns the returned vector.
+
+The same guard protects the sparse output vector of future::try_join_all
+and its infallible wrapper future::join_all. An empty slot carries no
+payload. On cancellation or the first child error, the pending collector
+disposes of completed entries in input order. The regression reproduced
+an escaping destructor with one completed entry before the fix. It now
+covers three failing destructors on both cancellation and error, including
+preservation of the child error. Child future bodies and their own
+destructors remain separate from this guarantee.

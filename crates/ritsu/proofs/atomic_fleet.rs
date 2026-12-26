@@ -25,7 +25,7 @@ struct Lane {
     word:[u8;8],
     phase:Map<u8,Phase>,
 }
-enum Mode { Staged, Installed, Polling, Discard }
+enum Mode { Staged, Installed, Polling, Discard, Recovering }
 struct Job {
     serial:nat,
     mode:Mode,
@@ -153,7 +153,7 @@ spec fn can_install(p:Pool,s:Seat,t:Seat,rejected:bool)->bool {
 spec fn install(p:Pool,s:Seat,t:Seat,rejected:bool)->Pool {
     let rows=p.rows.insert(s.row,mark(p,s,Phase::Returned));
     let jobs=if cfg!(duplicate_lease_control) {p.jobs} else {p.jobs.remove(s)};
-    let job=Job{mode:if rejected {Mode::Discard} else {Mode::Installed},..p.jobs[s]};
+    let job=Job{mode:if rejected {Mode::Recovering} else {Mode::Installed},..p.jobs[s]};
     Pool{rows:if s==t {rows} else {rows.insert(t.row,mark(p,t,Phase::Returned))},
         jobs:jobs.insert(t,job),..p}
 }
@@ -182,7 +182,7 @@ proof fn installation(p:Pool,s:Seat,t:Seat,rejected:bool)
 }
 
 verus! {
-enum Operation { Abort, Begin, Suspend, Reject, Destroy }
+enum Operation { Abort, Begin, Suspend, Reject, Destroy, Recover }
 spec fn runnable(p:Pool,s:Seat,name:nat,a:Operation)->bool {
     let j=p.jobs[s];
     &&& p.jobs.contains_key(s) && j.serial==name
@@ -191,7 +191,8 @@ spec fn runnable(p:Pool,s:Seat,name:nat,a:Operation)->bool {
         Operation::Begin=>j.mode==Mode::Installed && !j.aborted,
         Operation::Reject=>j.mode==Mode::Installed,
         Operation::Suspend=>j.mode==Mode::Polling,
-        Operation::Destroy=>phase(p,s)==Phase::Returned,
+        Operation::Destroy=>phase(p,s)==Phase::Returned && j.mode!=Mode::Recovering,
+        Operation::Recover=>phase(p,s)==Phase::Returned && j.mode==Mode::Recovering,
     }
 }
 spec fn lifecycle(p:Pool,s:Seat,a:Operation)->Pool {
@@ -201,7 +202,7 @@ spec fn lifecycle(p:Pool,s:Seat,a:Operation)->Pool {
         Operation::Begin=>p.jobs.insert(s,Job{mode:Mode::Polling,..j}),
         Operation::Reject=>p.jobs.insert(s,Job{mode:Mode::Discard,..j}),
         Operation::Suspend=>p.jobs.insert(s,Job{mode:Mode::Installed,..j}),
-        Operation::Destroy=>p.jobs.remove(s),
+        Operation::Destroy | Operation::Recover=>p.jobs.remove(s),
     },..p}
 }
 proof fn owner_operation(p:Pool,s:Seat,name:nat,a:Operation)
@@ -210,9 +211,9 @@ proof fn owner_operation(p:Pool,s:Seat,name:nat,a:Operation)
         let q=lifecycle(p,s,a);
         &&& consistent(q)
         &&& q.issued.contains(name)
-        &&& a==Operation::Destroy ==> !q.jobs.contains_key(s)
+        &&& a==Operation::Destroy || a==Operation::Recover ==> !q.jobs.contains_key(s)
             && forall|k:Seat| #[trigger] q.jobs.contains_key(k) ==> q.jobs[k].serial!=name
-        &&& a!=Operation::Destroy ==> q.jobs.contains_key(s) && q.jobs[s].serial==name
+        &&& a!=Operation::Destroy && a!=Operation::Recover ==> q.jobs.contains_key(s) && q.jobs[s].serial==name
         &&& a==Operation::Abort || a==Operation::Begin ==> !runnable(q,s,name,Operation::Begin)
         &&& a==Operation::Suspend && p.jobs[s].aborted ==> !runnable(q,s,name,Operation::Begin)
     }),
@@ -221,7 +222,7 @@ proof fn owner_operation(p:Pool,s:Seat,name:nat,a:Operation)
     let q=lifecycle(p,s,a);
     assert forall|k:Seat| #[trigger] linked_job(q,k) by {assert(linked_job(p,k));}
     assert forall|x:Seat,y:Seat| #[trigger] unique(q,x,y) by {assert(unique(p,x,y));}
-    if a==Operation::Destroy {
+    if a==Operation::Destroy || a==Operation::Recover {
         assert forall|k:Seat| #[trigger] q.jobs.contains_key(k) implies q.jobs[k].serial!=name by {
             assert(unique(p,k,s));
         }
@@ -805,8 +806,8 @@ proof fn delayed(states:Seq<Pool>,events:Seq<Cut>,n:nat,
 
 verus! {
 // The payload is owned by the cell across CAS retries. On closure only
-// this producer can extract it. The returned discard job retains its
-// seat until poll_exit(None, ...) runs the cleanup path.
+// this producer can extract it. Recovery is separate from disposing
+// of an accepted job at a closed destination.
 fn offer_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,
         queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
         seen:[u8;8],local:bool,Ghost(p):Ghost<Pool>,Ghost(before):Ghost<Lane>)
@@ -825,8 +826,9 @@ fn offer_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,
                 &&& old(slot).value()==Some(payload) && final(slot).value().is_none()
                 &&& final(word).value()==old(word).value() && closed(p.rows[s.row].word)
                 &&& consistent(q) && q.rows[s.row].free==p.rows[s.row].free
-                &&& runnable(q,s,name,Operation::Destroy)
-                &&& !runnable(q,s,name,Operation::Begin) && q.jobs[s].mode==Mode::Discard
+                &&& runnable(q,s,name,Operation::Recover)
+                &&& !runnable(q,s,name,Operation::Destroy)
+                &&& !runnable(q,s,name,Operation::Begin) && q.jobs[s].mode==Mode::Recovering
             },
             Ok(None)=>final(slot).value()==old(slot).value()
                 && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
@@ -842,6 +844,70 @@ fn offer_physical<T>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,T)>,s:Seat,
         },
         Ok(true)=>Ok(None),
         Err(new)=>Err(new),
+    }
+}
+}
+
+include!("support/unstarted.rs");
+verus! {
+struct Submission<F> {
+    body:Option<F>,
+    worker:Option<Option<u8>>,
+}
+
+spec fn recovered(p:Pool,s:Seat,bits:u8)->Pool {
+    let q=lifecycle(install(p,s,s,true),s,Operation::Recover);
+    let l=q.rows[s.row];
+    cut(q,s,updated(l,s.index,Phase::Free,bits,l.word))
+}
+
+// Compose the sealed-lane outcome with the producer's recovery branch.
+// A successful push or CAS retry still leaves the bit unavailable.
+fn submit_cut<F>(slot:&mut AtomicSlot<(Seat,Ghost<nat>,Submission<F>)>,s:Seat,
+        queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        seen:[u8;8],local:bool,Ghost(p):Ghost<Pool>,Ghost(before):Ghost<Lane>)
+    ->(out:Result<Option<F>,u64>)
+    requires consistent(p),configured(p,s),phase(p,s)==Phase::Initialized,
+        good(before),before.word==seen,before.phase[s.index]==Phase::Initialized,
+        closed(seen) ==> closed(p.rows[s.row].word),
+        old(word).id()==queue.id(),old(word).value()==encoded(p.rows[s.row].word),
+        old(bits).id()==mask.id(),old(bits).value()==p.rows[s.row].free,
+        old(slot).wf(),old(slot).value().is_some(),old(slot).value().unwrap().0==s,
+        p.jobs.contains_key(s),old(slot).value().unwrap().1@==p.jobs[s].serial,
+        old(slot).value().unwrap().2.body.is_some(),
+        old(slot).value().unwrap().2.worker==Some(None),
+    ensures final(slot).wf(),final(bits).id()==mask.id(),final(word).id()==queue.id(),
+        match out {
+            Ok(Some(f))=>{
+                let q=recovered(p,s,final(bits).value());
+                &&& Some(f)==old(slot).value().unwrap().2.body
+                &&& final(slot).value().is_none() && final(word).value()==old(word).value()
+                &&& closed(p.rows[s.row].word)
+                &&& consistent(q) && phase(q,s)==Phase::Free && free_bit(final(bits).value(),s.index)
+                &&& !q.jobs.contains_key(s) && q.issued.contains(p.jobs[s].serial)
+                &&& forall|a:Seat| #[trigger] q.jobs.contains_key(a) ==> q.jobs[a].serial!=p.jobs[s].serial
+            },
+            Ok(None)=>*final(bits)==*old(bits) && final(slot).value()==old(slot).value()
+                && exists|w:[u8;8]| #[trigger] encoded(w)==final(word).value()
+                    && consistent(changed_word(p,s,Phase::Published,w))
+                    && contents(w)==contents(seen).push(if local {(s.index+128) as u8} else {s.index}),
+            Err(_)=>*final(bits)==*old(bits) && final(slot).value()==old(slot).value()
+                && final(word).value()==old(word).value(),
+        },
+{
+    match offer_physical(slot,s,queue,Tracked(word),seen,local,Ghost(p),Ghost(before)) {
+        Ok(Some((seat,name,mut job)))=>{
+            let fresh=never_started(&job.worker);
+            let result=reclaim_body(fresh,&mut job.body);
+            assert(job.body.is_none());
+            let ghost x=install(p,s,s,true);
+            proof {owner_operation(x,s,name@,Operation::Recover);}
+            return_lane(mask,Tracked(bits),seat,Ghost(lifecycle(x,s,Operation::Recover)));
+            Ok(result)
+        },
+        Ok(None)=>Ok(None),
+        Err(w)=>Err(w),
     }
 }
 }

@@ -142,10 +142,13 @@ future depends on the Rust API and remains separate.
 `offer_physical` now checks all three branches. A retry or successful
 publication preserves the staged payload. A closed queue leaves its
 word unchanged, transfers exactly the original payload to the producer,
-and empties the cell. This is a discard job with no Begin right. The
-mask still owns its credit, ready for the cleanup-only branch of
-`poll_exit` above. This cut checks ownership up to that boundary. The
-Rust destructor and its unwinding behavior are outside this proof.
+and empties the cell. A failed admission enters Recovering, so the
+worker cannot poll it or destroy it as an accepted task. `submit_cut`
+then checks `never_started`, moves the typed future back to the producer
+with `reclaim_body`, retires the serial and returns the bit. The other
+path, rejection by a destination after a successful steal, still
+authorizes cleanup of an already accepted task. See
+[waiting spawn](vacancy-proof.md) for repeated retries and assumptions.
 
 ## Busy worker service decision
 

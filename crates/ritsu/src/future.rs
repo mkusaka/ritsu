@@ -145,6 +145,7 @@ where
 
 /// Run a collection concurrently and return outputs in input order.
 /// Dropping the join drops unfinished children and collected outputs.
+/// Each collected output is dropped under separate panic isolation.
 pub async fn join_all<I>(input: I) -> Vec<<I::Item as Future>::Output>
 where
     I: IntoIterator,
@@ -159,18 +160,19 @@ where
 
 /// Run a collection concurrently until all succeed or one fails. Return
 /// successes in input order. The first observed error drops all siblings
-/// and collected values before this returns.
+/// and collected values before this returns. Each unreturned collected
+/// value is dropped under separate panic isolation, including on cancellation.
 pub async fn try_join_all<I, T, E>(input: I) -> Result<Vec<T>, E>
 where
     I: IntoIterator,
     I::Item: Future<Output = Result<T, E>>,
 {
     let mut children: FutureSet<_> = input.into_iter().collect();
-    let mut outputs: Vec<Option<T>> = (0..children.len()).map(|_| None).collect();
+    let mut outputs = crate::runtime::Collected((0..children.len()).map(|_| None).collect());
     while let Some((key, output)) = children.next_with_key().await {
-        outputs[key.0 as usize] = Some(output?);
+        outputs.0[key.0 as usize] = Some(output?);
     }
-    Ok(outputs.into_iter().map(Option::unwrap).collect())
+    Ok(outputs.into_vec().into_iter().map(Option::unwrap).collect())
 }
 
 pin_project_lite::pin_project! {

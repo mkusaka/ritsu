@@ -72,11 +72,27 @@ def project():
     if not retry.strip().startswith('ticket.register(cx.waker().clone());'):
         raise ValueError('attempt without prior registration')
     retry = change(retry, 'ticket.register(cx.waker().clone());', '')
-    retry = change(retry, 'self.spawn_observed(next)', 'submit(next,kind)')
+    retry = change(retry, 'self.spawn_observed(next)', 'submit(next,offers)')
     retry = change(retry, 'future = Some(', '*future = Some(')
 
+    pool = (RUNTIME / 'atomic_pool.rs').read_text()
+    check(pool, 'return Ok(join); } Err(SpawnError::new(kind, future))')
+    check((RUNTIME / 'reply/inline.rs').read_text(),
+          'let credit = self.reservation.take(); let mut future = None::<F>;'
+          'self.runner.reclaim(&mut future); drop(credit); future.expect("unstarted future")')
+    init, step = split(body(pool, "F::Output: Send + 'static,\n{", '// Only a scheduling hint.'),
+                       'for target in targets {')
+    step = change(step, 'let inbox = &pool[target];', '')
+    step = change(step, 'inbox.closed()', 'outcome==Offer::Closed')
+    step = change(step, 'let Some(lease) = inbox.claim() else {', 'if outcome==Offer::Full {')
+    step = change(step, 'let position = lease.position;', '')
+    step = change(step, 'let (task, join) = Inline::atomic(future, lease, inbox.wake_limit);', '')
+    step = change(step, 'if let Err(rejected) = inbox.publish(position, task, movable) {',
+                  'match publish(future,outcome) { Ok(owned)=>return Ok(owned), Err(rejected)=>{')
+    step = change(step, 'rejected.reclaim()', 'rejected') + '}'
+
     code = TEMPLATE
-    for key, text in [('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
+    for key, text in [('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
@@ -93,6 +109,8 @@ if __name__ == '__main__':
         controls = [
             ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
+            ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
+             'submit', 'postcondition not satisfied'),
             (None, None, 'no_double_miss', 'postcondition not satisfied'),
         ]
         for old, new, target, expected in controls:

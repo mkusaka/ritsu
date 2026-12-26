@@ -2775,3 +2775,36 @@ and consumer with separate empty views. Four mutations, 247 weak
 obligations, two native tests under both strict Miri modes and four
 Loom cases passed. Proving a CAS cannot fail, and using the leased
 unconditional swap, still require the appropriate incoming view.
+
+### B217. Exclusive movement during BUSY
+
+Both slot clients now require an exclusion proof at the executable
+PCell replacement. No successful public claim can read an available
+byte in the post-claim history, even with a stale view and gaps after
+older BUSY stores. The move also requires the acquired view, the matching
+tag and cell locations, and complementary occupancy. The inline root
+passed 249 obligations. Removing the BUSY value breaks exclusion.
+The UnsafeCell projection and the unique lease protecting unconditional
+swaps remain separate obligations.
+
+### B218. Repeated public slot operations and destruction
+
+[The executable weak client](../crates/verus-memory/irc11/inline_finish.rs)
+consumes any finite stack of push and pop requests leaving room for
+one final response. Each call starts with a fresh view. The multiset
+of responses including the final drain equals the inputs plus the
+initial empty slot. The proof covers duplicate values, rejected pushes
+and failed pops without copying payloads. It checks sequential cuts
+of the public projection and does not require eventual success. The
+inline root passed 252 obligations. Discarding the residual value breaks
+the postcondition.
+
+### B219. Executing defensive lease restoration
+
+[The leased projection](../crates/verus-memory/irc11/inline_lease.rs)
+now handles the wrong occupancy instead of assuming a matching request.
+It restores the observed byte, proves the same payload right is retained
+and returns the caller's entire input. A correctly reserved queue still
+proves success. The inline root passed 252 obligations. Restoring the
+expected byte instead of the observed one fails the ownership contract.
+The current view premise excludes stale BUSY observations.

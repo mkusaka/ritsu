@@ -71,3 +71,22 @@ premises.
 and an affine permission for the physical cell. The mutation that
 returns the seat while the body is still in the runner fails the
 release precondition. See [producer rollback](e2e.md#producer-rollback-after-closure).
+
+## Multi-worker retries
+
+The SC client `atomic_fleet::submit_cut` separates producer recovery
+from cancellation after acceptance. On a failed publication the
+producer gets F, this serial leaves the live map, the bit becomes
+free and no Begin or accepted-task cleanup is allowed. It uses the
+same inline recovery bodies as the weak-memory client.
+
+The waiting proof projects the atomic target loop over a finite list
+of attempts. A target may be closed, full, successfully reserved but
+closed at publication, or accepting. The per-target publication outcome
+is the interface to the two separate cell clients. A raced closure
+recovers F and continues. Accepting transfers F once. Exhaustion
+returns exactly F with Full if any capacity attempt failed, otherwise
+Closed. The retry and registration checks use this scan directly.
+The mutation returning immediately after a raced closure must fail.
+This does not verify the scheduling hints, the outer target iterator
+or the implementation behind the locked backend.

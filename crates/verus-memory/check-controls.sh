@@ -2433,3 +2433,39 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: every earlier claimable tag needs a successor.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/valid(c),c.op.load_timestamp==t,c.next==2,/valid(c),c.op.load_timestamp==t,/' "$tmp/irc11/inline_exec.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_exec.rs" --verify-root --verify-function exclusive >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(other.previous==2)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a held slot must exclude another claim during replacement.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/done.push(rest);/done.push(None);/' "$tmp/irc11/inline_finish.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_finish.rs" --verify-root --verify-function run_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'responses@.to_multiset()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: destruction must account for every residual payload.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/store(prior_state,Ordering::Release)/store(expected,Ordering::Release)/' "$tmp/src/atomic_slot_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_lease.rs" --verify-root --verify-function execute_held >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'owns($this,final(r))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: mismatched leases restore the observed tag.'
+fi

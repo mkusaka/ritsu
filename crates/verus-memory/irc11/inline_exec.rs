@@ -54,6 +54,52 @@ proof fn latest_claim(c:Rmw<u8>,t:nat,v:ThreadView)
     ThreadView::contains_trans(c.end,c.op.store_message_view,v);
 }
 
+// While the winner owns BUSY, a rival can observe any older available
+// byte, but no such timestamp admits a new successful update. Failed
+// probes leave the exact same history for the next rival.
+spec fn excludes(p:AtomicPointsTo<u8>)->bool {
+    forall|other:Rmw<u8>| #[trigger] valid(other) && other.before==p ==> other.previous>=2
+}
+
+proof fn exclusive(c:Rmw<u8>,t:nat)
+    requires valid(c),c.op.load_timestamp==t,c.next==2,
+        c.before.hist().is_max_timestamp(t),guarded(c.before,t),
+    ensures excludes(c.after),
+{
+    latest(c.before,c.after,t,t+1,c.next,c.op.store_message_view);
+    assert forall|other:Rmw<u8>| #[trigger] valid(other) && other.before==c.after
+        implies other.previous>=2 by {
+        let i=other.op.load_timestamp;
+        assert(c.after.hist().contains_timestamp(i));
+        assert(c.after.hist().get(i)==Some((other.previous,other.op.load_message_view)));
+        assert(!c.after.hist().contains_timestamp(i+1));
+        if i==t+1 {
+            assert(other.previous==2);
+        } else {
+            assert(i<t);
+            assert(c.before.hist().get(i)==c.after.hist().get(i));
+            if other.previous<2 {
+                assert(c.before.hist().contains_timestamp(i+1));
+                assert(false);
+            }
+        }
+    }
+}
+
+// Projection of replace_cell. The claim must cover the cell at the
+// instant of the move. Its return carries no loan into that cell.
+fn move_claimed<T>(slot:&Slot<T>,next:Option<T>,Tracked(data):Tracked<&mut PointsTo<Option<T>>>,
+    Ghost(c):Ghost<Rmw<u8>>,Ghost(previous):Ghost<ThreadView>)->(out:Option<T>)
+    requires old(data).id()==slot.data.id(),c.after.loc()==slot.state.loc(),
+        valid(c),c.next==2,excludes(c.after),c.end.contains(previous),
+        old(data).value().is_some()!=next.is_some(),
+        c.previous==orders::state(next.is_some()).0,
+    ensures final(data).id()==old(data).id(),out==*old(data).value(),
+        *final(data).value()==next,out.is_some()!=next.is_some(),
+{
+    slot.data.replace(Tracked(data),next)
+}
+
 proof fn advanced(c:Rmw<u8>,tag:Publish,t:nat,v:ThreadView)
     requires valid(c),c.order==orders::win(),c.before.hist().is_max_timestamp(t),
         c.before.hist().get(t).unwrap().1==v,guarded(c.before,t),c.previous<2,c.next==2,
@@ -114,8 +160,14 @@ macro_rules! slot_client {
                     if $failed.is_err(){return Err($reject);}
                     let ghost c=Rmw{before:old(r).state,after:r.state,previous:$before,next:BUSY,
                         start:old(vs)@,end:vs@,release:rel@,acquire:acq@,op,order:Ordering::$win};
-                    proof {latest_claim(c,r.last,r.view);}
-                    let $prior=$p.data.replace(Tracked(&mut r.data),$value);
+                    proof {
+                        latest_claim(c,r.last,r.view);
+                        exclusive(c,r.last);
+                        orders::state_pair($next.is_some());
+                        orders::state_pair(old(r).data.value().is_some());
+                        assert(c.before.hist().get(r.last).unwrap().0==c.previous);
+                    }
+                    let $prior=move_claimed($p,$value,Tracked(&mut r.data),Ghost(c),Ghost(r.view));
                     let Ghost(st)=$release.state.store($state,Ordering::$order,Tracked(&mut *vs),
                         Tracked(rel),Tracked(&mut r.state));
                     proof {

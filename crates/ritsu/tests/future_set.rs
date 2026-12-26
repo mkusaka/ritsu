@@ -465,3 +465,43 @@ fn sendable_children_make_sendable_sets() {
     check(race_all([ready(1)]));
     check(select(ready(1), ready(2)));
 }
+
+#[test]
+fn unobserved_join_outputs_cannot_replace_an_error_or_escape_cancellation() {
+    struct Fails(Log, usize);
+    impl Drop for Fails {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(self.1);
+            panic!("unobserved result");
+        }
+    }
+
+    let count = 3;
+    for cancel in [false, true] {
+        let log = Log::default();
+        let inputs = (0..=count).map(|i| {
+            let log = log.clone();
+            async move {
+                if i < count {
+                    Ok(Fails(log, i))
+                } else if cancel {
+                    pending().await
+                } else {
+                    Err("child error")
+                }
+            }
+        });
+        let observed = catch_unwind(AssertUnwindSafe(|| {
+            let mut all = Box::pin(try_join_all(inputs));
+            let outcome = all.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            if cancel {
+                assert!(outcome.is_pending());
+            } else {
+                assert!(matches!(outcome, Poll::Ready(Err("child error"))));
+            }
+            drop(all);
+        }));
+        assert!(observed.is_ok(), "abandoned output escaped the join");
+        assert_eq!(*log.borrow(), (0..count).collect::<Vec<_>>());
+    }
+}

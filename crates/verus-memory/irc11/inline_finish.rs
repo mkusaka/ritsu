@@ -47,3 +47,67 @@ fn roundtrip<T>(value:T)->(out:Outcome<T>)
     }
 }
 }
+
+// Each operation consumes one request and returns one response. None
+// is a pop request, an empty pop response or an accepted push response.
+// A final response accounts for the value consumed at destruction.
+verus! {
+proof fn exchange_preserves<T>(pending:Seq<Option<T>>,done:Seq<Option<T>>,
+    request:Option<T>,response:Option<T>,before:Option<T>,after:Option<T>)
+    requires (request==response && before==after) || (request==after && before==response),
+    ensures pending.push(request).to_multiset().add(done.push(before).to_multiset())
+        ==pending.to_multiset().add(done.push(response).push(after).to_multiset()),
+{
+    broadcast use vstd::multiset::group_multiset_axioms,vstd::seq_lib::to_multiset_build;
+    assert(pending.push(request).to_multiset().add(done.push(before).to_multiset())
+        =~= pending.to_multiset().add(done.push(response).push(after).to_multiset()));
+}
+
+fn run_slot<T>(requests:Vec<Option<T>>)->(responses:Vec<Option<T>>)
+    requires requests.len()<usize::MAX,
+    ensures responses@.to_multiset()==requests@.push(None).to_multiset(),
+{
+    let (q,Tracked(mut r),_)=slot::<T>();
+    let mut pending=requests;
+    let mut done=Vec::new();
+    assert(done@==Seq::<Option<T>>::empty());
+    proof {
+        broadcast use vstd::multiset::group_multiset_axioms,vstd::seq_lib::to_multiset_build;
+        done@.to_multiset_ensures();
+        assert(done@.to_multiset() =~= vstd::multiset::Multiset::<Option<T>>::empty());
+        assert(*r.data.value()==None);
+        assert(pending@.to_multiset().add(done@.push(*r.data.value()).to_multiset())
+            =~= requests@.push(None).to_multiset());
+    }
+    while pending.len()>0
+        invariant
+            owns(&q,&r),
+            done.len()+pending.len()==requests.len(),
+            pending@.to_multiset().add(done@.push(*r.data.value()).to_multiset())
+                ==requests@.push(None).to_multiset(),
+        decreases pending.len(),
+    {
+        let ghost prev=pending@;
+        let request=pending.pop().unwrap();
+        assert(prev==pending@.push(request));
+        let ghost before=*r.data.value();
+        let tracked mut view=ViewSeen::new();
+        let response=match request {
+            Some(x)=>match q.try_push(x,Tracked(&mut r),Tracked(&mut view)) {
+                Ok(())=>None,Err(x)=>Some(x),
+            },
+            None=>q.try_pop(Tracked(&mut r),Tracked(&mut view)),
+        };
+        proof {exchange_preserves(pending@,done@,request,response,before,*r.data.value());}
+        done.push(response);
+    }
+    let (_,rest,_)=finish(q,Tracked(r));
+    done.push(rest);
+    proof {
+        broadcast use vstd::multiset::group_multiset_axioms;
+        assert(pending@==Seq::<Option<T>>::empty());
+        assert(done@.to_multiset() =~= pending@.to_multiset().add(done@.to_multiset()));
+    }
+    done
+}
+}

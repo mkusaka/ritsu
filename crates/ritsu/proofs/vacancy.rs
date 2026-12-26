@@ -100,17 +100,52 @@ impl<F> SpawnError<F> {
     }
 }
 
-// Ok holds the new runtime owner's F, rather than
-// the handle it gives the caller. No attempt can inspect or clone F.
-fn submit<F>(future:F,kind:Option<SpawnErrorKind>)->(out:Result<F,SpawnError<F>>)
-    ensures out==if kind.is_some() {Err(SpawnError{kind:kind.unwrap(),future})} else {Ok(future)},
+// The observed outcomes of a finite scan. A close after the claim
+// recovers the value as checked by atomic_fleet::submit_cut and
+// worker_reclaimed::refused_offer. Each new attempt owns the same F.
+#[derive(Clone,Copy,PartialEq,Eq,Structural)]
+enum Offer { Closed,Full,Raced,Accepted }
+
+spec fn verdict(offers:Seq<Offer>)->Option<SpawnErrorKind> {
+    if offers.contains(Offer::Accepted) {None}
+    else if offers.contains(Offer::Full) {Some(SpawnErrorKind::Full)}
+    else {Some(SpawnErrorKind::Closed)}
+}
+fn publish<F>(future:F,outcome:Offer)->(out:Result<F,F>)
+    requires outcome==Offer::Raced || outcome==Offer::Accepted,
+    ensures out==if outcome==Offer::Raced {Err(future)} else {Ok(future)},
 {
-    match kind { Some(kind)=>Err(SpawnError{kind,future}),None=>Ok(future) }
+    if outcome==Offer::Raced {Err(future)} else {Ok(future)}
 }
 
-fn retry<F>(future:&mut Option<F>,kind:Option<SpawnErrorKind>)->(out:Poll<Result<F,SpawnError<F>>>)
+fn submit<F>(input:F,offers:&Vec<Offer>)->(out:Result<F,SpawnError<F>>)
+    ensures out==match verdict(offers@) {
+        None=>Ok(input),
+        Some(kind)=>Err(SpawnError{kind,future:input}),
+    },
+{
+    let mut future=input;
+    // INIT
+    let mut i=0usize;
+    while i<offers.len()
+        invariant i<=offers.len(),future==input,
+            forall|j:int|0<=j<i ==> #[trigger] offers@[j]!=Offer::Accepted,
+            kind==if exists|j:int|0<=j<i && #[trigger] offers@[j]==Offer::Full {
+                SpawnErrorKind::Full
+            } else {SpawnErrorKind::Closed},
+        decreases offers.len()-i,
+    {
+        let outcome=offers[i];
+        assert(offers@.contains(outcome));
+        i+=1;
+        // STEP
+    }
+    Err(SpawnError{kind,future})
+}
+
+fn retry<F>(future:&mut Option<F>,offers:&Vec<Offer>)->(out:Poll<Result<F,SpawnError<F>>>)
     requires old(future).is_some(),
-    ensures match kind {
+    ensures match verdict(offers@) {
         Some(SpawnErrorKind::Full)=>out==Poll::Pending && *final(future)==*old(future),
         Some(k)=>out==Poll::Ready(Err(SpawnError{kind:k,future:old(future).unwrap()}))
             && final(future).is_none(),
@@ -125,7 +160,7 @@ verus! {
 // Rechecking after a lost attempt restores both the original message
 // and the original ticket. The next release orders it before younger ids.
 fn wait_cut<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
-        future:&mut Option<F>,kind:Option<SpawnErrorKind>)
+        future:&mut Option<F>,offers:&Vec<Offer>)
     ->(out:(Option<W>,Poll<Result<F,SpawnError<F>>>,usize))
     requires valid(*old(queue)),old(future).is_some(),match *old(ticket) {
         None=>old(queue).next<u64::MAX,Some(k)=>0<k<=old(queue).next,
@@ -137,7 +172,7 @@ fn wait_cut<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
             &&& final(queue).parked@==m.insert(id,wake)
             &&& old(ticket).is_some() ==> *final(ticket)==*old(ticket)
             &&& out.0==if m.contains_key(id) {Some(m[id])} else {None}
-            &&& match kind {
+            &&& match verdict(offers@) {
                 Some(SpawnErrorKind::Full)=>out.1==Poll::Pending && *final(future)==*old(future),
                 Some(k)=>out.1==Poll::Ready(Err(SpawnError{kind:k,future:old(future).unwrap()}))
                     && final(future).is_none(),
@@ -147,7 +182,7 @@ fn wait_cut<F,W>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
 {
     let old=register(queue,ticket,wake);
     let waiting=queue.parked.len();
-    let result=retry(future,kind);
+    let result=retry(future,offers);
     (old,result,waiting)
 }
 

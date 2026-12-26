@@ -77,7 +77,13 @@ include!("runtime/cleanup_steps.rs");
 cleanup_steps!(runtime_items);
 collection_steps!(runtime_items);
 
-struct Collected<T>(Vec<T>);
+pub(crate) struct Collected<T>(pub(crate) Vec<T>);
+
+impl<T> Collected<T> {
+    pub(crate) fn into_vec(mut self) -> Vec<T> {
+        take_collected(&mut self.0)
+    }
+}
 
 impl<T> Drop for Collected<T> {
     fn drop(&mut self) {
@@ -953,7 +959,7 @@ impl<T: Send + 'static> TaskGroup<T> {
         while let Some(result) = self.join_next().await {
             results.0.push(result);
         }
-        take_collected(&mut results.0)
+        results.into_vec()
     }
 }
 
