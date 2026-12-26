@@ -4,9 +4,10 @@
 //! point, because what it has read or queued is already recorded here.
 use crate::{
     frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
+    limit::{attempt, bounded},
     CloseFrame, Error, Message, Payload,
 };
-use ritsu::io::{timeout_at, AsyncRead, AsyncWrite, Elapsed};
+use ritsu::io::{AsyncRead, AsyncWrite};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -18,9 +19,6 @@ use std::{
 /// Answers kept while output is blocked, about 2 KiB. A peer that waits for
 /// each of a few pings gets them all.
 const MAX_PONGS: usize = 16;
-
-/// Time for a last attempt after a deadline that passed unobserved.
-const GRACE: Duration = Duration::from_millis(10);
 
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
@@ -147,8 +145,8 @@ impl Chunk {
 
     async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
         match &self.bytes[self.sent..] {
-            [] => writer.flush().await.map(|()| Sent::Flushed),
-            rest => writer.write(rest).await.map(Sent::Bytes),
+            [] => attempt(writer.flush()).await.map(|()| Sent::Flushed),
+            rest => attempt(writer.write(rest)).await.map(Sent::Bytes),
         }
     }
 
@@ -165,14 +163,15 @@ impl Chunk {
         };
         let since = *self.stalled.get_or_insert_with(Instant::now);
         let end = since.checked_add(limit);
-        let mut result = bounded(end, self.step(writer)).await;
-        if result.is_err() {
-            // The caller may have been away, or the attempt lacked budget.
+        // A caller that was away until now gives the peer another chance.
+        for _ in 0..2 {
+            if let Ok(result) = bounded(end, self.step(writer)).await {
+                self.stalled = None;
+                return Some(result);
+            }
             ritsu::coop::yield_now().await;
-            result = bounded(end, self.step(writer)).await;
         }
-        self.stalled = None;
-        result.ok()
+        None
     }
 }
 
@@ -618,7 +617,8 @@ impl Inbound {
                 Step::NeedInput if !may_read => break,
                 Step::NeedInput => {
                     may_read = false;
-                    match bounded(Some(end), reader.read(&mut self.buffer)).await {
+                    let read = reader.read(&mut self.buffer);
+                    match bounded(Some(end), attempt(read)).await {
                         Err(_) => break,
                         Ok(result) => self.received(result),
                     }
@@ -671,14 +671,6 @@ pub(crate) trait Link: Send {
         buffer: &mut [u8],
         wake: Option<Instant>,
     ) -> impl Future<Output = Waited> + Send;
-}
-
-/// Run until `end`, or without a limit. A ready future wins over expiry.
-pub(crate) async fn bounded<F: Future>(end: Option<Instant>, run: F) -> Result<F::Output, Elapsed> {
-    match end {
-        Some(end) => timeout_at(end, run).await,
-        None => Ok(run.await),
-    }
 }
 
 /// Let the server close the stream first. Input after its close frame has no
@@ -787,16 +779,11 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         return Progress::End(expiry);
     } else {
         // The application may have been busy until now, so nothing was sent or
-        // read in time. Try both once more. Other futures of the same task may
-        // use up the budget of a poll, so allow for more than one. More input
-        // after that does not extend the limit of a close.
+        // read in time. Try both once more. More input after that does not
+        // extend the limit of a close.
         ritsu::coop::yield_now().await;
     }
-    let wake = if expired {
-        now.checked_add(GRACE)
-    } else {
-        limit.into_iter().chain(ping).min()
-    };
+    let wake = limit.into_iter().chain(ping).min();
     match link.wait(&mut inbound.buffer, wake).await {
         Waited::Read(result) => {
             inbound.probed = expired;

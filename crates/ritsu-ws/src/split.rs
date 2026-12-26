@@ -1,10 +1,10 @@
 //! Independent receive and send handles over a divided stream.
 use crate::{
-    session::{bounded, receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
+    limit::{attempt, bounded},
+    session::{receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
     CloseFrame, Error, Message, Payload,
 };
 use ritsu::{
-    future::race,
     io::{AsyncRead, AsyncWrite},
     primitives::Event,
 };
@@ -100,9 +100,9 @@ impl<W: AsyncWrite> Shared<W> {
         };
         let limit = self.lock().out.send_timeout;
         while self.with(|out| out.load(&mut port.chunk))? {
-            ritsu::coop::checkpoint().await;
             let result = port.chunk.send(&mut port.writer, limit).await;
             self.with(|out| out.sent(&mut port.chunk, result))?;
+            ritsu::coop::checkpoint().await;
         }
         Ok(())
     }
@@ -118,17 +118,18 @@ impl<W: AsyncWrite> Shared<W> {
                 // Report whether the messages got out before the end.
                 return self.with(|out| out.load(&mut Chunk::default())).map(|_| ());
             }
-            let pump = async { Some(self.pump().await) };
-            let interrupt = async {
-                changed.await;
-                None
-            };
-            match bounded(end, race(pump, interrupt)).await {
+            let mut pump = pin!(self.pump());
+            let mut changed = pin!(changed);
+            let either = poll_fn(|cx| match pump.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(Some(result)),
+                Poll::Pending => changed.as_mut().poll(cx).map(|()| None),
+            });
+            match bounded(end, either).await {
                 Ok(Some(result)) => return result,
                 Ok(None) => {}
                 Err(_) if probed => self.with(|out| out.halt(Stop::CloseTimeout)),
                 Err(_) => {
-                    // This may have started late. Try with a fresh budget.
+                    // This may have started late. Give the peer another chance.
                     probed = true;
                     ritsu::coop::yield_now().await;
                 }
@@ -343,7 +344,7 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 ritsu::coop::checkpoint().await;
             }
         });
-        let mut input = pin!(self.reader.read(buffer));
+        let mut input = pin!(attempt(self.reader.read(buffer)));
         let both = poll_fn(|cx| {
             // Input gets the budget first, and output still gets a turn when
             // there is always input. Neither can starve the other.

@@ -1,7 +1,8 @@
 use crate::{
     frame::Role,
     handshake::{ClientRequest, RequestReader, ServerOptions},
-    session::{bounded, receive, Chunk, Config, Inbound, Link, Outbound, Stop, Waited},
+    limit::{attempt, bounded},
+    session::{receive, Chunk, Config, Inbound, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
@@ -105,7 +106,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite>(
 ) -> Result<WebSocket<S>, Error> {
     config.check()?;
     let end = deadline(&config);
-    bounded(end, open_server(stream, options, config))
+    // Boxed, so that a server's connection futures stay small.
+    bounded(end, Box::pin(open_server(stream, options, config)))
         .await
         .unwrap_or(Err(Error::HandshakeTimeout))
 }
@@ -157,7 +159,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
 ) -> Result<WebSocket<S>, Error> {
     config.check()?;
     let end = deadline(&config);
-    bounded(end, open_client(stream, request, config))
+    bounded(end, Box::pin(open_client(stream, request, config)))
         .await
         .unwrap_or(Err(Error::HandshakeTimeout))
 }
@@ -399,8 +401,8 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
 
     async fn pump(&mut self) -> Result<(), Error> {
         while self.load()? {
-            ritsu::coop::checkpoint().await;
             self.step().await?;
+            ritsu::coop::checkpoint().await;
         }
         Ok(())
     }
@@ -412,7 +414,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
     }
 
     async fn finish(&mut self) {
-        // The second attempt has a fresh budget, in case the first came late.
+        // The first attempt may come late. Give the peer another chance.
         for _ in 0..2 {
             let end = self.out.output_deadline();
             if bounded(end, self.pump()).await.is_ok() {
@@ -447,7 +449,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         }
         let retry = self.retry.map(|(at, _)| at);
         let end = wake.into_iter().chain(retry).min();
-        match bounded(end, self.stream.read(buffer)).await {
+        match bounded(end, attempt(self.stream.read(buffer))).await {
             Ok(result) => Waited::Read(result),
             Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {
                 Waited::Expired
