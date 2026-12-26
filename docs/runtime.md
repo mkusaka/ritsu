@@ -142,6 +142,11 @@ sample,fixed_ns,stealing_ns
 
 ## Cancellation and shutdown
 
+Dropping a RemoteTask cancels it. Call detach to keep the task running
+without an observer. The worker then discards its output or panic payload in
+isolation. An abort handle split off earlier can still cancel it, as can
+shutdown.
+
 Dropping RemoteTask or calling abort disarms the worker registration. A poll
 already underway may complete. With unwinding enabled, a panic in a submitted
 future's poll or pinned destructor resolves the join with a

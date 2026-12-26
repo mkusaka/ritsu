@@ -13,6 +13,8 @@ pub use spawn_error::{SpawnError, SpawnErrorKind};
 use vacancy::{Ticket, Vacancy};
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 ///
+/// Use [`detach`](RemoteTask::detach) to leave the task running instead.
+///
 /// Awaiting it returns the value or a [`JoinError`]. A panic in the task
 /// never reaches the awaiting thread unless the caller resumes it.
 pub type RemoteTask<T> = reply::Handle<T, Waker>;

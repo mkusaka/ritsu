@@ -364,3 +364,84 @@ fn collections_and_worker_tasks_wait_for_capacity() {
         }
     });
 }
+
+// Reports the thread that destroyed it, then fails.
+struct Bomb(mpsc::Sender<thread::ThreadId>);
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        self.0.send(thread::current().id()).unwrap();
+        panic!("faulty destructor");
+    }
+}
+
+#[test]
+fn a_detached_task_finishes_and_its_result_is_discarded_in_isolation() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(1, 1).unwrap();
+            let ex = LocalExecutor::new();
+            for failing in [false, true] {
+                let (send, received) = mpsc::channel();
+                let (started, wait) = mpsc::channel();
+                let (release, gate) = mpsc::channel();
+                let mut task = rt
+                    .spawn(async move {
+                        started.send(()).unwrap();
+                        ritsu::coop::yield_now().await;
+                        gate.recv_timeout(LIMIT).unwrap();
+                        if failing {
+                            std::panic::panic_any(Bomb(send));
+                        }
+                        Bomb(send)
+                    })
+                    .unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
+                // Detaching releases a registered parent.
+                let parent = Arc::<Parent>::default();
+                assert!(parent.poll(Pin::new(&mut task)).is_pending());
+                task.detach();
+                assert_eq!(Arc::strong_count(&parent), 1);
+                release.send(()).unwrap();
+                let owner = received.recv_timeout(LIMIT).unwrap();
+                assert_ne!(owner, thread::current().id());
+                let next = ex.run_until(rt.spawn_wait(async { thread::current().id() }));
+                assert_eq!(ex.run_until(next.unwrap()), Ok(owner));
+                assert_eq!(parent.wakes(), 0);
+            }
+            // Detaching a finished task discards its result here.
+            let (send, received) = mpsc::channel();
+            let task = rt.spawn(async move { Bomb(send) }).unwrap();
+            let barrier = ex.run_until(rt.spawn_wait(async {})).unwrap();
+            ex.run_until(barrier).unwrap();
+            task.detach();
+            assert_eq!(received.try_recv().unwrap(), thread::current().id());
+        }
+    });
+}
+
+#[test]
+fn abort_handles_and_shutdown_still_cancel_a_detached_task() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(1, 2).unwrap();
+            let marker = Arc::new(());
+            let hold = || {
+                let marker = marker.clone();
+                async move {
+                    pending::<()>().await;
+                    drop(marker);
+                }
+            };
+            let task = rt.spawn(hold()).unwrap();
+            let abort = task.abort_handle();
+            task.detach();
+            rt.spawn(hold()).unwrap().detach();
+            abort.abort();
+            let next = LocalExecutor::new().run_until(rt.spawn_wait(async {}));
+            LocalExecutor::new().run_until(next.unwrap()).unwrap();
+            assert_eq!(Arc::strong_count(&marker), 2);
+            rt.shutdown();
+            assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    });
+}

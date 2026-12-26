@@ -3,7 +3,7 @@ use super::*;
 use verus_async::{
     join::{observe, Slot},
     receipt::{registration_plan, release_receipt, worker_plan},
-    remote::{arm, disarm, resolve_pair, withdraw_pair},
+    remote::{arm, disarm, resolve_pair, withdraw, withdraw_pair},
 };
 
 pub(super) trait Observer: Send + 'static {
@@ -225,6 +225,21 @@ impl<T, O> Handle<T, O> {
         let mut pair = self.0.as_ref()?.state().lock().unwrap();
         let Pair { worker, result } = &mut *pair;
         Some(withdraw_pair(worker, result))
+    }
+}
+
+impl<T> Handle<T, Waker> {
+    /// Keep the task running without observing its result.
+    ///
+    /// Its output or panic payload is dropped as soon as it finishes, and a
+    /// panic in that destructor is contained. An existing [`AbortHandle`]
+    /// can still cancel the task, and so does shutting down the runtime.
+    pub fn detach(mut self) {
+        // Leave the worker registration armed. Drop would request
+        // cancellation, so take the receipt away from it.
+        let Some(handle) = self.0.take() else { return };
+        let previous = withdraw(&mut handle.state().lock().unwrap().result);
+        discard(previous);
     }
 }
 
