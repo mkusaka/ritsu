@@ -1346,3 +1346,33 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   builds its eager control in a temporary source tree.
 - Local integration passed 419 stable, 371 Ohm, 46 memory and 150
   runtime Loom tests, Clippy, rustdoc, TCB, E2E and sync controls.
+
+## Frozen debt, active callbacks and worker exclusion
+
+- A106 requires registered callbacks in mutex, semaphore, notification
+  and inventory tickets. B156–158 frame inline slot release with the
+  preserved word archive. C107–109 derive exclusion from physical
+  same-word gaps and the positions removed by FIFO draining.
+- D97–98 hold a real completion across disconnection with a second
+  unentered write. The Linux test covers both reaper paths. Its native
+  result is pending. The temporal client passed 71 checks and rejected
+  erasing the outstanding inventory on expiration. Progress still
+  depends on receiving terminal evidence.
+- Integrated checks passed 420 stable, 372 Ohm, 46 memory and 151
+  runtime Loom tests, temporal, buffer and synchronization controls,
+  Clippy, TCB and rustdoc.
+
+## Burst policy, callbacks and producer leases
+
+- A107 makes registration mandatory in channel, barrier and group
+  queues. B159–162 connect close, dispatch, retry and rollback with
+  physical inline slot leases. C109 retains the physical drain frame
+  from the previous snapshot.
+- D99 restores eager allocation as the default. On the same host the
+  median 32-read startup burst took 165,584.5 ns eager and 184,328 ns
+  on demand. Both orderings favored eager. Sparse users can select
+  Staging::OnDemand, including with a stall timeout. The comparison
+  now alternates both policies in the same binary.
+- Integrated checks passed 420 stable, 372 Ohm, 46 memory and 151
+  runtime Loom tests, TCB, Clippy and rustdoc. The earlier a86e2ec0
+  snapshot passed all top-level local Verus proof clients.

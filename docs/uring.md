@@ -692,7 +692,7 @@ test does not reproduce system-wide memory pressure or thread exhaustion.
 
 ### Staging storage and completion slots
 
-The owner starts with an empty deque and vector. It swaps the deque
+With Staging::OnDemand the owner starts with an empty deque and vector. It swaps the deque
 with the inbox and reserves room for the detached requests before
 preparing any flight. Both buffers retain capacity between rounds.
 A larger burst can therefore trigger growth under the channel lock on
@@ -749,6 +749,34 @@ At capacity one a single read cost 208 extra bytes. The burst had six
 median reallocations instead of two. The second run took longer even
 at idle. Treat the timing difference as unresolved until compared
 on the same host. The follow-up reserves exactly one flight on the
-first singleton and runs both variants in reversed pairs using
-`bash scripts/ring-start.sh`. The control changes only initial vector
+first singleton. Its initial control changed only initial vector
 and deque capacity in a disposable source copy.
+
+### Delayed prefix with a queued suffix
+
+The native partial-submission test now also withholds the first
+completed write until the first reaper scan, leaving a second write
+unentered. It overwrites both bytes before recovery and checks that
+neither write replays. Both reaper creation and injected spawn failure
+must retire the first slot by its actual CQE, return the second slot
+unsubmitted and leave both drain indicators clear. If a prefix CQE
+never arrives while a data SQE remains queued, there is no safe drain
+submission on that ring. Storage must stay unavailable in this case.
+
+### Staging policy decision
+
+[The same-host check](https://github.com/mkusaka/ritsu/actions/runs/52002500511/job/160785809926)
+ran demand, eager, eager and demand in that order. The [raw samples](../perf/ring-pair.csv)
+retain round zero. The medians exclude that warmup in each block.
+A single read took 5,535 bytes at all capacities on demand, below the
+eager range of 5,615 to 50,495. The 32-read burst took 184,328 ns on
+demand versus 165,584.5 ns eager, with six versus two reallocations.
+Both block pairs favored eager staging. This small startup sample does
+not measure sustained throughput.
+
+Keep eager allocation for Driver::new and Driver::with_stall_timeout.
+Use Driver::with_staging(capacity, timeout, Staging::OnDemand) when
+a large admission bound and sparse use justify the growth cost.
+The same-binary comparison in `bash scripts/ring-start.sh` alternates
+policy order for 32 measured rounds after warmup. Neither policy
+changes the kernel depth, owner count or recovery protocol.

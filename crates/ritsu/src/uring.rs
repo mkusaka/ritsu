@@ -366,6 +366,17 @@ impl Recovery {
     }
 }
 
+/// Allocation policy for the owner's user-space staging buffers.
+/// Neither policy changes the ring depth or admission bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Staging {
+    /// Reserve both arrays at startup for predictable burst handling.
+    #[default]
+    Eager,
+    /// Allocate on first use and retain capacity between batches.
+    OnDemand,
+}
+
 /// One ring, with a bounded number of queued and running requests.
 pub struct Driver {
     handle: Handle,
@@ -377,21 +388,38 @@ impl Driver {
     /// Start a dedicated ring owner. Accepts 1 to 256 outstanding operations.
     /// Returns the OS setup error on a restricted or unsupported host.
     pub fn new(capacity: usize) -> io::Result<Self> {
-        Self::start(capacity, None)
+        Self::with_staging(capacity, None, Staging::Eager)
     }
 
     /// Fail the ring if a batch makes no completion progress for this interval.
     /// Requires Linux extended enter arguments. Does not cancel a syscall on
     /// demand, authorize early buffer reuse or guarantee bounded shutdown.
     pub fn with_stall_timeout(capacity: usize, timeout: std::time::Duration) -> io::Result<Self> {
-        let nanos = u64::try_from(timeout.as_nanos()).map_err(|_| io::ErrorKind::InvalidInput)?;
-        if nanos == 0 || nanos > i64::MAX as u64 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Self::start(capacity, Some(nanos))
+        Self::with_staging(capacity, Some(timeout), Staging::Eager)
     }
 
-    fn start(capacity: usize, stall_ns: Option<u64>) -> io::Result<Self> {
+    /// Select the allocation policy and optionally set a stall timeout.
+    /// A timeout has the same requirements as [Self::with_stall_timeout].
+    pub fn with_staging(
+        capacity: usize,
+        timeout: Option<std::time::Duration>,
+        staging: Staging,
+    ) -> io::Result<Self> {
+        let stall_ns = match timeout {
+            Some(duration) => {
+                let nanos =
+                    u64::try_from(duration.as_nanos()).map_err(|_| io::ErrorKind::InvalidInput)?;
+                if nanos == 0 || nanos > i64::MAX as u64 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                Some(nanos)
+            }
+            None => None,
+        };
+        let reserve = match staging {
+            Staging::Eager => capacity,
+            Staging::OnDemand => 0,
+        };
         if !(1..=256).contains(&capacity) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -410,7 +438,7 @@ impl Driver {
                 if started.try_send(()).is_err() {
                     return Ok(());
                 }
-                owner::drive(ring, rx, reporter, stall_ns)
+                owner::drive(ring, rx, reporter, stall_ns, reserve)
             })?;
         if ready.recv_blocking().is_err() {
             worker

@@ -515,10 +515,11 @@ pub(super) fn drive(
     inbox: Inbox<Request>,
     recovery: Recovery,
     stall_ns: Option<u64>,
+    reserve: usize,
 ) -> io::Result<()> {
-    let mut batch = Vec::new();
+    let mut batch = Vec::with_capacity(reserve);
     let mut epoch = 0u64;
-    let mut incoming = std::collections::VecDeque::new();
+    let mut incoming = std::collections::VecDeque::with_capacity(reserve);
     while inbox.recv_batch_blocking(&mut incoming).is_ok() {
         let mut entered = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -915,7 +916,13 @@ mod tests {
     #[test]
     fn native_loss_with_unentered_tail_never_replays_writes() -> io::Result<()> {
         use std::os::unix::fs::FileExt;
-        for submitted in 0..=2 {
+        for (submitted, delayed) in [
+            (0, None),
+            (1, None),
+            (2, None),
+            (1, Some(false)),
+            (1, Some(true)),
+        ] {
             let mut ring = match IoUring::new(8) {
                 Ok(ring) => ring,
                 Err(e)
@@ -952,12 +959,52 @@ mod tests {
             // The frozen SQ still has the second write for a partial enter.
             let monitor = Recovery::default();
             assert!(monitor.snapshot().is_none());
-            recover(ring, batch, submitted != 0, monitor.clone());
+            let owner = LocalExecutor::new();
+            if let Some(denied) = delayed {
+                // The second write is still queued. Hide the real first
+                // completion until after observer disconnection. A marker
+                // here would also execute the second write.
+                let cqe = ring.completion().next().unwrap();
+                assert_eq!((cqe.user_data(), cqe.result()), (0, 1));
+                *monitor.0.delayed_data.lock().unwrap() = Some((cqe.user_data(), cqe.result()));
+                file.write_all_at(&[7, 8], 0)?;
+                recover_with(ring, batch, true, monitor.clone(), |work| {
+                    if denied {
+                        Err(io::ErrorKind::WouldBlock.into())
+                    } else {
+                        spawn_reaper(work)
+                    }
+                });
+                owner
+                    .run_until(crate::io::timeout(
+                        std::time::Duration::from_secs(5),
+                        monitor.wait_for_retirement(),
+                    ))
+                    .unwrap()
+                    .unwrap();
+                let details = monitor.details().unwrap();
+                assert_eq!(
+                    details.owner,
+                    Some(if denied {
+                        RecoveryOwner::SpawnFailed(io::ErrorKind::WouldBlock)
+                    } else {
+                        RecoveryOwner::Reaper
+                    })
+                );
+                assert_eq!(
+                    (details.initially_live, details.quarantined, details.scans),
+                    (2, 1, 1)
+                );
+                assert!(!details.backup_queued);
+            } else {
+                recover(ring, batch, submitted != 0, monitor.clone());
+            }
             let status = monitor.snapshot().unwrap();
             assert_eq!(status.batch, 2);
             assert_eq!(status.consumed, submitted as usize);
             assert_eq!(status.unresolved, 0);
-            assert!(!status.deferred);
+            assert_eq!(status.deferred, delayed.is_some());
+            assert!(!status.drain_armed);
             assert_eq!(
                 status.retirement(),
                 Some(Retirement {
@@ -966,10 +1013,17 @@ mod tests {
                     retired_by_drain: 0
                 })
             );
-            let owner = LocalExecutor::new();
             let mut actual = [0u8; 2];
             file.read_exact_at(&mut actual, 0)?;
             for (id, (op, ptr)) in operations.into_iter().enumerate() {
+                if delayed.is_some() && id == 0 {
+                    assert_eq!(
+                        owner.run_until(op).err().unwrap().kind(),
+                        io::ErrorKind::BrokenPipe
+                    );
+                    assert_eq!(actual, [7, 8]);
+                    continue;
+                }
                 let out = owner.run_until(op)?;
                 assert_eq!(out.buffer.as_ptr(), ptr);
                 if id < submitted as usize {
@@ -977,7 +1031,7 @@ mod tests {
                     assert_eq!(actual[id], id as u8 + 1);
                 } else {
                     assert_eq!(out.result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-                    assert_eq!(actual[id], 0);
+                    assert_eq!(actual[id], if delayed.is_some() { 8 } else { 0 });
                 }
             }
             assert_eq!(handle.permits.available_permits(), 2);

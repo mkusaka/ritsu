@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "linux", feature = "uring"))]
-use ritsu::{uring::Driver, LocalExecutor};
+use ritsu::{
+    uring::{Driver, Staging},
+    LocalExecutor,
+};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -7,7 +10,15 @@ use std::{
 
 #[test]
 fn invalid_capacity_fails_before_setup() {
+    assert_eq!(Staging::default(), Staging::Eager);
     for limit in [0, 257] {
+        assert_eq!(
+            Driver::with_staging(limit, None, Staging::OnDemand)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             Driver::new(limit).err().unwrap().kind(),
             io::ErrorKind::InvalidInput
@@ -192,6 +203,13 @@ fn stall_timeout_validates_before_setup() {
         Duration::from_nanos(i64::MAX as u64 + 1),
     ] {
         assert_eq!(
+            Driver::with_staging(1, Some(limit), Staging::OnDemand)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
             Driver::with_stall_timeout(1, limit).err().unwrap().kind(),
             io::ErrorKind::InvalidInput
         );
@@ -200,33 +218,37 @@ fn stall_timeout_validates_before_setup() {
 
 #[test]
 fn timed_owner_completes_regular_batches() -> io::Result<()> {
-    let driver = match Driver::with_stall_timeout(2, std::time::Duration::from_secs(5)) {
-        Ok(d) => d,
-        Err(e)
-            if (matches!(e.raw_os_error(), Some(1 | 13 | 38))
-                || e.kind() == io::ErrorKind::Unsupported)
-                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+    for policy in [Staging::Eager, Staging::OnDemand] {
+        let driver = match Driver::with_staging(2, Some(std::time::Duration::from_secs(5)), policy)
         {
-            return Ok(())
+            Ok(d) => d,
+            Err(e)
+                if (matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                    || e.kind() == io::ErrorKind::Unsupported)
+                    && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(e),
+        };
+        let file = temporary_file("timed")?;
+        let ex = LocalExecutor::new();
+        for i in 0..16 {
+            let op = driver
+                .write_at(file.try_clone()?, vec![i; 8], 0)
+                .map_err(|e| e.error)?;
+            assert_eq!(ex.run_until(op)?.result?, 8);
+            let op = driver
+                .read_at(file.try_clone()?, vec![0; 8], 0)
+                .map_err(|e| e.error)?;
+            let done = ex.run_until(op)?;
+            assert_eq!(done.result?, 8);
+            assert_eq!(done.buffer, vec![i; 8]);
         }
-        Err(e) => return Err(e),
-    };
-    let file = temporary_file("timed")?;
-    let ex = LocalExecutor::new();
-    for i in 0..16 {
-        let op = driver
-            .write_at(file.try_clone()?, vec![i; 8], 0)
-            .map_err(|e| e.error)?;
-        assert_eq!(ex.run_until(op)?.result?, 8);
-        let op = driver
-            .read_at(file.try_clone()?, vec![0; 8], 0)
-            .map_err(|e| e.error)?;
-        let done = ex.run_until(op)?;
-        assert_eq!(done.result?, 8);
-        assert_eq!(done.buffer, vec![i; 8]);
+        assert!(driver.recovery().snapshot().is_none());
+        driver.shutdown()?;
     }
-    assert!(driver.recovery().snapshot().is_none());
-    driver.shutdown()
+    Ok(())
 }
 
 #[test]
