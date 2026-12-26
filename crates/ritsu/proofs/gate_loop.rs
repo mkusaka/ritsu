@@ -142,16 +142,20 @@ fn compare(gate:&Gate,Tracked(a):Tracked<&GhostPersistentPointsTo<u8,History>>,
 
 verus! {
 // The only contender before publication is cancellation. After Start,
-// the exclusive owner freezes the full SQ. Gate loss alone cannot
+// the exclusive owner freezes the SQ. Gate loss alone cannot
 // discharge the payload. The model returns its right on every miss.
 fn start_or_return<const N:usize>(gate:&Gate,owner:FlightRight<[u8;N]>,
-    v:[u8;N],epoch:u64,n:usize,i:usize,offset:u64,
+    v:[u8;N],epoch:u64,n:usize,i:usize,pending:usize,offset:u64,write:bool,image:[u8;N],changed:usize,
     armed:bool,events:Vec<(u64,i32)>)
     ->(out:(bool,Result<[u8;N],FlightRight<[u8;N]>>))
     requires gate.wf(),0<N<=i32::MAX,holds(owner,v),size_of::<[u8;N]>()==N,
-        epoch<u64::MAX/256,i<n<=256,offset<=i64::MAX,
-    ensures out.1.is_ok() <==> (!out.0 || terminal(events@,(epoch*256+i) as u64,0,armed)),
-        match out.1 {Ok(bytes)=>bytes==v,Err(r)=>r.data==owner.data && holds(r,v)},
+        epoch<u64::MAX/256,i<n<=256,offset<=i64::MAX,changed<=N,
+        forall|j:int| changed<=j<N ==> #[trigger] image[j]==v[j],
+    ensures out.1.is_ok() <==> (!out.0 || i>=consumed_prefix_spec(n,pending) || terminal(events@,(epoch*256+i) as u64,pending,armed)),
+        match out.1 {
+            Ok(bytes)=>bytes==(if !out.0 || i>=consumed_prefix_spec(n,pending) || write {v} else {image}),
+            Err(r)=>out.0 && r.data==owner.data && holds(r,if write {v} else {image}),
+        },
 {
     let (started,Tracked(start),_)=gate.apply(Action::Start);
     if !started {
@@ -160,8 +164,10 @@ fn start_or_return<const N:usize>(gate:&Gate,owner:FlightRight<[u8;N]>,
     let (cancelled,Tracked(cancel),_)=gate.apply(Action::Cancel);
     compare(gate,Tracked(&start),Tracked(&cancel));
     assert(!cancelled);
-    let (_,Tracked(lost),_)=gate.apply(Action::Lose);
-    compare(gate,Tracked(&start),Tracked(&lost));
-    (true,submit_region(owner,Ghost(v),epoch,n,i,offset,true,armed,events,v,0))
+    let stage=submit_region(owner,Ghost(v),epoch,n,i,pending,offset,write,armed,events,image,changed);
+    let action=if stage.is_ok() {Action::Finish} else {Action::Lose};
+    let (_,Tracked(end),_)=gate.apply(action);
+    compare(gate,Tracked(&start),Tracked(&end));
+    (true,stage)
 }
 }

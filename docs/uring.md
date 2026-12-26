@@ -266,8 +266,8 @@ intrinsic, and mapping the kernel ABI, remain trust assumptions.
 
 ### Interrupted drain submission
 
-Once the frozen SQ has no unconsumed data, the owner can queue exactly
-one drain NOP. A failed enter can leave that marker pending or consume it
+Once the frozen SQ has no unconsumed data, the owner can queue
+an initial drain NOP and at most one backup after consumption. A failed enter can leave that marker pending or consume it
 without a successful return. Recheck the SQ after each attempt. Retry
 only a sole queued marker on the next reaper pass. An inconsistent depth
 disables the drain. An empty SQ permits recognizing the eventual matching
@@ -275,7 +275,7 @@ marker CQE. It cannot independently authorize reclamation.
 
 The strict missing-CQE fixture injects interruption both before entering
 and after real submission. It checks that the original write is never
-replayed and the allocation stays unavailable until the successful
+replayed and the allocation stays unavailable until the backup
 marker CQE. Repeated permanent failures can still retain the owner.
 
 ### Observing a failed batch
@@ -377,7 +377,7 @@ at both endpoints. This revision predates the spawn-denial fixture.
 Both file backends use the same offset and signed completion bounds.
 The ring [submission plan](../crates/ritsu/proofs/submission.rs) checks
 the actual base pointer, initialized extent, direction, token and offset
-before the unsafe push. The executable witness uses a fully consumed
+before the unsafe push. The executable witness uses a frozen
 batch and a typed array allocation. It checks provenance and size against
 the deallocation permission, allows a read to replace a prefix, and either
 frees storage after a matching terminal witness or retains it with the
@@ -406,7 +406,7 @@ Every failed strong CAS must advance the phase, so retries have finite
 rank. Any two records for a gate exclude a successful start alongside
 a successful cancellation, or normal finish alongside owner loss.
 
-The write witness assumes a sole submitting owner and a fully consumed
+The read and write witness assumes a sole submitting owner and a frozen
 SQ on the successful path. It carries the initialized allocation into
 submission and terminal recovery. A failed start for this owner's fresh
 request returns the unsubmitted allocation. The observer can only cancel.
@@ -434,3 +434,22 @@ anchored to the initial acquire load, each miss advances the observed
 timestamp. At most two misses are possible. This assumes the returned
 failure value is the value actually read, with unchanged history at
 each observed timestamp. It does not bound syscall or scheduling time.
+
+### Composed ownership boundary
+
+The [fresh request witness](../crates/ritsu/proofs/reaper.rs) starts from
+typed allocation and a fresh SC gate. The admission result determines
+whether a submission is prepared. A frozen SQ head separates the untouched
+suffix from the submitted prefix. A read can replace only the allowed
+prefix of its allocation. A data CQE can release the right before transfer.
+Otherwise it goes through the capacity-one reaper channel or returns to
+the local owner. A second CQ history allows a successful marker only for
+a fully consumed batch and observed marker consumption. The failure result
+retains initialized storage with its deallocation permission. The negative
+control drops the consumption check and must fail the composed contract.
+
+The witness tracks one slot through a batch of up to 256 entries. The
+kernel history, phase of owner loss, adapter between typed storage and
+a real buffer, raw descriptor validity, and identity of the reply remain
+assumptions. Its success result denotes storage reclamation, independent
+of the user-visible I/O result.

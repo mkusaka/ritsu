@@ -127,3 +127,23 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/reaper.rs" >"$tmp/log" 
     exit 1
 fi
 echo 'Rejected losing a disconnected reaper closure'
+
+cp crates/ritsu/src/reaper_steps.rs "$tmp/src/"
+sed 's/drain_history(work,n,pending,token,armed,after)/drain_history(work,n,pending,token,true,after)/' \
+    crates/ritsu/proofs/reaper.rs >"$tmp/proofs/reaper.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/reaper.rs" --verify-root --verify-function failed_transfer >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1.is_ok() <==> (!out.0' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a reaper that trusts an unconsumed drain'
+
+sed 's/\*scans-=1;/\*scans=0;/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root --verify-function replacement_due >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==($a && *old($c)==1)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected skipping the drain retry countdown'
