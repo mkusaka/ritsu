@@ -21,8 +21,12 @@ request that another component has parsed. It returns the response headers or a
 
 - the method, `Host`, `Upgrade`, `Connection`, version 13 and the key
 - that the request has no body
-- the origin. By default it must equal the `Host` header or be absent. Use
-  `OriginPolicy::Custom` for other rules
+- the origin. By default its host and port must equal the `Host` header, or it
+  must be absent. `SameOrigin(Scheme::Https)` also requires the scheme.
+  `OriginPolicy::Custom` allows other rules
+- the `Host` header against `hosts`, if set. Set it to the names of the server to
+  stop DNS rebinding, where a hostile name resolves to your address and the
+  origin check alone passes. This matters most on loopback and private networks
 - subprotocols, chosen in the order of the server
 
 `ClientRequest` builds the request with a fresh random key. The response goes

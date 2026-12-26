@@ -88,14 +88,69 @@ fn contains<'a>(values: impl Iterator<Item = &'a [u8]>, token: &str) -> bool {
 
 type OriginHook = dyn Fn(Option<&str>, &UpgradeRequest<'_>) -> bool + Send + Sync;
 
+/// The scheme of the pages that a server belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    /// Pages loaded without TLS, for `ws` connections.
+    Http,
+    /// Pages loaded over TLS, for `wss` connections.
+    Https,
+}
+
+impl Scheme {
+    /// Split an origin into its scheme and authority.
+    fn split(origin: &str) -> Option<(Self, &str)> {
+        let (scheme, authority) = origin.split_once("://")?;
+        if scheme.eq_ignore_ascii_case("http") {
+            Some((Self::Http, authority))
+        } else if scheme.eq_ignore_ascii_case("https") {
+            Some((Self::Https, authority))
+        } else {
+            None
+        }
+    }
+    fn port(self) -> &'static str {
+        match self {
+            Self::Http => "80",
+            Self::Https => "443",
+        }
+    }
+}
+
+/// Split off a port. An IPv6 address keeps its brackets.
+fn split_port(authority: &str) -> (&str, Option<&str>) {
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, Some(port)),
+        _ => (authority, None),
+    }
+}
+
+/// Whether both name the same host and port under this scheme.
+fn same_authority(scheme: Scheme, a: &str, b: &str) -> bool {
+    let ((a, a_port), (b, b_port)) = (split_port(a), split_port(b));
+    let default = scheme.port();
+    a.eq_ignore_ascii_case(b) && a_port.unwrap_or(default) == b_port.unwrap_or(default)
+}
+
 /// Which web pages may connect. Browsers send cookies along with a WebSocket
 /// request from any site, so a server that relies on cookies must check this.
 #[derive(Default)]
 pub enum OriginPolicy {
-    /// Accept requests without an origin, and origins whose host and port equal
-    /// the `Host` header. A proxy that rewrites `Host` breaks this comparison.
+    /// Accept requests without an origin, and `http` or `https` origins whose
+    /// host and port equal the `Host` header. A proxy that rewrites `Host` breaks
+    /// this comparison.
+    ///
+    /// This alone does not stop DNS rebinding, where the name of a hostile page
+    /// resolves to this server and both headers agree. Set
+    /// [`ServerOptions::hosts`] as well, above all for servers on loopback or a
+    /// private network. It also accepts a page loaded over plain HTTP. Use
+    /// [`Self::SameOrigin`] to refuse those.
     #[default]
     SameHost,
+    /// Like [`Self::SameHost`], but the origin must have this scheme. Use
+    /// [`Scheme::Https`] if clients reach the server over TLS, also when a proxy
+    /// terminates it.
+    SameOrigin(Scheme),
     /// Accept every origin.
     Any,
     /// Decide with a function of the origin and the request.
@@ -107,10 +162,14 @@ impl OriginPolicy {
         match self {
             Self::Any => true,
             Self::Custom(check) => check(origin, request),
-            Self::SameHost => origin.is_none_or(|origin| {
-                origin
-                    .split_once("://")
-                    .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host))
+            Self::SameHost | Self::SameOrigin(_) => origin.is_none_or(|origin| {
+                Scheme::split(origin).is_some_and(|(scheme, authority)| {
+                    let expected = match self {
+                        Self::SameOrigin(expected) => scheme == *expected,
+                        _ => true,
+                    };
+                    expected && same_authority(scheme, authority, host)
+                })
             }),
         }
     }
@@ -120,6 +179,8 @@ impl fmt::Debug for OriginPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::SameHost => "SameHost",
+            Self::SameOrigin(Scheme::Http) => "SameOrigin(Http)",
+            Self::SameOrigin(Scheme::Https) => "SameOrigin(Https)",
             Self::Any => "Any",
             Self::Custom(_) => "Custom(..)",
         })
@@ -131,6 +192,11 @@ impl fmt::Debug for OriginPolicy {
 pub struct ServerOptions {
     /// Which origins may connect. [`OriginPolicy::SameHost`] by default.
     pub origin: OriginPolicy,
+    /// Names under which clients reach this server, such as `chat.example` or
+    /// `localhost`. Requests for others are refused, which stops DNS rebinding.
+    /// An entry without a port matches every port. Empty, the default, accepts
+    /// every name.
+    pub hosts: Vec<String>,
     /// Supported subprotocols, most preferred first. Each must be a token.
     pub protocols: Vec<String>,
 }
@@ -189,6 +255,8 @@ pub enum Rejection {
     Body,
     /// The version is not 13.
     Version,
+    /// The `Host` header is not in [`ServerOptions::hosts`].
+    UnknownHost,
     /// The [`OriginPolicy`] refused the origin.
     Origin,
 }
@@ -198,7 +266,7 @@ impl Rejection {
     pub fn status(self) -> u16 {
         match self {
             Self::Method => 405,
-            Self::Origin => 403,
+            Self::Origin | Self::UnknownHost => 403,
             Self::Version => 426,
             Self::Target | Self::Header(_) | Self::Body => 400,
         }
@@ -240,6 +308,7 @@ impl fmt::Display for Rejection {
             Self::Header(name) => write!(f, "missing or invalid {name} header"),
             Self::Body => f.write_str("upgrade request with a body"),
             Self::Version => f.write_str("unsupported WebSocket version"),
+            Self::UnknownHost => f.write_str("request for an unknown host"),
             Self::Origin => f.write_str("origin refused"),
         }
     }
@@ -259,6 +328,14 @@ impl ServerOptions {
             .single("Host")?
             .filter(|host| is_host(host))
             .ok_or(Rejection::Header("Host"))?;
+        let known = |name: &String| {
+            let bare = split_port(name).1.is_none();
+            let host = if bare { split_port(host).0 } else { host };
+            name.eq_ignore_ascii_case(host)
+        };
+        if !self.hosts.is_empty() && !self.hosts.iter().any(known) {
+            return Err(Rejection::UnknownHost);
+        }
         if !contains(request.header("Upgrade"), "websocket") {
             return Err(Rejection::Header("Upgrade"));
         }

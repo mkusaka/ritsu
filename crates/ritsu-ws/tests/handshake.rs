@@ -1,6 +1,6 @@
 use ritsu_ws::handshake::{
     accept_key, ClientHandshake, ClientRequest, HandshakeError, HeadError, OriginPolicy, Rejection,
-    RequestHead, RequestReader, ServerOptions, UpgradeRequest,
+    RequestHead, RequestReader, Scheme, ServerOptions, UpgradeRequest,
 };
 
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
@@ -160,6 +160,74 @@ fn origin_policies() {
     };
     assert!(run(custom(), Some("https://app.example")));
     assert!(!run(custom(), None));
+}
+
+#[test]
+fn schemes_and_default_ports() {
+    use Scheme::{Http, Https};
+    let run = |policy, host, origin| {
+        let mut headers = with("Host", Some(host));
+        headers.push(("Origin", origin));
+        let options = ServerOptions {
+            origin: policy,
+            ..Default::default()
+        };
+        respond(&options, "GET", &headers).is_ok()
+    };
+    for (host, origin, http, https) in [
+        ("a.example", "https://a.example", false, true),
+        ("a.example", "http://a.example", true, false),
+        ("a.example:443", "https://a.example", false, true),
+        ("a.example", "http://A.example:80", true, false),
+        ("a.example:80", "https://a.example", false, false),
+        ("a.example", "http://a.example:8080", false, false),
+        ("[::1]:9001", "http://[::1]:9001", true, false),
+        ("[::1]", "https://[::1]", false, true),
+        ("[::1]", "https://[::2]", false, false),
+        ("a.example", "ftp://a.example", false, false),
+        ("a.example", "a.example", false, false),
+    ] {
+        assert_eq!(run(OriginPolicy::SameOrigin(Http), host, origin), http);
+        assert_eq!(run(OriginPolicy::SameOrigin(Https), host, origin), https);
+        let either = http || https;
+        assert_eq!(
+            run(OriginPolicy::SameHost, host, origin),
+            either,
+            "{origin}"
+        );
+    }
+}
+
+#[test]
+fn known_hosts_stop_dns_rebinding() {
+    let run = |hosts: &[&str], host, origin: Option<&'static str>| {
+        let mut headers = with("Host", Some(host));
+        headers.extend(origin.map(|origin| ("Origin", origin)));
+        let options = ServerOptions {
+            hosts: hosts.iter().map(|host| host.to_string()).collect(),
+            ..Default::default()
+        };
+        respond(&options, "GET", &headers).map(|_| ())
+    };
+    let rebound = Some("http://evil.example:9001");
+    // Both headers agree, so the origin policy alone accepts the request.
+    assert_eq!(run(&[], "evil.example:9001", rebound), Ok(()));
+    let local = ["localhost", "127.0.0.1", "[::1]"];
+    let refused = Err(Rejection::UnknownHost);
+    assert_eq!(run(&local, "evil.example:9001", rebound), refused);
+    assert_eq!(run(&local, "evil.example", None), refused);
+    for host in [
+        "LOCALHOST:9001",
+        "localhost",
+        "127.0.0.1:1",
+        "[::1]:9001",
+        "[::1]",
+    ] {
+        assert_eq!(run(&local, host, None), Ok(()), "{host}");
+    }
+    assert_eq!(run(&["a.example:8443"], "a.example:8443", None), Ok(()));
+    assert_eq!(run(&["a.example:8443"], "a.example", None), refused);
+    assert_eq!(Rejection::UnknownHost.status(), 403);
 }
 
 #[test]
