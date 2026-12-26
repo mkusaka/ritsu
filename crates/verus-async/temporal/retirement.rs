@@ -259,3 +259,73 @@ proof fn delivery_progress(model:TempPred<Delivery>,slots:nat,ahead:nat)
     assert(model.entails(p(slots+ahead+4).leads_to(p(0))));
 }
 }
+
+verus! {
+// A drain first observes owner exit. Reaper registration happens later
+// and can find an arbitrarily large, but finite, callback prefix.
+enum Shutdown {Owner(Delivery),Retiring(Delivery)}
+
+spec fn drain_turn()->ActionPred<Shutdown> {
+    |s:Shutdown,t:Shutdown| match (s,t) {
+        (Shutdown::Owner(Delivery::Ready),Shutdown::Retiring(_))=>true,
+        (Shutdown::Owner(a),Shutdown::Owner(b))=>a!=Delivery::Ready && delivery_turn()(a,b),
+        (Shutdown::Retiring(a),Shutdown::Retiring(b))=>delivery_turn()(a,b),
+        _=>false,
+    }
+}
+spec fn drain_next()->ActionPred<Shutdown> {
+    |s:Shutdown,t:Shutdown| drain_turn()(s,t) || match (s,t) {
+        (Shutdown::Retiring(_),Shutdown::Owner(_))=>cfg!(reopen_exit_control),
+        (Shutdown::Owner(a),Shutdown::Owner(b))
+        | (Shutdown::Retiring(a),Shutdown::Retiring(b))=>delivery_next()(a,b),
+        _=>false,
+    }
+}
+spec fn phase_bound(second:bool,n:nat)->StatePred<Shutdown> {
+    |s:Shutdown| match s {
+        Shutdown::Owner(a)=> !second && delivery_rank(a)+1<=n,
+        Shutdown::Retiring(b)=> !second || delivery_rank(b)<=n,
+    }
+}
+proof fn drain_phase(model:TempPred<Shutdown>,second:bool)
+    requires model.entails(always(lift_action(drain_next()))),
+        model.entails(weak_fairness(drain_turn())),
+    ensures forall|n:nat| model.entails(#[trigger] lift_state(phase_bound(second,n))
+        .leads_to(lift_state(phase_bound(second,0)))),
+{
+    let p=|n:nat|lift_state(phase_bound(second,n));
+    assert forall|n:nat| #![trigger p(n)] n>0 implies model.entails(p(n).leads_to(p((n-1) as nat))) by {
+        assert forall|s:Shutdown| #[trigger] phase_bound(second,n)(s) implies enabled(drain_turn())(s) by {
+            match s {
+                Shutdown::Owner(Delivery::Ready)=>assert(drain_turn()(s,Shutdown::Retiring(Delivery::Ready))),
+                Shutdown::Owner(a)=>assert(drain_turn()(s,Shutdown::Owner(advance_delivery(a)))),
+                Shutdown::Retiring(b)=>assert(drain_turn()(s,Shutdown::Retiring(advance_delivery(b)))),
+            }
+        }
+        wf1(model,drain_next(),drain_turn(),phase_bound(second,n),phase_bound(second,(n-1) as nat));
+    }
+    leads_to_rank_step_one(model,p);
+    assert forall|n:nat| #[trigger] model.entails(lift_state(phase_bound(second,n)).leads_to(lift_state(phase_bound(second,0)))) by {assert(model.entails(p(n).leads_to(p(0))));}
+}
+
+proof fn drain_progress(model:TempPred<Shutdown>,owner_rank:nat)
+    requires model.entails(always(lift_action(drain_next()))),
+        model.entails(weak_fairness(drain_turn())),
+    ensures model.entails(lift_state(phase_bound(false,owner_rank)).leads_to(lift_state(phase_bound(true,0)))),
+        forall|s:Shutdown| #[trigger] phase_bound(true,0)(s)==(s==Shutdown::Retiring(Delivery::Ready)),
+{
+    drain_phase(model,false);
+    drain_phase(model,true);
+    let entered=lift_state(phase_bound(false,0));
+    let by_rank=|n:nat|lift_state(phase_bound(true,n));
+    let done=by_rank(0);
+    leads_to_exists_intro(model,by_rank,done);
+    assert forall|e:Execution<Shutdown>| #[trigger] entered.satisfied_by(e)
+        implies tla_exists(by_rank).satisfied_by(e) by {
+        if let Shutdown::Retiring(b)=e.head() {assert(by_rank(delivery_rank(b)).satisfied_by(e));}
+    }
+    entails_implies_leads_to(model,entered,tla_exists(by_rank));
+    leads_to_trans(model,entered,tla_exists(by_rank),done);
+    leads_to_trans(model,lift_state(phase_bound(false,owner_rank)),entered,done);
+}
+}

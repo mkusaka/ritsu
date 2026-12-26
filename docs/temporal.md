@@ -294,3 +294,23 @@ is eventually serviced for remaining frozen work. A permanently missing
 completion with a queued data suffix can violate the second assumption.
 Repeated empty scans alone cannot prove release. Publishing zero and
 waking the observer still require the separate delivery argument.
+
+### Two successive drain waits
+
+[The shutdown projection](../crates/verus-async/temporal/retirement.rs)
+first follows owner delivery through exit, callback dispatch and
+observation. It can then enter any finite retirement rank. The second
+wait may see more predecessors than the first. Existential introduction
+at the phase boundary avoids assuming a common queue bound. Reopening
+owner service after handoff violates the descent proof.
+
+This applies to a continuously awaited drain. It assumes the owner
+returns or unwinds, all outstanding payloads obtain terminal evidence
+and notifications and polls receive weakly fair service. An expired
+caller is outside that premise. It can return while work remains.
+The proof does not imply a numerical bound on syscall time.
+
+The [strict Linux check on 6c429aff](https://github.com/mkusaka/ritsu/actions/runs/52003950677/job/160790463470)
+passed all 86 selected tests. These include a real asynchronous owner
+drain through a retained producer handle, repeated common-driver drain,
+and delayed prefix delivery with an unentered second write.

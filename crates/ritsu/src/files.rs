@@ -633,6 +633,42 @@ mod tests {
     use super::checked_buffer;
 
     #[test]
+    fn expired_drain_removes_only_its_listener() {
+        use super::*;
+        use std::task::Waker;
+        let (tx, rx) = crate::channel::bounded(1);
+        let group = Arc::new(BlockingGroup {
+            remaining: crate::sync::CountdownLatch::new(1),
+            failed: std::sync::atomic::AtomicBool::new(false),
+        });
+        let worker = FileWorker(group.clone());
+        let driver = Driver {
+            handle: Handle(Route::Queue(tx, Arc::new(Semaphore::new(1)))),
+            owner: Owner::Blocking(Vec::new(), group.clone()),
+        };
+        let ex = crate::LocalExecutor::new();
+        let mut surviving = std::pin::pin!(driver.drain());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(surviving.as_mut().poll(&mut cx).is_pending());
+        assert!(rx.is_closed());
+        assert!(ex
+            .run_until(crate::io::timeout(
+                std::time::Duration::ZERO,
+                driver.drain()
+            ))
+            .is_err());
+        assert_eq!(group.remaining.remaining(), 1);
+        assert!(surviving.as_mut().poll(&mut cx).is_pending());
+        drop(rx);
+        drop(worker);
+        assert!(matches!(
+            surviving.as_mut().poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        ex.run_until(driver.drain()).unwrap();
+    }
+
+    #[test]
     fn failed_worker_sets_error_before_last_drain_wake() {
         use super::*;
         use std::sync::atomic::{AtomicBool, Ordering};
