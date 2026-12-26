@@ -19,6 +19,7 @@ case "${1:-all}" in
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     cargo +stable nextest run --locked -p ritsu --features compact --test compact
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin burst
     ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings

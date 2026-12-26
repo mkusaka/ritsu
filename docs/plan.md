@@ -10,6 +10,19 @@ locked queue and safe storage first. A queue or allocation optimization must
 preserve the same observable contract. Do not make the proof depend on either
 optimization shipping.
 
+## Implementation milestones
+
+M1–M5 track this implementation pass across the seven long-term phases.
+None of these milestones establishes production readiness.
+
+| Milestone | Implemented and tested | Remaining acceptance work |
+| --- | --- | --- |
+| M1 | [One-shot through join](e2e.md), [phase counts](compact.md) | Refine concrete queue service and last-reference cleanup |
+| M2 | [Waiters and permits](primitives.md), [bounded CAS FIFO](queue.md) | Verify waiter storage and weak-memory publication in the scheduler |
+| M3 | [Bounded mailbox](mailbox.md), composed witness, optional compact storage and [owned files](files.md) | Prove payload indexing, pinning and driver teardown |
+| M4 | [Transfer and group cleanup](worker-cleanup.md), [ticket executor](ticket-executor.md) | Connect worker locks to the model and establish conditional service |
+| M5 | [File workload](soak.md), strict ring CI, allocation and failure controls | Run multi-hour native workloads and measure tail latency before promotion |
+
 ## Baseline and destination
 
 Ritsu aims to provide independently usable async components built on Rust
@@ -206,8 +219,8 @@ after a partial side effect. Add metrics and tracing before soak tests.
   for all configurations. Preserve the strict native suite during replacement.
 - Replace event-listener, async-lock, async-channel and async-io incrementally
   after contract, differential, cancellation and performance checks. Track
-  concurrent-queue transitively. Keep async-task, smol and Tokio as comparison
-  engines. Audit the graph before treating a reference as a production dependency.
+  concurrent-queue transitively. Keep smol and Tokio as comparison engines. The compact feature
+  opts into async-task as a trusted storage experiment. Audit the graph before treating a reference as a production dependency.
 - Integrations for Hyper, rustls, futures-io, Tokio I/O traits and Tower may
   depend on core. Core cannot import integrations. Delay physical splits until
   APIs stabilize. Maintain a trusted computing base (TCB) ledger per feature,

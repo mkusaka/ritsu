@@ -35,3 +35,27 @@ startup. The optional dependency's allocation, pinning, reference counts,
 raw waker and destruction are trusted. The adapter has no Verus refinement.
 Keep this opt-in until adversarial retention and throughput are measured
 and the storage contract is verified. Disable the feature to roll back.
+
+## Burst and retention checks
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin burst`.
+The [raw burst samples](../perf/burst.csv) use the same machine and compiler
+as above. Each fresh executor accepts 128 handles before the first tick.
+The harness vector is preallocated outside the region. Live bytes are
+sampled after construction, submission, polling, joining and shutdown.
+Timing starts before construction and ends after the first tick. Discard
+sample zero for timing, then take the median and range of eleven samples.
+
+| Case | Spawn allocations | Total allocations | Reallocations | Sampled peak bytes | First tick done, ns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference | 386 | 390 | 20 | 21,624 | 8,402 (8,072–11,026) |
+| Compact reserved | 128 | 133 | 0 | 22,680 | 14,382 (14,161–15,052) |
+| Compact unreserved | 130 | 133 | 15 | 22,680 | 15,213 (14,602–15,704) |
+
+Reserved compact saves allocation calls but takes longer to reach the
+first poll and has a higher sampled peak here. This is a fixed-order
+instrumented microbenchmark on a shared host. Keep the default unchanged.
+CI checks counts only. The compact integration suite additionally exercises
+a pinned local future across registry growth, an 8 KiB output, and last
+waker release from another thread after shutdown. This is test evidence
+for address stability and cleanup, not an allocation bound for that case.

@@ -167,3 +167,17 @@ workers given terminal releases. [Soak](soak.md) ran for 150 seconds on the
 blocking backend with 1,023,528 accepted operations, 682,352 jobs and eight
 descriptors before and after. RSS rose from 1,504 to 1,968 KiB. Add a strict
 ring smoke workload to Linux CI. Longer runs remain open.
+
+## 2026-12-26 — Integrated validation and promotion decision
+
+[Seven Linux jobs](https://github.com/mkusaka/ritsu/actions/runs/51955892601)
+passed at f804cbe, including 13 strict ring tests and 33,960 native file
+operations. The subsequent [burst check](compact.md) confirms 128 reserved
+spawn allocations for 128 tasks but a slower first tick than the reference.
+The compact adapter and ticket executor remain opt-in and separate.
+
+Local checks including the burst and pinned-growth test passed with
+`bash scripts/check.sh extended` (IRC11_VERUS set), `bash scripts/check.sh fast`,
+stable all-feature nextest and warning-denied rustdoc. Stable default and Ohm
+each ran 90 tests, all features ran 102, and the two Loom suites ran 12 each.
+Local Linux cannot run the strict native suite. See [remaining work](follow-ups.md).

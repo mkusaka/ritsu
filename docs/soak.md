@@ -37,4 +37,14 @@ A second run with RSS sampling completed in 150,002 ms on the blocking backend. 
 | Open descriptors | 8 | 8 | 8 |
 | Resident memory (KiB) | 1,504 | 1,984 | 1,968 |
 
-The last between-batch RSS reading was 1,968 KiB. These are short, paced runs on cached regular files. Native ring execution and multi-hour behavior remain unmeasured here.
+The last between-batch RSS reading was 1,968 KiB. These are short, paced runs on cached regular files. Multi-hour behavior remains unmeasured.
+
+## Strict Linux CI
+
+[Job 160638112802](https://github.com/mkusaka/ritsu/actions/runs/51955892601/job/160638112802)
+ran the native backend for 5,003 ms at f804cbe after 13 strict tests.
+It completed 1,415 rounds, 22,640 jobs and 33,960 accepted operations,
+including 10,216 queued file cancellations and 11,320 aborted jobs.
+Descriptors returned from ten to ten, with a sampled peak of fourteen.
+RSS changed from 3,704 to 4,220 KiB. This debug smoke run confirms
+native execution. It cannot be compared to local release throughput.

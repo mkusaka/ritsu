@@ -15,3 +15,17 @@
 - Test targeted notifications on multiple bitmap words under skew, including starvation of high indices. Require a park protocol and ordering proof before experimenting with a lock-free ready queue. Keep started tasks on their owner.
 - Extend CI to other operating systems. Cache pinned tools and isolate the optional iRC11 build. The explicit Actions checkout ref can move between dispatch and checkout.
 - Review public error types, cooperative budgets, timer overflow behavior and documentation before publication. The crates remain unpublished.
+
+## After M5
+
+- Keep compact opt-in. Profile the slower first tick and higher sampled
+  peak before evaluating promotion. Quantify retained waker storage, large
+  future boxing and cancellation under mixed output sizes.
+- Prove that the ticket gate and queue jointly preserve one outstanding
+  ticket per occupied slot. Test delayed publication across park and reuse.
+  The mailbox still locks values and broadcasts to all waiting senders.
+- Relate two-worker cleanup to actual group drop and terminal releases.
+  Prove the native wait queue implementation and the mapping from byte
+  tickets to payloads. Keep synchronization and destructor assumptions visible.
+- Repeat the paced workload for hours on native Linux. Track allocator
+  retention after the observed RSS increase and exercise driver loss.

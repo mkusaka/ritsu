@@ -101,3 +101,42 @@ fn remote_wake_racing_shutdown_preserves_owner_drop() {
         join.join().unwrap();
     }
 }
+
+#[test]
+fn pinned_local_future_survives_registry_growth_and_remote_last_waker() {
+    use std::{marker::PhantomPinned, pin::Pin, task::Context};
+    struct Local {
+        first: Cell<Option<*const Local>>,
+        saved: Rc<Cell<Option<std::task::Waker>>>,
+        _pinned: PhantomPinned,
+    }
+    impl std::future::Future for Local {
+        type Output = [u8; 8192];
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let here = std::ptr::from_ref(self.as_ref().get_ref());
+            if let Some(old) = self.first.replace(Some(here)) {
+                assert_eq!(old, here);
+                Poll::Ready([17; 8192])
+            } else {
+                self.saved.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        }
+    }
+    let saved = Rc::new(Cell::new(None));
+    let ex = Executor::with_capacity(1);
+    let task = ex.spawn_local(Local {
+        first: Cell::new(None),
+        saved: saved.clone(),
+        _pinned: PhantomPinned,
+    });
+    assert!(ex.tick());
+    for _ in 0..128 {
+        ex.spawn_local(async {}).detach();
+    }
+    let last = saved.take().unwrap();
+    last.wake_by_ref();
+    assert_eq!(ex.run_until(task).unwrap(), [17; 8192]);
+    drop(ex);
+    std::thread::spawn(move || last.wake()).join().unwrap();
+}
