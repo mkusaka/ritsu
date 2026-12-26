@@ -8,7 +8,8 @@ for immediate use in Ritsu workers. No normal library dependency was added.
 | Component | Implementation and contract | Evidence and open work |
 | --- | --- | --- |
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | Shared offset translation, payload placement and destructive removal verified. Compare wrapped histories to the standard deque. Full sequence refinement remains open. |
-| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | Real inbox locking serializes access. Stealing from the middle costs linear time. The queue and reservation must transfer under paired locks. Neither locking nor scheduling fairness follows from the ring proof. |
+| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | Stealing from the middle costs linear time. The specialized worker implementation below avoids this scan. The queue and reservation must transfer under paired locks. Neither locking nor scheduling fairness follows from the ring proof. |
+| AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | The shared successor decision and its projection onto the movable subsequence are verified. The full link invariant and paired locking are still trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | Shared advance and comparison bodies verified. Tests cover foreign keys, stale removal and max generation. The free-list invariant and memory allocation remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Standard Arc protects allocation lifetime. This is not a drop-in replacement for Arc. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
@@ -68,6 +69,7 @@ cargo +ohm nextest run --locked -p verus-memory
 bash scripts/memory.sh
 cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
 cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin queue
+cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin storage
 ```
 
 The storage harness verified nine items and the queue harness seventeen
@@ -94,4 +96,31 @@ rounds in milliseconds. No CPU isolation.
 
 Keep the box transport opt-in. It did not beat the baseline median in
 these matched tests. The result is not a comparison of full executors.
-Per-component slab, arena and deque benchmarks remain separate work.
+## Storage and admission comparisons
+
+[Raw results](../perf/storage.csv) use the same host. Alternate test order,
+discard the first pair and report medians and ranges for eleven pairs,
+in microseconds. Each trial performs 512 batches of 64 operations per
+container in one thread. The lease comparison does 32,768 clone/drop
+cycles. The table uses standard library operations as controls. They
+do not give identical generation and retirement guarantees.
+
+| Operation | Ritsu | Standard control |
+| --- | ---: | ---: |
+| Ring enqueue and drain vs VecDeque | 82 (82–109) | 80 (80–83) |
+| Newest eligible steals and owner drain vs VecDeque | 180 (180–197) | 207 (205–244) |
+| Arena insert/remove vs HashMap | 378 (348–543) | 693 (663–2,403) |
+| Slab insert/acquire/retire vs Mutex<HashMap> with Arc | 1,737 (1,722–2,521) | 1,659 (1,649–1,799) |
+| Lease clone/drop vs Arc | 451 (433–472) | 136 (118–221) |
+
+The [original predicate-based scan](../perf/storage-before.csv) measured
+506 microseconds vs 227 for VecDeque at one movable job in four. The
+worker now uses AdmissionDeque. Push records the movable flag at admission.
+Each transfer reuses the same index storage and removes a link without
+shifting payloads. A backward link at the bottom of the chain can refer
+to a reused index. [after_removal](../crates/verus-memory/proofs/admission.rs)
+ignores that link when the movable count reaches zero. There are no
+sequence numbers to wrap. Extra link fields increase bytes per entry.
+These figures exclude the worker mutex, executor dispatch and wake costs.
+The slab stays opt-in given the extra logical counts and arena ownership
+in the lease clone path.

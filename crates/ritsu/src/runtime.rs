@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
-use verus_memory::StealDeque;
+use verus_memory::AdmissionDeque;
 
 trait Job: Future<Output = ()> + Send {
     fn reservation(&mut self) -> &mut Reservation;
@@ -22,7 +22,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Inbox {
-    queue: StealDeque<Entry>,
+    queue: AdmissionDeque<Entry>,
     movable: usize,
     waiter: Option<Waker>,
     live: usize,
@@ -301,18 +301,21 @@ impl Spawner {
             let (abort, cancel) = oneshot::channel();
             let (result, join) = oneshot::channel();
             inbox.live += 1;
-            inbox.queue.push_back(Entry {
+            inbox.queue.push_back(
+                Entry {
+                    movable,
+                    job: Box::new(Submitted {
+                        payload: Some(future),
+                        cancel,
+                        reservation: Some(Reservation(
+                            Arc::downgrade(shard),
+                            self.directory.is_some().then_some(self.capacity),
+                        )),
+                        result: Some(result),
+                    }),
+                },
                 movable,
-                job: Box::new(Submitted {
-                    payload: Some(future),
-                    cancel,
-                    reservation: Some(Reservation(
-                        Arc::downgrade(shard),
-                        self.directory.is_some().then_some(self.capacity),
-                    )),
-                    result: Some(result),
-                }),
-            });
+            );
             if let Some(dir) = &self.directory {
                 if movable {
                     inbox.movable += 1;
@@ -393,7 +396,7 @@ impl Spawner {
                 break;
             }
             if !src.closed && src.movable > 0 {
-                if let Some(mut entry) = src.queue.steal_matching(|entry| entry.movable) {
+                if let Some(mut entry) = src.queue.steal() {
                     entry.job.reservation().0 = Arc::downgrade(local);
                     src.movable -= 1;
                     if src.movable == 0 {

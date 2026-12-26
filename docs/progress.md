@@ -288,3 +288,10 @@ slots. One destructive pointer exchange guards the sole Box::from_raw
 site. Miri ran six cases, memory Loom ran eighteen, and the Verus client
 checked 17 items including imports. The comparison favors concurrent-queue
 under two producer/consumer pairs, so this candidate remains opt-in.
+
+## 2026-12-26 — Admission regression
+
+An arbitrary predicate search was slower than the reference deque. The
+worker now keeps separate links for FIFO admission and the most recent
+movable job. The [storage comparison](storage.md) includes before/after
+samples, a 100k-step differential history and the remaining proof boundary.

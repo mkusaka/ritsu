@@ -18,7 +18,7 @@ pub mod tickets;
 
 mod deque;
 mod storage;
-pub use deque::{Ring, StealDeque};
+pub use deque::{AdmissionDeque, Ring, StealDeque};
 pub use storage::{Arena, Key};
 mod slab;
 pub use slab::{ConcurrentSlab, Lease};

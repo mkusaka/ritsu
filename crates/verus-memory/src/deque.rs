@@ -107,3 +107,118 @@ impl<T> StealDeque<T> {
         job
     }
 }
+
+// No allocated vector can have this index for a nonzero-sized Link.
+const END: usize = usize::MAX;
+include!("admission_steps.rs");
+macro_rules! admission_rust {
+    ($($i:item)*) => { $($i)* };
+}
+admission_steps!(admission_rust);
+
+struct Link<T> {
+    value: Option<T>,
+    previous: usize,
+    next: usize,
+    previous_movable: usize,
+    movable: bool,
+}
+
+/// Intrusive indices into a single owner-local vector. The caller holds
+/// the same reservation lock for the classification and the removal.
+pub struct AdmissionDeque<T> {
+    cells: Vec<Link<T>>,
+    head: usize,
+    tail: usize,
+    newest: usize,
+    free: usize,
+    movable: usize,
+    len: usize,
+}
+impl<T> Default for AdmissionDeque<T> {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
+}
+impl<T> AdmissionDeque<T> {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            cells: Vec::with_capacity(capacity),
+            head: END,
+            tail: END,
+            newest: END,
+            free: END,
+            movable: 0,
+            len: 0,
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn push_back(&mut self, value: T, movable: bool) {
+        let link = Link {
+            value: Some(value),
+            previous: self.tail,
+            next: END,
+            previous_movable: self.newest,
+            movable,
+        };
+        let id = if self.free == END {
+            self.cells.push(link);
+            self.cells.len() - 1
+        } else {
+            let id = self.free;
+            self.free = self.cells[id].next;
+            self.cells[id] = link;
+            id
+        };
+        if self.tail == END {
+            self.head = id;
+        } else {
+            self.cells[self.tail].next = id;
+        }
+        self.tail = id;
+        self.len += 1;
+        if movable {
+            self.newest = id;
+            self.movable += 1;
+        }
+    }
+    fn unlink(&mut self, id: usize) -> Option<T> {
+        if id == END {
+            return None;
+        }
+        let link = &mut self.cells[id];
+        let value = remove(&mut link.value);
+        let (left, right) = (link.previous, link.next);
+        if link.movable {
+            self.movable -= 1;
+            // Removing the oldest movable leaves an obsolete backward
+            // edge at the bottom. Never follow it once the count is zero.
+            self.newest = after_removal(self.movable, self.newest, id, link.previous_movable);
+        }
+        link.next = self.free;
+        self.free = id;
+        if left == END {
+            self.head = right;
+        } else {
+            self.cells[left].next = right;
+        }
+        if right == END {
+            self.tail = left;
+        } else {
+            self.cells[right].previous = left;
+        }
+        self.len -= 1;
+        value
+    }
+    pub fn pop_front(&mut self) -> Option<T> {
+        self.unlink(self.head)
+    }
+    pub fn steal(&mut self) -> Option<T> {
+        self.unlink(self.newest)
+    }
+}

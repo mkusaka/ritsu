@@ -87,3 +87,35 @@ fn concurrent_retirement_waits_for_every_observer() {
     assert!(slab.retire(current));
     assert_eq!(drops.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn admission_matches_oldest_local_and_newest_movable_across_recycling() {
+    use verus_memory::AdmissionDeque;
+    let mut pool = AdmissionDeque::default();
+    let mut reference = VecDeque::new();
+    let mut seed = 2027u32;
+    for id in 0..if cfg!(miri) { 256 } else { 100_000 } {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        match seed >> 29 {
+            0..=3 if reference.len() < 64 => {
+                let movable = seed & 32 != 0;
+                pool.push_back(id, movable);
+                reference.push_back((id, movable));
+            }
+            4..=5 => {
+                let expected = reference
+                    .iter()
+                    .rposition(|&(_, m)| m)
+                    .and_then(|i| reference.remove(i));
+                assert_eq!(pool.steal(), expected.map(|(v, _)| v));
+            }
+            _ => assert_eq!(pool.pop_front(), reference.pop_front().map(|(v, _)| v)),
+        }
+        assert_eq!(pool.len(), reference.len());
+        assert_eq!(pool.is_empty(), reference.is_empty());
+    }
+    while let Some((expected, _)) = reference.pop_front() {
+        assert_eq!(pool.pop_front(), Some(expected));
+    }
+    assert!(pool.steal().is_none());
+}

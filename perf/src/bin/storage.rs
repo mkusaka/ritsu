@@ -1,70 +1,171 @@
-//! Measure local metadata reuse including paths that must bypass the cache.
+//! Fixed-depth storage comparisons. A row represents multiple complete batches.
 #![forbid(unsafe_code)]
-use ritsu::LocalExecutor;
-use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
-use std::{alloc::System, future::poll_fn, task::Poll, time::Instant};
-
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
-const WIDTH: usize = 128;
-const BATCHES: usize = 64;
-
-fn batch<T: 'static>(ex: &LocalExecutor, create: impl Fn(usize) -> T) {
-    let tasks: Vec<_> = (0..WIDTH)
-        .map(|i| {
-            let value = create(i);
-            ex.spawn_local(async move { std::hint::black_box(value) })
-        })
-        .collect();
-    ex.run_until(async move {
-        for task in tasks {
-            std::hint::black_box(task.await.unwrap());
-        }
-    });
-}
-
-fn run(mode: &str, sample: usize) {
-    let local = LocalExecutor::new();
-    let mut region = Region::new(GLOBAL);
-    let mut now = Instant::now();
-    for b in 0..=BATCHES {
-        if b == 1 {
-            region.change_and_reset();
-            now = Instant::now();
-        }
-        match mode {
-            "fresh" => batch(&LocalExecutor::new(), |i| i),
-            "mixed" if b % 2 == 0 => batch(&local, |i| i as u32),
-            "warm" | "mixed" => batch(&local, |i| i),
-            "large" => batch(&local, |i| [i as u8; 512]),
-            "retained" => {
-                let tasks: Vec<_> = (0..WIDTH)
-                    .map(|_| local.spawn_local(poll_fn(|cx| Poll::Ready(cx.waker().clone()))))
-                    .collect();
-                local.run_until(async move {
-                    for task in tasks {
-                        task.await.unwrap().wake();
-                    }
-                });
-                assert!(!local.tick());
-            }
-            _ => unreachable!(),
-        }
+use std::{
+    collections::{HashMap, VecDeque},
+    hint::black_box,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use verus_memory::{AdmissionDeque, Arena, ConcurrentSlab, Ring};
+const WIDTH: usize = 64;
+const LOOPS: usize = 512;
+fn measure(mut run: impl FnMut(usize)) {
+    for i in 0..LOOPS {
+        run(black_box(i));
     }
-    let elapsed = now.elapsed().as_nanos();
-    let stats = region.change();
-    println!(
-        "{mode},{sample},{},{},{},{elapsed}",
-        WIDTH * BATCHES,
-        stats.allocations,
-        stats.bytes_allocated
-    );
+}
+fn compare(name: &str, mut a: impl FnMut(), mut b: impl FnMut()) {
+    let sample = |f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        t.elapsed().as_nanos()
+    };
+    for i in 0..12 {
+        let (x, y) = if i % 2 == 0 {
+            (sample(&mut a), sample(&mut b))
+        } else {
+            let y = sample(&mut b);
+            (sample(&mut a), y)
+        };
+        println!("{name},{i},{},{x},{y}", WIDTH * LOOPS);
+    }
 }
 fn main() {
-    println!("mode,sample,tasks,allocations,bytes,ns");
-    for sample in 1..=10 {
-        for mode in ["warm", "fresh", "mixed", "large", "retained"] {
-            run(mode, sample);
-        }
-    }
+    println!("case,sample,items,ritsu_ns,std_ns");
+    let mut ring = Ring::with_capacity(WIDTH);
+    let mut deque = VecDeque::with_capacity(WIDTH);
+    compare(
+        "ring",
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    ring.try_push(black_box(seed + n)).unwrap();
+                }
+                for n in 0..WIDTH {
+                    assert_eq!(ring.pop(), Some(seed + n));
+                }
+            })
+        },
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    deque.push_back(black_box(seed + n));
+                }
+                for n in 0..WIDTH {
+                    assert_eq!(deque.pop_front(), Some(seed + n));
+                }
+            })
+        },
+    );
+    let mut steal = AdmissionDeque::with_capacity(WIDTH);
+    compare(
+        "steal",
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    let item = black_box(seed + n);
+                    steal.push_back(item, item % 4 == 0);
+                }
+                for _ in 0..WIDTH / 4 {
+                    black_box(steal.steal().unwrap());
+                }
+                for _ in 0..WIDTH * 3 / 4 {
+                    black_box(steal.pop_front().unwrap());
+                }
+            })
+        },
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    deque.push_back(black_box(seed + n));
+                }
+                for _ in 0..WIDTH / 4 {
+                    let pos = deque.iter().rposition(|v| v % 4 == 0).unwrap();
+                    black_box(deque.remove(pos).unwrap());
+                }
+                for _ in 0..WIDTH * 3 / 4 {
+                    black_box(deque.pop_front().unwrap());
+                }
+            })
+        },
+    );
+    let mut arena = Arena::new();
+    let mut map = HashMap::with_capacity(WIDTH);
+    let mut keys = Vec::with_capacity(WIDTH);
+    compare(
+        "arena",
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    keys.push(arena.insert(black_box(seed + n)));
+                }
+                for key in keys.drain(..) {
+                    black_box(arena.remove(key).unwrap());
+                }
+            })
+        },
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    map.insert(seed + n, black_box(seed + n));
+                }
+                for n in 0..WIDTH {
+                    black_box(map.remove(&(seed + n)).unwrap());
+                }
+            })
+        },
+    );
+    let slab = ConcurrentSlab::new();
+    let table = Mutex::new(HashMap::with_capacity(WIDTH));
+    compare(
+        "slab",
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    keys.push(slab.insert(black_box(seed + n)));
+                }
+                for key in keys.drain(..) {
+                    let v = slab.acquire(key).unwrap();
+                    assert!(slab.retire(key));
+                    black_box(*v);
+                }
+            })
+        },
+        || {
+            measure(|seed| {
+                for n in 0..WIDTH {
+                    table
+                        .lock()
+                        .unwrap()
+                        .insert(seed + n, Arc::new(black_box(seed + n)));
+                }
+                for n in 0..WIDTH {
+                    let v = table.lock().unwrap()[&(seed + n)].clone();
+                    assert!(table.lock().unwrap().remove(&(seed + n)).is_some());
+                    black_box(*v);
+                }
+            })
+        },
+    );
+    let key = slab.insert(5);
+    let lease = slab.acquire(key).unwrap();
+    let arc = Arc::new(5);
+    compare(
+        "lease",
+        || {
+            measure(|_| {
+                for _ in 0..WIDTH {
+                    black_box(lease.clone());
+                }
+            })
+        },
+        || {
+            measure(|_| {
+                for _ in 0..WIDTH {
+                    black_box(arc.clone());
+                }
+            })
+        },
+    );
+    assert!(slab.retire(key));
 }
