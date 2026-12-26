@@ -313,3 +313,119 @@ mod wakeup {
         });
     }
 }
+
+// A waiter's callback runs inside Lease::drop on an armed worker.
+mod callback {
+    use super::queue::IndexQueue;
+    use loom::{
+        sync::{
+            atomic::{fence, AtomicU8, Ordering},
+            Arc, Mutex,
+        },
+        thread::{self, Thread},
+    };
+    include!("../../src/runtime/seat.rs");
+    include!("../../src/runtime/idle.rs");
+
+    struct Lanes {
+        lanes: Vec<Lane>,
+        // Taken by the first release, as Vacancy takes its oldest waiter.
+        waiter: Mutex<Option<Arc<Gate>>>,
+    }
+    impl std::ops::Deref for Lanes {
+        type Target = [Lane];
+        fn deref(&self) -> &[Lane] {
+            &self.lanes
+        }
+    }
+    fn released(lanes: &Lanes) {
+        let waiter = lanes.waiter.lock().unwrap().take();
+        if let Some(gate) = waiter {
+            gate.wait();
+        }
+    }
+
+    // A blocking primitive that sleeps on the same thread token.
+    #[derive(Default)]
+    struct Gate(Mutex<(bool, Option<Thread>)>);
+    impl Gate {
+        fn wait(&self) {
+            loop {
+                {
+                    let mut state = self.0.lock().unwrap();
+                    if state.0 {
+                        return;
+                    }
+                    state.1 = Some(thread::current());
+                }
+                thread::park();
+            }
+        }
+        fn open(&self) {
+            let sleeper = {
+                let mut state = self.0.lock().unwrap();
+                state.0 = true;
+                state.1.take()
+            };
+            if let Some(thread) = sleeper {
+                thread.unpark();
+            }
+        }
+    }
+
+    // The worker arms, loses a steal, runs the callback and parks. Loom
+    // reports a deadlock if the submission's signal is swallowed.
+    fn lost_steal(submit: impl Fn(&IndexQueue) + Send + Sync + 'static) {
+        let submit = std::sync::Arc::new(submit);
+        let mut model = loom::model::Builder::new();
+        model.preemption_bound = Some(3);
+        model.check(move || {
+            let gate = Arc::new(Gate::default());
+            let own = Arc::new(Lanes {
+                lanes: vec![Lane::new(1)],
+                waiter: Mutex::new(Some(gate.clone())),
+            });
+            let idle = Arc::new(Idle::default());
+            let (inbox, marker, submit) = (own.clone(), idle.clone(), submit.clone());
+            // Only the worker receives tokens. Loom's own join would not
+            // tolerate a stray one, so the submitter does the joining.
+            let worker = thread::spawn(move || {
+                let source = IndexQueue::new();
+                let mut raced = false;
+                loop {
+                    idle.arm(true);
+                    if own[0].ready.is_closed() || own[0].ready.try_pop().is_some() {
+                        break;
+                    }
+                    if !std::mem::replace(&mut raced, true) {
+                        let lease = Lease::claim(&own, 0).unwrap();
+                        assert!(source.try_steal().is_none());
+                        drop(lease);
+                        Idle::restore_token();
+                    }
+                    thread::park();
+                    idle.leave();
+                }
+            });
+            submit(&inbox[0].ready);
+            Idle::published();
+            if marker.should_signal(false) {
+                worker.thread().unpark();
+            }
+            gate.open();
+            worker.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_lost_steal_cannot_swallow_a_submission() {
+        lost_steal(|ready| ready.try_push_local(0).unwrap());
+    }
+
+    #[test]
+    fn a_lost_steal_cannot_swallow_closure() {
+        lost_steal(|ready| {
+            ready.close();
+        });
+    }
+}

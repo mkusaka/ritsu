@@ -245,6 +245,11 @@ fn steal(pool: &[Inbox], id: usize, next: &mut (usize, usize)) -> Option<Inline>
                 source.signal(false);
                 return Some(task);
             }
+            // Returning the unused lease can run a waiter's callback. It may
+            // block and consume the token of a wakeup this worker is about
+            // to park on.
+            drop(lease);
+            Idle::restore_token();
         }
     }
     None
@@ -318,8 +323,10 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
             }
         }
         if armed {
-            // No user code intervenes between the failed tick and this
-            // final scan. A racing ready ticket leaves its own park token.
+            // The final scan may have run a waiter's callback after losing a
+            // steal. That path leaves a token, so this returns and rescans.
+            // Otherwise no user code ran since the failed tick, and a racing
+            // ready ticket left its own token.
             thread::park();
             owner.0.idle.leave();
             armed = false;

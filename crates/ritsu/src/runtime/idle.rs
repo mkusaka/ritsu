@@ -14,6 +14,12 @@ impl Idle {
     fn leave(&self) {
         self.0.store(ACTIVE, Ordering::Release);
     }
+    // Call on the worker after user code ran between arming and parking. The
+    // park token belongs to the thread, so that code may have consumed a
+    // signal. The marker is already ACTIVE then, and nobody signals again.
+    fn restore_token() {
+        thread::current().unpark();
+    }
     fn published() {
         fence(Ordering::SeqCst);
     }
