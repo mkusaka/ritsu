@@ -50,6 +50,43 @@ pub(super) fn publish(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(s):G
     }
     result
 }
+
+pub(super) closed spec fn head(b:[u8;8])->u8 {raw_id(b[0])}
+pub(super) closed spec fn shifted(b:[u8;8])->u64 {shift(encoded(b))}
+
+pub(super) fn owner_claim(b:[u8;8],Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,Stage>>)
+    ->(out:([u8;8],u8,u64))
+    requires repr(bits,b,s),b[7]!=0,b[7]!=8,
+    ensures out.2==spec_u64_from_le_bytes(out.0@),out.2==shifted(b),
+        out.1==head(b),out.1<7,s[out.1]==Stage::Published,
+        ticket(out.1)(spec_u64_from_le_bytes(b@)),!ticket(out.1)(out.2),
+        repr(bits,out.0,s.insert(out.1,Stage::Claimed)),
+{
+    let (after,claimed,next)=owner_equivalent(b);
+    let id=claimed.unwrap();
+    proof {
+        assert(id==raw_id(b[0]));
+        assert(contents(after) =~= contents(b).remove(0));
+        remove_index(bits,b,phases(s),after,0);
+        route(bits,b,phases(s),id);
+        route(bits,after,phases(s).insert(id,Phase::Claimed),id);
+        assert(phases(s.insert(id,Stage::Claimed)) =~= phases(s).insert(id,Phase::Claimed));
+    }
+    (after,id,next)
+}
+
+pub(super) fn return_bit(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Claimed,
+    ensures out==bits | (1u8<<id),repr(out,b,s.insert(id,Stage::Free)),
+{
+    proof {
+        route(bits,b,phases(s),id);
+        preserve(bits,plain(b),phases(s),bits,plain(b),id,Phase::Returned);
+        assert(phases(s.insert(id,Stage::Free)) =~=
+            phases(s).insert(id,Phase::Returned).insert(id,Phase::Free));
+    }
+    return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s).insert(id,Phase::Returned)))
+}
 }
 }
 
@@ -81,5 +118,44 @@ fn advertise<T>(cas:Result<u64,u64>,before:[u8;8],id:u8,local:bool,Tracked(b):Tr
     if attempt.is_err() {return Err(Tracked(lease));}
     proof {announce(b,lease,id,grant);}
     Ok(after)
+}
+}
+
+verus! {
+// A successful owner pop with no unrelated mask updates during this
+// operation. Both the open and sealed queues can drain pinned tickets.
+fn owner_pop<T>(before:[u8;8],p:*mut T,mask:u8,Tracked(b):Tracked<&mut Board<T>>,
+    Ghost(take):Ghost<Rmw<*mut T>>,Ghost(r):Ghost<Rmw<u8>>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+    Ghost(i):Ghost<int>,Ghost(j):Ghost<int>,Ghost(id):Ghost<u8>)
+    ->(out:([u8;8],T))
+    requires ready(old(b)),packed::repr(mask & 127,before,old(b).ledger.auth@),
+        before[7]!=0,before[7]!=8,id==packed::head(before),
+        chain(q,0,j),!ticket(id)(q[0].previous),newest(q,ticket(id),i,j),
+        q[j].previous==spec_u64_from_le_bytes(before@),q[j].next==packed::shifted(before),
+        q[j].order==commit(),q[j].after.loc()==old(b).layout.fifo,
+        old(b).edges[id]==Edge::Visible(q[i]),take.start.contains(q[j].end),
+        valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
+        old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),r.previous==mask,
+    ensures ready(final(b)),final(b).layout==old(b).layout,final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+        packed::repr(r.next & 127,out.0,final(b).ledger.auth@),spec_u64_from_le_bytes(out.0@)==q[j].next,
+        final(b).edges==old(b).edges.insert(id,Edge::Recycled(r)),
+        out.1==old(b).cells[id].value.unwrap().payload.body.value(),
+        take.end.contains(old(b).cells[id].value.unwrap().initialized),source(q,ticket(id),i,j),
+{
+    let bits=mask & 127;
+    let (after,selected,_)=packed::owner_claim(before,Ghost(bits),Ghost(b.ledger.auth@));
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    assert(corresponds(b,id));
+    let ghost claimed=b.ledger.auth@.insert(id,Phase::Claimed);
+    let v=receive(p,Tracked(&mut *b),selected,Ghost(take),Ghost(r),Ghost(q),Ghost(i),Ghost(j));
+    let returned=packed::return_bit(bits,after,selected,Ghost(claimed));
+    proof {
+        let next=r.next;
+        assert(returned==next & 127u8) by(bit_vector)
+            requires returned==bits | (1u8<<selected),bits==mask & 127u8,
+                next==mask | (1u8<<selected),selected<7;
+        assert(b.ledger.auth@ =~= claimed.insert(id,Phase::Free));
+    }
+    (after,v)
 }
 }

@@ -135,6 +135,7 @@ fn owner_equivalent(b:[u8;8])->(out:([u8;8],Option<u8>,u64))
     ensures valid(out.0), closed(out.0)==closed(b),
         out.2==spec_u64_from_le_bytes(out.0@),
         out.1.is_none()==(len(b)==0),
+        out.1.is_some() ==> out.2==shift(spec_u64_from_le_bytes(b@)),
         out.1.is_none() ==> out.0==b,
         out.1.is_some() ==> contents(b)==seq![b[0]]+contents(out.0)
             && out.1.unwrap()<128

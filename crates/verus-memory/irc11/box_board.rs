@@ -18,6 +18,7 @@ spec fn ranked(a:Layout)->bool {
 enum Edge {
     Private,
     Visible(Rmw<u64>),
+    Taking(Rmw<u64>),
     Recycled(Rmw<u8>),
 }
 tracked struct Board<T> {
@@ -39,6 +40,9 @@ spec fn corresponds<T>(b:&Board<T>,id:u8)->bool {
         Edge::Visible(r)=> b.ledger.auth@[id]==Phase::Published &&
             valid(r) && r.order==commit() && r.after.loc()==b.layout.fifo &&
             granted(r,ticket(id)) && r.start.contains(b.cells[id].last.end),
+        Edge::Taking(r)=> b.ledger.auth@[id]==Phase::Claimed &&
+            valid(r) && r.order==commit() && r.after.loc()==b.layout.fifo &&
+            removed(r,ticket(id)) && r.end.contains(b.cells[id].last.end),
         Edge::Recycled(r)=> b.ledger.auth@[id]==Phase::Free &&
             returned(b.layout,id,b.cells[id].last,r),
     }
@@ -60,6 +64,16 @@ proof fn create_board<T>(a:Layout)->(tracked b:Board<T>)
     Board{edges:Map::empty(),layout:a,ledger,cells:Map::tracked_empty()}
 }
 
+spec fn stays<T>(a:&Board<T>,b:&Board<T>,id:u8)->bool {
+    &&& b.layout==a.layout && b.ledger.auth.id()==a.ledger.auth.id()
+    &&& b.ledger.auth@[id]==a.ledger.auth@[id]
+    &&& b.cells.dom().contains(id)==a.cells.dom().contains(id)
+    &&& b.cells.dom().contains(id) ==> b.cells[id]==a.cells[id] && b.edges[id]==a.edges[id]
+}
+spec fn isolated<T>(a:&Board<T>,b:&Board<T>,changed:u8)->bool {
+    forall|id:u8| id<7 && id!=changed ==> #[trigger] stays(a,b,id)
+}
+
 // Changes to one phase cannot move the other cells into a different
 // ledger or bind them to a different pointer location.
 proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
@@ -69,8 +83,9 @@ proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
         b.cells.dom().contains(id),aligned(&b.ledger,b.cells,b.layout,id),
         b.cells==old_board.cells.insert(id,b.cells[id]),
         b.edges==old_board.edges.insert(id,b.edges[id]),corresponds(b,id),
-    ensures ready(b),
+    ensures ready(b),isolated(old_board,b,id),
 {
+    assert forall|k:u8|k<7 && k!=id implies #[trigger] stays(old_board,b,k) by {}
     assert forall|i:u8|i<7 implies #[trigger] corresponds(b,i) by {
         if i!=id {assert(corresponds(old_board,i));}
     }
@@ -88,7 +103,7 @@ proof fn install<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
         put.start.contains(reserve.end),valid(put),put.order==exchange(),
         put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),msg)),
         allocated(put.next,&raw),put.start.contains(initialized),
-    ensures ready(final(b)),final(b).layout==old(b).layout,
+    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,
         held(&final(b).ledger,&token,id,Phase::Initialized),
         final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
@@ -108,7 +123,7 @@ proof fn announce<T>(tracked b:&mut Board<T>,tracked lease:Lease,id:u8,grant:Rmw
         held(&old(b).ledger,&lease,id,Phase::Initialized),
         valid(grant),grant.order==commit(),grant.after.loc()==old(b).layout.fifo,
         granted(grant,ticket(id)),grant.start.contains(old(b).cells[id].last.end),
-    ensures ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
+    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Published),
         final(b).edges==old(b).edges.insert(id,Edge::Visible(grant)),
@@ -137,7 +152,7 @@ fn receive<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
         old(b).edges[id]==Edge::Visible(q[i]),take.start.contains(q[j].end),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),
-    ensures ready(final(b)),final(b).layout==old(b).layout,
+    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Free),
         out==old(b).cells[id].value.unwrap().payload.body.value(),
@@ -174,7 +189,7 @@ proof fn replace<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
         put.start.contains(m[j].end),valid(put),put.order==exchange(),
         old(b).cells[id].last.after==put.before,
         allocated(put.next,&raw),put.start.contains(initialized),
-    ensures ready(final(b)),final(b).layout==old(b).layout,
+    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,
         held(&final(b).ledger,&token,id,Phase::Initialized),
         final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
@@ -200,7 +215,7 @@ fn return_private<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),
         take.start.contains(old(b).cells[id].last.end),
-    ensures ready(final(b)),final(b).layout==old(b).layout,
+    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Free),
         out==old(b).cells[id].value.unwrap().payload.body.value(),

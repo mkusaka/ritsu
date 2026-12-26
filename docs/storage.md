@@ -1474,3 +1474,23 @@ word, including pinned tickets. Closed queues and failed CAS attempts
 preserve the entire board and return the original lease for rollback
 or retry. Dropping the failure guard breaks the publication proof.
 The caller supplies the successful RMW relation at the computed word.
+
+### B98. Owner pop to typed payload and mask return
+
+The packed client now verifies a successful owner pop on an open or
+closed FIFO. The shared packed shift selects the first index and strips
+the affinity tag. Its ticket must fall at that CAS. The tracked board
+then supplies the initialized payload to the destructive pointer take.
+The returned mask bit restores the concrete FIFO and ownership
+partition, preserving a pre-existing seal. Omitting that bit fails
+verification. This composition assumes no unrelated mask updates
+between the word snapshot and the return RMW.
+
+### B99. Delayed owner after the FIFO claim
+
+The [split client](../crates/verus-memory/irc11/box_split.rs) now
+returns a linear claim lease at the successful FIFO shift. A sequence
+of unrelated board updates preserves the exact cell, winning event
+and lease. Resuming uses a fresh mask and FIFO snapshot. The pointer
+exchange and mask return still share that snapshot. Substituting a
+reservation lease for the claim fails verification.

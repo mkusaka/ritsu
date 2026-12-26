@@ -1050,3 +1050,28 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a failed ticket CAS cannot publish the raw receipt.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/^    return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s).insert(id,Phase::Returned)))$/    bits/' "$tmp/irc11/box_packed.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_packed.rs" --verify-only-module packed --verify-function return_bit >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out==bits | (1u8<<id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the claimed payload must return its mask bit.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_split.rs
+    sed -i 's/Phase::Claimed);/Phase::Reserved);/' "$tmp/irc11/box_split.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_split.rs" --verify-root --verify-function checkout_claim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'checkout(&mut b.ledger,id,Phase::Reserved)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a FIFO claim cannot take a free reservation lease.'
+fi
