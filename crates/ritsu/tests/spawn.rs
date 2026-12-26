@@ -1,13 +1,34 @@
-//! Rejected submissions on every worker backend.
+//! Rejected, waiting and detached submissions on every worker backend.
 use ritsu::{
     runtime::{SpawnError, SpawnErrorKind},
     LocalExecutor, Runtime,
 };
 use std::{
     future::{pending, Future},
-    sync::{Arc, Barrier},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Barrier,
+    },
+    task::{Context, Poll, Wake, Waker},
     thread,
+    time::Duration,
 };
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+// A lost wakeup would hang. Turn that into a failure.
+fn bounded(body: impl FnOnce() + Send + 'static) {
+    let (done, wait) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        body();
+        let _ = done.send(());
+    });
+    match wait.recv_timeout(LIMIT) {
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("no progress"),
+        _ => worker.join().unwrap(),
+    }
+}
 
 type Start = fn(usize, usize) -> std::io::Result<Runtime>;
 const BACKENDS: &[Start] = &[
@@ -112,4 +133,234 @@ fn submissions_racing_shutdown_are_accepted_or_returned() {
             assert_eq!(Arc::strong_count(&marker), 1);
         }
     }
+}
+
+#[derive(Default)]
+struct Parent(AtomicUsize);
+impl Wake for Parent {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+impl Parent {
+    fn poll<F: Future>(self: &Arc<Self>, future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(&Waker::from(self.clone())))
+    }
+    fn wakes(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+// Block the only worker so that no capacity returns until told to.
+struct Held {
+    release: mpsc::Sender<()>,
+    task: ritsu::runtime::RemoteTask<()>,
+}
+impl Held {
+    fn new(rt: &Runtime) -> Self {
+        let (started, wait) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let task = rt
+            .spawn(async move {
+                started.send(()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            })
+            .unwrap();
+        wait.recv_timeout(LIMIT).unwrap();
+        Self { release, task }
+    }
+    fn finish(self) {
+        self.release.send(()).unwrap();
+        LocalExecutor::new().run_until(self.task).unwrap();
+    }
+}
+
+#[test]
+fn a_released_slot_wakes_the_oldest_waiter_and_a_dropped_one_passes_it_on() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(1, 1).unwrap();
+            let marker = Arc::new(());
+            let held = Held::new(&rt);
+            let parents: [Arc<Parent>; 3] = Default::default();
+            let mut waits: Vec<_> = (0..3)
+                .map(|_| Some(Box::pin(rt.spawn_wait(job(&marker)))))
+                .collect();
+            for (wait, parent) in waits.iter_mut().zip(&parents) {
+                assert!(parent.poll(wait.as_mut().unwrap().as_mut()).is_pending());
+            }
+            // An unwoken waiter leaves without disturbing the others.
+            assert_eq!(Arc::strong_count(&marker), 4);
+            drop(waits[1].take());
+            assert_eq!(Arc::strong_count(&marker), 3);
+            held.finish();
+            // Capacity returns, and so wakes, before the join is visible.
+            assert_eq!(parents.each_ref().map(|p| p.wakes()), [1, 0, 0]);
+            drop(waits[0].take());
+            assert_eq!(parents.each_ref().map(|p| p.wakes()), [1, 0, 1]);
+            let Poll::Ready(task) = parents[2].poll(waits[2].as_mut().unwrap().as_mut()) else {
+                panic!("a free slot was refused");
+            };
+            drop(LocalExecutor::new().run_until(task.unwrap()).unwrap());
+            drop(waits);
+            assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    });
+}
+
+#[test]
+fn a_failed_attempt_keeps_its_place() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let (first, second) = (Arc::<Parent>::default(), Arc::<Parent>::default());
+            let mut a = Box::pin(rt.spawn_wait(async { 1 }));
+            let mut b = Box::pin(rt.spawn_wait(async { 2 }));
+            assert!(first.poll(a.as_mut()).is_pending());
+            assert!(second.poll(b.as_mut()).is_pending());
+            held.finish();
+            // Another submission takes the slot offered to the first waiter.
+            let held = Held::new(&rt);
+            assert!(first.poll(a.as_mut()).is_pending());
+            held.finish();
+            assert_eq!((first.wakes(), second.wakes()), (2, 0));
+        }
+    });
+}
+
+#[test]
+fn shutdown_returns_every_waiting_future() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(2, 1).unwrap();
+            let marker = Arc::new(());
+            let held: Vec<_> = (0..2).map(|_| rt.spawn(pending::<()>()).unwrap()).collect();
+            let (ready, wait) = mpsc::channel();
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    let spawner = rt.spawner();
+                    let ready = ready.clone();
+                    let marker = &marker;
+                    scope.spawn(move || {
+                        let mut submit = Box::pin(spawner.spawn_wait(job(marker)));
+                        let parent = Arc::<Parent>::default();
+                        assert!(parent.poll(submit.as_mut()).is_pending());
+                        ready.send(()).unwrap();
+                        let error = LocalExecutor::new().run_until(submit).unwrap_err();
+                        assert!(error.is_closed());
+                        drop(LocalExecutor::new().run_until(error.into_inner()));
+                    });
+                }
+                for _ in 0..4 {
+                    wait.recv_timeout(LIMIT).unwrap();
+                }
+                rt.shutdown();
+            });
+            drop(held);
+            assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    });
+}
+
+#[test]
+fn competing_waiters_with_cancellation_all_finish() {
+    let jobs = if cfg!(miri) { 6 } else { 400 };
+    bounded(move || {
+        for start in BACKENDS {
+            for (workers, capacity) in [(1, 1), (2, 1), (3, 2)] {
+                let rt = start(workers, capacity).unwrap();
+                let ran = Arc::new(AtomicUsize::new(0));
+                thread::scope(|scope| {
+                    for _ in 0..4 {
+                        let spawner = rt.spawner();
+                        let ran = ran.clone();
+                        scope.spawn(move || {
+                            let ex = LocalExecutor::new();
+                            let children: Vec<_> = (0..3)
+                                .map(|child| {
+                                    let spawner = spawner.clone();
+                                    let ran = ran.clone();
+                                    ex.spawn_local(async move {
+                                        for i in 0..jobs {
+                                            if (i + child) % 3 == 0 {
+                                                // Abandon after one or two polls, possibly
+                                                // while holding a wakeup.
+                                                let mut wait =
+                                                    Box::pin(spawner.spawn_wait(async {}));
+                                                let mut left = 1 + i % 2;
+                                                std::future::poll_fn(|cx| {
+                                                    left -= 1;
+                                                    match wait.as_mut().poll(cx) {
+                                                        Poll::Pending if left > 0 => Poll::Pending,
+                                                        _ => Poll::Ready(()),
+                                                    }
+                                                })
+                                                .await;
+                                            }
+                                            let ran = ran.clone();
+                                            spawner
+                                                .spawn_wait(async move {
+                                                    ritsu::coop::yield_now().await;
+                                                    ran.fetch_add(1, Ordering::Relaxed);
+                                                })
+                                                .await
+                                                .unwrap()
+                                                .await
+                                                .unwrap();
+                                        }
+                                    })
+                                })
+                                .collect();
+                            ex.run_until(async {
+                                for child in children {
+                                    child.await.unwrap();
+                                }
+                            });
+                        });
+                    }
+                });
+                assert_eq!(ran.load(Ordering::Relaxed), 12 * jobs);
+            }
+        }
+    });
+}
+
+#[test]
+fn collections_and_worker_tasks_wait_for_capacity() {
+    bounded(|| {
+        for start in BACKENDS {
+            let rt = start(2, 2).unwrap();
+            let spawner = rt.spawner();
+            let mut group = rt.group();
+            let mut set = rt.join_set();
+            let ex = LocalExecutor::new();
+            let total = ex.run_until(async {
+                for i in 0..64 {
+                    group.spawn_wait(async move { i }).await.unwrap();
+                    set.spawn_wait(async move { i }).await.unwrap();
+                }
+                // Finished children hold no capacity, so a task may wait too.
+                let nested = rt
+                    .spawn_wait(async move { spawner.spawn_wait(async { 7 }).await.unwrap().await })
+                    .await
+                    .unwrap();
+                let mut total = nested.await.unwrap().unwrap();
+                while let Some(value) = group.join_next().await {
+                    total += value.unwrap();
+                }
+                while let Some((_, value)) = set.join_next().await {
+                    total += value.unwrap();
+                }
+                total
+            });
+            assert_eq!(total, 7 + 2 * (63 * 64 / 2));
+            rt.shutdown();
+            let error = ex.run_until(group.spawn_wait(async { 3 })).unwrap_err();
+            assert_eq!(ex.run_until(error.into_inner()), 3);
+            let error = ex.run_until(set.spawn_wait(async { 4 })).unwrap_err();
+            assert_eq!(ex.run_until(error.into_inner()), 4);
+            assert!(group.is_empty() && set.is_empty());
+        }
+    });
 }

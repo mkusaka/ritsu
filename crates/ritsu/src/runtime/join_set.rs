@@ -100,6 +100,21 @@ impl<T: Send + 'static> JoinSet<T> {
         self.ready.push(key);
         Ok(key)
     }
+    /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
+    ///
+    /// Dropping the wait before it completes drops the future and leaves the
+    /// set unchanged. A child that finished but was not joined does not hold
+    /// capacity.
+    pub async fn spawn_wait<F>(&mut self, future: F) -> Result<Key, SpawnError<F>>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        let key = self
+            .tasks
+            .insert(self.spawner.spawn_observed_wait(future).await?);
+        self.ready.push(key);
+        Ok(key)
+    }
     pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
         self.tasks.get(key).map(reply::Handle::abort_handle)
     }

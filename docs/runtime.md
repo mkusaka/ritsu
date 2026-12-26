@@ -25,6 +25,8 @@ Use a standalone LocalExecutor for non-Send work.
   back the future, which has never been polled. A Full or invalid submission
   is rejected before allocating. A submission racing shutdown can allocate
   first and still returns the future.
+- spawn_wait on Spawner, Runtime, TaskGroup and JoinSet waits for capacity
+  on any worker. See [Waiting for capacity](#waiting-for-capacity).
 - Each accepted task reserves a slot from enqueue through payload destruction,
   including time waiting for a notification. Completed results retained by
   callers are outside the bound. Dropping or aborting a handle requests cleanup
@@ -36,6 +38,49 @@ Use a standalone LocalExecutor for non-Send work.
 - Polling a child, waking a waiter and dropping a discarded queue happen outside
   the inbox lock. The relaxed cursor chooses a starting index only. Publication
   uses the shared worker and result control lock.
+
+### Waiting for capacity
+
+```rust
+use ritsu::{LocalExecutor, Runtime};
+
+let runtime = Runtime::new(2, 1).unwrap();
+let sum = LocalExecutor::new().run_until(async {
+    let mut children = runtime.join_set();
+    for i in 0..8 {
+        children.spawn_wait(async move { i }).await.unwrap();
+    }
+    let mut sum = 0;
+    while let Some((_, value)) = children.join_next().await {
+        sum += value.unwrap();
+    }
+    sum
+});
+assert_eq!(sum, 28);
+```
+
+- The only error is Closed, and it returns the future. Dropping the wait
+  drops the future unpolled. Nothing was submitted in either case.
+- One queue per runtime holds the waiters. Each released slot wakes the
+  oldest waiter still asleep. A woken waiter that fails keeps its place, and
+  one that is dropped passes the wakeup on. Shutdown wakes everybody.
+- A wakeup is not a reservation. Another submission, including the first
+  attempt of a new waiter, can take the slot. Waiting time is unbounded while
+  others keep submitting.
+- There is no waiting form of spawn_on or spawn_preferred. A slot on one
+  worker would have to wake only the waiters able to use it.
+- A task occupies its own slot while it waits. If every running task waits
+  for capacity, nothing can release any.
+
+A release publishes its slot, fences and checks for waiters. A waiter
+registers, fences and scans. The [Loom model](../crates/ritsu/loom/tests/vacancy.rs)
+compiles the same queue and checks this handshake, a departing waiter, a
+barging waiter and closure. A successful steal on the mutex backends also
+notifies, because a scan can find both inboxes full while a slot moves
+between them. On the atomic backends a thief briefly claims a destination
+seat, and returning that seat notifies as well. When nobody waits, a release
+costs one sequentially consistent fence and one load. That cost has not been
+measured.
 
 ## Optional work stealing
 

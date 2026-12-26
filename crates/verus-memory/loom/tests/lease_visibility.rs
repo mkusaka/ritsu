@@ -16,6 +16,8 @@ mod lease {
         thread,
     };
     include!("../../../ritsu/src/runtime/seat.rs");
+    type Lanes = Vec<Lane>;
+    fn released(_: &Lanes) {}
 
     fn transferred() {
         loom::model(|| {

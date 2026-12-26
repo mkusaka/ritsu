@@ -28,14 +28,17 @@ impl Lane {
     }
 }
 
+// The includer defines Lanes, which dereferences to its lanes, and a
+// released hook that runs after each returned bit.
+//
 // The lease holds metadata only. The flat payload array is owned by
 // the inbox, so a queued task cannot form a cycle through its lease.
 pub(super) struct Lease {
-    lanes: Arc<Vec<Lane>>,
+    lanes: Arc<Lanes>,
     position: usize,
 }
 impl Lease {
-    fn claim(lanes: &Arc<Vec<Lane>>, lane: usize) -> Option<Self> {
+    fn claim(lanes: &Arc<Lanes>, lane: usize) -> Option<Self> {
         let seats = &lanes[lane].free;
         let mut old = seats.load(LEASE_LOAD);
         while let Some((index, next)) = IndexQueue::reserve_mask(old) {
@@ -58,5 +61,6 @@ impl Drop for Lease {
         let bit = IndexQueue::release_mask(index);
         let old = self.lanes[lane].free.fetch_or(bit, LEASE_RELEASE);
         debug_assert_eq!(old & bit, 0);
+        released(&self.lanes);
     }
 }

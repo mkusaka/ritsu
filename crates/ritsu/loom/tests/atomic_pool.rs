@@ -18,6 +18,8 @@ mod protocol {
         thread,
     };
     include!("../../src/runtime/seat.rs");
+    type Lanes = Vec<Lane>;
+    fn released(_: &Lanes) {}
     include!("../../src/runtime/handoff_steps.rs");
     macro_rules! items { ($($i:item)*) => { $($i)* }; }
     handoff_steps!(items);

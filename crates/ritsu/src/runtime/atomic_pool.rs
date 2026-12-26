@@ -2,7 +2,7 @@
 //! lane. A claimed bit remains unavailable through task retirement.
 use super::{
     reply::{Handle, Observer},
-    Inline, SpawnError, SpawnErrorKind,
+    Inline, SpawnError, SpawnErrorKind, Vacancy,
 };
 use crate::ticket_executor::TicketExecutor;
 use std::{
@@ -22,6 +22,23 @@ macro_rules! items { ($($i:item)*) => { $($i)* }; }
 handoff_steps!(items);
 include!("victim_steps.rs");
 victim_steps!(items);
+
+// Shared by the inbox and every lease on it.
+struct Lanes {
+    lanes: Vec<Lane>,
+    vacancy: Arc<Vacancy>,
+}
+impl std::ops::Deref for Lanes {
+    type Target = [Lane];
+    fn deref(&self) -> &[Lane] {
+        &self.lanes
+    }
+}
+// Also reached by a thief returning a lease it did not use. A waiter could
+// have mistaken that temporary claim for saturation.
+fn released(lanes: &Lanes) {
+    lanes.vacancy.released();
+}
 
 const _: () = assert!(IndexQueue::CAPACITY == 7);
 impl Inbox {
@@ -67,7 +84,7 @@ enum Slots {
     Atomic(Box<[AtomicSlot<Inline>]>),
 }
 pub(super) struct Inbox {
-    lanes: Arc<Vec<Lane>>,
+    lanes: Arc<Lanes>,
     slots: Slots,
     wake_limit: usize,
     owner: OnceLock<Thread>,
@@ -76,15 +93,25 @@ pub(super) struct Inbox {
     idle: Idle,
 }
 impl Inbox {
-    pub(super) fn new(capacity: usize, atomic: bool, wake_limit: usize) -> Self {
+    #[cfg(test)]
+    fn new(capacity: usize, atomic: bool, wake_limit: usize) -> Self {
+        Self::sharing(capacity, atomic, wake_limit, Arc::default())
+    }
+    pub(super) fn sharing(
+        capacity: usize,
+        atomic: bool,
+        wake_limit: usize,
+        vacancy: Arc<Vacancy>,
+    ) -> Self {
         const N: usize = IndexQueue::CAPACITY;
         Self {
-            lanes: Arc::new(
-                (0..capacity)
+            lanes: Arc::new(Lanes {
+                lanes: (0..capacity)
                     .step_by(N)
                     .map(|base| Lane::new(capacity - base))
                     .collect(),
-            ),
+                vacancy,
+            }),
             wake_limit,
             slots: if atomic {
                 Slots::Atomic((0..capacity).map(|_| AtomicSlot::new()).collect())
@@ -227,6 +254,7 @@ struct Owner<'a>(&'a Inbox);
 impl Drop for Owner<'_> {
     fn drop(&mut self) {
         self.0.close();
+        self.0.lanes.vacancy.closed();
         // After close no lane can refill. Continuing from the last lane
         // bounds a drain to seven nonempty sweeps and one empty sweep.
         let mut next = 0;
@@ -599,7 +627,7 @@ mod tests {
     #[test]
     fn closed_offer_returns_unstarted_body_and_partial_lane_credit() {
         struct Body {
-            lanes: Arc<Vec<Lane>>,
+            lanes: Arc<Lanes>,
             observed: Arc<AtomicU8>,
         }
         impl Drop for Body {
@@ -647,7 +675,7 @@ mod tests {
             task::{Context, Poll, Wake, Waker},
         };
         struct Watch {
-            lanes: Arc<Vec<Lane>>,
+            lanes: Arc<Lanes>,
             dropped: AtomicU8,
             observed: AtomicU8,
         }
@@ -771,8 +799,8 @@ mod tests {
             task::{Context, Wake, Waker},
         };
         struct Watch {
-            destination: Arc<Vec<Lane>>,
-            source: Arc<Vec<Lane>>,
+            destination: Arc<Lanes>,
+            source: Arc<Lanes>,
             observed: AtomicU8,
         }
         impl Wake for Watch {

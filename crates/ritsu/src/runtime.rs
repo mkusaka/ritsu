@@ -4,11 +4,13 @@ use crate::LocalExecutor;
 mod join_error;
 mod reply;
 mod spawn_error;
+mod vacancy;
 pub use join_error::JoinError;
 use join_error::Payload;
 pub use reply::AbortHandle;
 use reply::Observer;
 pub use spawn_error::{SpawnError, SpawnErrorKind};
+use vacancy::{Ticket, Vacancy};
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 ///
 /// Awaiting it returns the value or a [`JoinError`]. A panic in the task
@@ -19,7 +21,7 @@ use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
@@ -118,6 +120,7 @@ fn discard<T>(value: T) {
 struct SharedInbox {
     returns: Returns,
     data: Mutex<Inbox>,
+    vacancy: Arc<Vacancy>,
 }
 impl SharedInbox {
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inbox>> {
@@ -139,6 +142,7 @@ impl Drop for Reservation {
                     waker.wake();
                 }
             }
+            shard.vacancy.released();
         }
     }
 }
@@ -227,7 +231,7 @@ impl Bits {
         self.0[id / WORD].fetch_or(1 << (id % WORD), Ordering::SeqCst);
         // Use an explicit store-to-load barrier in both paths so Loom
         // (which weakens SeqCst accesses) checks the same handshake.
-        std::sync::atomic::fence(Ordering::SeqCst);
+        fence(Ordering::SeqCst);
     }
 
     fn clear(&self, id: usize) -> bool {
@@ -280,6 +284,7 @@ pub struct Spawner {
     #[cfg(target_has_atomic = "64")]
     atomic: Option<Arc<[atomic_pool::Inbox]>>,
     capacity: usize,
+    vacancy: Arc<Vacancy>,
     directory: Option<Arc<Directory>>,
 }
 
@@ -325,6 +330,63 @@ impl Spawner {
             future,
             self.allows_stealing(),
         )
+    }
+
+    /// Wait for capacity on any worker, then submit as [`Self::spawn`] does.
+    ///
+    /// Returns the future in the error if the runtime closes first. That is
+    /// the only error.
+    ///
+    /// # Fairness
+    /// The first attempt does not queue behind earlier waiters. After that,
+    /// waiters are woken in the order they arrived and one per released slot.
+    /// A failed attempt keeps its place. A wakeup does not reserve the slot,
+    /// so any other submission can take it first. There is no bound on the
+    /// wait while others keep submitting.
+    ///
+    /// # Cancellation
+    /// Dropping the wait before it completes drops the future without polling
+    /// it, and passes on any wakeup it received. Nothing was submitted. A
+    /// waiter that was woken but is neither polled nor dropped can delay the
+    /// waiters behind it.
+    ///
+    /// # Deadlock
+    /// A task keeps its slot while it waits here. If every running task waits
+    /// for capacity, none of them can release any.
+    pub async fn spawn_wait<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn_observed_wait(future).await
+    }
+
+    async fn spawn_observed_wait<F, O: Observer>(
+        &self,
+        future: F,
+    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        crate::coop::checkpoint().await;
+        let mut future = match self.spawn_observed(future) {
+            Err(error) if error.is_full() => Some(error.into_inner()),
+            done => return done,
+        };
+        let mut ticket = Ticket::new(self.vacancy.clone());
+        poll_fn(|cx| {
+            ticket.register(cx.waker().clone());
+            let next = future.take().expect("polled after completion");
+            match self.spawn_observed(next) {
+                Err(error) if error.is_full() => {
+                    future = Some(error.into_inner());
+                    Poll::Pending
+                }
+                done => Poll::Ready(done),
+            }
+        })
+        .await
     }
 
     /// Assign the task exclusively to a zero-based worker index.
@@ -462,6 +524,7 @@ struct Owner(Shard, usize, Option<Arc<Directory>>);
 impl Drop for Owner {
     fn drop(&mut self) {
         close(&self.0);
+        self.0.vacancy.closed();
         if let Some(dir) = &self.2 {
             dir.work.clear(self.1);
             dir.idle.clear(self.1);
@@ -498,6 +561,10 @@ impl Spawner {
                     }
                     dir.idle.clear(id);
                     transfer_live(&mut src.live, &mut dst.live);
+                    drop((src, dst));
+                    // Total capacity is unchanged, but a waiter scanning both
+                    // inboxes could have found each full at the wrong moment.
+                    local.vacancy.released();
                     return Some(entry);
                 }
             }
@@ -686,9 +753,17 @@ impl Runtime {
             Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_) => 0,
             _ => workers,
         };
+        let vacancy = Arc::<Vacancy>::default();
         let mut runtime = Self {
             spawner: Spawner {
-                shards: (0..legacy).map(|_| Shard::default()).collect(),
+                shards: (0..legacy)
+                    .map(|_| {
+                        Arc::new(SharedInbox {
+                            vacancy: vacancy.clone(),
+                            ..SharedInbox::default()
+                        })
+                    })
+                    .collect(),
                 cursor: Arc::default(),
                 #[cfg(target_has_atomic = "64")]
                 inline: matches!(backend, Backend::Inline),
@@ -700,18 +775,20 @@ impl Runtime {
                 .then(|| {
                     (0..workers)
                         .map(|_| {
-                            atomic_pool::Inbox::new(
+                            atomic_pool::Inbox::sharing(
                                 capacity_per_worker,
                                 !matches!(backend, Backend::Atomic),
                                 match backend {
                                     Backend::Embedded(limit) => limit,
                                     _ => 0,
                                 },
+                                vacancy.clone(),
                             )
                         })
                         .collect()
                 }),
                 capacity: capacity_per_worker,
+                vacancy,
                 directory: (stealing && legacy != 0).then(|| {
                     Arc::new(Directory {
                         work: Bits::new(workers),
@@ -766,6 +843,16 @@ impl Runtime {
         self.spawner.spawn(future)
     }
 
+    /// Submit a future, waiting for capacity. See [`Spawner::spawn_wait`].
+    pub async fn spawn_wait<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawner.spawn_wait(future).await
+    }
+
+    /// Create a collection of owned children, joined as they finish.
     pub fn join_set<T>(&self) -> JoinSet<T> {
         JoinSet::new(self.spawner())
     }
@@ -795,6 +882,7 @@ impl Drop for Runtime {
         for shard in self.spawner.shards.iter() {
             close(shard);
         }
+        self.spawner.vacancy.closed();
         for worker in self.threads.drain(..) {
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();
@@ -818,6 +906,19 @@ impl<T: Send + 'static> TaskGroup<T> {
         F: Future<Output = T> + Send + 'static,
     {
         self.children.push_back(self.spawner.spawn(future)?);
+        Ok(())
+    }
+
+    /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
+    ///
+    /// Dropping the wait before it completes drops the future and leaves the
+    /// group unchanged. Children already in the group keep running.
+    pub async fn spawn_wait<F>(&mut self, future: F) -> Result<(), SpawnError<F>>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        let child = self.spawner.spawn_wait(future).await?;
+        self.children.push_back(child);
         Ok(())
     }
 

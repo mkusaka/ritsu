@@ -1,0 +1,152 @@
+//! The capacity wait queue behind spawn_wait, compiled with Loom types. A
+//! slot must never stay free next to a waiter that nobody woke.
+use loom::{
+    sync::{
+        atomic::{fence, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+};
+use std::task::{Wake, Waker};
+
+fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
+    Ok(f())
+}
+#[path = "../../src/runtime/vacancy.rs"]
+mod vacancy;
+use vacancy::{Ticket, Vacancy};
+
+// Counts deliveries. It is read only after joining, so it adds no ordering.
+#[derive(Default)]
+struct Parent(std::sync::atomic::AtomicUsize);
+impl Wake for Parent {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl Parent {
+    fn woken(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) != 0
+    }
+}
+
+// The same orderings as a lease bit.
+#[derive(Default)]
+struct Slots(AtomicUsize);
+impl Slots {
+    fn release(&self, vacancy: &Vacancy) {
+        self.0.fetch_add(1, Ordering::Release);
+        vacancy.released();
+    }
+    fn claim(&self) -> bool {
+        let mut free = self.0.load(Ordering::Relaxed);
+        while free != 0 {
+            match self
+                .0
+                .compare_exchange(free, free - 1, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) => return true,
+                Err(actual) => free = actual,
+            }
+        }
+        false
+    }
+}
+
+struct Waiter {
+    ticket: Ticket,
+    parent: std::sync::Arc<Parent>,
+}
+impl Waiter {
+    fn new(vacancy: &Arc<Vacancy>) -> Self {
+        Self {
+            ticket: Ticket::new(vacancy.clone()),
+            parent: Default::default(),
+        }
+    }
+    fn attempt(&mut self, slots: &Slots) -> bool {
+        self.ticket.register(Waker::from(self.parent.clone()));
+        slots.claim()
+    }
+}
+
+#[test]
+fn registration_or_release_sees_the_other() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let (events, free) = (vacancy.clone(), slots.clone());
+        let releaser = thread::spawn(move || free.release(&events));
+        let mut waiter = Waiter::new(&vacancy);
+        let claimed = waiter.attempt(&slots);
+        releaser.join().unwrap();
+        assert!(claimed || waiter.parent.woken());
+        assert!(claimed || waiter.attempt(&slots));
+    });
+}
+
+#[test]
+fn a_departing_waiter_passes_its_wakeup_on() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let mut first = Waiter::new(&vacancy);
+        let mut second = Waiter::new(&vacancy);
+        assert!(!first.attempt(&slots));
+        assert!(!second.attempt(&slots));
+        let (events, free) = (vacancy.clone(), slots.clone());
+        let releaser = thread::spawn(move || free.release(&events));
+        drop(first);
+        releaser.join().unwrap();
+        assert!(second.parent.woken());
+        assert!(second.attempt(&slots));
+    });
+}
+
+#[test]
+fn two_releases_serve_two_waiters_or_wake_the_loser() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let mut parked = Waiter::new(&vacancy);
+        assert!(!parked.attempt(&slots));
+        let (events, free) = (vacancy.clone(), slots.clone());
+        let releaser = thread::spawn(move || {
+            free.release(&events);
+            free.release(&events);
+        });
+        // Arrives late, may take the slot meant for the parked waiter, and
+        // leaves the line on success.
+        let mut late = Waiter::new(&vacancy);
+        let claimed = late.attempt(&slots);
+        let watch = late.parent.clone();
+        if claimed {
+            drop(late);
+            releaser.join().unwrap();
+        } else {
+            releaser.join().unwrap();
+            assert!(watch.woken());
+            assert!(late.attempt(&slots));
+        }
+        assert!(parked.parent.woken());
+        assert!(parked.attempt(&slots));
+    });
+}
+
+#[test]
+fn closure_reaches_a_registering_waiter() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (events, flag) = (vacancy.clone(), closed.clone());
+        let closer = thread::spawn(move || {
+            flag.store(1, Ordering::Release);
+            events.closed();
+        });
+        let mut waiter = Waiter::new(&vacancy);
+        waiter.ticket.register(Waker::from(waiter.parent.clone()));
+        let seen = closed.load(Ordering::Acquire) != 0;
+        closer.join().unwrap();
+        assert!(seen || waiter.parent.woken());
+    });
+}
