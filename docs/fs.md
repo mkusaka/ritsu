@@ -222,3 +222,10 @@ Tokio 1.55.0. Build the release pool_shutdown binary under perf with
 the lockfile, then run it with taskset -c 6,7. Timing uses nearest
 ranks. The tails are noisy. Keep drain explicit and repeat on isolated
 hardware before making performance claims.
+
+The [cursor proof](../crates/ritsu/proofs/owned_cursor.rs) also expands
+the actual lease method. On normal return the operation observes the file
+operand, the file permission is consumed before the permit permission,
+and the caller receives the same output. Passing the permit operand
+to the operation fails its precondition. The unwind path still depends
+on Rust field destruction order and the filesystem driver.

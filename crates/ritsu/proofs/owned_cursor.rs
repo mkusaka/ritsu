@@ -76,3 +76,33 @@ macro_rules! ordered {
     };
 }
 cursor_release!(ordered);
+
+// A normal return borrows precisely the descriptor protected by the
+// lease, then consumes the two permissions in the checked release path.
+macro_rules! checked_lease {
+    ($structure:item
+     impl<F,P> CursorLease<F,P> {
+        fn execute<T>($this:ident,$op:ident:impl FnOnce(&F)->T)->T {
+            let $out:ident = $op2:ident(&$s:ident.$borrow:ident);
+            release_cursor($x:ident.$first:ident,$y:ident.$second:ident,$ret:ident)
+        }
+     }) => {
+        verus! {
+            $structure
+            impl<W> CursorLease<PPtr<W>,PPtr<W>> {
+                fn execute<T,A:FnOnce(&PPtr<W>)->T>($this,$op:A,
+                    Tracked(f):Tracked<PointsTo<W>>,Tracked(p):Tracked<PointsTo<W>>)
+                    ->(result:(W,W,T))
+                    requires f.pptr()==$this.file,p.pptr()==$this.permit,
+                        f.is_init(),p.is_init(),$op.requires((&$this.file,)),
+                    ensures result.0==f.value(),result.1==p.value(),
+                        $op.ensures((&$this.file,),result.2),
+                {
+                    let $out=$op2(&$s.$borrow);
+                    release_cursor($x.$first,$y.$second,$ret,Tracked(f),Tracked(p))
+                }
+            }
+        }
+    };
+}
+cursor_lease!(checked_lease);

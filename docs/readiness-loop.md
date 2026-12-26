@@ -19,13 +19,16 @@ another reader consumes the data. Do not claim every socket makes progress.
 
 ## Mechanical check
 
-Run `python3 scripts/subscription.py`. The check requires identical
-normalized perform bodies in linux.rs and kqueue.rs. The trace index
+Run `python3 scripts/subscription.py`. The check projects both
+`Attempt::run` and `Attempt::poll_retry` from the shared
+`src/io/readiness.rs` implementation. A pending poll retains the same
+ticket across resumption. The trace index
 labels calls to the operation, and failure is sampled after the call.
 The loop invariant tracks the expected ticket independently of the
 Rust listener variable. The projection replaces checkpoints with
-stuttering steps. Three controls lose a registration, substitute a
-fresh ticket at the wait or suppress an observed driver error.
+stuttering steps. Four controls lose a registration, substitute a
+fresh ticket at the wait, suppress an observed driver error or discard
+the listener on a pending poll.
 
 The [event client](../crates/ritsu/proofs/native_subscription.rs) invokes the
 default queue's subscribe, refresh, empty check and detach bodies. It

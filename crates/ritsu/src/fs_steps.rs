@@ -30,14 +30,20 @@ macro_rules! cursor_lease {
     () => {
         macro_rules! emit_release { ($item:item) => {$item}; }
         cursor_release!(emit_release);
-        struct CursorLease<F,P> {
-            file:F,
-            permit:P,
-        }
-        impl<F,P> CursorLease<F,P> {
-            fn execute<T>(self, operation: impl FnOnce(&F)->T)->T {
-                let output = operation(&self.file);
-                release_cursor(self.file,self.permit,output)
+        macro_rules! emit_lease { ($structure:item $implementation:item) => {$structure $implementation}; }
+        cursor_lease!(emit_lease);
+    };
+    ($emit:ident) => {
+        $emit! {
+            struct CursorLease<F,P> {
+                file:F,
+                permit:P,
+            }
+            impl<F,P> CursorLease<F,P> {
+                fn execute<T>(self, operation: impl FnOnce(&F)->T)->T {
+                    let output = operation(&self.file);
+                    release_cursor(self.file,self.permit,output)
+                }
             }
         }
     }

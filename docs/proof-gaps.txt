@@ -1,4 +1,6 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu-compat/src/hyper.rs drop
+direct  crates/ritsu-compat/src/hyper.rs execute
 direct  crates/ritsu-http/src/pool.rs update
 direct  crates/ritsu-http/src/serve.rs drop
 direct  crates/ritsu-http/src/server.rs collect
@@ -62,7 +64,6 @@ model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-production  crates/ritsu/src/io/poll_steps.rs poll_steps!
-no-proof  crates/ritsu/src/fs_steps.rs cursor_lease!
 no-proof  crates/ritsu/src/io/socket_ops.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs

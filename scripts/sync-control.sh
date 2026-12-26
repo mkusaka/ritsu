@@ -165,6 +165,15 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected releasing the serial permit before the descriptor reference'
 
+sed 's/operation(\&self.file)/operation(\&self.permit)/' crates/ritsu/src/fs_steps.rs >"$tmp/src/fs_steps.rs"
+if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'callee.requires(args)' "$tmp/log" ||
+    ! grep -Fq 'let $out=$op2(&$s.$borrow)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected borrowing the permit in place of the cursor descriptor.'
+
 sed 's/consumed-drained,drained/consumed,drained/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
 if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

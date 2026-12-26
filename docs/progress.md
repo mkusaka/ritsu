@@ -1863,3 +1863,23 @@ cross-platform checks are separate gates.
   corresponding weak client passed 471 results. See [the HTTP load
   record](soak.md#local-http-verification-load) for six million verified
   responses and the remaining memory question.
+
+### Closing the lease and cancellation gaps
+
+- Applied isolated disposal to the collected outputs of try_join_all.
+  Tests cover both a later child error and cancellation with multiple
+  panicking destructors. This does not cover unfinished children.
+- Checked the normal cursor execution path against its distinct file
+  and permit permissions (36 results). Both the wrong borrow and reversed
+  release order fail. The direct cursor lease coverage gap closed.
+- The typed rollback and vacancy clients passed 155 SC, 471 iRC11 and
+  16 projected results. AtomicSlot now checks repeated public operations,
+  BUSY exclusion and wrong-occupancy restoration. The storage notes
+  distinguish public and leased exchange premises.
+- Passed 721 stable, 622 Ohm, 49 memory Loom and 170 runtime Loom
+  tests, Clippy and rustdoc. The ledger checks 180 bodies and 386 roots.
+- After integrating the shared readiness loop, verified both async and
+  poll-based projections (43 results each, four mutations rejected).
+  Rechecked Clippy, rustdoc, 751 stable and 644 Ohm tests. Local Unix
+  pathname binds returned EPERM, so two tests were excluded locally
+  only. CI retains both. The combined G81 weak-memory run also passed.
