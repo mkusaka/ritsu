@@ -11,6 +11,8 @@ recovery_steps!(rust_items);
 fence_steps!(rust_items);
 include!("../drain_steps.rs");
 retire_steps!(rust_items);
+tail_steps!(rust_items);
+batch_claim_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
 count_steps!(rust_items);
@@ -110,10 +112,7 @@ impl Flight {
 }
 fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
-    let id = data_index(token);
-    let slot = batch.get_mut(id).ok_or_else(invalid)?;
-    let expected = slot.as_ref().ok_or_else(invalid)?.token;
-    let flight = claim_completion(slot, expected, token).ok_or_else(invalid)?;
+    let flight = claim_batch(batch, token, |flight| flight.token).ok_or_else(invalid)?;
     let result = if rc < 0 {
         Err(io::Error::from_raw_os_error(rc.saturating_neg()))
     } else {
@@ -188,9 +187,7 @@ fn run_batch(
 // Payloads are protected by ManuallyDrop even if the driver unwinds.
 // A final CQE, an unsubmitted slot or an acknowledged drain returns
 // ownership. Never enter the kernel with an unconsumed data SQE.
-fn pending_prefix(batch: &[Option<Flight>], consumed: usize) -> bool {
-    batch[..consumed].iter().any(Option::is_some)
-}
+pending_steps!(rust_items);
 fn drain_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize) {
     for cqe in ring.completion() {
         // A corrupt or duplicate token cannot authorize a different slot.
@@ -200,14 +197,12 @@ fn drain_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usi
 }
 
 fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
-    for (index, slot) in batch.iter_mut().enumerate().skip(consumed) {
-        if let Some(flight) = withdraw(slot, index, consumed) {
-            flight.finish(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "request never submitted",
-            )));
-        }
-    }
+    return_suffix(batch, consumed, |flight| {
+        flight.finish(Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "request never submitted",
+        )));
+    });
 }
 
 impl Recovery {
@@ -218,7 +213,7 @@ impl Recovery {
         deferred: bool,
         drain_armed: bool,
         retired_by_drain: usize,
-    ) {
+    ) -> usize {
         let unresolved = outstanding(batch);
         self.report(RecoveryStatus {
             batch: batch.len(),
@@ -228,6 +223,7 @@ impl Recovery {
             drain_armed,
             retired_by_drain,
         });
+        unresolved
     }
 }
 
@@ -253,11 +249,8 @@ fn recover_with(
     // With no SQPOLL, the kernel consumes SQEs synchronously during
     // enter. The freshly borrowed SQ loads its head with Acquire. All
     // entries were published before the first enter, or none were entered.
-    let consumed = if entered {
-        consumed_prefix(batch.len(), ring.submission().len())
-    } else {
-        0
-    };
+    let pending = if entered { ring.submission().len() } else { 0 };
+    let consumed = frozen_cut(batch.len(), entered, pending);
     recovery.record(&batch, consumed, false, false, 0);
     drain_visible(&mut ring, &mut batch, consumed);
     if pending_prefix(&batch, consumed) {
@@ -280,8 +273,7 @@ fn recover_with(
     // No data SQE can be entered from here. The unsubmitted suffix is safe
     // to return, even if the consumed prefix needs a late CQE.
     release_tail(&mut batch, consumed);
-    recovery.record(&batch, consumed, false, false, 0);
-    if !pending_prefix(&batch, consumed) {
+    if recovery.record(&batch, consumed, false, false, 0) == 0 {
         return;
     }
     let _ = defer(ring, batch, consumed, recovery, spawn);
@@ -403,9 +395,12 @@ fn defer(
             }
             let mut marker = queue_marker(&mut ring, batch.len(), consumed);
             marker = submit_marker(&mut ring, marker, |r| r.submit());
-            recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed), 0);
+            // The suffix is empty. Reuse the local scan, never a monitor
+            // snapshot that another thread could observe out of date.
+            let mut unresolved =
+                recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed), 0);
             let mut backup = BackupDrain::new();
-            while pending_prefix(&batch, consumed) {
+            while unresolved != 0 {
                 thread::sleep(std::time::Duration::from_millis(20));
                 if matches!(marker, Marker::Queued) {
                     marker = submit_marker(&mut ring, marker, |r| r.submit());
@@ -418,16 +413,16 @@ fn defer(
                     #[cfg(test)]
                     &recovery,
                 );
-                if pending_prefix(&batch, consumed) {
-                    backup.advance(&mut ring, batch.len(), consumed, marker);
-                }
-                recovery.record(
+                unresolved = recovery.record(
                     &batch,
                     consumed,
                     true,
                     matches!(marker, Marker::Armed),
                     retired,
                 );
+                if unresolved != 0 {
+                    backup.advance(&mut ring, batch.len(), consumed, marker);
+                }
             }
         },
         spawn,
@@ -500,6 +495,53 @@ pub(super) fn drive(
 mod tests {
     use super::*;
     use crate::LocalExecutor;
+    #[test]
+    fn frozen_batch_returns_each_live_slot_to_one_destination() {
+        use std::cell::Cell;
+        let n = if cfg!(miri) { 3 } else { 8 };
+        for pending in (0..=n + 1).chain([usize::MAX]) {
+            for entered in [false, true] {
+                let cut = frozen_cut(n, entered, pending);
+                assert_eq!(
+                    cut,
+                    if entered {
+                        n.checked_sub(pending).unwrap_or(n)
+                    } else {
+                        0
+                    }
+                );
+                for mask in 0..1usize << n {
+                    let mut slots: Vec<_> = (0..n)
+                        .map(|i| (mask & (1 << i) != 0).then_some(i))
+                        .collect();
+                    let tail = Cell::new(0usize);
+                    let terminal = Cell::new(0usize);
+                    let record = |seen: &Cell<usize>, i: usize| {
+                        let bit = 1usize << i;
+                        assert_eq!(seen.get() & bit, 0);
+                        seen.set(seen.get() | bit);
+                    };
+                    return_suffix(&mut slots, cut, |i| record(&tail, i));
+                    return_suffix(&mut slots, cut, |_| panic!("suffix returned twice"));
+                    let prefix = &mut slots[..cut];
+                    assert_eq!(
+                        retire_prefix(prefix, false, |_| panic!("missing witness")),
+                        0
+                    );
+                    let retired = retire_prefix(prefix, true, |i| record(&terminal, i));
+                    assert_eq!(
+                        retire_prefix(prefix, true, |_| panic!("duplicate drain")),
+                        0
+                    );
+                    let consumed = mask & ((1 << cut) - 1);
+                    assert_eq!(terminal.get(), consumed);
+                    assert_eq!(retired, consumed.count_ones() as usize);
+                    assert_eq!(tail.get(), mask ^ consumed);
+                    assert!(slots.iter().all(Option::is_none));
+                }
+            }
+        }
+    }
     #[test]
     fn submission_uses_only_the_initialized_extent() {
         let mut bytes = Vec::with_capacity(64);
@@ -988,6 +1030,9 @@ mod tests {
             None
         };
         let start = Instant::now();
+        // Bound measurement storage independently of the soak length.
+        // The last bin records all waves taking at least ten seconds.
+        let mut bins = vec![0u64; 10_001];
         let mut waves = 0u64;
         let mut worst = Duration::ZERO;
         loop {
@@ -1002,7 +1047,9 @@ mod tests {
                 }
                 Ok(())
             })?;
-            worst = worst.max(round.elapsed());
+            let elapsed = round.elapsed();
+            bins[elapsed.as_millis().min(10_000) as usize] += 1;
+            worst = worst.max(elapsed);
             waves += 1;
             if waves.is_multiple_of(256) {
                 eprintln!(
@@ -1021,6 +1068,23 @@ mod tests {
             loop {
                 let observed = resources()?;
                 if observed.0 <= expected.0 && observed.1 <= expected.1 {
+                    let quantile = |p: u64| {
+                        let target = (u128::from(waves) * u128::from(p)).div_ceil(100);
+                        let mut seen = 0u128;
+                        bins.iter()
+                            .position(|&count| {
+                                seen += u128::from(count);
+                                seen >= target
+                            })
+                            .unwrap()
+                    };
+                    eprintln!(
+                        "wave_ms p50={} p95={} p99={} overflow={}",
+                        quantile(50),
+                        quantile(95),
+                        quantile(99),
+                        bins[10_000]
+                    );
                     eprintln!("double_loss waves={waves} requests={} worst_ms={} elapsed_ms={} before={expected:?} after={observed:?}",waves*4,worst.as_millis(),start.elapsed().as_millis());
                     break;
                 }

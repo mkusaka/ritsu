@@ -218,3 +218,14 @@ The sampled peak was 2,804 KiB between batches. The 8,512 post-warmup
 readings had a slope of 0.00 KiB/hour. This predates the explicit
 3,000 ms stall setting and the redundant drain implementation. No leak
 freedom or bound on recovery time follows from this run.
+
+### Repeated fault timing
+
+The [fault workflow](../.github/workflows/recovery-soak.yml) times
+four concurrent writes per wave. Each lane hides the data completion
+and the first drain. Two lanes also deny reaper creation. Latencies
+include file setup, timeout, recovery and worker join. The test uses
+nearest ranks with integer millisecond bins. Values of at least ten
+seconds occupy the last bin and increment the reported overflow count.
+The maximum is independent of binning. These numbers do not measure
+ordinary I/O service or individual request latency.

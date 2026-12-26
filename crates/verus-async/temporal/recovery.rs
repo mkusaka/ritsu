@@ -2,7 +2,7 @@
 // imports the executable tag, marker and permission-transfer witnesses.
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/proofs/uring.rs");
+include!("../../ritsu/proofs/drain_batch.rs");
 
 verus! {
 enum RecoveryPhase { Scanning(nat), Missing, Visible(nat), Released }
@@ -170,6 +170,36 @@ fn project_event<T>(slot:&mut Option<T>,id:u64,token:u64,rc:i32,pending:usize,ar
         after_drain(slot,true)
     } else {
         claim_completion(slot,id,token)
+    }
+}
+}
+
+verus! {
+// Project one live flight out of a batch with arbitrary holes. Other
+// data completions can make progress without decreasing this slot's
+// ownership. A drain is projected at the end of the observed CQ scan.
+fn project_batch<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],id:u64,
+    token:u64,rc:i32,pending:usize,armed:bool,dispose:F,Ghost(ahead):Ghost<nat>)
+    requires id<u64::MAX,id%256<old(slots).len(),
+        old(slots)@[(id%256) as int].is_some(),
+        old(slots)@[(id%256) as int].unwrap().token==id,
+        armed ==> pending==0,
+        (ahead==0) == matches_data_or_drain((token,rc),id,pending,armed),
+        forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+    ensures final(slots).len()==old(slots).len(),
+        final(slots)@[(id%256) as int].is_none() <==> ahead==0,
+        ahead>0 ==> final(slots)@[(id%256) as int]==old(slots)@[(id%256) as int],
+        consume_one()(RecoveryPhase::Visible(ahead),
+            if final(slots)@[(id%256) as int].is_none() {RecoveryPhase::Released}
+            else {RecoveryPhase::Visible((ahead-1) as nat)}),
+{
+    if witnessed(armed,token,rc) {
+        retire_prefix(slots,true,dispose);
+    } else {
+        let ghost project=|x:Entry<T>| x.token;
+        let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
+        let item=claim_batch(slots,token,get,Ghost(project));
+        if let Some(done)=item { dispose(done); }
     }
 }
 }

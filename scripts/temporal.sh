@@ -146,3 +146,13 @@ if "$verus" "${tla_args[@]}" --cfg repeat_turn_control --verify-root --verify-fu
     exit 1
 fi
 echo 'Rejected service that repeats a turn indefinitely'
+
+sed -e "s|include!(\"../../ritsu/|include!(\"$PWD/crates/ritsu/|" \
+    -e 's/retire_prefix(slots,true,dispose)/retire_prefix(slots,false,dispose)/' "$recovery" >"$tmp/skipped_drain.rs"
+if "$verus" "${tla_args[@]}" "$tmp/skipped_drain.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final(slots)@[(id%256) as int].is_none() <==> ahead==0' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected retaining a flight after observing its terminal drain."

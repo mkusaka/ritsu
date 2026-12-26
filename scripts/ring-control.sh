@@ -194,3 +194,12 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
     exit 1
 fi
 echo 'Rejected dropping an unresolved slot without recording its retirement'
+
+sed 's/claim_completion(\&mut batch\[i\],expected,token)/claim_completion(\&mut batch[i],expected,expected)/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function claim_batch >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures claimed(' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected trusting a slot index without checking its generation'

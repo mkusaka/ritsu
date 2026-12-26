@@ -1085,3 +1085,19 @@ Loom cases and the real worker race under strict Miri passed.
   once. Stable nextest passed 67, Ohm 53 and Miri 10 owner tests.
   These are local results. The longer native runs cover earlier heads.
   No throughput improvement is inferred from the scan count.
+
+## 2026-12-26 — Interference and repeated loss
+
+- A relates detached channel maps to observer rights and conditional
+  dispatch after a panic. B checks reservation through reuse and
+  rollback. C follows withdrawn workers and stale signals across reuse.
+- D verifies the production suffix loop, generation lookup and
+  retention after two arbitrary completion sequences. Stable passed
+  68 cases, Ohm 54 and Miri 11. The repeated fault job now measures
+  wave percentiles. Callback effects and OS ordering remain trusted.
+- All eight primary checks passed on c2e1969b. The independent iRC11
+  job passed on ba5574b0. Neither result qualifies later revisions.
+- The local recovery scan now supplies the loop guard after withdrawal.
+  The projection of a live slot through the actual batch operations
+  passed 54 temporal-client checks and a skipped-drain control. This
+  still requires a terminal arrival and fair local service.

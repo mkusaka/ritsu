@@ -24,6 +24,7 @@ jobs:
           timeout 2200s cargo +stable test --release --locked -p ritsu --lib --features uring \
             uring::owner::tests::native_double_loss_endurance -- --exact --nocapture |& tee recovery.log
           grep -Eq 'double_loss waves=[1-9][0-9]* requests=[1-9][0-9]* .* after=' recovery.log
+          grep -Eq '^wave_ms p50=[0-9]+ p95=[0-9]+ p99=[0-9]+ overflow=[0-9]+$' recovery.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

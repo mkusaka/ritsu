@@ -38,3 +38,192 @@ macro_rules! verify_retire {
     };
 }
 retire_steps!(verify_retire);
+
+macro_rules! verify_tail {
+    (fn frozen_cut($n:ident:usize,$e:ident:bool,$p:ident:usize)->usize $cut:block
+     fn return_suffix<T,F:Fn(T)>($s:ident:&mut [Option<T>],$k:ident:usize,$f:ident:F) {
+        let mut $i:ident=$start:ident;
+        while $index:ident<$a:ident.len() $body:block
+    }) => {
+        verus! {
+            fn frozen_cut($n:usize,$e:bool,$p:usize)->(out:usize)
+                ensures out<=$n,out==if $e {consumed_prefix_spec($n,$p)}else{0int},
+            $cut
+            fn return_suffix<T,F:Fn(T)>($s:&mut [Option<T>],$k:usize,$f:F)
+                requires $k<=old($s).len(),
+                    forall|j:int| $k<=j<old($s).len() && (#[trigger] old($s)@[j]).is_some()
+                        ==> $f.requires((old($s)@[j].unwrap(),)),
+                ensures final($s).len()==old($s).len(),
+                    forall|j:int| 0<=j<final($s).len() ==> #[trigger] final($s)@[j]==
+                        if j<$k {old($s)@[j]} else {None},
+            {
+                let mut $i=$start;
+                while $index<$a.len()
+                    invariant $k<=$i<=$s.len(),$s.len()==old($s).len(),
+                        forall|j:int|0<=j<$s.len() ==> #[trigger] $s@[j]==
+                            if $k<=j<$i {None} else {old($s)@[j]},
+                        forall|j:int|$k<=j<old($s).len() && (#[trigger] old($s)@[j]).is_some()
+                            ==> $f.requires((old($s)@[j].unwrap(),)),
+                    decreases $s.len()-$i,
+                $body
+            }
+        }
+    };
+}
+tail_steps!(verify_tail);
+
+verus! {
+spec fn claimed<T>(before:Seq<Option<T>>,token:u64,tag:spec_fn(T)->u64,after:Seq<Option<T>>,out:Option<T>)->bool {
+    let i=token as int % 256;
+    let hit=i<before.len() && before[i].is_some() && tag(before[i].unwrap())==token;
+    &&& out==if hit {before[i]} else {None}
+    &&& after =~= if hit {before.update(i,None)} else {before}
+}
+}
+
+macro_rules! verify_batch_claim {
+    (fn claim_batch<T,F:Fn(&T)->u64>($s:ident:&mut [Option<T>],$t:ident:u64,$f:ident:F)->Option<T> $body:block) => {
+        verus! {
+            fn claim_batch<T,F:Fn(&T)->u64>($s:&mut [Option<T>],$t:u64,$f:F,
+                Ghost(tag_spec):Ghost<spec_fn(T)->u64>)->(out:Option<T>)
+                requires forall|x:&T| #[trigger] $f.requires((x,)),
+                    forall|x:&T,y:u64| #[trigger] $f.ensures((x,),y) ==> y==tag_spec(*x),
+                ensures claimed(old($s)@,$t,tag_spec,final($s)@,out),
+            $body
+        }
+    };
+}
+batch_claim_steps!(verify_batch_claim);
+
+verus! {
+struct Entry<T> {token:u64, payload:T}
+
+spec fn received<T>(original:Option<Entry<T>>,i:int,history:Seq<u64>,end:int)->bool {
+    &&& original.is_some()
+    &&& original.unwrap().token as int % 256==i
+    &&& exists|j:int|0<=j<end && #[trigger] history[j]==original.unwrap().token
+}
+
+// The receipt order can include foreign tags, stale generations and
+// repeats. The receiver never gains access to the unentered suffix.
+fn consume_history<T>(slots:&mut [Option<Entry<T>>],history:&[u64])
+    ensures final(slots).len()==old(slots).len(),
+        forall|j:int|0<=j<old(slots).len() ==> #[trigger] final(slots)@[j]==
+            if received(old(slots)@[j],j,history@,history.len() as int) {None} else {old(slots)@[j]},
+{
+    let mut k=0usize;
+    while k<history.len()
+        invariant k<=history.len(),slots.len()==old(slots).len(),
+            forall|j:int|0<=j<old(slots).len() ==> #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,history@,k as int) {None} else {old(slots)@[j]},
+        decreases history.len()-k,
+    {
+        let ghost before=slots@;
+        let t=history[k];
+        let ghost project=|x:Entry<T>| x.token;
+        let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
+        let item=claim_batch(slots,t,get,Ghost(project));
+        proof {
+            assert forall|j:int|0<=j<old(slots).len() implies #[trigger] slots@[j]==
+                if received(old(slots)@[j],j,history@,k+1) {None} else {old(slots)@[j]} by {
+                let v=old(slots)@[j];
+                if v.is_some() && v.unwrap().token==t && j==t as int%256 {
+                    assert(history@[k as int]==v.unwrap().token);
+                    assert(received(v,j,history@,k+1));
+                } else if received(v,j,history@,k+1) {
+                    let h=choose|h:int|0<=h<k+1 && #[trigger] history@[h]==v.unwrap().token;
+                    assert(h<k);
+                    assert(received(v,j,history@,k as int));
+                }
+            }
+        }
+        k+=1;
+    }
+}
+}
+
+verus! {
+// Views of a frozen batch after an initial visible CQ scan, withdrawal
+// and the later reaper pass. No marker may cover a partial submission.
+fn frozen_batch<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
+    entered:bool,pending:usize,early:&[u64],late:&[u64],marker:bool,tail:F,dispose:G)
+    ->(count:usize)
+    requires forall|x:Entry<T>| #[trigger] tail.requires((x,)),
+        forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+    ensures final(slots).len()==old(slots).len(),
+        forall|i:int|0<=i<old(slots).len() ==> #[trigger] final(slots)@[i]==
+            if !entered || i>=consumed_prefix_spec(old(slots).len(),pending)
+                || received(old(slots)@[i],i,early@,early.len() as int)
+                || received(old(slots)@[i],i,late@,late.len() as int)
+                || (marker && pending==0) {None} else {old(slots)@[i]},
+        !entered || pending!=0 || !marker ==> count==0,
+{
+    let n=slots.len();
+    let cut=frozen_cut(n,entered,pending);
+    {
+        let (prefix,_)=slots.split_at_mut(cut);
+        consume_history(prefix,early);
+    }
+    assert forall|i:int|0<=i<n implies #[trigger] slots@[i]==
+        if i<cut && received(old(slots)@[i],i,early@,early.len() as int)
+        {None} else {old(slots)@[i]} by {}
+    return_suffix(slots,cut,tail);
+    let ghost after_early=slots@;
+    let armed=entered && can_fence(n,cut,pending);
+    let confirmed=armed && marker;
+    let count;
+    {
+        let (prefix,_)=slots.split_at_mut(cut);
+        consume_history(prefix,late);
+        count=retire_prefix(prefix,confirmed,dispose);
+    }
+    assert forall|i:int|0<=i<n implies #[trigger] slots@[i]==
+        if i>=cut || received(old(slots)@[i],i,early@,early.len() as int)
+            || received(old(slots)@[i],i,late@,late.len() as int)
+            || confirmed {None} else {old(slots)@[i]} by {
+        if i<cut {
+            assert(after_early[i]==if received(old(slots)@[i],i,early@,early.len() as int)
+                {None} else {old(slots)@[i]});
+        }
+    }
+    count
+}
+}
+
+macro_rules! check_pending {
+    (fn pending_prefix<T>($s:ident:&[Option<T>],$k:ident:usize)->bool {
+        let mut $i:ident=0usize;
+        while $index:ident<$end:ident $body:block
+        false
+    }) => {
+        verus! {
+            fn pending_prefix<T>($s:&[Option<T>],$k:usize)->(out:bool)
+                requires $k<=$s.len(),
+                ensures out <==> remaining($s@,$k as nat)>0,
+            {
+                proof { no_hidden($s@,$k as nat); }
+                let mut $i=0usize;
+                while $index<$end
+                    invariant $i<=$k<=$s.len(),
+                        remaining($s@,$k as nat)==0 <==>
+                            forall|j:int|0<=j<$k ==> (#[trigger] $s@[j]).is_none(),
+                        forall|j:int|0<=j<$i ==> (#[trigger] $s@[j]).is_none(),
+                    decreases $k-$i,
+                $body
+                false
+            }
+        }
+    };
+}
+pending_steps!(check_pending);
+
+verus! {
+proof fn suffix_removed<T>(v:Seq<Option<T>>,cut:nat)
+    requires cut<=v.len(),forall|j:int|cut<=j<v.len() ==> (#[trigger] v[j]).is_none(),
+    ensures remaining(v,v.len())==0 <==> remaining(v,cut)==0,
+{
+    no_hidden(v,v.len());
+    no_hidden(v,cut);
+    assert(remaining(v,cut)==0 ==> forall|j:int|0<=j<v.len() ==> (#[trigger] v[j]).is_none());
+}
+}

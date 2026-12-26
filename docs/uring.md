@@ -518,3 +518,29 @@ monitor. A missing drain leaves all slots untouched. A confirmed drain
 empties the prefix and counts exactly its previously occupied slots in
 one pass. Release callback effects, unwinding, stable addresses and
 the kernel's ordering of IO_DRAIN remain separate obligations.
+
+The same client checks the cut for an unentered ring and the loop
+returning the unsubmitted suffix. A malformed pending count on an
+entered ring conservatively retains all slots. The production completion
+lookup bounds the candidate index by its slice, rejects an empty slot
+and requires an exact generation match. Its postcondition updates one
+slot or leaves the whole slice unchanged. A control that authorizes a
+slot by its index alone fails that postcondition. Tests enumerate every
+occupancy mask for eight slots across both enter states and valid and
+malformed pending counts. Strict kernel coverage is tracked separately.
+
+The composed batch check scans arbitrary sequences of early and late
+tokens and applies both retirement passes. The exact retained set is
+the entered prefix minus matching completions, or empty after a valid
+full drain. The proof assumes the marker observation, tag accessor and
+exclusive slice correspond to the owner. It does not prove the effects
+of a callback that receives a removed slot.
+
+The recovery loop reuses the local outstanding count after withdrawal.
+The shared prefix scan agrees with this count on emptiness once the
+suffix is clear. Reporting the count does not delegate any decision to
+a monitor. The [temporal client](../crates/verus-async/temporal/recovery.rs)
+projects one occupied slot in an arbitrary batch onto the visible event
+rank. A matching data CQE or confirmed drain clears it. Other completions
+leave that slot intact. A mutation withholding confirmed drain cleanup
+fails the zero-rank postcondition.
