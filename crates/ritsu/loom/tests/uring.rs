@@ -234,15 +234,16 @@ fn retrying_the_same_marker_cannot_retire_before_consumption() {
 // points. Waiting after a terminal report must already have a wake.
 include!("../../src/report_steps.rs");
 report_steps!(items);
+count_steps!(items);
 fn retirement_monitor(recheck: bool) {
     use loom::sync::Mutex;
     loom::model(move || {
-        let status = Arc::new(Mutex::new(1usize));
+        let status = Arc::new(Mutex::new(outstanding(&[Some(())])));
         let event = Arc::new(Mutex::new(None::<Arc<Mutex<Option<bool>>>>));
         let report = status.clone();
         let watcher = event.clone();
         let owner = thread::spawn(move || {
-            *report.lock().unwrap() = 0;
+            *report.lock().unwrap() = outstanding(&[None::<()>]);
             if let Some(queue) = watcher.lock().unwrap().as_ref() {
                 let mut list = queue.lock().unwrap();
                 if list.is_some() {

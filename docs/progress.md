@@ -795,3 +795,16 @@ proving eventual reaper service remain open.
   The later asynchronous recovery monitor passed 13 ring Loom tests,
   strict Miri on listener disposal and the Verus registration checks.
   The monitor supplies no additional kernel guarantees.
+
+### Priority service and retirement accounting
+
+- B and C. The atomic pool rotates priority lanes across victim sweeps
+  and takes the oldest movable entry in a priority lane. Pinned entries
+  stay on their owner. The service bound in [runtime](runtime.md) is
+  conditional on victim visits and successful claims. [Alternating
+  pairs](../perf/victim-pairs.csv) do not establish a throughput win.
+- D. The physical count and listener checks passed with 24 verified
+  items. The combined retirement check passed with 60 including imports.
+  Omitting occupied slots from the report fails the loop invariant.
+  [CI for f258a386](https://github.com/mkusaka/ritsu/actions/runs/51977868919)
+  passed all eight jobs including the native recovery monitor.

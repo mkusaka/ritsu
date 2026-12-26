@@ -91,3 +91,4 @@ if "$verus" "${tla_args[@]}" "$tmp/credits/ownership.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/parker.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/retirement.rs"

@@ -49,3 +49,49 @@ fn retirement_wait<W>(cut:u8,waker:W)->(out:W)
     }
 }
 }
+
+verus! {
+spec fn remaining<T>(v:Seq<Option<T>>,end:nat)->nat
+    recommends end<=v.len()
+    decreases end,
+{
+    if end==0 {0} else {
+        remaining(v,(end-1) as nat)+if v[end-1].is_some() {1nat} else {0nat}
+    }
+}
+proof fn no_hidden<T>(v:Seq<Option<T>>,end:nat)
+    requires end<=v.len(),
+    ensures remaining(v,end)==0 <==> forall|j:int|0<=j<end ==> (#[trigger] v[j]).is_none(),
+    decreases end,
+{
+    if end>0 {
+        no_hidden(v,(end-1) as nat);
+        assert(remaining(v,end)==0 ==> forall|j:int|0<=j<end ==> (#[trigger] v[j]).is_none());
+    }
+}
+}
+macro_rules! checked_count {
+    (fn outstanding<T>($b:ident:&[Option<T>])->usize {
+        let mut $i:ident=0usize;
+        let mut $n:ident=0usize;
+        while $j:ident < $v:ident.len() $body:block
+        $ret:ident
+    }) => {
+        verus! {
+            fn outstanding<T>($b:&[Option<T>])->(out:usize)
+                ensures out==remaining($b@,$b@.len()),
+                    out==0 <==> forall|k:int|0<=k<$b@.len() ==> (#[trigger] $b@[k]).is_none(),
+            {
+                let mut $i=0usize;
+                let mut $n=0usize;
+                while $j < $v.len()
+                    invariant $n<=$i<=$b@.len(), $n==remaining($b@,$i as nat),
+                    decreases $b.len()-$i,
+                $body
+                proof { no_hidden($b@,$b@.len()); }
+                $ret
+            }
+        }
+    };
+}
+count_steps!(checked_count);

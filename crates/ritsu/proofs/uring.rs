@@ -84,7 +84,7 @@ include!("../src/ring_steps.rs");
 macro_rules! checked_claim {
     (fn claim_completion<T>($s:ident: &mut Option<T>, $e:ident: u64, $r:ident: u64) -> Option<T> $body:block) => {
         verus! {
-            fn claim_completion<T>($s: &mut Option<T>, $e: u64, $r: u64) -> (out: Option<T>)
+            pub(crate) fn claim_completion<T>($s: &mut Option<T>, $e: u64, $r: u64) -> (out: Option<T>)
                 ensures
                     $e == $r ==> out == *old($s) && final($s).is_none(),
                     $e != $r ==> out.is_none() && *final($s) == *old($s),
@@ -124,7 +124,7 @@ macro_rules! checked_recovery {
                     $p <= $n ==> out + $p == $n,
                     $p > $n ==> out == $n,
             $cut
-            fn withdraw<T>($s:&mut Option<T>, $i:usize, $k:usize) -> (out:Option<T>)
+            pub(crate) fn withdraw<T>($s:&mut Option<T>, $i:usize, $k:usize) -> (out:Option<T>)
                 ensures
                     $i >= $k ==> out == *old($s) && final($s).is_none(),
                     $i < $k ==> out.is_none() && *final($s) == *old($s),
@@ -172,10 +172,10 @@ macro_rules! checked_fence {
             fn can_fence($n:usize, $k:usize, $p:usize) -> (ok:bool)
                 ensures ok <==> $k == $n && $p == 0,
             $arm
-            fn witnessed($a:bool, $t:u64, $r:i32) -> (ok:bool)
+            pub(crate) fn witnessed($a:bool, $t:u64, $r:i32) -> (ok:bool)
                 ensures ok <==> $a && $t == u64::MAX && $r == 0,
             $ack
-            fn after_drain<T>($s:&mut Option<T>, $c:bool) -> (out:Option<T>)
+            pub(crate) fn after_drain<T>($s:&mut Option<T>, $c:bool) -> (out:Option<T>)
                 ensures
                     $c ==> out == *old($s) && final($s).is_none(),
                     !$c ==> out.is_none() && *final($s) == *old($s),

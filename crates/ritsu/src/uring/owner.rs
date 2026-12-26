@@ -10,6 +10,7 @@ recovery_steps!(rust_items);
 fence_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
+count_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -161,7 +162,7 @@ fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
 
 impl Recovery {
     fn record(&self, batch: &[Option<Flight>], consumed: usize, deferred: bool, drain_armed: bool) {
-        let unresolved = batch.iter().flatten().count();
+        let unresolved = outstanding(batch);
         self.report(RecoveryStatus {
             batch: batch.len(),
             consumed,

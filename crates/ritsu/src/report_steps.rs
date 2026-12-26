@@ -8,3 +8,21 @@ macro_rules! report_steps {
         }
     };
 }
+
+// Count physical slots after each drain pass, including the frozen suffix
+// until it is actually removed. The proof emitter inserts loop invariants.
+macro_rules! count_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn outstanding<T>(batch:&[Option<T>])->usize {
+                let mut i=0usize;
+                let mut n=0usize;
+                while i < batch.len() {
+                    if batch[i].is_some() { n+=1; }
+                    i+=1;
+                }
+                n
+            }
+        }
+    };
+}

@@ -289,3 +289,16 @@ status lock. Registration precedes the second read. The shared
 terminal write racing enrollment, recheck and first poll. Loom detects
 a missing recheck. Mutex ordering, OnceLock, actual callback delivery
 and executor service remain assumptions.
+
+### Physical outstanding count
+
+The owner uses the same loop checked in
+[retirement_wait](../crates/ritsu/proofs/retirement_wait.rs). It reports
+zero exactly when all slots are empty. [Temporal retirement](../crates/verus-async/temporal/retirement.rs)
+applies the driver's withdrawal, matching completion and drain helpers
+to an arbitrary indexed slot. A successful removal decreases the physical
+count by one. A duplicate or irrelevant event stutters. One report can
+coalesce several removals. With weakly fair removal and observation, a
+nonempty frozen batch reaches observation. These assumptions require
+terminal evidence, owner service and eventual poll. No theorem supplies
+kernel progress or verifies the entire owner loop.

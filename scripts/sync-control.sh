@@ -132,3 +132,12 @@ if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected skipping an unresolved retirement wait'
+
+sed 's/if batch\[i\].is_some()/if false/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
+if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+    ! grep -Fq 'count_steps!(checked_count)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a retirement report ignoring outstanding flights'

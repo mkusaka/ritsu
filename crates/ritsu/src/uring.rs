@@ -11,7 +11,6 @@ use std::{
     task::{Context, Poll},
     thread,
 };
-mod owner;
 include!("report_steps.rs");
 macro_rules! report_item {
     ($item:item) => {
@@ -19,6 +18,7 @@ macro_rules! report_item {
     };
 }
 report_steps!(report_item);
+mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
 use crate::uring_state::Gate;
