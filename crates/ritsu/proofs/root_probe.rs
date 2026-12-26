@@ -92,3 +92,27 @@ fn publication(early:bool)->(out:(bool,bool))
     (dispatched,notify)
 }
 }
+
+include!("../src/notify_steps.rs");
+macro_rules! verify_release {
+    (pub(crate) fn after_release<T,O>($r:ident:T,$o:ident:Option<O>)->Option<O> $body:block) => {
+        verus! {
+            fn after_release<T,O>($r:T,$o:Option<O>)->(out:Option<O>)
+                ensures out==$o,
+            $body
+        }
+    };
+}
+notify_steps!(verify_release);
+
+verus! {
+// A parked owner receives exactly its original notification authority.
+// No live signal or waker is needed by the condvar operation.
+fn publisher<G,W,O>(guard:G,waker:W,owner:O,mode:OwnerWait)->(out:Option<O>)
+    ensures out==if mode==OwnerWait::Parked {Some(owner)}else{None},
+{
+    let (_,parked)=announce(mode);
+    let due=if parked {after_release(guard,Some(owner))} else {None};
+    after_release(waker,due)
+}
+}

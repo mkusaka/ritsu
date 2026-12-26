@@ -25,6 +25,8 @@ macro_rules! turn_items {
 define_turn!(turn_items);
 include!("dispatch_steps.rs");
 dispatch_steps!(turn_items);
+include!("notify_steps.rs");
+notify_steps!(turn_items);
 include!("hint_steps.rs");
 hint_steps!(turn_items);
 include!("root_probe.rs");
@@ -61,15 +63,18 @@ impl Queue {
 
     // Only the owner can wait. Test the flag under the same lock used by
     // Condvar::wait so we cannot miss a concurrent transition to sleep.
-    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+    fn update(&self, update: impl FnOnce(&mut Ready)) -> bool {
         let mut ready = self.ready.lock().unwrap();
         update(&mut ready);
         let (probing, parked) = announce(ready.mode);
         if probing {
             self.announced.store(true, Ordering::Relaxed);
         }
-        drop(ready);
-        if parked {
+        parked
+    }
+
+    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+        if self.update(update) {
             self.available.notify_one();
         }
     }
@@ -137,23 +142,39 @@ struct Signal {
 
 impl Signal {
     fn apply(self: &Arc<Self>, event: Event) -> Effect {
+        let (effect, notify) = self.transition(event);
+        if let Some(owner) = notify {
+            owner.available.notify_one();
+        }
+        effect
+    }
+
+    // Keep insertion under the signal lock. Return the notification
+    // obligation so the signal lock is free before notify_one.
+    fn transition(self: &Arc<Self>, event: Event) -> (Effect, Option<Arc<Queue>>) {
         let mut state = self.state.lock().unwrap();
         let (next, effect, enqueue) = apply(*state, event);
         *state = next;
         if enqueue {
-            if let Some(queue) = self.queue.upgrade() {
-                queue.enqueue(self.clone());
+            if let Some(owner) = self.queue.upgrade() {
+                if owner.update(|q| enqueue_task(&mut q.tasks, self.clone())) {
+                    return (effect, after_release(state, Some(owner)));
+                }
             }
         }
-        effect
+        (effect, None)
     }
 }
 
 impl Wake for Signal {
     fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+        let (_, notify) = self.transition(Event::Wake);
+        // Release this owned waker before notifying a sleeping owner.
+        let notify = after_release(self, notify);
+        if let Some(owner) = notify {
+            owner.available.notify_one();
+        }
     }
-
     fn wake_by_ref(self: &Arc<Self>) {
         self.apply(Event::Wake);
     }

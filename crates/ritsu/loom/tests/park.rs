@@ -115,3 +115,46 @@ fn enqueue_races_park() {
 fn both_publishers_race_park() {
     check(&[Event::WakeRoot, Event::Enqueue]);
 }
+
+include!("../../src/notify_steps.rs");
+notify_steps!(items);
+
+#[test]
+fn delayed_notifier_cannot_lose_work_when_owner_reparks() {
+    loom::model(|| {
+        let queue = Arc::new(Queue {
+            ready: Mutex::new(Ready::default()),
+            available: Condvar::new(),
+        });
+        let signal = Arc::new(Mutex::new(false));
+        let remote = signal.clone();
+        let schedule = queue.clone();
+        let publisher = thread::spawn(move || {
+            let mut state = remote.lock().unwrap();
+            *state = true;
+            let parked = {
+                let mut q = schedule.ready.lock().unwrap();
+                q.queued = true;
+                q.parked
+            };
+            let due = after_release(state, parked.then_some(schedule));
+            let due = after_release(remote, due);
+            if let Some(owner) = due {
+                owner.available.notify_one();
+                owner.publish(Event::WakeRoot);
+            }
+            parked
+        });
+        // A second publication can occur before this owner reacquires.
+        let first = queue.wait();
+        if matches!(first, Turn::Root) {
+            assert!(matches!(queue.wait(), Turn::Task));
+        }
+        assert!(*signal.lock().unwrap());
+        let parked = publisher.join().unwrap();
+        if parked && matches!(first, Turn::Task) {
+            assert!(matches!(queue.wait(), Turn::Root));
+        }
+        assert!(!queue.ready.lock().unwrap().queued);
+    });
+}

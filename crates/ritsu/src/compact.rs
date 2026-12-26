@@ -1,4 +1,5 @@
 //! Owner-local pinned task storage. Only notification metadata crosses threads.
+use crate::executor::after_release;
 use crate::{
     state::{apply, Effect, Event, State},
     Cancelled,
@@ -64,12 +65,14 @@ struct Schedule {
     available: Condvar,
 }
 impl Schedule {
-    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+    fn update(&self, update: impl FnOnce(&mut Ready)) -> bool {
         let mut ready = self.ready.lock().unwrap();
         update(&mut ready);
-        let parked = ready.parked;
-        drop(ready);
-        if parked {
+        ready.parked
+    }
+
+    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+        if self.update(update) {
             self.available.notify_one();
         }
     }
@@ -110,20 +113,38 @@ impl Signal {
         effect
     }
     fn event(&self, event: Event) -> Effect {
+        let (effect, notify) = self.transition(event);
+        if let Some(owner) = notify {
+            owner.available.notify_one();
+        }
+        effect
+    }
+
+    // Keep insertion under the signal lock. Return the notification
+    // obligation so the signal lock is free before notify_one.
+    fn transition(&self, event: Event) -> (Effect, Option<Arc<Schedule>>) {
         let mut state = self.state.lock().unwrap();
         let (next, effect, enqueue) = apply(*state, event);
         *state = next;
         if enqueue {
             if let Some(owner) = self.owner.upgrade() {
-                owner.publish(|q| q.queue.push_back(self.index));
+                if owner.update(|q| q.queue.push_back(self.index)) {
+                    return (effect, after_release(state, Some(owner)));
+                }
             }
         }
-        effect
+        (effect, None)
     }
 }
+
 impl Wake for Signal {
     fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+        let (_, notify) = self.transition(Event::Wake);
+        // Release this owned waker before notifying a sleeping owner.
+        let notify = after_release(self, notify);
+        if let Some(owner) = notify {
+            owner.available.notify_one();
+        }
     }
     fn wake_by_ref(self: &Arc<Self>) {
         self.event(Event::Wake);
