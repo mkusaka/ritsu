@@ -357,18 +357,24 @@ impl Handle {
         }
     }
 
-    /// Use the PID only if it still belongs to the child.
-    fn guarded(
-        &mut self,
-        send: impl FnOnce(&mut std::process::Child) -> io::Result<()>,
-    ) -> io::Result<()> {
-        // Notice a lost child first.
+    fn kill(&mut self) -> io::Result<()> {
+        // Notice a lost child before its PID is used.
         self.try_wait()?;
-        self.running().map_or(Ok(()), send)
+        match self.running() {
+            Some(process) => process.kill(),
+            None => Ok(()),
+        }
     }
 
-    fn kill(&mut self) -> io::Result<()> {
-        self.guarded(std::process::Child::kill)
+    /// Same guard as [Handle::kill].
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn signal(&mut self, signal: rustix::process::Signal) -> io::Result<()> {
+        use rustix::process::{kill_process, Pid};
+        self.try_wait()?;
+        match self.running() {
+            Some(process) => Ok(kill_process(Pid::from_child(process), signal)?),
+            None => Ok(()),
+        }
     }
 }
 
@@ -523,10 +529,9 @@ impl Child {
     /// this process only, not to its descendants.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()> {
-        use rustix::process::{kill_process, Pid, Signal};
-        let signal = Signal::from_named_raw(kind.as_raw()).ok_or(io::ErrorKind::InvalidInput)?;
-        self.handle
-            .guarded(|process| Ok(kill_process(Pid::from_child(process), signal)?))
+        let signal = rustix::process::Signal::from_named_raw(kind.as_raw())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.handle.signal(signal)
     }
 
     /// Send SIGKILL without waiting. Succeeds without sending anything if

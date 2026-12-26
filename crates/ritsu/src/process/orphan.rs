@@ -25,12 +25,6 @@ fn lock() -> MutexGuard<'static, Orphans> {
     ORPHANS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Reap by PID, never arbitrary children. An error means that the child no
-/// longer exists.
-fn alive(child: &mut Child) -> bool {
-    matches!(child.try_wait(), Ok(None))
-}
-
 impl Orphans {
     fn ensure_thread(&mut self) {
         if self.incoming.is_empty() || self.reaping {
@@ -51,7 +45,7 @@ impl Orphans {
 /// then finds the child under this lock.
 pub(super) fn adopt(mut child: Child) {
     let mut orphans = lock();
-    if alive(&mut child) {
+    if matches!(child.try_wait(), Ok(None)) {
         orphans.incoming.push(child);
     }
     orphans.ensure_thread();
@@ -83,23 +77,38 @@ impl Drop for ExitSignals {
     }
 }
 
+/// Children owned by the thread.
+#[derive(Default)]
+struct Reaper {
+    children: Vec<Child>,
+}
+
+impl Reaper {
+    /// Reap by PID, never arbitrary children. An error means that the child
+    /// no longer exists.
+    fn sweep(&mut self) {
+        self.children
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    }
+}
+
 /// Uses a blocking read instead of the readiness driver, which orphans must
 /// not keep alive.
 fn reap() {
     let signals = ExitSignals::new();
-    let mut children = Vec::new();
+    let mut reaper = Reaper::default();
     loop {
         {
             let mut orphans = lock();
-            children.append(&mut orphans.incoming);
-            if children.is_empty() {
+            reaper.children.append(&mut orphans.incoming);
+            if reaper.children.is_empty() {
                 orphans.reaping = false;
                 return;
             }
         }
         // Outside the lock, so a drop never waits for this.
-        children.retain_mut(alive);
-        if children.is_empty() {
+        reaper.sweep();
+        if reaper.children.is_empty() {
             continue;
         }
         match &signals {
