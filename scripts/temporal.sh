@@ -44,3 +44,15 @@ tar -xzf "$archive" --strip-components=1 -C "$tmp/upstream"
     --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/fifo.rs"
 "$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
     --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/permit.rs"
+
+registration="$root/temporal/registration.rs"
+tla_args=(--extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" --import "verus_temporal_logic=$tmp/tla.vir")
+"$verus" "${tla_args[@]}" "$registration"
+sed -e "s|include!(\"\.\./|include!(\"$PWD/$root/|g" -e 's/Handshake{owed:false,registered:false,in_flight:s.registered,..s}$/s/' "$registration" >"$tmp/bad_registration.rs"
+if "$verus" "${tla_args[@]}" "$tmp/bad_registration.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'scheduled()(s,t) ==> cost(t)<cost(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Rejected a registered wake that fails to make progress."

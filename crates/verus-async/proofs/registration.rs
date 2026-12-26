@@ -1,5 +1,5 @@
-//! Abstract handshake for a single poller and a single completion.
-//! A wake obligation persists until delivered or the receiver stops waiting.
+// Abstract handshake for a single poller and a single completion.
+// A wake obligation persists until delivered or the receiver stops waiting.
 use vstd::prelude::*;
 
 verus! {

@@ -109,7 +109,7 @@ macro_rules! sample {
 }
 
 macro_rules! compare {
-    ($round:expr,$capacity:expr,$kind:ident,$senders:expr,$receivers:expr,$writers:expr,$readers:expr) => {{
+    ($only:expr,$round:expr,$capacity:expr,$kind:ident,$senders:expr,$receivers:expr,$writers:expr,$readers:expr) => {{
         let native = || {
             let (tx, rx) = $kind::bounded::<Message>($capacity);
             sample!(
@@ -132,7 +132,11 @@ macro_rules! compare {
                 endpoints(rx, $readers)
             );
         };
-        if $round % 2 == 0 {
+        if let Some(kind) = $only {
+            if kind == stringify!($kind) && $capacity == 1 {
+                native();
+            }
+        } else if $round % 2 == 0 {
             native();
             reference();
         } else {
@@ -146,10 +150,25 @@ fn main() {
     println!(
         "kind,engine,round,capacity,writers,readers,messages,elapsed_ns,p50_ns,p99_ns,p999_ns"
     );
-    for round in 0..=8 {
+    // Isolate one capacity-one run for process CPU and affinity checks.
+    let only = std::env::args().nth(1);
+    if let Some(name) = only.as_deref() {
+        assert!(matches!(name, "spsc" | "mpsc" | "mpmc"));
+    }
+    for round in 0..=if only.is_some() { 0 } else { 8 } {
         for capacity in [1, 64] {
-            compare!(round, capacity, spsc, |t| vec![t], |r| vec![r], 1, 1);
             compare!(
+                only.as_deref(),
+                round,
+                capacity,
+                spsc,
+                |t| vec![t],
+                |r| vec![r],
+                1,
+                1
+            );
+            compare!(
+                only.as_deref(),
                 round,
                 capacity,
                 mpsc,
@@ -159,6 +178,7 @@ fn main() {
                 1
             );
             compare!(
+                only.as_deref(),
                 round,
                 capacity,
                 mpmc,

@@ -515,3 +515,55 @@ races set-reset with registration and signal consumption with coalescing.
 including a callback that resets and registers inside wake. Neither
 callback progress nor full future refinement follows from these cuts.
 No dedicated reset-event comparison is available yet.
+
+## Affinity and CPU control
+
+[Process samples](../perf/channel-cpu.csv) compare two release builds
+of the same channels harness differing only in the channel hint change.
+Build `--bin channels` with the pre-hint and current channel module
+respectively, then run
+`python3 perf/channel_cpu.py /path/to/before /path/to/hint`.
+The [driver](../perf/channel_cpu.py) alternates build order, runs each
+case as an isolated process under Linux taskset, and discards the first
+round when computing these medians over eight pairs. All cases transfer
+16,384 messages through a one-slot channel. CPU sums user and system
+time for the process, including startup and validation. Elapsed time
+covers the transfer only.
+
+| Logical CPUs allowed | Case | Elapsed ms, before / hint | CPU ms, before / hint | p99 µs, before / hint |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | SPSC | 34.29 / 33.59 | 36.12 / 35.60 | 9.88 / 11.84 |
+| 1 | MPSC | 42.21 / 43.10 | 45.06 / 44.82 | 43.34 / 48.84 |
+| 1 | MPMC | 52.51 / 52.47 | 54.32 / 54.83 | 46.11 / 45.14 |
+| 9 | SPSC | 242.09 / 3.73 | 194.06 / 8.91 | 77.04 / 1.27 |
+| 9 | MPSC | 288.10 / 78.28 | 222.24 / 145.68 | 245.93 / 162.57 |
+| 9 | MPMC | 280.56 / 16.73 | 223.65 / 56.32 | 239.68 / 62.57 |
+
+The single-CPU elapsed medians changed by at most 2.2%. SPSC and MPSC
+single-CPU p99 rose by 1.96 and 5.50 µs. With all nine permitted CPUs
+the hint reduced measured CPU and elapsed time in all three topologies.
+This compares allowed CPU sets on a shared VM. It neither pins each
+thread individually nor controls host scheduling or physical placement.
+
+## One-shot observer progress
+
+The [registration temporal client](../crates/verus-async/temporal/registration.rs)
+imports the single-poller handshake and checks executable observer
+replacement, claim, slot publication, abandonment, take and unregister
+against its relation. Once resolved, a waiting receiver can pass through
+claim, callback delivery, repoll and cleanup. Each required service cut
+decreases the remaining count, bounded by four. Other steps cannot
+increase it. This proves conditional eventual completion with weak
+fairness for the outstanding stage. Done includes cancellation. For a
+live receiver, successful resolution is the payload or the closed error.
+The theorem assumes initial polling, eventual publisher service, callback
+delivery and repoll when required. It leaves raw waker identity, actual
+scheduler fairness and complete trace assembly open.
+
+The client verified 22 items including imports. A mutation stuttering
+instead of claiming a pending callback fails the strict decrease.
+[Loom](../crates/ritsu/loom/tests/registration.rs) checks the shared
+slot and observer bodies with two mutexes and a replacement concurrent
+with publication or abandonment. A [public regression](../crates/ritsu/tests/channel.rs)
+holds the old callback open while a new poll completes and the receiver
+drops. The tests also passed under Miri.
