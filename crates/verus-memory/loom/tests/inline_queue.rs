@@ -49,3 +49,38 @@ fn competing_claims_do_not_access_busy_cells() {
         assert!(q.is_empty());
     });
 }
+
+#[test]
+fn final_movable_slot_reuses_both_mask_and_ticket_after_steal() {
+    use sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    loom::model(|| {
+        let q = Arc::new(InlineQueue::new());
+        for i in 0..6 {
+            q.try_push_local(i).unwrap();
+        }
+        q.try_push(6).unwrap();
+        let published = Arc::new(AtomicUsize::new(0));
+        let peer = q.clone();
+        let marker = published.clone();
+        let steal = thread::spawn(move || {
+            marker.store(1, Relaxed);
+            assert_eq!(peer.try_steal(), Some(6));
+        });
+        // No other mask bit can return. A successful publication restores
+        // the exact prior packed word, but its task must be the new one.
+        let attempt = q.try_push(7);
+        if attempt.is_ok() {
+            assert_eq!(published.load(Relaxed), 1);
+        }
+        steal.join().unwrap();
+        if let Err(value) = attempt {
+            assert_eq!(value, 7);
+            q.try_push(value).unwrap();
+        }
+        assert_eq!(q.try_steal_oldest(), Some(7));
+        assert_eq!(q.try_steal(), None);
+        for i in 0..6 {
+            assert_eq!(q.try_pop(), Some(i));
+        }
+    });
+}

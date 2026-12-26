@@ -588,3 +588,41 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: claim phases determine the slot tag.'
 fi
+
+# Pinned affinity is not a separate slot number.
+cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+"$verus" crates/verus-memory/proofs/slot_route.rs
+sed -i 's/127u64/255u64/' "$tmp/proofs/support/slot_route.rs"
+if "$verus" "$tmp/proofs/slot_route.rs" --verify-root --verify-function route >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(lane_matches(word,k,id))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: pinned tickets retain their slot identity.'
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp crates/verus-memory/proofs/support/slot_route.rs "$tmp/proofs/support/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_route.rs
+    sed -i 's/i<k<j/i+1<k<j/' "$tmp/irc11/inline_route.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_route.rs" --verify-root --verify-function unique >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(present(q[h].previous))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: skipping an intervening cut breaks unique origin.'
+fi
+
+# Equality of phase names alone cannot protect the published payload.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_grant.rs
+    sed -i 's/p.before\[k+1\]==p.after\[k\]/p.before[k+1].phase==p.after[k].phase/' "$tmp/irc11/inline_grant.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_grant.rs" --verify-root --verify-function same_tag >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'p.q[i].start.contains(p.before[j].tag.end)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a pooled slot retains its publication.'
+fi

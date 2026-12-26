@@ -149,3 +149,40 @@ This checks histories projected from completed atomic transfers. It
 requires those histories to carry the correct slot's ticket, mask or
 rollback views. Constructing that projection from all Rust worker
 interleavings remains an open refinement obligation.
+
+## B59. Unique producer and reservation origin
+
+A [shared predicate](../crates/verus-memory/proofs/support/slot_route.rs)
+identifies a slot in the packed queue and the free mask. Its
+[SC proof](../crates/verus-memory/proofs/slot_route.rs) equates these
+tests with Published and Free in the six-phase ledger. Only live lanes
+count. Affinity and closure do not change slot identity.
+
+[The iRC11 origin proof](../crates/verus-memory/irc11/inline_route.rs)
+finds the unique insertion responsible for a successful removal in any
+contiguous modification sequence starting without that slot. Insertion
+is the transition from absent to present. The slot must remain present
+through every intermediate modification, excluding an old grant from
+a prior cycle even if the complete word repeats. Given the publisher's
+view at each insertion, the claim receives the matching view. The same
+argument finds the free-bit return responsible for a reservation after
+initial use. The initial free bits belong to construction. The per-grant
+annotation with the slot publication and the completeness of the
+modification history are still premises.
+
+## B60. Following a grant through reuse
+
+[The grant proof](../crates/verus-memory/irc11/inline_grant.rs) replaces
+the separate list of producer annotations with before and after slot
+snapshots at each word modification. Ledger transitions and a worker's
+own publication order give the initial view. Pooled slots keep the same
+tag until the corresponding claim. Induction over the intervening RMWs
+then identifies the claim's exact tag. The resulting acquired view
+excludes a false slot failure for both a ticket take and mask reuse.
+
+Changing the pooled condition to preserve only the phase name breaks
+that result. Loom now forces six pinned tickets and one stealable ticket
+to race with a replacement. The same queue word can reappear with new
+contents. A successful replacement must observe the prior consumer's
+marker and the next thief must receive the new value. The projection
+still requires complete RMW histories and stable pooled payloads.
