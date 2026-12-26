@@ -20,6 +20,8 @@ include!("idle.rs");
 include!("handoff_steps.rs");
 macro_rules! items { ($($i:item)*) => { $($i)* }; }
 handoff_steps!(items);
+include!("victim_steps.rs");
+victim_steps!(items);
 
 const _: () = assert!(IndexQueue::CAPACITY == 7);
 impl Inbox {
@@ -180,20 +182,29 @@ where
     Err(error)
 }
 
-fn steal(pool: &[Inbox], id: usize, next: &mut usize) -> Option<Inline> {
+fn steal(pool: &[Inbox], id: usize, next: &mut (usize, usize)) -> Option<Inline> {
     for _ in 0..pool.len() {
-        let victim = *next;
-        *next = (*next + 1) % pool.len();
+        let (victim, first) = *next;
+        *next = next_victim(victim, first, pool.len(), pool[id].lanes.len());
         if victim == id {
             continue;
         }
         let source = &pool[victim];
-        for (i, lane) in source.lanes.iter().enumerate() {
+        // The first probe rotates over every (source, lane) pair.
+        // Afterwards scan low lanes first for sparse sources.
+        for step in 0..source.lanes.len() {
+            let i = probe_lane(first, step);
+            let lane = &source.lanes[i];
             if !lane.ready.has_movable() {
                 continue;
             }
             let lease = pool[id].claim()?;
-            if let Some(ticket) = lane.ready.try_steal() {
+            let claim = if step == 0 {
+                lane.ready.try_steal_oldest()
+            } else {
+                lane.ready.try_steal()
+            };
+            if let Some(ticket) = claim {
                 let mut task = source.take(restore(i, ticket));
                 task.transfer(lease);
                 // The source might have fallen asleep at capacity while
@@ -224,7 +235,7 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
     let owner = Owner(&pool[id]);
     let mut executor = TicketExecutor::with_capacity(capacity);
     let mut lane = 0;
-    let mut victim = (id + 1) % pool.len();
+    let mut victim = ((id + 1) % pool.len(), 0);
     let mut armed = false;
     let mut turns = 0u8;
     let mut draining = true;
@@ -298,6 +309,55 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
 mod tests {
     use super::*;
     use crate::{Cancelled, LocalExecutor};
+
+    #[test]
+    fn hot_lanes_cannot_starve_an_older_movable_ticket() {
+        for atomic in [false, true] {
+            let pool = [
+                Inbox::new(21, atomic),
+                Inbox::new(21, atomic),
+                Inbox::new(21, atomic),
+            ];
+            let mut joins = Vec::new();
+            let target = Arc::new(());
+            for victim in 0..2 {
+                for position in 0..21 {
+                    let guard = (victim == 1 && position == 19).then(|| target.clone());
+                    let movable = position != 14;
+                    joins.push(
+                        submit::<_, std::task::Waker>(
+                            &pool,
+                            [victim].into_iter(),
+                            async move { drop(guard) },
+                            movable,
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+            // Both sources stay full. A fixed head at position 14 cannot
+            // hide the fifth movable job in the third lane.
+            let mut cursor = (0, 0);
+            for attempt in 1..=30 {
+                assert_eq!(Arc::strong_count(&target), 2);
+                drop(steal(&pool, 2, &mut cursor).unwrap());
+                if attempt == 30 {
+                    assert_eq!(Arc::strong_count(&target), 1);
+                }
+                joins.push(
+                    submit::<_, std::task::Waker>(&pool, [0, 1].into_iter(), async {}, true)
+                        .unwrap(),
+                );
+            }
+            for inbox in &pool {
+                drop(Owner(inbox));
+            }
+            let ex = LocalExecutor::new();
+            for join in joins {
+                assert_eq!(ex.run_until(join), Err(Cancelled));
+            }
+        }
+    }
 
     #[test]
     fn source_close_chooses_exactly_one_cleanup_path() {
@@ -386,7 +446,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let job = steal(&pool, 1, &mut 0);
+        let job = steal(&pool, 1, &mut (0, 0));
         assert!(job.is_some());
         assert_eq!(pool[0].lanes[0].free.load(Ordering::Acquire), 1);
         assert_eq!(pool[1].lanes[0].free.load(Ordering::Acquire), 0);

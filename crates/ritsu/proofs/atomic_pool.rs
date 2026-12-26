@@ -3,6 +3,7 @@
 mod cell { include!("../../verus-memory/proofs/exclusive_slot.rs"); }
 use cell::AtomicSlot;
 mod sleep { include!("idle.rs"); }
+mod sweep { include!("victim.rs"); }
 mod control { include!("control.rs"); }
 mod worker {
     include!("inline.rs");
@@ -42,7 +43,7 @@ handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
     lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool,
-    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8)
+    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
@@ -117,7 +118,11 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     proof {selection(destination);}
     let grant=target.compare_exchange(Tracked(&mut available),destination,remaining);
     assert(grant.is_ok());
-    let result=claim_attempt(&queue,Tracked(&mut tickets),word,true,Ghost(word),Ghost(free.value()),Ghost(published));
+    let result=if priority {
+        oldest_attempt(&queue,Tracked(&mut tickets),word,Ghost(word),Ghost(free.value()),Ghost(published))
+    } else {
+        claim_attempt(&queue,Tracked(&mut tickets),word,true,Ghost(word),Ghost(free.value()),Ghost(published))
+    };
     let taken=result.unwrap().unwrap();
     assert(taken==id);
     let ghost claimed=published.insert(id,Phase::Claimed);
@@ -264,5 +269,60 @@ fn close_overlap<T>(name:u64,value:T,atomic:bool,local:bool,early:bool,
     }
     let reclaimed=control::retire_observer(control,retired,direct,compact,upgrade);
     (sent,mask.load(Tracked(&free)),reclaimed)
+}
+
+// A still-published movable ticket cannot gain predecessors when some
+// other ticket is appended or claimed. Track the occurrence by position,
+// rather than interpreting reuse of the same byte as continuity.
+proof fn survivor(q:Seq<u8>,at:int,selected:int,newcomer:u8)
+    requires 0<=at<q.len(), 0<=selected<q.len(),at!=selected,
+    ensures q.push(newcomer)[at]==q[at],
+        q.remove(selected)[if selected<at {at-1} else {at}]==q[at],
+        0<=(if selected<at {at-1} else {at})<=at,
+{
+    q.remove_ensures(selected);
+}
+
+// At a successful priority claim the tracked occurrence is either
+// selected now or moves strictly closer to the front, even if pinned
+// jobs precede it. Arbitrary ordinary removals and arrivals in between
+// preserve this decrease by survivor.
+proof fn priority_progress(q:[u8;8],after:[u8;8],id:u8,at:int)
+    requires valid(q),valid(after),matched_oldest(q,after,id),
+        0<=at<len(q),q[at]<128,
+    ensures at<7,
+        id==q[at] || (0<=at-1<len(after) && contents(after)[at-1]==q[at]),
+{
+    let i=choose|i:usize| #[trigger] oldest_chosen(q,i)
+        && q[i as int]==id && contents(after)==contents(q).remove(i as int);
+    if at<i { assert(q[at]>=128); }
+    assert(contents(q)[at]==q[at]);
+    if i<at {
+        contents(q).remove_ensures(i as int);
+        assert(contents(after).len()==len(after));
+    }
+}
+
+fn priority_service(cell:&PAtomicU64,Tracked(perm):Tracked<&mut PermissionU64>,seen:[u8;8],
+    Ghost(bits):Ghost<u8>,Ghost(slots):Ghost<Map<u8,Phase>>,Ghost(at):Ghost<int>,
+    peer:usize,lane:usize,workers:usize,lanes:usize)->(out:u8)
+    requires peer<workers,lane<lanes,live_word(bits,seen,slots),
+        old(perm).id()==cell.id(),old(perm).value()==encoded(seen),
+        !closed(seen),0<=at<len(seen),seen[at]<128,
+    ensures final(perm).id()==cell.id(),
+        exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
+            && live_word(bits,after,slots.insert(out,Phase::Claimed))
+            && (out==seen[at] || (0<=at-1<len(after) && contents(after)[at-1]==seen[at])),
+{
+    assert(!blocked(seen));
+    let id=oldest_attempt(cell,Tracked(perm),seen,Ghost(seen),Ghost(bits),Ghost(slots)).unwrap().unwrap();
+    proof {
+        let after=choose|after:[u8;8]| #[trigger] encoded(after)==perm.value()
+            && live_word(bits,after,slots.insert(id,Phase::Claimed))
+            && matched_oldest(seen,after,id) && len(after)+1==len(seen);
+        priority_progress(seen,after,id,at);
+    }
+    sweep::priority_visit(peer,lane,workers,lanes,Ghost(at),Ghost(id==seen[at]));
+    id
 }
 }

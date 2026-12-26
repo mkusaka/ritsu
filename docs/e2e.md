@@ -328,3 +328,27 @@ Rust test `source_close_chooses_exactly_one_cleanup_path` also checks
 strong payload references across three lanes with a short final lane.
 The Rust destructors, arbitrary mixed traces and termination of user
 drops remain outside the proof.
+
+## Priority lanes
+
+The [victim cursor](../crates/ritsu/proofs/victim.rs) advances before
+a successful steal returns. The priority lane changes on wrapping the
+victim ring. Every peer and lane pair becomes first within one circuit,
+including visits that skip the thief itself. A second check covers the
+fallback scan permutation.
+
+For a continuously published movable occurrence at position `p`, let
+`N` be worker count times lane count and `d` the cyclic distance to
+the target pair. The rank `p * N + d + 1` is at most `7 * N`. Off-target
+visits reduce distance. At the target, an oldest-movable claim takes the
+job or removes an earlier movable occurrence, reducing the rank even
+after cursor wrap. [The SC witness](../crates/ritsu/proofs/atomic_pool.rs)
+checks this step with the actual queue CAS and ticket partition.
+Appends and removals of other tickets cannot increase the position of
+a surviving occurrence. Reusing the same byte starts a new occurrence.
+
+The bound counts victim visits of a continuing thief. It assumes the
+lane stays open, eligibility and capacity persist, the worker continues
+to reach peer scans, and the priority CAS eventually takes effect if
+the occurrence survives interference. It provides no wall-clock
+deadline or guarantee under permanent local saturation.

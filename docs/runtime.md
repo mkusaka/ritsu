@@ -280,8 +280,11 @@ No admission operation waits for a mutex. The exclusive slot guard is
 released before publication, callbacks, polling or destruction.
 
 Owners rotate across lanes and consume oldest first within each lane.
-Thieves rotate across victims, reserve a destination bit, then claim the
-newest movable entry in a candidate lane. Only a successful claim replaces
+Thieves rotate across victims, reserve a destination bit, then claim a
+movable entry. A priority probe takes the oldest movable job in its
+lane. The priority lane changes after each victim circuit. Other probes
+try the remaining lanes in ascending order, taking the newest movable
+job. Both policies skip pinned work. Only a successful claim replaces
 the source credit. Before installation the thief rechecks destination
 closure. A closed worker cancels the claimed runner and returns its
 destination credit without polling. The source is notified after credit return. A losing
@@ -488,3 +491,19 @@ differences are sensitive to OS scheduling noise.
 | 64 | 15.0 | 14.6 | 14.5 | 15.3 |
 | 1,024 | 192.8 | 61.5 | 195.7 | 63.4 |
 | 4,096 | 2,587.3 | 221.6 | 2,511.0 | 225.2 |
+
+### Priority probes under sustained arrivals
+
+The [priority test](../crates/ritsu/src/runtime/atomic_pool.rs) keeps
+two victims full while the third worker takes one job at a time. The
+fifth movable occurrence in the last lane is taken on steal 30 despite
+a pinned head and continuous replacement. The [conditional service
+argument](e2e.md#priority-lanes) excludes destination saturation.
+
+[Eight alternating pairs](../perf/victim-pairs.csv) use the release
+`atomic_workers` workload on CPUs 2–6. Each sample is the median
+nanoseconds per task across nine measured rounds. The worker pool
+with atomic slots and two workers measured 1018 before and 1023 after
+for one hot source, 919 and 965 round-robin. The four-worker results
+varied widely on the shared host. These runs are a regression check,
+not evidence of a throughput improvement.
