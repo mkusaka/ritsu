@@ -84,9 +84,11 @@ impl<T> JoinSet<T> {
     }
 }
 impl<T: Send + 'static> JoinSet<T> {
+    /// Number of children whose result has not been returned.
     pub fn len(&self) -> usize {
         self.tasks.len()
     }
+    /// Whether every child result has been returned.
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
@@ -115,6 +117,8 @@ impl<T: Send + 'static> JoinSet<T> {
         self.ready.push(key);
         Ok(key)
     }
+    /// Split off a cancellation right for one child. Unknown or already
+    /// joined keys return None.
     pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
         self.tasks.get(key).map(reply::Handle::abort_handle)
     }
@@ -124,11 +128,16 @@ impl<T: Send + 'static> JoinSet<T> {
             .get_mut(key)
             .map(reply::Handle::compact_abort_handle)
     }
+    /// Request cancellation for every child without waiting. Each still
+    /// yields one result from join_next.
     pub fn abort_all(&self) {
         for task in self.tasks.values() {
             task.abort();
         }
     }
+    /// Wait for any child to finish and return its key and result. Returns
+    /// None once the set is empty. Dropping this wait keeps every child and
+    /// every result in the set.
     pub async fn join_next(&mut self) -> Option<(Key, Result<T, JoinError>)> {
         while !self.tasks.is_empty() {
             crate::coop::checkpoint().await;

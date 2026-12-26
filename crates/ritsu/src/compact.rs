@@ -209,6 +209,7 @@ pub struct Task<T> {
     marker: std::marker::PhantomData<fn() -> T>,
 }
 impl<T> Task<T> {
+    /// Request cancellation. A poll already in progress may still finish.
     pub fn abort(&self) {
         let mut registry = self.registry.borrow_mut();
         let slot = &mut registry.jobs[self.index];
@@ -219,6 +220,7 @@ impl<T> Task<T> {
             }
         }
     }
+    /// Keep the task running without observing its result.
     pub fn detach(mut self) {
         self.unregister();
     }
@@ -319,6 +321,12 @@ impl Drop for Lease<'_> {
     }
 }
 
+/// An experimental single-owner executor that stores each future and its
+/// result in one allocation. It reuses one wake signal between tasks that
+/// finish on their first poll. Dropping it cancels unfinished tasks.
+///
+/// As with [`LocalExecutor`](crate::LocalExecutor), a task panic propagates
+/// from the call that polled it, and the join handle reports [`Cancelled`].
 #[derive(Default)]
 pub struct Executor {
     schedule: Arc<Schedule>,
@@ -373,6 +381,7 @@ impl Executor {
         }
     }
 
+    /// Process one queued task or cancellation. Return false when idle.
     pub fn tick(&self) -> bool {
         let next = self.schedule.ready.lock().unwrap().queue.pop_front();
         let Some(index) = next else { return false };
@@ -413,6 +422,10 @@ impl Executor {
             }));
         }
     }
+    /// Drive local tasks until the root future finishes. Task panics propagate.
+    ///
+    /// # Panics
+    /// Panics if called recursively on the same executor.
     pub fn run_until<F: Future>(&self, future: F) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
         struct Reset<'a>(&'a Cell<bool>);
