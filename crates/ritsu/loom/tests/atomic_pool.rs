@@ -114,6 +114,47 @@ mod protocol {
     }
 
     #[test]
+    fn publication_vs_thief_vs_shutdown() {
+        loom::model(|| {
+            let source = Arc::new(vec![Lane::new(1)]);
+            let slot = Arc::new(AtomicSlot::new());
+            let lease = Lease::claim(&source, 0).unwrap();
+            stage_slot(&slot, lease);
+            let publishing = source.clone();
+            let pending = slot.clone();
+            let writer = thread::spawn(move || {
+                if publishing[0].ready.try_push(0).is_err() {
+                    drop(take_slot(&pending));
+                    false
+                } else {
+                    true
+                }
+            });
+            let remote = source.clone();
+            let other = slot.clone();
+            let thief = thread::spawn(move || {
+                if remote[0].ready.try_steal().is_some() {
+                    drop(take_slot(&other));
+                    true
+                } else {
+                    false
+                }
+            });
+            let ready = &source[0].ready;
+            ready.close();
+            let owned = ready.try_pop().is_some();
+            if owned {
+                drop(take_slot(&slot));
+            }
+            let sent = writer.join().unwrap();
+            let stolen = thief.join().unwrap();
+            assert_eq!(usize::from(sent), usize::from(stolen) + usize::from(owned));
+            assert_eq!(source[0].free.load(Ordering::Acquire), 1);
+            assert!(slot.try_pop().is_none());
+        });
+    }
+
+    #[test]
     fn competing_reservations_are_disjoint() {
         loom::model(|| {
             let source = Arc::new(vec![Lane::new(2)]);

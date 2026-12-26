@@ -133,11 +133,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             assert(restored[i]==Phase::Free);
         }
         let ghost b=free.value();
-        assert(free_bit(b,0) && free_bit(b,1) && free_bit(b,2) && free_bit(b,3));
-        assert(free_bit(b,4) && free_bit(b,5) && free_bit(b,6));
-        assert(b==127u8) by(bit_vector)
-            requires b < 128u8, b & (1u8 << 0u8) != 0u8, b & (1u8 << 1u8) != 0u8, b & (1u8 << 2u8) != 0u8,
-                     b & (1u8 << 3u8) != 0u8, b & (1u8 << 4u8) != 0u8, b & (1u8 << 5u8) != 0u8, b & (1u8 << 6u8) != 0u8;
+        all_returned(b);
     }
     let (control,payload)=task;
     let identity=control.identity(Ghost(name),external);
@@ -149,11 +145,124 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
         }
         Err(rejected) => {
             let (identity,payload)=rejected.unwrap();
-            worker::discard_unstarted(identity,payload,&target,Tracked(&mut available),index)
+            worker::discard_unstarted(identity,payload,false,&target,Tracked(&mut available),index)
         }
     };
     let reclaimed=control::retire_observer(control,retired,external,compact,upgrade);
     assert(reclaimed==name);
     (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
+}
+
+proof fn all_returned(b:u8)
+    requires b<128, forall|i:u8| i<7 ==> #[trigger] free_bit(b,i),
+    ensures b==127,
+{
+        assert(free_bit(b,0) && free_bit(b,1) && free_bit(b,2) && free_bit(b,3));
+        assert(free_bit(b,4) && free_bit(b,5) && free_bit(b,6));
+        assert(b==127u8) by(bit_vector)
+            requires b < 128u8, b & (1u8 << 0u8) != 0u8, b & (1u8 << 1u8) != 0u8, b & (1u8 << 2u8) != 0u8,
+                     b & (1u8 << 3u8) != 0u8, b & (1u8 << 4u8) != 0u8, b & (1u8 << 5u8) != 0u8, b & (1u8 << 6u8) != 0u8;
+}
+
+// A successful close linearizes either before publication or in the
+// interval after enqueue and before a claim. Exercise a stale CAS in
+// each direction, then retry against the observed word.
+fn close_overlap<T>(name:u64,value:T,atomic:bool,local:bool,early:bool,
+                    direct:usize,compact:usize,upgrade:bool)
+    -> (out:(bool,u8,u64))
+    requires direct<usize::MAX,compact<usize::MAX,
+    ensures out==(!early,127u8,name),
+{
+    let empty=[0u8;8];
+    let ghost initial=Map::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8], |i:u8|Phase::Free);
+    proof { partition_initial(); assert(plain(empty) =~= empty); }
+    let (mask,Tracked(mut free))=PAtomicU8::new(127);
+    let id=reserve_attempt(&mask,Tracked(&mut free),127,Ghost(empty),Ghost(initial)).unwrap().unwrap();
+    let bits=mask.load(Tracked(&free));
+    let ghost reserved=initial.insert(id,Phase::Reserved);
+    let mut slot=AtomicSlot::new();
+    let control=control::Control::allocate(name,direct);
+    let mut legacy=None;
+    if atomic { stage_slot(&mut slot,(control,value)); }
+    else { stage_legacy(&mut legacy,(control,value)); }
+    proof { pointer_cut(bits,plain(empty),reserved,id,Phase::Initialized); }
+    let ghost staged=reserved.insert(id,Phase::Initialized);
+    let ghost state=(bits,staged);
+    let ghost published=staged.insert(id,Phase::Published);
+    let ghost returned=staged.insert(id,Phase::Returned);
+    let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
+    if early {
+        let closed=close_attempt(&queue,Tracked(&mut tickets),empty,Ghost(state),Ghost(empty),Ghost(bits),Ghost(staged));
+        assert(closed==Ok::<bool,u64>(true));
+    }
+    let actual=snapshot(queue.load(Tracked(&tickets)));
+    proof {
+        if early {
+            let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
+                && live_word(bits,x,staged) && closed(x) && ids(x)==ids(empty);
+            injective(x,actual);
+            projection(actual);
+        } else { injective(empty,actual); }
+        assert(len(actual)==0 && closed(actual)==early);
+    }
+    if early {
+        let stale=publish_attempt(&queue,Tracked(&mut tickets),empty,id,local,Ghost(state),Ghost(actual),Ghost(bits),Ghost(staged));
+        assert(stale.is_err());
+    }
+    let sent=publish_attempt(&queue,Tracked(&mut tickets),actual,id,local,Ghost(state),Ghost(actual),Ghost(bits),Ghost(staged)).unwrap();
+    assert(sent==!early);
+    if sent {
+        let before=snapshot(queue.load(Tracked(&tickets)));
+        proof {
+            let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
+                && live_word(bits,x,published) && !closed(x) && len(x)==1;
+            injective(x,before);
+        }
+        let stale=close_attempt(&queue,Tracked(&mut tickets),empty,Ghost(state),Ghost(before),Ghost(bits),Ghost(published));
+        assert(stale.is_err());
+        let success=close_attempt(&queue,Tracked(&mut tickets),before,Ghost((bits,published)),Ghost(before),Ghost(bits),Ghost(published));
+        assert(success==Ok::<bool,u64>(true));
+        let sealed=snapshot(queue.load(Tracked(&tickets)));
+        proof {
+            let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
+                && live_word(bits,x,published) && closed(x) && ids(x)==ids(before);
+            injective(x,sealed);
+            projection(before);
+            projection(sealed);
+            assert(len(sealed)==1);
+        }
+        let lost=claim_attempt(&queue,Tracked(&mut tickets),sealed,true,Ghost(sealed),Ghost(bits),Ghost(published)).unwrap();
+        assert(lost.is_none());
+        let owner=claim_attempt(&queue,Tracked(&mut tickets),sealed,false,Ghost(sealed),Ghost(bits),Ghost(published)).unwrap();
+        assert(owner==Some(id));
+    }
+    let end=snapshot(queue.load(Tracked(&tickets)));
+    let (control,payload)=if atomic { take_slot(&mut slot) } else { take_legacy(&mut legacy) };
+    proof {
+        if sent {
+            let claimed=published.insert(id,Phase::Claimed);
+            let x=choose|x:[u8;8]| #[trigger] encoded(x)==tickets.value()
+                && live_word(bits,x,claimed) && closed(x) && len(x)==0;
+            injective(x,end);
+            pointer_cut(bits,plain(end),claimed,id,Phase::Returned);
+            assert(claimed.insert(id,Phase::Returned) =~= returned);
+        } else { injective(actual,end); }
+        assert(len(end)==0 && closed(end));
+    }
+    let drained=claim_attempt(&queue,Tracked(&mut tickets),end,false,Ghost(end),Ghost(bits),Ghost(returned)).unwrap();
+    assert(drained.is_none());
+    let identity=control.identity(Ghost(name),direct);
+    let (retired,_,_)=worker::discard_unstarted(identity,payload,!sent,&mask,Tracked(&mut free),id);
+    let expected=return_cut(bits,id,Ghost(plain(end)),Ghost(returned));
+    proof {
+        assert(expected==free.value());
+        assert(returned.insert(id,Phase::Free) =~= initial);
+        assert forall|i:u8| i<7 implies #[trigger] free_bit(expected,i) by {
+            assert(initial[i]==Phase::Free);
+        }
+        all_returned(expected);
+    }
+    let reclaimed=control::retire_observer(control,retired,direct,compact,upgrade);
+    (sent,mask.load(Tracked(&free)),reclaimed)
 }
 }

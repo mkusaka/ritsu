@@ -306,3 +306,25 @@ Loom exercises the production fences in the competing case. The proof
 still assumes delivery of claimed park tokens and scheduling of awakened
 workers. The busy-scan bound applies only while the worker retains room
 and continues to take ticks without local arrivals.
+
+## Publication racing shutdown
+
+The `close_overlap` witness in `proofs/atomic_pool.rs` starts with one
+reserved bit in an otherwise empty lane. A publisher and closer read the
+same initial word. Their losing CAS must fail and the retry observes the
+winning word. If close wins, the publisher takes back its own staged
+payload and withdraws its private receipt. If publication wins, the
+closed lane still admits an owner drain. A thief observing closure
+cannot take that job. Both paths consume the same staged control object,
+retire the worker credit without polling, restore the mask and finish
+the reference-count witness. Both affinity modes and both storage modes
+are covered. The control model allows extra weak references even though
+a rejected submission does not expose a public handle.
+
+The SC witness considers one competing operation at a time. The Loom
+test `publication_vs_thief_vs_shutdown` explores a concurrent publisher,
+thief and closing owner using the real lease, queue and slot steps. The
+Rust test `source_close_chooses_exactly_one_cleanup_path` also checks
+strong payload references across three lanes with a short final lane.
+The Rust destructors, arbitrary mixed traces and termination of user
+drops remain outside the proof.

@@ -49,7 +49,7 @@ macro_rules! checked_cleanup {
 }
 cleanup_steps!(checked_cleanup);
 verus! {
-pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
+pub fn discard_unstarted<T>(id:u64, value:T, abandoned:bool, target:&PAtomicU8, Tracked(lease):Tracked<&mut PermissionU8>, index:u8)
     -> (out:(u64,Option<T>,Option<T>))
     requires index < 7, old(lease).id()==target.id(),
     ensures final(lease).id()==target.id(),
@@ -67,6 +67,14 @@ pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):T
     let done=finish(&mut slot,result);
     assert(done.is_ok() && slot==Slot::<Option<T>,u8>::Finished(None));
     let mut receipt=Some(id);
+    if abandoned {
+        let rescan=disarm(&mut worker);
+        assert(rescan.is_none());
+        let previous=withdraw(&mut slot);
+        assert(previous==Slot::<Option<T>,u8>::Finished(None));
+        assert(slot==Slot::<Option<T>,u8>::Taken);
+        return (receipt.take().unwrap(),None,None);
+    }
     let (previous,_)=observe(&mut slot,None);
     let released=release_receipt(&mut receipt,&previous).unwrap();
     assert(released==retired && receipt.is_none() && slot==Slot::<Option<T>,u8>::Taken);

@@ -211,7 +211,10 @@ struct Owner<'a>(&'a Inbox);
 impl Drop for Owner<'_> {
     fn drop(&mut self) {
         self.0.close();
-        while let Some(task) = self.0.pop(&mut 0) {
+        // After close no lane can refill. Continuing from the last lane
+        // bounds a drain to seven nonempty sweeps and one empty sweep.
+        let mut next = 0;
+        while let Some(task) = self.0.pop(&mut next) {
             drop(task);
         }
     }
@@ -295,6 +298,61 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
 mod tests {
     use super::*;
     use crate::{Cancelled, LocalExecutor};
+
+    #[test]
+    fn source_close_chooses_exactly_one_cleanup_path() {
+        for atomic in [false, true] {
+            for movable in [false, true] {
+                for early in [false, true] {
+                    let inbox = Inbox::new(15, atomic);
+                    let owner = Owner(&inbox);
+                    let marker = Arc::new(());
+                    let mut staged = Vec::new();
+                    for position in 0..15 {
+                        let lease = inbox.claim().unwrap();
+                        assert_eq!(lease.position, position);
+                        let token = marker.clone();
+                        staged.push(Inline::atomic::<_, std::task::Waker>(
+                            async move {
+                                drop(token);
+                                panic!("closed task polled")
+                            },
+                            lease,
+                        ));
+                    }
+                    if early {
+                        inbox.close();
+                    }
+                    let mut observers = Vec::new();
+                    for (position, (task, join)) in staged.into_iter().enumerate() {
+                        let result = inbox.publish(position, task, movable);
+                        if early {
+                            assert_eq!(result, Err(SpawnError::Closed));
+                            drop(join);
+                        } else {
+                            result.unwrap();
+                            observers.push(join);
+                        }
+                    }
+                    assert_eq!(Arc::strong_count(&marker), if early { 1 } else { 16 });
+                    inbox.close();
+                    for lane in inbox.lanes.iter() {
+                        assert!(lane.ready.try_steal().is_none());
+                    }
+                    drop(owner);
+                    assert_eq!(Arc::strong_count(&marker), 1);
+                    let ex = LocalExecutor::new();
+                    for observer in observers {
+                        assert_eq!(ex.run_until(observer), Err(Cancelled));
+                    }
+                    for (index, lane) in inbox.lanes.iter().enumerate() {
+                        assert!(lane.ready.is_empty());
+                        assert_eq!(lane.free.load(Ordering::Acquire), lane_mask(15 - index * 7));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn short_lanes_never_grant_past_the_flat_payload_array() {

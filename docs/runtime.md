@@ -467,3 +467,24 @@ are separate single runs. Median process times in microseconds follow.
 
 Registration became slightly more expensive. The benchmark excludes
 expiration latency and background work deferred by the drivers.
+
+### Closed-lane drain
+
+Both atomic pool variants preserve the owner cursor through shutdown.
+A closed lane cannot refill. The owner now makes at most seven passes
+with work and one final empty pass, even when the last lane is short.
+Cancellation ordering across lanes is unspecified.
+
+The [shutdown benchmark](../perf/src/bin/admission_shutdown.rs) blocks
+one worker, fills the other seats, waits for close, and times release
+through worker join. All queued handles must report cancellation.
+Medians in microseconds, discarding round zero of nine in each single
+release run pinned to CPU 3, follow. The [previous](../perf/drain-before.csv)
+and [current](../perf/drain-after.csv) runs exclude setup. Small
+differences are sensitive to OS scheduling noise.
+
+| Capacity | Mutex slot before | Mutex slot after | Atomic slot before | Atomic slot after |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 15.0 | 14.6 | 14.5 | 15.3 |
+| 1,024 | 192.8 | 61.5 | 195.7 | 63.4 |
+| 4,096 | 2,587.3 | 221.6 | 2,511.0 | 225.2 |
