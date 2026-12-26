@@ -201,6 +201,13 @@ impl RequestHead {
     pub fn wants_keep_alive(&self) -> bool {
         wants_keep_alive(self.version, &self.headers)
     }
+
+    /// True if the client offers to switch to this protocol.
+    pub fn offers_upgrade(&self, protocol: &str) -> bool {
+        self.version == Version::Http11
+            && self.headers.has_token("connection", "upgrade")
+            && self.headers.has_token("upgrade", protocol)
+    }
 }
 
 /// The status line and header fields of a received response.

@@ -51,6 +51,12 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         debug_assert!(self.start <= self.end);
     }
 
+    /// The stream and its over-read input.
+    pub fn into_parts(self) -> (S, Vec<u8>) {
+        let early = self.input[self.start..self.end].to_vec();
+        (self.stream, early)
+    }
+
     pub fn is_broken(&self) -> bool {
         self.broken
     }

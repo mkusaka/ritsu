@@ -58,7 +58,10 @@ fn finish_head(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
-    if headers.iter().any(|(name, _)| is_managed(name)) {
+    let switching = connection == Some("Upgrade");
+    let allowed =
+        |name: &str| !is_managed(name) || (switching && name.eq_ignore_ascii_case("upgrade"));
+    if !headers.iter().all(|(name, _)| allowed(name)) {
         return Err(InvalidHeader::Name);
     }
     if connection.is_some_and(|value| !value.bytes().all(super::framing::is_text)) {
@@ -75,7 +78,7 @@ fn finish_head(
 
 /// Append a response head. Connection and framing fields come only from the
 /// arguments. A header list containing one is rejected, leaving the output
-/// unchanged.
+/// unchanged. Upgrade is allowed only if the connection field is `Upgrade`.
 pub fn encode_response(
     out: &mut Vec<u8>,
     status: Status,

@@ -6,6 +6,7 @@ use crate::{
         RequestHead, RequestParser, Status, Version,
     },
     transport::{guarded, race, Either, Transport},
+    upgrade::Upgraded,
     Error,
 };
 use ritsu::{
@@ -306,6 +307,27 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         Ok(())
     }
 
+    async fn switch(&mut self, mut headers: Headers, offered: bool) -> Result<(), Error> {
+        if self.sending != Sending::NotStarted {
+            return Err(Error::InvalidState("the response has already started"));
+        }
+        if !offered || !self.body.is_done() {
+            self.reject(Status::BAD_REQUEST);
+            return Err(Error::InvalidState(match offered {
+                false => "the client did not offer this protocol",
+                true => "the request body has not been read",
+            }));
+        }
+        headers.remove("connection");
+        let status = Status::SWITCHING_PROTOCOLS;
+        let out = &mut self.io.out;
+        encode_response(out, status, &headers, BodyLength::None, Some("Upgrade"))?;
+        self.sending = Sending::UntilClose;
+        self.until_close = true;
+        self.keep_alive = false;
+        self.io.flush(self.config.write_timeout).await
+    }
+
     async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         let limit = self.config.write_timeout;
         match &mut self.sending {
@@ -420,16 +442,32 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 }
 
+enum Slot<S> {
+    Lent,
+    Returned(Box<Core<S>>),
+    /// The stream left HTTP and will not come back.
+    Taken,
+}
+
 /// Where a finished exchange leaves the connection state.
 struct Desk<S> {
-    core: Mutex<Option<Box<Core<S>>>>,
+    core: Mutex<Slot<S>>,
     returned: Notify,
 }
 impl<S> Desk<S> {
-    async fn collect(&self) -> Box<Core<S>> {
+    fn settle(&self, slot: Slot<S>) {
+        *self.core.lock().unwrap() = slot;
+        self.returned.notify_one();
+    }
+
+    /// Wait for the exchange to end. None if it took the stream.
+    async fn collect(&self) -> Option<Box<Core<S>>> {
         loop {
-            if let Some(core) = self.core.lock().unwrap().take() {
-                return core;
+            let slot = std::mem::replace(&mut *self.core.lock().unwrap(), Slot::Lent);
+            match slot {
+                Slot::Returned(core) => return Some(core),
+                Slot::Taken => return None,
+                Slot::Lent => (),
             }
             self.returned.notified().await;
         }
@@ -455,8 +493,9 @@ pub struct Exchange<S> {
 
 impl<S> Drop for Exchange<S> {
     fn drop(&mut self) {
-        *self.desk.core.lock().unwrap() = self.core.take();
-        self.desk.returned.notify_one();
+        if let Some(core) = self.core.take() {
+            self.desk.settle(Slot::Returned(core));
+        }
     }
 }
 
@@ -554,6 +593,30 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
         self.core().finish(&Headers::new()).await
     }
 
+    /// Answer 101 and take the stream out of HTTP.
+    ///
+    /// The headers must contain one Upgrade field naming a protocol that the
+    /// client offered. A Connection field is replaced. This suits the header
+    /// list of a separate handshake implementation, which can read its input
+    /// from [request](Self::request).
+    ///
+    /// The request body must have been read to its end. If the switch is not
+    /// possible, nothing is sent and dropping this exchange answers with 400.
+    /// Dropping the future after that point closes the connection.
+    ///
+    /// The connection still counts as active until the handler returns. It
+    /// is not closed by a graceful shutdown, so observe
+    /// [shutdown_token](Self::shutdown_token), obtained beforehand.
+    pub async fn upgrade(mut self, headers: Headers) -> Result<Upgraded<S>, Error> {
+        let protocol = headers.get_only("upgrade");
+        let offered = protocol.is_some_and(|protocol| self.head.offers_upgrade(protocol));
+        self.core().switch(headers, offered).await?;
+        let core = self.core.take().expect("present until drop");
+        let upgraded = Upgraded::new(core.io.into_parts());
+        self.desk.settle(Slot::Taken);
+        Ok(upgraded)
+    }
+
     /// As [finish](Self::finish), with trailer fields. They are omitted if
     /// the response is not chunked.
     pub async fn finish_with_trailers(&mut self, trailers: &Headers) -> Result<(), Error> {
@@ -607,7 +670,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         let Self { mut core, peer } = self;
         let mut parser = RequestParser::new(core.config.limits);
         let desk = Arc::new(Desk {
-            core: Mutex::new(None),
+            core: Mutex::new(Slot::Lent),
             returned: Notify::new(),
         });
         loop {
@@ -651,12 +714,16 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 peer,
             };
             let outcome = guarded(async { handler(exchange).await }).await;
-            core = desk.collect().await;
+            let returned = desk.collect().await;
             let failure = match outcome {
                 Some(Ok(())) => None,
                 Some(Err(error)) => Some(error),
                 None => Some(Error::HandlerPanicked),
             };
+            let Some(returned) = returned else {
+                return failure.map_or(Ok(()), Err);
+            };
+            core = returned;
             let more = core.conclude(failure.is_none()).await;
             if let Some(error) = failure {
                 return Err(error);

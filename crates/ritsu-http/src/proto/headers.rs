@@ -30,6 +30,17 @@ impl Headers {
         Self::default()
     }
 
+    /// Build a list from names and values in order.
+    pub fn from_pairs<N: AsRef<str>, V: AsRef<[u8]>>(
+        pairs: impl IntoIterator<Item = (N, V)>,
+    ) -> Result<Self, InvalidHeader> {
+        let mut headers = Self::new();
+        for (name, value) in pairs {
+            headers.append(name.as_ref(), value)?;
+        }
+        Ok(headers)
+    }
+
     /// Number of fields, counting repeated names separately.
     pub fn len(&self) -> usize {
         self.0.len()
@@ -78,9 +89,7 @@ impl Headers {
 
     /// First value of this name.
     pub fn get(&self, name: &str) -> Option<&[u8]> {
-        self.iter()
-            .find(|(other, _)| other.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value)
+        self.get_all(name).next()
     }
 
     /// First value of this name if it is valid UTF-8.
@@ -88,8 +97,20 @@ impl Headers {
         self.get(name).and_then(|v| std::str::from_utf8(v).ok())
     }
 
+    /// The value of this name if there is exactly one and it is UTF-8.
+    pub fn get_only(&self, name: &str) -> Option<&str> {
+        let mut values = self.get_all(name);
+        let (Some(value), None) = (values.next(), values.next()) else {
+            return None;
+        };
+        std::str::from_utf8(value).ok()
+    }
+
     /// Every value of this name in wire order.
-    pub fn get_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> + 'a {
+    pub fn get_all<'a, 'n>(
+        &'a self,
+        name: &'n str,
+    ) -> impl Iterator<Item = &'a [u8]> + use<'a, 'n> {
         self.iter()
             .filter(move |(other, _)| other.eq_ignore_ascii_case(name))
             .map(|(_, value)| value)

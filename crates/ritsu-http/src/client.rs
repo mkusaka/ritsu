@@ -5,6 +5,7 @@ use crate::{
         Method, ResponseHead, ResponseParser, Status,
     },
     transport::Transport,
+    upgrade::{Upgrade, Upgraded},
     Error,
 };
 use ritsu::io::{timeout, AsyncRead, AsyncWrite};
@@ -60,6 +61,14 @@ pub struct ClientConnection<S> {
     open: bool,
 }
 
+/// What a request asks of the connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Exchange,
+    Upgrade,
+    Tunnel,
+}
+
 /// An error, and whether the server closed the connection without sending
 /// any part of a response.
 pub(crate) struct Failed {
@@ -97,8 +106,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// Send a request and wait for the head of its final response.
     ///
     /// The headers must contain exactly one Host. Length and connection
-    /// fields are added here and rejected if present. CONNECT is not
-    /// supported. Informational responses are skipped.
+    /// fields are added here and rejected if present. CONNECT has its own
+    /// [method](Self::connect). Informational responses are skipped.
     pub async fn send(
         &mut self,
         method: &Method,
@@ -118,19 +127,92 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         headers: &Headers,
         body: &[u8],
     ) -> Result<ResponseHead, Failed> {
+        self.transact(Purpose::Exchange, method, target, headers, body)
+            .await
+    }
+
+    /// Ask to switch to a protocol named in the Upgrade field of these
+    /// headers. The Connection field is added here. An answer of 101 must
+    /// name an offered protocol. Dropping the future closes the stream.
+    pub async fn upgrade(self, target: &str, headers: &Headers) -> Result<Upgrade<S>, Error> {
+        if !headers.contains("upgrade") {
+            return Err(Error::InvalidState("the headers offer no protocol"));
+        }
+        self.leave(Purpose::Upgrade, &Method::Get, target, headers)
+            .await
+    }
+
+    /// Ask a proxy for a tunnel to this authority, which needs a port. Host
+    /// is added if absent. Any 2xx response accepts. Dropping the future
+    /// closes the stream.
+    pub async fn connect(self, authority: &str, headers: &Headers) -> Result<Upgrade<S>, Error> {
+        let mut headers = headers.clone();
+        if !headers.contains("host") {
+            headers.append("Host", authority)?;
+        }
+        self.leave(Purpose::Tunnel, &Method::Connect, authority, &headers)
+            .await
+    }
+
+    async fn leave(
+        mut self,
+        purpose: Purpose,
+        method: &Method,
+        target: &str,
+        headers: &Headers,
+    ) -> Result<Upgrade<S>, Error> {
+        let head = self
+            .transact(purpose, method, target, headers, b"")
+            .await
+            .map_err(|failed| failed.error)?;
+        let accepted = match purpose {
+            Purpose::Exchange => false,
+            Purpose::Upgrade => head.status == Status::SWITCHING_PROTOCOLS,
+            Purpose::Tunnel => (200..300).contains(&head.status.code()),
+        };
+        if !accepted {
+            return Ok(Upgrade::Refused(head, Box::new(self)));
+        }
+        if purpose == Purpose::Upgrade {
+            let chosen = head.headers.get_only("upgrade");
+            let offered = chosen.is_some_and(|protocol| headers.has_token("upgrade", protocol));
+            if !offered || !head.headers.has_token("connection", "upgrade") {
+                return Err(Error::UnexpectedInterim);
+            }
+        }
+        let stream = Upgraded::new(self.io.into_parts());
+        Ok(Upgrade::Accepted(head, stream))
+    }
+
+    async fn transact(
+        &mut self,
+        purpose: Purpose,
+        method: &Method,
+        target: &str,
+        headers: &Headers,
+        body: &[u8],
+    ) -> Result<ResponseHead, Failed> {
         if !self.is_reusable() {
             return Err(Error::InvalidState("the connection cannot be reused").into());
         }
-        if *method == Method::Connect {
-            return Err(Error::InvalidState("CONNECT is not supported").into());
+        if *method == Method::Connect && purpose != Purpose::Tunnel {
+            return Err(Error::InvalidState("CONNECT needs ClientConnection::connect").into());
         }
         let expects_body = matches!(method, Method::Post | Method::Put | Method::Patch);
         let length = match body {
             [] if !expects_body => BodyLength::None,
             _ => BodyLength::Fixed(body.len() as u64),
         };
-        encode_request(&mut self.io.out, method, target, headers, length, None)
-            .map_err(Error::from)?;
+        let connection = (purpose == Purpose::Upgrade).then_some("Upgrade");
+        encode_request(
+            &mut self.io.out,
+            method,
+            target,
+            headers,
+            length,
+            connection,
+        )
+        .map_err(Error::from)?;
         // Restored only by a complete head.
         self.open = false;
         let written = match self.io.send(body, self.config.write_timeout).await {
@@ -141,7 +223,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         // A server may answer and close without reading the whole request.
         let mut received = false;
         let limit = self.config.response_timeout;
-        let head = timeout(limit, self.next_head(&mut received))
+        let head = timeout(limit, self.next_head(purpose, &mut received))
             .await
             .unwrap_or(Err(Error::Timeout("response head")));
         let head = match (head, written) {
@@ -173,7 +255,11 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         Ok(head)
     }
 
-    async fn next_head(&mut self, received: &mut bool) -> Result<ResponseHead, Error> {
+    async fn next_head(
+        &mut self,
+        purpose: Purpose,
+        received: &mut bool,
+    ) -> Result<ResponseHead, Error> {
         let mut parser = ResponseParser::new(self.config.limits);
         let mut interim = 0;
         loop {
@@ -181,6 +267,12 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             self.io.consume(used);
             match head {
                 Some(head) if !head.status.is_informational() => return Ok(head),
+                Some(head)
+                    if purpose == Purpose::Upgrade
+                        && head.status == Status::SWITCHING_PROTOCOLS =>
+                {
+                    return Ok(head);
+                }
                 Some(head) => {
                     interim += 1;
                     if head.status == Status::SWITCHING_PROTOCOLS || interim > MAX_INTERIM {

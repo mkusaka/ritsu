@@ -59,11 +59,28 @@ connection. Requests on one connection are handled strictly in order.
 | Handler fails or panics before responding | 500, or the status matching a failed body read, then close |
 | Handler fails after starting a response | Truncate the response and close |
 | Shutdown token cancelled | Idle connections close, active ones finish their response first |
-| CONNECT, upgrades | 501, and ignored |
+| Upgrade offered | Ignored unless the handler calls `upgrade` |
+| CONNECT | 501, then close |
 
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. A client that sends its body slowly but steadily is bounded only
 by a timeout around the handler.
+
+## Upgrades
+
+A handshake that maps a method, target and header list to response headers
+needs no knowledge of this crate:
+
+```rust,ignore
+let request = exchange.request();
+let answer = accept(request.method.as_str(), &request.target, request.headers.iter())?;
+let stream = exchange.upgrade(Headers::from_pairs(answer)?).await?;
+```
+
+`upgrade` answers 101 and returns an `Upgraded` stream, which first yields any
+bytes received after the request. The client side is
+`ClientConnection::upgrade`, and `ClientConnection::connect` for tunnels. Both
+consume the connection and return it if the server refuses.
 
 ## Listening
 
@@ -99,7 +116,7 @@ of an https origin itself.
 
 - Request bodies are sent from memory, and completely before the response is
   read. The stream cannot be split yet
-- No protocol upgrades, CONNECT, proxies, compression or cookies
+- No CONNECT on the server, and no proxies, compression or cookies
 - No flush and no half close, since the stream traits lack them. After an
   early response the server discards input for up to `drain_timeout`
 - The client does not limit concurrent requests

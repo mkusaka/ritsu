@@ -441,10 +441,11 @@ fn request_framing(version: Version, headers: &Headers) -> Result<Framing, Parse
 }
 
 /// Determine the body framing of a response to this method. The length
-/// fields of a bodiless response are ignored. CONNECT is not supported and
-/// is treated like any other method.
+/// fields of a bodiless response are ignored, including those of a
+/// successful response to CONNECT, after which the stream is a tunnel.
 pub fn response_framing(method: &Method, head: &ResponseHead) -> Result<Framing, ParseError> {
-    if *method == Method::Head || head.status.is_bodiless() {
+    let tunnel = *method == Method::Connect && (200..300).contains(&head.status.code());
+    if *method == Method::Head || head.status.is_bodiless() || tunnel {
         return Ok(Framing::Length(0));
     }
     Ok(declared_framing(head.version, &head.headers)?.unwrap_or(Framing::UntilClose))
