@@ -4,6 +4,12 @@
 use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;
 
+include!("../../src/turn.rs");
+macro_rules! items {
+    ($($i:item)*) => { $($i)* };
+}
+define_turn!(items);
+
 #[derive(Default)]
 struct Ready {
     root: bool,
@@ -36,14 +42,25 @@ impl Queue {
         }
     }
 
-    fn wait(&self) -> bool {
+    fn wait(&self) -> Turn {
         let mut ready = self.ready.lock().unwrap();
-        while !ready.root && !ready.queued {
-            ready.parked = true;
-            ready = self.available.wait(ready).unwrap();
-            ready.parked = false;
+        loop {
+            match choose(ready.root, ready.queued) {
+                Turn::Park => {
+                    ready.parked = true;
+                    ready = self.available.wait(ready).unwrap();
+                    ready.parked = false;
+                }
+                Turn::Task => {
+                    ready.queued = false;
+                    return Turn::Task;
+                }
+                Turn::Root => {
+                    ready.root = false;
+                    return Turn::Root;
+                }
+            }
         }
-        std::mem::take(&mut ready.root)
     }
 }
 
@@ -62,10 +79,10 @@ fn check(events: &'static [Event]) {
             .collect();
 
         // Wait before joining. A lost notification leaves the owner blocked.
-        let consumed_root = queue.wait();
-        if !consumed_root {
-            assert!(queue.ready.lock().unwrap().queued);
-        }
+        let turn = queue.wait();
+        let consumed_root = matches!(turn, Turn::Root);
+        let consumed_task = matches!(turn, Turn::Task);
+        assert!(consumed_root || consumed_task);
         for publisher in publishers {
             publisher.join().unwrap();
         }
@@ -76,7 +93,11 @@ fn check(events: &'static [Event]) {
             consumed_root || ready.root,
             events.contains(&Event::WakeRoot)
         );
-        assert_eq!(ready.queued, events.contains(&Event::Enqueue));
+        assert!(!(consumed_task && ready.queued));
+        assert_eq!(
+            consumed_task || ready.queued,
+            events.contains(&Event::Enqueue)
+        );
     });
 }
 

@@ -71,6 +71,11 @@ macro_rules! define_machine {
                 );
                 (next, effect, enqueue)
             }
+
+            /// Retire a job on the owner, including unwind and executor teardown.
+            pub $($mode)* fn retire(state: State) -> State {
+                step(step(state, Event::Cancel).0, Event::Pending).0
+            }
         }
     };
 }

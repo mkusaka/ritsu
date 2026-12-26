@@ -7,7 +7,8 @@ macro_rules! check_step {
      $(#[$attr:meta])* pub const fn step($state:ident: State, $event:ident: Event)
          -> (State, Effect) $body:block
      $(#[$apply_attr:meta])* pub const fn apply($before:ident: State, $input:ident: Event)
-         -> (State, Effect, bool) $decision:block) => {
+         -> (State, Effect, bool) $decision:block
+     $(#[$retire_attr:meta])* pub const fn retire($start:ident: State) -> State $retire:block) => {
         verus! {
             $s
             $e
@@ -26,6 +27,10 @@ macro_rules! check_step {
                         || ($before == State::Notified && $input == Event::Pending)
                     ),
             $decision
+
+            pub fn retire($start: State) -> (out: State)
+                ensures out == State::Terminal,
+            $retire
         }
     }
 }

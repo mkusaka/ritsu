@@ -1,6 +1,6 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
-use crate::state::{apply, step, Effect, Event, State};
+use crate::state::{apply, join, retire, Effect, Event, State};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -9,6 +9,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
+
+include!("turn.rs");
+macro_rules! turn_items {
+    ($($i:item)*) => { $($i)* };
+}
+define_turn!(turn_items);
+
+enum Dispatch {
+    Root,
+    Task(Arc<Signal>),
+}
 
 #[derive(Default)]
 struct Ready {
@@ -40,14 +51,22 @@ impl Queue {
         }
     }
 
-    fn wait(&self) -> bool {
+    fn wait(&self) -> Dispatch {
         let mut ready = self.ready.lock().unwrap();
-        while !ready.root && ready.tasks.is_empty() {
-            ready.parked = true;
-            ready = self.available.wait(ready).unwrap();
-            ready.parked = false;
+        loop {
+            match choose(ready.root, !ready.tasks.is_empty()) {
+                Turn::Root => {
+                    ready.root = false;
+                    return Dispatch::Root;
+                }
+                Turn::Task => return Dispatch::Task(ready.tasks.pop_front().unwrap()),
+                Turn::Park => {
+                    ready.parked = true;
+                    ready = self.available.wait(ready).unwrap();
+                    ready.parked = false;
+                }
+            }
         }
-        std::mem::take(&mut ready.root)
     }
 }
 
@@ -100,7 +119,7 @@ impl Drop for Job {
     fn drop(&mut self) {
         // Retire the signal before user destructors run, including on unwind.
         let mut state = self.signal.state.lock().unwrap();
-        *state = step(step(*state, Event::Cancel).0, Event::Pending).0;
+        *state = retire(*state);
     }
 }
 
@@ -108,24 +127,14 @@ impl Drop for Job {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cancelled;
 
-enum Join<T> {
-    Waiting(Option<Waker>),
-    Finished(Result<T, Cancelled>),
-    Taken,
-}
+type Join<T> = join::Slot<Result<T, Cancelled>, Waker>;
 
 struct Sender<T>(Rc<RefCell<Join<T>>>);
 
 impl<T> Sender<T> {
     fn finish(&self, result: Result<T, Cancelled>) {
-        let previous = {
-            let mut slot = self.0.borrow_mut();
-            if !matches!(*slot, Join::Waiting(_)) {
-                return;
-            }
-            std::mem::replace(&mut *slot, Join::Finished(result))
-        };
-        if let Join::Waiting(Some(waker)) = previous {
+        let outcome = join::finish(&mut self.0.borrow_mut(), result);
+        if let Ok(Some(waker)) = outcome {
             waker.wake();
         }
     }
@@ -212,10 +221,7 @@ impl<T> Task<T> {
         if let Some(parts) = self.parts.take() {
             // An observer's waker may own a resource the child needs. Release
             // it immediately, after ending the borrow and outside all locks.
-            let waiter = match &mut *parts.join.borrow_mut() {
-                Join::Waiting(w) => w.take(),
-                _ => None,
-            };
+            let waiter = join::unregister(&mut parts.join.borrow_mut());
             drop(waiter);
         }
     }
@@ -237,19 +243,10 @@ impl<T: 'static> Future for Task<T> {
         // complete a task, so inspect the state again after that callback.
         let waiting = matches!(*parts.join.borrow(), Join::Waiting(_));
         let next = waiting.then(|| cx.waker().clone());
-        let mut slot = parts.join.borrow_mut();
-        match &mut *slot {
-            Join::Waiting(waker) => {
-                let old = std::mem::replace(waker, next);
-                drop(slot);
-                drop(old);
-                Poll::Pending
-            }
-            Join::Finished(_) => {
-                let Join::Finished(result) = std::mem::replace(&mut *slot, Join::Taken) else {
-                    unreachable!()
-                };
-                drop(slot);
+        let (previous, _unused) = join::observe(&mut parts.join.borrow_mut(), next);
+        match previous {
+            Join::Waiting(_) => Poll::Pending,
+            Join::Finished(result) => {
                 let finished = self.parts.take().unwrap();
                 self.recycler.release(finished);
                 Poll::Ready(result)
@@ -351,6 +348,11 @@ impl LocalExecutor {
         let Some(signal) = next else {
             return false;
         };
+        self.dispatch(signal);
+        true
+    }
+
+    fn dispatch(&self, signal: Arc<Signal>) {
         let mut job = {
             let mut registry = self.jobs.borrow_mut();
             let slot = &mut registry.slots[signal.id];
@@ -358,29 +360,28 @@ impl LocalExecutor {
                 .as_ref()
                 .is_some_and(|job| Arc::ptr_eq(&job.signal, &signal))
             {
-                return true;
+                return;
             }
             slot.take().unwrap()
         };
-        let _lease = Lease {
+        let lease = Lease {
             registry: &self.jobs,
             index: signal.id,
         };
         if signal.apply(Event::Begin) == Effect::Poll {
-            let waker = Waker::from(signal.clone());
+            let waker = Waker::from(signal);
             let mut cx = Context::from_waker(&waker);
             match job.future.as_mut().poll(&mut cx) {
                 Poll::Ready(()) => {
-                    signal.apply(Event::Ready);
+                    job.signal.apply(Event::Ready);
                 }
                 Poll::Pending => {
-                    if signal.apply(Event::Pending) != Effect::Drop {
-                        self.jobs.borrow_mut().slots[signal.id] = Some(job);
+                    if job.signal.apply(Event::Pending) != Effect::Drop {
+                        self.jobs.borrow_mut().slots[lease.index] = Some(job);
                     }
                 }
             }
         }
-        true
     }
 
     /// Drive local tasks until the root future finishes. Task panics propagate.
@@ -401,12 +402,16 @@ impl LocalExecutor {
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            if self.queue.wait() {
-                if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
-                    return value;
+            match self.queue.wait() {
+                Dispatch::Task(signal) => self.dispatch(signal),
+                Dispatch::Root => {
+                    if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                        return value;
+                    }
+                    // Give a runnable peer a turn even if the root woke itself.
+                    self.tick();
                 }
             }
-            self.tick();
         }
     }
 }

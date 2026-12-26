@@ -12,3 +12,9 @@ macro_rules! rust_items {
 
 include!("machine.rs");
 define_machine!(rust_items, [const]);
+
+/// Single-owner join transitions. Waker callbacks are the caller's responsibility.
+pub mod join {
+    include!("join.rs");
+    join_transitions!(rust_items);
+}

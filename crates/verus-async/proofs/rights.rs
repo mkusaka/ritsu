@@ -3,7 +3,56 @@ use vstd::prelude::*;
 include!("../src/machine.rs");
 define_machine!(verus, [open spec]);
 
+include!("../src/join.rs");
+
+macro_rules! checked_join {
+    ($slot:item
+     pub fn finish<R, W>($s:ident: &mut Slot<R, W>, $v:ident: R) -> Result<Option<W>, R> $finish:block
+     pub fn unregister<R, W>($u:ident: &mut Slot<R, W>) -> Option<W> $unregister:block
+     pub fn observe<R, W>($r:ident: &mut Slot<R, W>, $n:ident: Option<W>) -> (Slot<R, W>, Option<W>) $observe:block
+    ) => {
+        verus! {
+            $slot
+
+            fn finish<R, W>($s: &mut Slot<R, W>, $v: R) -> (out: Result<Option<W>, R>)
+                ensures finished(*old($s), $v, *final($s), out),
+            $finish
+
+            fn unregister<R, W>($u: &mut Slot<R, W>) -> (out: Option<W>)
+                ensures unregistered(*old($u), *final($u), out),
+            $unregister
+
+            fn observe<R, W>($r: &mut Slot<R, W>, $n: Option<W>) -> (out: (Slot<R, W>, Option<W>))
+                ensures observed(*old($r), $n, *final($r), out),
+            $observe
+        }
+    };
+}
+join_transitions!(checked_join);
+
 verus! {
+spec fn finished<R, W>(pre: Slot<R, W>, v: R, post: Slot<R, W>, out: Result<Option<W>, R>) -> bool {
+    match pre {
+        Slot::Waiting(w) => post == Slot::<R, W>::Finished(v) && out == Ok(w),
+        _ => post == pre && out == Err(v),
+    }
+}
+
+spec fn unregistered<R, W>(pre: Slot<R, W>, post: Slot<R, W>, out: Option<W>) -> bool {
+    match pre {
+        Slot::Waiting(w) => post == Slot::<R, W>::Waiting(None) && out == w,
+        _ => post == pre && out == None::<W>,
+    }
+}
+
+spec fn observed<R, W>(pre: Slot<R, W>, n: Option<W>, post: Slot<R, W>, out: (Slot<R, W>, Option<W>)) -> bool {
+    &&& out.0 == pre
+    &&& match pre {
+        Slot::Waiting(_) => post == Slot::<R, W>::Waiting(n) && out.1 == None::<W>,
+        _ => post == Slot::<R, W>::Taken && out.1 == n,
+    }
+}
+
 struct Rights {
     state: State,
     owed: nat,        // an enqueue is outstanding
@@ -151,6 +200,115 @@ proof fn begin_needs_claim(s: Rights, t: Rights)
         s.claimed == 1, s.polling == 0,
         t.polling == 1, tickets(t) == 0,
 {}
+// One generation of a join. Recycling starts a different generation.
+spec fn represents<R, W>(s: Rights, slot: Slot<R, W>) -> bool {
+    &&& valid(s)
+    &&& match slot {
+        Slot::Waiting(_) => s.written == 0,
+        Slot::Finished(_) => s.available == 1,
+        Slot::Taken => s.consumed == 1,
+    }
+}
+
+proof fn finish_refines_resolution<R, W>(
+    s: Rights, pre: Slot<R, W>, v: R, post: Slot<R, W>, out: Result<Option<W>, R>,
+) -> (t: Rights)
+    requires
+        represents(s, pre), finished(pre, v, post, out),
+        s.polling == 1 || s.written == 1,
+    ensures
+        represents(t, post),
+        match out {
+            Ok(_) => queue_or_join(s, t) && t.written == 1 && t.available == 1,
+            Err(_) => t == s && post == pre,
+        },
+{
+    match pre {
+        Slot::Waiting(_) => {
+            let t = resolution(s);
+            conservation(s, t, Event::Ready);
+            t
+        },
+        _ => s,
+    }
+}
+
+proof fn observe_refines_consumption<R, W>(
+    s: Rights, pre: Slot<R, W>, next: Option<W>, post: Slot<R, W>, out: (Slot<R, W>, Option<W>),
+) -> (t: Rights)
+    requires represents(s, pre), observed(pre, next, post, out),
+    ensures
+        represents(t, post),
+        match out.0 {
+            Slot::Finished(_) => queue_or_join(s, t) && s.consumed == 0 && t.consumed == 1,
+            _ => s == t,
+        },
+{
+    match pre {
+        Slot::Finished(_) => {
+            let t = Rights { available: 0, consumed: s.consumed + 1, ..s };
+            conservation(s, t, Event::Ready);
+            t
+        },
+        _ => s,
+    }
+}
+
+proof fn unregister_preserves_rights<R, W>(
+    s: Rights, pre: Slot<R, W>, post: Slot<R, W>, out: Option<W>,
+)
+    requires represents(s, pre), unregistered(pre, post, out),
+    ensures represents(s, post), !matches!(post, Slot::Waiting(Some(_))),
+{}
+
+// The owner has taken the job out of circulation. Pending queue entries are
+// logically invalidated by the terminal state and cannot grant poll access.
+// Destruction of a previously retired job is forbidden.
+spec fn owner_retire(s: Rights) -> Rights {
+    Rights { state: retire(s.state), owed: 0, queued: 0, claimed: 0,
+        polling: 0, cleanup: 1, ..s }
+}
+
+proof fn retire_invalidates_tickets(s: Rights)
+    requires valid(s), s.destroyed == 0,
+    ensures ({
+        let t = owner_retire(s);
+        &&& valid(t)
+        &&& t.state == State::Terminal
+        &&& t.cleanup == 1 && tickets(t) + t.polling == 0
+        &&& t.written == s.written && t.consumed == s.consumed
+        &&& apply(t.state, Event::Begin) == (State::Terminal, Effect::None, false)
+        &&& apply(t.state, Event::Wake) == (State::Terminal, Effect::None, false)
+    }),
+{}
+
+// Sender destruction can occur during poll unwind or after owner retirement.
+// In the latter case it discharges cleanup, without replacing a prior result.
+proof fn cleanup_refines_sender_drop<R, W>(
+    s: Rights, pre: Slot<R, W>, cancelled: R, post: Slot<R, W>, out: Result<Option<W>, R>,
+) -> (t: Rights)
+    requires
+        represents(s, pre), s.destroyed == 0,
+        finished(pre, cancelled, post, out),
+    ensures
+        queue_or_join(owner_retire(s), t), represents(t, post),
+        t.state == State::Terminal && t.written == 1 && t.destroyed == 1,
+        t.consumed == s.consumed,
+        s.written == 1 ==> post == pre,
+        s.written == 0 ==> post == Slot::<R, W>::Finished(cancelled),
+{
+    retire_invalidates_tickets(s);
+    let u = owner_retire(s);
+    let v = if s.written == 0 { resolution(u) } else { u };
+    let t = Rights { cleanup: 0, destroyed: 1, ..v };
+    conservation(u, t, Event::Cancel);
+    match pre {
+        Slot::Waiting(_) => {},
+        Slot::Finished(_) => {},
+        Slot::Taken => {},
+    }
+    t
+}
 }
 
 fn main() {}
