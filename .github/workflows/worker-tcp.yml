@@ -7,6 +7,7 @@ on:
       - '.github/workflows/worker-tcp.yml'
       - 'scripts/worker-tcp.py'
       - 'perf/src/bin/worker_tcp.rs'
+      - 'crates/ritsu/src/io/parked.rs'
 permissions:
   contents: read
 jobs:
@@ -19,3 +20,4 @@ jobs:
           persist-credentials: false
       - run: cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
       - run: python3 scripts/worker-tcp.py perf/target/release/worker_tcp
+      - run: python3 scripts/worker-tcp.py --parked

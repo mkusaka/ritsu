@@ -709,3 +709,23 @@ real lookup against replacement. The macOS fault test injects failure
 after real filter installation and requires a deletion attempt on both
 the syscall-error and per-filter-error paths. Native CI supplies the
 platform check. The proof does not cover failures of the deletion syscall.
+
+### Parked endpoint experiment
+
+The experiment gives each endpoint its own executor and one established
+TCP stream. While an endpoint has no runnable work, it may block in its
+private epoll instance only when the next wake must come from that stream.
+A task that yields to itself stays runnable. All three variants use the same
+nonblocking stream, readiness subscription and dispatch. The thread
+driving epoll and the number of epoll instances vary. Timers, external spawns and cross-thread wakes would
+need an independent interrupt mechanism. Keep this restriction in the
+test harness until those wakes are covered.
+
+Run `python3 scripts/worker-tcp.py --parked` on Linux for nine rotating
+rounds, each with 256 warmups and 4,096 measured trips. Shared uses the
+process reactor, Dedicated a private reactor thread per endpoint and
+Parked the endpoint thread itself. Dedicated versus Parked holds the
+number of epoll instances constant. Parked checks the local queue with
+tick before sleeping and performs a bounded epoll wait. The other two
+use the executor's condition-variable wait. The private loop does not
+run arbitrary application futures.

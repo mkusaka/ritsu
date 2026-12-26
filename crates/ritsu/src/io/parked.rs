@@ -1,0 +1,118 @@
+//! Controlled loopback comparison. Only a socket or the task's own
+//! cooperative yield can wake a parked endpoint in this fixture.
+use super::*;
+use crate::{io::Stream, LocalExecutor};
+use std::{cell::Cell, rc::Rc, thread, time::Instant};
+
+#[derive(Clone, Copy, Debug)]
+enum Mode {
+    Shared,
+    Dedicated,
+    Parked,
+}
+
+async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
+    let mut times = Vec::with_capacity(count);
+    for i in 0..count + 256 {
+        let sent = (i as u64).to_le_bytes();
+        let mut received = [0; 8];
+        let start = Instant::now();
+        if client {
+            stream.write_all(&sent).await.unwrap();
+        }
+        stream.read_exact(&mut received).await.unwrap();
+        let ns = start.elapsed().as_nanos() as u64;
+        assert_eq!(sent, received);
+        if !client {
+            stream.write_all(&received).await.unwrap();
+        } else if i >= 256 {
+            times.push(ns);
+        }
+    }
+    times
+}
+
+fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
+    fd.set_nonblocking(true).unwrap();
+    fd.set_nodelay(true).unwrap();
+    let driver = match mode {
+        Mode::Shared => Reactor::get(),
+        _ => Reactor::create(),
+    }
+    .unwrap();
+    let socket = Stream(Async::register(fd, driver.clone()).unwrap());
+    let ex = LocalExecutor::new();
+    let done = Rc::new(Cell::new(false));
+    let signal = done.clone();
+    let job = ex.spawn_local(async move {
+        let times = exchange(socket, client, count).await;
+        signal.set(true);
+        times
+    });
+    match mode {
+        Mode::Shared => ex.run_until(job).unwrap(),
+        Mode::Dedicated => {
+            use rustix::event::{eventfd, EventfdFlags};
+            let stop = eventfd(1, EventfdFlags::CLOEXEC).unwrap();
+            let worker = driver.clone();
+            let handle = thread::spawn(move || worker.run());
+            let times = ex.run_until(job).unwrap();
+            epoll::add(
+                &driver.epoll,
+                &stop,
+                epoll::EventData::new_u64(0),
+                Flags::IN,
+            )
+            .unwrap();
+            handle.join().unwrap();
+            times
+        }
+        Mode::Parked => {
+            let mut events = Vec::with_capacity(256);
+            let limit = Timespec {
+                tv_sec: 5,
+                tv_nsec: 0,
+            };
+            while !done.get() {
+                if ex.tick() {
+                    continue;
+                }
+                match epoll::wait(&driver.epoll, spare_capacity(&mut events), Some(&limit)) {
+                    Err(Errno::INTR) => continue,
+                    result => {
+                        result.unwrap();
+                    }
+                }
+                assert!(!events.is_empty(), "no socket event within five seconds");
+                assert!(driver.dispatch(&mut events));
+            }
+            ex.run_until(job).unwrap()
+        }
+    }
+}
+
+#[test]
+fn worker_epoll_placement() {
+    let measure = std::env::var_os("RITSU_EPOLL_SAMPLE").is_some();
+    let count = if measure { 4096 } else { 64 };
+    let mut variants = [Mode::Shared, Mode::Dedicated, Mode::Parked];
+    for round in 0..if measure { 9 } else { 1 } {
+        for mode in variants {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let server = listener.accept().unwrap().0;
+            let peer = thread::spawn(move || endpoint(server, false, mode, count));
+            let mut times = endpoint(client, true, mode, count);
+            assert!(peer.join().unwrap().is_empty());
+            assert_eq!(times.len(), count);
+            times.sort_unstable();
+            println!(
+                "epoll_sample,{mode:?},{round},{count},{},{},{}",
+                times[count / 2],
+                times[count * 99 / 100],
+                times[count * 999 / 1000]
+            );
+        }
+        variants.rotate_left(1);
+    }
+}

@@ -1670,3 +1670,13 @@ cross-platform checks are separate gates.
 - The snapshot passed 574 stable, 511 Ohm, 49 memory Loom and 159 runtime
   Loom tests with Clippy and rustdoc. The [native macOS run](https://github.com/mkusaka/ritsu/actions/runs/52011753745/job/160815520358)
   passed after the filter rollback and token changes.
+
+## 2026-12-27 — Parked epoll baseline
+
+- Added the [endpoint-only experiment](io.md#parked-endpoint-experiment).
+  The local 27-row run passed rotation and ordering checks but failed the
+  idle criterion. Its medians were 41.07 µs shared, 41.13 µs dedicated
+  and 22.23 µs parked. No application task uses the private wait loop.
+- The native event dispatch path is shared by the benchmark and the
+  production driver. Workspace gates passed 575 stable, 512 Ohm, 49
+  memory Loom and 159 runtime Loom cases, Clippy and rustdoc.

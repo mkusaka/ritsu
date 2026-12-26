@@ -143,32 +143,42 @@ impl Reactor {
                 Err(Errno::INTR) => continue,
                 Err(e) => return self.fail(e),
             }
-            for event in events.drain(..) {
-                let id = event.data.u64();
-                if is_stop(id) {
-                    return;
-                }
-                let Some(interest) =
-                    lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
-                else {
-                    continue;
-                };
-                let bits = event.flags;
-                let (read, write) = directions(
-                    bits.intersects(Flags::IN | Flags::RDHUP),
-                    bits.contains(Flags::OUT),
-                    bits.intersects(Flags::ERR | Flags::HUP),
-                );
-                if read {
-                    interest.readers.notify_guarded();
-                }
-                if write {
-                    interest.writers.notify_guarded();
-                }
+            if !self.dispatch(&mut events) {
+                return;
             }
         }
     }
+    fn dispatch(&self, events: &mut Vec<epoll::Event>) -> bool {
+        for event in events.drain(..) {
+            let id = event.data.u64();
+            if is_stop(id) {
+                return false;
+            }
+            let Some(interest) =
+                lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
+            else {
+                continue;
+            };
+            let bits = event.flags;
+            let (read, write) = directions(
+                bits.intersects(Flags::IN | Flags::RDHUP),
+                bits.contains(Flags::OUT),
+                bits.intersects(Flags::ERR | Flags::HUP),
+            );
+            if read {
+                interest.readers.notify_guarded();
+            }
+            if write {
+                interest.writers.notify_guarded();
+            }
+        }
+        true
+    }
 }
+
+#[cfg(test)]
+#[path = "parked.rs"]
+mod parked;
 
 /// One registered nonblocking descriptor. Wrap only pollable resources.
 pub struct Async<T: AsFd> {

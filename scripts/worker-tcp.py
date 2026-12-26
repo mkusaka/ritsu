@@ -1,6 +1,7 @@
 """Measure fixed and migrating loopback endpoints after sampling host load."""
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import statistics
@@ -56,7 +57,34 @@ def report(output):
         print(label, *(statistics.median(int(r[k]) for r in group) for k in fields), sep=",")
 
 
+def parked(rows):
+    samples = [line.split(",") for line in rows.splitlines() if line.startswith("epoll_sample,")]
+    labels = ["Shared", "Dedicated", "Parked"]
+    if len(samples) != 27:
+        raise ValueError("incomplete epoll sample")
+    for i, (_, label, number, count, median, tail, high) in enumerate(samples):
+        if int(number) != i // 3 or label != labels[(i + i // 3) % 3] or int(count) != 4096:
+            raise ValueError("unbalanced epoll sample")
+        if not 0 < int(median) <= int(tail) <= int(high):
+            raise ValueError("invalid epoll percentile")
+    for label in labels:
+        group = [r for r in samples if r[1] == label]
+        print("epoll_median", label,
+              *(statistics.median(int(r[k]) for r in group) for k in range(4, 7)), sep=",")
+
+
 def main(binary):
+    is_parked = binary == "--parked"
+    command = [binary]
+    if is_parked:
+        output = subprocess.check_output([
+            "cargo", "+stable", "test", "--locked", "--release", "-p", "ritsu",
+            "--lib", "--no-run", "--message-format=json"
+        ], text=True)
+        programs = [obj["executable"] for obj in map(json.loads, output.splitlines())
+                    if obj.get("executable") and obj["target"]["name"] == "ritsu"]
+        program, = programs
+        command = [program, "io::linux::parked::worker_epoll_placement", "--exact", "--nocapture"]
     print("allowed_cpus", sorted(os.sched_getaffinity(0)))
     for _ in range(5):
         before = ticks()
@@ -66,7 +94,8 @@ def main(binary):
         print(f"min_idle_before={idle:.4f}", flush=True)
         if idle >= 0.95:
             break
-    result = subprocess.run([binary], check=True, timeout=120, text=True, stdout=subprocess.PIPE)
+    result = subprocess.run(command, check=True, timeout=120, text=True, stdout=subprocess.PIPE,
+                            env={**os.environ, "RITSU_EPOLL_SAMPLE": "1"})
     finish = ticks()
     steal = max(x for _, x in fractions(start, finish))
     time.sleep(2)
@@ -74,7 +103,7 @@ def main(binary):
     print(f"max_steal_during={steal:.4f} min_idle_after={after:.4f}")
     print("low_noise_sample", min(idle, after) >= 0.95 and steal <= 0.01)
     print(result.stdout, end="")
-    report(result.stdout)
+    (parked if is_parked else report)(result.stdout)
 
 
 if __name__ == "__main__":
