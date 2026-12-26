@@ -321,6 +321,10 @@ impl File<'_> {
     /// Start a read at an absolute offset on a separate [driver](crate::files),
     /// without using the cursor.
     ///
+    /// Windows is an exception. The duplicate shares the cursor there and the
+    /// operation moves it, so do not combine it with cursor operations without
+    /// seeking first, and never run both at the same time.
+    ///
     /// The descriptor is duplicated in this call. An admission failure returns the
     /// buffer.
     pub fn read_at(
