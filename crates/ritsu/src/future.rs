@@ -350,14 +350,23 @@ pub async fn __first_match<A, B>(
     rest: impl Future<Output = Option<B>>,
 ) -> Option<Either<A, B>> {
     let (mut branch, mut rest) = (pin!(fuse(branch)), pin!(fuse(rest)));
+    // Do not ask the fuses. A shared reference to a suspended future would
+    // conflict with the references it holds into itself.
+    let (mut branch_done, mut rest_done) = (false, false);
     poll_fn(|cx| {
-        if let Poll::Ready(Some(output)) = branch.as_mut().poll(cx) {
-            return Poll::Ready(Some(Either::Left(output)));
+        if let Poll::Ready(output) = branch.as_mut().poll(cx) {
+            if let Some(output) = output {
+                return Poll::Ready(Some(Either::Left(output)));
+            }
+            branch_done = true;
         }
-        if let Poll::Ready(Some(output)) = rest.as_mut().poll(cx) {
-            return Poll::Ready(Some(Either::Right(output)));
+        if let Poll::Ready(output) = rest.as_mut().poll(cx) {
+            if let Some(output) = output {
+                return Poll::Ready(Some(Either::Right(output)));
+            }
+            rest_done = true;
         }
-        if branch.is_terminated() && rest.is_terminated() {
+        if branch_done && rest_done {
             Poll::Ready(None)
         } else {
             Poll::Pending
