@@ -870,8 +870,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=retry
-    for child in vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=deliver
+    for child in rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -879,7 +879,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_retry.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_deliver.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -1108,7 +1108,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i 's/b.edges=b.edges.insert(id,Edge::Aborting);/b.edges=b.edges.insert(id,Edge::Private);/' "$tmp/irc11/box_reject.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/box_reject.rs" --verify-root --verify-function reject >"$tmp/log" 2>&1 ||
+    if "$IRC11_VERUS" "$tmp/irc11/box_reject.rs" --verify-root --verify-function abort_lease >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'frame(old(b),b,id)' "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -1118,7 +1118,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
 fi
 
 cp -r crates/verus-memory/{src,proofs} "$tmp/"
-sed -i 's/addr() == 0/addr() != 0/' "$tmp/src/box_extract.rs"
+sed -i 's/if \$ptr.addr() == 0/if $ptr.addr() != 0/' "$tmp/src/box_extract.rs"
 if "$verus" "$tmp/proofs/cell.rs" --verify-root --verify-function retrieve >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(next.is_none())' "$tmp/log"; then
@@ -1342,4 +1342,74 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the failed CAS must refresh from the actual reply.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/replace(Tracked(\&mut perm),core::ptr::null_mut::<T>())/replace(Tracked(\&mut perm),core::ptr::null_mut::<T>().with_addr(1))/' "$tmp/irc11/box_physical.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_physical.rs" --verify-root --verify-function remove_ptr >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'mirror_step(q,&old(s).b,&s.b' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a destructive replacement must leave a null cell.'
+fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/previous.addr() == 0/previous.addr() != 0/' "$tmp/src/box_extract.rs"
+if "$verus" "$tmp/proofs/cell.rs" --verify-root --verify-function retrieve >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(vacant)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: installation requires an empty predecessor.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/^    consume(ptr,permission)$/i\    let _second=consume(ptr,permission);' "$tmp/irc11/box_reclaim.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_reclaim.rs" --verify-root --verify-function reclaim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0382]' "$tmp/log" ||
+       ! grep -Fq 'consume(ptr,permission)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reclamation consumes the returned allocation once.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let ghost placed=\*s;/i\    let _duplicate=consume(b.ptr,b.perm);' "$tmp/irc11/box_push.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_push.rs" --verify-root --verify-function enqueue >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'error[E0382]' "$tmp/log" ||
+       ! grep -Fq 'consume(b.ptr,b.perm)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a placed box no longer belongs to the producer.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/take.start.contains(old(s).b.cells\[id\].last.end),/d' "$tmp/irc11/box_rollback.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_rollback.rs" --verify-root --verify-function rollback_owned >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'reclaim(q,mask,id,Tracked(p)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: rollback reads the private placement before recycling.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,take.start.contains(d.winner.end),/,/' "$tmp/irc11/box_deliver.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_deliver.rs" --verify-root --verify-function deliver >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'reclaim(q,mask,id,Tracked(p)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: delivery acquires the exact claim before taking the box.'
 fi

@@ -28,6 +28,7 @@ fn submit_once<T>(fifo:&PAtomicWeakU64,id:u8,local:bool,Tracked(s):Tracked<&mut 
         held(&old(s).b.ledger,&t,id,Phase::Initialized),old(s).b.cells.dom().contains(id),
         old(vs)@.contains(old(s).b.cells[id].last.end),
     ensures follows(*old(s),*final(s),None),capacity(final(s)),
+        final(s).b.cells==old(s).b.cells,
         match out {
             Ok(after)=>after==final(s).word && ticket(id)(spec_u64_from_le_bytes(after@))
                 && final(s).b.ledger.auth@[id]==Phase::Published,

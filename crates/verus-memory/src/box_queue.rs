@@ -48,8 +48,8 @@ impl<T> Cell<T> {
     }
 
     fn store(&self, value: Box<T>) {
-        let previous = self.value.swap(Box::into_raw(value), EXCHANGE);
-        assert!(previous.is_null(), "slot must be reserved exclusively");
+        let (_, vacant) = box_install!(self.value.swap(Box::into_raw(value), EXCHANGE));
+        assert!(vacant, "slot must be reserved exclusively");
     }
 
     #[allow(unsafe_code)]

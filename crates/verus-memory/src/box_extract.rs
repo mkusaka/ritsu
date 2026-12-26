@@ -9,3 +9,12 @@ macro_rules! box_extract {
         }
     };
 }
+
+// Keep the production assertion separate so both proof backends can
+// verify the check on the result of the exact exchange they execute.
+macro_rules! box_install {
+    ($swap:expr) => {{
+        let previous = $swap;
+        (previous, previous.addr() == 0)
+    }};
+}

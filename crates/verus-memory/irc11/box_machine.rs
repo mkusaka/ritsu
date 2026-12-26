@@ -173,6 +173,8 @@ proof fn place_slot<T>(tracked s:&mut Machine<T>,id:u8,tracked r:Reservation,tra
         if old(s).b.cells.dom().contains(id) {old(s).b.cells[id].last.after==put.before}
         else {put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),initial))},
     ensures follows(*old(s),*final(s),Some(id)),
+        put.previous==ptr_null_mut::<T>(),
+        isolated(&old(s).b,&final(s).b,id),
         live(final(s)),final(s).b.layout==old(s).b.layout,final(s).fifo==old(s).fifo,
         final(s).mask==old(s).mask,final(s).bits==old(s).bits,final(s).word==old(s).word,
         final(s).b.cells.dom().contains(id),final(s).b.cells[id].value.unwrap().payload==raw,

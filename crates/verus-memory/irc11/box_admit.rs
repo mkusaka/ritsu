@@ -7,6 +7,7 @@ fn admit<T>(a:&PAtomicWeakU8,Tracked(s):Tracked<&mut Machine<T>>,Tracked(vs):Tra
     ->(out:(u8,Ghost<nat>,Result<Option<(u8,Tracked<Reservation>)>,u8>))
     requires live(old(s)),a.loc()==old(s).b.layout.mask,
     ensures follows(*old(s),*final(s),None),old(s).mask.base<=out.1@<=old(s).mask.last,
+        final(s).b.cells==old(s).b.cells,
         old(s).mask.p.hist().get(out.1@).unwrap().0==out.0,
         out.0>=128 ==> old(s).bits>=128,
         match out.2 {

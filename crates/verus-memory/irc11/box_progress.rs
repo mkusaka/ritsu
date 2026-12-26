@@ -69,13 +69,17 @@ proof fn persistent<T>(r:Run,s:spec_fn(nat)->Machine<T>,i:nat)
     }
 }
 
+spec fn complete_state<T>(s:spec_fn(nat)->Machine<T>,i:nat)->bool {
+    empty(s(i)) && s(i).b.layout==s(0).b.layout
+        && frontier(s(i).mask.p,s(i).mask.base,s(i).mask.last,255)
+        && frontier(s(i).fifo.p,s(i).fifo.base,s(i).fifo.last,spec_u64_from_le_bytes(s(i).word@))
+}
+
 proof fn eventually_empty<T>(r:Run,s:spec_fn(nat)->Machine<T>)->(end:nat)
     requires closing(s(0)),forall|i:nat| #[trigger] follows(s(i),s(i+1),(r.dispatch)(i)),
         forall|i:nat| #[trigger] (r.states)(i)==s(i).b.ledger.auth@,
         forall|i:nat| #[trigger] fair(r,i),
-    ensures forall|i:nat|i>=end ==> #[trigger] empty(s(i)) && s(i).b.layout==s(0).b.layout
-        && frontier(s(i).mask.p,s(i).mask.base,s(i).mask.last,255)
-        && frontier(s(i).fifo.p,s(i).fifo.base,s(i).fifo.last,spec_u64_from_le_bytes(s(i).word@)),
+    ensures forall|i:nat|i>=end ==> #[trigger] complete_state(s,i),
 {
     assert forall|i:nat| #[trigger] closing(s(i)) && s(i).b.ledger.auth@==(r.states)(i) by {
         persistent(r,s,i);
@@ -85,10 +89,9 @@ proof fn eventually_empty<T>(r:Run,s:spec_fn(nat)->Machine<T>)->(end:nat)
         assert(follows(s(i),s(i+1),(r.dispatch)(i)));
     }
     let end=completed(r,s);
-    assert forall|i:nat|i>=end implies #[trigger] empty(s(i)) && s(i).b.layout==s(0).b.layout
-        && frontier(s(i).mask.p,s(i).mask.base,s(i).mask.last,255)
-        && frontier(s(i).fifo.p,s(i).fifo.base,s(i).fifo.last,spec_u64_from_le_bytes(s(i).word@)) by {
+    assert forall|i:nat|i>=end implies #[trigger] complete_state(s,i) by {
         persistent(r,s,i);
+        assert(empty(s(i)));
     }
     end
 }

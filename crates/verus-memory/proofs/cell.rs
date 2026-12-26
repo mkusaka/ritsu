@@ -26,7 +26,9 @@ fn retrieve<T>(ptr:*mut T, bits:u8, Tracked(owned):Tracked<&PointsTo<T>>)
     let (cell, Tracked(mut slot)) = PAtomicPtr::new(empty);
     proof { selection(bits); }
     let (index, remaining) = select(bits);
-    let before = cell.swap(Tracked(&mut slot), ptr);
+    let grant=Tracked(&mut slot);
+    let (before,vacant)=box_install!(cell.swap(grant,ptr));
+    assert(vacant);
     assert(before == empty);
     let ticket = append([0u8;8], index);
     assert(contents(ticket)[0] == index);

@@ -8,11 +8,11 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | Component | Implementation and contract | Evidence and open work |
 | --- | --- | --- |
 | [Ring](../crates/verus-memory/src/deque.rs) | Fixed-capacity, single-owner FIFO. All positions usable. A full or zero-capacity push returns its element. | [Shared push and pop bodies](../crates/verus-memory/proofs/ring.rs) refine generic FIFO sequences across wrap, full rejection and zero capacity. The initial slice must contain only empty slots. Tests compare wrapped histories to the standard deque. |
-| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Cost is linear in the suffix length. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
+| StealDeque | Growable ring. The owner pops oldest first. A thief takes the newest matching job while retaining all other relative order. No mutation until the predicate succeeds. | [Verified shift loop](../crates/verus-memory/proofs/erase.rs) removes any selected position while preserving relative order, including across wrap. Removal shifts the shorter side. Selection still scans for the newest eligible entry. [Verified growth](../crates/verus-memory/proofs/grow.rs) empties the wrapped source and preserves payload order before appending. Predicate evaluation, vector allocation and external locking remain separate obligations. |
 | AdmissionDeque | A single vector contains doubly linked FIFO indices, reusable slots and a backward chain of movable jobs. The runtime owner pops the oldest job. A thief takes the newest movable job in constant time. | [The shared push and unlink proof](../crates/verus-memory/proofs/links.rs) checks the live and reusable chains, movable subsequence and all unaffected payloads. External locking remains trusted. Tests compare 100,000 operations with VecDeque under reuse. |
 | [Arena](../crates/verus-memory/src/storage.rs) | Arena ID, index and generation name a value. An exhausted generation retires its index permanently. Process-local arena identifiers never wrap. | [Free-list proof](../crates/verus-memory/proofs/arena.rs) checks shared allocation and retirement bodies. Active counts, retained successor links and permanent stale key rejection hold through arbitrary reuse. [Key dispatch](../crates/verus-memory/proofs/arena_key.rs) checks the arena tag, bounds, generation and occupancy. The ID CAS step uses the SC contract. Loom runs the Relaxed allocation loop near exhaustion. [The Relaxed ID proof](../crates/verus-memory/irc11/arena.rs) checks uniqueness and exhaustion. Vec allocation and the atomic wrapper remain trusted. |
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical reference count controls index recycling. Strong owns the slab, nodes and observer groups. Weak references are unsupported. Loom runs real clone and retirement paths. Full physical memory refinement remains open. |
-| [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | Mask decisions and one-item handoff checked with Verus. Miri runs the unsafe boundary. Loom explores competing producers and consumers. General histories and weak memory refinement remain open. |
+| [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | The [weak machine](../crates/verus-memory/irc11/box_machine.rs) checks both atomic words, historical loads, seven pointer histories and conditional shutdown. [Placement](../crates/verus-memory/irc11/box_push.rs) and [rollback](../crates/verus-memory/irc11/box_rollback.rs) preserve typed ownership. Pointer RMWs, failed CAS observations and fair scheduling still need external witnesses. Miri and Loom test the production paths. |
 
 ### Reference counts
 
@@ -451,8 +451,8 @@ original allocation to its producer. The proof checks that both paths leave
 an empty queue and restore all seven mask bits. Removing the release fails
 the capacity assertion. This witness starts from an empty queue, uses one
 nonzero-sized value and permits a single intervening close. It uses vstd
-raw allocation and atomics. General concurrent histories, allocator parity
-with Box, and a weak-memory composition remain open.
+raw allocation and atomics. Later weak-memory clients extend this
+witness to interleaved operations. Allocator parity with Box remains open.
 
 ### Multi-slot ownership and draining
 
@@ -1727,3 +1727,56 @@ producer keeps its private lease, observes the placement and still
 cannot see an open full FIFO. Substituting the expected word for the
 returned one fails. The actual failed observation uses the iRC11
 relation directly because of the pinned wrapper limitation in B107.
+
+### B123. Seven-cell pointer correspondence
+
+The [pointer client](../crates/verus-memory/irc11/box_physical.rs)
+pairs the ownership machine with seven initialized pointer cells. Every
+exclusive placement and removal replaces the pointer and agrees with
+the preceding and next values of the supplied iRC11 event, including
+provenance. Unrelated cells retain their identities. Replacing a taken
+pointer with a non-null sentinel fails. The pinned weak build disables
+SC atomics and lacks a weak AtomicPtr wrapper. This client uses PCell
+for exclusive replacement and retains the external exchange event.
+The standalone SC pointer client still executes PAtomicPtr::swap.
+
+### B124. Reclaiming the checked pointer after mask return
+
+The production installation check now runs in both pointer clients.
+The [reclamation client](../crates/verus-memory/irc11/box_reclaim.rs)
+takes the pointer, applies the production conditional ownership branch,
+executes the release OR, then reads and deallocates the detached value.
+The mask and seven pointer cells remain consistent. The SC client checks
+the same placement decision against an AtomicPtr swap. Reversing either
+null check and consuming the returned permission twice are rejected.
+Clippy, Ohm, 47 memory tests, 10 strict-provenance Tree Borrows Miri
+cases and 11 Loom cases passed.
+
+### B125. Producer allocation to publication
+
+The [producer client](../crates/verus-memory/irc11/box_push.rs)
+allocates typed storage and attempts reservation. Failed admission
+returns the original allocation to the caller. Following a successful
+reservation, placement transfers that allocation into the mirrored
+cell before the weak FIFO observation and CAS. A publication failure
+leaves a private lease for retry or rollback. The allocation cannot be
+read by the producer after placement. The executable packing routine
+models the caller's allocation before handing a box to the queue.
+
+### B126. Private rollback to reclamation
+
+The [rollback path](../crates/verus-memory/irc11/box_rollback.rs)
+checks the private lease after observing closure. Other consumers
+may remove tickets before rollback. The current closed word is ghost
+state and does not require a second runtime load. The pointer removal
+must see the placement. The caller receives the exact payload, the FIFO
+does not change, and the free mask regains the slot.
+
+### B127. Delivery after unrelated operations
+
+The [delivery client](../crates/verus-memory/irc11/box_deliver.rs)
+pairs the FIFO observation and winning CAS with a linear receipt for
+the exact selected cell. It covers the owner and both thief policies.
+Unrelated board actions preserve the cell and its event. The consumer
+then obtains the payload recorded at the CAS, even if the FIFO has
+changed since. Omitting the acquire edge from the winner fails.

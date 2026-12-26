@@ -7,6 +7,7 @@ fn poll_once<T>(fifo:&PAtomicWeakU64,peer:bool,oldest:bool,Tracked(s):Tracked<&m
     ->(out:(Ghost<nat>,[u8;8],Result<Option<([u8;8],u8,Tracked<Lease>)>,u64>))
     requires live(old(s)),fifo.loc()==old(s).b.layout.fifo,
     ensures old(s).fifo.base<=out.0@<=old(s).fifo.last,
+        final(s).b.cells==old(s).b.cells,
         old(s).fifo.p.hist().get(out.0@).unwrap().0==spec_u64_from_le_bytes(out.1@),
         match out.2 {
             Ok(Some((after,id,t)))=>{
