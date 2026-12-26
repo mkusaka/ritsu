@@ -22,10 +22,10 @@ struct Scan {
     order: Vec<Key>,
 }
 impl Scan {
-    fn spawn(
+    fn spawn<F: Future<Output = usize> + Send + 'static>(
         &mut self,
-        f: impl Future<Output = usize> + Send + 'static,
-    ) -> Result<Key, SpawnError> {
+        f: F,
+    ) -> Result<Key, SpawnError<F>> {
         let key = self.tasks.insert(self.spawner.spawn(f)?);
         self.order.push(key);
         Ok(key)

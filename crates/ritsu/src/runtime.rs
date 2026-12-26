@@ -3,10 +3,12 @@
 use crate::LocalExecutor;
 mod join_error;
 mod reply;
+mod spawn_error;
 pub use join_error::JoinError;
 use join_error::Payload;
 pub use reply::AbortHandle;
 use reply::Observer;
+pub use spawn_error::{SpawnError, SpawnErrorKind};
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 ///
 /// Awaiting it returns the value or a [`JoinError`]. A panic in the task
@@ -203,14 +205,6 @@ impl<F: Future, O: Observer> Future for Submitted<F, O> {
     }
 }
 
-/// Admission never waits for a free slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpawnError {
-    Full,
-    Closed,
-    InvalidWorker,
-}
-
 // Discovery hints only. The two inbox locks still authorize each transfer.
 // Publish before checking idle, register before checking work. SeqCst keeps
 // the two checks from both missing the opposing publication.
@@ -306,7 +300,9 @@ impl Spawner {
     }
 
     /// Try each worker once, starting at a rotating index.
-    pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError>
+    ///
+    /// Never waits for a free slot. A rejected future is returned in the error.
+    pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -317,7 +313,7 @@ impl Spawner {
     fn spawn_observed<F, O: Observer>(
         &self,
         future: F,
-    ) -> Result<reply::Handle<F::Output, O>, SpawnError>
+    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -332,30 +328,37 @@ impl Spawner {
     }
 
     /// Assign the task exclusively to a zero-based worker index.
-    pub fn spawn_on<F>(&self, worker: usize, future: F) -> Result<RemoteTask<F::Output>, SpawnError>
+    ///
+    /// Never waits for a free slot. A rejected future is returned in the error.
+    pub fn spawn_on<F>(
+        &self,
+        worker: usize,
+        future: F,
+    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         if worker >= self.worker_count() {
-            return Err(SpawnError::InvalidWorker);
+            return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
         self.submit(std::iter::once(worker), future, false)
     }
 
     /// Admit only at this index. Other workers may claim the job before it
-    /// starts if work stealing is enabled.
+    /// starts if work stealing is enabled. A rejected future is returned in
+    /// the error.
     pub fn spawn_preferred<F>(
         &self,
         worker: usize,
         future: F,
-    ) -> Result<RemoteTask<F::Output>, SpawnError>
+    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         if worker >= self.worker_count() {
-            return Err(SpawnError::InvalidWorker);
+            return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
         self.submit(std::iter::once(worker), future, self.allows_stealing())
     }
@@ -365,7 +368,7 @@ impl Spawner {
         targets: impl Iterator<Item = usize>,
         future: F,
         movable: bool,
-    ) -> Result<reply::Handle<F::Output, O>, SpawnError>
+    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -374,7 +377,7 @@ impl Spawner {
         if let Some(pool) = &self.atomic {
             return atomic_pool::submit(pool, targets, future, movable);
         }
-        let mut error = SpawnError::Closed;
+        let mut kind = SpawnErrorKind::Closed;
         for id in targets {
             let shard = &self.shards[id];
             let mut inbox = shard.lock().unwrap();
@@ -383,7 +386,7 @@ impl Spawner {
             }
             shard.returns.drain(&mut inbox.live);
             if inbox.live == self.capacity {
-                error = SpawnError::Full;
+                kind = SpawnErrorKind::Full;
                 continue;
             }
             let reservation = Reservation(Arc::downgrade(shard));
@@ -439,7 +442,7 @@ impl Spawner {
             }
             return Ok(join);
         }
-        Err(error)
+        Err(SpawnError::new(kind, future))
     }
 }
 
@@ -753,8 +756,9 @@ impl Runtime {
         self.spawner.clone()
     }
 
-    /// Submit a future without blocking for capacity.
-    pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError>
+    /// Submit a future without waiting for capacity. A rejected future is
+    /// returned in the error.
+    pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -807,11 +811,12 @@ pub struct TaskGroup<T> {
 }
 
 impl<T: Send + 'static> TaskGroup<T> {
-    /// Start a child and retain its join handle in the group.
-    pub fn spawn(
-        &mut self,
-        future: impl Future<Output = T> + Send + 'static,
-    ) -> Result<(), SpawnError> {
+    /// Start a child and retain its join handle in the group. A rejected
+    /// future is returned in the error and leaves the group unchanged.
+    pub fn spawn<F>(&mut self, future: F) -> Result<(), SpawnError<F>>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
         self.children.push_back(self.spawner.spawn(future)?);
         Ok(())
     }

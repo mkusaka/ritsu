@@ -1,4 +1,4 @@
-use ritsu::runtime::SpawnError;
+use ritsu::runtime::SpawnErrorKind;
 use ritsu::{oneshot, Cancelled, LocalExecutor, Runtime};
 use std::future::{pending, poll_fn};
 use std::sync::mpsc;
@@ -15,7 +15,7 @@ fn rejects_bad_configuration_and_addresses() {
     let rt = Runtime::new(1, 1).unwrap();
     assert!(matches!(
         rt.spawner().spawn_on(1, async {}),
-        Err(SpawnError::InvalidWorker)
+        Err(e) if e.kind() == SpawnErrorKind::InvalidWorker
     ));
 }
 
@@ -36,7 +36,7 @@ fn saturated_owner_accepts_notifications_and_reuses_capacity() {
     let id = owner.recv_timeout(LIMIT).unwrap();
     assert!(matches!(
         submit.spawn_on(0, async {}),
-        Err(SpawnError::Full)
+        Err(e) if e.kind() == SpawnErrorKind::Full
     ));
     let second = rt.spawn(async { thread::current().id() }).unwrap();
     assert_ne!(ex.run_until(second).unwrap(), id);
@@ -69,7 +69,7 @@ fn abort_idle_task_drops_payload_on_owner_even_when_full() {
         })
         .unwrap();
     let id = rx.recv_timeout(LIMIT).unwrap();
-    assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
+    assert!(matches!(rt.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
     task.abort();
     task.abort();
     assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled.into()));
@@ -82,7 +82,7 @@ fn shutdown_cancels_and_closes_all_submission_handles() {
     let submit = rt.spawner();
     let task = rt.spawn(pending::<()>()).unwrap();
     rt.shutdown();
-    assert!(matches!(submit.spawn(async {}), Err(SpawnError::Closed)));
+    assert!(matches!(submit.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
     assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled.into()));
 }
 
@@ -187,7 +187,7 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     assert_ne!(owner, thief);
     let fixed = s.spawn_on(0, async { thread::current().id() }).unwrap();
     let other = s.spawn_on(1, pending::<()>()).unwrap();
-    assert!(matches!(s.spawn_on(1, async {}), Err(SpawnError::Full)));
+    assert!(matches!(s.spawn_on(1, async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
     stolen.abort();
     assert_eq!(ex.run_until(stolen), Err(Cancelled.into()));
     assert_eq!(rx.try_recv().unwrap(), thief);
@@ -237,7 +237,7 @@ fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
     assert!(matches!(
         s.spawn_preferred(0, async {}),
-        Err(SpawnError::Closed)
+        Err(e) if e.kind() == SpawnErrorKind::Closed
     ));
 }
 

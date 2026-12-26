@@ -1,5 +1,5 @@
 #![cfg(target_has_atomic = "64")]
-use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::pending,
     sync::{
@@ -23,7 +23,7 @@ fn partial_final_lane_preserves_capacity_and_owner_order() {
         let pool = rt.spawner();
         assert!(matches!(
             pool.spawn_on(1, async {}),
-            Err(SpawnError::InvalidWorker)
+            Err(e) if e.kind() == SpawnErrorKind::InvalidWorker
         ));
         let gate = Arc::new(Barrier::new(2));
         let other = gate.clone();
@@ -41,7 +41,7 @@ fn partial_final_lane_preserves_capacity_and_owner_order() {
             jobs.spawn(async move { (i, counter.fetch_add(1, Ordering::Relaxed)) })
                 .unwrap();
         }
-        assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
+        assert!(matches!(rt.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
         gate.wait();
         ex.run_until(held).unwrap();
         let results: Vec<_> = ex
@@ -63,7 +63,7 @@ fn partial_final_lane_preserves_capacity_and_owner_order() {
         for job in pending {
             assert_eq!(ex.run_until(job), Err(Cancelled.into()));
         }
-        assert!(matches!(pool.spawn(async {}), Err(SpawnError::Closed)));
+        assert!(matches!(pool.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
     }
 }
 
@@ -139,7 +139,7 @@ fn concurrent_producers_reuse_every_lane_under_contention() {
                         for id in 0..24 {
                             match pool.spawn_preferred(worker, async move { (worker, round, id) }) {
                                 Ok(job) => jobs.push((id, job)),
-                                Err(SpawnError::Full) => (),
+                                Err(e) if e.kind() == SpawnErrorKind::Full => (),
                                 Err(e) => panic!("{e:?}"),
                             }
                         }

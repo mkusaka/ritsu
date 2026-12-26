@@ -6,7 +6,7 @@ use crate::{
 use ritsu::{
     io::{sleep, timeout, AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
-    runtime::{RemoteTask, SpawnError, Spawner},
+    runtime::{RemoteTask, Spawner},
     sync::{CancellationToken, Semaphore, WaitGroup, Worker},
 };
 use std::{
@@ -274,11 +274,8 @@ struct Rejected<F> {
     closed: bool,
 }
 
-/// The only use of the runtime's spawn interface.
-///
-/// A rejected spawn currently drops its future, which would lose an accepted
-/// connection. The shared slot recovers it. Once SpawnError returns the
-/// future, or spawn can wait for capacity, only this function changes.
+/// The only use of the runtime's spawn interface. A rejection returns the
+/// connection, so an accepted client is not lost.
 fn spawn_connection<F>(
     spawner: &Spawner,
     connection: Pin<Box<F>>,
@@ -286,21 +283,9 @@ fn spawn_connection<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let slot = Arc::new(Mutex::new(Some(connection)));
-    let task = slot.clone();
-    let spawned = spawner.spawn(async move {
-        let connection = task.lock().unwrap().take();
-        if let Some(connection) = connection {
-            connection.await;
-        }
-    });
-    spawned.map_err(|error| Rejected {
-        connection: slot
-            .lock()
-            .unwrap()
-            .take()
-            .expect("a rejected task never runs"),
-        closed: !matches!(error, SpawnError::Full),
+    spawner.spawn(connection).map_err(|error| Rejected {
+        closed: !error.is_full(),
+        connection: error.into_inner(),
     })
 }
 

@@ -1,5 +1,5 @@
 //! Bounded ticket pool. Separate rejection and steady batch throughput.
-use ritsu::{runtime::SpawnError, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, future::pending, hint::black_box, time::Instant};
 #[global_allocator]
@@ -37,7 +37,7 @@ fn main() {
     for _ in 0..4096 {
         assert!(matches!(
             marker.spawn_on(0, async {}),
-            Err(SpawnError::Full)
+            Err(e) if e.kind() == SpawnErrorKind::Full
         ));
     }
     let rejected = stats.change();

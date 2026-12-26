@@ -1,5 +1,5 @@
 //! Release an in-flight poll after close. Count cancelled, unstarted tasks.
-use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     sync::mpsc,
     thread,
@@ -32,7 +32,8 @@ fn main() {
                     .map(|_| runtime.spawn(async {}).unwrap())
                     .collect();
                 let closing = thread::spawn(move || runtime.shutdown());
-                while !matches!(spawner.spawn(async {}), Err(SpawnError::Closed)) {
+                while !matches!(spawner.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed)
+                {
                     thread::yield_now();
                 }
                 let start = Instant::now();

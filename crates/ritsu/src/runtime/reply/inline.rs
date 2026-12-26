@@ -8,6 +8,7 @@ enum Credit {
     Embedded(Lease),
 }
 use crate::ticket_executor::Signal;
+use std::any::Any;
 use std::sync::{OnceLock, TryLockError};
 use std::task::Wake;
 
@@ -41,6 +42,8 @@ where
 }
 
 trait Runner: Send + Sync {
+    // Move the future out of an allocation that was never projected.
+    fn reclaim(&self, into: &mut dyn Any);
     fn route(&self) -> &OnceLock<Signal> {
         unreachable!("separate wake route")
     }
@@ -87,6 +90,9 @@ where
     }
     fn waker(self: Arc<Self>) -> Waker {
         Waker::from(self)
+    }
+    fn reclaim(&self, into: &mut dyn Any) {
+        self.task.reclaim(into)
     }
     fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()> {
         self.task.step(cx, reservation)
@@ -179,6 +185,15 @@ impl Inline {
         };
         drop(transfer_credit(lease, replacement));
     }
+    // Undo a submission that no worker accepted. Capacity returns after the
+    // future has left the allocation. The unused join handle is inert.
+    pub(in crate::runtime) fn reclaim<F: 'static>(mut self) -> F {
+        let credit = self.reservation.take();
+        let mut future = None::<F>;
+        self.runner.reclaim(&mut future);
+        drop(credit);
+        future.expect("unstarted future")
+    }
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.runner.step(Some(cx), &mut self.reservation)
     }
@@ -191,10 +206,20 @@ impl Drop for Inline {
     }
 }
 
-impl<F: Future + Send, O: Observer> Runner for Allocation<F, O>
+impl<F: Future + Send + 'static, O: Observer> Runner for Allocation<F, O>
 where
     F::Output: Send,
 {
+    fn reclaim(&self, into: &mut dyn Any) {
+        // The first poll arms the worker registration before it pins the
+        // future, and every other exit closes it. An open, empty one proves
+        // that no pinned reference to this future ever existed.
+        let unpinned = matches!(self.control.lock().unwrap().worker, Some(None));
+        assert!(unpinned, "reclaimed a started task");
+        let future = self.body.try_lock().expect("unique worker").take();
+        *into.downcast_mut::<Option<F>>().expect("submitted type") = future;
+    }
+
     #[allow(unsafe_code)]
     fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()> {
         if reservation.is_none() {
@@ -207,8 +232,9 @@ where
             Err(TryLockError::WouldBlock) => unreachable!("unique worker"),
         };
         // SAFETY: private Allocation is constructed in Arc before projection.
-        // No handle exposes its allocation, unwraps it, moves the body, or
-        // lets an unpinned reference escape. Every subsequent access through
+        // No handle exposes its allocation, unwraps it or lets an unpinned
+        // reference escape. Only reclaim moves the body, and it refuses once
+        // begin or a terminal step ran. Every subsequent access through
         // this sole projection uses as_pin_mut or in-place Pin::set. Dropping
         // the final Arc would also destroy a remaining payload in place.
         let mut pinned = unsafe { Pin::new_unchecked(&mut *body) };

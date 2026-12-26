@@ -1,5 +1,5 @@
 //! Force transfer before the first poll and control the terminal poll from the test.
-use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::pending,
     sync::mpsc,
@@ -68,7 +68,7 @@ fn controlled_transfer(rt: Runtime, finish: Finish) {
     assert_ne!(source, destination);
     assert!(matches!(
         spawner.spawn_on(1, async {}),
-        Err(SpawnError::Full)
+        Err(e) if e.kind() == SpawnErrorKind::Full
     ));
     // The transfer already freed a source slot, even with the poll blocked.
     let queued = spawner

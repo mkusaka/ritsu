@@ -1,5 +1,5 @@
 #![cfg(target_has_atomic = "64")]
-use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     cell::Cell,
     future::{pending, Future},
@@ -136,7 +136,7 @@ fn never_started_and_withdrawn_release_once_without_polling() {
             panic!("aborted task polled")
         })
         .unwrap();
-    assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
+    assert!(matches!(rt.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
     let abort = job.abort_handle();
     abort.abort();
     unlock.send(()).unwrap();

@@ -1,6 +1,6 @@
 #![cfg(target_has_atomic = "64")]
 
-use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor, Runtime};
 use std::{
     future::{pending, poll_fn},
     sync::mpsc,
@@ -50,7 +50,7 @@ fn stolen_task_resumes_and_drops_on_the_thief() {
         assert_ne!(home, thief);
         let pinned = pool.spawn_on(0, async { thread::current().id() }).unwrap();
         let fixed = pool.spawn_on(1, pending::<()>()).unwrap();
-        assert!(matches!(pool.spawn_on(1, async {}), Err(SpawnError::Full)));
+        assert!(matches!(pool.spawn_on(1, async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
         unlock.send(()).unwrap();
         ex.run_until(held).unwrap();
         assert_eq!(ex.run_until(pinned), Ok(home));
@@ -65,7 +65,7 @@ fn stolen_task_resumes_and_drops_on_the_thief() {
         rt.shutdown();
         assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
         wake.wake();
-        assert!(matches!(pool.spawn(async {}), Err(SpawnError::Closed)));
+        assert!(matches!(pool.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
     }
 }
 
@@ -158,7 +158,7 @@ fn groups_cross_many_shards_and_preserve_submission_order() {
     let all: Vec<_> = (0..256)
         .map(|_| wakes.recv_timeout(LIMIT).unwrap())
         .collect();
-    assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
+    assert!(matches!(rt.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
     for wake in all.into_iter().rev() {
         wake.wake();
     }

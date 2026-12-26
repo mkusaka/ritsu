@@ -20,8 +20,11 @@ Use a standalone LocalExecutor for non-Send work.
 ## Admission and wakeups
 
 - Runtime::spawn or a cloned Spawner starts at a rotating worker and tries each
-  shard once. Spawner::spawn_on targets one worker. A failed submission drops
-  the supplied future on the caller and returns Full, Closed or InvalidWorker.
+  shard once. Spawner::spawn_on targets one worker. A failed submission returns
+  a SpawnError. Its kind is Full, Closed or InvalidWorker, and into_inner gives
+  back the future, which has never been polled. A Full or invalid submission
+  is rejected before allocating. A submission racing shutdown can allocate
+  first and still returns the future.
 - Each accepted task reserves a slot from enqueue through payload destruction,
   including time waiting for a notification. Completed results retained by
   callers are outside the bound. Dropping or aborting a handle requests cleanup

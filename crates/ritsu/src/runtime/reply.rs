@@ -118,6 +118,14 @@ impl<T, O: Observer> Drop for Completion<T, O> {
 #[must_use = "keep the handle until completion or the task will be cancelled"]
 pub struct Handle<T, O>(Option<Arc<dyn Receipt<T, O>>>);
 
+impl<T, O> std::fmt::Debug for Handle<T, O> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteTask")
+            .field("consumed", &self.0.is_none())
+            .finish_non_exhaustive()
+    }
+}
+
 trait Cancel {
     fn request(&self);
 }

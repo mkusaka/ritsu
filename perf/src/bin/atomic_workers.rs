@@ -1,6 +1,6 @@
 //! Joined ready-task latency for equal admission limits. One controller
 //! submits either round-robin jobs or movable work at the same inbox.
-use ritsu::{runtime::SpawnError, LocalExecutor, Runtime};
+use ritsu::{runtime::SpawnErrorKind, LocalExecutor, Runtime};
 use std::{hint::black_box, time::Instant};
 
 const BATCH: usize = 128;
@@ -24,7 +24,7 @@ fn measure(name: &str, rt: &Runtime, workers: usize, round: usize, hot: bool) {
                         jobs.push(job);
                         break;
                     }
-                    Err(SpawnError::Full) => {
+                    Err(e) if e.kind() == SpawnErrorKind::Full => {
                         retries += 1;
                         std::thread::yield_now();
                     }

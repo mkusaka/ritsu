@@ -2,7 +2,7 @@
 //! lane. A claimed bit remains unavailable through task retirement.
 use super::{
     reply::{Handle, Observer},
-    Inline, SpawnError,
+    Inline, SpawnError, SpawnErrorKind,
 };
 use crate::ticket_executor::TicketExecutor;
 use std::{
@@ -36,7 +36,8 @@ impl Inbox {
             }
         }
     }
-    fn publish(&self, position: usize, task: Inline, movable: bool) -> Result<(), SpawnError> {
+    // Closure can race publication. Return the unstarted task in that case.
+    fn publish(&self, position: usize, task: Inline, movable: bool) -> Result<(), Inline> {
         let (lane, id) = locate(position);
         let ready = &self.lanes[lane].ready;
         match &self.slots {
@@ -52,11 +53,10 @@ impl Inbox {
             ready.try_push_local(id)
         };
         if published.is_err() {
-            // A free bit implies room in the queue. Closure can race
-            // publication, in which case this producer still owns cleanup.
+            // A free bit implies room in the queue, so only closure can
+            // refuse this ticket. The producer still owns the slot.
             debug_assert!(ready.is_closed());
-            drop(self.take(position));
-            return Err(SpawnError::Closed);
+            return Err(self.take(position));
         }
         Ok(())
     }
@@ -148,25 +148,28 @@ impl Inbox {
 pub(super) fn submit<F: Future + Send + 'static, O: Observer>(
     pool: &[Inbox],
     targets: impl Iterator<Item = usize>,
-    future: F,
+    mut future: F,
     movable: bool,
-) -> Result<Handle<F::Output, O>, SpawnError>
+) -> Result<Handle<F::Output, O>, SpawnError<F>>
 where
     F::Output: Send + 'static,
 {
-    let mut error = SpawnError::Closed;
+    let mut kind = SpawnErrorKind::Closed;
     for target in targets {
         let inbox = &pool[target];
         if inbox.closed() {
             continue;
         }
         let Some(lease) = inbox.claim() else {
-            error = SpawnError::Full;
+            kind = SpawnErrorKind::Full;
             continue;
         };
         let position = lease.position;
         let (task, join) = Inline::atomic(future, lease, inbox.wake_limit);
-        inbox.publish(position, task, movable)?;
+        if let Err(rejected) = inbox.publish(position, task, movable) {
+            future = rejected.reclaim();
+            continue;
+        }
         // Only a scheduling hint. The owner always checks every lane
         // on its final scan before park and every 32nd busy tick.
         inbox.published.store(true, Ordering::Release);
@@ -181,7 +184,7 @@ where
         }
         return Ok(join);
     }
-    Err(error)
+    Err(SpawnError::new(kind, future))
 }
 
 fn steal(pool: &[Inbox], id: usize, next: &mut (usize, usize)) -> Option<Inline> {
@@ -497,10 +500,10 @@ mod tests {
                     for (position, (task, join)) in staged.into_iter().enumerate() {
                         let result = inbox.publish(position, task, movable);
                         if early {
-                            assert_eq!(result, Err(SpawnError::Closed));
+                            drop(result.unwrap_err());
                             drop(join);
                         } else {
-                            result.unwrap();
+                            assert!(result.is_ok());
                             observers.push(join);
                         }
                     }
@@ -626,10 +629,7 @@ mod tests {
                     limit,
                 );
                 inbox.close();
-                assert_eq!(
-                    inbox.publish(position, job, movable),
-                    Err(SpawnError::Closed)
-                );
+                drop(inbox.publish(position, job, movable).unwrap_err());
                 assert_eq!(observed.load(Ordering::Acquire), 0);
                 assert_eq!(inbox.lanes[1].free.load(Ordering::Acquire), 1);
                 assert_eq!(inbox.lanes[0].free.load(Ordering::Acquire), 0);
@@ -715,6 +715,28 @@ mod tests {
                 assert_eq!(error.is_panic(), fail);
                 assert_eq!(weak.storage_count(), 0);
                 weak.abort();
+            }
+        }
+    }
+
+    #[test]
+    fn refused_publication_recovers_the_future_and_its_seat() {
+        for atomic in [false, true] {
+            for limit in [0, usize::MAX] {
+                let inbox = Inbox::new(1, atomic, limit);
+                let marker = Arc::new(());
+                let body = std::future::ready(marker.clone());
+                let lease = inbox.claim().unwrap();
+                let (job, join) =
+                    Inline::atomic::<_, std::task::Waker>(body, lease, inbox.wake_limit);
+                inbox.close();
+                let rejected = inbox.publish(0, job, true).unwrap_err();
+                assert!(inbox.claim().is_none());
+                let body = rejected.reclaim::<std::future::Ready<Arc<()>>>();
+                assert!(inbox.claim().is_some());
+                drop(join);
+                assert_eq!(Arc::strong_count(&marker), 2);
+                assert!(Arc::ptr_eq(&body.into_inner(), &marker));
             }
         }
     }

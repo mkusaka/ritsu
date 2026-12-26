@@ -90,10 +90,12 @@ impl<T: Send + 'static> JoinSet<T> {
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
-    pub fn spawn(
-        &mut self,
-        future: impl Future<Output = T> + Send + 'static,
-    ) -> Result<Key, SpawnError> {
+    /// Start a child and return its key. A rejected future is returned in
+    /// the error and leaves the set unchanged.
+    pub fn spawn<F>(&mut self, future: F) -> Result<Key, SpawnError<F>>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
         let key = self.tasks.insert(self.spawner.spawn_observed(future)?);
         self.ready.push(key);
         Ok(key)
