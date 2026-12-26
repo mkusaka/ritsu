@@ -38,6 +38,8 @@ include!("primitives/listener_steps.rs");
 listener_steps!(rust_items);
 include!("primitives/failure_steps.rs");
 failure_steps!(rust_items);
+include!("primitives/visit_steps.rs");
+visit_steps!(rust_items);
 include!("primitives/subscription_steps.rs");
 subscription_steps!(rust_items);
 include!("primitives/reset_steps.rs");
@@ -325,14 +327,17 @@ pub(crate) fn wake_batch(observers: impl IntoIterator<Item = Waker>) {
 // The iterator must not invoke user code. Each item gets an independent
 // unwind guard, including when an executor drains unfinished futures.
 pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnMut(T)) {
-    let mut failure = None;
-    for item in items {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(item))) {
-            if let Some(discard) = retain_failure(&mut failure, payload, std::thread::panicking()) {
-                let _ = crate::blocking::isolated(|| drop(discard));
-            }
-        }
-    }
+    let failure = visit_all(
+        items,
+        |item| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(item)))
+                .err()
+                .map(|payload| (payload, std::thread::panicking()))
+        },
+        |discard| {
+            let _ = crate::blocking::isolated(|| drop(discard));
+        },
+    );
     if let Some(payload) = failure {
         std::panic::resume_unwind(payload);
     }

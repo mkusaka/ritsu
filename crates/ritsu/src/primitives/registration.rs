@@ -32,7 +32,7 @@ impl Drop for AtomicWaker {
             .0
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        super::retire_observer(slot.take());
+        super::retire_observer(claim(slot));
     }
 }
 

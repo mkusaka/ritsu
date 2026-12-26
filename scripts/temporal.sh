@@ -57,6 +57,39 @@ if "$verus" "${tla_args[@]}" "$tmp/bad_registration.rs" >"$tmp/log" 2>&1 ||
 fi
 echo "Rejected a registered wake that fails to make progress."
 
+# Keep local copies of the two changed bodies. Resolve all remaining
+# includes against the same originals verified above.
+mkdir -p "$tmp/temporal"
+sed '/temporal\/observer.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    "$registration" >"$tmp/temporal/registration.rs"
+cp "$root/temporal/observer.rs" "$tmp/temporal/"
+sed 's/self.pending.borrow_mut().delete_points_to(token);/let _=token;/' \
+    "$root/temporal/observer_history.rs" >"$tmp/temporal/observer_history.rs"
+if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module observer \
+    --verify-function '*complete*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'finish()(old(self).phase(token.key()),final(self).phase(token.key()))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a completed observer with a live acknowledgement.'
+
+"$verus" crates/ritsu/proofs/visits.rs
+mkdir -p "$tmp/visits/proofs/shared" "$tmp/visits/proofs/support" "$tmp/visits/src/primitives"
+cp crates/ritsu/proofs/visits.rs "$tmp/visits/proofs/"
+cp crates/ritsu/proofs/shared/visits.rs "$tmp/visits/proofs/shared/"
+cp crates/ritsu/proofs/support/failure.rs "$tmp/visits/proofs/support/"
+cp crates/ritsu/src/primitives/failure_steps.rs "$tmp/visits/src/primitives/"
+sed 's/dispose(later);/();/' crates/ritsu/src/primitives/visit_steps.rs \
+    >"$tmp/visits/src/primitives/visit_steps.rs"
+if "$verus" "$tmp/visits/proofs/visits.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq '$dispose.ensures((f,),())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a callback loop that skips secondary panic disposal.'
+
 recovery="$root/temporal/recovery.rs"
 "$verus" "${tla_args[@]}" "$recovery"
 sed -e "s|include!(\"../../ritsu/|include!(\"$PWD/crates/ritsu/|" \

@@ -296,3 +296,36 @@ impl<W> Batch<W> {
     }
 }
 }
+
+include!("../../ritsu/proofs/shared/visits.rs");
+
+verus! {
+impl<W> Batch<W> {
+    // Flattened iteration is represented by the collection witness. Rust
+    // passes the iterator directly to this same visit loop.
+    fn invoke<F,R:Fn(W)->Outcome<F>,D:Fn(F)>(self,run:R,dispose:D)
+        ->(out:(Option<F>,Ghost<Seq<u128>>,Ghost<Seq<Outcome<F>>>))
+        requires self.valid(),forall|w:W| #[trigger] run.requires((w,)),
+            forall|f:F| #[trigger] dispose.requires((f,)),
+        ensures out.1@.len()==self.observers@.dom().len(),out.1@.len()==out.2@.len(),
+            forall|i:int,j:int| #![trigger out.1@[i],out.1@[j]]
+                0<=i<j<out.1@.len() ==> out.1@[i]<out.1@[j],
+            forall|i:int| #![trigger out.1@[i]] 0<=i<out.1@.len() ==>
+                self.observers@.contains_key(out.1@[i])
+                && run.ensures((self.observers@[out.1@[i]].value(),),out.2@[i]),
+            first_failure(out.2@,out.0),disposed(dispose,out.2@),
+    {
+        let (items,keys)=self.collect();
+        let (fault,log)=visit_all(items,run,dispose);
+        proof {
+            earliest(log@);
+            assert forall|i:int| #![trigger keys@[i]] 0<=i<keys@.len() implies
+                self.observers@.contains_key(keys@[i])
+                && run.ensures((self.observers@[keys@[i]].value(),),log@[i]) by {
+                assert(run.ensures((items@[i],),log@[i]));
+            }
+        }
+        (fault,keys,log)
+    }
+}
+}

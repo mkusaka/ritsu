@@ -2068,3 +2068,38 @@ ticket order failed both correspondence and ordering checks. The
 covers both event and channel dispatch. A slot without an observer
 does not create a callback obligation. A nonempty slot requires return
 or caught unwind before the next slot can run.
+
+### Fallible callback traversal
+
+Event broadcast, FIFO close and local executor teardown share
+[the traversal loop](../crates/ritsu/src/primitives/visit_steps.rs).
+[The loop proof](../crates/ritsu/proofs/visits.rs) instantiates that
+body with a consuming Vec iterator and callbacks typed as total
+functions. The outcome log covers every input in order. The saved
+failure is the first unguarded panic, and every secondary or guarded
+failure satisfies the disposal callback's postcondition. Omitting
+secondary disposal failed verification.
+
+The runtime still streams its iterators directly. The standard
+iterator adapters, stateful callbacks, catch_unwind, panic resumption
+and isolation of hostile panic destructors remain trusted. The
+broadcast tests exercise failed callbacks and hostile secondary
+payloads under Miri. Both executor suites exercise the same loop.
+
+The event client now applies the shared visit proof to its own detached
+batch. The callback result at each index satisfies the callback contract
+for the observer from that exact ticket. An induction over the outcome
+log identifies the earliest unguarded failure or proves none occurred.
+Replacing it with the most recent failure failed the induction.
+
+### Overlapping observer operations
+
+[The AtomicWaker history](../crates/verus-async/temporal/observer_history.rs)
+assigns each registration a fresh logical index. Replacement, explicit
+take, wake and final retirement use the shared slot transitions. The
+returned observer and its affine acknowledgement survive later slot
+changes independently. A callback can install a new observer and
+finish after another detached callback without changing the latest
+registration. Forgetting to retire the acknowledgement failed the
+temporal finish relation. Registration order is ghost state, with no
+counter or allocation in the implementation.

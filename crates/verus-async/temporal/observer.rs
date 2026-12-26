@@ -107,4 +107,5 @@ fn recover<W>(observer:W,replacement:Option<W>,wake:bool,mut later:Vec<Option<W>
     }
 }
 }
+include!("../temporal/observer_history.rs");
 }
