@@ -912,8 +912,11 @@ A source inbox can close after a producer takes a lease. In
 `worker_rollback.rs` the producer stages a typed task, observes a
 sealed word and runs the packed offer. The unchanged branch issues
 no ticket. The second strong cell claim sees the producer's own
-publication. It removes the exact body, settles without polling,
-returns the original bit and accounts for the unpublished handle.
+publication. `worker_reclaimed.rs` takes the exact typed packet from
+that proof, detaches the lease, checks `never_started` and calls
+`reclaim_body` before returning the lease. It recovers the original
+future for retry and leaves the unpublished handle with the submitter.
+The `release_before_move_control` mutation fails the empty-body check.
 The release view covers both initialization and cell clearing. The
 `skip_rollback_control` mutation leaves the payload behind and fails
 the cell and return contracts.
@@ -922,7 +925,10 @@ The runtime test closes a partial last lane after reservation. It
 checks fixed and movable offers with embedded and separate signals,
 including the live mask seen by the body destructor and the final
 empty queue. Strict Miri covers these paths. Loom also races a
-publisher against closure.
+publisher against closure. The separate
+`refused_publication_recovers_the_future_and_its_seat` test exercises
+the retry path for atomic and locked cells, checking payload identity
+and credit return on both wake layouts.
 
 ### Owner drain after admission
 

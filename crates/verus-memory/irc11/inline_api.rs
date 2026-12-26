@@ -1,5 +1,5 @@
 // Project public push and pop including full rejection and empty pop.
-// The last tag view is required, the occupancy is unrestricted.
+// The caller need not hold the prior publishing thread view.
 include!("inline_exec.rs");
 macro_rules! client_api {
     (pub fn try_push(&$this:ident,$value:ident:T)->Result<(),T> {
@@ -19,11 +19,11 @@ macro_rules! client_api {
             impl<T> Slot<T> {
                 fn try_push(&$this,$value:T,Tracked(r):Tracked<&mut Right<T>>,
                     Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<(),T>)
-                    requires owns($this,old(r)),old(vs)@.contains(old(r).view),
+                    requires owns($this,old(r)),
                     ensures owns($this,final(r)),final(vs)@.contains(old(vs)@),
                         match out {
                             Ok(())=>old(r).data.value().is_none() && *final(r).data.value()==Some($value)
-                                && final(r).view==final(vs)@ && final(r).last>=old(r).last+2,
+                                && final(r).view==final(vs)@ && final(vs)@.contains(old(r).view) && final(r).last>=old(r).last+2,
                             Err(x)=>x==$value && *final(r)==*old(r),
                         },
                 {
@@ -35,11 +35,11 @@ macro_rules! client_api {
                 }
                 fn try_pop(&$that,Tracked(r):Tracked<&mut Right<T>>,
                     Tracked(vs):Tracked<&mut ViewSeen>)->(out:Option<T>)
-                    requires owns($that,old(r)),old(vs)@.contains(old(r).view),
+                    requires owns($that,old(r)),
                     ensures owns($that,final(r)),final(vs)@.contains(old(vs)@),
                         match out {
                             Some(x)=>*old(r).data.value()==Some(x) && final(r).data.value().is_none()
-                                && final(r).view==final(vs)@ && final(r).last>=old(r).last+2,
+                                && final(r).view==final(vs)@ && final(vs)@.contains(old(r).view) && final(r).last>=old(r).last+2,
                             None=>*final(r)==*old(r),
                         },
                 {

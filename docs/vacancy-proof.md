@@ -55,3 +55,19 @@ cargo nextest run --manifest-path crates/ritsu/loom/Cargo.toml --test vacancy
 
 The controls remove forwarding after a wake, discard a full submission
 and omit one fence-order constraint. Each must fail its own postcondition.
+
+## Rejected publication decision
+
+A producer can lose a race with close after taking a physical lease.
+The typed cell rollback proof is composable with the inline runner's
+unstarted check and body move. Only successful recovery of an empty
+allocation and a live future should allow the bit to be returned.
+The unused join is never exposed. The subsequent target search can
+retry with the original value. Trait-object dispatch, downcast to the
+type passed at submission, mutex exclusivity and Drop remain Rust
+premises.
+
+`worker_reclaimed.rs` now runs this cut using the original body type
+and an affine permission for the physical cell. The mutation that
+returns the seat while the body is still in the runner fails the
+release precondition. See [producer rollback](e2e.md#producer-rollback-after-closure).

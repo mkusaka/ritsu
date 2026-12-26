@@ -1845,3 +1845,21 @@ cross-platform checks are separate gates.
 - The recovery workflow now requires native marker and unentered-suffix
   checks before the thirty-minute pressure run. No new soak result is
   claimed here.
+
+### Unobserved panic handling and HTTP load
+
+- Reproduced a panic escaping cancellation of join_all after partial
+  collection. Disposal now isolates each unobserved result. The regression
+  includes three hostile destructors on every worker layout. The
+  [ownership check](join-payload.md) passed 53 results and three controls.
+  Also reproduced a locked payload during reentrant formatting. String
+  panic text is copied before invoking an arbitrary formatter.
+- The integrated run before those last fixes passed 718 stable, 619 Ohm,
+  49 memory and 170 runtime Loom tests plus Clippy and rustdoc. The
+  affected worker, runtime, spawn and join suites passed 43 tests on both
+  compilers. The formatting regression also passed on both. Coverage
+  checks 180 shared bodies and 386 roots.
+- Producer rollback now models typed recovery at the inline gate. The
+  corresponding weak client passed 471 results. See [the HTTP load
+  record](soak.md#local-http-verification-load) for six million verified
+  responses and the remaining memory question.

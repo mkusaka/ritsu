@@ -28,17 +28,18 @@ fn roundtrip<T>(value:T)->(out:Outcome<T>)
         Outcome::Drained(x)=>x==value,
     },
 {
-    let (q,Tracked(mut r),Tracked(mut v))=slot::<T>();
-    proof {ThreadView::contains_refl(v@);}
+    let (q,Tracked(mut r),_)=slot::<T>();
+    let tracked mut v=ViewSeen::new();
     if let Err(x)=q.try_push(value,Tracked(&mut r),Tracked(&mut v)) {
         let (_,rest,_)=finish(q,Tracked(r));
         assert(rest.is_none());
         return Outcome::Rejected(x);
     }
-    proof {ThreadView::contains_refl(v@);}
-    let taken=q.try_pop(Tracked(&mut r),Tracked(&mut v));
+    let tracked mut consumer=ViewSeen::new();
+    let taken=q.try_pop(Tracked(&mut r),Tracked(&mut consumer));
     let (_,rest,_)=finish(q,Tracked(r));
     if let Some(x)=taken {
+        assert(consumer@.contains(v@));
         assert(rest.is_none());
         Outcome::Taken(x)
     } else {

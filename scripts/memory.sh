@@ -599,3 +599,13 @@ if "$IRC11_VERUS" --cfg count_tail_head_control --verify-root --verify-function 
     exit 1
 fi
 echo 'Rejected counting a tail removal toward owner FIFO service.'
+
+model=crates/verus-memory/irc11/worker_reclaimed.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg release_before_move_control --verify-root --verify-function refused_offer "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$log" ||
+   ! grep -Fq 'task.body.is_none()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected returning a failed admission lease before moving out its body.'

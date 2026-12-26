@@ -2761,3 +2761,17 @@ This closes the failed-result premise for this SC client only. The
 weak wrapper discrepancy remains. All 23 obligations and a lost-refresh
 mutation passed, as did the outstanding-borrow control and the bound,
 progress, weak and slab clients.
+
+### B216. Public slot acquisition from an unrelated view
+
+Every historical EMPTY or FULL tag other than the current one has an
+immediate successor. The progress of a release store may leave gaps
+after BUSY. Those gaps cannot admit a successful public CAS on a stale
+available byte. The [executable client](../crates/verus-memory/irc11/inline_exec.rs)
+now proves this invariant from construction, checks the successful
+acquire before accessing the cell, and no longer requires a public
+caller to possess the previous view. The round trip starts producer
+and consumer with separate empty views. Four mutations, 247 weak
+obligations, two native tests under both strict Miri modes and four
+Loom cases passed. Proving a CAS cannot fail, and using the leased
+unconditional swap, still require the appropriate incoming view.

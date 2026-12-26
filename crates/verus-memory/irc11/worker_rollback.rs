@@ -1,6 +1,6 @@
 // Inbox::publish may stage a task only to discover a closed lane.
 // No ticket or destination lease exists. The producing thread owns
-// both cell accesses and must retire the unstarted body itself.
+// both cell accesses and recovers the unstarted task itself.
 include!("worker_horizon.rs");
 verus! {
 struct Refusal {
@@ -65,37 +65,5 @@ fn reclaim<T>(cell:&PCell<Option<T>>,Tracked(token):Tracked<&mut PointsTo<Option
     assert(sent==Ok::<bool,u64>(false));
     if cfg!(skip_rollback_control) {return previous;}
     replace_owned(cell,Tracked(&mut *token),None,Ghost(x.full),Ghost(x.read),Ghost(x.empty))
-}
-}
-
-verus! {
-fn refused_offer<T,H>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut PointsTo<Option<Cargo<T>>>>,
-        value:T,handle:H,lane:&LaneReceipt,word:[u8;8],id:u8,local:bool,clean:bool,
-        Ghost(p):Ghost<pick::Board>,Ghost(x):Ghost<Refusal>,Ghost(stage):Ghost<Stage>)
-        ->(out:(T,H,u8))
-    requires cell.id()==old(token).id(),old(token).value().is_none(),
-        rollback_cut(x,stage,vstd::bytes::spec_u64_from_le_bytes(word@)),
-        pick::initialized(word,p,id),pick::sealed(word),id==x.lease.index,matches_lane(*lane,x.lease),
-    ensures final(token).id()==cell.id(),final(token).value().is_none(),
-        out.0==value,out.1==handle,out.2==1u8<<id,lane.previous&out.2==0,
-        lane.previous|out.2==x.lease.mask[x.lease.release].next,
-        !ticket(id)(vstd::bytes::spec_u64_from_le_bytes(word@)),
-        x.lease.mask[x.lease.release].end.contains(x.full.start),
-        x.lease.mask[x.lease.release].end.contains(x.empty.end),
-{
-    let position=lane_claim(lane.seen,lane.lane,Ghost(x.lease));
-    let packet=Cargo{credit:Credit{worker:lane.worker,position},outcome:Some(value)};
-    let returned=reclaim(cell,Tracked(&mut *token),packet,word,id,local,Ghost(p),Ghost(x),Ghost(stage)).unwrap();
-    let mut receipt=Some(handle);
-    let mut credit=Some(returned.credit);
-    let (owned,cancelled)=reply::unstarted::<Credit,u8>(&mut credit);
-    let body=returned.outcome.unwrap();
-    let (_,bit)=lane_release(owned.position,lane.previous,Ghost(x.lease),Ghost(lane.lane));
-    // The failed submit never returns its handle to the caller.
-    let (owner,result,discard,wake,removed,due)=
-        reply::publish(&mut receipt,Some(None),0,cancelled,true,false,clean,None);
-    assert(result.is_none() && discard.is_none() && wake.is_none() && removed.is_none() && due.is_none());
-    assert(credit.is_none() && receipt.is_none());
-    (body,owner,bit)
 }
 }

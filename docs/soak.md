@@ -367,3 +367,25 @@ FDs 6 to 6. Threads 2 to 2.
 ### Descriptor exhaustion during the six-lane workload
 
 8,697 pairs of delayed and double-loss writes. 17,394 recoveries in 1,800,018 ms, maximum 213 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.
+
+## Local HTTP verification load
+
+At f136e87f the release HTTP example verified 6,000,000 responses with
+sixteen concurrent clients in 141.60 s on a shared Linux build host.
+The four-worker server accepted 16 connections, with zero accept errors,
+failures or aborts. The client compared every status and body, alternating
+a GET with two POSTs carrying request-specific bytes. The observed 42,372
+responses per second are a correctness workload, not a controlled rate.
+
+The [one-second process samples](../perf/http-soak.csv) include both
+client and server. Every sample after startup had 37 descriptors and
+seven threads. Resident memory increased from 4,556 KiB at one second to
+5,272 KiB at the last sample. This short run does not establish a steady
+memory bound. The statistical sample omits post-exit resource counts.
+
+To repeat on Linux, run the following with the default target directory.
+
+```sh
+cargo +stable build --release --locked -p ritsu-http --example http_load
+python3 scripts/http-soak.py target/release/examples/http_load >http-samples.csv
+```
