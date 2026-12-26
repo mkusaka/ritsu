@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_admit.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_retry.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -130,3 +130,22 @@ if "$IRC11_VERUS" --cfg forgot_pop_control --verify-root --verify-function previ
     exit 1
 fi
 echo "iRC11 rejected forgetting the previous ticket removal."
+
+model=crates/verus-memory/irc11/file_progress.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg stale_gate_control --verify-root --verify-function progress "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(a.op.load_timestamp>time)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected replacing the initial file gate observation on retry."
+
+model=crates/verus-memory/irc11/worker_retry.rs
+if "$IRC11_VERUS" --cfg ignore_refresh_control --verify-root --verify-function refresh_candidate "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures out==actual' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected retrying from an obsolete worker word."

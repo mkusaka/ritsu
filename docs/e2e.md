@@ -530,3 +530,22 @@ that view through its gate reset. Ignoring an intervening pop in the
 backward proof fails the negative control `--cfg forgot_pop_control`.
 The runtime test keeps the word full, recycles every slot three times
 and invokes all earlier generations' wakers after each replacement.
+
+### Capacity under repeated failed publication
+
+The [retry proof](../crates/verus-memory/irc11/worker_retry.rs) follows
+one claimant across arbitrary finite changes to its FIFO, including
+closure and successful peer operations. Until this particular claim
+publishes, its append right survives other gate events. No different
+claim can publish the same byte, and the owner cannot pop that byte.
+An earlier dequeue therefore remains visible throughout the attempt.
+
+For a sequence of strong CAS misses it derives timestamp retention
+from the queue RMW histories, checks that every actual observation
+avoids Full and bounds consecutive losses by the timestamp interval.
+The executable replay uses the same refresh branch as `Word::apply`.
+Ignoring a refresh fails the `--cfg ignore_refresh_control` check.
+This excludes unlimited failures in a bounded history. It does not
+imply starvation freedom with unlimited competing writes. The failed
+CAS relation assumes the actual value returned by Rust and the owner
+view at the start of the retry interval.
