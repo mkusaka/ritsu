@@ -78,7 +78,7 @@ impl Inline {
                 runner: storage.clone(),
                 reservation: Some(reservation),
             },
-            Handle(storage),
+            Handle(Some(storage)),
         )
     }
     pub(in crate::runtime) fn reservation(&mut self) -> &mut Reservation {

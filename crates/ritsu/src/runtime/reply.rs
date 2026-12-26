@@ -2,6 +2,7 @@
 use super::*;
 use verus_async::{
     join::{finish, observe, Slot},
+    receipt::{registration_plan, release_receipt},
     remote::{arm, disarm, withdraw},
 };
 
@@ -62,7 +63,7 @@ pub(crate) use inline::Inline;
 
 pub(super) fn pair<T: Send + 'static, O: Observer>() -> (Completion<T, O>, Handle<T, O>) {
     let shared = Arc::new(empty());
-    (Completion(Some(shared.clone())), Handle(shared))
+    (Completion(Some(shared.clone())), Handle(Some(shared)))
 }
 
 // This field must follow the payload and reservation in Submitted.
@@ -85,7 +86,7 @@ impl<T, O: Observer> Drop for Completion<T, O> {
 
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
 #[must_use = "keep the handle until completion or the task will be cancelled"]
-pub struct Handle<T, O>(Arc<dyn Receipt<T, O>>);
+pub struct Handle<T, O>(Option<Arc<dyn Receipt<T, O>>>);
 
 trait Cancel {
     fn request(&self);
@@ -101,10 +102,10 @@ impl<T, O> Cancel for Mutex<Pair<T, O>> {
 
 /// A weak cancellation right. This cannot keep an abandoned job running.
 #[derive(Clone)]
-pub struct AbortHandle(Weak<dyn Cancel + Send + Sync>);
+pub struct AbortHandle(Option<Weak<dyn Cancel + Send + Sync>>);
 impl AbortHandle {
     pub fn abort(&self) {
-        if let Some(shared) = self.0.upgrade() {
+        if let Some(shared) = self.0.as_ref().and_then(Weak::upgrade) {
             shared.request();
         }
     }
@@ -114,10 +115,14 @@ impl<T, O> Handle<T, O> {
     // The set supplies a private callback factory. Already finished
     // children consume their result without allocating a callback.
     pub(super) fn poll_member(&mut self, make: impl FnOnce() -> O) -> Poll<Result<T, Cancelled>> {
-        let mut pair = self.0.state().lock().unwrap();
+        let Some(handle) = self.0.as_ref() else {
+            return Poll::Ready(Err(Cancelled));
+        };
+        let mut pair = handle.state().lock().unwrap();
         let observer = matches!(pair.result, Slot::Waiting(_)).then(make);
         let (previous, unused) = observe(&mut pair.result, observer);
         drop(pair);
+        drop(release_receipt(&mut self.0, &previous));
         drop(unused);
         match previous {
             Slot::Waiting(_) => Poll::Pending,
@@ -132,18 +137,26 @@ impl<T, O> Handle<T, O> {
         T: Send + 'static,
         O: 'static,
     {
-        let weak = Arc::downgrade(&self.0);
-        AbortHandle(weak)
+        let Some(handle) = self.0.as_ref() else {
+            return AbortHandle(None);
+        };
+        let weak = Arc::downgrade(handle);
+        AbortHandle(Some(weak))
     }
     /// Request cancellation on the owner. A running poll may still complete.
     pub fn abort(&self) {
-        self.0.request();
+        if let Some(handle) = self.0.as_ref() {
+            handle.request();
+        }
     }
 }
 
 impl<T, O> Drop for Handle<T, O> {
     fn drop(&mut self) {
-        let mut pair = self.0.state().lock().unwrap();
+        let Some(handle) = self.0.as_ref() else {
+            return;
+        };
+        let mut pair = handle.state().lock().unwrap();
         let waiter = disarm(&mut pair.worker);
         let previous = withdraw(&mut pair.result);
         drop(pair);
@@ -155,9 +168,30 @@ impl<T, O> Drop for Handle<T, O> {
 }
 impl<T> Future for Handle<T, Waker> {
     type Output = Result<T, Cancelled>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let wake = cx.waker().clone();
-        let (previous, unused) = observe(&mut self.0.state().lock().unwrap().result, Some(wake));
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some(handle) = self.0.as_ref() else {
+            return Poll::Ready(Err(Cancelled));
+        };
+        let state = handle.state();
+        let mut pair = state.lock().unwrap();
+        let same = matches!(&pair.result, Slot::Waiting(Some(old)) if old.will_wake(cx.waker()));
+        let (keep, register) = registration_plan(&pair.result, same);
+        if keep {
+            return Poll::Pending;
+        }
+        let wake = if register {
+            // Cloning a user waker may reenter the runtime. Recheck
+            // the slot after cloning in case the worker finished.
+            drop(pair);
+            let wake = cx.waker().clone();
+            pair = state.lock().unwrap();
+            Some(wake)
+        } else {
+            None
+        };
+        let (previous, unused) = observe(&mut pair.result, wake);
+        drop(pair);
+        drop(release_receipt(&mut self.0, &previous));
         drop(unused);
         match previous {
             Slot::Waiting(_) => Poll::Pending,
@@ -171,25 +205,43 @@ impl<T> Future for Handle<T, Waker> {
 // the worker armed and remove only the parent waker from the join slot.
 struct Borrowed<'a, T> {
     child: &'a mut Handle<T, Waker>,
-    armed: bool,
 }
+
 impl<T> Drop for Borrowed<'_, T> {
     fn drop(&mut self) {
-        if self.armed {
+        if let Some(handle) = self.child.0.as_ref() {
             let observer =
-                verus_async::join::unregister(&mut self.child.0.state().lock().unwrap().result);
+                verus_async::join::unregister(&mut handle.state().lock().unwrap().result);
             drop(observer);
         }
     }
 }
 impl<T> Handle<T, Waker> {
     pub(super) async fn wait(&mut self) -> Result<T, Cancelled> {
-        let mut wait = Borrowed {
-            child: self,
-            armed: true,
-        };
-        let value = (&mut *wait.child).await;
-        wait.armed = false;
-        value
+        let wait = Borrowed { child: self };
+        (&mut *wait.child).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn consuming_a_result_retires_the_receipt_without_dropping_the_handle() {
+        let (mut worker, mut handle) = pair::<_, Waker>();
+        let before = handle.abort_handle();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut handle).poll(&mut cx).is_pending());
+        worker.resolve(Ok(42));
+        assert!(before.0.as_ref().unwrap().upgrade().is_some());
+        assert_eq!(Pin::new(&mut handle).poll(&mut cx), Poll::Ready(Ok(42)));
+        assert!(before.0.as_ref().unwrap().upgrade().is_none());
+        before.abort();
+        handle.abort();
+        handle.abort_handle().abort();
+        assert_eq!(
+            Pin::new(&mut handle).poll(&mut cx),
+            Poll::Ready(Err(Cancelled))
+        );
     }
 }

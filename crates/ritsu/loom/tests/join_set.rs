@@ -103,3 +103,40 @@ fn abandoning_a_borrowed_front_races_finish_without_consuming_it() {
         assert!(group.is_empty());
     });
 }
+
+include!("../../../verus-async/src/receipt.rs");
+receipt_steps!(items);
+
+#[test]
+fn completion_racing_observation_releases_one_strong_receipt() {
+    loom::model(|| {
+        let worker = Arc::new(Mutex::new(Slot::<u8, u8>::Waiting(None)));
+        let mut handle = Some(worker.clone());
+        let child = thread::spawn(move || finish(&mut worker.lock().unwrap(), 42).unwrap());
+        let (keep, register) = registration_plan(&handle.as_ref().unwrap().lock().unwrap(), false);
+        assert!(!keep);
+        let (prev, _) = observe(
+            &mut handle.as_ref().unwrap().lock().unwrap(),
+            register.then_some(1),
+        );
+        let retired = release_receipt(&mut handle, &prev);
+        let wake = child.join().unwrap();
+        let released = match prev {
+            Slot::Waiting(_) => {
+                assert!(retired.is_none());
+                assert_eq!(wake, Some(1));
+                let (ready, _) = observe(&mut handle.as_ref().unwrap().lock().unwrap(), Some(2));
+                assert!(matches!(ready, Slot::Finished(42)));
+                release_receipt(&mut handle, &ready).unwrap()
+            }
+            Slot::Finished(42) => {
+                assert_eq!(wake, None);
+                retired.unwrap()
+            }
+            _ => panic!("lost result"),
+        };
+        assert!(handle.is_none());
+        assert_eq!(Arc::strong_count(&released), 1);
+        assert!(matches!(*released.lock().unwrap(), Slot::Taken));
+    });
+}

@@ -47,3 +47,10 @@ pub mod completion_queue {
     include!("completion_queue.rs");
     completion_steps!(rust_items);
 }
+
+/// Withdrawable join ownership, distinct from a worker's completion right.
+pub mod receipt {
+    use super::join::Slot;
+    include!("receipt.rs");
+    receipt_steps!(rust_items);
+}

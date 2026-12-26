@@ -160,3 +160,87 @@ fn ordered_drain(mut q:VecDeque<u64>, quota:u32, mut left:u32) -> (out:Vec<u64>)
     results
 }
 }
+
+include!("../src/receipt.rs");
+macro_rules! checked_receipt {
+    (pub fn registration_plan<R,W>($x:ident:&Slot<R,W>, $same:ident:bool) -> (bool,bool) $plan:block
+     pub fn release_receipt<H,R,W>($h:ident:&mut Option<H>, $s:ident:&Slot<R,W>) -> Option<H> $b:block) => {
+        verus! {
+            fn registration_plan<R,W>($x:&Slot<R,W>, $same:bool) -> (out:(bool,bool))
+                ensures match *$x {
+                    Slot::Waiting(Some(_)) => out==($same,!$same),
+                    Slot::Waiting(None) => out==(false,true),
+                    _ => out==(false,false),
+                },
+            $plan
+            fn release_receipt<H,R,W>($h:&mut Option<H>, $s:&Slot<R,W>) -> (out:Option<H>)
+                ensures match *$s {
+                    Slot::Waiting(_) => out.is_none() && *final($h)==*old($h),
+                    _ => out==*old($h) && final($h).is_none(),
+                },
+            $b
+        }
+    }
+}
+receipt_steps!(checked_receipt);
+
+verus! {
+fn retire_after_resolution<H,T>(owner:H, value:T, early:bool) -> (out:(Option<H>,Option<T>))
+    ensures out==(Some(owner),Some(value)),
+{
+    let mut handle=Some(owner);
+    let mut slot=Slot::<T,u8>::Waiting(None);
+    if !early {
+        let (pending,_)=observe(&mut slot,Some(1));
+        let first=release_receipt(&mut handle,&pending);
+        assert(first.is_none() && handle==Some(owner));
+    }
+    let _=finish(&mut slot,value);
+    let (ready,_)=observe(&mut slot,Some(2));
+    let returned=release_receipt(&mut handle,&ready);
+    assert(handle.is_none() && slot==Slot::<T,u8>::Taken);
+    let duplicate=release_receipt(&mut handle,&ready);
+    assert(duplicate.is_none());
+    match ready {
+        Slot::Finished(v)=>(returned,Some(v)),
+        _=>{assert(false);(None,None)}
+    }
+}
+}
+
+verus! {
+// The registration decision does not consume the receipt. The worker
+// can publish under the lock while the observer is cloning a fresh waker.
+fn callback_race<T>(value:T, same:bool, during_clone:bool) -> (out:Option<T>)
+    ensures out==Some(value),
+{
+    let mut slot=Slot::<T,u8>::Waiting(Some(1));
+    let (keep,clone)=registration_plan(&slot,same);
+    if keep {
+        let wake=finish(&mut slot,value);
+        assert(wake==Ok::<Option<u8>,T>(Some(1u8)) && same);
+    } else if during_clone {
+        assert(clone);
+        let wake=finish(&mut slot,value);
+        assert(wake==Ok::<Option<u8>,T>(Some(1u8)));
+        let (result,unused)=observe(&mut slot,Some(2));
+        assert(unused==Some(2u8) && slot==Slot::<T,u8>::Taken);
+        return match result {
+            Slot::Finished(v)=>Some(v),
+            _=>{assert(false);None}
+        };
+    } else {
+        let (old,unused)=observe(&mut slot,Some(2));
+        assert(clone && old==Slot::<T,u8>::Waiting(Some(1u8)) && unused.is_none());
+        let wake=finish(&mut slot,value);
+        assert(wake==Ok::<Option<u8>,T>(Some(2u8)));
+    }
+    let (keep_again,clone_again)=registration_plan(&slot,false);
+    assert(!keep_again && !clone_again);
+    let (ready,_)=observe(&mut slot,None);
+    match ready {
+        Slot::Finished(v)=>Some(v),
+        _=>{assert(false);None}
+    }
+}
+}

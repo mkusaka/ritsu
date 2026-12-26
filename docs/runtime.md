@@ -372,3 +372,25 @@ warmup.
 The atomic path preallocates runner storage even when most slots stay
 empty. Four inline workers using locked admission at capacity 1,024
 allocated 322,316 bytes in the same sample.
+
+### Releasing consumed receipts
+
+A successful or cancelled join immediately returns its strong receipt.
+Keeping the completed handle no longer holds the allocation alive.
+A split weak handle can still retain storage and can safely request
+cancellation after observation. Polling a completed handle again returns
+Cancelled. A pending handle keeps its withdrawal right. An equal parent
+waker remains installed, and a new registration clones outside the lock
+before rechecking the slot. This costs a second lock acquisition on
+initial registration or a waker change. Completion and repeated polls
+with the same waker skip the clone. Verus checks the shared registration
+and release steps, including completion during clone. Loom exercises
+the receipt count at the corresponding mutex boundaries.
+
+After these changes, [twelve alternating process pairs](../perf/receipt-pairs.csv)
+pinned to CPU 3 showed median ordered collection of 1,024 completed
+children dropping from 38.93 µs to 34.44 µs. Raw handles moved from
+35.78 µs to 30.98 µs. Each process contributed its median over twelve
+warm samples. The comparison uses the same task_group binary source
+and excludes producer and first-registration latency. Separate unpinned
+measurements above are not directly comparable.
