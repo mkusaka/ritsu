@@ -4,15 +4,22 @@
 //! [ServerConnection] serves one stream of any type implementing
 //! [AsyncRead](ritsu::io::AsyncRead) and [AsyncWrite](ritsu::io::AsyncWrite). [serve]
 //! runs one per accepted TCP connection.
+//! [ClientConnection] and [Client] are the client side.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod client;
 mod error;
+mod pool;
 pub mod proto;
 mod serve;
 mod server;
 mod transport;
+mod url;
 
+pub use client::{ClientConnection, ConnectionConfig};
 pub use error::Error;
+pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};
 pub use serve::{serve, serve_with, ServeConfig, ServeReport};
 pub use server::{Exchange, Response, ServerConfig, ServerConnection};
+pub use url::{InvalidUrl, Origin, Scheme, Url};

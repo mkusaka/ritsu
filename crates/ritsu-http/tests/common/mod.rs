@@ -25,6 +25,8 @@ pub enum Step {
     Stall,
     /// Fail the read.
     Reset,
+    /// Fail the read once the output contains this text.
+    ResetAfter(&'static str),
 }
 
 #[derive(Clone, Default)]
@@ -66,7 +68,10 @@ impl AsyncRead for Script {
         let ready = match self.steps.front() {
             None => return Ok(0),
             Some(Step::Reset) => return Err(io::ErrorKind::ConnectionReset.into()),
-            Some(Step::Stall) => false,
+            Some(Step::ResetAfter(text)) if self.output.text().contains(text) => {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            Some(Step::Stall | Step::ResetAfter(_)) => false,
             Some(Step::Data(_)) => true,
             Some(Step::After(text, _)) => self.output.text().contains(text),
         };

@@ -1,0 +1,525 @@
+//! Client connections and the pool, over scripted streams and real sockets.
+mod common;
+use common::{within, Output, Script, Step};
+use ritsu::{io::Listener, sync::CancellationToken, Runtime};
+use ritsu_http::{
+    proto::{Headers, Method, ParseError, Status},
+    serve, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error, Exchange,
+    Origin, Response, ServeConfig, TcpConnector,
+};
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn host() -> Headers {
+    let mut headers = Headers::new();
+    headers.append("Host", "a").unwrap();
+    headers
+}
+
+fn connection(script: Script) -> ClientConnection<Script> {
+    ClientConnection::new(script, ConnectionConfig::default())
+}
+
+const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+#[test]
+fn one_connection_carries_responses_of_every_framing() {
+    let (script, output) = Script::new([
+        Step::Data(OK.into()),
+        Step::After(
+            "/2",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n".to_vec(),
+        ),
+        Step::After(
+            "/3",
+            b"HTTP/1.1 100 \r\n\r\nHTTP/1.1 103 \r\nLink: x\r\n\r\nHTTP/1.1 204 \r\n\r\n".to_vec(),
+        ),
+        Step::After(
+            "/4",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nT: 1\r\n\r\n"
+                .to_vec(),
+        ),
+        Step::After("/5", b"HTTP/1.1 200 OK\r\n\r\nuntil close".to_vec()),
+    ]);
+    within(async {
+        let mut c = connection(script);
+        let headers = host();
+        c.send(&Method::Get, "/1", &headers, b"").await.unwrap();
+        // The previous body must be consumed first.
+        assert!(!c.is_reusable());
+        let early = c.send(&Method::Get, "/x", &headers, b"").await;
+        assert!(matches!(early, Err(Error::InvalidState(_))));
+        assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+        c.send(&Method::Head, "/2", &headers, b"").await.unwrap();
+        assert_eq!(c.read_to_end(0).await.unwrap(), b"");
+        let head = c.send(&Method::Post, "/3", &headers, b"").await.unwrap();
+        assert_eq!(head.status, Status::NO_CONTENT);
+        c.send(&Method::Put, "/4", &headers, b"up").await.unwrap();
+        assert_eq!(c.read_to_end(9).await.unwrap(), b"abc");
+        assert_eq!(c.trailers().unwrap().get_str("t"), Some("1"));
+        c.send(&Method::Get, "/5", &headers, b"").await.unwrap();
+        assert_eq!(c.read_to_end(99).await.unwrap(), b"until close");
+        assert!(!c.is_reusable());
+    });
+    assert_eq!(
+        output.text(),
+        "GET /1 HTTP/1.1\r\nHost: a\r\n\r\nHEAD /2 HTTP/1.1\r\nHost: a\r\n\r\n\
+         POST /3 HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n\
+         PUT /4 HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nup\
+         GET /5 HTTP/1.1\r\nHost: a\r\n\r\n"
+    );
+}
+
+#[test]
+fn unusable_connections_are_recognized() {
+    let send = |text: &str| {
+        within(async {
+            let mut c = connection(Script::text(text).0);
+            let result = c.send(&Method::Get, "/", &host(), b"").await;
+            let body = match &result {
+                Ok(_) => Some(c.read_to_end(8).await),
+                Err(_) => None,
+            };
+            (result, body, c.is_reusable())
+        })
+    };
+    assert!(send(OK).2);
+    // Extra bytes could pose as the next response.
+    assert!(!send(&format!("{OK}HTTP/1.1 200 OK\r\n")).2);
+    assert!(!send(&OK.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n")).2);
+    assert!(!send(&OK.replace("HTTP/1.1", "HTTP/1.0")).2);
+    let (_, body, reusable) = send(&OK.replace(": 2", ": 3"));
+    assert!(matches!(body, Some(Err(Error::UnexpectedEof))) && !reusable);
+    let (_, body, reusable) = send(&OK.replace(": 2", ": 9"));
+    assert!(matches!(body, Some(Err(Error::BodyTooLarge))) && !reusable);
+    assert!(matches!(send("").0, Err(Error::UnexpectedEof)));
+    let both = OK.replace(": 2", ": 2\r\nTransfer-Encoding: chunked");
+    assert!(matches!(
+        send(&both).0,
+        Err(Error::Parse(ParseError::AmbiguousLength))
+    ));
+    let switch = "HTTP/1.1 101 \r\n\r\n";
+    assert!(matches!(send(switch).0, Err(Error::UnexpectedInterim)));
+    let endless = "HTTP/1.1 100 \r\n\r\n".repeat(17);
+    assert!(matches!(send(&endless).0, Err(Error::UnexpectedInterim)));
+}
+
+#[test]
+fn invalid_requests_send_nothing_and_keep_the_connection() {
+    let (script, output) = Script::text(OK);
+    within(async {
+        let mut c = connection(script);
+        let missing = Headers::new();
+        assert!(c.send(&Method::Get, "/", &missing, b"").await.is_err());
+        assert!(c.send(&Method::Get, "/ x", &host(), b"").await.is_err());
+        assert!(c.send(&Method::Connect, "a:1", &host(), b"").await.is_err());
+        let mut managed = host();
+        managed.append("Transfer-Encoding", "chunked").unwrap();
+        assert!(c.send(&Method::Get, "/", &managed, b"").await.is_err());
+        assert_eq!(output.text(), "");
+        c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+    });
+}
+
+#[test]
+fn timeouts_and_cancellation_retire_the_connection() {
+    let short = Duration::from_millis(10);
+    let config = ConnectionConfig {
+        response_timeout: short,
+        body_timeout: short,
+        write_timeout: short,
+        ..ConnectionConfig::default()
+    };
+    within(async {
+        let mut c = ClientConnection::new(Script::new([Step::Stall]).0, config.clone());
+        let result = c.send(&Method::Get, "/", &host(), b"").await;
+        assert!(matches!(result, Err(Error::Timeout(_))) && !c.is_reusable());
+
+        let partial = Script::new([Step::Data(OK.trim_end_matches('k').into()), Step::Stall]);
+        let mut c = ClientConnection::new(partial.0, config.clone());
+        c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        assert!(matches!(c.read_to_end(9).await, Err(Error::Timeout(_))));
+        assert!(!c.is_reusable());
+
+        let mut blocked = Script::text(OK).0;
+        blocked.write_size = 0;
+        let mut c = ClientConnection::new(blocked, config);
+        let result = c.send(&Method::Get, "/", &host(), b"").await;
+        assert!(matches!(result, Err(Error::Timeout(_))) && !c.is_reusable());
+
+        let mut c = connection(Script::new([Step::Stall]).0);
+        let headers = host();
+        let sending = c.send(&Method::Get, "/", &headers, b"");
+        assert!(ritsu::io::timeout(short, sending).await.is_err());
+        assert!(!c.is_reusable());
+    });
+}
+
+/// Hands out scripts in order and records where they went.
+#[derive(Clone, Default)]
+struct Scripts(Arc<Mutex<ScriptState>>);
+#[derive(Default)]
+struct ScriptState {
+    ready: VecDeque<(Script, Output)>,
+    opened: Vec<(String, Output)>,
+}
+impl Connect for Scripts {
+    type Stream = Script;
+    async fn connect(&self, origin: &Origin) -> io::Result<Script> {
+        let mut state = self.0.lock().unwrap();
+        let (script, output) = state
+            .ready
+            .pop_front()
+            .ok_or(io::ErrorKind::ConnectionRefused)?;
+        state.opened.push((origin.authority(), output));
+        Ok(script)
+    }
+}
+impl Scripts {
+    fn client(
+        scripts: impl IntoIterator<Item = Vec<Step>>,
+        config: ClientConfig,
+    ) -> (Client<Self>, Self) {
+        let scripts_ = Self::default();
+        let ready = scripts.into_iter().map(Script::new).collect();
+        scripts_.0.lock().unwrap().ready = ready;
+        (Client::new(scripts_.clone(), config), scripts_)
+    }
+    fn opened(&self) -> Vec<(String, String)> {
+        let state = self.0.lock().unwrap();
+        let text = |(host, output): &(String, Output)| (host.clone(), output.text());
+        state.opened.iter().map(text).collect()
+    }
+}
+
+async fn fetch(client: &Client<Scripts>, method: Method, url: &str) -> Result<Vec<u8>, Error> {
+    let mut response = client
+        .request(method, url, Headers::new(), Vec::new())
+        .await?;
+    response.read_to_end(1024).await
+}
+
+#[test]
+fn the_pool_reuses_only_finished_connections_of_the_same_origin() {
+    let twice = || {
+        vec![
+            Step::Data(OK.into()),
+            Step::After("/2", OK.into()),
+            Step::Stall,
+        ]
+    };
+    let config = ClientConfig::default();
+    let (client, scripts) = Scripts::client([twice(), twice(), twice(), twice()], config);
+    within(async {
+        fetch(&client, Method::Get, "http://a/1").await.unwrap();
+        assert_eq!(client.idle_connections(), 1);
+        fetch(&client, Method::Get, "http://A:80/2").await.unwrap();
+        assert_eq!(scripts.opened().len(), 1);
+        // Another host, port or scheme never shares it.
+        for url in ["http://b/1", "http://a:81/1", "https://a/1"] {
+            fetch(&client, Method::Get, url).await.unwrap();
+        }
+        assert_eq!((scripts.opened().len(), client.idle_connections()), (4, 4));
+        // An abandoned body closes the connection.
+        drop(client.get("http://b/2").await.unwrap());
+        assert_eq!(client.idle_connections(), 3);
+        client.close_idle();
+        assert_eq!(client.idle_connections(), 0);
+    });
+}
+
+#[test]
+fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
+    // The first connection closes on its second request, after some reply.
+    let closing = |reply: &str| {
+        vec![
+            Step::Data(OK.into()),
+            Step::After(
+                "/2",
+                if reply.is_empty() {
+                    Vec::new()
+                } else {
+                    reply.into()
+                },
+            ),
+        ]
+    };
+    let run = |method: Method, reply: &str| {
+        let scripts = [closing(reply), vec![Step::Data(OK.into())]];
+        let (client, scripts) = Scripts::client(scripts, ClientConfig::default());
+        within(async {
+            fetch(&client, Method::Get, "http://a/1").await.unwrap();
+            let result = fetch(&client, method, "http://a/2").await;
+            (result, scripts.opened().len())
+        })
+    };
+    let (result, opened) = run(Method::Get, "");
+    assert_eq!((result.unwrap(), opened), (b"ok".to_vec(), 2));
+    assert_eq!(run(Method::Delete, "").1, 2);
+    for (method, reply) in [
+        (Method::Post, ""),
+        (Method::Patch, ""),
+        (Method::Get, "H"),
+        (Method::Get, "HTTP/1.1 100 \r\n\r\n"),
+    ] {
+        let (result, opened) = run(method, reply);
+        assert!(matches!(result, Err(Error::UnexpectedEof)));
+        assert_eq!(opened, 1);
+    }
+    // A reset counts as closed.
+    let reset = vec![Step::Data(OK.into()), Step::ResetAfter("/2")];
+    let scripts = [reset, vec![Step::Data(OK.into())]];
+    let (client, scripts) = Scripts::client(scripts, ClientConfig::default());
+    within(async {
+        fetch(&client, Method::Get, "http://a/1").await.unwrap();
+        fetch(&client, Method::Get, "http://a/2").await.unwrap();
+    });
+    assert_eq!(scripts.opened().len(), 2);
+    // A new connection that closes is not repeated.
+    let (client, scripts) = Scripts::client(
+        [vec![], vec![Step::Data(OK.into())]],
+        ClientConfig::default(),
+    );
+    let result = within(fetch(&client, Method::Get, "http://a/"));
+    assert!(matches!(result, Err(Error::UnexpectedEof)));
+    assert_eq!(scripts.opened().len(), 1);
+}
+
+#[test]
+fn a_connection_closed_while_idle_is_replaced_even_for_post() {
+    for end in [
+        vec![],
+        vec![Step::Reset],
+        vec![Step::Data(b"HTTP/1.1 200".to_vec())],
+    ] {
+        let mut first = vec![Step::Data(OK.into())];
+        first.extend(end);
+        let scripts = [first, vec![Step::Data(OK.into())]];
+        let (client, scripts) = Scripts::client(scripts, ClientConfig::default());
+        within(async {
+            fetch(&client, Method::Get, "http://a/1").await.unwrap();
+            fetch(&client, Method::Post, "http://a/2").await.unwrap();
+        });
+        let opened = scripts.opened();
+        assert_eq!(opened.len(), 2);
+        assert!(!opened[0].1.contains("/2"));
+    }
+}
+
+#[test]
+fn idle_limits_and_expiry_hold() {
+    let one = || vec![Step::Data(OK.into()), Step::Stall];
+    let config = ClientConfig {
+        max_idle_per_origin: 2,
+        max_idle: 3,
+        ..ClientConfig::default()
+    };
+    let (client, _) = Scripts::client((0..6).map(|_| one()), config);
+    within(async {
+        let mut held = Vec::new();
+        for url in [
+            "http://a/",
+            "http://a/",
+            "http://a/",
+            "http://b/",
+            "http://b/",
+        ] {
+            let mut response = client.get(url).await.unwrap();
+            response.read_to_end(9).await.unwrap();
+            held.push(response);
+        }
+        held.truncate(3);
+        assert_eq!(client.idle_connections(), 2);
+        drop(held);
+        assert_eq!(client.idle_connections(), 3);
+    });
+    for config in [
+        ClientConfig {
+            idle_timeout: Duration::ZERO,
+            ..ClientConfig::default()
+        },
+        ClientConfig {
+            max_idle_per_origin: 0,
+            ..ClientConfig::default()
+        },
+    ] {
+        let (client, scripts) = Scripts::client([one(), one()], config);
+        within(async {
+            fetch(&client, Method::Get, "http://a/").await.unwrap();
+            assert_eq!(client.idle_connections(), 0);
+            fetch(&client, Method::Get, "http://a/").await.unwrap();
+        });
+        assert_eq!(scripts.opened().len(), 2);
+    }
+}
+
+fn redirect(code: u16, location: &str) -> Vec<Step> {
+    let text = format!("HTTP/1.1 {code} \r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+    vec![Step::Data(text.into()), Step::Stall]
+}
+
+#[test]
+fn redirects_are_opt_in_and_shed_credentials_across_origins() {
+    let mut headers = Headers::new();
+    for (name, value) in [
+        ("Authorization", "secret"),
+        ("Cookie", "secret"),
+        ("X-Api-Key", "secret"),
+        ("Accept", "text/plain"),
+        ("Content-Type", "text/plain"),
+    ] {
+        headers.append(name, value).unwrap();
+    }
+    let run = |start: &str, method: Method, body: &str, limit, hops: Vec<Vec<Step>>| {
+        let config = ClientConfig {
+            max_redirects: limit,
+            ..ClientConfig::default()
+        };
+        let hops = hops.into_iter().chain([vec![Step::Data(OK.into())]]);
+        let (client, scripts) = Scripts::client(hops, config);
+        let response = within(client.request(method, start, headers.clone(), body.into()));
+        let response = response.unwrap();
+        (
+            response.head().status.code(),
+            response.url().to_string(),
+            scripts.opened(),
+        )
+    };
+    let (code, url, opened) = run("http://a/", Method::Get, "", 0, vec![redirect(302, "/x")]);
+    assert_eq!((code, &*url, opened.len()), (302, "http://a/", 1));
+
+    let (code, url, opened) = run(
+        "http://a/",
+        Method::Get,
+        "",
+        1,
+        vec![redirect(302, "http://b/x")],
+    );
+    assert_eq!((code, &*url), (200, "http://b/x"));
+    assert!(opened[0].1.contains("secret"));
+    assert!(!opened[1].1.contains("secret") && opened[1].1.contains("Accept: text/plain"));
+    assert!(opened[1].1.contains("Host: b\r\n"));
+    // A different port is another origin. Returning does not restore them.
+    let hops = vec![redirect(302, "http://a:81/"), redirect(302, "http://a:82/")];
+    let (_, _, opened) = run("http://a/", Method::Get, "", 5, hops);
+    assert!(opened[1..].iter().all(|(_, text)| !text.contains("secret")));
+
+    // The same origin keeps fields. The idle connection has no more replies,
+    // so these start with a server that closes.
+    let close = |code: u16| {
+        let text = format!("HTTP/1.1 {code} \r\nLocation: y\r\nConnection: close\r\n\r\n");
+        vec![Step::Data(text.into())]
+    };
+    let (_, url, opened) = run("http://a/x/", Method::Post, "data", 1, vec![close(307)]);
+    assert_eq!(url, "http://a/x/y");
+    assert!(opened[1].1.starts_with("POST /x/y ") && opened[1].1.ends_with("\r\n\r\ndata"));
+    assert!(opened[1].1.contains("Authorization: secret"));
+    let (_, _, opened) = run("http://a/x/", Method::Post, "data", 1, vec![close(303)]);
+    assert!(opened[1].1.starts_with("GET /x/y ") && opened[1].1.ends_with("\r\n\r\n"));
+    assert!(!opened[1].1.contains("Content-"));
+
+    // Returned instead of followed.
+    for (start, method, body, hop) in [
+        ("https://a/", Method::Get, "", redirect(302, "http://a/")),
+        ("http://a/", Method::Put, "data", redirect(307, "http://b/")),
+        ("http://a/", Method::Get, "", redirect(302, "http://u:p@b/")),
+        (
+            "http://a/",
+            Method::Get,
+            "",
+            redirect(302, "file:///etc/passwd"),
+        ),
+        ("http://a/", Method::Get, "", redirect(304, "/x")),
+    ] {
+        let (code, _, opened) = run(start, method, body, 5, vec![hop]);
+        assert!(code >= 300 && opened.len() == 1, "{start} {code}");
+    }
+}
+
+#[test]
+fn urls_and_hosts_are_checked_before_connecting() {
+    let (client, scripts) = Scripts::client([vec![]], ClientConfig::default());
+    within(async {
+        assert!(client.get("http://a/ b").await.is_err());
+        let result = client.request(Method::Get, "http://a/", host(), Vec::new());
+        assert!(matches!(result.await, Err(Error::Header(_))));
+        assert_eq!(scripts.opened().len(), 0);
+        let tcp = Client::new(TcpConnector::new(), ClientConfig::default());
+        for url in ["https://127.0.0.1/", "http://example.com/"] {
+            let Err(Error::Io(error)) = tcp.get(url).await else {
+                panic!("{url}");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+    });
+}
+
+#[test]
+fn client_and_server_agree_over_tcp() {
+    async fn echo(mut exchange: Exchange<ritsu::io::Stream>) -> Result<(), Error> {
+        if exchange.request().path() == "/early" {
+            // Refuse without reading a body too large to drain.
+            return exchange
+                .respond(Response::text(Status::CONTENT_TOO_LARGE, "no"))
+                .await;
+        }
+        let body = exchange.read_to_end(1 << 20).await?;
+        exchange.start(Status::OK, Headers::new(), None).await?;
+        for piece in body.chunks(10_000) {
+            exchange.write(piece).await?;
+        }
+        Ok(())
+    }
+    let runtime = Runtime::new(2, 32).unwrap();
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = CancellationToken::new();
+    // Long enough that a busy machine never closes before the client reads.
+    let mut config = ServeConfig::default();
+    config.connection.drain_timeout = Duration::from_secs(25);
+    let mut server = runtime.join_set();
+    let serving = serve(listener, runtime.spawner(), config, stop.clone(), echo);
+    server.spawn(serving).ok().unwrap();
+    let client = Client::new(TcpConnector::new(), ClientConfig::default());
+    let mut group = runtime.group();
+    for n in 0..4u8 {
+        let client = client.clone();
+        let requests = async move {
+            for size in [0, 1, 9_000, 300_000] {
+                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8 ^ n).collect();
+                let url = format!("http://localhost:{port}/echo");
+                let mut response = client
+                    .request(Method::Post, &url, Headers::new(), body.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(response.head().status, Status::OK);
+                assert!(response.read_to_end(1 << 20).await.unwrap() == body);
+            }
+        };
+        group.spawn(requests).ok().unwrap();
+    }
+    within(async {
+        for result in group.join_all().await {
+            result.unwrap();
+        }
+        let idle = client.idle_connections();
+        assert!((1..=4).contains(&idle), "{idle}");
+        let url = format!("http://127.0.0.1:{port}/early");
+        let body = vec![0; 100_000];
+        let response = client
+            .request(Method::Post, &url, Headers::new(), body)
+            .await
+            .unwrap();
+        assert_eq!(response.head().status, Status::CONTENT_TOO_LARGE);
+        drop(response);
+        stop.cancel();
+        let (_, report) = server.join_next().await.unwrap();
+        let report = report.unwrap().unwrap();
+        assert_eq!((report.failed, report.aborted), (0, 0));
+        assert!(report.accepted <= 5);
+    });
+}

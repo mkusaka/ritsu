@@ -77,3 +77,29 @@ inside its own task, which suits a TLS handshake.
 - A runtime at capacity delays an accepted connection instead of dropping it
 - Cancelling the token stops accepting and waits up to `grace` for active
   requests. The remaining handlers are then dropped and counted as aborted
+
+## Client
+
+`ClientConnection` sends one request at a time on any stream. `Client` adds a
+pool of idle connections per origin and opens streams through the `Connect`
+trait. `TcpConnector` supports only http. A TLS connector must verify the host
+of an https origin itself.
+
+- A connection returns to the pool when its response is dropped after the body
+  was read to the end. Extra bytes after a response retire it
+- A request is repeated once at most, on a new connection, and only if the
+  method is idempotent and a reused connection closed before any response byte
+- Redirects are returned unless `max_redirects` allows following them. Only an
+  allowlist of harmless fields reaches a different origin. A redirect from
+  https to http, or one that would send a body to another origin, is returned
+- URLs with user information are rejected. Characters outside ASCII must be
+  percent-encoded by the caller
+
+## Current limits
+
+- Request bodies are sent from memory, and completely before the response is
+  read. The stream cannot be split yet
+- No protocol upgrades, CONNECT, proxies, compression or cookies
+- No flush and no half close, since the stream traits lack them. After an
+  early response the server discards input for up to `drain_timeout`
+- The client does not limit concurrent requests

@@ -20,6 +20,8 @@ pub enum Error {
     BodyTooLarge,
     /// The call is not valid in the current state of the exchange.
     InvalidState(&'static str),
+    /// A server switched protocols unasked or sent too many interim responses.
+    UnexpectedInterim,
     /// The request handler panicked.
     HandlerPanicked,
     /// Any other failure chosen by a handler.
@@ -43,6 +45,7 @@ impl fmt::Display for Error {
             Self::UnexpectedEof => f.write_str("unexpected end of stream"),
             Self::BodyTooLarge => f.write_str("body exceeds the limit"),
             Self::InvalidState(what) => f.write_str(what),
+            Self::UnexpectedInterim => f.write_str("unexpected informational response"),
             Self::HandlerPanicked => f.write_str("request handler panicked"),
             Self::Other(error) => error.fmt(f),
         }

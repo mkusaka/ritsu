@@ -1,0 +1,269 @@
+//! The part of URL syntax an HTTP client needs.
+use crate::proto::valid_host;
+use std::fmt;
+
+/// Transport security of an origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scheme {
+    /// Plain TCP, port 80 by default.
+    Http,
+    /// TLS, port 443 by default.
+    Https,
+}
+impl Scheme {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+    fn port(self) -> u16 {
+        match self {
+            Self::Http => 80,
+            Self::Https => 443,
+        }
+    }
+}
+
+/// Scheme, host and port. Connections and credentials are never shared
+/// between different origins.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Origin {
+    scheme: Scheme,
+    host: String,
+    port: u16,
+}
+impl Origin {
+    /// The scheme.
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// Lowercase host name or address. An IPv6 address keeps its brackets.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The explicit port or the default of the scheme.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The value of a Host field. A default port is omitted.
+    pub fn authority(&self) -> String {
+        if self.port == self.scheme.port() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// The text is not an absolute http or https URL without user information,
+/// or it contains characters that must be percent-encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidUrl;
+impl fmt::Display for InvalidUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid or unsupported URL")
+    }
+}
+impl std::error::Error for InvalidUrl {}
+
+/// An absolute http or https URL without its fragment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Url {
+    origin: Origin,
+    target: String,
+}
+
+impl fmt::Display for Url {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let scheme = self.origin.scheme.name();
+        write!(f, "{scheme}://{}{}", self.origin.authority(), self.target)
+    }
+}
+
+impl Url {
+    /// Parse an absolute URL. User information is rejected, since sending
+    /// it would leak credentials and ignoring it would hide a mistake.
+    pub fn parse(text: &str) -> Result<Self, InvalidUrl> {
+        let text = text.split('#').next().unwrap_or_default();
+        let (scheme, rest) = text.split_once("://").ok_or(InvalidUrl)?;
+        let scheme = [Scheme::Http, Scheme::Https]
+            .into_iter()
+            .find(|known| scheme.eq_ignore_ascii_case(known.name()))
+            .ok_or(InvalidUrl)?;
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, target) = rest.split_at(end);
+        if !valid_host(authority.as_bytes()) {
+            return Err(InvalidUrl);
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, port),
+            _ => (authority, ""),
+        };
+        let port = match port {
+            "" => scheme.port(),
+            digits => digits.parse().map_err(|_| InvalidUrl)?,
+        };
+        let target = match target.starts_with('/') {
+            true => target.to_owned(),
+            false => format!("/{target}"),
+        };
+        if host.is_empty() || port == 0 || !target.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(InvalidUrl);
+        }
+        let origin = Origin {
+            scheme,
+            host: host.to_ascii_lowercase(),
+            port,
+        };
+        Ok(Self { origin, target })
+    }
+
+    /// Resolve a reference such as the value of a Location field.
+    pub fn join(&self, reference: &str) -> Result<Self, InvalidUrl> {
+        let reference = reference.split('#').next().unwrap_or_default();
+        if let Some(rest) = reference.strip_prefix("//") {
+            return Self::parse(&format!("{}://{rest}", self.origin.scheme.name()));
+        }
+        let first = reference.split(['/', '?']).next().unwrap_or_default();
+        if first.contains(':') {
+            return Self::parse(reference);
+        }
+        let base = self.target.split('?').next().unwrap_or_default();
+        let merged = match reference.as_bytes().first() {
+            None => self.target.clone(),
+            Some(b'/') => reference.to_owned(),
+            Some(b'?') => format!("{base}{reference}"),
+            Some(_) => {
+                let directory = base.rfind('/').map_or("/", |end| &base[..=end]);
+                format!("{directory}{reference}")
+            }
+        };
+        let (path, query) = match merged.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (&*merged, None),
+        };
+        let mut target = remove_dots(path);
+        if let Some(query) = query {
+            target.push('?');
+            target.push_str(query);
+        }
+        if !target.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(InvalidUrl);
+        }
+        Ok(Self {
+            origin: self.origin.clone(),
+            target,
+        })
+    }
+
+    /// Where to connect.
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// Path and query as sent in a request line.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+fn remove_dots(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = path.split('/').skip(1).peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        match segment {
+            "." | ".." => {
+                if segment == ".." {
+                    kept.pop();
+                }
+                if last {
+                    kept.push("");
+                }
+            }
+            other => kept.push(other),
+        }
+    }
+    format!("/{}", kept.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_split_into_origin_and_target() {
+        for (text, authority, target) in [
+            ("http://Example.com", "example.com", "/"),
+            ("HTTP://a:80/x?y#z", "a", "/x?y"),
+            ("https://a:80?q", "a:80", "/?q"),
+            ("http://[::1]:8080/", "[::1]:8080", "/"),
+            ("https://[::1]", "[::1]", "/"),
+            ("http://a:/", "a", "/"),
+        ] {
+            let url = Url::parse(text).unwrap();
+            assert_eq!(
+                (&*url.origin().authority(), url.target()),
+                (authority, target)
+            );
+            assert_eq!(Url::parse(&url.to_string()), Ok(url));
+        }
+        for text in [
+            "",
+            "a",
+            "/x",
+            "ftp://a/",
+            "http:/a",
+            "http://",
+            "http:///x",
+            "http://u@a/",
+            "http://u:p@a/",
+            "http://a:0/",
+            "http://a:65536/",
+            "http://a:b/",
+            "http://a b/",
+            "http://a/ b",
+            "http://a/\r\nX: y",
+            "http://a\r\n/",
+            "http://a/\u{e9}",
+            "http://[::1/",
+            "http://a\\@b/",
+        ] {
+            assert_eq!(Url::parse(text), Err(InvalidUrl), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn references_resolve_against_the_current_url() {
+        let base = Url::parse("http://a:81/b/c/d;p?q").unwrap();
+        for (reference, expected) in [
+            ("g", "http://a:81/b/c/g"),
+            ("./g/", "http://a:81/b/c/g/"),
+            ("/g?x/../y", "http://a:81/g?x/../y"),
+            ("//g/h", "http://g/h"),
+            ("?y", "http://a:81/b/c/d;p?y"),
+            ("", "http://a:81/b/c/d;p?q"),
+            ("#s", "http://a:81/b/c/d;p?q"),
+            ("..", "http://a:81/b/"),
+            ("../../../g", "http://a:81/g"),
+            ("/a//b/./c", "http://a:81/a//b/c"),
+            ("https://A/", "https://a/"),
+        ] {
+            let joined = base.join(reference).unwrap();
+            assert_eq!(joined.to_string(), expected, "{reference:?}");
+        }
+        for reference in [
+            "mailto:x",
+            "javascript:alert(1)",
+            "//u@g/",
+            "/\r\nX: y",
+            "g h",
+        ] {
+            assert_eq!(base.join(reference), Err(InvalidUrl), "{reference:?}");
+        }
+    }
+}

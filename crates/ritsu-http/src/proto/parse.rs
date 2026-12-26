@@ -375,7 +375,7 @@ fn status_line(line: &[u8]) -> Result<(Version, Status), ParseError> {
 }
 
 /// Host as a name or bracketed address with an optional decimal port.
-pub(super) fn valid_host(host: &[u8]) -> bool {
+pub(crate) fn valid_host(host: &[u8]) -> bool {
     let name = |b: &u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(b);
     let (host, port) = if let Some(rest) = host.strip_prefix(b"[") {
         let Some(end) = rest.iter().position(|&b| b == b']') else {
