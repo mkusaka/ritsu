@@ -30,6 +30,32 @@ The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
 cost of idle connections found in the same review. Track macro and include
 growth in production sources during items 1 to 4. It makes review harder.
 
+### Usability backlog
+
+Found by reviewing the API and running small programs against it. Each fix
+needs a regression test that fails first. L marks work group L has started.
+Open rows are free to take. Remove a row once its fix is on main.
+
+| Area | Problem | Wanted | State |
+| --- | --- | --- | --- |
+| Channels | A woken sender that loses a race rejoins at the back and can starve | Keep the queue position or bound barging | L |
+| Rendezvous | A value accepted by try_send is lost if the receive is dropped | No accepted value disappears on cancellation | L |
+| Watch | send without receivers discards the update, so later subscribers read the old value | Retain it, or provide send_replace and send_modify | L |
+| File system | Operations return WouldBlock when the pool is busy, and close may too | Wait for capacity by default, with explicit try_ variants | L |
+| Budget | Uncontended lock, permit, signal and one-shot loops never yield. A 20 ms timeout fired after 303 ms | Charge the budget before acquiring | L |
+| Blocking pool | A rejected closure is dropped | Return it, consistent with SpawnError | L |
+| Locks | into_inner panics after a forgotten guard. A finished Lock can be polled again | One documented rule | L |
+| Errors | Several error types lack std::error::Error. recv and try_recv differ by channel | Consistent types and signatures | L |
+| Tasks | RemoteTask has no detach, so dropping a handle cancels by surprise | detach, as on the local Task | L |
+| Runtime | Eight constructors, no builder, no block_on, no access to the current spawner | One builder with defaults | L |
+| Entry point | ritsu::main has no worker option | workers argument once the builder lands | L |
+| Broadcast | Values stay in memory after every receiver has read them | Release after the last read | Open |
+| Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
+| Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
+| Diagnostics | No task names, metrics, tracing hooks or task dump | Counters and optional hooks without cost when disabled | Open |
+| Platforms | Windows uses async-io and has no CI | A support statement, then CI | Open |
+| Release | No license | Owner decision | Owner |
+
 ### Work in progress
 
 Two groups of agents push to main. Group L works in local branches and
