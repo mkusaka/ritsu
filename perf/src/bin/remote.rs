@@ -19,6 +19,11 @@ fn main() {
         2,
     );
     run("inline", Runtime::with_inline_tasks(1, N + 1).unwrap(), 1);
+    run(
+        "atomic",
+        Runtime::with_atomic_stealing(1, N + 1).unwrap(),
+        1,
+    );
 }
 fn run(backend: &str, rt: Runtime, expected: usize) {
     let local = LocalExecutor::new();

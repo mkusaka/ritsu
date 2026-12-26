@@ -1,0 +1,137 @@
+#![cfg(target_has_atomic = "64")]
+use ritsu::{runtime::SpawnError, Cancelled, LocalExecutor, Runtime};
+use std::{
+    future::pending,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Barrier,
+    },
+    thread,
+};
+
+#[test]
+fn partial_final_lane_preserves_capacity_and_owner_order() {
+    assert!(Runtime::with_atomic_stealing(0, 3).is_err());
+    assert!(Runtime::with_atomic_stealing(2, 0).is_err());
+    let rt = Runtime::with_atomic_stealing(1, 17).unwrap();
+    let ex = LocalExecutor::new();
+    let pool = rt.spawner();
+    assert!(matches!(
+        pool.spawn_on(1, async {}),
+        Err(SpawnError::InvalidWorker)
+    ));
+    let gate = Arc::new(Barrier::new(2));
+    let other = gate.clone();
+    let held = rt
+        .spawn(async move {
+            other.wait();
+            other.wait();
+        })
+        .unwrap();
+    gate.wait();
+    let order = Arc::new(AtomicUsize::new(0));
+    let mut jobs = rt.group();
+    for i in 1..17 {
+        let counter = order.clone();
+        jobs.spawn(async move { (i, counter.fetch_add(1, Ordering::Relaxed)) })
+            .unwrap();
+    }
+    assert!(matches!(rt.spawn(async {}), Err(SpawnError::Full)));
+    gate.wait();
+    ex.run_until(held).unwrap();
+    let results: Vec<_> = ex
+        .run_until(jobs.join_all())
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(results.len(), 16);
+    for (index, (submitted, _)) in results.iter().enumerate() {
+        assert_eq!(*submitted, index + 1);
+        if index > 0 && submitted % 7 != 0 {
+            assert!(results[index - 1].1 < results[index].1);
+        }
+    }
+    let pending: Vec<_> = (0..17)
+        .map(|_| pool.spawn_on(0, pending::<()>()).unwrap())
+        .collect();
+    rt.shutdown();
+    for job in pending {
+        assert_eq!(ex.run_until(job), Err(Cancelled));
+    }
+    assert!(matches!(pool.spawn(async {}), Err(SpawnError::Closed)));
+}
+
+struct Probe(Arc<AtomicUsize>);
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn racing_submit_close_and_steal_destroy_every_payload_once() {
+    let rt = Runtime::with_atomic_stealing(3, 9).unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Barrier::new(5));
+    let n = if cfg!(miri) { 4 } else { 512 };
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            let gate = gate.clone();
+            let pool = rt.spawner();
+            let count = drops.clone();
+            scope.spawn(move || {
+                let mut accepted = Vec::new();
+                for i in 0..n {
+                    if i == n / 2 {
+                        gate.wait();
+                    }
+                    let marker = Probe(count.clone());
+                    if let Ok(job) = pool.spawn_preferred(0, async move {
+                        pending::<()>().await;
+                        drop(marker);
+                    }) {
+                        if i % 2 == 0 {
+                            job.abort();
+                        }
+                        accepted.push(job);
+                    }
+                }
+                let ex = LocalExecutor::new();
+                for job in accepted {
+                    assert_eq!(ex.run_until(job), Err(Cancelled));
+                }
+            });
+        }
+        gate.wait();
+        rt.shutdown();
+    });
+    assert_eq!(drops.load(Ordering::Relaxed), 4 * n);
+}
+
+#[test]
+fn concurrent_producers_reuse_every_lane_under_contention() {
+    let rt = Runtime::with_atomic_stealing(4, 15).unwrap();
+    let n = if cfg!(miri) { 2 } else { 64 };
+    thread::scope(|scope| {
+        for worker in 0..4 {
+            let pool = rt.spawner();
+            scope.spawn(move || {
+                let ex = LocalExecutor::new();
+                for round in 0..n {
+                    let mut jobs = Vec::new();
+                    for id in 0..24 {
+                        match pool.spawn_preferred(worker, async move { (worker, round, id) }) {
+                            Ok(job) => jobs.push((id, job)),
+                            Err(SpawnError::Full) => (),
+                            Err(e) => panic!("{e:?}"),
+                        }
+                    }
+                    for (id, job) in jobs {
+                        assert_eq!(ex.run_until(job), Ok((worker, round, id)));
+                    }
+                }
+            });
+        }
+    });
+    rt.shutdown();
+}

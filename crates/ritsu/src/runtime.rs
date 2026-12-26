@@ -205,6 +205,8 @@ pub struct Spawner {
     cursor: Arc<AtomicUsize>,
     #[cfg(target_has_atomic = "64")]
     inline: bool,
+    #[cfg(target_has_atomic = "64")]
+    atomic: Option<Arc<[atomic_pool::Inbox]>>,
     capacity: usize,
     directory: Option<Arc<Directory>>,
 }
@@ -259,6 +261,10 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            return atomic_pool::submit(pool, targets, future, movable);
+        }
         let mut error = SpawnError::Closed;
         for id in targets {
             let shard = &self.shards[id];
@@ -389,6 +395,8 @@ impl Spawner {
 }
 
 #[cfg(target_has_atomic = "64")]
+mod atomic_pool;
+#[cfg(target_has_atomic = "64")]
 mod ticket_pool;
 
 enum Dispatch {
@@ -469,6 +477,8 @@ enum Backend {
     TicketStealing,
     #[cfg(target_has_atomic = "64")]
     Inline,
+    #[cfg(target_has_atomic = "64")]
+    Atomic,
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
@@ -504,6 +514,14 @@ impl Runtime {
         Self::start(workers, capacity_per_worker, Backend::Inline)
     }
 
+    /// Inline tasks with bounded atomic admission lanes and atomic steals.
+    /// The owner takes the oldest job per lane and rotates across lanes.
+    /// In-flight reservations, including attempted steals, count toward capacity.
+    #[cfg(target_has_atomic = "64")]
+    pub fn with_atomic_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
+        Self::start(workers, capacity_per_worker, Backend::Atomic)
+    }
+
     fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
         let stealing = !matches!(backend, Backend::Fixed);
         if workers == 0 || capacity_per_worker == 0 {
@@ -518,6 +536,12 @@ impl Runtime {
                 cursor: Arc::default(),
                 #[cfg(target_has_atomic = "64")]
                 inline: matches!(backend, Backend::Inline),
+                #[cfg(target_has_atomic = "64")]
+                atomic: matches!(backend, Backend::Atomic).then(|| {
+                    (0..workers)
+                        .map(|_| atomic_pool::Inbox::new(capacity_per_worker))
+                        .collect()
+                }),
                 capacity: capacity_per_worker,
                 directory: stealing.then(|| {
                     Arc::new(Directory {
@@ -536,10 +560,19 @@ impl Runtime {
                 .spawn(move || match backend {
                     Backend::Fixed | Backend::Stealing => drive(owner, id, pool),
                     #[cfg(target_has_atomic = "64")]
+                    Backend::Atomic => {
+                        let pool = pool.unwrap();
+                        atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, pool.capacity);
+                    }
+                    #[cfg(target_has_atomic = "64")]
                     Backend::TicketStealing | Backend::Inline => {
                         ticket_pool::drive(owner, id, pool.unwrap())
                     }
                 })?;
+            #[cfg(target_has_atomic = "64")]
+            if let Some(pool) = &runtime.spawner.atomic {
+                pool[id].bind(worker.thread().clone());
+            }
             runtime.threads.push(worker);
         }
         Ok(runtime)
@@ -583,6 +616,12 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.spawner.atomic {
+            for inbox in pool.iter() {
+                inbox.close();
+            }
+        }
         for shard in self.spawner.shards.iter() {
             close(shard);
         }

@@ -1,6 +1,11 @@
 //! An Arc allocation gives the pinned payload a stable address. Worker
 //! and observer handles expose disjoint operations on the same allocation.
 use super::*;
+use crate::runtime::atomic_pool::Lease;
+enum Credit {
+    Legacy(Reservation),
+    Atomic(Lease),
+}
 use std::sync::TryLockError;
 
 include!("inline_steps.rs");
@@ -28,21 +33,38 @@ where
 }
 
 trait Runner: Send + Sync {
-    fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Reservation>)
-        -> Poll<()>;
+    fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()>;
 }
 
 // The only type that can call Runner::step. Never implement Clone or
 // export its runner. Inbox, thief and executor transfer the whole value.
 pub(crate) struct Inline {
     runner: Arc<dyn Runner>,
-    reservation: Option<Reservation>,
+    reservation: Option<Credit>,
 }
 
 impl Inline {
     pub(in crate::runtime) fn new<F: Future + Send + 'static>(
         future: F,
         reservation: Reservation,
+    ) -> (Self, RemoteTask<F::Output>)
+    where
+        F::Output: Send + 'static,
+    {
+        Self::allocate(future, Credit::Legacy(reservation))
+    }
+    pub(in crate::runtime) fn atomic<F: Future + Send + 'static>(
+        future: F,
+        lease: Lease,
+    ) -> (Self, RemoteTask<F::Output>)
+    where
+        F::Output: Send + 'static,
+    {
+        Self::allocate(future, Credit::Atomic(lease))
+    }
+    fn allocate<F: Future + Send + 'static>(
+        future: F,
+        reservation: Credit,
     ) -> (Self, RemoteTask<F::Output>)
     where
         F::Output: Send + 'static,
@@ -60,7 +82,16 @@ impl Inline {
         )
     }
     pub(in crate::runtime) fn reservation(&mut self) -> &mut Reservation {
-        self.reservation.as_mut().unwrap()
+        let Some(Credit::Legacy(reservation)) = &mut self.reservation else {
+            unreachable!("legacy inbox")
+        };
+        reservation
+    }
+    pub(in crate::runtime) fn transfer(&mut self, replacement: Lease) {
+        let Some(Credit::Atomic(lease)) = &mut self.reservation else {
+            unreachable!("atomic inbox")
+        };
+        *lease = replacement;
     }
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.runner.step(Some(cx), &mut self.reservation)
@@ -79,11 +110,7 @@ where
     F::Output: Send,
 {
     #[allow(unsafe_code)]
-    fn step(
-        &self,
-        cx: Option<&mut Context<'_>>,
-        reservation: &mut Option<Reservation>,
-    ) -> Poll<()> {
+    fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()> {
         if reservation.is_none() {
             return Poll::Ready(());
         }

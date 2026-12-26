@@ -18,7 +18,7 @@ macro_rules! checked_inline {
 }
 inline_steps!(checked_inline);
 verus! {
-fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool)
+pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool)
     -> (out:(u64,Option<T>,Option<T>))
     ensures
         out.0 == id,

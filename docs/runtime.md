@@ -233,3 +233,37 @@ times on both paths. The benchmark asserts allocation counts. Timing
 is descriptive on a shared host. Worker setup, inbox growth bytes,
 cold ticket signals or replacements for retained wakers, polling and
 join latency are outside the warm admission claim.
+
+## Atomic admission and steals
+
+Runtime::with_atomic_stealing uses the inline layout and ticket executor.
+Each worker preallocates seven-seat lanes, truncating the final lane to
+the requested capacity. A producer claims a free bit, stores its runner
+under an exclusive try_lock and publishes a byte in the lane word. A
+successful pop or steal owns the only right to take that runner. Closing
+the lane rejects later publications and steals. A rejected publisher
+takes its private runner back, while the owner drains published jobs.
+No admission operation waits for a mutex. The exclusive slot guard is
+released before publication, callbacks, polling or destruction.
+
+Owners rotate across lanes and consume oldest first within each lane.
+Thieves rotate across victims, reserve a destination bit, then claim the
+newest movable entry in a candidate lane. Only a successful claim replaces
+the source credit. The source is notified after credit return. A losing
+thief returns its temporary reservation. Full includes in-flight
+reservations. This backend makes no global FIFO promise across lanes.
+A worker rescans after each tick, including stale wake drainage, before
+parking. Movable submission notifies all peers. Large pools still need
+measurements of wake amplification and scan costs.
+
+The lease and lane operations use CAS loops. A stalled producer holds one
+seat and cannot block consumers of other published seats. Allocation,
+control locks, user code, thread parking and destructor behavior remain
+outside the lock-free claim. The opt-in backend leaves the default and
+the other ticket constructors unchanged.
+
+The same [admission test](../perf/remote-atomic.csv) with all three
+constructors measured median 64.88 ns per separate submission, 64.22 ns
+per inline submission and 72.32 ns per atomic submission. The atomic path
+kept the one-allocation, 104-byte result. This single-producer sample
+exercises uncontended admission. It gives no reason to switch defaults.

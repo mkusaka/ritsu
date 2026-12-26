@@ -1,0 +1,102 @@
+//! The worker lease and the full admission deque with Loom atomics.
+#![allow(dead_code)]
+use loom::sync;
+mod queue {
+    include!("../../../verus-memory/src/box_queue.rs");
+}
+mod protocol {
+    use super::queue::IndexQueue;
+    use loom::{
+        sync::{
+            atomic::{AtomicU8, Ordering},
+            Arc, Mutex,
+        },
+        thread,
+    };
+    include!("../../src/runtime/seat.rs");
+
+    #[test]
+    fn transfer_vs_owner_returns_both_leases() {
+        loom::model(|| {
+            let source = Arc::new(AtomicU8::new(1));
+            let destination = Arc::new(AtomicU8::new(1));
+            let queue = Arc::new(IndexQueue::new());
+            let lease = Lease::claim(&source).unwrap();
+            let slot = Arc::new(Mutex::new(Some(lease)));
+            queue.try_push(0).unwrap();
+            let other = slot.clone();
+            let remote = queue.clone();
+            let credit = destination.clone();
+            let thief = thread::spawn(move || {
+                let dst = Lease::claim(&credit).unwrap();
+                if let Some(ticket) = remote.try_steal() {
+                    let task = other.try_lock().unwrap().take().unwrap();
+                    assert_eq!(task.index(), ticket);
+                    drop(task);
+                    drop(dst);
+                    true
+                } else {
+                    false
+                }
+            });
+            queue.close();
+            let owned = queue.try_pop();
+            if let Some(ticket) = owned {
+                let task = slot.try_lock().unwrap().take().unwrap();
+                assert_eq!(task.index(), ticket);
+                drop(task);
+            }
+            assert_ne!(owned.is_some(), thief.join().unwrap());
+            assert_eq!(source.load(Ordering::Acquire), 1);
+            assert_eq!(destination.load(Ordering::Acquire), 1);
+            assert!(slot.try_lock().unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn close_vs_publisher_returns_one_lease() {
+        loom::model(|| {
+            let queue = Arc::new(IndexQueue::new());
+            let source = Arc::new(AtomicU8::new(1));
+            let slot = Arc::new(Mutex::new(None));
+            let next = queue.clone();
+            let free = source.clone();
+            let other = slot.clone();
+            let writer = thread::spawn(move || {
+                let lease = Lease::claim(&free).unwrap();
+                let id = lease.index();
+                *other.try_lock().unwrap() = Some(lease);
+                if next.try_push_local(id).is_err() {
+                    drop(other.try_lock().unwrap().take().unwrap());
+                    false
+                } else {
+                    true
+                }
+            });
+            queue.close();
+            let pulled = queue.try_pop();
+            if let Some(ticket) = pulled {
+                let task = slot.try_lock().unwrap().take().unwrap();
+                assert_eq!(task.index(), ticket);
+                drop(task);
+            }
+            assert_eq!(pulled.is_some(), writer.join().unwrap());
+            assert_eq!(source.load(Ordering::Acquire), 1);
+        });
+    }
+
+    #[test]
+    fn competing_reservations_are_disjoint() {
+        loom::model(|| {
+            let source = Arc::new(AtomicU8::new(3));
+            let free = source.clone();
+            let other = thread::spawn(move || Lease::claim(&free).unwrap());
+            let local = Lease::claim(&source).unwrap();
+            let remote = other.join().unwrap();
+            assert_ne!(local.index(), remote.index());
+            assert!(Lease::claim(&source).is_none());
+            drop((local, remote));
+            assert_eq!(source.load(Ordering::Acquire), 3);
+        });
+    }
+}

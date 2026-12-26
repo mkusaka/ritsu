@@ -211,3 +211,24 @@ the [actual worker cases](../crates/ritsu/tests/inline.rs) with
 `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline`.
 They include stealing, a pinned Send-only future, cross-thread wake,
 abort, a retained weak handle and panicking destruction.
+
+## Atomic steal through resolution
+
+The [atomic worker harness](../crates/ritsu/proofs/atomic_pool.rs)
+composes the verus-memory partition, reservation CAS, publication
+decision, successful thief CAS and release with the production stage,
+take and inline settlement bodies. For a fresh source lane and any
+nonempty destination mask, it checks that the unique stolen payload is
+handed to the worker, that the source credit is restored, and that
+terminal processing restores the exact destination mask. A cancelled
+task supplies no value. After withdrawal the owner receives an unobserved
+ready value for destruction. Both cases allow arbitrary finite pending
+prefixes. The word is initialized at the successful publication cut.
+The separate index_atomic harness covers publication CAS interference.
+
+The [Loom tests](../crates/ritsu/loom/tests/atomic_pool.rs) exercise the
+production lease and IndexQueue under competing reservation, closure,
+owner and thief actions. The regular atomic_pool and ticket_pool tests
+exercise the actual worker threads under Miri. The composed proof uses
+SC atomics with one transfer. It does not yet prove arbitrary weak-memory
+histories, actual Arc deallocation or fairness of the park and scan loop.

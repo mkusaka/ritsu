@@ -1,0 +1,90 @@
+// A complete successful steal from one lane. Includes the queue CAS,
+// source and destination masks, exclusive slot handoff and reply.
+include!("../../verus-memory/proofs/index_atomic.rs");
+mod worker {
+    include!("inline.rs");
+}
+include!("../src/runtime/handoff_steps.rs");
+macro_rules! checked_handoff {
+    (fn stage_slot<T>($s:ident:&mut Option<T>, $v:ident:T) $put:block
+     fn take_slot<T>($t:ident:&mut Option<T>) -> T $take:block) => {
+        verus! {
+            fn stage_slot<T>($s:&mut Option<T>, $v:T)
+                requires old($s).is_none(),
+                ensures *final($s) == Some($v),
+            $put
+            fn take_slot<T>($t:&mut Option<T>) -> (out:T)
+                requires old($t).is_some(),
+                ensures *old($t) == Some(out), final($t).is_none(),
+            $take
+        }
+    }
+}
+handoff_steps!(checked_handoff);
+verus! {
+fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool)
+    -> (out:(u8,u8,Option<T>,Option<T>))
+    requires 0 < destination < 128,
+    ensures
+        out.0 == 127, out.1 == destination,
+        out.2 == (if cancelled || abandoned {None} else {Some(value)}),
+        out.3 == (if !cancelled && abandoned {Some(value)} else {None}),
+{
+    let empty = [0u8;8];
+    let ghost initial = Map::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8], |i:u8|Phase::Free);
+    proof {
+        partition_initial();
+        assert(plain(empty) =~= empty);
+        assert(live_word(127,empty,initial));
+    }
+    let (source,Tracked(mut free))=PAtomicU8::new(127);
+    let granted=reserve_attempt(&source,Tracked(&mut free),127,Ghost(empty),Ghost(initial));
+    let id=granted.unwrap().unwrap();
+    let ghost reserved = initial.insert(id,Phase::Reserved);
+    let mut slot = None;
+    stage_slot(&mut slot, (name,value));
+    proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
+    let ghost staged = reserved.insert(id,Phase::Initialized);
+    let (word, accepted)=publish_index(empty,id,false,Ghost(free.value()),Ghost(staged));
+    assert(accepted);
+    let ghost published=staged.insert(id,Phase::Published);
+    let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&word));
+    proof {
+        assert(len(word)==1);
+        assert(!blocked(word));
+    }
+
+    let (target,Tracked(mut available))=PAtomicU8::new(destination);
+    let (index,remaining)=reserve_mask(destination).unwrap();
+    proof {selection(destination);}
+    let grant=target.compare_exchange(Tracked(&mut available),destination,remaining);
+    assert(grant.is_ok());
+    let result=claim_attempt(&queue,Tracked(&mut tickets),word,true,Ghost(word),Ghost(free.value()),Ghost(published));
+    let taken=result.unwrap().unwrap();
+    assert(taken==id);
+    let ghost claimed=published.insert(id,Phase::Claimed);
+    let ghost after=choose |after:[u8;8]| #[trigger] encoded(after)==tickets.value()
+        && live_word(free.value(),after,claimed) && len(after)+1==len(word);
+    let (identity,payload)=take_slot(&mut slot);
+    proof {pointer_cut(free.value(),plain(after),claimed,taken,Phase::Returned);}
+    let ghost returned=claimed.insert(taken,Phase::Returned);
+    release_slot(&source,Tracked(&mut free),taken,Ghost(after),Ghost(returned));
+    proof {
+        let ghost restored=returned.insert(taken,Phase::Free);
+        assert forall |i:u8| i < 7 implies #[trigger] free_bit(free.value(),i) by {
+            assert(restored[i]==Phase::Free);
+        }
+        let ghost b=free.value();
+        assert(free_bit(b,0) && free_bit(b,1) && free_bit(b,2) && free_bit(b,3));
+        assert(free_bit(b,4) && free_bit(b,5) && free_bit(b,6));
+        assert(b==127u8) by(bit_vector)
+            requires b < 128u8, b & (1u8 << 0u8) != 0u8, b & (1u8 << 1u8) != 0u8, b & (1u8 << 2u8) != 0u8,
+                     b & (1u8 << 3u8) != 0u8, b & (1u8 << 4u8) != 0u8, b & (1u8 << 5u8) != 0u8, b & (1u8 << 6u8) != 0u8;
+    }
+    let (retired,observed,discarded)=worker::settle_after_pending(identity,polls,payload,cancelled,abandoned);
+    assert(retired==name);
+    let previous=target.fetch_or(Tracked(&mut available),released(index));
+    assert(previous==remaining);
+    (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
+}
+}
