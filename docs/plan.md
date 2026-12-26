@@ -137,6 +137,13 @@ target the encoder and iRC11 proofs of the actual rescan and return
 operations. Preserve these when integrating the corresponding Group L
 proofs. The Linux parked-worker experiment stays in the test harness.
 
+**Landing now, please do not edit these files until this note is gone:**
+crates/ritsu/src/future.rs, future/, stream.rs, supervisor.rs, time/,
+channel.rs, channel/, sync/, oneshot.rs, blocking.rs, fs.rs, mailbox.rs and
+crates/ritsu-tls, crates/ritsu-ws. Large finished branches touch them, and
+parallel fixes to the same lines have to be merged by hand. Record findings
+for them in [follow-ups](follow-ups.md) instead.
+
 | Group L scope | Paths |
 | --- | --- |
 | Production worker-driven readiness, opt-in through RuntimeBuilder, building on the cloud group's parked-worker experiment | crates/ritsu/src/io/linux.rs, kqueue.rs, readiness.rs, executor.rs, ticket_executor.rs, runtime worker loops |
