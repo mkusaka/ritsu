@@ -1,0 +1,110 @@
+"""Match the ring prefix proof to the production status-lock boundaries."""
+from pathlib import Path
+import runpy
+
+ROOT = Path(__file__).resolve().parents[1]
+helpers = runpy.run_path(str(ROOT / "scripts/future-cuts.py"))
+body, compact = helpers["body"], helpers["compact"]
+
+
+def exact(text, signature, statements):
+    if body(text, signature) != compact(statements):
+        raise ValueError(f"review ring prefix projection in {signature}")
+
+
+def check(driver, budget):
+    exact(driver, "fn report(", """
+        self.observe(status, None);
+    """)
+    exact(driver, "fn observe(", """
+        {
+            let mut slot = self.0.status.lock().unwrap();
+            let entry = slot.details.get_or_insert(RecoveryDetails {
+                status,
+                initially_live: status.unresolved,
+                quarantined: if status.deferred {
+                    status.unresolved
+                } else {
+                    0
+                },
+                owner: None,
+                scans: 0,
+                backup_queued: false,
+            });
+            if status.deferred && !entry.status.deferred {
+                entry.quarantined = status.unresolved;
+            }
+            (entry.scans, entry.backup_queued) = next_scan(entry.scans, entry.backup_queued, scan);
+            entry.status = status;
+            slot.settle();
+        }
+        if status.unresolved == 0 {
+            if let Some(event) = self.0.retired.get() {
+                event.notify_guarded();
+            }
+        }
+    """)
+    exact(body(driver, "impl Drop for ExitGuard"), "fn drop(", """
+        let waiters = {
+            let mut state = self
+                .recovery
+                .0
+                .exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !thread::panicking() {
+                let mut progress = self
+                    .recovery
+                    .0
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                progress.exited = true;
+                progress.settle();
+            }
+            let OwnerState { result, waiters } = &mut *state;
+            exit_signal(result, waiters, self.result)
+        };
+        if let Some(event) = waiters {
+            event.notify_guarded();
+        }
+    """)
+    exact(budget, "fn settle(", """
+        let pending = self.details.map(|d| d.status.unresolved);
+        let _ = settle_charge(&mut self.charge, self.exited, pending, |charge| {
+            charge.refund()
+        });
+    """)
+    exact(budget, "fn refund(", """
+        refund_slots(&mut self.budget.0.lock().unwrap(), self.slots);
+    """)
+
+
+def verify():
+    src = ROOT / "crates/ritsu/src"
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs")]
+    check(*files)
+    for index, old, new in [
+        (0, "entry.status=status;slot.settle();", "slot.settle();entry.status=status;"),
+        (0, "if!thread::panicking(){letmutprogress=", "iftrue{letmutprogress="),
+        (0, "progress.exited=true;progress.settle();", "progress.settle();progress.exited=true;"),
+        (1, "self.details.map(|d|d.status.unresolved)", "None"),
+        (1, "charge.refund()", "drop(charge)"),
+        (1, "self.slots);", "0);"),
+    ]:
+        changed = files.copy()
+        if old not in changed[index]:
+            raise ValueError(f"missing control site: {old}")
+        changed[index] = changed[index].replace(old, new)
+        try:
+            check(*changed)
+        except ValueError as error:
+            if not str(error).startswith("review ring prefix"):
+                raise
+        else:
+            raise ValueError(f"accepted ring mutation: {old}")
+    print("Checked ring settlement order and rejected six source mutations.")
+
+
+if __name__ == "__main__":
+    verify()

@@ -938,3 +938,11 @@ are premises about the owner and monitor. It does not prove that the
 mutex order has these properties or that the kernel will make progress.
 The [paired native run](soak.md#paired-recovery-with-interrupted-backup-submission)
 exercises both recovery modes. CI replays the archived summary records.
+
+The [source check](../scripts/ring-prefix-cuts.py) compares the real
+status mutex scopes, publication and settlement order, unwind exclusion,
+pending-count field and refund callback. It rejects six mutations.
+[The budget test](../crates/ritsu/src/uring/budget.rs) places owner
+exit at seven positions among repeated live and terminal observations.
+It reuses the credit and delivers a late terminal report while a second
+reservation is still held. These checks do not establish report fidelity.
