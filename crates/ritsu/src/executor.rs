@@ -54,6 +54,8 @@ struct Queue {
     ready: Mutex<Ready>,
     available: Condvar,
     announced: AtomicBool,
+    #[cfg(all(test, target_os = "linux"))]
+    interrupt: Option<Waker>,
 }
 
 impl Queue {
@@ -70,12 +72,26 @@ impl Queue {
         if probing {
             self.announced.store(true, Ordering::Relaxed);
         }
+        #[cfg(all(test, target_os = "linux"))]
+        if self.interrupt.is_some() {
+            return true;
+        }
         parked
+    }
+
+    fn notify(&self) {
+        // Signal and queue locks must both be released before waking.
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(root) = &self.interrupt {
+            root.wake_by_ref();
+            return;
+        }
+        self.available.notify_one();
     }
 
     fn publish(&self, update: impl FnOnce(&mut Ready)) {
         if self.update(update) {
-            self.available.notify_one();
+            self.notify();
         }
     }
 
@@ -144,7 +160,7 @@ impl Signal {
     fn apply(self: &Arc<Self>, event: Event) -> Effect {
         let (effect, notify) = self.transition(event);
         if let Some(owner) = notify {
-            owner.available.notify_one();
+            owner.notify();
         }
         effect
     }
@@ -172,7 +188,7 @@ impl Wake for Signal {
         // Release this owned waker before notifying a sleeping owner.
         let notify = after_release(self, notify);
         if let Some(owner) = notify {
-            owner.available.notify_one();
+            owner.notify();
         }
     }
     fn wake_by_ref(self: &Arc<Self>) {
@@ -406,6 +422,18 @@ impl LocalExecutor {
     /// Create an empty executor on the current thread.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // The private Linux fixture only drives this queue via tick().
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn interruptible(root: Waker) -> Self {
+        Self {
+            queue: Arc::new(Queue {
+                interrupt: Some(root),
+                ..Queue::default()
+            }),
+            ..Self::default()
+        }
     }
 
     /// Queue a future without polling it. Each task has a unique signal even when storage is reused.

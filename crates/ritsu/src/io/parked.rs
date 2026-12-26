@@ -1,5 +1,4 @@
-//! Controlled loopback comparison. Only a socket or the task's own
-//! cooperative yield can wake a parked endpoint in this fixture.
+//! Private drivers and controlled loopback comparisons for Linux.
 use super::*;
 use crate::{io::Stream, LocalExecutor};
 use std::{cell::Cell, rc::Rc, thread, time::Instant};
@@ -10,6 +9,7 @@ enum Mode {
     Dedicated,
     Parked,
     Interruptible,
+    Local,
 }
 
 async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
@@ -36,14 +36,20 @@ async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
 fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
     fd.set_nonblocking(true).unwrap();
     fd.set_nodelay(true).unwrap();
-    // This arm skips task dispatch. It is not an eventfd-only delta.
-    if let Mode::Interruptible = mode {
+    if matches!(mode, Mode::Interruptible | Mode::Local) {
         let prepared = prepare(interrupt_fd);
         // Never label a fallback sample as the private driver.
         assert!(prepared.is_ok());
         return run_endpoint(prepared, |driver| {
             let socket = Stream(Async::register(fd, driver).unwrap());
-            exchange(socket, client, count)
+            async move {
+                let work = exchange(socket, client, count);
+                if matches!(mode, Mode::Local) {
+                    local_tasks(|ex| ex.spawn_local(work)).await.unwrap()
+                } else {
+                    work.await
+                }
+            }
         })
         .unwrap();
     }
@@ -62,7 +68,7 @@ fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
         times
     });
     match mode {
-        Mode::Interruptible => unreachable!(),
+        Mode::Interruptible | Mode::Local => unreachable!(),
         Mode::Shared => ex.run_until(job).unwrap(),
         Mode::Dedicated => {
             use rustix::event::{eventfd, EventfdFlags};
@@ -113,8 +119,9 @@ fn worker_epoll_placement() {
         Mode::Dedicated,
         Mode::Parked,
         Mode::Interruptible,
+        Mode::Local,
     ];
-    for round in 0..if measure { 12 } else { 1 } {
+    for round in 0..if measure { 10 } else { 1 } {
         for mode in variants {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -369,4 +376,77 @@ fn interrupt_setup_failure_uses_shared_driver_before_poll() {
         .unwrap();
         peer.join().unwrap();
     }
+}
+
+// The executor belongs to this root and cannot outlive its private driver.
+// One FIFO turn per poll keeps the outer event-service bound effective.
+async fn local_tasks<F: Future>(start: impl FnOnce(&LocalExecutor) -> F) -> F::Output {
+    let executor =
+        std::future::poll_fn(|cx| Poll::Ready(LocalExecutor::interruptible(cx.waker().clone())))
+            .await;
+    let mut root = std::pin::pin!(start(&executor));
+    std::future::poll_fn(|cx| {
+        if executor.tick() {
+            // A turn may leave an older peer already in the queue.
+            cx.waker().wake_by_ref();
+        }
+        root.as_mut().poll(cx)
+    })
+    .await
+}
+
+#[test]
+fn local_fifo_services_busy_timer_external_and_socket_peers() {
+    use std::io::{Read, Write};
+    let driver = Reactor::create().unwrap();
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let input = Async::register(reader, driver.clone()).unwrap();
+    let (send, recv) = std::sync::mpsc::channel::<Waker>();
+    let remote = thread::spawn(move || {
+        let wake = recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        writer.write_all(b"ok").unwrap();
+        wake.wake_by_ref();
+        wake
+    });
+    drive(
+        &driver,
+        local_tasks(move |ex| {
+            let socket = ex.spawn_local(async move {
+                let mut buf = [0; 2];
+                for item in &mut buf {
+                    let n = input
+                        .read_with(|mut s| s.read(std::slice::from_mut(item)))
+                        .await
+                        .unwrap();
+                    assert_eq!(n, 1);
+                }
+                buf
+            });
+            let external = ex.spawn_local(async move {
+                let mut tx = Some(send);
+                std::future::poll_fn(|cx| match tx.take() {
+                    Some(tx) => {
+                        tx.send(cx.waker().clone()).unwrap();
+                        Poll::Pending
+                    }
+                    None => Poll::Ready(42),
+                })
+                .await
+            });
+            let timer = ex.spawn_local(async { crate::io::sleep(Duration::from_millis(5)).await });
+            let busy = ex.spawn_local(async {
+                for _ in 0..128 {
+                    crate::coop::yield_now().await;
+                }
+            });
+            async move {
+                assert_eq!(socket.await.unwrap(), *b"ok");
+                assert_eq!(external.await.unwrap(), 42);
+                busy.await.unwrap();
+                timer.await.unwrap();
+            }
+        }),
+    );
+    remote.join().unwrap().wake();
 }

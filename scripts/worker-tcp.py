@@ -59,8 +59,8 @@ def report(output):
 
 def parked(rows):
     samples = [line.split(",") for line in rows.splitlines() if line.startswith("epoll_sample,")]
-    labels = ["Shared", "Dedicated", "Parked", "Interruptible"]
-    if len(samples) != 12 * len(labels):
+    labels = ["Shared", "Dedicated", "Parked", "Interruptible", "Local"]
+    if len(samples) != 10 * len(labels):
         raise ValueError("incomplete epoll sample")
     for i, (_, label, number, count, median, tail, high) in enumerate(samples):
         if int(number) != i // len(labels) or label != labels[(i + i // len(labels)) % len(labels)] or int(count) != 4096:

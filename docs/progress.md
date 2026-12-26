@@ -1759,3 +1759,18 @@ cross-platform checks are separate gates.
   49 memory and 164 runtime Loom tests, Clippy and rustdoc. Coverage
   checks 178 shared bodies and 378 proof roots. Both interrupt macros
   remain listed as having no production consumer.
+
+### Local FIFO placement and admission accounting
+
+- Added the local FIFO to the interruptible worker experiment. A separate
+  mixed workload drives four concurrent tasks. The sampler accepted all
+  fifty rows in ten balanced rotations locally. Production queue waiting
+  still uses the condition variable.
+- The admission increment shares a body with the worker credit proof
+  (61 iRC11 results). Destination selection and insertion remain outside
+  that body. The [child process check](process-proof.md) projects wait,
+  kill and orphan retention, with seven results and three controls.
+  The coverage script records the process template as lacking a direct
+  source include. Its source projection is checked by the E2E script.
+- Passed 660 stable, 561 Ohm, 49 memory and 164 runtime Loom tests,
+  Clippy and rustdoc. Coverage checks 178 shared bodies and 379 roots.

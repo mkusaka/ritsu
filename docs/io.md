@@ -716,8 +716,8 @@ platform check. The proof does not cover failures of the deletion syscall.
 
 ### Parked endpoint experiment
 
-Run `python3 scripts/worker-tcp.py --parked` on Linux for twelve rotating
-rounds, each with 256 warmups and 4,096 measured trips. All four modes
+Run `python3 scripts/worker-tcp.py --parked` on Linux for ten rotating
+rounds, each with 256 warmups and 4,096 measured trips. All five modes
 use the same nonblocking stream, readiness subscription and payload.
 
 Shared uses the process reactor, Dedicated a private reactor thread per
@@ -776,3 +776,11 @@ The driver choice precedes registration and construction of the future.
 On setup failure the shared reactor services a pending read. The benchmark
 rejects fallback samples. Recovery after a successful first poll,
 resources escaping their worker and fallback during a long poll are open.
+
+Local uses the same eventfd as Interruptible but spawns the endpoint on
+the real local FIFO. The test-only queue signals the outer root after
+dropping queue and signal locks. One tick runs per outer poll, so a
+permanently runnable peer cannot bypass the socket check. A test drives
+a timer, a busy task, an external wake and a socket reader concurrently.
+The measurements time a single exchange task per endpoint. They do not
+measure the mixed workload. The driver and queue are scoped to one run.
