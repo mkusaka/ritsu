@@ -187,3 +187,41 @@ fn sealed_drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,Tracked(l):Trac
     results
 }
 }
+
+verus! {
+// Project both physical close updates into the ledger before owner
+// service. A caller finding the FIFO closed must still seal the mask.
+fn close_and_drain<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)
+    ->(out:(bool,Vec<T>))
+    requires ready(q,old(r)),
+    ensures sealed_empty(q,final(r)),debt(final(r).slots)==0,
+        out.0==!closed(old(r).bytes),out.1.len()==len(old(r).bytes),
+        forall|i:int| 0<=i<out.1.len() ==> #[trigger] out.1@[i]==original(old(r),i),
+{
+    let tracked mut ledger=share(q,r);
+    proof {projection_mask(r.bits.value(),0);}
+    let first=close_both(&q.fifo,&q.mask,Tracked(&mut r.word),Tracked(&mut r.bits),
+        Ghost(old(r).bytes),Ghost(old(r).slots));
+    proof {
+        r.bytes=choose|after:[u8;8]| #[trigger] encoded(after)==r.word.value() && closed(after)
+            && live_word(low(r.bits.value()),after,old(r).slots) && ids(old(r).bytes)==ids(after);
+        projection(old(r).bytes);
+        projection(r.bytes);
+        assert forall|k:u8| k<7 implies #[trigger] bound(q,r,k) by {
+            assert(correct_cell(q,old(r),k));
+        }
+        assert forall|k:u8| k<7 implies #[trigger] correct_cell(q,r,k) by {
+            assert(correct_cell(q,old(r),k));
+        }
+        assert(sealed_pool(q,r,&ledger));
+        assert(destructible(q,r));
+    }
+    let ghost order=ids(r.bytes);
+    let ghost payloads=r.owned;
+    let values=sealed_drain(q,Tracked(&mut *r),Tracked(&mut ledger));
+    assert forall|i:int| 0<=i<values.len() implies #[trigger] values@[i]==original(old(r),i) by {
+        assert(values@[i]==payloads[order[i]].body.value());
+    }
+    (first,values)
+}
+}

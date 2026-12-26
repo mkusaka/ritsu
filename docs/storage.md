@@ -3078,3 +3078,14 @@ cover delivery in original FIFO order, no remaining receipt in the pool,
 no shutdown debt and an intact admission seal. A suspended claimant
 still needs the separate progress argument. This client does not
 execute user destructors.
+
+### B244. From a quiescent queue to sealed FIFO delivery
+
+The production close macro already has an SC projection for the two
+physical words. Its postcondition preserves the ID sequence, so the
+owner can use it before the sealed drain with no supplied close witness.
+The combined client takes an arbitrary quiescent pool, including one
+whose FIFO was already closed by a suspended closer. It must report
+which caller closed the FIFO and recover the original values in order.
+The caller holds the pool permissions throughout. Interleavings while
+other workers hold leases remain subject to the separate service proof.
