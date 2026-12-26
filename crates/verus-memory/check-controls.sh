@@ -578,15 +578,15 @@ fi
 # A successful producer must move the slot from Reserved to Initialized.
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
-    client=terminal
-    for child in destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
+    client=roundtrip
+    for child in cycle echo retire progress refuse terminal destroy offer stage dispatch close observe consume release claim publish payload reserve words transfer board finish api exec phase history; do
         if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
             echo "Missing inline proof include from $client to $child" >&2
             exit 1
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/inline_terminal.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_roundtrip.rs
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1863,4 +1863,64 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a reused slot needs its actual removal view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/let ghost closed=\*s;/a\    proof {*vs=ViewSeen::new();}' "$tmp/irc11/inline_refuse.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_refuse.rs" --verify-root --verify-function refuse >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(t==closed.mask.last)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the closer must retain the seal view across a new admission.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,forall|i:nat| #\[trigger\] serves_private(s,i),/,/' "$tmp/irc11/inline_progress.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_progress.rs" --verify-root --verify-function recover >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(serves_private(s,end))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an outstanding private slot requires service before disposal.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/fixed(s,i),last==s(i),/fixed(s,i),/' "$tmp/irc11/inline_retire.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_retire.rs" --verify-root --verify-function retire >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(owned(&last))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: teardown must consume the actual rights of the stabilized state.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/final(s).fifo.p.get_timestamp(final(vs)@)/d' "$tmp/irc11/inline_offer.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_echo.rs" --verify-root --verify-function echo >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(time==posted.fifo.last)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: publication must carry its FIFO frontier into the next owner observation.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/x==value && cost(final(s))==0/x==value/' "$tmp/irc11/inline_cycle.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_roundtrip.rs" --verify-root --verify-function queue_roundtrip >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'cleared(&q,&s)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: extracting the value is insufficient without proof of slot recycling.'
 fi

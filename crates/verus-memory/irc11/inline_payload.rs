@@ -20,7 +20,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
     requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,source_phase(next.is_some())),
         old(vs)@.contains(old(s).table.seats[id].view),
         next.is_none() ==> old(vs)@.contains(floor(old(s),id)),
-    ensures coherent(q,final(s)),final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
+    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,
         final(s).bits==old(s).bits,final(s).bytes==old(s).bytes,final(vs)@.contains(old(vs)@),
         unchanged(&old(s).table,&final(s).table,id),
         match out {
@@ -55,7 +55,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
 
 proof fn abort_private<T>(q:&Inline<T>,id:u8,tracked s:&mut State<T>,tracked t:&mut Lease)
     requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,Phase::Initialized),
-    ensures coherent(q,final(s)),held(&final(s).table.ledger,final(t),id,Phase::Claimed),
+    ensures coherent(q,final(s)),progress(old(s),final(s)),held(&final(s).table.ledger,final(t),id,Phase::Claimed),
         floor(final(s),id)==old(s).table.seats[id].view,
         final(s).table.seats==old(s).table.seats,!ticket(id)(spec_u64_from_le_bytes(final(s).bytes@)),
         final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,

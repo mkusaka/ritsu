@@ -315,6 +315,15 @@ pub(super) closed spec fn idle(b:[u8;8],peer:bool)->bool {
     if peer {blocked(b)} else {len(b)==0}
 }
 
+pub(super) proof fn owner_ready(b:[u8;8],id:u8)
+    requires snapshot(b),ticket(id)(spec_u64_from_le_bytes(b@)),
+    ensures !idle(b,false),
+{
+    length_field(b);
+    let k=choose|k:u64| #[trigger] lane_matches(encoded(b),k,id);
+    assert(k<len(b));
+}
+
 pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u64))
     requires snapshot(b),
     ensures (out.0[7]>=8)==(b[7]>=8),out.2==spec_u64_from_le_bytes(out.0@),

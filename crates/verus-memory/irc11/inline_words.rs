@@ -21,6 +21,16 @@ tracked struct State<T> {
     ghost claims:Map<u8,ThreadView>,
     ghost bytes:[u8;8],
 }
+// A repeated close may append a redundant mask RMW while leaving
+// every seat and permission unchanged. Only charge real table changes.
+spec fn fully_sealed<T>(s:&State<T>)->bool { s.bits>=128 && s.bytes[7]>=8 }
+spec fn cost<T>(s:&State<T>)->nat { debt(s.table.ledger.auth@) }
+spec fn stationary<T>(a:&State<T>,b:&State<T>)->bool {
+    a.table==b.table && a.bytes==b.bytes && a.bits==b.bits && a.fifo==b.fifo
+}
+spec fn progress<T>(a:&State<T>,b:&State<T>)->bool {
+    fully_sealed(a) ==> fully_sealed(b) && (stationary(a,b) || cost(b)<cost(a))
+}
 spec fn shared<T>(t:&Table<T>,v:ThreadView,p:Phase)->bool {
     forall|i:u8|i<7 && #[trigger] t.ledger.auth@[i]==p ==> v.contains(t.seats[i].view)
 }

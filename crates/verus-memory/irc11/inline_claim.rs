@@ -6,10 +6,12 @@ fn claim_slot<T>(q:&Inline<T>,before:[u8;8],peer:bool,oldest:bool,
     Tracked(s):Tracked<&mut State<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
     ->(out:Result<Option<(u8,Tracked<Lease>)>,u64>)
     requires coherent(q,old(s)),packed::snapshot(before),
-    ensures coherent(q,final(s)),final(s).table.seats==old(s).table.seats,
+    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).table.seats==old(s).table.seats,
         final(s).mask==old(s).mask,final(s).bits==old(s).bits,
         match out {
             Ok(Some((id,t)))=> {
+                &&& cost(final(s))+1==cost(old(s))
+                &&& (before[7]>=8)==(final(s).bytes[7]>=8)
                 &&& old(s).bytes==before && packed::removal(before,final(s).bytes,id)
                 &&& final(s).bytes[7]+1==before[7] && (peer ==> packed::movable(before,oldest,id))
                 &&& old(s).table.ledger.auth@[id]==Phase::Published

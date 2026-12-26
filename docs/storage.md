@@ -2145,3 +2145,52 @@ carry this view forward. An initialized producer cannot observe an
 open full queue, even if a previous generation filled all seven
 positions. This resolves the conservative full branch in B162.
 Losing the removal view breaks verification.
+
+### B166. Admission immediately after close
+
+[The close and admission client](../crates/verus-memory/irc11/inline_refuse.rs)
+carries the closer's actual thread view into the next Relaxed mask
+load. With no intervening action it must read the sealed frontier.
+The caller recovers the exact input, with no new slot claim. Erasing
+the handoff view fails.
+
+### B167. Conditional recovery after closing both inline words
+
+[Shutdown progress](../crates/verus-memory/irc11/inline_progress.rs)
+uses the same tracked state as the iRC11 operations. Every productive
+change to the closed slot table removes at least one unit of work.
+Successful dispatch and rejected offers that return the input remove
+three. Repeated closes can still advance the mask history. The table
+eventually stops changing even without fairness. If every outstanding
+private lease eventually advances, all seven rights return to the queue.
+Published tickets can remain for destruction. The proof does not
+guarantee service to a stalled private owner.
+
+### B168. Exclusive teardown of a stable suffix
+
+[The retirement client](../crates/verus-memory/irc11/inline_retire.rs)
+proves eventual stability of the exact FIFO history, free bits, payload
+permissions and phase ledger. It consumes the matching tracked state
+at such a cut, deriving all required central rights from private-owner
+service and preserving the pairing between occupied lanes and returned
+destructor inputs. This requires exclusive ownership of the queue.
+A quiet interval alone cannot certify that the suffix has stabilized.
+
+### B169. Publication followed by owner dispatch
+
+[Owner readback](../crates/verus-memory/irc11/inline_echo.rs)
+executes the offer and dispatch clients back to back on one thread.
+The successful producer CAS advances the view to the FIFO frontier.
+The owner cannot report idle and a successful take returns the exact
+input if there were no older tickets. Lost comparisons and retained
+leases remain explicit outcomes under the weak CAS contract.
+
+### B170. Fresh queue through exclusive teardown
+
+[The complete single-item client](../crates/verus-memory/irc11/inline_roundtrip.rs)
+creates the two words and seven typed slots, stages an arbitrary
+value, publishes a local or movable ticket, dispatches it and consumes
+the storage. A successful run returns the same generic value, with all
+seven destructor inputs empty. Verus checks that the successful path
+pays the full recycling cost. Interrupted paths preserve the queue and
+the corresponding result, including conservative CAS failure branches.

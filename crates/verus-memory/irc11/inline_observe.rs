@@ -33,7 +33,9 @@ fn observe<T>(q:&Inline<T>,Tracked(s):Tracked<&State<T>>,Tracked(vs):Tracked<&mu
 fn observe_mask<T>(q:&Inline<T>,Tracked(s):Tracked<&State<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
     ->(out:(u8,Ghost<nat>))
     requires coherent(q,s),
-    ensures out.0>=128 ==> s.bits>=128,final(vs)@.contains(old(vs)@),
+    ensures s.mask.p.get_timestamp(old(vs)@).is_some() ==>
+            s.mask.p.get_timestamp(old(vs)@).unwrap()<=out.1@,
+        out.0>=128 ==> s.bits>=128,final(vs)@.contains(old(vs)@),
         s.mask.base<=out.1@<=s.mask.last,s.mask.p.hist().get(out.1@).unwrap().0==out.0,
 {
     let (bits,_,Ghost(ld))=q.mask.load(READ,Tracked(&mut *vs),Tracked(&s.mask.p));

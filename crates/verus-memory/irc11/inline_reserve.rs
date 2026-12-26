@@ -34,11 +34,12 @@ proof fn retain_views<T>(a:&Table<T>,b:&Table<T>,id:u8,p:Phase,v:ThreadView,w:Th
 fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
     Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<(u8,Tracked<Lease>),u8>)
     requires coherent(q,old(s)),0<bits<128,
-    ensures coherent(q,final(s)),final(s).table.seats==old(s).table.seats,
+    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).table.seats==old(s).table.seats,
         final(s).fifo==old(s).fifo,final(s).bytes==old(s).bytes,
         match out {
             Ok((id,l))=> {
                 &&& old(s).bits==bits && final(s).bits==packed::choice(bits).1
+                &&& cost(final(s))==cost(old(s))+4
                 &&& held(&final(s).table.ledger,&l@,id,Phase::Reserved)
                 &&& final(vs)@.contains(final(s).table.seats[id].view)
                 &&& unchanged(&old(s).table,&final(s).table,id)

@@ -47,11 +47,14 @@ fn publish_slot<T>(q:&Inline<T>,before:[u8;8],id:u8,local:bool,Tracked(s):Tracke
     requires coherent(q,old(s)),packed::writable(before),before[7]<8,
         held(&old(s).table.ledger,&t,id,Phase::Initialized),
         old(vs)@.contains(old(s).table.seats[id].view),
-    ensures coherent(q,final(s)),final(s).table.seats==old(s).table.seats,
+    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).table.seats==old(s).table.seats,
         final(s).mask==old(s).mask,final(s).bits==old(s).bits,
         match out {
             Ok(after)=>old(s).bytes==before && final(s).bytes==after
                 && ticket(id)(spec_u64_from_le_bytes(after@)) && final(s).table.ledger.auth@[id]==Phase::Published
+                && cost(final(s))==cost(old(s))
+                && final(s).fifo.p.get_timestamp(final(vs)@).is_some()
+                && final(s).fifo.p.get_timestamp(final(vs)@).unwrap()>=final(s).fifo.last
                 && unchanged(&old(s).table,&final(s).table,id),
             Err((actual,r))=>actual!=spec_u64_from_le_bytes(before@) && r@==t && *final(s)==*old(s) && final(vs)@.contains(old(vs)@),
         },

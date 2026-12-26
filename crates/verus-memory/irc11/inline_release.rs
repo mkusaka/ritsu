@@ -6,7 +6,7 @@ fn free_slot<T>(q:&Inline<T>,id:u8,Tracked(s):Tracked<&mut State<T>>,
     Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>)
     requires coherent(q,old(s)),held(&old(s).table.ledger,&t,id,Phase::Returned),
         old(vs)@.contains(old(s).table.seats[id].view),
-    ensures coherent(q,final(s)),final(s).table.seats==old(s).table.seats,
+    ensures coherent(q,final(s)),progress(old(s),final(s)),final(s).table.seats==old(s).table.seats,
         final(s).fifo==old(s).fifo,final(s).bytes==old(s).bytes,
         final(s).bits==old(s).bits|(1u8<<id),final(s).mask.last==old(s).mask.last+1,
         (final(s).bits>=128)==(old(s).bits>=128),
