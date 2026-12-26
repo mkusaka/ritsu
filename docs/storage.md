@@ -318,3 +318,21 @@ use the same warmup and alternating order as the single-thread comparison.
 Scheduler placement and the fraction stolen varied significantly. This
 measures active contention with retries and thread joins. It gives no
 bound on individual starvation or end-to-end task latency.
+
+### Atomic slot lifecycle
+
+`IndexQueue::reserve_mask` selects the lowest free ID and its successor
+mask. `release_mask` supplies the bit for a release after clearing that
+ID's payload. BoxQueue consumes both helpers. The reservation CAS grants
+ownership only on success. Tests cover all 256 input masks.
+
+[The SC lifecycle witness](../crates/verus-memory/proofs/index_lifetime.rs)
+combines typed allocation, initialization, mask reservation, pointer swap,
+publication, owner or thief claim, release and typed deallocation. A second
+path closes the queue between storage and publication and returns the
+original allocation to its producer. The proof checks that both paths leave
+an empty queue and restore all seven mask bits. Removing the release fails
+the capacity assertion. This witness starts from an empty queue, uses one
+nonzero-sized value and permits a single intervening close. It uses vstd
+raw allocation and atomics. General concurrent histories, allocator parity
+with Box, and a weak-memory composition remain open.

@@ -49,6 +49,7 @@ fn publish_index(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(slots):Gh
     requires live_word(bits,b,slots), id<7, slots[id] == Phase::Initialized,
     ensures out.1 == !closed(b),
         out.1 ==> len(out.0)==len(b)+1,
+        out.1 ==> !closed(out.0) && (local || !blocked(out.0)),
         out.1 ==> live_word(bits,out.0,slots.insert(id,Phase::Published)),
         !out.1 ==> out.0 == b && live_word(bits,b,slots.insert(id,Phase::Returned)),
 {
@@ -70,6 +71,10 @@ fn publish_index(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(slots):Gh
             assert(contents(result.0) == contents(b).push(if local {(id+128) as u8} else {id}));
             assert(contents(result.0).len() == len(result.0));
             assert(len(result.0)==len(b)+1);
+            if !local {
+                assert(contents(result.0)[len(b)]==id);
+                assert(result.0[len(b)]==id);
+            }
             assert forall|j:int| 0<=j<ids(result.0).len() implies
                #[trigger] ids(result.0)[j] == ids(b).push(id)[j] by {
                 if j==len(b) {

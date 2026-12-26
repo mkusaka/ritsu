@@ -97,6 +97,7 @@ fn publish_attempt(
             Ok(true) => seen==now && !closed(now)
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots.insert(id,Phase::Published))
+                    && !closed(after) && (local || !blocked(after))
                     && len(after)==len(now)+1,
         },
 {
