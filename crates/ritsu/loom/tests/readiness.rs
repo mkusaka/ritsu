@@ -51,3 +51,35 @@ fn subscription_and_recheck_cannot_lose_a_persistent_edge() {
 fn missing_recheck_can_strand_reader() {
     race(false)
 }
+
+#[test]
+fn failure_before_or_after_listener_install_is_observable() {
+    use loom::sync::atomic::{AtomicBool, Ordering};
+    loom::model(|| {
+        let terminal = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(Mutex::new(None));
+        let error = terminal.clone();
+        let detached = queue.clone();
+        let fail = thread::spawn(move || {
+            error.store(true, Ordering::Release);
+            detached.lock().unwrap().take()
+        });
+        let mut listener = None;
+        let check = || terminal.load(Ordering::Acquire).then_some(5u8);
+        let outcome = match retry_interest(&mut listener, check()) {
+            Err(e) => Err(e),
+            Ok(None) => {
+                *queue.lock().unwrap() = Some(42);
+                listener = Some(42);
+                retry_interest(&mut listener, check())
+            }
+            Ok(Some(_)) => unreachable!(),
+        };
+        let notified = fail.join().unwrap();
+        match outcome {
+            Ok(Some(ticket)) => assert_eq!(notified, Some(ticket)),
+            Err(e) => assert_eq!(e, 5),
+            Ok(None) => panic!("missing subscription"),
+        }
+    });
+}

@@ -5,7 +5,9 @@ mod linux;
 pub use async_io::Async;
 #[cfg(target_os = "linux")]
 pub use linux::Async;
+mod interval;
 mod time;
+pub use interval::{Interval, MissedTick};
 use std::{
     future::{poll_fn, Future},
     io::{self, Read, Write},

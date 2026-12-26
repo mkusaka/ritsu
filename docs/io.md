@@ -100,3 +100,40 @@ Medians of the per-round order statistics in microseconds follow.
 The native median was 7.3% higher in this run. Shared-host variance is
 substantial. Repeat on isolated hardware before making performance claims.
 This comparison does not benchmark timers, pooled buffers or kernel completion.
+
+## Terminal readiness failures
+
+A non-interrupted epoll wait error seals the table under the registration
+lock. The owner detaches the weak entries and wakes both directions outside
+the lock. Existing descriptors can still complete immediate operations.
+A would-block retry checks the stored error before subscribing or waiting,
+including the retry after subscription. A later failure detaches that
+listener, even before its first poll. A fresh registration can acquire a new
+reactor. A registration already racing shutdown can return the setup error.
+No descriptor or operation is migrated or replayed.
+
+The shared retry proof covers listener ownership at the failure cuts.
+The Loom test assumes release publication and serialized listener delivery.
+Unit tests inject a fatal error into a private reactor. Rustix, OnceLock,
+the table lock and actual OS error delivery remain trusted.
+
+## Periodic deadlines
+
+Use `io::Interval::new(period)?` for an immediate first tick, or
+`Interval::at(first, period)?` for an absolute first deadline. Zero periods
+are rejected. Each tick returns its scheduled instant. A pending tick
+can be cancelled without advancing the schedule. Overflow exhausts the
+interval until an explicit reset. Tick charges cooperative budget even
+when the deadline already passed.
+
+| Policy | Next deadline after a late tick |
+| --- | --- |
+| Burst (default) | Previous deadline plus one period |
+| Skip | First strictly future slot on the original schedule |
+| Delay | Observation time plus one period |
+
+Delay can pace a single sequential consumer. It does not accumulate
+unused permits. The virtual clock supplies `interval_at` in nonzero
+integer ticks. Both implementations execute the same verified policy
+arithmetic. Monotonic clock observations, timer registration, conversion
+from Duration and scheduler progress are outside the arithmetic proof.

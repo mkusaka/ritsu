@@ -18,7 +18,7 @@ use std::{
         unix::net::{SocketAddr as LocalAddr, UnixListener, UnixStream},
     },
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 include!("readiness_steps.rs");
@@ -39,18 +39,18 @@ struct Table {
 struct Reactor {
     epoll: OwnedFd,
     table: Mutex<Table>,
+    failure: OnceLock<Errno>,
 }
 impl Reactor {
     fn get() -> io::Result<Arc<Self>> {
         static REACTOR: Mutex<Option<Arc<Reactor>>> = Mutex::new(None);
         let mut shared = REACTOR.lock().unwrap();
         if let Some(reactor) = shared.as_ref() {
-            return Ok(reactor.clone());
+            if reactor.failure.get().is_none() {
+                return Ok(reactor.clone());
+            }
         }
-        let reactor = Arc::new(Self {
-            epoll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
-            table: Mutex::default(),
-        });
+        let reactor = Self::create()?;
         let worker = reactor.clone();
         std::thread::Builder::new()
             .name("ritsu-epoll".into())
@@ -58,13 +58,34 @@ impl Reactor {
         *shared = Some(reactor.clone());
         Ok(reactor)
     }
+    fn create() -> io::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            epoll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
+            table: Mutex::default(),
+            failure: OnceLock::new(),
+        }))
+    }
+    fn fail(&self, error: Errno) {
+        let live = {
+            let mut table = self.table.lock().unwrap();
+            // Commit terminal failure under the same lock as registration.
+            if self.failure.set(error).is_err() {
+                return;
+            }
+            std::mem::take(&mut table.live)
+        };
+        for interest in live.into_values().filter_map(|entry| entry.upgrade()) {
+            interest.readers.notify_guarded();
+            interest.writers.notify_guarded();
+        }
+    }
     fn run(&self) {
         let mut events = Vec::with_capacity(256);
         loop {
             match epoll::wait(&self.epoll, spare_capacity(&mut events), None) {
                 Ok(_) => (),
                 Err(Errno::INTR) => continue,
-                Err(e) => panic!("epoll_wait failed: {e}"),
+                Err(e) => return self.fail(e),
             }
             for event in events.drain(..) {
                 let id = event.data.u64();
@@ -111,10 +132,15 @@ impl<T: AsFd> Drop for Async<T> {
 impl<T: AsFd> Async<T> {
     pub fn new(fd: T) -> io::Result<Self> {
         ioctl_fionbio(&fd, true)?;
-        let reactor = Reactor::get()?;
+        Self::register(fd, Reactor::get()?)
+    }
+    fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
         let token = {
             let mut table = reactor.table.lock().unwrap();
+            if let Some(error) = reactor.failure.get() {
+                return Err((*error).into());
+            }
             let token =
                 next_token(table.high).ok_or_else(|| io::Error::other("epoll token exhaustion"))?;
             table.high = token;
@@ -146,10 +172,17 @@ impl<T: AsFd> Async<T> {
         let mut listener = None;
         loop {
             match op(&self.fd) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    crate::coop::checkpoint().await;
+                    continue;
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // Always recheck after subscription, even if the edge has already fired.
-                    if let Some(wait) = wait_if_registered(&mut listener) {
+                    // A failure before listen is caught by the recheck. A later
+                    // failure owns the notification, including before first poll.
+                    if let Some(wait) =
+                        retry_interest(&mut listener, self.reactor.failure.get().copied())?
+                    {
                         wait.await;
                     } else {
                         listener = Some(source.listen());
@@ -234,5 +267,68 @@ impl Async<UnixListener> {
     pub async fn accept(&self) -> io::Result<(Async<UnixStream>, LocalAddr)> {
         let (s, a) = self.read_with(UnixListener::accept).await?;
         Ok((Async::new(s)?, a))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Wake, Waker},
+    };
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn blocked(_: &UnixStream) -> io::Result<()> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    #[test]
+    fn fatal_wait_detaches_both_directions_and_seals_registration() {
+        let reactor = Reactor::create().unwrap();
+        let (a, b) = UnixStream::pair().unwrap();
+        let fd = Async::register(a, reactor.clone()).unwrap();
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut read = std::pin::pin!(fd.read_with(blocked));
+        let mut write = std::pin::pin!(fd.write_with(blocked));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert!(write.as_mut().poll(&mut cx).is_pending());
+        reactor.fail(Errno::IO);
+        reactor.fail(Errno::INVAL);
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+        assert!(reactor.table.lock().unwrap().live.is_empty());
+        for result in [read.as_mut().poll(&mut cx), write.as_mut().poll(&mut cx)] {
+            assert!(
+                matches!(result, Poll::Ready(Err(e)) if e.raw_os_error()==Some(Errno::IO.raw_os_error()))
+            );
+        }
+        assert!(Async::register(b, reactor).is_err());
+    }
+
+    #[test]
+    fn failure_during_retry_cannot_strand_a_new_listener() {
+        let reactor = Reactor::create().unwrap();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let fd = Async::register(a, reactor.clone()).unwrap();
+        let mut calls = 0;
+        let mut op = std::pin::pin!(fd.read_with(|s| {
+            calls += 1;
+            if calls == 2 {
+                reactor.fail(Errno::IO);
+            }
+            blocked(s)
+        }));
+        assert!(matches!(
+            op.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(_))
+        ));
     }
 }

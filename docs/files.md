@@ -134,3 +134,20 @@ These are shared-host observations. Worker dispatch dominates this
 workload. The numbers do not measure physical disk bandwidth or ring
 performance. The file system wrapper also accepts checked-out buffers
 for positional transfers and preserves the sequential cursor.
+
+### Native run at 22fbe1d2
+
+[Strict CI](https://github.com/mkusaka/ritsu/actions/runs/51968400879/job/160677482587)
+measured the six cases together. Median per-round latency in microseconds
+from [42 samples](../perf/files-native.csv) follows.
+
+| Engine | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Ritsu native | 20.53 | 29.22 | 33.62 |
+| Ritsu native with loan | 21.27 | 25.08 | 31.86 |
+| Ritsu blocking | 20.59 | 24.45 | 31.67 |
+| Ritsu blocking with loan | 20.87 | 33.28 | 36.17 |
+| Tokio | 21.09 | 33.94 | 37.86 |
+| smol | 19.51 | 24.18 | 31.55 |
+
+No clear advantage for a ring at depth one. Measure batching separately.

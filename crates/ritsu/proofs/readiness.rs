@@ -6,6 +6,7 @@ include!("../src/io/buffer_pool_steps.rs");
 macro_rules! check {
     (fn next_token($n:ident:u64)->Option<u64> $next:block
      fn wait_if_registered<T>($l:ident:&mut Option<T>)->Option<T> $take:block
+     fn retry_interest<T,E>($reg:ident:&mut Option<T>, $f:ident:Option<E>) -> Result<Option<T>,E> $retry:block
      fn directions($r:ident:bool,$w:ident:bool,$e:ident:bool)->(bool,bool) $dirs:block) => {
         verus! {
             fn next_token($n:u64)->(out:Option<u64>)
@@ -15,6 +16,12 @@ macro_rules! check {
             fn wait_if_registered<T>($l:&mut Option<T>)->(out:Option<T>)
                 ensures out == *old($l), final($l).is_none(),
             $take
+            fn retry_interest<T,E>($reg:&mut Option<T>, $f:Option<E>) -> (out:Result<Option<T>,E>)
+                ensures match $f {
+                    Some(e) => out == Err(e) && *final($reg) == *old($reg),
+                    None => out == Ok(*old($reg)) && final($reg).is_none(),
+                }
+            $retry
             fn directions($r:bool,$w:bool,$e:bool)->(out:(bool,bool))
                 ensures out.0 <==> $r || $e, out.1 <==> $w || $e,
             $dirs
@@ -51,6 +58,27 @@ fn reuse(stale:u64, previous:u64, listener:u64)
         assert(retry == Some(listener));
         let again=wait_if_registered(&mut registration);
         assert(again.is_none());
+    }
+}
+
+// Cut 0 is failure before retry, 1 before subscription, 2 before
+// the subscribed recheck, 3 after the recheck. The last case relies on
+// Event retaining a notification between listen and first poll.
+fn terminal_retry<T>(cut:u8, ticket:T)
+    requires cut<=3,
+{
+    let mut listener = None::<T>;
+    let first = retry_interest(&mut listener,if cut==0 {Some(5u8)} else {None});
+    if cut==0 { assert(first == Err(5u8)); return; }
+    assert(first == Ok(None));
+    listener = Some(ticket);
+    let second = retry_interest(&mut listener,if cut<=2 {Some(5u8)} else {None});
+    if cut<=2 {
+        assert(second == Err(5u8));
+        assert(listener == Some(ticket));
+    } else {
+        assert(second == Ok(Some(ticket)));
+        assert(listener.is_none());
     }
 }
 

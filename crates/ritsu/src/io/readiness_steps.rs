@@ -6,6 +6,12 @@ macro_rules! readiness_steps {
                 if previous == u64::MAX { None } else { Some(previous + 1) }
             }
             fn wait_if_registered<T>(listener: &mut Option<T>)->Option<T> {listener.take()}
+            fn retry_interest<T,E>(listener:&mut Option<T>, failure:Option<E>) -> Result<Option<T>,E> {
+                match failure {
+                    Some(e) => Err(e),
+                    None => Ok(wait_if_registered(listener)),
+                }
+            }
             fn directions(read: bool, write: bool, end: bool) -> (bool, bool) {
                 (read || end, write || end)
             }

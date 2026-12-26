@@ -33,9 +33,27 @@ impl Clock {
     }
 
     pub fn sleep(&self, ticks: u64) -> Sleep {
+        self.register(|now| now.saturating_add(ticks))
+    }
+
+    pub fn sleep_until(&self, due: u64) -> Sleep {
+        self.register(|_| due)
+    }
+
+    /// Repeating virtual deadlines, with the same policy as io::Interval.
+    pub fn interval_at(&self, first: u64, period: std::num::NonZeroU64) -> Interval {
+        Interval {
+            clock: self.clone(),
+            next: Some(first),
+            period,
+            policy: crate::io::MissedTick::default(),
+        }
+    }
+
+    fn register(&self, deadline: impl FnOnce(u64) -> u64) -> Sleep {
         let (tx, rx) = channel();
         let mut state = self.0.lock().unwrap();
-        let key = (state.now.saturating_add(ticks), state.serial);
+        let key = (deadline(state.now), state.serial);
         state.serial = state.serial.checked_add(1).expect("timer ID exhausted");
         if key.0 <= state.now {
             drop(state);
@@ -66,6 +84,35 @@ impl Clock {
         for tx in expired {
             let _ = tx.send(());
         }
+    }
+}
+
+pub struct Interval {
+    clock: Clock,
+    next: Option<u64>,
+    period: std::num::NonZeroU64,
+    policy: crate::io::MissedTick,
+}
+impl Interval {
+    pub fn set_policy(&mut self, policy: crate::io::MissedTick) {
+        self.policy = policy;
+    }
+    pub fn deadline(&self) -> Option<u64> {
+        self.next
+    }
+    pub fn reset_at(&mut self, first: u64) {
+        self.next = Some(first);
+    }
+    pub async fn tick(&mut self) -> Option<u64> {
+        crate::coop::checkpoint().await;
+        let due = self.next?;
+        self.clock.sleep_until(due).await;
+        let now = self.clock.now();
+        let (observed, delta) = self
+            .policy
+            .advance(self.period.get().into(), (now - due).into());
+        self.next = if observed { now } else { due }.checked_add(delta as u64);
+        Some(due)
     }
 }
 

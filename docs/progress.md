@@ -520,3 +520,21 @@ the atomic park token. The following changes extend that baseline.
 - D. The [file comparison](files.md) exercises four local paths. Linux
   CI adds two strict native variants. The [pooled endurance job](https://github.com/mkusaka/ritsu/actions/runs/51967952548)
   passed the initial native recovery tests and started its two-hour run.
+
+## 2026-12-27 — Ownership histories, terminal readiness and intervals
+
+The memory history now retains tracked payload permissions across finite
+operations on all seven cells and drains a closed queue. The SC proof
+requires exclusive authority between operations. Runtime witnesses cover
+worker reuse, six re-enqueuing peers and a destination closing before
+installation. They do not derive Linux scheduling fairness or prove
+the Rust memory model for every interfering execution.
+
+The Linux reactor now reports terminal wait errors to both directions and
+allows a replacement for new registrations. Two isolated reactor tests,
+three readiness Loom checks and nine Verus obligations passed. A shared
+periodic schedule advances both virtual and monotonic time. Six proof
+checks cover its arithmetic. Stable and Ohm each passed 19 timer, I/O
+and descriptor tests. The first [native comparison](files.md) measured
+20.53 microseconds at p50 for a cached page, versus 20.59 for Ritsu's
+blocking path. Queue depth one did not demonstrate a speedup.
