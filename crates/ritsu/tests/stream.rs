@@ -265,7 +265,7 @@ fn an_abandoned_next_leaves_the_line() {
             Box::pin(source)
         };
         cancel_next(&mut idle);
-        let mut peer = Box::pin(rx.recv());
+        let mut peer = std::pin::pin!(rx.recv());
         let mut cx = Context::from_waker(&waker);
         assert!(peer.as_mut().poll(&mut cx).is_pending());
         tx.try_send(1).unwrap();
@@ -290,7 +290,7 @@ fn a_kept_receive_holds_its_wake_until_dropped() {
     let woken = Arc::new(Woken::default());
     let waker = Waker::from(woken.clone());
     let mut idle = Box::pin(rx.recv());
-    let mut peer = Box::pin(rx.recv());
+    let mut peer = std::pin::pin!(rx.recv());
     assert!(idle
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
@@ -313,7 +313,7 @@ fn other_competing_channels_lose_nothing() {
     cancel_next(&mut idle);
     let woken = Arc::new(Woken::default());
     let waker = Waker::from(woken.clone());
-    let mut peer = Box::pin(rx.recv());
+    let mut peer = std::pin::pin!(rx.recv());
     let mut cx = Context::from_waker(&waker);
     assert!(peer.as_mut().poll(&mut cx).is_pending());
     tx.try_send(1, 'a').unwrap();
@@ -371,7 +371,7 @@ fn adapters_of_sendable_sources_are_sendable() {
 /// None instead of a hang.
 fn within_budget<T: 'static>(future: impl Future<Output = T> + 'static) -> Option<T> {
     let ex = LocalExecutor::new();
-    let mut task = Box::pin(ex.spawn_local(future));
+    let mut task = std::pin::pin!(ex.spawn_local(future));
     for _ in 0..if cfg!(miri) { 20 } else { 200 } {
         ex.tick();
         let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
