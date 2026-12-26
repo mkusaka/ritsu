@@ -363,13 +363,18 @@ impl Watcher {
         #[cfg(target_os = "linux")]
         {
             use rustix::process::{pidfd_open, Pid, PidfdFlags};
-            // Old kernels and some sandboxes do not support this.
+            // Old kernels and some sandboxes do not support this, and
+            // registration can fail on its own.
             let descriptor = pidfd_open(Pid::from_child(process), PidfdFlags::empty());
-            if let Ok(descriptor) = descriptor {
-                return Async::new(descriptor).map(Self::Descriptor);
+            if let Some(ready) = descriptor.ok().and_then(|fd| Async::new(fd).ok()) {
+                return Ok(Self::Descriptor(ready));
             }
         }
         let _ = process;
+        Self::child_signal()
+    }
+
+    fn child_signal() -> io::Result<Self> {
         Signal::new(SignalKind::CHILD).map(Self::ChildSignal)
     }
 
@@ -431,6 +436,16 @@ impl Child {
             }
             if let Some(watcher) = &mut self.watcher {
                 watcher.changed().await?;
+                #[cfg(target_os = "linux")]
+                if matches!(self.watcher, Some(Watcher::Descriptor(_)))
+                    && self.try_wait()?.is_none()
+                {
+                    // A tracer has to reap the child first. The descriptor
+                    // stays readable meanwhile, but the kernel sends
+                    // SIGCHLD once the child is ours. Check again after
+                    // this registration too.
+                    self.watcher = Some(Watcher::child_signal()?);
+                }
             } else if let Some(process) = self.handle.running() {
                 // Check again. The exit may precede this registration.
                 self.watcher = Some(Watcher::new(process)?);
@@ -503,6 +518,25 @@ mod tests {
         let status = ex.run_until(timeout(Duration::from_secs(60), child.wait()));
         assert!(status.unwrap().unwrap().success());
         assert!(child.watcher.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descriptor_is_used_and_replaced_if_it_reports_too_early() {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take();
+        let ex = LocalExecutor::new();
+        let short = Duration::from_millis(5);
+        assert!(ex.run_until(timeout(short, child.wait())).is_err());
+        assert!(matches!(child.watcher, Some(Watcher::Descriptor(_))));
+        // Always readable, like the descriptor of a traced zombie.
+        let ready = rustix::event::eventfd(1, rustix::event::EventfdFlags::CLOEXEC).unwrap();
+        child.watcher = Some(Watcher::Descriptor(Async::new(ready).unwrap()));
+        assert!(ex.run_until(timeout(short, child.wait())).is_err());
+        assert!(matches!(child.watcher, Some(Watcher::ChildSignal(_))));
+        drop(stdin);
+        let status = ex.run_until(timeout(Duration::from_secs(60), child.wait()));
+        assert!(status.unwrap().unwrap().success());
     }
 
     #[test]

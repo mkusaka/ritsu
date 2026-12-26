@@ -69,7 +69,8 @@ let output = Command::new("git").args(["status", "-s"]).output().await?;
 suspend. macOS, and Linux without pidfd support, use one SIGCHLD listener
 per waiting child. Every exit then rechecks all waiting children, and the
 listener needs two descriptors. This is simple but costs quadratic work for
-many concurrent children.
+many concurrent children. Linux also switches to SIGCHLD if a pidfd cannot be
+registered, or if it reports an exit that a tracer still has to collect.
 
 **Zombies.** A dropped child that still runs moves to a list owned by the
 `ritsu-reaper` thread. It sleeps until SIGCHLD, reaps by PID and ends when
