@@ -14,7 +14,7 @@ operations listed here. It does not implement every adapter extension.
 | Event::listen | At call time | None | Unregister one listener |
 | Notify::notified | First pending poll | One coalesced signal | Forward a selected signal or merge with a buffered signal |
 | Semaphore::acquire | First pending poll | All available credits | Remove an unselected waiter or return the grant |
-| Parker::park | Blocking call on one consumer | One coalesced signal | A timeout consumes a signal only if observed under the lock |
+| Parker::park | Blocking call on one consumer | One coalesced signal | The claim or final swap consumes a signal |
 
 Event broadcasts detach the entire current listener map under the mutex.
 A subscription created during callback execution belongs to the next batch.
@@ -314,3 +314,44 @@ destructor and callback execution refines these transitions is still open.
 selection and a late arrival with the shared registration bodies.
 [The runtime test](../crates/ritsu/tests/primitives.rs) repeatedly adds
 new contenders and cancels selected and pending acquisitions.
+
+## Thread parking and waiter cost
+
+One mutable Parker owns consumption. Unparker clones can publish in
+parallel. A release swap always writes SIGNAL, including merged wakes.
+An acquire subtraction takes a buffered token without locking, or
+registers WAITING by wrapping zero. On the slow path, only a producer
+that replaced WAITING takes the sleeping mutex to notify. The consumer
+rechecks under that mutex before sleeping. A delayed notification can
+therefore cause a spurious return, but cannot create a token. Timeout
+and wake race at the final acquire swap. A later wake stays buffered.
+
+The [Parker client](../crates/ritsu/proofs/parker.rs) checks arbitrary
+finite SC histories with a vstd atomic permission and the production
+decision bodies. It proves token conservation after merging, single
+consumption, correct notification obligation and no unsignaled success.
+Changing WAITING to 2 breaks the loop invariant. The client does not
+model OS scheduling, clocks, spurious returns or weak memory.
+[Loom](../crates/ritsu/loom/tests/parker.rs) executes the shared park
+loop and tests publication, coalescing and timeout cuts. The actual
+timed wait and repeated ping-pong run in [native and Miri tests](../crates/ritsu/tests/parker.rs).
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin waiters`.
+The [original sample](../perf/waiters-before.csv) and [retest](../perf/waiters.csv)
+alternate order, discard warmup round zero and measure twelve rounds.
+Medians below are milliseconds for 50,000 listeners or wake pairs,
+including readiness checks. Allocation counts are per timed batch.
+
+| Operation | Ritsu before | Ritsu after | Reference after | Allocations after, Ritsu / reference |
+| --- | ---: | ---: | ---: | ---: |
+| AtomicWaker register and wake | 0.783 | 0.774 | atomic-waker 0.797 | 0 / 0 |
+| WaitQueue single handoff | 4.500 | 4.472 | event-listener 3.490 | 1 / 50,001 |
+| Notify registered handoff | 4.201 | 4.212 | event-listener 3.420 | 1 / 50,000 |
+| Event broadcast in groups of eight | 4.181 | 4.221 | event-listener 3.104 | 6,250 / 50,000 |
+| Unpark before park | 4.040 | 0.222 | parking 0.221 | 0 / 0 |
+
+These are immediate single-thread operations with allocation counters.
+The event-listener rows use owned listeners and measure matching
+registered handoffs only. Empty-queue behavior and cancellation contracts
+differ. Mutex-backed registrations remain slower in these samples.
+Sleeping, contention and executor scheduling need separate measurements.
