@@ -196,3 +196,21 @@ fn exclusive_drop_after_close_keeps_returned_box_alive() {
         assert_eq!(movable.load(Relaxed), 1);
     });
 }
+
+#[test]
+fn stale_thief_cannot_claim_a_pinned_replacement() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push(Box::new(1)).unwrap();
+        let thief = q.clone();
+        let task = thread::spawn(move || thief.try_steal());
+        let first = q.try_pop();
+        q.try_push_local(Box::new(2)).unwrap();
+        let stolen = task.join().unwrap();
+        assert_ne!(first.is_some(), stolen.is_some());
+        assert_eq!(first.or(stolen), Some(Box::new(1)));
+        assert!(q.try_steal().is_none());
+        assert_eq!(q.try_pop(), Some(Box::new(2)));
+        assert!(q.try_pop().is_none());
+    });
+}

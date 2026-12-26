@@ -264,3 +264,35 @@ Shutdown, a stalled worker, and arbitrary time between observations
 have no such bound. The program-order edge carries visibility. Matching
 the installed future's identity to this dispatch remains a caller
 obligation.
+
+## Recording concrete visits
+
+Feasibility decision. The current tools can derive the service-log
+premises by appending the results of the existing executable partition,
+cursor, load and pop clients. The trace observer can be erased. Keep the
+RMW history, callback progress and correspondence between the verified
+clients and the surrounding worker loop explicit. Count a synchronized
+load only if it changes the remaining service measure.
+
+The iRC11 root now includes `worker_record.rs`. `record_install`
+starts the erased log from the capacity partition and real packed send
+decision. `record_other`, `record_load`, `record_retry` and
+`record_receipt` preserve it across owner cursor visits, synchronization,
+interference and predecessor removal. Every charged prefix stays within
+the fixed service rank. `record_dequeue` runs the production slot
+reconstruction and stale check. Reaching the target implies ordinary
+dispatch with both transfer views and no free-vector push. A mutation
+that discards this live job is rejected. These are finite clients of the
+worker branches. The caller must identify the slot, map each successful
+receipt to the correct RMW, and provide the next visit while service
+is owed.
+
+## First-dispatch cancellation
+
+The current gate and abort-store proofs support a merged abort during
+the initial notification burst even when the foreground ticket word
+had predecessors. Generalize the empty-word client to an arbitrary
+publication index. The no-new-wake guard case permits direct return of
+the typed owning handle. Concurrent reposts still require the distinct
+reclamation path. The ticket signal abort flag is separate from the
+remote reply control word.

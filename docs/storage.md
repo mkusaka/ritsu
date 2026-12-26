@@ -2994,3 +2994,36 @@ There is no incoming event map, closure requirement or prior FIFO drain.
 The progress root passed 113 obligations and replacing the destructive
 exchange with a load fails. User destructor unwinding remains covered
 by tests rather than this proof.
+
+### B236. Replaying a stale claim after physical reuse
+
+[The overlap client](../crates/verus-memory/proofs/index_overlap.rs)
+allocates a first box, saves the queue word, removes that box, then
+publishes a second box in the same cell. Exact mask selection and packed
+FIFO updates prove the original word is restored bit for bit. The stale
+owner or thief CAS succeeds but receives the second allocation's receipt.
+The client separately consumes both receipts, including for zero-sized
+payloads. Changing affinity breaks the word equality check. The SC
+progress, retry and runtime pool roots passed 122, 81 and 344 obligations.
+This finite execution does not establish arbitrary weak-memory histories.
+
+### B237. Affinity change during physical reuse
+
+The same SC client now handles both kinds of replacement. Changing a
+movable entry into a pinned one forces the stale CAS to fail. The shared
+refresh operation passes the winning word to a second claim. A thief must
+return empty, and the owner can recover the exact replacement box. The
+122 progress and 344 runtime pool obligations passed. Both affinity
+mutations failed as expected. The production Loom suite passed ten cases
+including the new thief race.
+
+### B238. Rollback while the closer is suspended
+
+The SC overlap client starts in an arbitrary open pool with a free
+cell. After reservation and pointer installation, another caller closes
+the FIFO. The stale producer loses the CAS, retries with its observed
+winner, withdraws the original box and returns its credit. Every prior
+slot phase, typed allocation receipt, FIFO entry and affinity survives.
+Skipping the credit return breaks phase restoration. Progress, retry and
+runtime pool roots passed 123, 81 and 344 obligations. This execution
+stops the closer before its separate free-mask seal.

@@ -39,6 +39,7 @@ fn claim_attempt(
             Ok(None) => final(perm).value()==encoded(now)
                 && (if steal {blocked(seen)} else {len(seen)==0}),
             Ok(Some(id)) => seen==now && id<7 && slots[id]==Phase::Published
+                && (steal || final(perm).value()==shift(encoded(now)))
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots.insert(id,Phase::Claimed))
                     && matched(now,after,id,steal) && len(after)+1==len(now),
@@ -105,6 +106,7 @@ fn publish_attempt(
             Ok(false) => final(perm).value()==encoded(now) && closed(seen)
                 && live_word(bits,now,slots.insert(id,Phase::Returned)),
             Ok(true) => seen==now && !closed(now)
+                && final(perm).value()==stamp(encoded(now),if local {(id+128) as u8} else {id})
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
                     && live_word(bits,after,slots.insert(id,Phase::Published))
                     && !closed(after) && (local || !blocked(after))
@@ -151,7 +153,8 @@ fn close_attempt(
             Ok(false) => final(perm).value()==encoded(now) && closed(now) && closed(seen),
             Ok(true) => seen==now && !closed(now)
                 && exists|after:[u8;8]| #[trigger] encoded(after)==final(perm).value()
-                    && live_word(bits,after,slots) && closed(after) && ids(after)==ids(now),
+                    && live_word(bits,after,slots) && closed(after) && ids(after)==ids(now)
+                    && contents(after)==contents(now),
         },
 {
     let ghost witness=if seen==now {(bits,slots)} else {previous};
@@ -191,7 +194,7 @@ fn reserve_attempt(
                 && final(perm).value()==actual,
             Ok(None) => seen==0 && final(perm).value()==old(perm).value(),
             Ok(Some(id)) => seen!=0 && seen==old(perm).value() && id<7 && slots[id]==Phase::Free
-                && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
+                && id==choose_slot(seen).0 && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
         },
 {
     if let Some((id,remaining))=reserve_mask(seen) {

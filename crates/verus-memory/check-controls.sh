@@ -2635,3 +2635,33 @@ if "$verus" "$tmp/proofs/index_history.rs" --verify-root --verify-function dispo
     exit 1
 fi
 echo 'Negative control passed: destruction must remove the pointer before reclaiming it.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/,second,pinned) else/,second,true) else/' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function same_word >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(encoded(seen)==r.word.value())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: changing affinity prevents equality of recycled words.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/latest,true).unwrap()/latest,false).unwrap()/' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function same_word >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(rejected.is_none())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a stale thief must respect pinned replacement affinity.'
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i '/^fn stale_publish</,$ { /release_step(q,/d; }' "$tmp/proofs/index_overlap.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function stale_publish >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(r.slots =~= old(r).slots)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: close rollback must return its reservation.'

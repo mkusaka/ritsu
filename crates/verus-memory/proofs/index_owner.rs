@@ -29,7 +29,7 @@ proof fn same(bits:u8, b:[u8;8], out:[u8;8], slots:Map<u8,Phase>)
 
 fn closed_cut(b:[u8;8], Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase>>)->(out:[u8;8])
     requires live_word(bits,b,slots),
-    ensures live_word(bits,out,slots), closed(out), ids(out)==ids(b),
+    ensures live_word(bits,out,slots), closed(out), ids(out)==ids(b),contents(out)==contents(b),
         closed(b) ==> out == b,
 {
     let out = seal(b);

@@ -40,6 +40,7 @@ spec fn ready<T>(q:&Pool<T>,r:&Rights<T>)->bool {
 
 fn pool<T>()->(out:(Pool<T>,Tracked<Rights<T>>))
     ensures ready(&out.0,&out.1@), out.1@.owned.dom()==Set::<u8>::empty(),
+        out.1@.bits.value()==127,out.1@.bytes==[0u8,0,0,0,0,0,0,0],
 {
     let empty=[0u8;8];
     let (fifo,Tracked(word))=PAtomicU64::new(u64_from_le_bytes(&empty));
@@ -85,6 +86,8 @@ fn insert<T>(
         match out {
             Ok(id) => id<7 && !old(r).owned.dom().contains(id)
                 && final(r).owned==old(r).owned.insert(id,payload)
+                && id==choose_slot(old(r).bits.value()).0
+                && final(r).word.value()==stamp(old(r).word.value(),if local {(id+128) as u8} else {id})
                 && contents(final(r).bytes)==contents(old(r).bytes).push(if local {(id+128) as u8} else {id})
                 && len(final(r).bytes)==len(old(r).bytes)+1,
             Err(right) => right@==payload && final(r).owned==old(r).owned
@@ -166,6 +169,7 @@ fn extract<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,steal:bool)
                 && right@==old(r).owned[id] && allocated(p,&right@)
                 && final(r).owned==old(r).owned.remove(id)
                 && matched(old(r).bytes,final(r).bytes,id,steal)
+                && (steal || final(r).word.value()==shift(old(r).word.value()))
                 && len(final(r).bytes)+1==len(old(r).bytes),
         },
 {
@@ -380,6 +384,8 @@ fn offer_box<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,value:T,local:bool
             Ok(id)=>id<7 && !old(r).owned.dom().contains(id)
                 && final(r).owned.dom().contains(id) && final(r).owned[id].body.value()==value
                 && final(r).owned.remove(id)==old(r).owned
+                && id==choose_slot(old(r).bits.value()).0
+                && final(r).word.value()==stamp(old(r).word.value(),if local {(id+128) as u8} else {id})
                 && contents(final(r).bytes)==contents(old(r).bytes).push(if local {(id+128) as u8} else {id}),
             Err(v)=>v==value && final(r).owned==old(r).owned && final(r).bytes==old(r).bytes,
         },

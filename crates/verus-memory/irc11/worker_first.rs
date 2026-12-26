@@ -186,17 +186,14 @@ spec fn arrived(x:Theft,d:LeaseTrace,f:Flow,id:u8,put:int,j:int)->bool {
     &&& f.q[j].end.contains(d.mask[d.claim].end)
 }
 
-proof fn first_carried(x:Theft,d:LeaseTrace,f:Flow,id:u8,put:int,log:Seq<Site>)->(k:int)
-    requires transferred(x,d,f,id,put,log),
-    ensures 0<k<=13*log[0].view.words,log[k].receipt.is_some(),
-        arrived(x,d,f,id,put,log[k].receipt.unwrap()),
+proof fn carry_visibility(x:Theft,d:LeaseTrace,f:Flow,id:u8,put:int,j:int)
+    requires shipped(x,d),physical(f,put),f.ops[put]==Change::Push(id),
+        f.wakes[put].gate[f.wakes[put].claim].start.contains(x.origin.mask[x.origin.release].end),
+        first_live(f,id,put,j),
+    ensures arrived(x,d,f,id,put,j),
 {
     reveal(linked);
     stolen(x,d);
-    ready_bound(f,id,put,log);
-    let k=choose|k:int|0<k<=13*log[0].view.words && #[trigger] log[k].receipt.is_some()
-        && first_live(f,id,put,log[k].receipt.unwrap());
-    let j=log[k].receipt.unwrap();
     let end=f.q[j].end;
     let released=x.origin.mask[x.origin.release].end;
     let w=f.wakes[put];
@@ -208,6 +205,18 @@ proof fn first_carried(x:Theft,d:LeaseTrace,f:Flow,id:u8,put:int,log:Seq<Site>)-
     ThreadView::contains_trans(end,gate.end,released);
     ThreadView::contains_trans(end,released,x.initialized);
     ThreadView::contains_trans(end,released,d.mask[d.claim].end);
+}
+
+proof fn first_carried(x:Theft,d:LeaseTrace,f:Flow,id:u8,put:int,log:Seq<Site>)->(k:int)
+    requires transferred(x,d,f,id,put,log),
+    ensures 0<k<=13*log[0].view.words,log[k].receipt.is_some(),
+        arrived(x,d,f,id,put,log[k].receipt.unwrap()),
+{
+    ready_bound(f,id,put,log);
+    let k=choose|k:int|0<k<=13*log[0].view.words && #[trigger] log[k].receipt.is_some()
+        && first_live(f,id,put,log[k].receipt.unwrap());
+    let j=log[k].receipt.unwrap();
+    carry_visibility(x,d,f,id,put,j);
     k
 }
 
