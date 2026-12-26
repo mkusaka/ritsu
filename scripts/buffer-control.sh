@@ -144,3 +144,5 @@ for operation in 'detach(live,token);' 'release_fd(fds,fd);'; do
     fi
     echo "Rejected moving $operation across filter deletion"
 done
+
+python3 scripts/subscription.py

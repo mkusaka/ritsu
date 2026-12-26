@@ -92,13 +92,13 @@ abstract client that does not close a row has low priority.
 
 | Order | Gap | Claim to establish |
 | --- | --- | --- |
-| 1 | [Registry operations](io.md#registration-proof-boundary) are checked. Connect filter teardown and the complete subscription loop | Descriptor and token maps stay injective, filters go before the descriptor is released, a stale token wakes nobody, and subscribe then recheck loses no edge. Kernel delivery stays assumed |
+| 1 | [Registry operations](io.md#registration-proof-boundary) are checked. The filter retirement hook and [subscription loop](readiness-loop.md) are checked at finite cuts. Connect concurrent listener histories | Descriptor and token maps stay injective, filters go before the descriptor is released, a stale token wakes nobody, and subscribe then recheck loses no edge. Kernel delivery stays assumed |
 | 2 | Join errors, rejected futures and waiting spawns, once merged | Each payload and future has exactly one owner. A cancelled waiter forwards its capacity. Closing wakes every waiter |
-| 3 | HTTP/1.1 parser and encoder, once merged | Incremental and one-shot parsing agree, no byte is consumed past a message, lengths cannot overflow and ambiguous framing is rejected |
+| 3 | HTTP/1.1 parser and encoder beyond the [framing checks](http-framing.md) | Incremental and one-shot parsing agree, no byte is consumed past a message, lengths cannot overflow and ambiguous framing is rejected |
 | 4 | Channel, rendezvous and budget fixes from the usability backlog | Queue position survives a lost race, accepted values are never lost, and every loop yields within its budget |
 | 5 | Woken-child sets and shared futures, once merged | A wake during a poll causes another poll. A removed child is never polled |
-| 6 | Child process signalling, once merged | Kill and reap exclude each other, so a reused process ID is never signalled |
-| 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. Wake handshakes in runtime/returns.rs and runtime/rescan.rs have Loom checks only | Both handshakes have proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
+| 6 | [Child signalling](process-proof.md) is checked under exclusive reaping. Review external reapers | Kill and reap exclude each other, so a reused process ID is never signalled |
+| 7 | [Proof coverage](proof-coverage.md) is now reported by scripts/proof-coverage.py. The return and rescan handshakes have [iRC11 clients](storage.md) and Loom tests. Keep receipt and OS notification assumptions visible | Both handshakes have proofs with controls, ledger wording matches the report, and the check gates CI once parallel work settles |
 
 **Partly provable.** Split the row and state which part remains assumed.
 

@@ -1,0 +1,39 @@
+# Subscription loop refinement
+
+## Feasibility
+
+The Linux and macOS drivers use the same operation loop. Check the
+complete loop over arbitrary finite prefixes of operation outcomes.
+Project an interrupted attempt, a would-block result and any terminal
+result into distinct cases. A listener is a unique ticket labeled
+with its creation attempt. Any wait must use an older live ticket
+after a new would-block result and a successful failure check.
+Interruptions must retain the ticket. A terminal attempt may abandon
+the ticket, which relies on listener drop withdrawing it.
+
+The verifier cannot execute an OS call, suspend an async frame or
+guarantee that an edge arrives. Model resumption and retained notification
+as environment obligations. Distinguish readiness already present at the
+retry from a new notification after it. An operation may still block if
+another reader consumes the data. Do not claim every socket makes progress.
+
+## Mechanical check
+
+Run `python3 scripts/subscription.py`. The check requires identical
+normalized perform bodies in linux.rs and kqueue.rs. The trace index
+labels calls to the operation, and failure is sampled after the call.
+The loop invariant tracks the expected ticket independently of the
+Rust listener variable. The projection replaces checkpoints with
+stuttering steps. Three controls lose a registration, substitute a
+fresh ticket at the wait or suppress an observed driver error.
+
+The [event client](../crates/ritsu/proofs/native_subscription.rs) invokes the
+default queue's subscribe, refresh, empty check and detach bodies. It
+covers a direct head and one peer forcing tail storage. Given one
+notification, a poll before detach publishes its callback into the
+batch. A poll after detach observes completion even if a new listener
+has occupied the head. These cuts are per-wait witnesses. They do not
+link arbitrary concurrent queue histories to each individual syscall.
+The optional inline-readiness implementation, actual callback delivery,
+checkpoint scheduling, cancellation during suspension and mutex
+acquisition remain outside this projection.

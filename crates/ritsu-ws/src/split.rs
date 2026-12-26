@@ -14,6 +14,10 @@ use std::{
     time::Instant,
 };
 
+include!("port_steps.rs");
+macro_rules! port_items { ($($item:item)*) => { $($item)* }; }
+port_steps!(port_items);
+
 /// The writer and the chunk it is sending. They move together, so whoever
 /// holds the writer continues a partial frame first.
 struct Port<W> {
@@ -51,7 +55,7 @@ impl<W> Shared<W> {
     async fn lease(&self) -> Lease<'_, W> {
         loop {
             let released = self.released.listen();
-            if let Some(port) = self.lock().port.take() {
+            if let Some(port) = take_port(&mut self.lock().port) {
                 return Lease {
                     shared: self,
                     port: Some(port),
@@ -88,7 +92,7 @@ struct Lease<'a, W> {
 
 impl<W> Drop for Lease<'_, W> {
     fn drop(&mut self) {
-        self.shared.lock().port = self.port.take();
+        restore_port(&mut self.shared.lock().port, &mut self.port);
         self.shared.released.notify_all();
         if self.shared.has_residue() {
             self.shared.residue.notify_all();

@@ -784,3 +784,16 @@ permanently runnable peer cannot bypass the socket check. A test drives
 a timer, a busy task, an external wake and a socket reader concurrently.
 The measurements time a single exchange task per endpoint. They do not
 measure the mixed workload. The driver and queue are scoped to one run.
+
+The [five-mode run](https://github.com/mkusaka/ritsu/actions/runs/52014351331/job/160823815617)
+passed both noise checks. On this host the [local FIFO](../perf/local-epoll.csv)
+measured 23.23 µs p50 and 34.98 µs p99, compared with Dedicated at
+38.97 and 54.59 µs. Parked measured 23.30 and 34.49 µs. The separate
+[scheduler controls](../perf/local-epoll-controls.csv) put fixed native
+at 38.36 µs and split Tokio at 24.24 µs. These fixtures have different
+execution policies. This run supports testing the local path under load.
+It does not establish an advantage over Tokio. Compare within a host,
+since absolute timings changed significantly across runners.
+
+See the [subscription projection](readiness-loop.md) for the native
+retry loop and its connection to default listener storage.

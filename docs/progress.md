@@ -1774,3 +1774,23 @@ cross-platform checks are separate gates.
   source include. Its source projection is checked by the E2E script.
 - Passed 660 stable, 561 Ohm, 49 memory and 164 runtime Loom tests,
   Clippy and rustdoc. Coverage checks 178 shared bodies and 379 roots.
+
+### Native subscriptions and listener delivery
+
+- The [loop projection](readiness-loop.md) and default event storage
+  passed 43 Verus results including their dependencies and rejected
+  three mutants. Listener identity service passed 184 results. The
+  preexisting channel subscription proof remains a distinct root.
+- The conditional peer-visit bound and finite credit lifecycle passed
+  500 and 63 iRC11 results respectively. The earlier combined weak
+  suite completed both partitions. This does not cover later additions.
+- The five-way [Linux repeat](io.md#parked-endpoint-experiment) placed
+  local FIFO at 23.23 µs p50 and dedicated at 38.97 µs. The two
+  comparisons on this host passed their respective noise screens.
+- With the upstream WebSocket addition the integrated run passed 697
+  stable, 598 Ohm, 49 memory Loom and 164 runtime Loom tests, Clippy and
+  rustdoc. The subsequent WebSocket port transfer extraction passed 37
+  tests on each compiler and four Verus results. The writer and current
+  chunk survive an arbitrary number of failed acquisitions and a return.
+  The mutex, notification delivery and actual write count are premises.
+  Coverage checks 179 shared bodies and 382 roots.
