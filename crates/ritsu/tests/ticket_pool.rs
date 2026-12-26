@@ -147,14 +147,16 @@ fn groups_cross_many_shards_and_preserve_submission_order() {
     let (ready, wakes) = mpsc::channel();
     for id in 0..256 {
         let mut publisher = Some(ready.clone());
-        jobs.spawn(poll_fn(move |cx| {
+        // A job stolen while spawn visits the workers can hide the last free
+        // slot, so an exact fill has to wait instead of failing on Full.
+        ex.run_until(jobs.spawn_wait(poll_fn(move |cx| {
             if let Some(sender) = publisher.take() {
                 sender.send(cx.waker().clone()).unwrap();
                 Poll::Pending
             } else {
                 Poll::Ready(id)
             }
-        }))
+        })))
         .unwrap();
     }
     let all: Vec<_> = (0..256)
