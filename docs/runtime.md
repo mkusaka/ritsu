@@ -281,6 +281,74 @@ returns control. External spawners cannot revive a closed runtime. Shutdown
 cannot interrupt a blocking poll. Avoid circular waits and keep runtime
 ownership outside its tasks.
 
+### Shutdown with a deadline
+
+```rust
+use ritsu::{LocalExecutor, Runtime};
+use std::time::Duration;
+
+let runtime = Runtime::new(2, 64).unwrap();
+let task = runtime.spawn(async { 42 }).unwrap();
+let (grace, limit) = (Duration::from_secs(10), Duration::from_secs(1));
+if let Err(error) = runtime.shutdown_graceful(grace, limit) {
+    eprintln!("{error}"); // still running after shutdown: worker 1
+}
+assert_eq!(LocalExecutor::new().run_until(task), Ok(42));
+```
+
+| Call | Accepted tasks | Waits for workers |
+| --- | --- | --- |
+| shutdown, or dropping the runtime | Cancelled | Without limit |
+| shutdown_timeout(limit) | Cancelled | At most limit |
+| shutdown_background() | Cancelled | No |
+| shutdown_graceful(grace, limit) | Run for at most grace, then cancelled | At most limit after that |
+
+All of them close admission first and block the calling thread, except
+shutdown_background. A limit too large for the clock means no limit.
+
+A worker inside a poll or destructor cannot be interrupted. If it is still
+there at the deadline, the call detaches its thread and returns a
+ShutdownTimeout. Its workers() lists each such worker by index. With the
+`diagnostics` feature, task_name() gives the innermost future on that worker
+wrapped in diagnostics::instrument, or None.
+
+An abandoned worker still owns every task assigned to it, started or not:
+
+- When the blocking call returns, the worker starts no other poll. It drops its
+  tasks on its own thread, resolves their handles and exits. The blocked task
+  itself can still finish with a value if that poll returns Ready.
+- Until then the payloads stay alive and the handles stay pending. Nothing
+  resolves a handle early, because a join result promises that the future is
+  gone. Race the handle with a timeout if the wait must end. Dropping a handle
+  does not block.
+- If the process exits first, those destructors never run.
+
+Tasks on workers that stopped in time are destroyed before the call returns.
+
+A graceful shutdown closes admission for tasks as well, so a running task
+cannot start a child. It gets the future back in a Closed error. Every
+submission accepted before the closure runs, including one racing it, and may
+still be stolen. The wait ends when no task holds capacity. On the mutex and
+ticket backends that check locks all inboxes at once, so a steal cannot hide a
+task. On the atomic backends it claims every seat, so a late submission finds
+none. Neither adds a fence to a submission. Waiting reuses the
+[capacity queue](#waiting-for-capacity). Calling this on a worker of the same
+runtime panics, because its own task would never finish.
+
+The bound has two exceptions. Wakers of tasks parked in spawn_wait run on the
+calling thread. A worker that has left its loop is joined, and a thread-local
+destructor of user code can block there.
+
+Tokio differs in these points:
+
+- shutdown_timeout returns nothing. Ritsu reports the workers left behind.
+- In Tokio another worker can drop the tasks of a blocked one. Here only the
+  owner may destroy a started task, so its neighbours wait for it.
+- Tokio panics when a runtime is dropped in an async context. Here it blocks
+  that worker. Use shutdown_background there in both.
+- Tokio has no graceful form. Its users combine a TaskTracker and a
+  CancellationToken from tokio-util.
+
 ## Evidence and limits
 
 Run `cargo nextest run -p ritsu --test runtime` for admission, cross-thread

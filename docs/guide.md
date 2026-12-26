@@ -59,6 +59,7 @@ fn main() -> std::io::Result<()> {
   [options](runtime.md#configuration).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
   workers. It blocks the thread, and a task that never yields blocks it forever.
+  See [Shutting down](#shutting-down) for the bounded forms.
 
 ## Dropping a handle cancels the task
 
@@ -94,6 +95,31 @@ runtime.shutdown();
 ```
 
 `future::race` drops the losing future. Its side effects remain.
+
+## Shutting down
+
+```rust
+use ritsu::Runtime;
+use std::time::Duration;
+
+let runtime = Runtime::new(2, 64).unwrap();
+runtime.spawn(async { /* work */ }).unwrap().detach();
+// Finish accepted tasks for up to 10 s, then cancel and wait for up to 1 s.
+let result = runtime.shutdown_graceful(Duration::from_secs(10), Duration::from_secs(1));
+if let Err(error) = result {
+    for worker in error.workers() {
+        eprintln!("worker {} is blocked", worker.index());
+    }
+}
+```
+
+- `shutdown_timeout(limit)` cancels at once and waits for at most `limit`. Unlike
+  Tokio's, it returns the workers that were still blocked.
+- `shutdown_background()` does not wait. Use it to drop a runtime inside a task.
+- During a graceful shutdown, running tasks cannot spawn others. The submission
+  fails and returns the future.
+- A blocked worker keeps its tasks. Their handles stay pending until the blocking
+  call returns. See [the details](runtime.md#shutdown-with-a-deadline).
 
 ## Blocking work
 

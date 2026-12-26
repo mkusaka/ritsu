@@ -101,3 +101,75 @@ fn pending_drop_reports_abandonment() {
     }
     assert_eq!(events, [Event::Poll, Event::Pending, Event::Abandoned]);
 }
+
+#[test]
+fn a_shutdown_that_gives_up_names_the_blocked_future() {
+    use std::time::Duration;
+    const LIMIT: Duration = Duration::from_secs(60);
+    struct Slow(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+            self.1.recv_timeout(LIMIT).unwrap();
+        }
+    }
+    let runtime = Runtime::new(3, 4).unwrap();
+    let spawner = runtime.spawner();
+    let (started, wait) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let polling = spawner.spawn_on(
+        0,
+        instrument(
+            "request",
+            async move {
+                // A finished child leaves no name behind.
+                instrument("parse", async {}, |_, _| {}).await;
+                let query = async move {
+                    started.send(()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                };
+                instrument("query", query, |_, _| {}).await;
+            },
+            |_, _| {},
+        ),
+    );
+    wait.recv_timeout(LIMIT).unwrap();
+    let (finish, gate) = mpsc::channel();
+    let (started, wait) = mpsc::channel();
+    let slow = Slow(started, gate);
+    let dropping = spawner.spawn_on(
+        1,
+        instrument(
+            "session",
+            async move {
+                let _slow = slow;
+                std::future::pending::<()>().await;
+            },
+            |_, _| {},
+        ),
+    );
+    let dropping = dropping.unwrap();
+    dropping.abort();
+    wait.recv_timeout(LIMIT).unwrap();
+    let (block, gate) = mpsc::channel();
+    let (started, wait) = mpsc::channel();
+    let anonymous = spawner.spawn_on(2, async move {
+        started.send(()).unwrap();
+        gate.recv_timeout(LIMIT).unwrap();
+    });
+    wait.recv_timeout(LIMIT).unwrap();
+    let error = runtime.shutdown_timeout(Duration::ZERO).unwrap_err();
+    let names: Vec<_> = error.workers().iter().map(|w| w.task_name()).collect();
+    assert_eq!(names, [Some("query"), Some("session"), None]);
+    assert_eq!(
+        error.to_string(),
+        "still running after shutdown: worker 0 in \"query\", worker 1 in \"session\", worker 2"
+    );
+    release.send(()).unwrap();
+    finish.send(()).unwrap();
+    block.send(()).unwrap();
+    let ex = LocalExecutor::new();
+    ex.run_until(polling.unwrap()).unwrap();
+    assert!(ex.run_until(dropping).is_err());
+    ex.run_until(anonymous.unwrap()).unwrap();
+}

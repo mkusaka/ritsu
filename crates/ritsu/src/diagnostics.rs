@@ -51,8 +51,10 @@ pub fn snapshot() -> Snapshot {
 }
 
 use std::{
+    cell::RefCell,
     future::Future,
     pin::Pin,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
@@ -72,7 +74,8 @@ pub enum Event {
 /// Trace one future without installing global callbacks.
 ///
 /// The hook runs synchronously on the polling or dropping thread. Keep it
-/// brief. An unwinding hook is disconnected. Abandonment is skipped during
+/// brief. A [shutdown](crate::Runtime::shutdown_timeout) that gives up on a
+/// worker reports the name. An unwinding hook is disconnected. Abandonment is skipped during
 /// unwinding. Ready describes the poll result before cleanup and publication.
 ///
 /// ```
@@ -94,6 +97,41 @@ pub fn instrument<F: Future>(
             ready: false,
         },
         future,
+        label: PopLabel,
+    }
+}
+
+/// Names of the instrumented futures being polled or destroyed by one
+/// thread, innermost last. Another thread may read them.
+pub(crate) type Labels = Mutex<Vec<&'static str>>;
+
+thread_local! {
+    static LABELS: RefCell<Option<Arc<Labels>>> = const { RefCell::new(None) };
+}
+
+/// Publish the names seen on this thread from now on.
+pub(crate) fn label_thread(labels: Arc<Labels>) {
+    LABELS.set(Some(labels));
+}
+
+fn with_labels(change: impl FnOnce(&mut Vec<&'static str>)) {
+    let _ = LABELS.try_with(|labels| {
+        if let Some(labels) = &*labels.borrow() {
+            change(&mut labels.lock().unwrap());
+        }
+    });
+}
+
+fn push_label(name: &'static str) {
+    with_labels(|labels| labels.push(name));
+}
+
+struct PopLabel;
+impl Drop for PopLabel {
+    fn drop(&mut self) {
+        with_labels(|labels| {
+            labels.pop();
+        });
     }
 }
 
@@ -120,6 +158,7 @@ impl<H: FnMut(&'static str, Event)> Observation<H> {
 
 impl<H: FnMut(&'static str, Event)> Drop for Observation<H> {
     fn drop(&mut self) {
+        push_label(self.name);
         if !self.ready && !std::thread::panicking() {
             self.emit(Event::Abandoned);
         }
@@ -132,6 +171,8 @@ pin_project_lite::pin_project! {
         observation: Observation<H>,
         #[pin]
         future: F,
+        // Dropped last. Removes the name pushed by dropping observation.
+        label: PopLabel,
     }
 }
 
@@ -140,6 +181,8 @@ impl<F: Future, H: FnMut(&'static str, Event)> Future for Traced<F, H> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        push_label(this.observation.name);
+        let _label = PopLabel;
         this.observation.emit(Event::Poll);
         let result = this.future.poll(cx);
         this.observation.ready = result.is_ready();

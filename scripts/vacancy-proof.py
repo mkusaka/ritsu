@@ -83,7 +83,7 @@ def project():
     init, step = split(body(pool, "F::Output: Send + 'static,\n{", '// Only a scheduling hint.'),
                        'for target in targets {')
     step = change(step, 'let inbox = &pool[target];', '')
-    step = change(step, 'inbox.closed()', 'outcome==Offer::Closed')
+    step = change(step, 'inbox.refusing()', 'outcome==Offer::Closed')
     step = change(step, 'let Some(lease) = inbox.claim() else {', 'if outcome==Offer::Full {')
     step = change(step, 'let position = lease.position;', '')
     step = change(step, 'let (task, join) = Inline::atomic(future, lease, inbox.wake_limit);', '')

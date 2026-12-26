@@ -5,6 +5,7 @@ mod builder;
 mod context;
 mod join_error;
 mod reply;
+mod shutdown;
 mod spawn_error;
 mod vacancy;
 pub use builder::{ExperimentalBackend, RuntimeBuilder};
@@ -13,6 +14,7 @@ pub use join_error::JoinError;
 use join_error::Payload;
 pub use reply::AbortHandle;
 use reply::Observer;
+pub use shutdown::{RunningWorker, ShutdownTimeout};
 pub use spawn_error::{SpawnError, SpawnErrorKind};
 use vacancy::{Ticket, Vacancy};
 /// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
@@ -66,6 +68,8 @@ struct Inbox {
     waiter: Option<Waker>,
     // Includes published returns until the next admission or capacity scan.
     live: usize,
+    // Refuse new jobs. The worker keeps serving those it has.
+    refusing: bool,
     closed: bool,
 }
 
@@ -475,7 +479,7 @@ impl Spawner {
         for id in targets {
             let shard = &self.shards[id];
             let mut inbox = shard.lock().unwrap();
-            if inbox.closed {
+            if inbox.refusing || inbox.closed {
                 continue;
             }
             shard.returns.drain(&mut inbox.live);
@@ -537,6 +541,48 @@ impl Spawner {
             return Ok(join);
         }
         Err(SpawnError::new(kind, future))
+    }
+}
+
+/// Proof that no task is left and no submission can still succeed.
+#[cfg(target_has_atomic = "64")]
+type Vacated = Vec<atomic_pool::Lease>;
+#[cfg(not(target_has_atomic = "64"))]
+type Vacated = ();
+
+impl Spawner {
+    // Reject later submissions and answer those waiting for capacity.
+    fn refuse(&self) {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            for inbox in pool.iter() {
+                inbox.refuse();
+            }
+        }
+        for shard in self.shards.iter() {
+            shard.lock().unwrap().refusing = true;
+        }
+        self.vacancy.closed();
+    }
+
+    // Call after refuse, and hold the result until admission is closed.
+    fn vacated(&self) -> Option<Vacated> {
+        #[cfg(target_has_atomic = "64")]
+        if let Some(pool) = &self.atomic {
+            return atomic_pool::claim_all(pool);
+        }
+        // A steal moves a reservation between inboxes, so look at all of
+        // them at once. Steals use the same ascending lock order.
+        let mut held = Vec::with_capacity(self.shards.len());
+        for shard in self.shards.iter() {
+            let mut inbox = shard.lock().unwrap();
+            shard.returns.drain(&mut inbox.live);
+            if inbox.live != 0 {
+                return None;
+            }
+            held.push(inbox);
+        }
+        Some(Vacated::default())
     }
 }
 
@@ -684,6 +730,7 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<JoinHandle<()>>,
+    exits: Arc<shutdown::Exits>,
 }
 
 impl Runtime {
@@ -775,6 +822,7 @@ impl Runtime {
                 }),
             },
             threads: Vec::with_capacity(workers),
+            exits: shutdown::Exits::new(workers),
         };
         for id in 0..workers {
             let owner = runtime
@@ -783,9 +831,12 @@ impl Runtime {
                 .get(id)
                 .map(|shard| Owner(shard.clone(), id, runtime.spawner.directory.clone()));
             let pool = runtime.spawner.clone();
+            let exits = runtime.exits.clone();
             let worker = thread::Builder::new()
                 .name(format!("{}-{id}", config.name))
                 .spawn(move || {
+                    // Dropped last. The thread is then done with user code.
+                    let _exit = exits.enter(id);
                     // Outlives every task, so destructors can use it too.
                     let _context = context::enter(pool.clone());
                     match backend {
@@ -845,9 +896,8 @@ impl Runtime {
     /// runtime's own workers, which would stop the tasks being waited for.
     /// Await a task there instead.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        let caller = thread::current().id();
         assert!(
-            self.threads.iter().all(|t| t.thread().id() != caller),
+            self.current_worker().is_none(),
             "Runtime::block_on called on a worker of the same runtime"
         );
         let _context = context::enter(self.spawner());
@@ -864,14 +914,8 @@ impl Runtime {
         self.spawner.group()
     }
 
-    /// Close admission, cancel outstanding work, and join workers.
-    pub fn shutdown(self) {
-        drop(self);
-    }
-}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
+    // Tell every worker to exit after its current poll. Repeating is harmless.
+    fn stop(&self) {
         #[cfg(target_has_atomic = "64")]
         if let Some(pool) = &self.spawner.atomic {
             for inbox in pool.iter() {
@@ -882,6 +926,12 @@ impl Drop for Runtime {
             close(shard);
         }
         self.spawner.vacancy.closed();
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.stop();
         for worker in self.threads.drain(..) {
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();

@@ -86,10 +86,13 @@ enum Slots {
 pub(super) struct Inbox {
     lanes: Arc<Lanes>,
     slots: Slots,
+    capacity: usize,
     wake_limit: usize,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
     published: AtomicBool,
+    // Refuse new jobs. The worker keeps serving those it has.
+    refusing: AtomicBool,
     idle: Idle,
 }
 impl Inbox {
@@ -112,6 +115,7 @@ impl Inbox {
                     .collect(),
                 vacancy,
             }),
+            capacity,
             wake_limit,
             slots: if atomic {
                 Slots::Atomic((0..capacity).map(|_| AtomicSlot::new()).collect())
@@ -121,6 +125,7 @@ impl Inbox {
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
             published: AtomicBool::new(false),
+            refusing: AtomicBool::new(false),
             idle: Idle::default(),
         }
     }
@@ -160,6 +165,21 @@ impl Inbox {
     fn closed(&self) -> bool {
         self.lanes[0].ready.is_closed()
     }
+    pub(super) fn refuse(&self) {
+        self.refusing.store(true, Ordering::Release);
+    }
+    fn refusing(&self) -> bool {
+        self.refusing.load(Ordering::Acquire) || self.closed()
+    }
+    // Only a snapshot. Submissions and steals can change it at once.
+    fn vacant(&self) -> bool {
+        let mut left = self.capacity;
+        self.lanes.iter().all(|lane| {
+            let mask = lane_mask(left);
+            left = left.saturating_sub(IndexQueue::CAPACITY);
+            lane.free.load(Ordering::Acquire) == mask
+        })
+    }
     fn pop(&self, next: &mut usize) -> Option<Inline> {
         for _ in 0..self.lanes.len() {
             let lane = *next;
@@ -170,6 +190,32 @@ impl Inbox {
         }
         None
     }
+}
+
+/// Claim every seat if no task holds one. Call after refusing admission.
+///
+/// A submission can pass the refusal check late, but it needs a seat. Owning
+/// all of them therefore excludes it without a fence in each submission. A
+/// seat in other hands is released later, which notifies the wait queue.
+pub(super) fn claim_all(pool: &[Inbox]) -> Option<Vec<Lease>> {
+    if !pool.iter().all(Inbox::vacant) {
+        return None;
+    }
+    let mut held = Vec::new();
+    for inbox in pool {
+        let before = held.len();
+        held.extend(std::iter::from_fn(|| inbox.claim()));
+        if held.len() - before != inbox.capacity {
+            drop(held);
+            // A worker may have gone to sleep believing it was full.
+            Idle::published();
+            for inbox in pool {
+                inbox.signal(false);
+            }
+            return None;
+        }
+    }
+    Some(held)
 }
 
 pub(super) fn submit<F: Future + Send + 'static, O: Observer>(
@@ -184,7 +230,7 @@ where
     let mut kind = SpawnErrorKind::Closed;
     for target in targets {
         let inbox = &pool[target];
-        if inbox.closed() {
+        if inbox.refusing() {
             continue;
         }
         let Some(lease) = inbox.claim() else {
