@@ -20,3 +20,15 @@ One integrator owns main, the lockfile, CI and the progress log. Work on indepen
 5. **Performance.** Compare against async-task, smol and Tokio with matching semantics on the same pinned machine. Record compiler, CPU, concurrency, warmup, raw samples, allocation counts, throughput and p50/p99/p99.9 wake latency. Measure load imbalance and cancellation storms. Use official release builds. Require correctness checks after each optimization.
 
 Only extract abstractions reused by distinct clients. Do not claim end-to-end verification, starvation freedom or performance wins based on a model or smoke benchmark alone.
+
+## First implementation pass
+
+| Phase | Delivered evidence | Remaining boundary |
+| --- | --- | --- |
+| 1 | Local executor, joins and cross-thread tests | External futures must cooperate |
+| 2 | [Rights, transition refinement and FIFO](temporal.md), [Loom and iRC11](memory.md) | Runtime-to-trace refinement |
+| 3 | [Fixed owners](runtime.md), [park races](../crates/ritsu/loom/README.md) | No unsafe paths in project code. No stealing of owner-bound work |
+| 4 | [Readiness I/O and simulator](io.md), [completion model](completion.md), owned groups | OS and actual driver behavior remain trusted |
+| 5 | [Comparison samples](performance.md), [worker stress](stress.md) | Repeat on isolated hardware |
+
+See [follow-ups](follow-ups.md) for outstanding engineering and proof work.

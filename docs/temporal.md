@@ -51,3 +51,7 @@ assumption to hold. A blocking poll can violate that assumption. The theorem
 starts after enqueue and ends at dequeue, which may lead to cleanup. It
 does not establish eventual publication, future completion, a latency bound
 or fairness for a work-stealing scheduler.
+
+## Executable transition check
+
+[The executable harness](../crates/verus-async/proofs/executable.rs) matches the signature of the Rust const function. It emits both a Verus executable function and an open specification from the shared body and checks equality for every state and event. This checks the decision logic used by the scheduler. It assumes the Rust and Verus expansions agree and does not verify the caller's queue updates or the compiled binary.

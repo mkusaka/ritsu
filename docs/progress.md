@@ -36,3 +36,17 @@ The first observed Actions run failed before setup because Git could not fetch t
 ## 2026-12-26 — Worker and I/O integration
 
 Added bounded owner shards, remote join and cancellation, structured groups, a virtual clock, simulated completion ownership, TCP readiness, timers and a bounded blocking pool. Ran 27 Ritsu tests on stable including eight worker tests and five driver tests. Loopback and timeouts exercise real OS behavior. The virtual driver exercises both orders of cancellation and completion. No kernel completion backend is claimed.
+
+## 2026-12-26 — Protocol checks and performance pass
+
+Ran `bash scripts/check.sh extended` with IRC11_VERUS set to the separately built verifier, then `bash scripts/check.sh fast`. Stable and Ohm each passed 37 workspace tests. Both examples completed. The memory and park Loom suites passed five and three checks respectively. Formatting and Clippy passed, including the standalone comparison workspace.
+
+| Local verification | Result |
+| --- | --- |
+| Stock Verus | Completion 8, executable transition 10, lifecycle 12, registration 2, rights 12 and publication 2. Total 46 verified items including generated items |
+| Temporal | Pinned verus-tla library 145 verified, FIFO theorem 1 verified. Dropping a wake failed the targeted postcondition |
+| Weak memory | Separate iRC11 vstd build 1,974 verified, message-passing lemma 1 verified. Relaxed control failed the expected postcondition. Loom independently found a stale read |
+
+The local iRC11 build used the pinned source archive with a local path override for the same getopts revision. See [memory assumptions](memory.md). None of the proof counts constitute an end-to-end verification claim.
+
+Replaced the task hash table with reusable owner slots. A signal's Arc identity protects against stale queue entries. A lease keeps its slot reserved through reentrant calls and returns it on unwind. Conditional notification checks the parked flag under the queue lock. Re-ran the stable tests after each change. The [measurements](performance.md) include the original, intermediate and final samples. Outstanding work is tracked in [follow-ups](follow-ups.md).
