@@ -164,7 +164,7 @@ def project_ticket_park(helpers, runtime, template):
     inbox = compact(runtime.with_suffix('.rs').read_text())
     ticket = compact((runtime / 'ticket_pool.rs').read_text())
     split(body(inbox, 'fn steal('),
-          'drop((src,dst));local.vacancy.released();returnSome(entry);')
+          'drop((src,dst));local.vacancy.released();remote.pinned.offered();returnSome(entry);')
     _, decision = split(body(inbox, 'fn dispatch('), compact("""
         let job = if scan {pool.unwrap().steal(id)} else {job};
         match job {Some(entry) => Dispatch::Admit(entry,
