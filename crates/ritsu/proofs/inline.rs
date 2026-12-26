@@ -35,11 +35,10 @@ pub fn discard_unstarted<T>(id:u64, value:T, abandoned:bool, target:&PAtomicU8, 
     let mut credit=Some(marker);
     let mut worker=Some(None::<u8>);
     let mut slot=Slot::<Option<T>,u8>::Waiting(None);
-    let (retiring,result)=settle_inline(&mut credit,Some(None::<T>)).unwrap();
+    let (retiring,result)=terminal_inline(&mut credit,None::<T>,false);
     let retired=retiring.into_inner(Tracked(perm));
     let _=target.fetch_or(Tracked(lease),released(index));
-    let _=disarm(&mut worker);
-    let done=finish(&mut slot,result);
+    let (_,done)=resolve_pair(&mut worker,&mut slot,result);
     assert(done.is_ok() && slot==Slot::<Option<T>,u8>::Finished(None));
     let mut receipt=Some(id);
     if abandoned {
@@ -105,7 +104,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         assert(run);
         let marker = p.borrow(Tracked(&perm));
         assert(*marker == id);
-        let pending = settle_inline(&mut credit,None::<Option<T>>);
+        let pending = settle_poll(&mut credit,Some(Ok(Poll::<T>::Pending)),());
         assert(pending.is_none());
         i+=1;
     }
@@ -136,8 +135,7 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let mut returned=None;
     if abandoned {
         returned=receipt.take();
-        let _ = disarm(&mut worker);
-        let _ = withdraw(&mut slot);
+        let _ = withdraw_pair(&mut worker,&mut slot);
     }
     if delayed {
         // Another notification caused the dequeue. The selected
@@ -150,13 +148,12 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
         dispatch::claim_during_poll(&gate,Tracked(&mut signal),debt);
     }
     let outcome = if run {Some(value)} else {None};
-    let (retiring, result) = settle_inline(&mut credit,Some(outcome)).unwrap();
+    let (retiring, result) = terminal_inline(&mut credit,outcome,run);
     assert(credit.is_none());
     let retired = retiring.into_inner(Tracked(perm));
     let _=target.fetch_or(Tracked(lease),released(index));
-    let _ = disarm(&mut worker);
     let (result,rejected)=after_cleanup(result,None,clean);
-    let published=finish(&mut slot,result);
+    let (_,published)=resolve_pair(&mut worker,&mut slot,result);
     let mut free=Vec::new();
     let _=dispatch::retire(&gate,Tracked(&mut signal),&fifo,Tracked(&mut tickets),q,lane,byte,shards,&mut cursor,debt,&mut free);
     assert(signal.value()==3 && free@==seq![(lane as int*7+byte) as usize]);

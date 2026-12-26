@@ -50,7 +50,11 @@ impl Drop for Pinned {
 
 #[test]
 fn stolen_pinned_send_only_payload_survives_remote_wake_and_abort() {
-    for start in [Runtime::with_inline_tasks, Runtime::with_embedded_wakes] {
+    for start in [
+        Runtime::with_inline_tasks,
+        Runtime::with_atomic_slots,
+        Runtime::with_embedded_wakes,
+    ] {
         for abort in [false, true] {
             let rt = start(2, 2).unwrap();
             let pool = rt.spawner();

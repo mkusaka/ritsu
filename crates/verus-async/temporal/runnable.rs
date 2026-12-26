@@ -151,7 +151,7 @@ fn keep_pending<C,J>(job:&mut Option<J>,credit:&mut Option<C>,worker:&mut Option
     };
     assert(run);
     let post=if wake {packet::notify(gate,Tracked(g))} else {false};
-    let ready=settle_inline(credit,None::<()>);
+    let ready=settle_poll(credit,Some(Ok(Poll::<()>::Pending)),());
     let retired=take_job(job,ready.is_none());
     assert(retired.is_none());
     post
@@ -164,7 +164,7 @@ fn terminal<C,T>(credit:&mut Option<C>,payload:Option<T>,Ghost(n):Ghost<nat>)
         task_owner()(Task{remaining:n,phase:Abort::Claimed},
             Task{remaining:n,phase:if final(credit).is_none() {Abort::Cleaning} else {Abort::Claimed}}),
 {
-    settle_inline(credit,Some(payload)).unwrap()
+    terminal_inline(credit,payload,true)
 }
 
 fn publish_result<T,W>(worker:&mut Option<Option<u8>>,slot:&mut Slot<Option<T>,W>,
@@ -185,8 +185,8 @@ fn publish_result<T,W>(worker:&mut Option<Option<u8>>,slot:&mut Slot<Option<T>,W
     assert(old!=(old | (1u8<<index))) by(bit_vector)
         requires index<7u8,old & (1u8<<index)==0u8;
     let (deliver,reject)=after_cleanup(payload,None,clean);
-    let _=disarm(worker);
-    let Ok(waiter)=finish(slot,deliver) else {assert(false);unreachable!()};
+    let (_,outcome)=resolve_pair(worker,slot,deliver);
+    let Ok(waiter)=outcome else {assert(false);unreachable!()};
     (waiter,if clean {None} else {reject.unwrap()})
 }
 

@@ -989,3 +989,31 @@ slot. The operations return callbacks and rejected values to their
 caller. The lock implementation and invocation of those callbacks
 remain outside this refinement. Loom runs the shared pair operations
 with the real receipt and gate decisions.
+
+### From a user poll to credit disposition
+
+`settle_poll` consumes the actual isolated poll outcome. Only
+`Some(Ok(Poll::Pending))` keeps the admission lease. A skipped poll,
+a caught panic, and a successful Ready result all release it. The
+Verus worker, temporal repoll projection and Loom receipt race run
+the same decision as the inline task. The older pinned iRC11 vstd
+requires a transparent external type declaration for the standard
+`Poll` enum. This adds no assumed method contracts. User polling,
+panic containment, and in-place destruction remain separate boundaries.
+
+### A transferred future retains its initialized address
+
+`worker_payload.rs` instantiates the exchange with an initialized
+`PPtr<Option<F>>` and its unique tracked permission. The source cell
+returns the address-bearing job to the destination worker. Its user
+result enters separately at the poll decision. The worker clears the
+option through an exclusive borrow at the same address before
+releasing the destination lease. It returns the empty storage right
+after removing the terminal job. Only that empty right can be passed
+to the reclamation helper. Skipping the clear fails the postcondition.
+
+This witness covers a non-unwinding in-place clear and immediate
+retirement without queue debt. It does not verify the unsafe pin
+projection, foreign poll code or standard Arc allocation. The Miri
+pinned payload check now includes atomic slots with separate signals,
+as well as embedded wakes and the ticket stealing path.

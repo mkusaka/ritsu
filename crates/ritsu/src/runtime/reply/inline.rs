@@ -14,6 +14,8 @@ use std::task::Wake;
 include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
 inline_steps!(items);
+include!("poll_steps.rs");
+poll_steps!(items);
 include!("transfer_steps.rs");
 transfer_steps!(items);
 
@@ -209,21 +211,14 @@ where
         // this sole projection uses as_pin_mut or in-place Pin::set. Dropping
         // the final Arc would also destroy a remaining payload in place.
         let mut pinned = unsafe { Pin::new_unchecked(&mut *body) };
-        let result = match cx {
-            None => Some(Err(Cancelled)),
-            Some(cx) => {
-                let future = pinned.as_mut().as_pin_mut().expect("live worker");
-                match isolated(|| future.poll(cx)) {
-                    Ok(Poll::Pending) => None,
-                    Ok(Poll::Ready(value)) => Some(Ok(value)),
-                    Err(_) => Some(Err(Cancelled)),
-                }
-            }
-        };
+        let poll = cx.map(|cx| {
+            let future = pinned.as_mut().as_pin_mut().expect("live worker");
+            isolated(|| future.poll(cx))
+        });
         // Pin::set drops the payload in place, including on cancellation.
         // With no way to poll again, even a panicking destructor must not
         // cause a second poll or prevent release of the admission credit.
-        let Some((credit, result)) = settle_inline(reservation, result) else {
+        let Some((credit, result)) = settle_poll(reservation, poll, Cancelled) else {
             return Poll::Pending;
         };
         let clean = destroy(pinned);

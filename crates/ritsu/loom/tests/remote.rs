@@ -98,6 +98,9 @@ fn two_returns_racing_admission_preserve_exact_count() {
 
 include!("../../src/runtime/reply/inline_steps.rs");
 inline_steps!(items);
+use std::task::Poll;
+include!("../../src/runtime/reply/poll_steps.rs");
+poll_steps!(items);
 
 #[test]
 fn pending_then_terminal_consumes_body_and_credit_once() {
@@ -118,12 +121,17 @@ fn pending_then_terminal_consumes_body_and_credit_once() {
             let mut credit = Some(());
             let (run, _) = arm(&mut owner.1.lock().unwrap().0, 1);
             if run {
-                assert_eq!(settle_inline(&mut credit, None::<usize>), None);
+                assert_eq!(
+                    settle_poll(&mut credit, Some(Ok(Poll::<usize>::Pending)), ()),
+                    None
+                );
                 assert!(credit.is_some());
                 assert!(owner.0.lock().unwrap().is_some());
             }
             let (poll, _) = arm(&mut owner.1.lock().unwrap().0, 2);
-            let ((), result) = settle_inline(&mut credit, Some(poll.then_some(42))).unwrap();
+            let ((), result) =
+                settle_poll(&mut credit, poll.then_some(Ok(Poll::Ready(42))), ()).unwrap();
+            let result = result.ok();
             assert!(credit.is_none());
             drop(owner.0.lock().unwrap().take());
             let (worker, slot) = &mut *owner.1.lock().unwrap();

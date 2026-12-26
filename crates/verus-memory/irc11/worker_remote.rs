@@ -2,6 +2,12 @@
 // because its separate remote receipt has already been disarmed.
 include!("worker_late.rs");
 mod reply {
+    // This pinned iRC11 vstd predates the transparent Poll declaration.
+    verus! {
+    #[verifier::external_type_specification]
+    #[verifier::accept_recursive_types(T)]
+    pub struct ExPoll<T>(core::task::Poll<T>);
+    }
     include!("../../verus-async/proofs/remote.rs");
     include!("../../verus-async/proofs/shared/receipt.rs");
     include!("../../ritsu/proofs/shared/inline_steps.rs");
@@ -23,7 +29,7 @@ mod reply {
             None=>arm(&mut worker,byte).0,
         };
         let outcome=if run {value} else {None};
-        let (released,result)=settle_inline(credit,Some(outcome)).unwrap();
+        let (released,result)=terminal_inline(credit,outcome,run);
         (released,result,worker,run)
     }
 
@@ -31,7 +37,7 @@ mod reply {
         requires old(credit).is_some(),
         ensures final(credit).is_none(),out==(old(credit).unwrap(),None::<T>),
     {
-        settle_inline(credit,Some(None::<T>)).unwrap()
+        terminal_inline(credit,None::<T>,false)
     }
 
     pub fn publish<T,H>(receipt:&mut Option<H>,mut worker:Option<Option<u8>>,byte:u8,
