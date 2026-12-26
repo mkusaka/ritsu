@@ -60,3 +60,92 @@ proof fn completed<T>(r:Run,s:spec_fn(nat)->State<T>)->(end:nat)
     end
 }
 }
+
+verus! {
+spec fn original_inline<T>(q:&Inline<T>,i:int)->T {
+    q.cells@[ids(q.bytes@)[i] as int].value().unwrap()
+}
+
+// A quiescent close may leave a full backlog. Drain it through actual
+// leased exchanges, including pinned entries, in publication order.
+fn drain_inline<T>(q:&mut Inline<T>)->(out:Vec<T>)
+    requires ready(old(q)) || sealed_inline(old(q)),
+    ensures sealed_inline(final(q)),final(q).bits@.value()==255,len(final(q).bytes@)==0,
+        forall|k:int|0<=k<7 ==> #[trigger] final(q).cells@[k].value().is_none(),
+        out.len()==len(old(q).bytes@),
+        forall|i:int|0<=i<out.len() ==> #[trigger] out@[i]==original_inline(old(q),i),
+{
+    let _=close_inline(&mut *q);
+    let b=snapshot(q.fifo.load(Tracked(q.word.borrow())));
+    proof {
+        injective(b,q.bytes@);
+        projection(b);
+        projection(old(q).bytes@);
+        assert(ids(b) =~= ids(old(q).bytes@).skip(0));
+    }
+    let n=(b[7]-8) as usize;
+    let mut values=Vec::<T>::new();
+    while values.len()<n
+        invariant
+            sealed_inline(q),n==len(old(q).bytes@),values.len()+len(q.bytes@)==n,
+            ids(old(q).bytes@).len()==n,
+            ids(q.bytes@)==ids(old(q).bytes@).skip(values.len() as int),
+            forall|k:int|0<=k<7 && #[trigger] q.cells@[k].value().is_some() ==>
+                q.cells@[k].value()==old(q).cells@[k].value(),
+            forall|i:int|0<=i<values.len() ==> #[trigger] values@[i]==original_inline(old(q),i),
+        decreases n-values.len(),
+    {
+        let ghost before=q.bytes@;
+        let ghost cells=q.cells@;
+        let ghost prior=values@;
+        let ghost i=values.len() as int;
+        proof {
+            projection(before);
+            vstd::seq_lib::lemma_seq_skip_index(ids(old(q).bytes@),i,0);
+            let head=ids(before)[0];
+            assert(ids(before).to_set().contains(head));
+            assert(head<7);
+            assert(q.phases@[head]==Phase::Published);
+            assert(matches_slot(q,head));
+            assert(cells[head as int].value().is_some());
+            assert(cells[head as int].value()==Some(original_inline(old(q),i)));
+        }
+        let (id,item)=extract(&mut *q,false,false).unwrap();
+        values.push(item);
+        proof {
+            head_tail(before,q.bytes@,id);
+            assert(id==ids(before)[0]);
+            assert(item==original_inline(old(q),i));
+            assert forall|k:int|0<=k<7 && #[trigger] q.cells@[k].value().is_some() implies
+                q.cells@[k].value()==old(q).cells@[k].value() by {
+                assert(k!=id);
+                assert(cells[k].value().is_some());
+            }
+            assert forall|j:int|0<=j<values.len() implies #[trigger] values@[j]==original_inline(old(q),j) by {
+                if j<i {assert(prior[j]==original_inline(old(q),j));} else {assert(j==i);}
+            }
+            ids(old(q).bytes@).lemma_seq_skip_skip(i);
+            assert(ids(before).skip(1) =~= ids(q.bytes@));
+            assert(ids(q.bytes@) =~= ids(old(q).bytes@).skip(values.len() as int));
+        }
+    }
+    proof {
+        projection(q.bytes@);
+        assert(ids(q.bytes@) =~= Seq::<u8>::empty());
+        let m=q.bits@.value();
+        assert forall|k:u8|k<7 implies #[trigger] free_bit(m&127,k) by {
+            assert(matches_slot(q,k));
+            assert(!ids(q.bytes@).to_set().contains(k));
+            assert(q.phases@[k]!=Phase::Published);
+            assert(q.phases@[k]==Phase::Free);
+        }
+        free_mask(m);
+        assert forall|i:int|0<=i<7 implies #[trigger] q.cells@[i].value().is_none() by {
+            assert(matches_slot(q,i as u8));
+            assert(free_bit(m&127,i as u8));
+            assert(q.phases@[i as u8]==Phase::Free);
+        }
+    }
+    values
+}
+}

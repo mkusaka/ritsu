@@ -52,7 +52,13 @@ fn new_inline<T>()->(q:Inline<T>)
     proof {
         partition_initial();
         assert(plain(bytes) =~= bytes);
-        assert forall|i:u8|i<7 implies #[trigger] matches_slot(&q,i) by {}
+        assert forall|i:u8|i<7 implies #[trigger] matches_slot(&q,i) by {
+            assert(i==0 || i==1 || i==2 || i==3 || i==4 || i==5 || i==6);
+            assert(initial.dom().contains(i));
+            assert(initial[i]==Phase::Free);
+            assert(q.cells@[i as int].wf());
+            assert(q.cells@[i as int].value().is_none());
+        }
     }
     q
 }

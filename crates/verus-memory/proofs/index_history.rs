@@ -249,20 +249,6 @@ fn shutdown<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>)->(out:bool)
 }
 
 verus! {
-proof fn head_tail(b:[u8;8],after:[u8;8],id:u8)
-    requires valid(b),valid(after),matched(b,after,id,false),len(after)+1==len(b),
-    ensures ids(b)==seq![id]+ids(after),
-{
-    projection(b);
-    projection(after);
-    contents(b).remove_ensures(0);
-    assert(ids(b)[0]==id);
-    assert forall|j:int| 0<=j<len(after) implies #[trigger] ids(after)[j]==ids(b)[j+1] by {
-        assert(contents(after)[j]==contents(b)[j+1]);
-    }
-    assert(ids(b) =~= seq![id]+ids(after));
-}
-
 spec fn delivered<T>(start:&Rights<T>,out:Seq<(u8,*mut T,Tracked<RawBox<T>>)>,i:int)->bool {
     let id=out[i].0;
     &&& ids(start.bytes)[i]==id

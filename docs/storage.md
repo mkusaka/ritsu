@@ -3238,3 +3238,13 @@ preserving all cell values and ticket order. It can start after a
 suspended closer has changed only the FIFO. The same leased extraction
 now accepts either mask form. Credit return uses one unconditional
 fetch-or and preserves the high bit without an extra worker load.
+
+### B261. Returning the complete inline backlog
+
+The packed FIFO projection already records the original slot IDs.
+Both transports can use the same head and tail argument. The inline
+client closes a quiescent queue and moves each payload through the
+leased exchange. It checks the returned vector against the initial
+slot values in ticket order, including pinned work. The terminal state
+has seven empty cells, no tickets and mask 255. Service of outstanding
+leases belongs to the separate conditional progress theorem.

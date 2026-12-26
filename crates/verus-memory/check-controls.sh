@@ -2723,7 +2723,7 @@ cp -r crates/verus-memory/{src,proofs} "$tmp/"
 sed -i 's/store(prior_state,Ordering::Release)/store(expected,Ordering::Release)/' "$tmp/src/atomic_slot_steps.rs"
 if "$verus" "$tmp/proofs/exclusive_slot.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'assert($this.wf())' "$tmp/log"; then
+   ! grep -Fq 'atomic_slot_steps!(exclusive_lease,leased);' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
