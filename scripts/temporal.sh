@@ -145,6 +145,39 @@ if "$verus" "${tla_args[@]}" "$tmp/credits/ownership.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a selected waiter that never receives the cached allocation'
 "$verus" "${tla_args[@]}" "$root/temporal/parker.rs"
+
+# Weaken the production operation while keeping the checked wrapper
+# contracts unchanged. The iRC11 visibility controls run separately.
+mkdir -p "$tmp/parker"
+sed '/park_atomic.rs/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
+    "$root/temporal/parker.rs" >"$tmp/parker/parker.rs"
+sed 's|../../ritsu/src/primitives/park_atomic.rs|weak_word.rs|' \
+    "$root/temporal/park_atomic.rs" >"$tmp/parker/park_atomic.rs"
+for operation in claim waiting finish advertise; do
+    sed "/fn $operation(word)/s/Ordering::[A-Za-z]*/Ordering::Relaxed/" \
+        crates/ritsu/src/primitives/park_atomic.rs >"$tmp/parker/weak_word.rs"
+    if "$verus" "${tla_args[@]}" "$tmp/parker/parker.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "fn $operation(word)" "$tmp/log" ||
+        ! grep -Fq 'Ordering::Relaxed' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected relaxed ordering for Parker $operation."
+done
+
+sed '/park_cycles.rs/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
+    "$root/temporal/parker.rs" >"$tmp/parker/parker.rs"
+sed 's/debt:s.debt \&\& k!=self.generation@/debt:false/' \
+    "$root/temporal/park_cycles.rs" >"$tmp/parker/park_cycles.rs"
+if "$verus" "${tla_args[@]}" "$tmp/parker/parker.rs" --verify-root --verify-function '*deliver*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'final(self).signal==old(self).signal' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected stale notification clearing a newer wake obligation.'
+
 "$verus" "${tla_args[@]}" "$root/temporal/retirement.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
@@ -226,3 +259,11 @@ if "$verus" "${tla_args[@]}" --cfg lost_visit_control --verify-root --verify-fun
     exit 1
 fi
 echo 'Rejected a worker pass that loses a visit.'
+
+if "$verus" "${tla_args[@]}" --cfg count_invalid_control --verify-root --verify-function active_turn "$root/temporal/stall.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+   ! grep -Fq '*active+i==before' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected counting an invalid CQE as batch progress.'

@@ -58,3 +58,41 @@ fn project(before:usize,after:usize,limit:u64,a:u64,b:u64)->(out:u64)
     }
 }
 }
+
+verus! {
+// One CQ iteration after enter or EINTR. The driver moves to frozen
+// recovery at the first invalid token, preserving the earlier debits.
+// A successful iteration spends elapsed time unless a live slot moved.
+fn active_turn<T>(slots:&mut [Option<Entry<T>>],tokens:&[u64],active:&mut usize,
+    limit:u64,a:u64,b:u64)->(out:Result<u64,usize>)
+    requires 0<*old(active)==remaining(old(slots)@,old(slots)@.len()),a<limit,a<=b,
+    ensures *final(active)==remaining(final(slots)@,final(slots)@.len()),
+        *final(active)==0 <==> forall|i:int|0<=i<final(slots).len() ==> (#[trigger] final(slots)@[i]).is_none(),
+        match out {
+            Err(i)=>i<tokens.len() && *final(active)+i==*old(active),
+            Ok(left)=>{
+                let r=rank(*old(active),limit,(limit-a) as u64);
+                let t=rank(*final(active),limit,left);
+                &&& *final(active)+tokens.len()==*old(active)
+                &&& scan()(r,t)
+                &&& (tokens.len()>0 || a<b) ==> step()(r,t)
+                &&& left==0 <==> (*final(active)==0 || (tokens.len()==0 && b>=limit))
+                &&& tokens.len()>0 && *final(active)>0 ==> left==limit
+            },
+        },
+{
+    let before=*active;
+    let mut i=0usize;
+    while i<tokens.len()
+        invariant before==*old(active),i<=tokens.len(),*active+i==before,
+            *active==remaining(slots@,slots@.len()),
+        decreases tokens.len()-i,
+    {
+        let taken=active_cqe(slots,tokens[i],active);
+        if taken.is_none() && !cfg!(count_invalid_control) {return Err(i);}
+        i+=1;
+    }
+    proof {no_hidden(slots@,slots@.len());}
+    Ok(project(before,*active,limit,a,b))
+}
+}

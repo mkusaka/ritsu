@@ -13,6 +13,7 @@ include!("../drain_steps.rs");
 retire_steps!(rust_items);
 tail_steps!(rust_items);
 batch_claim_steps!(rust_items);
+debit_steps!(rust_items);
 marker_steps!(rust_items);
 generation_steps!(rust_items);
 count_steps!(rust_items);
@@ -111,8 +112,22 @@ impl Flight {
     }
 }
 fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()> {
+    finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
+}
+
+fn complete_active(
+    batch: &mut [Option<Flight>],
+    token: u64,
+    rc: i32,
+    left: &mut usize,
+) -> io::Result<()> {
+    let claimed = claim_batch(batch, token, |flight| flight.token);
+    finish_slot(debit(claimed, left), rc)
+}
+
+fn finish_slot(item: Option<Flight>, rc: i32) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
-    let flight = claim_batch(batch, token, |flight| flight.token).ok_or_else(invalid)?;
+    let flight = item.ok_or_else(invalid)?;
     let result = if rc < 0 {
         Err(io::Error::from_raw_os_error(rc.saturating_neg()))
     } else {
@@ -174,8 +189,7 @@ fn run_batch(
             Err(e) => return Err(e),
         }
         for cqe in ring.completion() {
-            complete(batch, cqe.user_data(), cqe.result())?;
-            outstanding -= 1;
+            complete_active(batch, cqe.user_data(), cqe.result(), &mut outstanding)?;
         }
         if reset_after_progress(before, outstanding) {
             watch = stall_ns.map(Watch::new);
@@ -591,10 +605,18 @@ mod tests {
             jobs.push(rx.try_recv().unwrap().prepare(id));
             ops.push((op, address));
         }
-        assert!(complete(&mut jobs, 9, 0).is_err());
-        complete(&mut jobs, 1, -5).unwrap();
-        assert!(complete(&mut jobs, 1, 1).is_err());
-        complete(&mut jobs, 0, 5).unwrap();
+        let mut left = jobs.len();
+        assert!(complete_active(&mut jobs, 9, 0, &mut left).is_err());
+        assert!(complete_active(&mut jobs, 257, 0, &mut left).is_err());
+        assert_eq!(left, 2);
+        complete_active(&mut jobs, 1, -5, &mut left).unwrap();
+        assert_eq!(left, 1);
+        assert!(complete_active(&mut jobs, 1, 1, &mut left).is_err());
+        assert_eq!(left, 1);
+        complete_active(&mut jobs, 0, 5, &mut left).unwrap();
+        assert_eq!(left, 0);
+        assert!(complete_active(&mut jobs, 0, 0, &mut left).is_err());
+        assert_eq!(left, 0);
         let ex = LocalExecutor::new();
         for (i, (op, address)) in ops.into_iter().enumerate() {
             let out = ex.run_until(op).unwrap();
@@ -1142,7 +1164,53 @@ mod tests {
     enum Fault {
         Missing,
         DoubleLoss,
+        Exhausted,
         Delayed,
+    }
+
+    // Isolate the process-wide soft limit from parallel test harnesses.
+    #[cfg(not(miri))]
+    #[test]
+    fn native_descriptor_exhaustion() -> io::Result<()> {
+        const CHILD: &str = "RITSU_FD_LIMIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output=std::process::Command::new("/bin/sh")
+                .args(["-c", r#"ulimit -Sn 64 && exec "$1" --exact uring::owner::tests::native_descriptor_exhaustion --nocapture"#, "ritsu-fd-limit"])
+                .arg(std::env::current_exe()?)
+                .env(CHILD,"1")
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("descriptor pressure checked"),
+                "{output:?}"
+            );
+            return Ok(());
+        }
+        let held = fill_descriptors()?;
+        assert_eq!(
+            File::open("/dev/null").unwrap_err().raw_os_error(),
+            Some(rustix::io::Errno::MFILE.raw_os_error())
+        );
+        drop(held);
+        File::open("/dev/null")?;
+        stalled_write(11, true, Fault::Exhausted)?;
+        println!("descriptor pressure checked");
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    fn fill_descriptors() -> io::Result<Vec<File>> {
+        let mut held = Vec::new();
+        for _ in 0..=64 {
+            match File::open("/dev/null") {
+                Ok(file) => held.push(file),
+                Err(e) if e.raw_os_error() == Some(rustix::io::Errno::MFILE.raw_os_error()) => {
+                    return Ok(held)
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("child descriptor limit missing"))
     }
 
     #[cfg(not(miri))]
@@ -1174,6 +1242,7 @@ mod tests {
             .write_pooled(file.try_clone()?, lease, 0)
             .map_err(|e| e.error)?;
         let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
+        let flight_fd = job.data.0.as_raw_fd();
         job.publish(&mut ring)?;
         assert_eq!(ring.submit_and_wait(1)?, 1);
         let cqe = ring.completion().next().unwrap();
@@ -1190,12 +1259,22 @@ mod tests {
         assert!(pool.try_acquire().is_none());
         let monitor = Recovery::default();
         monitor.0.hide_first_drain.store(
-            fault == Fault::DoubleLoss,
+            matches!(fault, Fault::DoubleLoss | Fault::Exhausted),
             std::sync::atomic::Ordering::SeqCst,
         );
         if fault == Fault::Delayed {
             *monitor.0.delayed_data.lock().unwrap() = Some((cqe.user_data(), cqe.result()));
         }
+        let pressure = if fault == Fault::Exhausted {
+            let held = fill_descriptors()?;
+            assert_eq!(
+                file.try_clone().unwrap_err().raw_os_error(),
+                Some(rustix::io::Errno::MFILE.raw_os_error())
+            );
+            Some(held)
+        } else {
+            None
+        };
         if denied {
             let mut attempted = false;
             recover_with(ring, vec![Some(job)], true, monitor.clone(), |_| {
@@ -1206,6 +1285,17 @@ mod tests {
             assert_eq!(monitor.snapshot().unwrap().unresolved, 0);
         } else {
             recover(ring, vec![Some(job)], true, monitor.clone());
+        }
+        if let Some(held) = pressure {
+            // Retirement itself must free a descriptor without dropping
+            // any of the filler files or opening another ring.
+            let path = format!("/proc/self/fd/{flight_fd}");
+            assert_eq!(
+                std::fs::read_link(path).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            file.try_clone()?;
+            drop(held);
         }
         let ex = LocalExecutor::new();
         assert!(ex.run_until(op).is_err());
@@ -1230,7 +1320,7 @@ mod tests {
         } else {
             assert_eq!(details.owner, Some(RecoveryOwner::Reaper));
         }
-        if fault == Fault::DoubleLoss {
+        if matches!(fault, Fault::DoubleLoss | Fault::Exhausted) {
             assert!(details.backup_queued && details.scans >= 6);
         }
         assert!(!monitor

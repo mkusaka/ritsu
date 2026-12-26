@@ -254,3 +254,15 @@ are needed. This is conditional on successful priority service at that
 pair. It does not establish destination capacity or individual CAS
 fairness. A mutation allowing a peer scan to skip cursor progress fails
 the combined rank proof.
+
+### Batch credits and stall rank
+
+The active_turn client now derives the active count from occupied
+slots. It consumes an arbitrary visible sequence using the shared
+full-generation lookup and counter debit. On error, exactly the valid
+prefix has spent credit. A successful pass with no CQEs retains its
+deadline. A nonempty valid pass either empties the batch or lowers
+the stall rank even with a fresh deadline. The mutation that treats
+an invalid CQE as progress breaks the credit invariant.
+The projection assumes a faithfully enumerated CQ and returning
+completion callbacks. Recovery starts a separate progress argument.

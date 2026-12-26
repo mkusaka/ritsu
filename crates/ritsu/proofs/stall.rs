@@ -1,5 +1,5 @@
 // Elapsed samples share a monotonic origin until a valid CQE arrives.
-include!("uring.rs");
+include!("drain_batch.rs");
 include!("../src/stall_steps.rs");
 macro_rules! timed {
     (fn stall_remaining($n:ident:u64,$e:ident:u64)->Option<u64> $body:block) => {

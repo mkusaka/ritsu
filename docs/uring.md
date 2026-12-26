@@ -641,3 +641,34 @@ the storage rather than the allocation inside Vec. The client assumes
 the supplied SQ depths, CQEs, exclusive driver and kernel image. It
 does not verify DMA, the file descriptor table, the real allocator or
 the timing of kernel access.
+
+### Active batch accounting
+
+The live CQ path charges the batch counter immediately after a
+full-generation claim. Only the extracted flight can return a result.
+A duplicate, empty or foreign completion leaves the counter unchanged
+and transfers the owner into recovery. A negative result still consumes
+one live credit. The [batch client](../crates/ritsu/proofs/drain_batch.rs)
+relates the exact count to occupied slots and proves that a zero count
+means no live slot remains. This assumes the initial count equals the
+number of prepared slots. It does not assume a CQE ordering.
+
+### Pool publication boundary
+
+The [weak pool client](../crates/verus-memory/irc11/file_pool.rs)
+carries a non-Copy permit and dirty allocation through the loss CAS
+and repeated scans. If still pending it returns both rights and leaves
+the cache unchanged. On observed retirement the common cache_return
+body zeroes every byte and pushes the allocation before the caller
+can publish the recovered permit. The pinned weak toolchain lacks the
+BTreeMap invariant used by the sequential proof. The latter continues
+from this cut through waiter selection. A single proof covering the
+actual inventory lock and wake dispatch remains open.
+
+The descriptor pressure fixture runs in a child with a soft limit of
+64 open descriptors. It fills the table after a real submission,
+checks that duplication reports EMFILE, then forces local fallback
+with the data CQE and first drain hidden. It checks the exact flight
+descriptor has closed and duplication succeeds before releasing the
+filler files. Restricted hosts may exercise only the child limit.
+Strict CI requires the kernel path.

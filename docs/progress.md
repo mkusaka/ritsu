@@ -1226,3 +1226,21 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   Both cancellation and short-frame tests passed strict Tree Borrows Miri.
 - The local integrated weak checks on d80c1787 passed. After a reporting
   failure during disk pressure the full Loom rerun passed 45 and 147 tests.
+
+## 2026-12-27 — Active CQ service and pool publication
+
+- A exercises stale blocking grants and aligns Parker atomics with
+  the executable projection. External scheduler service remains assumed.
+- B links both queue frontiers to seven physical cells and a fair
+  drain. The physical clients still require exclusive access at teardown.
+- C connects a pending poll, abort and later receive to the temporal
+  service relation. An escaped reference still requires eventual release.
+- D derives the timeout rank from claimed CQEs and occupancy. The
+  pool cut checks clearing and reinsertion before returning a permit.
+  A process-local descriptor limit checks EMFILE. Strict native
+  recovery under that limit still needs the Linux CI result.
+- The previous revision passed all eight regular checks and macOS.
+  The integrated local build passed 408 stable, 362 Ohm, 45 memory
+  Loom and 148 runtime Loom tests. The worker and queue weak clients
+  passed 513 and 267 checks respectively. All-feature Clippy, TCB,
+  rustdoc and strict Miri on reordered completion accounting passed.

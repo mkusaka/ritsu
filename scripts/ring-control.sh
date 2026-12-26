@@ -88,6 +88,9 @@ fi
 echo "Rejected arming an unconsumed drain marker"
 
 cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+cp crates/ritsu/proofs/drain_batch.rs "$tmp/proofs/"
+cp crates/ritsu/proofs/support/remaining.rs "$tmp/proofs/support/"
+cp crates/ritsu/src/drain_steps.rs "$tmp/src/"
 cp crates/ritsu/proofs/stall.rs "$tmp/proofs/"
 sed 's/after<before/after<=before/' crates/ritsu/src/stall_steps.rs >"$tmp/src/stall_steps.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/stall.rs" >"$tmp/log" 2>&1 ||
@@ -205,3 +208,12 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verif
     exit 1
 fi
 echo 'Rejected trusting a slot index without checking its generation'
+
+sed 's/\*left-=1;/\*left-=0;/' crates/ritsu/src/drain_steps.rs >"$tmp/src/drain_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function debit >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'debit_steps!(verify_debit)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected completing a live slot without spending its outstanding credit'

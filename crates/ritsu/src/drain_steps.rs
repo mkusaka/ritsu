@@ -71,3 +71,18 @@ macro_rules! pending_steps {
         }
     };
 }
+
+// The active batch charges exactly one outstanding operation when
+// the generation check actually returned a live slot.
+#[allow(unused_macros)]
+macro_rules! debit_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn debit<T>(item:Option<T>,left:&mut usize)->Option<T> {
+                let value=item?;
+                *left-=1;
+                Some(value)
+            }
+        }
+    };
+}

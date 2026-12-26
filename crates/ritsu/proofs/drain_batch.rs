@@ -227,3 +227,51 @@ proof fn suffix_removed<T>(v:Seq<Option<T>>,cut:nat)
     assert(remaining(v,cut)==0 ==> forall|j:int|0<=j<v.len() ==> (#[trigger] v[j]).is_none());
 }
 }
+
+macro_rules! verify_debit {
+    (fn debit<T>($x:ident:Option<T>,$n:ident:&mut usize)->Option<T> $body:block) => {
+        verus! {
+            fn debit<T>($x:Option<T>,$n:&mut usize)->(out:Option<T>)
+                requires $x.is_some() ==> *old($n)>0,
+                ensures out==$x,
+                    *final($n) as int + (if out.is_some() {1int} else {0int}) == *old($n),
+            $body
+        }
+    };
+}
+debit_steps!(verify_debit);
+
+verus! {
+proof fn subtract_claim<T>(v:Seq<Option<T>>,i:int,end:nat)
+    requires 0<=i<v.len(),v[i].is_some(),end<=v.len(),
+    ensures remaining(v.update(i,None),end)+(if i<end {1nat} else {0nat})==remaining(v,end),
+    decreases end,
+{
+    if end>0 {
+        subtract_claim(v,i,(end-1) as nat);
+        assert(v.update(i,None)[end-1]==if i==end-1 {None} else {v[end-1]});
+    }
+}
+
+// A CQE consumes an outstanding credit exactly when the full tag
+// matches a live slot. Empty, stale and duplicate hits have no effect.
+fn active_cqe<T>(slots:&mut [Option<Entry<T>>],token:u64,left:&mut usize)->(out:Option<Entry<T>>)
+    requires *old(left)==remaining(old(slots)@,old(slots)@.len()),
+    ensures *final(left)==remaining(final(slots)@,final(slots)@.len()),
+        *final(left)==0 <==> forall|i:int|0<=i<final(slots).len() ==> (#[trigger] final(slots)@[i]).is_none(),
+        claimed(old(slots)@,token,|x:Entry<T>|x.token,final(slots)@,out),
+        *final(left) as int + (if out.is_some() {1int} else {0int}) == *old(left),
+{
+    let ghost project=|x:Entry<T>| x.token;
+    let get=|x:&Entry<T>| ->(y:u64) ensures y==x.token, {x.token};
+    let item=claim_batch(slots,token,get,Ghost(project));
+    proof {
+        if item.is_some() {
+            let i=token as int%256;
+            subtract_claim(old(slots)@,i,old(slots)@.len());
+        }
+        no_hidden(slots@,slots@.len());
+    }
+    debit(item,left)
+}
+}
