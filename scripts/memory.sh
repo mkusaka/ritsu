@@ -93,3 +93,22 @@ if "$IRC11_VERUS" --cfg abort_ignore_control "$model" >"$log" 2>&1 ||
     exit 1
 fi
 echo "iRC11 rejected ignoring a published abort."
+
+model=crates/verus-memory/irc11/worker_route.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_cut.rs
+if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected attributing a ticket to a duplicate publisher."
+
+model=crates/verus-memory/irc11/worker_cut.rs
+if "$IRC11_VERUS" --cfg early_reuse_control --verify-root --verify-function interleaved "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(!resident && !s.owed)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected reusing a worker with a pending ticket."

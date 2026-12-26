@@ -603,7 +603,7 @@ echo 'Negative control passed: pinned tickets retain their slot identity.'
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp crates/verus-memory/proofs/support/slot_route.rs "$tmp/proofs/support/"
     "$IRC11_VERUS" crates/verus-memory/irc11/inline_route.rs
-    sed -i 's/i<k<j/i+1<k<j/' "$tmp/irc11/inline_route.rs"
+    sed -i 's/i<k<j/i+1<k<j/' "$tmp/proofs/support/history_origin.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_route.rs" --verify-root --verify-function unique >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(present(q[h].previous))' "$tmp/log"; then

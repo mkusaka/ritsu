@@ -453,3 +453,42 @@ or prove that an owner returns from parking. The negative control
 merged visibility postcondition. The Loom check reads a relaxed marker
 before joining the competing notifier and requires a second ticket
 or visibility of its store.
+
+### Matching a reused byte to its producer
+
+The [worker route client](../crates/verus-memory/irc11/worker_route.rs)
+takes a successful pop and reconstructs its unique matching publication
+in the RMW history. A prior generation may have had the same byte and
+identical packed word. The proof checks the packed Rust send, receive
+and close operations against the byte projection. It derives queue
+uniqueness from an initially empty queue and absence at each push.
+The final witness then feeds the recovered publication to the abort
+proof. The caller need not supply an append index.
+
+The gate and slot protocol still has to justify absence before a push.
+The trace must supply successful queue transitions, the tag of each
+notification, and the program order from the selected pop to the
+correct generation's owner swap and flag load. These premises exclude
+pairing the old receipt with a new occupant. A negative control permitting
+duplicate outstanding bytes fails the prefix preservation step.
+
+### Gate and slot histories
+
+The [worker cut proof](../crates/verus-memory/irc11/worker_cut.rs)
+discharges the preceding absence requirement for a history of seven
+physical seats. Between successful FIFO updates it allows any finite
+sequence of gate claims, owner swaps, retirements and reuse. It tracks a
+publication obligation before the byte appears in the FIFO, then the
+resident byte or owner selection. Quarantine covers unpaid and published
+wakes. Every push requires a publication right, which implies absence
+of that byte. Other queue operations and gate activity preserve both
+the stored publisher RMW and generation while its byte is resident.
+The final cancellation theorem uses the resulting unique source and
+the abort history to suppress polling after a merged wake.
+
+The client assumes a consistent projection of Rust operations to these
+histories, including exact gate operands, owner program order, generation
+reset under exclusive access and successful queue updates. It does not
+derive such a projection for arbitrary CPU executions. The negative
+control `--cfg early_reuse_control` allows reuse during quarantine and
+fails the gate invariant before the next queue operation.
