@@ -17,7 +17,7 @@ case "${1:-all}" in
     ;;
   miri)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool
     # Only the synthetic descriptor fixture needs access to /dev/null.
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
     ;;
@@ -51,6 +51,9 @@ case "${1:-all}" in
   comparison)
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files
+    fi
     ;;
   temporal)
     bash scripts/temporal.sh

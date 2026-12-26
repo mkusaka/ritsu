@@ -21,3 +21,6 @@ stats_alloc = "0.1"
 atomic-waker = "1"
 event-listener = "5"
 parking = "2"
+
+[features]
+native-files = ["ritsu/uring"]

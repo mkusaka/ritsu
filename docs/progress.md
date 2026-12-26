@@ -502,3 +502,21 @@ the atomic park token. The following changes extend that baseline.
   blocking run completed 52,704 file requests, with 5 descriptors before
   and after. This is a local smoke test. Earlier native endurance runs
   predate the pooled workload and cannot validate its reclamation behavior.
+
+## 2026-12-27 — Atomic worker integration and native comparisons
+
+- A. The temporal permit client checks eventual service with finite
+  barging and continued polling. Capacity-one channels still lag the
+  comparison implementation. See [channel data](../perf/channels.csv).
+- B. The typed SC [lifetime witness](../crates/verus-memory/proofs/index_lifetime.rs)
+  covers publication or rejection, claim and exactly one final release.
+  Its single-slot result does not establish a full execution history.
+- C. The opt-in atomic stealing backend connects lane admission, affinity,
+  destination reservation and inline cleanup in a stolen-task witness.
+  Three atomic pool and four ticket pool tests passed Miri alongside the
+  four projection tests. One-producer admission was slower than inline
+  alone. Keep both paths opt-in. Slot try-lock, observer locks, callbacks
+  and thread parking remain trusted. See [runtime](runtime.md).
+- D. The [file comparison](files.md) exercises four local paths. Linux
+  CI adds two strict native variants. The [pooled endurance job](https://github.com/mkusaka/ritsu/actions/runs/51967952548)
+  passed the initial native recovery tests and started its two-hour run.

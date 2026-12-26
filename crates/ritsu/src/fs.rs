@@ -128,9 +128,9 @@ pub struct File<'a> {
 }
 
 #[derive(Debug)]
-pub struct PositionError {
+pub struct PositionError<B = Vec<u8>> {
     pub error: io::Error,
-    pub buffer: Vec<u8>,
+    pub buffer: B,
 }
 
 impl File<'_> {
@@ -211,22 +211,36 @@ impl File<'_> {
     ) -> Result<Operation, PositionError> {
         self.submit(driver, buffer, offset, true)
     }
-    fn submit(
+    /// Submit the entire initialized loan without changing the cursor.
+    pub fn read_pooled(
         &self,
         driver: &Handle,
-        buffer: Vec<u8>,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, PositionError<crate::io::OwnedBuffer>> {
+        self.submit(driver, buffer, offset, false)
+    }
+    /// Write the full loan positionally. A rejected transfer retains its permit.
+    pub fn write_pooled(
+        &self,
+        driver: &Handle,
+        buffer: crate::io::OwnedBuffer,
+        offset: u64,
+    ) -> Result<Operation<crate::io::OwnedBuffer>, PositionError<crate::io::OwnedBuffer>> {
+        self.submit(driver, buffer, offset, true)
+    }
+    fn submit<B: crate::files::Pack>(
+        &self,
+        driver: &Handle,
+        buffer: B,
         offset: u64,
         write: bool,
-    ) -> Result<Operation, PositionError> {
+    ) -> Result<Operation<B>, PositionError<B>> {
         let file = match self.file.try_clone() {
             Ok(f) => f,
             Err(error) => return Err(PositionError { error, buffer }),
         };
-        let result = if write {
-            driver.write_at(file, buffer, offset)
-        } else {
-            driver.read_at(file, buffer, offset)
-        };
+        let result = driver.submit(file, buffer, offset, write);
         result.map_err(|e| PositionError {
             error: e.error,
             buffer: e.buffer,

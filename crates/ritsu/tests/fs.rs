@@ -74,8 +74,28 @@ fn vectored_and_positioned_io_preserve_cursor() -> io::Result<()> {
             .unwrap();
         assert_eq!(err.error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(err.buffer, [42; 3]);
+        let pool = ritsu::io::BufferPool::new(1, 2)?;
+        let bytes = pool.try_acquire().unwrap();
+        let ptr = bytes.as_ptr();
+        let rejected = file.read_pooled(&driver.handle(), bytes, 0).err().unwrap();
+        assert_eq!(rejected.error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(ptr, rejected.buffer.as_ptr());
         assert!(driver.step()?);
         assert_eq!(write.await?.result?, 2);
+        let op = file
+            .read_pooled(&driver.handle(), rejected.buffer, 2)
+            .unwrap();
+        assert!(driver.step()?);
+        let out = op.await?;
+        assert_eq!(out.result?, 2);
+        assert_eq!(&*out.buffer, b"XY");
+        let op = file.write_pooled(&driver.handle(), out.buffer, 2).unwrap();
+        assert!(driver.step()?);
+        let out = op.await?;
+        assert_eq!(out.result?, 2);
+        assert_eq!(ptr, out.buffer.as_ptr());
+        drop(out.buffer);
+        assert_eq!(pool.available(), 1);
         assert_eq!(file.seek(SeekFrom::Current(0)).await?, 1);
         let (n, parts) = file.read_vectored(vec![vec![0; 1], vec![0; 3]]).await?;
         assert!(n > 0);

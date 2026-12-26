@@ -110,3 +110,27 @@ loss. The syscall may change the bytes. Slice projection, private variant
 matching, physical pointer identity, Drop and kernel ordering remain
 trusted. Tests separately check addresses, erasure, rejections, driver
 loss and a deliberately discarded real write CQE.
+
+## Cached positional read comparison
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin files`.
+For a strict Linux ring comparison set `RITSU_REQUIRE_URING=1` and add
+`--features native-files`. Each engine reads one cached 4096-byte page
+per request at depth one, with a descriptor clone inside each timing.
+Tokio spawn_blocking and smol unblock use the same positional syscall.
+All variants keep the allocation between requests. Pool checkout and
+clearing are outside the timed loop. There is one warmup round and seven
+rotating rounds of 1024 samples. The [local observations](../perf/files.csv)
+are medians of per-round percentiles, in microseconds.
+
+| Engine | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Ritsu blocking | 20.05 | 24.72 | 55.97 |
+| Ritsu blocking with loan | 20.01 | 23.76 | 51.16 |
+| Tokio | 15.52 | 25.94 | 56.85 |
+| smol | 19.99 | 22.04 | 43.09 |
+
+These are shared-host observations. Worker dispatch dominates this
+workload. The numbers do not measure physical disk bandwidth or ring
+performance. The file system wrapper also accepts checked-out buffers
+for positional transfers and preserves the sequential cursor.

@@ -319,7 +319,7 @@ impl Handle {
     ) -> Result<Operation<crate::io::OwnedBuffer>, Rejected<crate::io::OwnedBuffer>> {
         self.submit(file, buffer, offset, true)
     }
-    fn submit<B: Pack>(
+    pub(crate) fn submit<B: Pack>(
         &self,
         file: File,
         buffer: B,
