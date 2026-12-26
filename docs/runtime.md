@@ -165,3 +165,40 @@ EPYC 9V74 with stable 1.101.0, excluding the first of eleven rounds,
 These counts exclude worker installation, result consumption, user allocations
 and initial inbox growth. They do not imply one allocation per remote task.
 Reproducing the allocator assertions requires a standalone release process.
+
+## Returning admission capacity
+
+Each accepted job owns one reservation. Dropping it publishes one credit
+with a release RMW. Ordinary completion therefore avoids acquiring the
+inbox lock. The recorded count includes uncollected credits. Under the
+inbox lock, the next admission exchanges those credits for zero and
+subtracts the batch before testing for Full. A destination collects
+before a steal. A source can defer collection because the stolen entry
+is still queued and cannot have published its own return.
+
+An idle thief at recorded capacity arms a rescan with an AcqRel swap
+before checking for credits. Publication also swaps this flag. If the
+publisher wins, the thief acquires the pending increment. Otherwise the
+publisher takes the registered waiter under the inbox lock and wakes it
+after unlocking, unless another scan already found space. The ticket
+driver handles saturation of physical slots separately through its drain
+rescan. Paired inbox locks still serialize ownership transfer. This
+optimization removes a lock acquisition from the common release path.
+
+The [return proof](../crates/ritsu/proofs/returns.rs) checks the shared
+subtraction body and source versus destination credit accounting under
+a delayed batch. The [Loom model](../crates/ritsu/loom/tests/remote.rs)
+runs the atomic publication and collection code, including the saturation
+race and two returns racing admission. It assumes a notified scan will be
+serviced. The unit test holds the inbox lock through ordinary return.
+General weak-memory refinement and eventual scheduling remain open.
+
+Run the release perf binary retirement. With 128 active jobs, 4,096
+rejected submissions allocated zero times before and after. The benchmark
+then joins 128 batches of 128 ready jobs on one ticket worker. The
+[first](../perf/retirement-before.csv) and [second](../perf/retirement.csv)
+uncontrolled processes differed substantially. Repeated runs also produced
+the opposite ordering. In [six alternating pairs](../perf/retirement-comparison.csv)
+under taskset -c 1,2, the median of process medians excluding warmup was
+10.27 ms before and 10.06 ms after. The ranges overlap. This shared
+Linux host does not establish a speedup.

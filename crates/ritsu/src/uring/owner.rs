@@ -199,16 +199,48 @@ fn defer(
         let reply = entry.reply.take();
         isolate(|| drop(reply));
     }
-    // If thread creation fails, ManuallyDrop still protects the unresolved
-    // allocations. A lost CQE must never be interpreted as completion.
-    thread::Builder::new()
-        .name("ritsu-cq-reaper".into())
-        .spawn(move || {
+    // Establish the receiver before moving ownership to a new thread.
+    // On resource exhaustion, the existing owner continues the drain.
+    handoff(
+        move || {
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
                 drain_visible(&mut ring, &mut batch, consumed);
             }
-        })
+        },
+        |work| {
+            thread::Builder::new()
+                .name("ritsu-cq-reaper".into())
+                .spawn(work)
+        },
+    )
+}
+
+fn handoff<F>(
+    work: F,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<thread::JoinHandle<()>>,
+) -> io::Result<thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let (tx, rx) = crate::channel::bounded::<F>(1);
+    let worker = spawn(Box::new(move || {
+        if let Ok(work) = rx.recv_blocking() {
+            work();
+        }
+    }));
+    match worker {
+        Ok(worker) => {
+            if let Err(rejected) = tx.try_send(work) {
+                (rejected.into_inner())();
+            }
+            Ok(worker)
+        }
+        Err(error) => {
+            work();
+            Err(error)
+        }
+    }
 }
 
 fn isolate(f: impl FnOnce()) {
@@ -413,5 +445,23 @@ mod tests {
         reaper.join().unwrap();
         assert_ne!(std::fs::read_link(fd).ok(), Some(original));
         Ok(())
+    }
+
+    #[test]
+    fn failed_thread_creation_keeps_ownership_on_caller() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let probe = count.clone();
+        let owner = thread::current().id();
+        let error = handoff(
+            move || {
+                assert_eq!(thread::current().id(), owner);
+                probe.fetch_add(1, Ordering::Relaxed);
+            },
+            |_| Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 }

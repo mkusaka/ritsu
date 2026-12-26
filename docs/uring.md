@@ -127,8 +127,8 @@ all pushes preceding the first enter and no previous batch outstanding.
    and checks CQEs every 20 ms. It closes descriptors and releases bytes
    once, then exits. Shutdown reports the original failure without joining
    this thread. A permanently missing CQE can retain a thread and up to one
-   batch indefinitely. If thread creation fails, ManuallyDrop deliberately
-   retains the unresolved memory and descriptors. There is no byte bound.
+   batch indefinitely. If thread creation fails, the original worker keeps draining inline.
+   In that case shutdown can block until the last completion arrives. There is no byte bound.
    No speculative reclamation or automatic retry is safe in these cases.
 
 The [Verus client](../crates/ritsu/proofs/uring.rs) covers token matching,

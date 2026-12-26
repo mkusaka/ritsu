@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.ref }}
+  group: revision-checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   check:
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
       - if: matrix.suite == 'miri'

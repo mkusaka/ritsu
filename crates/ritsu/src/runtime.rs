@@ -7,7 +7,7 @@ use std::future::{poll_fn, Future};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
@@ -28,24 +28,37 @@ struct Inbox {
     queue: AdmissionDeque<Entry>,
     movable: usize,
     waiter: Option<Waker>,
+    // Includes published returns until the next admission or capacity scan.
     live: usize,
     closed: bool,
 }
 
-type Shard = Arc<Mutex<Inbox>>;
+include!("runtime/return_steps.rs");
+macro_rules! runtime_items { ($($i:item)*) => { $($i)* }; }
+return_steps!(runtime_items);
+include!("runtime/returns.rs");
+
+#[derive(Default)]
+struct SharedInbox {
+    returns: Returns,
+    data: Mutex<Inbox>,
+}
+impl SharedInbox {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inbox>> {
+        self.data.lock()
+    }
+}
+
+type Shard = Arc<SharedInbox>;
 
 // A reservation covers the inbox, run queue, and waiting or running future.
-struct Reservation(Weak<Mutex<Inbox>>, Option<usize>);
+struct Reservation(Weak<SharedInbox>);
 
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(shard) = self.0.upgrade() {
-            let mut inbox = shard.lock().unwrap();
-            let was_full = release_live(&mut inbox.live, self.1);
-            // A saturated thief may have skipped a previous notification.
-            if was_full {
-                let waiter = inbox.waiter.take();
-                drop(inbox);
+            if shard.returns.publish() {
+                let waiter = shard.lock().unwrap().waiter.take();
                 if let Some(waker) = waiter {
                     waker.wake();
                 }
@@ -235,6 +248,7 @@ impl Spawner {
             if inbox.closed {
                 continue;
             }
+            shard.returns.drain(&mut inbox.live);
             if inbox.live == self.capacity {
                 error = SpawnError::Full;
                 continue;
@@ -246,10 +260,7 @@ impl Spawner {
                     movable,
                     job: Box::new(Submitted {
                         payload: Some(future),
-                        reservation: Some(Reservation(
-                            Arc::downgrade(shard),
-                            self.directory.is_some().then_some(self.capacity),
-                        )),
+                        reservation: Some(Reservation(Arc::downgrade(shard))),
                         result,
                     }),
                 },
@@ -328,6 +339,7 @@ impl Spawner {
                 let src = remote.lock().unwrap();
                 (local.lock().unwrap(), src)
             };
+            local.returns.drain(&mut dst.live);
             if dst.closed || dst.live == self.capacity || !dst.queue.is_empty() {
                 break;
             }
@@ -370,7 +382,7 @@ fn dispatch(
     if inbox.closed {
         return Dispatch::Stop;
     }
-    inbox.waiter = Some(waiter.clone());
+    inbox.waiter.get_or_insert_with(|| waiter.clone());
     if !available {
         return Dispatch::Wait;
     }
@@ -385,7 +397,7 @@ fn dispatch(
                 dir.work.clear(id);
             }
         }
-        if job.is_none() && inbox.live < pool.capacity {
+        if job.is_none() && owner.0.returns.can_scan(&mut inbox.live, pool.capacity) {
             dir.idle.set(id);
             scan = true;
         }
@@ -621,6 +633,27 @@ impl<T: Send + 'static> JoinSet<T> {
 #[cfg(test)]
 mod tests {
     use super::{Bits, WORD};
+
+    #[test]
+    fn reservation_drop_bypasses_busy_inbox_without_armed_thief() {
+        use super::{Arc, Reservation, Shard};
+        let shard = Shard::default();
+        let mut guard = shard.lock().unwrap();
+        guard.live = 2;
+        let reservation = Reservation(Arc::downgrade(&shard));
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            drop(reservation);
+            let _ = send.send(());
+        });
+        let completed = recv.recv_timeout(std::time::Duration::from_secs(5));
+        shard.returns.drain(&mut guard.live);
+        let remaining = guard.live;
+        drop(guard);
+        worker.join().unwrap();
+        completed.unwrap();
+        assert_eq!(remaining, 1);
+    }
 
     #[test]
     fn directory_wraps_across_words_and_excludes_self() {

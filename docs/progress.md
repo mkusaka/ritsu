@@ -420,3 +420,21 @@ The [queue pointer witness](storage.md) transfers a nonzero-sized
 allocation through a checked SC exchange, rejects duplicate claims and
 returns the corresponding linear deallocation permission. It does not
 verify the production AcqRel exchange or the native allocator.
+
+## 2026-12-27 — Returned credits, late CQEs and retry rights
+
+The [recovery endurance job](https://github.com/mkusaka/ritsu/actions/runs/51964389284)
+at f6c6434f passed its two native recovery tests before beginning a separate
+two-hour soak. Results belong to that revision. After that start, a late
+CQ thread creation failure now keeps the drain on the original owner.
+This trades an indefinite wait on a lost CQE for avoiding unconditional
+loss of the allocation when a new thread cannot be created. A synthetic
+Miri test forces the fallback.
+
+Ordinary capacity returns now publish atomic credits. See the
+[runtime section](runtime.md) for the full-worker rescan protocol and
+the limits of its benchmark. A lost batch mutation fails verification.
+The [memory suite](storage.md) now runs separate iRC11 publication, last
+release and queue-reuse clients when IRC11_VERUS is set. All three passed
+their positive and negative checks locally. CI uses the pinned regular
+Verus distribution for SC witnesses and keeps iRC11 optional.

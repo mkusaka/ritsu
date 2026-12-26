@@ -16,7 +16,7 @@ case "${1:-all}" in
     cargo +stable run --locked --example counter -p ritsu
     ;;
   miri)
-    cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
     # Only the synthetic descriptor fixture needs access to /dev/null.
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
     ;;
@@ -28,6 +28,7 @@ case "${1:-all}" in
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin ticket_reuse
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin burst
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin compact_signals
     ;;

@@ -95,3 +95,19 @@ RSS was 3,780 KiB before and 4,400 KiB after. The 143 post-warmup samples
 rose from 4,192 to 4,280 KiB with a fitted +3,137 KiB/hour. This short
 debug run does not establish a leak rate. Compare the longer release
 [run](https://github.com/mkusaka/ritsu/actions/runs/51958064456) separately.
+
+## Recovery endurance
+
+The [baseline](https://github.com/mkusaka/ritsu/actions/runs/51963464608)
+uses 139c1e68. The [recovery run](https://github.com/mkusaka/ritsu/actions/runs/51964389284)
+uses f6c6434f and exercises partial submission and late descriptor release
+before starting the two-hour workload. These runs are separate from the
+short strict CI job and from the older adapter run. The newer workload
+does not cover subsequent changes to the thread creation failure fallback
+or atomic capacity return.
+
+The workflow retains the raw native log for fourteen days. The summary
+checks backend, scheduler, elapsed time, file operations, cancellation
+counts, final descriptor growth and a finite post-warmup RSS slope.
+No RSS threshold is inferred from a single host. Repeat by dispatching the
+Native endurance workflow on the exact revision being qualified.

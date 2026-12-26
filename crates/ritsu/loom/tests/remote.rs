@@ -58,3 +58,42 @@ fn completion_and_withdrawal_destroy_exactly_one_result() {
         assert!(matches!(pair.lock().unwrap().1, Slot::Taken));
     })
 }
+
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+include!("../../src/runtime/return_steps.rs");
+return_steps!(items);
+include!("../../src/runtime/returns.rs");
+
+#[test]
+fn saturated_thief_observes_return_or_receives_rescan() {
+    loom::model(|| {
+        let returns = Arc::new(Returns::default());
+        let publisher = returns.clone();
+        let owner = thread::spawn(move || publisher.publish());
+        let mut live = 1;
+        let scan = returns.can_scan(&mut live, 1);
+        let wake = owner.join().unwrap();
+        assert!(scan || wake);
+        returns.drain(&mut live);
+        assert_eq!(live, 0);
+    })
+}
+
+#[test]
+fn two_returns_racing_admission_preserve_exact_count() {
+    loom::model(|| {
+        let returns = Arc::new(Returns::default());
+        let a = returns.clone();
+        let b = returns.clone();
+        let first = thread::spawn(move || a.publish());
+        let second = thread::spawn(move || b.publish());
+        let mut live = 2;
+        returns.drain(&mut live);
+        let admitted = live < 2;
+        live += usize::from(admitted);
+        assert!(!first.join().unwrap());
+        assert!(!second.join().unwrap());
+        returns.drain(&mut live);
+        assert_eq!(live, usize::from(admitted));
+    })
+}

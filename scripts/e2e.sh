@@ -63,3 +63,14 @@ if "$verus" "$tmp/budget.rs" >"$tmp/log" 2>&1; then
 fi
 grep -Eq 'postcondition not satisfied|underflow' "$tmp/log" || { cat "$tmp/log"; exit 1; }
 echo 'Negative control passed: exhausted budget requires another turn.'
+
+# Suppress a batch return without touching shared source or the Verus client.
+sed 's/\*live -= count;/\*live -= 0;/' crates/ritsu/src/runtime/return_steps.rs > "$tmp/crates/ritsu/proofs/broken_returns.rs"
+sed 's|../src/runtime/return_steps.rs|broken_returns.rs|' crates/ritsu/proofs/returns.rs > "$tmp/crates/ritsu/proofs/returns.rs"
+if "$verus" "$tmp/crates/ritsu/proofs/returns.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final($l) + $k == *old($l)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: draining a batch must return its entire capacity.'
