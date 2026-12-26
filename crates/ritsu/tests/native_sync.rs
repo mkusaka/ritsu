@@ -453,3 +453,48 @@ fn spsc_rejects_zero_capacity() {
 fn mpsc_rejects_reserved_unbounded_sentinel() {
     drop(channel::mpsc::bounded::<u8>(usize::MAX));
 }
+
+#[test]
+fn detached_observer_can_install_a_successor_from_wake_or_drop() {
+    struct Reenter {
+        slot: std::sync::Weak<AtomicWaker>,
+        successor: Waker,
+        on_drop: bool,
+    }
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            if self.on_drop {
+                self.slot.upgrade().unwrap().register(&self.successor);
+            }
+        }
+    }
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            assert!(!self.on_drop);
+            self.slot.upgrade().unwrap().register(&self.successor);
+        }
+    }
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    for on_drop in [true, false] {
+        let slot = Arc::new(AtomicWaker::new());
+        let target = Arc::new(Count(AtomicUsize::new(0)));
+        slot.register(&Waker::from(Arc::new(Reenter {
+            slot: Arc::downgrade(&slot),
+            successor: Waker::from(target.clone()),
+            on_drop,
+        })));
+        if on_drop {
+            slot.register(Waker::noop());
+        } else {
+            slot.wake();
+        }
+        slot.wake();
+        assert_eq!(target.0.load(Ordering::Relaxed), 1);
+        assert!(slot.take().is_none());
+    }
+}

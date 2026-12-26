@@ -376,3 +376,49 @@ fn first_close_alone_claims_both_maps_and_final_drop_always_retires() {
         assert!(state.0.is_empty() && state.1 && state.2.is_empty() && state.3.is_empty());
     });
 }
+
+include!("../../src/sleeper_steps.rs");
+sleeper_steps!(run);
+
+#[test]
+fn sleeping_receivers_finish_after_delayed_signal_and_close() {
+    use loom::sync::Condvar;
+    loom::model(|| {
+        let pair = Arc::new((Mutex::new((VecDeque::new(), false, 0usize)), Condvar::new()));
+        let receiver = || {
+            let reader = pair.clone();
+            thread::spawn(move || {
+                let mut state = reader.0.lock().unwrap();
+                loop {
+                    let (fifo, closed, sleepers) = &mut *state;
+                    if !enroll(sleepers, fifo.len(), *closed) {
+                        return consume(fifo, *closed);
+                    }
+                    state = reader.1.wait(state).unwrap();
+                    resume(&mut state.2);
+                }
+            })
+        };
+        let a = receiver();
+        let b = receiver();
+        let notify = {
+            let mut state = pair.0.lock().unwrap();
+            commit(&mut state.0, false, 1, 17).unwrap();
+            signal(state.2)
+        };
+        if notify {
+            pair.1.notify_one();
+        }
+        {
+            let mut state = pair.0.lock().unwrap();
+            assert!(seal(&mut state.1));
+        }
+        pair.1.notify_all();
+        let values = [a.join().unwrap(), b.join().unwrap()];
+        assert!(values.contains(&Ok(17)));
+        assert!(values.contains(&Err(TryRecvError::Closed)));
+        let state = pair.0.lock().unwrap();
+        assert_eq!(state.2, 0);
+        assert!(state.0.is_empty());
+    });
+}

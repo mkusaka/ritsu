@@ -25,6 +25,8 @@ macro_rules! rust_items {
 channel_steps!(rust_items);
 include!("retire_fifo.rs");
 include!("close_channel.rs");
+include!("sleeper_steps.rs");
+sleeper_steps!(rust_items);
 retire_fifo!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
@@ -92,6 +94,23 @@ struct Shared<T> {
     hint: Hint,
 }
 impl<T> Shared<T> {
+    fn wait_readable(&self) -> std::sync::MutexGuard<'_, State<T>> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let State {
+                queue,
+                closed,
+                sleepers,
+                ..
+            } = &mut *state;
+            if !enroll(sleepers, queue.len(), *closed) {
+                return state;
+            }
+            state = self.available.wait(state).unwrap();
+            resume(&mut state.sleepers);
+        }
+    }
+
     fn close(&self, discard: bool) -> bool {
         let mut state = self.state.lock().unwrap();
         let State { queue, closed, .. } = &mut *state;
@@ -321,7 +340,7 @@ impl<T> Shared<T> {
             None
         };
         Ok(WakeSet {
-            sleeping: state.sleepers > 0,
+            sleeping: signal(state.sleepers),
             reader,
             writer,
         })
@@ -412,12 +431,7 @@ impl<T> Consumers<T> {
     /// For dedicated blocking workers. Never call from a cooperative poll.
     fn recv_blocking(&self) -> Result<T, RecvError> {
         let shared = &self.shared;
-        let mut state = shared.state.lock().unwrap();
-        while !state.closed && state.queue.is_empty() {
-            state.sleepers += 1;
-            state = shared.available.wait(state).unwrap();
-            state.sleepers -= 1;
-        }
+        let mut state = shared.wait_readable();
         let (value, writer) = shared.pop(&mut state).map_err(|_| RecvError)?;
         drop(state);
         if let Some(wake) = writer {
@@ -540,12 +554,7 @@ mod batch {
         pub(crate) fn recv_batch(&self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
             assert!(out.is_empty());
             let shared = self.shared();
-            let mut state = shared.state.lock().unwrap();
-            while !state.closed && state.queue.is_empty() {
-                state.sleepers += 1;
-                state = shared.available.wait(state).unwrap();
-                state.sleepers -= 1;
-            }
+            let mut state = shared.wait_readable();
             let before = state.queue.len();
             if !detach_batch(&mut state.queue, out) {
                 return Err(RecvError);
@@ -564,5 +573,41 @@ mod batch {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn batch_and_single_receivers_leave_together_on_close() {
+        let (tx, rx) = bounded(64);
+        let mut values = std::thread::scope(|scope| {
+            let single = scope.spawn(|| {
+                let mut values = Vec::new();
+                while let Ok(value) = rx.recv_blocking() {
+                    values.push(value);
+                }
+                values
+            });
+            let batched = scope.spawn(|| {
+                let mut values = Vec::new();
+                let mut batch = VecDeque::new();
+                while rx.recv_batch(&mut batch).is_ok() {
+                    assert!(!batch.is_empty());
+                    values.extend(batch.drain(..));
+                }
+                values
+            });
+            while rx.shared().state.lock().unwrap().sleepers < 2 {
+                std::thread::yield_now();
+            }
+            for value in 0..64 {
+                tx.try_send(value).unwrap();
+            }
+            assert!(tx.close());
+            let mut all = single.join().unwrap();
+            all.extend(batched.join().unwrap());
+            all
+        });
+        values.sort_unstable();
+        assert_eq!(values, (0..64).collect::<Vec<_>>());
+        assert_eq!(rx.shared().state.lock().unwrap().sleepers, 0);
     }
 }

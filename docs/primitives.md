@@ -120,7 +120,7 @@ by address space. There is no rendezvous mode.
 
 | Component | Executable and model evidence | Boundary and remaining checks |
 | --- | --- | --- |
-| AtomicWaker | Actual replacement and take in the one-shot witness. Loom covers registration versus publish | Single observer, callback identity and lock delivery assumed |
+| AtomicWaker | [Per-registration service](../crates/verus-async/temporal/observer.rs), replacement and take. Loom covers register versus publish and detached callback races | Single observer, lock service, callback identity and completion assumed |
 | WaitQueue, Notify | [Listener rights](../crates/verus-async/temporal/listener.rs), [grant forwarding](../crates/ritsu/proofs/notify.rs) and conditional FIFO service | Future fields must carry the assigned key and selected callbacks must complete |
 | Event, Parker | Batch detachment and [Parker timeout and publication progress](../crates/verus-async/temporal/parker.rs) | Condvar return, OS scheduling and callback dispatch |
 | Mutex | [Payload reservation and return](../crates/ritsu/proofs/mutex.rs), conditional FIFO service | Rust guard lifetime, destructor invocation and lock service |
@@ -1149,7 +1149,7 @@ destructors after only a prefix was consumed.
 The [temporal client](../crates/verus-async/temporal/permit.rs) now
 projects selected sends and receives, physical cancellation forwarding
 and dual-map closure directly from these cuts. The delivery and temporal
-clients verify 59 and 70 items respectively, with overlapping imports.
+clients verify 59 and 83 items respectively, with overlapping imports.
 The Rust wrappers must still supply accurate live identities, choose
 the correct side and serialize the operation under one mutex. Conditional
 progress assumes finite interference, eventual service while queued and
@@ -1193,3 +1193,55 @@ enabled. Compare the [baseline](../perf/endpoints-before.csv) and
 The MPMC ownership layout is unchanged. Local trials with per-side
 counters inside the shared state roughly doubled MPMC pair clone time.
 A lazy group allocation increased handle size. Both trials were dropped.
+
+## AtomicWaker generations
+
+The [temporal registration client](../crates/verus-async/temporal/registration.rs)
+also checks a standalone observer without a one-shot payload. The actual
+register and claim bodies transfer an observer out of its slot. A linear
+resource witness recovers that observer after any finite sequence of
+subsequent replacements and claims. Every successful registration counts
+as a new generation, including repeated clones of the same waker.
+Changing a claim to ignore the observer fails the postcondition.
+
+Each generation eventually leaves the slot if it receives service.
+Under fair completion of detached work it is either handed to a caller,
+retired by replacement, or dispatched. A generation that is neither taken
+nor replaced before a fair wake receives the callback. The theorem trusts
+dispatch after unlock and callback termination. A never-signaled slot
+can remain occupied indefinitely. Native tests reenter the same slot
+from both wake and final observer destruction. Loom races replacement,
+take and dispatch and checks exact conservation of both generations.
+
+## Blocking receive and shutdown
+
+Single-item blocking receivers and the io_uring batch inbox use one
+[enrollment protocol](../crates/ritsu/src/sleeper_steps.rs). The receiver
+checks the FIFO and close flag under the queue mutex. A thread that waits
+counts as a sleeper until reacquisition, including a thread that has been
+notified and is still waiting for the lock. A successful push schedules
+one notification whenever that count is positive.
+
+The [temporal proof](../crates/verus-async/temporal/sleepers.rs)
+distinguishes threads blocked on the condition variable, threads ready
+to reacquire, and notifications owed by a sender after unlock. While
+open and with a blocked thread, the number of buffered items is bounded
+by pending notifications plus resumptions. An asynchronous competitor
+can remove items, a notification can arrive late, and a spontaneous
+resumption can rejoin an empty queue. Omitting the push notification
+breaks this invariant. In a quiescent state with no outstanding
+notifications or resumptions, sleepers imply an empty open queue.
+
+After the first seal, the broadcast reaches every remaining sleeper.
+Each resumption drains one item or a batch, or observes closure.
+No receiver can rejoin. Under fair broadcast delivery and resumption
+all sleepers leave, even with competing drains. This relies on the
+condition variable's atomic wait protocol, accurate accounting, a
+representable live thread count, and lock reacquisition. Individual
+open-channel service still depends on competition and thread scheduling.
+
+[Loom](../crates/ritsu/loom/tests/retry.rs) covers two condition-variable
+receivers, a sender, and close. A Linux unit test under the uring feature
+runs both production receive paths against one inbox without requiring a
+ring. It verifies that both sleepers exit and that each value is delivered
+once. Strict-provenance Miri also executes this test.

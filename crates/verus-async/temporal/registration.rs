@@ -252,3 +252,4 @@ fn disconnect<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,late:T)
 }
 }
 }
+include!("../temporal/observer.rs");

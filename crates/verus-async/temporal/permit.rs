@@ -98,6 +98,7 @@ proof fn eventual_retry(model: TempPred<Retry>, bound:nat)
 mod projection {
 use super::{Wait,Retry,handoff,retry_step};
 include!("../../ritsu/proofs/delivery.rs");
+include!("sleepers.rs");
 
 verus! {
 spec fn in_queue<W>(q:Map<u128,W>, target:u128, remaining:nat) -> Retry {

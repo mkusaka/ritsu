@@ -156,3 +156,33 @@ fn second_pop_or_writer_commit_preserves_retry() {
         assert_eq!(*pair.lock().unwrap(), (1, 1));
     });
 }
+
+#[test]
+fn replacing_or_taking_a_registration_cannot_steal_a_detached_callback() {
+    loom::model(|| {
+        let slot = Arc::new(Mutex::new(Some(0)));
+        let target = slot.clone();
+        let callback = thread::spawn(move || {
+            let selected = claim(&mut *target.lock().unwrap());
+            // A concurrent register can install a fresh observer here.
+            thread::yield_now();
+            selected
+        });
+        let target = slot.clone();
+        let replacement = thread::spawn(move || {
+            let retired = register(&mut *target.lock().unwrap(), 1);
+            retired
+        });
+        let taken = claim(&mut *slot.lock().unwrap());
+        let delivered = callback.join().unwrap();
+        let retired = replacement.join().unwrap();
+        assert_ne!(retired, Some(1));
+        let remaining = claim(&mut *slot.lock().unwrap());
+        let mut owned: Vec<_> = [taken, delivered, retired, remaining]
+            .into_iter()
+            .flatten()
+            .collect();
+        owned.sort_unstable();
+        assert_eq!(owned, [0, 1]);
+    });
+}
