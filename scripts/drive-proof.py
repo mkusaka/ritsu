@@ -208,7 +208,8 @@ def project_park():
     seat = compact((runtime / 'seat.rs').read_text())
     source = compact(SOURCE)
     exact(idle, 'fn restore_token(', 'thread::current().unpark();')
-    exact(source, 'fn released(', 'lanes.vacancy.released();')
+    # Both offers can call a waiter. The token is restored after them.
+    exact(source, 'fn released(', 'lanes.vacancy.released();lanes.pinned.offered();')
     exact(seat, 'impl Drop for Lease', """
         fn drop(&mut self) {
             let (lane, index) = locate(self.position);

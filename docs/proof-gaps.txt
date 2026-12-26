@@ -20,10 +20,13 @@ direct  crates/ritsu-tls/src/transport.rs poll
 direct  crates/ritsu-tls/src/transport.rs wanted
 direct  crates/ritsu-tls/src/wire.rs finish
 direct  crates/ritsu-tls/src/wire.rs register
+direct  crates/ritsu/src/blocking/shared.rs admit
+direct  crates/ritsu/src/blocking/shared.rs serve
 direct  crates/ritsu/src/channel.rs try_recv
-direct  crates/ritsu/src/channel.rs try_send
+direct  crates/ritsu/src/channel.rs try_send_with
 direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
+direct  crates/ritsu/src/coop.rs poll_available
 direct  crates/ritsu/src/coop.rs with_budget
 direct  crates/ritsu/src/future/set.rs pop
 direct  crates/ritsu/src/future/set.rs register
@@ -43,6 +46,7 @@ direct  crates/ritsu/src/runtime.rs dispatch
 direct  crates/ritsu/src/runtime.rs drop
 direct  crates/ritsu/src/runtime.rs set
 direct  crates/ritsu/src/runtime.rs spawn_observed
+direct  crates/ritsu/src/runtime/atomic_pool.rs refuse
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
 direct  crates/ritsu/src/runtime/join_set.rs drop
@@ -55,6 +59,7 @@ direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/sync.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
+direct  crates/ritsu/src/sync/initialization.rs notify_one
 direct  crates/ritsu/src/sync/initialization.rs publish
 direct  crates/ritsu/src/sync/initialization.rs wait
 direct  crates/ritsu/src/ticket_executor.rs publish_claim
@@ -92,6 +97,7 @@ no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/vacancy.rs
 no-source  crates/verus-async/proofs/completion.rs
 no-source  crates/verus-async/proofs/recycler.rs
+no-source  crates/verus-async/proofs/shared_driver.rs
 no-source  crates/verus-async/temporal/fifo.rs
 no-source  crates/verus-async/temporal/future_service.rs
 no-source  crates/verus-async/temporal/vacancy.rs
