@@ -23,13 +23,14 @@ jobs:
           set -euo pipefail
           cargo +stable test --release --locked -p ritsu --lib --features uring --no-run
           export RITSU_FD_SECONDS="$RITSU_FAULT_SECONDS"
+          export RITSU_PAIRED_PRESSURE=1
           timeout 2000s cargo +stable test --release --locked -p ritsu --lib --features uring \
             uring::owner::tests::native_descriptor_exhaustion -- --exact --nocapture |& tee pressure.log &
           pressure=$!
           timeout 2000s cargo +stable test --release --locked -p ritsu --lib --features uring \
             uring::owner::tests::native_double_loss_endurance -- --exact --nocapture |& tee recovery.log
           wait "$pressure"
-          python3 scripts/fault-report.py recovery.log "$RITSU_FAULT_SECONDS" pressure.log >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/fault-report.py recovery.log "$RITSU_FAULT_SECONDS" pressure.log --paired >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

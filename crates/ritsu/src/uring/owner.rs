@@ -1378,6 +1378,10 @@ mod tests {
         if seconds > 0 {
             assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
         }
+        let paired = std::env::var_os("RITSU_PAIRED_PRESSURE").is_some();
+        if paired {
+            assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
+        }
         let before = resources()?;
         let start = Instant::now();
         let mut count = 0u64;
@@ -1385,7 +1389,11 @@ mod tests {
         let mut peak_fd = before.0;
         loop {
             let round = Instant::now();
-            stalled_write(11, true, Fault::Exhausted)?;
+            if paired {
+                paired_pressure()?;
+            } else {
+                stalled_write(11, true, Fault::Exhausted)?;
+            }
             worst = worst.max(round.elapsed());
             count += 1;
             let fd = resources()?.0;
@@ -1400,6 +1408,10 @@ mod tests {
         loop {
             let after = resources()?;
             if after.0 <= before.0 && after.1 <= before.1 {
+                if paired {
+                    println!("paired waves={count} lost={count} delayed={count}");
+                }
+                let count = if paired { count * 2 } else { count };
                 println!("descriptor pressure checked requests={count} elapsed_ms={} worst_ms={} peak_idle_fd={peak_fd} before={before:?} after={after:?}",start.elapsed().as_millis(),worst.as_millis());
                 break;
             }
@@ -1427,8 +1439,63 @@ mod tests {
         Err(io::Error::other("child descriptor limit missing"))
     }
 
+    // Both real writes and their timeout probes must complete before
+    // lowering available descriptors to zero. Keep the fillers alive
+    // until both workers check pool identity and the no-replay sentinel.
+    #[cfg(not(miri))]
+    fn paired_pressure() -> io::Result<()> {
+        use std::sync::mpsc;
+        thread::scope(|scope| {
+            let (ready, arrivals) = mpsc::channel();
+            let mut workers = Vec::new();
+            for (lane, fault) in [(12, Fault::DoubleLoss), (13, Fault::Delayed)] {
+                let ready = ready.clone();
+                workers.push(scope.spawn(move || {
+                    stalled_with(lane, true, fault, || {
+                        let (start, wait) = mpsc::channel();
+                        ready.send(start).map_err(|_| io::ErrorKind::BrokenPipe)?;
+                        drop(ready);
+                        wait.recv().map_err(|_| io::ErrorKind::BrokenPipe)?;
+                        Ok(())
+                    })
+                }));
+            }
+            // A setup failure disconnects the channel and releases the
+            // other caller instead of leaving a barrier short one party.
+            drop(ready);
+            let mut gates = Vec::new();
+            for _ in 0..2 {
+                gates.push(arrivals.recv().map_err(|_| io::ErrorKind::BrokenPipe)?);
+            }
+            let held = fill_descriptors()?;
+            assert_eq!(
+                File::open("/dev/null").unwrap_err().raw_os_error(),
+                Some(rustix::io::Errno::MFILE.raw_os_error())
+            );
+            for gate in gates {
+                gate.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            for worker in workers {
+                worker.join().unwrap()?;
+            }
+            File::open("/dev/null")?;
+            drop(held);
+            Ok(())
+        })
+    }
+
     #[cfg(not(miri))]
     fn stalled_write(lane: usize, denied: bool, fault: Fault) -> io::Result<()> {
+        stalled_with(lane, denied, fault, || Ok(()))
+    }
+
+    #[cfg(not(miri))]
+    fn stalled_with(
+        lane: usize,
+        denied: bool,
+        fault: Fault,
+        before_recovery: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
@@ -1479,6 +1546,7 @@ mod tests {
         if fault == Fault::Delayed {
             *monitor.0.delayed_data.lock().unwrap() = Some((cqe.user_data(), cqe.result()));
         }
+        before_recovery()?;
         let pressure = if fault == Fault::Exhausted {
             let held = fill_descriptors()?;
             assert_eq!(

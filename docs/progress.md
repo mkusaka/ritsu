@@ -1464,3 +1464,22 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   passed 8,711 mixed waves and 8,721 real EMFILE recoveries in a
   concurrent child. Endpoint counts were six descriptors and two
   threads in each process, unchanged. See [scope and maxima](soak.md#sustained-descriptor-exhaustion).
+
+## Physical mutex service, slot leases and recovery pressure
+
+- A114 composes physical mutex observer, guard and callback transitions
+  with fair unlock, forward and repoll assumptions. B175 separates
+  private leased swaps from public CAS and checks the lease view.
+  The two-pair shared-host comparison regressed from 2840 to 3017 ns
+  per transfer while one and four improved. Repeat under isolation.
+- C125–126 add the physical sparse cursor projection and the finite
+  Pending service client. The iRC11 tour passed 597 checks. The
+  earlier full verification run on fc641928 passed 6,439 checks across
+  153 clients, with eight CI jobs green on 46959d2d.
+- D108 embeds the file worker latch, saving one allocation and 16
+  bytes in both measured sizes. D109 links the timeout and retry
+  decisions to a fair service argument. D110 adds paired recovery
+  under one descriptor limit. Only the earlier separate-process
+  pressure result is established here.
+- Local checks passed 435 stable, 384 Ohm, 47 memory and 153 runtime
+  Loom tests, E2E and synchronization controls, TCB, Clippy and rustdoc.

@@ -48,7 +48,7 @@ def report(log, seconds):
     )
 
 
-def pressure_report(log, seconds):
+def pressure_report(log, seconds, paired=False):
     records = re.findall(
         r"descriptor pressure checked requests=(\d+) elapsed_ms=(\d+) worst_ms=(\d+) "
         r"peak_idle_fd=(\d+) before=\((\d+), (\d+)\) after=\((\d+), (\d+)\)",
@@ -59,9 +59,16 @@ def pressure_report(log, seconds):
     require(count > 0 and elapsed >= seconds * 1000 and 0 < worst <= elapsed,
             "Incomplete pressure run")
     require(0 < end_fd <= peak == fd and 0 < end_threads <= threads, "Pressure leak")
+    detail = ""
+    if paired:
+        pairs = re.findall(r"^paired waves=(\d+) lost=(\d+) delayed=(\d+)$", log, re.M)
+        require(len(pairs) == 1, "Expected one paired pressure result")
+        waves, lost, delayed = map(int, pairs[0])
+        require(waves == lost == delayed and count == 2 * waves, "Unbalanced paired run")
+        detail = f"{waves:,} pairs of delayed and double-loss writes. "
     return (
         f"\n### Descriptor exhaustion during the six-lane workload\n\n"
-        f"{count:,} recoveries in {elapsed:,} ms, maximum {worst:,} ms. "
+        f"{detail}{count:,} recoveries in {elapsed:,} ms, maximum {worst:,} ms. "
         f"Idle FDs {fd} to {end_fd}, peak {peak}. Threads {threads} to {end_threads}."
     )
 
@@ -70,4 +77,4 @@ if __name__ == "__main__":
     duration = int(sys.argv[2])
     print(report(pathlib.Path(sys.argv[1]).read_text(), duration))
     if len(sys.argv) > 3:
-        print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration))
+        print(pressure_report(pathlib.Path(sys.argv[3]).read_text(), duration, "--paired" in sys.argv[4:]))

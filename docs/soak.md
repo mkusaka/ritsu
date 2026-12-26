@@ -325,3 +325,19 @@ FDs 6 to 6. Threads 2 to 2.
 ### Descriptor exhaustion during the six-lane workload
 
 8,721 recoveries in 1,800,145 ms, maximum 222 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.
+
+### Paired pressure protocol
+
+The next recovery workflow enables RITSU_PAIRED_PRESSURE. Each round
+stages two writes in one child on separate rings. Both complete the
+overwrite check setup and reach the recovery gate before the coordinator
+exhausts the descriptor limit. After an EMFILE probe it releases both
+gates. One owner suppresses data and first drain, the other receives
+delayed data. Both exercise reaper spawn denial. Fillers remain open
+through both joins. Each lane checks the original pool address, sentinel
+bytes and retirement classification. Available descriptors can increase
+as soon as either lane retires. The protocol does not require both lanes
+to run at the same instant or keep the table full after the first release.
+The report requires equal lane counts and exactly two requests per wave.
+The single-lane fixture still checks closure of the original descriptor
+before releasing any fillers.
