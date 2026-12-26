@@ -9,15 +9,17 @@ contain unrelated jobs.
 | --- | --- | --- |
 | Admission and transfer | `stealing.rs` proves admission, local claim, transfer and disjoint ownership | The paired locks and reservation pointer change implement the transfer atomically |
 | Completion | `worker.rs::discharge` proves a release by the current owner removes exactly one identity and decrements total live count by one, even after closure | A live reservation in `Submitted` names its actual owner |
-| Result | `worker.rs::result::resolve` executes the production slot transitions for publication, withdrawal, close and two takes | The one-shot mutex serializes access and wakes reach their destination |
+| Result | `worker.rs::result::resolve` executes production resolve_pair, withdraw_pair and two observe calls | The remote receipt mutex serializes access and wakes reach their destination |
 | Composition | `worker.rs::terminal` combines claim or steal, discharge and result observation | Rust field destruction and the explicit success path release capacity before signaling |
 
 The composed client checks the home and destination sets at return. Neither
 worker can release or steal the same identity again without a new admission.
 A cancellation already observed by the poll, a caught panic or a shutdown
-discard closes the result. If cancellation arrives during a successful poll,
+discard publishes an error. If cancellation arrives during a successful poll,
 the value can still win. Receiver withdrawal may precede or follow publication.
-Either way no value remains available to a second take.
+Either way the abandoned result is returned for disposal, and a second
+observation finds the receipt consumed. The proof keeps the error type
+generic. It checks ownership without assuming an error representation.
 
 The composition treats pending polls as stutters and projects away other jobs'
 actions during this trace. The discharge lemma also applies independently to

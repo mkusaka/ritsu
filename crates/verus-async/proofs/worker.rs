@@ -1,33 +1,40 @@
-// Compose ownership transfer with the executable one-shot result protocol.
+// Compose ownership transfer with the executable remote result protocol.
 #![allow(dead_code)]
 include!("stealing.rs");
 
 mod result {
-    include!("../../verus-memory/proofs/publication.rs");
+    include!("remote.rs");
 
     verus! {
-        // Receiver withdrawal can precede publication, follow it, or never occur.
-        pub fn resolve<T>(value: Option<T>, before: bool, after: bool) -> (out: Option<T>)
-            ensures out == (if before || after { None } else { value }),
+        // Exactly one of the caller and a disposal path receives the value.
+        pub fn resolve<T>(value:T,before:bool,after:bool)->(out:(Option<T>,Option<T>))
+            ensures out==if before || after {(None,Some(value))} else {(Some(value),None)},
         {
-            let mut slot = Slot::Empty;
-            if before { let _ = close(&mut slot); }
-            match value {
-                Some(v) => {
-                    let rejected = publish(&mut slot, v);
-                    assert(rejected == (if before { Err(v) } else { Ok(()) }));
-                }
-                None => { let _ = close(&mut slot); }
+            let mut worker=Some(Some(2u8));
+            let mut slot=Slot::<T,u8>::Waiting(Some(1));
+            if before {
+                let (cancel,prior)=withdraw_pair(&mut worker,&mut slot);
+                assert(cancel==Some(2u8) && prior==Slot::<T,u8>::Waiting(Some(1u8)));
             }
-            if after { let _ = close(&mut slot); }
-            let observed = take(&mut slot);
-            assert(observed != Err(TryTakeError::Empty));
-            let second = take(&mut slot);
-            assert(second == Err(TryTakeError::Closed));
-            match observed {
-                Ok(v) => Some(v),
-                Err(_) => None,
-            }
+            let (retire,published)=resolve_pair(&mut worker,&mut slot,value);
+            assert(retire==if before {None} else {Some(2u8)});
+            assert(published==if before {Err(value)} else {Ok(Some(1u8))});
+            let rejected=match published {
+                Err(v)=>Some(v),
+                Ok(_)=>if after {
+                    let (cancel,prior)=withdraw_pair(&mut worker,&mut slot);
+                    assert(cancel.is_none());
+                    match prior {
+                        Slot::Finished(v)=>Some(v),
+                        _=>None,
+                    }
+                } else {None},
+            };
+            let (first,_)=observe(&mut slot,None);
+            let (second,_)=observe(&mut slot,None);
+            assert(second==Slot::<T,u8>::Taken && worker.is_none());
+            let observed=match first { Slot::Finished(v)=>Some(v), _=>None };
+            (observed,rejected)
         }
     }
 }
@@ -55,16 +62,18 @@ proof fn discharge(owner: Inbox, peer: Inbox, j: Job, cap: nat)
 
 // One admitted job. Collapse Pending polls into stutters. A cancellation
 // sampled before the final poll wins, one arriving inside Ready may lose.
-// None from the final poll stands for a caught panic.
-fn terminal<T>(
+// The runtime supplies the failure value. Keep E opaque so changes in
+// error representation cannot affect receipt ownership.
+fn terminal<T,E>(
     Ghost(s): Ghost<Inbox>, Ghost(d): Ghost<Inbox>, Ghost(j): Ghost<Job>, Ghost(cap): Ghost<nat>,
-    stolen: bool, shutdown: bool, cancelled: bool, poll: Option<T>,
+    stolen: bool, shutdown: bool, cancelled: bool, value: Result<T,E>,
     withdrawn_early: bool, withdrawn_late: bool,
-) -> (out: (Ghost<Inbox>, Ghost<Inbox>, Option<T>))
+) -> (out: (Ghost<Inbox>, Ghost<Inbox>, Option<Result<T,E>>, Option<Result<T,E>>))
     requires
         valid(s, cap), valid(d, cap), s.worker != d.worker,
         s.held.disjoint(d.held), s.queued.contains(j), !s.closed,
         stolen ==> eligible(s, d, j, cap),
+        shutdown || cancelled ==> value.is_err(),
     ensures ({
         let a = out.0@;
         let b = out.1@;
@@ -73,9 +82,12 @@ fn terminal<T>(
         &&& a.held == s.held.remove(j) && b.held == d.held
         &&& !a.held.contains(j) && !b.held.contains(j)
         &&& !a.queued.contains(j) && !b.queued.contains(j)
-        &&& out.2 == (if shutdown || cancelled || withdrawn_early || withdrawn_late {
+        &&& out.2 == (if withdrawn_early || withdrawn_late {
             None
-        } else { poll })
+        } else { Some(value) })
+        &&& out.3 == (if withdrawn_early || withdrawn_late {
+            Some(value)
+        } else { None })
     }),
 {
     let ghost mut a = s;
@@ -104,9 +116,8 @@ fn terminal<T>(
         }
         assert(!a.held.contains(j) && !b.held.contains(j));
     }
-    let value = if shutdown || cancelled { None } else { poll };
-    let observed = result::resolve(value, withdrawn_early, withdrawn_late);
-    (Ghost(a), Ghost(b), observed)
+    let (observed,rejected) = result::resolve(value, withdrawn_early, withdrawn_late);
+    (Ghost(a), Ghost(b), observed, rejected)
 }
 
 }
