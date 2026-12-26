@@ -20,4 +20,14 @@ jobs:
           RITSU_REQUIRE_URING: "1"
           RITSU_TICKET_STEALING: "1"
           RITSU_SOAK_SECONDS: "7200"
-        run: timeout 7500s target/release/examples/soak
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 7500s target/release/examples/soak |& tee native-soak.log
+          grep -q "backend=Native " native-soak.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-soak-${{ github.sha }}
+          path: native-soak.log
+          retention-days: 14
