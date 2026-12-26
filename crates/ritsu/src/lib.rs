@@ -36,6 +36,7 @@ pub mod future;
 pub mod mailbox;
 pub mod primitives;
 pub mod stream;
+pub mod supervisor;
 pub mod task_local;
 #[cfg(target_has_atomic = "64")]
 pub mod ticket_executor;

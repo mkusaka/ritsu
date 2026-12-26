@@ -93,3 +93,33 @@ future is dropped with its value bound, on completion, on cancellation and
 after a panic. The value is dropped after the future. Spawned tasks inherit
 nothing. Entering a scope from inside a with closure of the same key panics
 without changing either value.
+
+## Supervision
+
+[supervise](../crates/ritsu/src/supervisor.rs) keeps one child running. The
+caller provides a start function that returns a future of Result. The future
+can do the work inline or await a spawned task, and the caller maps the join
+error to its own type. The module knows no executor and no join error. A
+panic in the start function, the child or its destructor counts as a failure
+and its payload is kept in the report.
+
+| Policy | Restart after success | Restart after failure |
+| --- | --- | --- |
+| Never | no | no |
+| OnFailure | no | yes |
+| Always | yes | yes |
+
+The restart limit counts restarts within a sliding window. The backoff
+counts consecutive restarts and resets after a run of at least healthy_after.
+A window shorter than the capped delays never fills, so choose both together.
+
+A Supervisor runs several children as one scope. If one fails for good, its
+siblings are cancelled. There is no strategy that restarts siblings together.
+run returns after every child has ended. Children stop through a
+CancellationToken and are never dropped early by an orderly shutdown, so a
+child that ignores its token delays the end without a limit. Dropping run
+cancels the token and drops the children without waiting. Detached work
+started by a child is then outside the scope.
+
+The [supervised example](../crates/ritsu/examples/supervised.rs) restarts a
+crashing runtime task and drains it.

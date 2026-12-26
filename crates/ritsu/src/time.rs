@@ -78,3 +78,45 @@ impl Clock for crate::sim::Clock {
         crate::sim::Clock::sleep_until(self, tick)
     }
 }
+
+/// Delays that grow by a constant factor up to a cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    /// The delay for attempt zero.
+    pub initial: Duration,
+    /// The growth per attempt. One keeps the delay constant.
+    pub factor: u32,
+    /// The largest delay.
+    pub cap: Duration,
+}
+impl Backoff {
+    /// Double the delay on each attempt.
+    pub const fn exponential(initial: Duration, cap: Duration) -> Self {
+        Self {
+            initial,
+            factor: 2,
+            cap,
+        }
+    }
+    /// Use the same delay every time.
+    pub const fn constant(delay: Duration) -> Self {
+        Self {
+            initial: delay,
+            factor: 1,
+            cap: delay,
+        }
+    }
+    /// The delay before retry number `attempt`, counted from zero.
+    pub fn delay(&self, attempt: u32) -> Duration {
+        let scale = u128::from(self.factor).saturating_pow(attempt);
+        let nanos = self.initial.as_nanos().saturating_mul(scale);
+        match u64::try_from(nanos) {
+            Ok(nanos) => Duration::from_nanos(nanos).min(self.cap),
+            // Beyond 584 years. Fall back to whole seconds.
+            Err(_) => {
+                let seconds = u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX);
+                Duration::from_secs(seconds).min(self.cap)
+            }
+        }
+    }
+}
