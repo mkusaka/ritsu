@@ -1,0 +1,349 @@
+//! Standard streams as asynchronous byte streams.
+//!
+//! Standard descriptors are often shared with a shell or other processes.
+//! Making them nonblocking would affect everyone, and regular files cannot
+//! use the readiness driver. Each stream therefore owns one lazily started
+//! blocking thread for the whole process. All handles of a stream share it.
+//!
+//! The threads are never joined. A read that waits for input cannot be
+//! interrupted, but neither a runtime shutdown nor the end of main waits
+//! for it.
+use crate::{
+    blocking::{Pool, Rejected},
+    io::{AsyncRead, AsyncWrite},
+    primitives::Event,
+};
+use std::{
+    io::{self, Read, Write},
+    sync::{Mutex, MutexGuard, OnceLock},
+};
+
+/// Bytes requested from the OS by one background read.
+const INPUT: usize = 8 * 1024;
+/// Bytes accepted by one write.
+const OUTPUT: usize = 64 * 1024;
+
+/// Return a handle to the stdin of this process.
+pub fn stdin() -> Stdin {
+    Stdin(())
+}
+/// Return a handle to the stdout of this process.
+pub fn stdout() -> Stdout {
+    Stdout(())
+}
+/// Return a handle to the stderr of this process.
+pub fn stderr() -> Stderr {
+    Stderr(())
+}
+
+/// Asynchronous stdin. See [Stdin::read] for cancellation.
+#[derive(Debug)]
+pub struct Stdin(());
+/// Asynchronous stdout. See [Stdout::write] for cancellation.
+#[derive(Debug)]
+pub struct Stdout(());
+/// Asynchronous stderr. See [Stderr::write] for cancellation.
+#[derive(Debug)]
+pub struct Stderr(());
+
+impl Stdin {
+    /// Read available bytes. Zero on a nonempty buffer is EOF. A terminal
+    /// can deliver more input after EOF.
+    ///
+    /// Nothing is read from the OS before the first call. Cancellation does
+    /// not stop the background read. Its bytes are kept for the next call
+    /// on any handle, so Ritsu readers lose nothing. Until input arrives,
+    /// that read also holds the lock of [std::io::stdin], and a child
+    /// process sharing stdin may miss the bytes it takes.
+    pub async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        static SHARED: OnceLock<Input> = OnceLock::new();
+        let input = started(&SHARED, || Input::new(|bytes| io::stdin().read(bytes)))?;
+        input.read(bytes).await
+    }
+}
+impl AsyncRead for Stdin {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        Self::read(self, dst).await
+    }
+}
+
+macro_rules! output {
+    ($kind:ty, $target:path) => {
+        impl $kind {
+            /// Write a prefix and flush it. The result covers the actual
+            /// system calls, so there is no separate flush and a completed
+            /// write survives an immediate exit. Up to 64 KiB are copied
+            /// and written per call. After an error, an unknown part of
+            /// them may have been written.
+            ///
+            /// Cancellation does not revoke bytes already handed to the
+            /// thread. They are written later, before those of any
+            /// following call. Do not hold the lock of the matching
+            /// [std::io] handle while waiting for this.
+            pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                static SHARED: OnceLock<Pool> = OnceLock::new();
+                let pool = started(&SHARED, || Pool::new(1, 1))?;
+                write(pool, bytes, |bytes| {
+                    let mut target = $target().lock();
+                    target.write_all(bytes)?;
+                    target.flush()
+                })
+                .await
+            }
+
+            /// Write everything in order. Cancellation leaves an unknown
+            /// prefix written.
+            pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+                crate::io::Transfer::new(bytes).write_all(self).await
+            }
+        }
+        impl AsyncWrite for $kind {
+            async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+                Self::write(self, src).await
+            }
+        }
+    };
+}
+output!(Stdout, io::stdout);
+output!(Stderr, io::stderr);
+
+/// Failure to start a thread is not remembered. A loser of a race drops its
+/// unused pool, which ends the extra thread.
+fn started<T>(
+    shared: &'static OnceLock<T>,
+    start: impl FnOnce() -> io::Result<T>,
+) -> io::Result<&'static T> {
+    if let Some(value) = shared.get() {
+        return Ok(value);
+    }
+    let value = start()?;
+    Ok(shared.get_or_init(|| value))
+}
+
+fn rejected(reason: Rejected) -> io::Error {
+    io::Error::other(format!("standard stream thread rejected work: {reason:?}"))
+}
+
+async fn write(
+    pool: &'static Pool,
+    bytes: &[u8],
+    target: fn(&[u8]) -> io::Result<()>,
+) -> io::Result<usize> {
+    crate::coop::checkpoint().await;
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let bytes = bytes[..bytes.len().min(OUTPUT)].to_vec();
+    let count = bytes.len();
+    let written = pool.submit_wait(move || target(&bytes)).await;
+    match written.map_err(rejected)?.await {
+        Ok(result) => result.map(|()| count),
+        Err(_) => Err(io::Error::other("standard stream write panicked")),
+    }
+}
+
+#[derive(Default)]
+struct Buffer {
+    bytes: Vec<u8>,
+    consumed: usize,
+    /// EOF or an error, reported to one reader after the bytes.
+    end: Option<io::Result<()>>,
+    /// The thread owes a result. At most one read is in flight.
+    reading: bool,
+}
+
+impl Buffer {
+    fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
+        let ready = &self.bytes[self.consumed..];
+        if ready.is_empty() {
+            return self.end.take().map(|end| end.map(|()| 0));
+        }
+        let count = ready.len().min(dst.len());
+        dst[..count].copy_from_slice(&ready[..count]);
+        self.consumed += count;
+        Some(Ok(count))
+    }
+}
+
+/// A blocking read into the given buffer.
+type Source = dyn Fn(&mut [u8]) -> io::Result<usize> + Send + Sync;
+
+/// Outlives every reader, so a cancelled read leaves its bytes here.
+struct Input {
+    pool: Pool,
+    source: Box<Source>,
+    buffer: Mutex<Buffer>,
+    arrived: Event,
+}
+
+impl Input {
+    fn new(
+        source: impl Fn(&mut [u8]) -> io::Result<usize> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            pool: Pool::new(1, 1)?,
+            source: Box::new(source),
+            buffer: Mutex::default(),
+            arrived: Event::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Buffer> {
+        self.buffer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn read(&'static self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            crate::coop::checkpoint().await;
+            let arrived = {
+                let mut buffer = self.lock();
+                if let Some(result) = buffer.take(dst) {
+                    return result;
+                }
+                if !buffer.reading {
+                    self.pool.submit(|| self.fill()).map_err(rejected)?;
+                    buffer.reading = true;
+                }
+                // The thread publishes under this lock before it notifies.
+                self.arrived.listen()
+            };
+            arrived.await;
+        }
+    }
+
+    fn fill(&self) {
+        let mut bytes = vec![0; INPUT];
+        let result = loop {
+            match (self.source)(&mut bytes) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result,
+            }
+        };
+        bytes.truncate(*result.as_ref().unwrap_or(&0));
+        {
+            let mut buffer = self.lock();
+            buffer.end = match result {
+                Ok(0) => Some(Ok(())),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            };
+            buffer.bytes = bytes;
+            buffer.consumed = 0;
+            buffer.reading = false;
+        }
+        self.arrived.notify_guarded();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{future::join, io::timeout, LocalExecutor};
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::mpsc,
+        task::{Context, Waker},
+        time::Duration,
+    };
+
+    fn within<T>(future: impl Future<Output = T>) -> T {
+        LocalExecutor::new()
+            .run_until(timeout(Duration::from_secs(60), future))
+            .expect("the stream thread made no progress")
+    }
+
+    type Feed = mpsc::Sender<io::Result<Vec<u8>>>;
+    fn input() -> (Feed, &'static Input) {
+        let (feed, source) = mpsc::channel::<io::Result<Vec<u8>>>();
+        let source = Mutex::new(source);
+        let input = Input::new(move |dst| {
+            // A closed feed is a permanent EOF.
+            let next = source.lock().unwrap().recv().unwrap_or(Ok(Vec::new()))?;
+            dst[..next.len()].copy_from_slice(&next);
+            Ok(next.len())
+        });
+        (feed, Box::leak(Box::new(input.unwrap())))
+    }
+
+    #[test]
+    fn a_cancelled_read_leaves_its_bytes_to_the_next_one() {
+        let (feed, input) = input();
+        let mut bytes = [0; 8];
+        assert!(pin!(input.read(&mut bytes))
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        feed.send(Ok(b"abc".to_vec())).unwrap();
+        assert_eq!(within(input.read(&mut bytes[..2])).unwrap(), 2);
+        assert_eq!(within(input.read(&mut bytes[2..])).unwrap(), 1);
+        assert_eq!(&bytes[..3], b"abc");
+        assert_eq!(within(input.read(&mut [])).unwrap(), 0);
+    }
+
+    #[test]
+    fn errors_and_eof_are_reported_once_and_do_not_stop_the_stream() {
+        let (feed, input) = input();
+        let mut bytes = [0; 8];
+        feed.send(Err(io::ErrorKind::Interrupted.into())).unwrap();
+        feed.send(Err(io::ErrorKind::PermissionDenied.into()))
+            .unwrap();
+        feed.send(Ok(Vec::new())).unwrap();
+        feed.send(Ok(b"more".to_vec())).unwrap();
+        let error = within(input.read(&mut bytes)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(within(input.read(&mut bytes)).unwrap(), 0);
+        assert_eq!(within(input.read(&mut bytes)).unwrap(), 4);
+        drop(feed);
+        assert_eq!(within(input.read(&mut bytes)).unwrap(), 0);
+        assert_eq!(within(input.read(&mut bytes)).unwrap(), 0);
+    }
+
+    #[test]
+    fn concurrent_readers_share_one_background_read() {
+        let (feed, input) = input();
+        let (mut a, mut b) = ([0; 1], [0; 1]);
+        {
+            let mut both = pin!(join(input.read(&mut a), input.read(&mut b)));
+            assert!(both
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            feed.send(Ok(b"xy".to_vec())).unwrap();
+            let (first, second) = within(both);
+            assert_eq!((first.unwrap(), second.unwrap()), (1, 1));
+        }
+        let mut seen = [a[0], b[0]];
+        seen.sort();
+        assert_eq!(&seen, b"xy");
+    }
+
+    #[test]
+    fn an_admitted_write_survives_cancellation_in_order() {
+        static WRITTEN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        fn target(bytes: &[u8]) -> io::Result<()> {
+            WRITTEN.lock().unwrap().extend_from_slice(bytes);
+            if bytes == b"fail" {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        }
+        let pool: &'static Pool = Box::leak(Box::new(Pool::new(1, 1).unwrap()));
+        {
+            // The held target keeps the first write from completing.
+            let _held = WRITTEN.lock().unwrap();
+            assert!(pin!(write(pool, b"one", target))
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        assert_eq!(within(write(pool, b"two", target)).unwrap(), 3);
+        assert_eq!(&*WRITTEN.lock().unwrap(), b"onetwo");
+        let error = within(write(pool, b"fail", target)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(within(write(pool, b"", target)).unwrap(), 0);
+        let large = vec![0; OUTPUT + 1];
+        assert_eq!(within(write(pool, &large, target)).unwrap(), OUTPUT);
+    }
+}

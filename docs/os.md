@@ -8,6 +8,7 @@ require a Ritsu `Runtime`.
 | --- | --- | --- |
 | `ritsu::signal` | `signal` | Unix |
 | `ritsu::process` | `process`, which enables `signal` | Unix |
+| `ritsu::stdio` | none | All |
 
 Linux and macOS are checked. Other Unix systems share the code but are
 untested.
@@ -79,3 +80,41 @@ Launches through `std::process` or other libraries can still interfere.
 
 Not provided: signals other than SIGKILL, connecting the output pipe of one
 child to the stdin of another, and pseudo-terminals.
+
+## Standard streams
+
+`stdin()`, `stdout()` and `stderr()` return handles that implement
+`AsyncRead` or `AsyncWrite`. Descriptors inherited from a shell are shared
+with other processes, so Ritsu never makes them nonblocking. Each stream has
+one blocking thread, started by its first use and kept until the process
+exits.
+
+- **Pending stdin.** A started read cannot be cancelled. Dropping the future
+  only stops waiting. The thread keeps the bytes for the next Ritsu read.
+  Until input arrives it also holds the `std::io::stdin` lock, and it may
+  take input meant for a child that shares the terminal.
+- **Shutdown.** Neither `Runtime::shutdown` nor the end of main waits for
+  that thread.
+- **Writes.** A call completes after the bytes were written and flushed, or
+  returns the error. An immediate exit then loses nothing. Each call costs a
+  thread handoff, so batch small writes.
+- **Cancelled writes.** Bytes already handed to the thread are still written,
+  ahead of later writes.
+- **Mixing.** Both sides use the locks of `std::io`, so `println!` does not
+  interleave within one write of at most 64 KiB. Do not hold such a lock
+  across an await.
+
+## Example and checks
+
+[supervise](../crates/ritsu/examples/supervise.rs) forwards the output of a
+child and kills it on Ctrl-C.
+
+```sh
+cargo +stable run --locked -p ritsu --features process --example supervise
+cargo +stable nextest run --locked -p ritsu --features process --test signal --test process --test stdio
+cargo +stable nextest run --locked -p ritsu --features process --lib process:: stdio::
+```
+
+The tests use real signals and subprocesses. The handler, the kernel and the
+standard library remain trusted. There is no model or proof for these
+modules.

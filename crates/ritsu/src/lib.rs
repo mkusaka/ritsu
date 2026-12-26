@@ -42,6 +42,7 @@ pub mod task_local;
 pub mod process;
 #[cfg(all(unix, feature = "signal"))]
 pub mod signal;
+pub mod stdio;
 #[cfg(target_has_atomic = "64")]
 pub mod ticket_executor;
 pub mod time;
