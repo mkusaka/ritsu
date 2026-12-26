@@ -563,6 +563,10 @@ impl<W> Listeners<W> {
         ensures final(self).observes(Service{ticket:final(self).status(*final(k)),last:ServiceInput::Poll,..s}),
             service_next()(s,Service{ticket:final(self).status(*final(k)),last:ServiceInput::Poll,..s}),
             out.0@.is_some()==pending(s.ticket),!pending(s.ticket) ==> out.1==Some(w),
+            pending(s.ticket) ==> out.1==value_of(right_at(old(self).observers@,*old(k))),
+            pending(s.ticket) ==> final(self).observers@.contains_key(*final(k))
+                && final(self).observers@[*final(k)].value()==w,
+            !pending(s.ticket) ==> final(self).observers@==old(self).observers@,
     {
         let out=self.poll(k,h,w);
         proof {self.excludes_done();}
@@ -839,5 +843,88 @@ fn withdraw_and_drain<W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
         assert(batch.observers@[ids@[i]]==old(q).observers@[ids@[i]]);
     }
     (retired,fault,ids,log)
+}
+}
+
+// Enrollment::poll releases the guard before finishing its displaced
+// observer. A selected listener instead returns the unused new handle.
+// The isolated adapter catches a failure during an existing unwind.
+include!("../../ritsu/src/primitives/finish_steps.rs");
+include!("../../ritsu/proofs/shared/finish.rs");
+finish_steps!(check_finish);
+
+verus! {
+spec fn displaced<W>(prior:WakeRights<W>,interest:Interest,next:W)->Option<W> {
+    if pending(interest) {value_of(right_at(prior,interest.target))} else {Some(next)}
+}
+
+fn refresh_and_retire<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+    q:&mut Listeners<W>,k:&mut u128,h:Tracked<ListenerKey>,next:W,
+    unwinding:bool,isolated:A,ordinary:B,Ghost(s):Ghost<Service>,
+)->(out:(Tracked<Option<ListenerKey>>,Option<F>))
+    requires old(q).observes(s),old(q).live@.id()==h@.id(),*old(k)==h@.key(),
+        *old(k)==s.ticket.target,
+        forall|w:W| #[trigger] isolated.requires((w,)),
+        forall|w:W| #[trigger] ordinary.requires((w,)),
+        forall|w:W,r:Option<F>| #[trigger] isolated.ensures((w,),r) ==> r.is_none(),
+    ensures unwinding ==> out.1.is_none(),
+        final(q).observes(Service{ticket:final(q).status(*final(k)),last:ServiceInput::Poll,..s}),
+        service_next()(s,Service{ticket:final(q).status(*final(k)),last:ServiceInput::Poll,..s}),
+        out.0@.is_some()==pending(s.ticket),
+        pending(s.ticket) ==> final(q).observers@.contains_key(*final(k))
+            && final(q).observers@[*final(k)].value()==next,
+        !pending(s.ticket) ==> final(q).observers@==old(q).observers@,
+        if let Some(w)=displaced(old(q).observers@,s.ticket,next) {
+            if unwinding {isolated.ensures((w,),out.1)} else {ordinary.ensures((w,),out.1)}
+        } else {out.1.is_none()},
+{
+    let (right,retired)=q.poll_cut(k,h,next,Ghost(s));
+    assert(retired==displaced(old(q).observers@,s.ticket,next));
+    let failure=match retired {
+        Some(old)=>finish_one(old,unwinding,isolated,ordinary),
+        None=>None,
+    };
+    (right,failure)
+}
+}
+
+// Drop consumes the ticket. Only an observer still in the registry
+// gives the dropping caller work. A selected batch remains independent.
+verus! {
+fn withdraw_and_retire<W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
+    q:&mut Listeners<W>,k:u128,h:Tracked<ListenerKey>,
+    unwinding:bool,isolated:A,ordinary:B,Ghost(s):Ghost<Service>,
+)->(out:(Option<F>,Ghost<Service>))
+    requires old(q).observes(s),old(q).live@.id()==h@.id(),
+        k==h@.key(),k==s.ticket.target,k!=u128::MAX,
+        forall|w:W| #[trigger] isolated.requires((w,)),
+        forall|w:W| #[trigger] ordinary.requires((w,)),
+        forall|w:W,r:Option<F>| #[trigger] isolated.ensures((w,),r) ==> r.is_none(),
+    ensures pending(s.ticket) ==> resolved()(out.1@),
+        !pending(s.ticket) ==> out.1@.batch==s.batch,
+        unwinding ==> out.0.is_none(),
+        final(q).observes(out.1@),final(q).live@@==old(q).live@@.remove(k),
+        final(q).observers@==old(q).observers@.remove(k),
+        if let Some(w)=value_of(right_at(old(q).observers@,k)) {
+            &&& withdrawal(s,after_withdrawal(s,true,unwinding))
+            &&& service_next()(after_withdrawal(s,true,unwinding),out.1@)
+            &&& out.1@.last==ServiceInput::Return(out.0.is_some())
+            &&& if unwinding {isolated.ensures((w,),out.0)} else {ordinary.ensures((w,),out.0)}
+        } else {
+            withdrawal(s,out.1@) && out.1@==after_withdrawal(s,false,unwinding) && out.0.is_none()
+        },
+{
+    let retired=q.retire_target(k,h,unwinding,Ghost(s));
+    let ghost mid=after_withdrawal(s,retired.is_some(),unwinding);
+    match retired {
+        Some(observer)=>{
+            assert(pending(s.ticket));
+            let outcome=finish_one(observer,unwinding,isolated,ordinary);
+            let ghost returned=Service{last:ServiceInput::Return(outcome.is_some()),
+                batch:Dispatch{calling:false,failed:outcome.is_some(),..mid.batch},..mid};
+            (outcome,Ghost(returned))
+        },
+        None=>(None,Ghost(mid)),
+    }
 }
 }

@@ -79,7 +79,7 @@ must be retired. After selection, the previously detached batch still
 owns the callback. Cancellation must not shrink that batch, signal a
 different listener or imply that the cancelled task was woken.
 
-The candidate in [listener_handles.rs](../crates/verus-async/temporal/listener_handles.rs)
+The proof in [listener_handles.rs](../crates/verus-async/temporal/listener_handles.rs)
 keeps the existing persistent-subscriber theorem and adds an alternative
 which admits target withdrawal. Its terminal predicate means the key
 has retired and no callback work remains. The role responsible for
@@ -93,8 +93,9 @@ executor schedules a task after a failed callback.
 The accompanying Loom case races cancellation of either the inline
 or overflow registration against detachment and immediate reuse of
 the queue. The listener mutation discards already detached work and
-must fail the service relation. Run the pinned temporal verifier and
-the wait-map Loom suite before treating this candidate as verified.
+failed the service relation in [the temporal checks](https://github.com/mkusaka/ritsu/actions/runs/52023508481/job/160853158590).
+The [Loom checks](https://github.com/mkusaka/ritsu/actions/runs/52024114107/job/160855003953)
+covered both positions with and without a registered observer.
 
 A finite cross-check covered 6,656 withdrawal states with four possible
 keys and up to four outstanding reads and writes each. It checked strict
@@ -120,8 +121,8 @@ and failure masks, cancellation order and unwind state. It uses the
 runtime ticket, detachment, selection and failure-retention functions.
 An independent enumeration passed all combinations, including 856
 with multiple callback failures. The reversed-order mutation changes
-ownership in 2,048 combinations. The Rust test and proof mutation are
-pending execution with the pinned tools.
+ownership in 2,048 combinations. The same Loom and temporal checks
+ran the Rust enumeration and rejected the reversed-order mutation.
 
 ## Guarded descriptor notification
 
@@ -144,3 +145,37 @@ event, skipping pollers, truncating the overflow batch and letting
 a callback unwind out of the driver. The checks compare source text.
 The operating system's readiness delivery and the behavior of foreign
 callbacks remain assumptions.
+
+## Observer displacement during repoll
+
+A pending listener replaces its previous observer. If publication has
+already removed the ticket, polling returns the unused new observer.
+Both paths in `Enrollment::poll` unlock before retirement. The service
+projection `refresh_and_retire` joins the exact ticket and observer
+permissions returned by `poll_cut` to the shared `finish_one` selector.
+It checks that an outer unwind selects the isolated adapter and that
+ordinary retirement returns the actual callback outcome. The mutation
+forces ordinary dispatch during unwinding.
+
+This projection ends at the ownership transfer to the callback. An
+observer may reenter the queue. Any further locked changes are separate
+operations. Isolating a callback and detecting an outer unwind remain
+runtime assumptions. The [refresh regression](https://github.com/mkusaka/ritsu/actions/runs/52024114107/job/160855003947)
+exercises both inline and overflow registrations during a real panic.
+
+## Retirement after listener withdrawal
+
+**Feasibility.** The affine ticket and exact removed observer in
+`retire_target` identify the only destructor the cancelling caller can
+own. The existing selector can account for that destructor without
+assuming the publisher waits for cancellation. A notification that
+already won keeps its own outstanding callback obligations.
+
+`withdraw_and_retire` projects a drop to a withdrawal and, only for
+a stored observer, a callback return. A queued ticket is settled on
+return, including the case where it was never polled. A detached
+ticket leaves the publisher's complete dispatch state unchanged. The
+mutation returns the state before a destructor finished, leaving a
+callback outstanding. As with repoll, this checks ownership and adapter
+selection. It relies on the adapter to contain an unwind and on callbacks
+returning to their boundary.

@@ -199,6 +199,10 @@ listener_control withdrawal_descent 's/^        t.batch==s.batch$/        true/'
     '!pending(s.ticket) ==> t.batch==s.batch'
 listener_control withdraw_and_drain 's/let (retired,batch)=if before {/let (retired,batch)=if !before {/' \
     'out.0==(if before'
+listener_control refresh_and_retire 's/finish_one(old,unwinding,isolated,ordinary)/finish_one(old,false,isolated,ordinary)/' \
+    'unwinding ==> out.1.is_none()'
+listener_control withdraw_and_retire 's/(outcome,Ghost(returned))/(outcome,Ghost(mid))/' \
+    'pending(s.ticket) ==> resolved()(out.1@)'
 
 # Validate the same poll-to-pop edge with a missing allocation transfer.
 mkdir -p "$tmp/credits"
