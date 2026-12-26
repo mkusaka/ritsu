@@ -617,3 +617,72 @@ fn delayed_result_callbacks_cannot_poll_a_reused_tail_slot() {
     assert!(!ex.try_tick());
     assert_eq!(ex.available(), N);
 }
+
+#[test]
+fn shared_turn_survives_merged_aborts_a_self_wake_and_tail_reuse() {
+    let mut ex = TicketExecutor::new();
+    let (tx, rx) = mpsc::channel();
+    let mut polls = 0;
+    let source = ritsu::future::shared(poll_fn(move |cx| {
+        polls += 1;
+        match polls {
+            1 => {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::Pending
+            }
+            2 => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            3 => Poll::Ready(37),
+            _ => panic!("completed computation was polled again"),
+        }
+    }));
+    let delivered = Rc::new(Cell::new(0usize));
+    let mut handles = Vec::new();
+    for id in 0..CAPACITY {
+        let observer = source.clone();
+        let mask = delivered.clone();
+        let task = ex
+            .try_spawn(async move {
+                assert_eq!(observer.await, 37);
+                mask.set(mask.get() | (1 << id));
+            })
+            .ok()
+            .unwrap();
+        handles.push(task);
+        assert!(ex.try_tick());
+    }
+    drop(source);
+    assert!(!ex.try_tick());
+    let relay = rx.try_recv().unwrap();
+    relay.wake_by_ref();
+    relay.wake_by_ref();
+    // Each abort merges with the selected task's pending ticket. The
+    // dropped observer must forward its notification to the next one.
+    for (id, handle) in handles.iter().take(CAPACITY - 2).enumerate() {
+        handle.abort();
+        assert!(ex.try_tick());
+        assert_eq!(ex.available(), id + 1);
+        assert_eq!(delivered.get(), 0);
+    }
+    // The next driver yields with a self-wake, then publishes once.
+    assert!(ex.try_tick());
+    assert_eq!(delivered.get(), 0);
+    assert!(ex.try_tick());
+    assert_eq!(delivered.get(), 1 << (CAPACITY - 2));
+    assert!(ex.try_tick());
+    assert_eq!(delivered.get(), 3 << (CAPACITY - 2));
+    assert_eq!(ex.available(), CAPACITY);
+
+    let next = ex.try_spawn(pending()).ok().unwrap();
+    assert!(ex.try_tick());
+    relay.wake();
+    for retired in handles {
+        retired.abort();
+    }
+    assert!(!ex.try_tick());
+    next.abort();
+    assert!(ex.try_tick());
+    assert_eq!(ex.available(), CAPACITY);
+}
