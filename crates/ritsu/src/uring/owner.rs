@@ -497,7 +497,11 @@ fn stage(
     // any new ownership and never move the array while the kernel is active.
     debug_assert!(batch.iter().all(Option::is_none));
     batch.clear();
-    batch.reserve(incoming.len());
+    if batch.capacity() == 0 && incoming.len() == 1 {
+        batch.reserve_exact(1);
+    } else {
+        batch.reserve(incoming.len());
+    }
     for request in incoming.drain(..) {
         if !stage_one(batch, epoch, |tag| request.prepare(tag)) {
             return Err(io::Error::other("ring token space exhausted"));
@@ -653,6 +657,60 @@ mod tests {
                 }
             }
             assert_eq!(handle.permits.available_permits(), 256);
+        }
+    }
+
+    #[test]
+    fn final_epoch_drains_and_exhaustion_returns_every_unstarted_loan() {
+        let n = if cfg!(miri) { 2 } else { 256 };
+        let (handle, rx) = Handle::pair(n);
+        let pool = crate::io::BufferPool::new(n, 4).unwrap();
+        let ex = LocalExecutor::new();
+        let mut batch = Vec::new();
+        let mut incoming = std::collections::VecDeque::new();
+        let exhausted = u64::MAX / 256;
+        for epoch in [exhausted - 1, exhausted] {
+            let mut ops = Vec::with_capacity(n);
+            for _ in 0..n {
+                let loan = pool.try_acquire().unwrap();
+                ops.push(
+                    handle
+                        .read_pooled(File::open("/dev/null").unwrap(), loan, 0)
+                        .map_err(|e| e.error)
+                        .unwrap(),
+                );
+            }
+            assert!(pool.try_acquire().is_none());
+            rx.recv_batch_blocking(&mut incoming).unwrap();
+            let prepared = stage(&mut batch, &mut incoming, epoch);
+            assert!(incoming.is_empty());
+            if epoch < exhausted {
+                prepared.unwrap();
+                let mut left = n;
+                assert!(complete_active(&mut batch, u64::MAX, 0, &mut left).is_err());
+                assert_eq!(left, n);
+                for slot in (0..n).rev() {
+                    let tag = data_tag(epoch, slot).unwrap();
+                    complete_active(&mut batch, tag, 0, &mut left).unwrap();
+                    assert!(complete_active(&mut batch, tag, 0, &mut left).is_err());
+                    assert_eq!(left, slot);
+                }
+                for op in ops {
+                    assert_eq!(ex.run_until(op).unwrap().result.unwrap(), 0);
+                }
+            } else {
+                assert_eq!(prepared.unwrap_err().kind(), io::ErrorKind::Other);
+                assert!(batch.is_empty());
+                for op in ops {
+                    assert_eq!(
+                        ex.run_until(op).err().unwrap().kind(),
+                        io::ErrorKind::BrokenPipe
+                    );
+                }
+            }
+            assert_eq!(handle.permits.available_permits(), n);
+            let recovered: Vec<_> = (0..n).map(|_| pool.try_acquire().unwrap()).collect();
+            assert_eq!(recovered.len(), n);
         }
     }
 

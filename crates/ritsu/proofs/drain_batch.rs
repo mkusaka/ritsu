@@ -310,3 +310,95 @@ fn stage_and_freeze<T,P:FnOnce(u64)->Option<Entry<T>>,F:Fn(Entry<T>),G:Fn(Entry<
     frozen_batch(slots.as_mut_slice(),entered,pending,early,late,marker,tail,dispose);
 }
 }
+
+verus! {
+// One arbitrary active receipt and its replay. The kernel has already
+// finished writing the selected image. Unmatched slots retain both rights.
+fn reclaim_active<T>(slots:&mut [Option<Entry<FlightRight<T>>>],left:&mut usize,
+    token:u64,Ghost(image):Ghost<Seq<T>>)->(out:Option<T>)
+    requires size_of::<T>()>0,image.len()==old(slots).len(),
+        *old(left)==remaining(old(slots)@,old(slots)@.len()),
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> holds(old(slots)@[j].unwrap().payload,image[j]),
+    ensures
+        *final(left)==remaining(final(slots)@,final(slots)@.len()),
+        *final(left) as int+(if out.is_some() {1int} else {0int})==*old(left),
+        {
+            let i=token as int%256;
+            let hit=i<old(slots).len() && old(slots)@[i].is_some()
+                && old(slots)@[i].unwrap().token==token;
+            &&& out==if hit {Some(image[i])} else {None}
+            &&& final(slots)@==if hit {old(slots)@.update(i,None)} else {old(slots)@}
+        },
+        forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
+            ==> holds(final(slots)@[j].unwrap().payload,image[j]),
+{
+    let ghost i=token as int%256;
+    let item=active_cqe(slots,token,left);
+    let value=match item {
+        Some(entry)=>Some(release_payload(entry.payload,Ghost(image[i]))),
+        None=>None,
+    };
+    let ghost after=slots@;
+    let replay=active_cqe(slots,token,left);
+    assert(replay.is_none());
+    assert(slots@==after);
+    value
+}
+}
+
+verus! {
+proof fn full_debt<T>(v:Seq<Option<T>>,n:nat)
+    requires n<=v.len(),forall|j:int|0<=j<n ==> (#[trigger] v[j]).is_some(),
+    ensures remaining(v,n)==n,
+    decreases n,
+{
+    if n>0 {full_debt(v,(n-1) as nat);}
+}
+
+// Prepare the last write in a compacted burst, then deliver its CQE
+// before any earlier slot. Other images and permissions remain unchanged.
+fn staged_write<T,P:FnOnce(u64)->Option<Entry<FlightRight<T>>>>(
+    slots:&mut Vec<Option<Entry<FlightRight<T>>>>,epoch:u64,prepare:P,
+    Ghost(image):Ghost<Seq<T>>)->(out:T)
+    requires size_of::<T>()>0,old(slots).len()<256,epoch<u64::MAX/256,
+        image.len()==old(slots).len()+1,
+        forall|j:int|0<=j<old(slots).len() ==> (#[trigger] old(slots)@[j]).is_some()
+            && holds(old(slots)@[j].unwrap().payload,image[j]),
+        forall|tag:u64| #[trigger] prepare.requires((tag,)),
+        forall|tag:u64,v:Option<Entry<FlightRight<T>>>| #[trigger] prepare.ensures((tag,),v)
+            ==> v.is_some() && v.unwrap().token==tag && holds(v.unwrap().payload,image.last()),
+    ensures out==image.last(),final(slots)@==old(slots)@.push(None),
+{
+    let n=slots.len();
+    let ok=stage_one(slots,epoch,prepare);
+    assert(ok);
+    let token=epoch*256+n as u64;
+    assert(token as int%256==n) by(nonlinear_arith)
+        requires token==epoch*256+n,0<=n<256;
+    assert(slots.len()==n+1);
+    assert forall|j:int|0<=j<slots.len() implies (#[trigger] slots@[j]).is_some()
+        && holds(slots@[j].unwrap().payload,image[j]) by {
+        if j<n {assert(slots@[j]==old(slots)@[j]);}
+    }
+    proof {full_debt(slots@,slots@.len());}
+    let mut left=slots.len();
+    let value=reclaim_active(slots.as_mut_slice(),&mut left,token,Ghost(image));
+    assert(left==n);
+    assert(slots@ =~= old(slots)@.push(None));
+    value.unwrap()
+}
+}
+
+verus! {
+// Even a callback with no callable input is admissible at exhaustion.
+// It cannot take ownership of an untagged request.
+fn no_tag_no_prepare<T,P:FnOnce(u64)->Option<T>>(
+    slots:&mut Vec<Option<T>>, epoch:u64, prepare:P)
+    requires epoch>=u64::MAX/256 || old(slots).len()>=256,
+    ensures final(slots)@==old(slots)@,
+{
+    let ok=stage_one(slots,epoch,prepare);
+    assert(!ok);
+}
+}

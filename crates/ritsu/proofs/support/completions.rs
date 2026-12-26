@@ -145,7 +145,8 @@ macro_rules! checked_stage {
     (fn stage_one<T,F:FnOnce(u64)->Option<T>>($b:ident:&mut Vec<Option<T>>,$e:ident:u64,$p:ident:F)->bool $body:block) => {
         verus! {
             fn stage_one<T,F:FnOnce(u64)->Option<T>>($b:&mut Vec<Option<T>>,$e:u64,$p:F)->(ok:bool)
-                requires forall|tag:u64| #[trigger] $p.requires((tag,)),
+                requires $e < u64::MAX / 256 && old($b).len()<256 ==>
+                    $p.requires(((($e*256+old($b).len()) as u64),)),
                 ensures
                     ok <==> $e < u64::MAX / 256 && old($b).len()<256,
                     !ok ==> final($b)@==old($b)@,

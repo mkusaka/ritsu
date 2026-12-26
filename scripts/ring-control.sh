@@ -226,3 +226,13 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root
     exit 1
 fi
 echo 'Rejected reusing slot zero during batch preparation.'
+
+cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+sed 's/let replay=active_cqe(slots,token,left)/let replay=active_cqe(slots,0,left)/' crates/ritsu/proofs/drain_batch.rs >"$tmp/proofs/drain_batch.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/drain_batch.rs" --verify-root --verify-function reclaim_active >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(replay.is_none())' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected charging a different owner during duplicate delivery.'
