@@ -764,6 +764,7 @@ dependencies = [
  "rcgen",
  "ritsu",
  "ritsu-http",
+ "ritsu-ws",
  "rustls",
  "rustls-platform-verifier",
  "webpki-roots",

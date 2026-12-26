@@ -29,6 +29,7 @@ webpki-roots = { version = "1", optional = true }
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-http = { path = "../ritsu-http" }
+ritsu-ws = { path = "../ritsu-ws" }
 
 [[example]]
 name = "https_get"
