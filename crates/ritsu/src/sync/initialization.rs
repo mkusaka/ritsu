@@ -1,4 +1,4 @@
-use super::{CancellationToken, MutexGuard, OwnedPermit, Semaphore};
+use super::{CancellationToken, Mutex, MutexGuard};
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{
     convert::Infallible,
@@ -14,8 +14,8 @@ macro_rules! run {
 init_steps!(run);
 
 struct Signals {
-    turn: Semaphore,
-    published: CancellationToken,
+    turn: Mutex<()>,
+    published: Cell<Option<CancellationToken>>,
 }
 
 /// A shared, asynchronously initialized cell. An error or cancellation
@@ -57,24 +57,27 @@ impl<T> OnceCell<T> {
     }
     fn signals(&self) -> &Signals {
         self.signals.get_or_init(|| Signals {
-            turn: Semaphore::new(1),
-            published: CancellationToken::new(),
+            turn: Mutex::new(()),
+            published: Cell::new(None),
         })
     }
-    async fn turn(&self) -> Result<OwnedPermit, &T> {
+    async fn turn(&self) -> Result<MutexGuard<'_, ()>, &T> {
         let mut permit = None;
         loop {
             let value = self.get();
             match init_step(value.is_some(), permit.is_some()) {
                 Init::Read => return Err(value.unwrap()),
-                Init::Acquire => permit = Some(self.signals().turn.acquire().await),
+                Init::Acquire => permit = Some(self.signals().turn.lock().await),
                 Init::Run => return Ok(permit.unwrap()),
             }
         }
     }
-    fn publish(&self, value: T, turn: OwnedPermit) -> &T {
+    fn publish(&self, value: T, turn: MutexGuard<'_, ()>) -> &T {
         assert!(self.value.set(value).is_ok(), "duplicate initialization");
-        self.signals().published.cancel();
+        let observer = self.signals().published.lock().unwrap().take();
+        if let Some(observer) = observer {
+            observer.cancel();
+        }
         drop(turn);
         self.get().unwrap()
     }
@@ -83,7 +86,16 @@ impl<T> OnceCell<T> {
         if let Some(value) = self.get() {
             return value;
         }
-        self.signals().published.cancelled().await;
+        // Serialize the second check with detaching the observer set.
+        // The first waiting observer pays for the shared token.
+        let observer = {
+            let mut token = self.signals().published.lock().unwrap();
+            if let Some(value) = self.get() {
+                return value;
+            }
+            token.get_or_insert_with(CancellationToken::new).clone()
+        };
+        observer.cancelled().await;
         self.get().unwrap()
     }
     /// Return the original value if another caller published first.
@@ -101,6 +113,9 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
+        if let Some(value) = self.get() {
+            return value;
+        }
         match self
             .get_or_try_init(|| async { Ok::<T, Infallible>(init().await) })
             .await

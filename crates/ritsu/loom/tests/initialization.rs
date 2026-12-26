@@ -81,3 +81,29 @@ fn a_selected_condition_wake_cannot_cross_broadcast() {
         assert_eq!(extract(&mut state.lock().unwrap().0), Some((2, 3)));
     });
 }
+
+#[test]
+fn publication_racing_first_subscription_never_leaves_a_stranded_token() {
+    loom::model(|| {
+        // Model the publication bit in OnceLock and a single lazy observer.
+        let ready = Arc::new(AtomicUsize::new(0));
+        let observer = Arc::new(Mutex::new(false));
+        let publisher = {
+            let ready = ready.clone();
+            let observer = observer.clone();
+            thread::spawn(move || {
+                ready.store(1, Ordering::Release);
+                std::mem::take(&mut *observer.lock().unwrap())
+            })
+        };
+        let waited = if ready.load(Ordering::Acquire) == 0 {
+            let mut flag = observer.lock().unwrap();
+            *flag = ready.load(Ordering::Acquire) == 0;
+            *flag
+        } else {
+            false
+        };
+        assert_eq!(publisher.join().unwrap(), waited);
+        assert!(!*observer.lock().unwrap());
+    });
+}

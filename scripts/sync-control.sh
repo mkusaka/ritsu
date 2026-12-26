@@ -89,9 +89,7 @@ if "$verus" "$tmp/proofs/channel.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected reporting a successful batch without transferring ownership'
 
-cp crates/ritsu/proofs/{credit,initialization}.rs "$tmp/proofs/"
-cp crates/ritsu/src/primitives/{reset,credit,grant}_steps.rs "$tmp/src/primitives/"
-cp crates/ritsu/src/permit_steps.rs "$tmp/src/"
+cp -r crates/ritsu/{proofs,src} "$tmp/"
 sed 's/ticket >= broadcast_end/ticket > broadcast_end/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
 if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
     ! grep -q 'postcondition not satisfied' "$tmp/log" ||

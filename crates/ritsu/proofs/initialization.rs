@@ -1,5 +1,5 @@
-// Reuse the concrete semaphore cuts, queue and cancellation rights.
-include!("credit.rs");
+// Reuse the concrete mutex cuts, queue and cancellation rights.
+include!("mutex.rs");
 include!("../src/sync/init_steps.rs");
 macro_rules! checked_init {
     ($state:item fn init_step($p:ident:bool,$t:ident:bool)->Init $init:block
@@ -20,31 +20,35 @@ init_steps!(checked_init);
 
 verus! {
 // OnceLock publication is represented by an immutable occupied slot.
-// The held semaphore credit covers the entire initialization attempt.
+// The held mutex guard covers the entire initialization attempt.
 fn recheck<T>(published:Option<T>)->(action:Init)
     ensures (action==Init::Run)==published.is_none(),
         (action==Init::Read)==published.is_some(),
 {
     let mut queue=BTreeMap::<u128,u8>::new();
     let mut next=0u128;
-    let mut free=1usize;
+    let mut slot=Some(());
+    let mut reserved=false;
     let mut ticket=None;
     let action=init_step(false,false);
     assert(action==Init::Acquire);
-    let owns=take_signal(&mut free);
+    let owns=take_unreserved(&mut slot,reserved).is_some();
     let run=init_step(false,owns);
     assert(run==Init::Run);
     assert(fresh(queue@,next));
-    let blocked=poll_credit(&mut queue,&mut next,&mut ticket,&mut free,1);
-    assert(!blocked.0 && ticket==Some(0u128));
-    let selected=give(&mut queue,&mut free,false);
+    let blocked=poll_lock(&mut slot,&mut reserved,&mut queue,&mut next,&mut ticket,1);
+    assert(blocked.0.is_none() && ticket==Some(0u128));
+    slot=Some(());
+    assert(queue@.contains_key(0u128));
+    assert(!Map::<u128,u8>::empty().contains_key(0u128));
+    let selected=select_lock(&mut queue,&mut reserved);
     assert(selected.is_some());
     assert(selected.unwrap().0==0u128);
     assert(queue@ =~= Map::<u128,u8>::empty());
     assert(fresh(queue@,next));
-    let granted=poll_credit(&mut queue,&mut next,&mut ticket,&mut free,2);
-    assert(granted.0 && free==0 && ticket.is_none());
-    init_step(published.is_some(),granted.0)
+    let granted=poll_lock(&mut slot,&mut reserved,&mut queue,&mut next,&mut ticket,2);
+    assert(granted.0.is_some() && slot.is_none() && ticket.is_none());
+    init_step(published.is_some(),granted.0.is_some())
 }
 
 // If a broadcast already detached the waiter's round, a later

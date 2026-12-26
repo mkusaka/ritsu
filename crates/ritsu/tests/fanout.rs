@@ -1,0 +1,118 @@
+use ritsu::{
+    channel::{
+        broadcast::{self, RecvError},
+        watch,
+    },
+    LocalExecutor,
+};
+use std::{
+    future::Future,
+    sync::Arc,
+    task::{Context, Waker},
+};
+
+#[test]
+fn bounded_history_reports_exact_loss_and_drains_after_close() {
+    let (tx, mut slow) = broadcast::channel(2);
+    let mut fast = slow.clone();
+    for n in 0..5 {
+        assert_eq!(tx.send(n).unwrap(), 2);
+        assert_eq!(*fast.try_recv().unwrap().unwrap(), n);
+    }
+    let mut late = tx.subscribe();
+    assert_eq!(late.try_recv(), None);
+    assert!(tx.close());
+    assert!(!tx.close());
+    assert_eq!(tx.send(9).unwrap_err().0, 9);
+    assert_eq!(slow.try_recv(), Some(Err(RecvError::Lagged(3))));
+    for n in [3, 4] {
+        assert_eq!(*slow.try_recv().unwrap().unwrap(), n);
+    }
+    for cursor in [&mut slow, &mut fast, &mut late] {
+        assert_eq!(cursor.try_recv(), Some(Err(RecvError::Closed)));
+    }
+}
+
+#[test]
+fn dropped_receive_and_subscription_refill_do_not_alias_cursors() {
+    let (tx, mut rx) = broadcast::channel(1);
+    assert!(std::pin::pin!(rx.recv())
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    tx.send(4).unwrap();
+    assert_eq!(*rx.try_recv().unwrap().unwrap(), 4);
+    drop(rx);
+    assert_eq!(tx.receiver_count(), 0);
+    assert_eq!(tx.send(5).unwrap_err().0, 5);
+    let mut next = tx.subscribe();
+    tx.send(6).unwrap();
+    drop(tx);
+    let driver = LocalExecutor::new();
+    assert_eq!(*driver.run_until(next.recv()).unwrap(), 6);
+    assert_eq!(driver.run_until(next.recv()), Err(RecvError::Closed));
+}
+
+#[test]
+fn watch_readers_hold_immutable_snapshots_across_updates() {
+    struct Value(usize);
+    let (tx, mut a) = watch::channel(Value(1));
+    let original = a.latest();
+    let mut b = a.clone();
+    assert!(std::pin::pin!(a.changed())
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert!(tx.send(Value(2)).is_ok());
+    assert!(tx.send(Value(3)).is_ok());
+    let mut late = tx.subscribe();
+    assert_eq!(late.latest().0, 3);
+    assert_eq!(a.latest().0, 3);
+    drop(tx);
+    let driver = LocalExecutor::new();
+    let left = driver.run_until(a.changed()).unwrap();
+    let right = driver.run_until(b.changed()).unwrap();
+    assert_eq!(original.0, 1);
+    assert!(Arc::ptr_eq(&left, &right));
+    assert!(driver.run_until(a.changed()).is_none());
+    assert!(driver.run_until(late.changed()).is_none());
+}
+
+#[test]
+fn two_senders_publish_one_total_order_to_independent_receivers() {
+    let count = if cfg!(miri) { 3 } else { 128 };
+    let (tx, mut a) = broadcast::channel(count * 2);
+    let mut b = a.clone();
+    std::thread::scope(|scope| {
+        for id in 0..2 {
+            let tx = tx.clone();
+            scope.spawn(move || {
+                for n in 0..count {
+                    tx.send((id, n)).unwrap();
+                }
+            });
+        }
+    });
+    drop(tx);
+    let mut expected = [0; 2];
+    for _ in 0..count * 2 {
+        let v = a.try_recv().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&v, &b.try_recv().unwrap().unwrap()));
+        assert_eq!(v.1, expected[v.0]);
+        expected[v.0] += 1;
+    }
+    assert_eq!(expected, [count; 2]);
+}
+
+#[test]
+fn evicted_payload_can_reenter_its_publisher() {
+    struct Probe(Option<broadcast::Sender<Probe>>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                assert_eq!(sender.receiver_count(), 1);
+            }
+        }
+    }
+    let (tx, _rx) = broadcast::channel(1);
+    assert!(tx.send(Probe(Some(tx.clone()))).is_ok());
+    assert!(tx.send(Probe(None)).is_ok());
+}

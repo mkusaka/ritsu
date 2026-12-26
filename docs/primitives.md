@@ -715,7 +715,7 @@ performance workspace enables Tokio synchronization.
 
 `sync::OnceCell` and its `sync::OnceLock` alias offer shared asynchronous
 initialization. Construction is constant and notification state is lazy.
-One FIFO permit serializes initializers. Callers recheck after acquiring
+One FIFO Mutex guard serializes initializers. Callers recheck after acquiring
 it. Failure, unwinding or cancellation releases the turn without publishing.
 `wait` observes publication without participating in initialization.
 Recursive initialization of the same cell can deadlock. Exclusive
@@ -733,8 +733,8 @@ arrival. Notifications do not buffer. Check the predicate with
 
 The [initialization client](../crates/ritsu/proofs/initialization.rs)
 checks gate recheck after success or abandonment using the executable
-semaphore cuts, as well as condition cancellation and generation
-isolation (43 items including imports). Ignoring the broadcast boundary
+mutex cuts, as well as condition cancellation and generation
+isolation (41 items including imports). Ignoring the broadcast boundary
 fails the redirection contract. [Loom](../crates/ritsu/loom/tests/initialization.rs)
 checks a locked publication model and the actual map operations.
 [Public tests](../crates/ritsu/tests/initialization.rs) also run under
@@ -774,3 +774,65 @@ from 12.32 to 13.31, 147.62 to 161.06 and 91.80 to 82.43 ms respectively.
 On one pinned CPU, elapsed time changed from 33.97 to 32.63, 41.27 to
 42.38 and 52.69 to 52.48 ms. Shared-host scheduling remains a source
 of variability. The MPSC CPU increase needs a larger controlled sample.
+
+## Broadcast and watch
+
+`channel::broadcast::channel(capacity)` maintains a bounded, ordered
+history of Arc snapshots. A slow receiver gets `Lagged(n)` for the
+exact skipped prefix and resumes at the oldest retained item. Retention
+is bounded by capacity even after fast receivers advance. Dropping the
+last receiver clears the broadcast history outside the lock.
+
+`channel::watch::channel(initial)` retains only the latest immutable
+snapshot. `latest` does not advance the change cursor and `changed`
+coalesces intermediate publications. A newly subscribed receiver starts
+caught up. Cloning a receiver copies its cursor in either protocol.
+Neither requires Clone on the payload.
+
+Send commits synchronously under one mutex and returns the number of
+receivers at commit. A closed channel or one with no current receivers
+returns the original value. A publisher can create new receivers after
+temporary disconnection. Explicit close, the last publisher dropping or
+the last representable revision seals publication. Receivers drain
+available data before closure. Dropping a pending receive leaves the
+cursor intact. Public APIs are also reexported from `sync`.
+
+The [proof](../crates/ritsu/proofs/fanout.rs) verifies executable cursor
+arithmetic, bounded suffix replacement, exact lag, publication rejection,
+closure and linear replacement of an owned payload (11 items with imports).
+Reporting zero lag for an overwritten item fails the contract.
+[Loom](../crates/ritsu/loom/tests/fanout.rs) races two publishers with
+close. [Public tests](../crates/ritsu/tests/fanout.rs) check independent
+cursors, snapshot identity, reentry from eviction and producer ordering
+under Miri. The proof assumes correct endpoint counts, standard Arc
+ownership, serialized publication and event delivery.
+
+## Initialization and fan-out comparisons
+
+The [release harness](../perf/src/bin/fanout.rs) samples 16,384
+same-thread transactions with directly polled futures. Reproduce with
+`cargo run --release --locked --manifest-path perf/Cargo.toml --bin fanout`.
+Round zero warms up and the next twelve alternate engine order. These
+are medians in milliseconds with allocation counts for each whole batch.
+The [initial run](../perf/fanout-before.csv) used an owned semaphore
+permit and immediate observer allocation. The [second run](../perf/fanout.csv)
+uses a borrowed FIFO Mutex guard, a fast publication check and a lazy
+token. A second check under the token lock prevents a late observer
+from sleeping after publication. Loom checks this race.
+
+| Case | Ritsu before | Ritsu after | Tokio in second run | Allocations after, Ritsu / Tokio |
+| --- | ---: | ---: | ---: | ---: |
+| New cell, successful initializer | 1.487 | 0.761 | 0.517 | 0 / 0 |
+| Already initialized cell | 0.133 | 0.013 | 0.022 | 0 / 0 |
+| Watch, one pending observer | 1.467 | 1.448 | 2.256 | 32,768 / 16,384 |
+| Broadcast, two active receivers | 0.739 | 0.735 | 0.732 | 16,385 / 16,384 |
+| Condition wait, signal and reacquire | 2.031 | 2.046 | — | 1 / — |
+
+Observers consume an immutable Arc snapshot on both engines. The watch
+case includes one suspended receive and one publish. Both broadcast
+receivers drain immediately and check pointer identity. Tokio has no
+corresponding condition primitive here. These results include allocator
+instrumentation and exclude driver scheduling, contention and tail
+latency. The ready path is especially sensitive to compiler inlining.
+Remaining costs include cold cell initialization and one additional
+watch registration allocation per wait.

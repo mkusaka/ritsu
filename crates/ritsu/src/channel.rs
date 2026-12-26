@@ -1,6 +1,8 @@
 //! FIFO handoff with explicit closure and cancellation-safe waits.
 //! Single-side endpoints require exclusive access and cannot be cloned.
+mod fanout;
 use crate::primitives::{wake_batch, Ticket, Tickets};
+pub use fanout::{broadcast, watch};
 use std::task::{Poll, Waker};
 use std::{
     collections::VecDeque,
