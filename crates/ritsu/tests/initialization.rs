@@ -135,3 +135,41 @@ fn repeated_notifications_recheck_the_predicate() {
     };
     assert_eq!(*value, 2);
 }
+
+#[test]
+fn a_single_notification_is_forwarded_after_a_later_broadcast() {
+    use ritsu::sync::{Condvar, Mutex};
+    let mut cx = Context::from_waker(Waker::noop());
+    let lock = Mutex::new(());
+    let changed = Condvar::new();
+    let mut wait = || {
+        let mut wait = Box::pin(changed.wait(lock.try_lock().unwrap()));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        wait
+    };
+    let selected = wait();
+    assert!(changed.notify_one());
+    assert_eq!(changed.notify_all(), 0);
+    let mut second = wait();
+    let mut third = wait();
+    drop(selected);
+    // The forwarded notification can itself be forwarded after a broadcast
+    // that has nobody else to wake.
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready());
+    assert!(third
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+
+    // A waiter woken by a broadcast forwards nothing.
+    assert_eq!(changed.notify_all(), 1);
+    let mut late = Box::pin(changed.wait(lock.try_lock().unwrap()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(late.as_mut().poll(&mut cx).is_pending());
+    drop(third);
+    assert!(late.as_mut().poll(&mut cx).is_pending());
+    assert!(changed.notify_one());
+}

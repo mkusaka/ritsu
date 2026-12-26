@@ -1,6 +1,7 @@
 use super::{CancellationToken, Mutex, MutexGuard};
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{
+    collections::BTreeSet,
     convert::Infallible,
     future::Future,
     sync::{Mutex as Cell, OnceLock as Storage},
@@ -170,6 +171,9 @@ impl<T> OnceCell<T> {
 struct Queue {
     waits: Tickets,
     broadcast_end: Ticket,
+    // Selected by notify_one and still able to pass the notification on. A
+    // later broadcast detaches only waiting tickets, so it leaves these alone.
+    single: BTreeSet<Ticket>,
 }
 
 /// A condition variable for the asynchronous [`Mutex`].
@@ -236,6 +240,7 @@ impl Condvar {
         .await;
         let result = lock.lock().await;
         wake.ticket = None;
+        self.0.lock().unwrap().single.remove(&ticket);
         result
     }
 
@@ -254,7 +259,12 @@ impl Condvar {
 
     /// Wake the oldest waiter. Returns false if there was none.
     pub fn notify_one(&self) -> bool {
-        let next = self.0.lock().unwrap().waits.select();
+        let mut state = self.0.lock().unwrap();
+        let next = state.waits.select();
+        if let Some((ticket, _)) = &next {
+            state.single.insert(*ticket);
+        }
+        drop(state);
         if let Some((_, observer)) = next {
             if let Some(observer) = observer {
                 crate::primitives::wake_selected(observer);
@@ -286,11 +296,20 @@ impl Drop for WakeRight<'_> {
         let Some(id) = self.ticket else { return };
         let mut state = self.condition.0.lock().unwrap();
         let (old, selected) = state.waits.abandon(&mut self.ticket);
-        let wake = if redirect(selected, id, state.broadcast_end) {
+        // No broadcast covers a ticket that notify_one selected.
+        let end = if state.single.remove(&id) {
+            0
+        } else {
+            state.broadcast_end
+        };
+        let wake = if redirect(selected, id, end) {
             state.waits.select()
         } else {
             None
         };
+        if let Some((next, _)) = &wake {
+            state.single.insert(*next);
+        }
         drop(state);
         crate::primitives::retire_observer(old.flatten());
         if let Some((_, Some(wake))) = wake {

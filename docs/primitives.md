@@ -794,8 +794,10 @@ Only the waiting and initialization protocol is native.
 A selected wait retains its cancellation right until it has reacquired
 the same mutex. Dropping during reacquisition forwards a selected single
 notification. Broadcast records the next unused ticket and detaches the
-batch. Cancellation of an earlier ticket cannot wake a post-broadcast
-arrival. Notifications do not buffer. Check the predicate with
+batch. Cancellation of a ticket that a broadcast detached cannot wake a
+post-broadcast arrival. A ticket selected by notify_one was not detached,
+so a later broadcast does not end its right to forward. Those tickets are
+recorded until they reacquire the mutex. Notifications do not buffer. Check the predicate with
 `wait_while` because a competing caller may change it before reacquisition.
 
 The [initialization client](../crates/ritsu/proofs/initialization.rs)
