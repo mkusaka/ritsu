@@ -8,6 +8,9 @@ use std::{fmt::Debug, task::Poll};
 pub trait World<'a> {
     type Tag: Debug + Clone;
     type Out;
+    /// The object outlives its operations and may keep or wake an earlier
+    /// waker. Missed wakes of the latest one are found in any case.
+    const KEEPS_WAKER: bool = false;
 
     /// Perform one random operation, or start pending ones.
     fn step(&mut self, rng: &mut Rng, probes: &mut Probes<'a, Self::Tag, Self::Out>);
@@ -70,8 +73,16 @@ fn poll<'a, W: World<'a>>(
     match result {
         Poll::Ready(out) => {
             let (tag, probe) = probes.0.swap_remove(index);
-            assert_eq!(probe.stale_wakes(), 0, "{tag:?} woke a replaced waker");
-            assert_eq!(probe.retire(), 0, "{tag:?} completed but keeps a waker");
+            let stale = probe.stale_wakes();
+            assert!(
+                W::KEEPS_WAKER || stale == 0,
+                "{tag:?} woke a replaced waker"
+            );
+            let kept = probe.retire();
+            assert!(
+                W::KEEPS_WAKER || kept == 0,
+                "{tag:?} completed but keeps a waker"
+            );
             world.ready(tag, out);
             true
         }
@@ -92,8 +103,16 @@ fn cancel<'a, W: World<'a>>(world: &mut W, probes: &mut Probes<'a, W::Tag, W::Ou
     }
     note(|| format!("drop {tag:?}, woken {woken}"));
     let (tag, probe) = probes.0.swap_remove(index);
-    assert_eq!(probe.stale_wakes(), 0, "{tag:?} woke a replaced waker");
-    assert_eq!(probe.retire(), 0, "{tag:?} was dropped but keeps a waker");
+    let stale = probe.stale_wakes();
+    assert!(
+        W::KEEPS_WAKER || stale == 0,
+        "{tag:?} woke a replaced waker"
+    );
+    let kept = probe.retire();
+    assert!(
+        W::KEEPS_WAKER || kept == 0,
+        "{tag:?} was dropped but keeps a waker"
+    );
     world.cancelled(tag, polled, woken);
 }
 

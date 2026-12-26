@@ -25,6 +25,14 @@ pub fn inject_token(token: Token) -> ! {
     std::panic::panic_any(Injected(Some(token)))
 }
 
+/// Do not print panics that the library raises by contract during a call.
+pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
+    let before = QUIET.with(|quiet| quiet.replace(true));
+    let result = catch_unwind(AssertUnwindSafe(work));
+    QUIET.with(|quiet| quiet.set(before));
+    result.unwrap_or_else(|payload| resume_unwind(payload))
+}
+
 /// Lock even if a failed case poisoned the mutex.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
