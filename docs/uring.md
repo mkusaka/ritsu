@@ -143,8 +143,9 @@ all pushes preceding the first enter and no previous batch outstanding.
 The [Verus client](../crates/ritsu/proofs/uring.rs) covers token matching,
 a frozen prefix, rejection of premature withdrawal and a late take after
 observer loss. A finite history client checks arbitrary tokens and failed
-drain results. Five mutations target token identity, prefix ownership,
-submission behind a queued tail and accepting a failed marker.
+drain results. Seven mutations target token identity, prefix ownership,
+submission behind a queued tail, failed markers, generation aliasing,
+premature deallocation and mutation of an unentered tail.
 Loom exercises real gate transitions with loss and cancellation. Miri
 exercises reordered synthetic completions, permit return and late reclaim.
 The strict Linux tests exercise actual zero, partial and full submission
@@ -169,3 +170,22 @@ preconditions. A missing swap is rejected by the mutation suite.
 Late completion and drain paths isolate a panicking callback on a
 returned pool permit. The observer can disappear before this callback
 exists. A synthetic two-slot test checks both release paths in Miri.
+
+## Physical recovery witness
+
+The ring proof now tracks initialized nonempty copyable storage with
+vstd PointsTo and Dealloc permissions. The SC execution wins Start,
+rejects a stale Cancel CAS and branches at the frozen head. The
+unentered tail returns its original image. A consumed entry can lose
+the observer without losing its permissions. Across a finite CQ history
+the allocation is reclaimed exactly when the matching data token or
+a valid drain authorizes it. Otherwise the result carries the live pointer
+and both permissions. The dropped-receipt mutation checks this distinction.
+
+A submitted write preserves bytes. For a read the environment supplies
+a possible post-I/O image and an upper bound on the modified prefix.
+The proof preserves the suffix under this premise. Even after a missing
+CQE, it cannot infer a successful read count. The proof does not derive
+that premise from Linux. It models one allocation with vstd and the shared
+decision functions. The actual Vec layout, ManuallyDrop, system calls,
+Rust atomics under weak memory and reaper progress are still trusted.

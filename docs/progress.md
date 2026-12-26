@@ -587,3 +587,18 @@ The strict Linux suite also exercises atomic admission with native files.
   mutation passed. Ten ring Loom tests and seven Miri owner tests passed.
   New stream cursors retain confirmed progress and reject invalid counts.
   The [previous comparison](files.md) records both strict native depths.
+
+## 2026-12-27 — Physical retention, alignment and join notifications
+
+The intermediate arena iteration method was unused in the Loom build.
+The new hole-and-reuse case exercises the method. [All eight checks](https://github.com/mkusaka/ritsu/actions/runs/51970610650)
+passed after the correction. Subsequent commits add permit accounting,
+slab group retirement and a [completion FIFO](join-set.md). Dormant
+JoinSet repoll is much faster. Sequential abort latency remains open.
+
+The SC ring witness retains both allocation rights when a final event
+is absent. The 23 ring and three alignment checks passed locally, along
+with seven mutation controls, two strict-provenance alignment tests and
+a required O_DIRECT round trip on the blocking backend. CI exercises
+the native variant. Handling an arbitrary kernel implementation and
+proving eventual reaper service remain open.

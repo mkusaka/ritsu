@@ -187,14 +187,19 @@ fence_steps!(checked_fence);
 verus! {
 // Arbitrary history of normal CQEs, wrong tokens and failed markers.
 // Kernel assumption: an acknowledged IO_DRAIN orders the consumed prefix.
+spec fn matches_data_or_drain(e:(u64,i32), id:u64,pending:usize,submitted:bool)->bool {
+    e.0 == id || (pending == 0 && submitted && e == (u64::MAX,0i32))
+}
+spec fn terminal(events:Seq<(u64,i32)>, id:u64,pending:usize,submitted:bool)->bool {
+    exists|j:int| 0<=j<events.len() && matches_data_or_drain(#[trigger] events[j],id,pending,submitted)
+}
+// Err retains ownership with the reaper. Only Ok may be reclaimed.
 fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
-                    events:Vec<(u64,i32)>) -> (out:Option<T>)
+                    events:Vec<(u64,i32)>) -> (out:Result<T,T>)
     requires id < u64::MAX, id % 256 < n <= 256,
     ensures
-        out.is_some() ==> out == Some(v),
-        out.is_some() ==> exists|j:int| 0 <= j < events@.len() &&
-            (events@[j].0 == id ||
-             (pending == 0 && submitted && events@[j] == (u64::MAX,0i32))),
+        out == Ok::<T,T>(v) || out == Err::<T,T>(v),
+        out.is_ok() <==> terminal(events@,id,pending,submitted),
 {
     let k = consumed_prefix(n,pending);
     let armed = can_fence(n,k,pending) && submitted;
@@ -203,7 +208,8 @@ fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
     while i < events.len()
         invariant
             slot == Some(v), i <= events@.len(), id < u64::MAX, id % 256 < n <= 256,
-            armed ==> pending == 0 && submitted,
+            armed == (pending == 0 && submitted),
+            forall|j:int| 0 <= j < i ==> !matches_data_or_drain(#[trigger] events@[j],id,pending,submitted),
         decreases events.len() - i,
     {
         let (token,rc) = events[i];
@@ -218,11 +224,13 @@ fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
             assert(slot.is_none());
             let duplicate = after_drain(&mut slot,true);
             assert(duplicate.is_none());
-            return value;
+            assert(terminal(events@,id,pending,submitted));
+            return Ok(value.unwrap());
         }
+        assert(!matches_data_or_drain(events@[i as int],id,pending,submitted));
         i += 1;
     }
-    None
+    Err(slot.unwrap())
 }
 }
 
@@ -261,5 +269,121 @@ fn stale_completion<T>(owner:T,earlier:u64,current:u64,i:usize,j:usize)
     let marker=claim_completion(&mut data,live,u64::MAX);
     assert(marker.is_none());
     claim_completion(&mut data,live,live)
+}
+}
+
+// Model a nonempty initialized allocation independently of the observer.
+// None is a write. Some is the environment's possible read image, even
+// for a lost CQE. Only the kernel step can replace submitted bytes.
+use vstd::atomic::PAtomicU8;
+use vstd::raw_ptr::{allocate, deallocate, ptr_mut_write, ptr_mut_read, PointsTo, Dealloc};
+use vstd::layout::{layout_for_type_is_valid, size_of, align_of};
+verus! {
+struct FlightRight<T> {
+    data: *mut T,
+    bytes: Tracked<PointsTo<T>>,
+    free: Tracked<Dealloc>,
+}
+
+spec fn holds<T>(r:FlightRight<T>, v:T)->bool {
+    &&& r.bytes@.ptr() == r.data
+    &&& r.bytes@.is_init()
+    &&& r.bytes@.value() == v
+    &&& r.free@.addr() == r.data.addr()
+    &&& r.free@.provenance() == r.data@.provenance
+    &&& r.free@.size() == size_of::<T>()
+    &&& r.free@.align() == align_of::<T>()
+}
+
+// A release consumes exactly the rights returned by the completion cut.
+// The caller must first own a terminal completion or an unentered tail.
+fn release_payload<T>(r:FlightRight<T>,Ghost(v):Ghost<T>)->(out:T)
+    requires holds(r,v), size_of::<T>()>0,
+    ensures out==v,
+{
+    let FlightRight{data,bytes:Tracked(mut payload),free:Tracked(free)}=r;
+    let value=ptr_mut_read(data,Tracked(&mut payload));
+    let tracked raw=payload.into_raw();
+    deallocate(data as *mut u8,core::mem::size_of::<T>(),core::mem::align_of::<T>(),Tracked(raw),Tracked(free));
+    value
+}
+
+fn frozen_io<T:Copy>(v:T,image:Option<T>,epoch:u64,n:usize,index:usize,pending:usize,armed:bool,
+                    events:Vec<(u64,i32)>)->(out:Result<T,FlightRight<T>>)
+    requires size_of::<T>()>0, epoch<u64::MAX/256, index<n<=256,
+    ensures
+        out.is_ok() <==> (index>=consumed_prefix_spec(n,pending)
+            || terminal(events@,(epoch*256+index) as u64,pending,armed)),
+        match out {
+            Ok(value)=>value==post_image(v,image,n,index,pending),
+            Err(right)=>holds(right,post_image(v,image,n,index,pending))
+        },
+{
+    layout_for_type_is_valid::<T>();
+    let (raw,Tracked(region),Tracked(free))=allocate(core::mem::size_of::<T>(),core::mem::align_of::<T>());
+    let tracked mut mem=region.into_typed::<T>(raw.addr());
+    let data=raw as *mut T;
+    ptr_mut_write(data,Tracked(&mut mem),v);
+    let right=FlightRight{data,bytes:Tracked(mem),free:Tracked(free)};
+    assert(holds(right,v));
+    let (gate,Tracked(mut state))=PAtomicU8::new(0);
+    let start=transition(0,Action::Start).unwrap();
+    let began=gate.compare_exchange(Tracked(&mut state),0,start);
+    assert(began.is_ok());
+    // A stale cancelling observer cannot take back the started write.
+    let cancel=transition(0,Action::Cancel).unwrap();
+    let attempted=gate.compare_exchange(Tracked(&mut state),0,cancel);
+    assert(attempted == Err::<u8,u8>(start));
+    let retry=transition(attempted.unwrap_err(),Action::Cancel);
+    assert(retry.is_none());
+    let consumed=consumed_prefix(n,pending);
+    let mut slot=Some(right);
+    if let Some(tail)=withdraw(&mut slot,index,consumed) {
+        let done=transition(start,Action::Finish).unwrap();
+        let won=gate.compare_exchange(Tracked(&mut state),start,done);
+        assert(won.is_ok());
+        return Ok(release_payload(tail,Ghost(v)));
+    }
+    let lost=transition(start,Action::Lose).unwrap();
+    let won=gate.compare_exchange(Tracked(&mut state),start,lost);
+    assert(won.is_ok());
+    let tag=data_tag(epoch,index).unwrap();
+    assert(tag % 256 == index) by(nonlinear_arith)
+        requires tag == epoch*256+index,index<256;
+    let mut live=slot.unwrap();
+    // Model an arbitrary completed kernel prefix write. No assumption
+    // about the receipt state authorizes a read of the new bytes.
+    if let Some(replacement)=image {
+        ptr_mut_write(live.data,Tracked(live.bytes.borrow_mut()),replacement);
+    }
+    let ghost after=post_image(v,image,n,index,pending);
+    assert(holds(live,after));
+    match drain_history(live,n,pending,tag,armed,events) {
+        Ok(final_right)=>Ok(release_payload(final_right,Ghost(after))),
+        Err(retained)=>Err(retained),
+    }
+}
+spec fn post_image<T>(v:T,image:Option<T>,n:usize,index:usize,pending:usize)->T {
+    if index>=consumed_prefix_spec(n,pending) {v}
+    else {match image {None=>v,Some(bytes)=>bytes}}
+}
+
+fn frozen_read<const N:usize>(v:[u8;N],image:[u8;N],changed:usize,
+    epoch:u64,n:usize,index:usize,pending:usize,armed:bool,events:Vec<(u64,i32)>)
+    -> (out:Result<[u8;N],FlightRight<[u8;N]>>)
+    requires N>0, size_of::<[u8;N]>()>0, changed<=N,
+             epoch<u64::MAX/256,index<n<=256,
+             forall|j:int| changed<=j<N ==> #[trigger] image[j]==v[j],
+    ensures
+        out.is_ok() <==> (index>=consumed_prefix_spec(n,pending)
+            || terminal(events@,(epoch*256+index) as u64,pending,armed)),
+        match out { Ok(bytes)=>forall|j:int| changed<=j<N ==> #[trigger] bytes[j]==v[j], Err(r)=>holds(r,image) },
+        index>=consumed_prefix_spec(n,pending) ==> out==Ok::<[u8;N],FlightRight<[u8;N]>>(v),
+{
+    frozen_io(v,Some(image),epoch,n,index,pending,armed,events)
+}
+
+spec fn consumed_prefix_spec(n:usize,pending:usize)->int {
+    if pending>n {n as int} else {n-pending}
 }
 }

@@ -42,3 +42,25 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Rejected stale completion aliasing across generations"
+
+# Even when the receipt is gone, a missing CQE must preserve the physical
+# allocation and its deallocation permission in the retained branch.
+cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+sed 's/Err(retained)=>Err(retained)/Err(retained)=>Ok(release_payload(retained,Ghost(after)))/' crates/ritsu/proofs/uring.rs > "$tmp/proofs/uring.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'index>=consumed_prefix_spec' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Rejected releasing the retained allocation on observer loss"
+
+# A failed enter must preserve the original unsubmitted image.
+sed 's/return Ok(release_payload(tail,Ghost(v)));/let before=release_payload(tail,Ghost(v)); return Ok(match image {Some(changed)=>changed,None=>before});/' crates/ritsu/proofs/uring.rs > "$tmp/proofs/uring.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'Ok(value)=>value==post_image' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Rejected kernel mutation of an unentered buffer"

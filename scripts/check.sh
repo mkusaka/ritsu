@@ -17,7 +17,7 @@ case "${1:-all}" in
     ;;
   miri)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
     # Only the synthetic descriptor fixture needs access to /dev/null.
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::owner
@@ -36,7 +36,7 @@ case "${1:-all}" in
     ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
-    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
+    RITSU_REQUIRE_DIRECT=1 RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files --test byte_stream
     cargo +stable test --locked -p ritsu --example soak
     cargo +stable build --locked -p ritsu --features uring --example soak
     RITSU_TICKET_STEALING=1 RITSU_SOAK_SECONDS=160 RITSU_REQUIRE_URING=1 timeout 250s target/debug/examples/soak

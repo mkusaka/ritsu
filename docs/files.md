@@ -193,3 +193,19 @@ predate exchanging inbox queues in the ring driver.
 Depth 32 favored four blocking workers over a single ring driver in
 this cached workload. Compare before and after on the same machine before
 attributing any change to the inbox.
+
+## Direct file I/O
+
+`BufferPool::new_aligned(count, size, alignment)` exposes precisely size
+initialized bytes at a power-of-two boundary. It reserves padding before
+reading the address. Moving the loan does not resize its backing vector.
+The [alignment proof](../crates/ritsu/proofs/alignment.rs) checks overflow,
+offset and suffix bounds. The standard allocator and Vec address stability
+within reserved capacity remain trusted. No new unsafe block is needed.
+
+On Linux pass a file opened with O_DIRECT to the pooled positional APIs.
+The caller must satisfy the device and filesystem requirements for size,
+offset and alignment. An unsuitable filesystem can reject direct I/O.
+There is no automatic replay. The Linux test requires an aligned 4 KiB
+round trip when RITSU_REQUIRE_DIRECT is set. It checks the returned bytes
+and address, without asserting how the kernel caches the request.

@@ -34,8 +34,9 @@
 
 - Separate compatibility aliases for old lock guards and channel errors
   from the native API. Document cancellation when adapting third-party traits.
-- Evaluate a ready-key index for JoinSet after measuring scans with thousands
-  of dormant jobs. Compare explicit yields and automatic charging on I/O.
+- Investigate sequential abort latency in JoinSet. The ready FIFO reduces
+  dormant repolls but cancellation still crosses the worker boundary.
+- Compare explicit yields and automatic charging on I/O.
 - Measure timer registration churn, pool checkout and Unix tail latency
   on isolated cores. Compare queue high-water bytes as well as throughput.
 - Expose counters for ambiguous ring loss, delayed publication, stalled

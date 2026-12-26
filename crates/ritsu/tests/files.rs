@@ -338,3 +338,44 @@ fn callback_panics_cannot_abort_later_file_receipts() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_io_on_supporting_filesystems() -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (path, original) = scratch()?;
+    drop(original);
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
+        .open(&path.0)
+    {
+        Ok(file) => file,
+        Err(e)
+            if matches!(e.raw_os_error(), Some(22 | 95))
+                && std::env::var_os("RITSU_REQUIRE_DIRECT").is_none() =>
+        {
+            eprintln!("direct I/O unavailable: {e}");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let driver = Driver::new(Policy::Auto, 1)?;
+    if std::env::var_os("RITSU_REQUIRE_URING").is_some() {
+        assert_eq!(driver.backend(), Backend::Native);
+    }
+    let ex = LocalExecutor::new();
+    let pool = ritsu::io::BufferPool::new_aligned(1, 4096, 4096)?;
+    let mut buf = pool.try_acquire().unwrap();
+    let ptr = buf.as_ptr();
+    buf.fill(57);
+    let mut write = ex.run_until(driver.write_pooled(file.try_clone()?, buf, 0).unwrap())?;
+    assert_eq!(write.result?, 4096);
+    write.buffer.fill(0);
+    let read = ex.run_until(driver.read_pooled(file, write.buffer, 0).unwrap())?;
+    assert_eq!(read.result?, 4096);
+    assert_eq!(read.buffer.as_ptr(), ptr);
+    assert!(read.buffer.iter().all(|&v| v == 57));
+    driver.shutdown()
+}
