@@ -1,7 +1,6 @@
 // A panic is represented by Some(payload), cancellation by None.
 // Payload contents can be Send without being Sync or comparable.
-include!("../../verus-async/proofs/remote.rs");
-use vstd::simple_pptr::PPtr;
+include!("../../verus-async/proofs/completion_queue.rs");
 include!("shared/inline_steps.rs");
 
 verus! {
@@ -307,5 +306,89 @@ fn leave_group<T,D:Fn(T)>(mut items:Vec<T>,complete:bool,dispose:D)
     let result=if complete {Some(take_collected(&mut items))}else{None};
     let log=retire_collected(take_collected(&mut items),dispose);
     (result,log)
+}
+}
+
+// Members store the same selected result that direct joins observe.
+// A depleted budget can postpone either probe. Later wake keys cannot
+// change the identity of the member which owns the panic payload.
+verus! {
+fn set_failure<P,K:Copy>(first:P,second:P,embedded:bool,early:bool,
+    queue:VecDeque<K>,key:K,before:Vec<Option<K>>,after:Vec<Option<K>>,quota:u32,left:u32)
+    ->(out:(K,P,P))
+    requires quota>0,left<=quota,
+    ensures out==(key,first,second),
+{
+    let (p,owner)=PPtr::new(first);
+    let (q,rejected)=PPtr::new(second);
+    let sink=terminal::<(),_>(embedded,Some(Err(p)),Err(q));
+    let (id,result)=completed_member(queue,key,sink.result.unwrap(),early,before,after,quota,left);
+    (id,result.unwrap_err().unwrap().into_inner(owner),sink.extra.unwrap().into_inner(rejected))
+}
+
+struct Child<T,P> {
+    poll:Option<Result<Poll<T>,P>>,
+    cleanup:Result<(),P>,
+    embedded:bool,
+    before_cancel:bool,
+}
+spec fn child_outcome<T,P>(c:Child<T,P>)->ResultSlot<T,P> {
+    match c.poll {
+        Some(Err(v))=>Err(Some(v)),
+        _=>match c.cleanup {
+            Err(v)=>Err(Some(v)),
+            _=>match c.poll {Some(Ok(Poll::Ready(x)))=>Ok(x),_=>Err(None)},
+        },
+    }
+}
+
+// Stop after any finite number of completed children. If the wait
+// is abandoned, each item of the completed prefix is disposed in order
+// and the remaining child handles stay in the group for cancellation.
+fn group_prefix<T,P,D:Fn(ResultSlot<T,P>)>(mut ids:VecDeque<u64>,mut jobs:VecDeque<Child<T,P>>,
+    count:usize,dispose:D)->(out:(Option<Vec<ResultSlot<T,P>>>,Ghost<Seq<ResultSlot<T,P>>>,VecDeque<u64>))
+    requires ids@.len()==jobs@.len(),count<=ids@.len(),
+        forall|i:int| #![trigger jobs@[i]] 0<=i<jobs@.len() ==> jobs@[i].poll!=Some(Ok(Poll::Pending)),
+        forall|v:ResultSlot<T,P>| #[trigger] dispose.requires((v,)),
+    ensures out.2@==ids@.subrange(count as int,ids@.len() as int),
+        if count==ids@.len() {
+            &&& out.0.is_some() && out.0.unwrap()@.len()==count && out.1@.len()==0
+            &&& forall|i:int| #![trigger out.0.unwrap()@[i]] 0<=i<count ==>
+                out.0.unwrap()@[i]==child_outcome(jobs@[i])
+        } else {
+            &&& out.0.is_none() && out.1@.len()==count
+            &&& forall|i:int| #![trigger out.1@[i]] 0<=i<count ==>
+                out.1@[i]==child_outcome(jobs@[i]) && dispose.ensures((out.1@[i],),())
+        },
+{
+    let ghost keys=ids@;
+    let ghost all=jobs@;
+    let mut ready=Vec::new();
+    while ready.len()<count
+        invariant
+            keys.len()==all.len(),count<=all.len(),ready@.len()<=count,
+            ids@==keys.subrange(ready@.len() as int,keys.len() as int),
+            jobs@==all.subrange(ready@.len() as int,all.len() as int),
+            forall|i:int| #![trigger all[i]] 0<=i<all.len() ==> all[i].poll!=Some(Ok(Poll::Pending)),
+            forall|i:int| #![trigger ready@[i]] 0<=i<ready@.len() ==> ready@[i]==child_outcome(all[i]),
+        decreases count-ready.len(),
+    {
+        let ghost prior=ready@;
+        let job=take_ready(&mut jobs).unwrap();
+        assert(job==all[prior.len() as int]);
+        let sink=terminal(job.embedded,job.poll,job.cleanup);
+        assert(sink.result==Some(child_outcome(job)));
+        let (id,result)=resume_front(&mut ids,sink.result.unwrap(),job.before_cancel);
+        assert(id==keys[prior.len() as int]);
+        ready.push(result.unwrap());
+        assert(ids@ =~= keys.subrange(ready@.len() as int,keys.len() as int));
+        assert(jobs@ =~= all.subrange(ready@.len() as int,all.len() as int));
+        assert forall|i:int| #![trigger ready@[i]] 0<=i<ready@.len() implies
+            ready@[i]==child_outcome(all[i]) by {
+            if i<prior.len() {assert(prior[i]==ready@[i]);}
+        }
+    }
+    let (returned,retired)=leave_group(ready,ids.len()==0,dispose);
+    (returned,retired,ids)
 }
 }

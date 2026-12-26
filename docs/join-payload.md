@@ -75,3 +75,35 @@ an escaping destructor with one completed entry before the fix. It now
 covers three failing destructors on both cancellation and error, including
 preservation of the child error. Child future bodies and their own
 destructors remain separate from this guarantee.
+
+## Future set cancellation
+
+Independent regressions reproduced escaping destructor failures for an
+unfinished FutureSet child, a waiting OrderedSet output and the final
+registered parent observer. Each abandoned member now has separate
+panic isolation. Explicit removal still transfers the pinned child to
+the caller. A poll panic propagates after the child is retired. During
+ordinary completion the child destructor can still propagate its own
+panic, and the unreturned output is then disposed under isolation.
+The tests check insertion order with three failing destructors, the
+original panic payload and parent release without a wake.
+
+A separate failing regression exhausted the cooperative budget, popped
+a live child and triggered a panic in the parent's yield callback.
+The child's queued bit remained set while the physical queue was empty.
+A scoped probe now restores the key on yield or unwind, and disarms
+before the poll clears the queued bit. These cases use runtime tests.
+The proof of the collected vector above does not cover the ready queue
+or individual user future implementations.
+
+The [join payload proof](../crates/ritsu/proofs/panic_payload.rs) now
+instantiates the checked completion queue with the selected outcome.
+For a set, either an immediate result or a second probe after callback
+publication returns the same key and the first panic payload. The later
+destructor failure remains separate. For an ordered group, the induction
+covers any finite completed prefix. Each borrowed wait may cancel
+before or after its callback is captured. A successful collection
+returns the ordered outcomes. An abandoned collection sends precisely
+the completed prefix to isolated disposal and leaves the remaining
+handle identifiers available for cancellation. This proof assumes
+terminal poll inputs and the completion queue's budget service premise.

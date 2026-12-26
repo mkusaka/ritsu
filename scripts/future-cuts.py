@@ -56,12 +56,22 @@ def check(child, relay, weak):
             "while let Some(child)=self.queue.pop(){",
             "if !self.children.contains_key(&child.key){continue;}",
             "if quota==0 {self.queue.unpop(child);cx.waker().wake_by_ref();return Poll::Pending;}",
-            "if crate::coop::poll_checkpoint(cx).is_pending(){self.queue.unpop(child);return Poll::Pending;}",
+            "let mut probe=Probe{queue:&self.queue,child:Some(child),};",
+            "if crate::coop::poll_checkpoint(cx).is_pending(){return Poll::Pending;}",
+            "let child=probe.child.take().unwrap();",
             f"quota-=1;child.queued.swap({claim[0]});",
             "let mut entry=self.children.remove(&child.key).unwrap();",
-            "entry.future.as_mut().poll(&mut cx)",
+            "entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)",
             "Poll::Pending=>{self.children.insert(child.key,entry);}",
-            "Poll::Ready(output)=>{drop(entry);return Poll::Ready(Some((child.key,output)));}")
+            "Poll::Ready(output)=>{let ready=Member(Some(output));"
+            "drop(entry.future.release());return Poll::Ready(Some((child.key,ready.release())));}")
+    if body(child, "impl Drop for Probe<'_>") != compact("""
+        fn drop(&mut self) {
+            if let Some(child) = self.child.take() {self.queue.unpop(child);}
+        }
+    """):
+        raise ValueError("the budget guard must restore an unclaimed child")
+    ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
     ordered(body(child, "fn push("),
             "self.next=self.next.checked_add(1)", "queued:AtomicBool::new(true)",
             "self.children.insert(key,entry);",
@@ -75,7 +85,7 @@ def check(child, relay, weak):
     ordered(body(relay, "fn register("),
             "self.0.lock().unwrap().waiting.insert(id,next)")
     ordered(body(child, "fn remove("),
-            "self.children.remove(&key).map(|entry|entry.future)")
+            "self.children.remove(&key).map(|entry|entry.future.release())")
     ordered(body(relay, "fn wake_all("),
             "let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);",
             "wake_batch(batch.into_values());")
@@ -99,6 +109,8 @@ if __name__ == "__main__":
     for changed, other in [
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), relay),
         (child.replace("!self.children.contains_key", "self.children.contains_key"), relay),
+        (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), relay),
+        (child.replace("letchild=probe.child.take().unwrap();", ""), relay),
         (child, relay.replace("ifcore.relay.is_notified()", "iffalse")),
     ]:
         try:
@@ -106,4 +118,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError("source drift control unexpectedly succeeded")
-    print("FutureSet and Shared cuts matched, three source mutations rejected")
+    print("FutureSet and Shared cuts matched, five source mutations rejected")

@@ -505,3 +505,141 @@ fn unobserved_join_outputs_cannot_replace_an_error_or_escape_cancellation() {
         assert_eq!(*log.borrow(), (0..count).collect::<Vec<_>>());
     }
 }
+
+struct Hostile(Log, usize);
+impl Drop for Hostile {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push(self.1);
+        panic!("abandoned set member");
+    }
+}
+
+#[test]
+fn dropping_pending_set_isolates_each_child() {
+    let log = Log::default();
+    let mut set = FutureSet::new();
+    let count = 3;
+    for i in 0..count {
+        let member = Hostile(log.clone(), i);
+        set.push(async move {
+            let _owner = member;
+            pending::<()>().await;
+        });
+    }
+    assert!(set
+        .poll_next(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(set))).is_ok());
+    assert_eq!(*log.borrow(), (0..count).collect::<Vec<_>>());
+}
+
+#[test]
+fn ordered_set_isolates_each_early_output_after_cancelling_children() {
+    let log = Log::default();
+    let count = 3;
+    let mut set = OrderedSet::new(NonZeroUsize::new(count + 1).unwrap());
+    for i in 0..=count {
+        let log = log.clone();
+        set.try_push(async move {
+            if i == 0 {
+                let _pending = Note(log.clone(), 0);
+                pending::<()>().await;
+            }
+            Hostile(log, i)
+        })
+        .ok()
+        .unwrap();
+    }
+    assert!(set
+        .poll_next(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(set))).is_ok());
+    assert_eq!(*log.borrow(), (0..=count).collect::<Vec<_>>());
+}
+
+#[test]
+fn abandoning_set_retires_hostile_registered_parent() {
+    struct Parent(Arc<AtomicUsize>);
+    impl Wake for Parent {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(2, Ordering::SeqCst);
+        }
+    }
+    impl Drop for Parent {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("parent retired");
+        }
+    }
+    let mut set = FutureSet::new();
+    set.push(pending::<()>());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let parent = Waker::from(Arc::new(Parent(drops.clone())));
+    assert!(set
+        .poll_next(&mut Context::from_waker(&parent))
+        .is_pending());
+    drop(parent);
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(set))).is_ok());
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn panic_while_yielding_does_not_lose_the_ready_child() {
+    struct Parent;
+    impl Wake for Parent {
+        fn wake(self: Arc<Self>) {
+            panic!("yield callback");
+        }
+    }
+    let parent = Waker::from(Arc::new(Parent));
+    let mut set = FutureSet::new();
+    set.push(ready(13));
+    LocalExecutor::new().run_until(async {
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        let mut cx = Context::from_waker(&parent);
+        assert!(catch_unwind(AssertUnwindSafe(|| set.poll_next(&mut cx))).is_err());
+    });
+    assert_eq!(
+        set.poll_next(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Some(13))
+    );
+}
+
+#[test]
+fn polling_failure_and_displaced_output_preserve_the_initial_panic() {
+    struct Child(Log, bool);
+    impl Future for Child {
+        type Output = Hostile;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Hostile> {
+            if self.1 {
+                panic!("poll");
+            }
+            Poll::Ready(Hostile(self.0.clone(), 1))
+        }
+    }
+    impl Drop for Child {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(0);
+            panic!("child destructor");
+        }
+    }
+    for poll_fails in [false, true] {
+        let mut set = FutureSet::new();
+        let log = Log::default();
+        set.push(Child(log.clone(), poll_fails));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            set.poll_next(&mut Context::from_waker(Waker::noop()))
+        }));
+        let panic = result.err().expect("missing original panic");
+        let expected = if poll_fails {
+            "poll"
+        } else {
+            "child destructor"
+        };
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&expected));
+        assert!(set.is_empty());
+        assert_eq!(*log.borrow(), if poll_fails { vec![0] } else { vec![0, 1] });
+    }
+}

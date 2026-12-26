@@ -23,6 +23,12 @@ struct Woken {
     parent: Option<Waker>,
 }
 
+impl Drop for Woken {
+    fn drop(&mut self) {
+        crate::primitives::retire_committed(self.parent.take());
+    }
+}
+
 /// Children to poll next. No lock is held while user code runs.
 #[derive(Default)]
 struct ReadyQueue(Mutex<Woken>);
@@ -78,8 +84,38 @@ impl Wake for Child {
     }
 }
 
+// During a budget yield the parent callback may unwind. The child still
+// has its queued bit set, so another wake cannot restore this entry.
+struct Probe<'a> {
+    queue: &'a ReadyQueue,
+    child: Option<Arc<Child>>,
+}
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            self.queue.unpop(child);
+        }
+    }
+}
+
+// Own one abandoned value at a time. A panic in a sibling destructor
+// cannot interrupt the rest of the set or replace a child's poll panic.
+struct Member<T>(Option<T>);
+impl<T> Member<T> {
+    fn release(mut self) -> T {
+        self.0.take().unwrap()
+    }
+}
+impl<T> Drop for Member<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            let _ = crate::blocking::isolated(|| drop(value));
+        }
+    }
+}
+
 struct Entry<F> {
-    future: Pin<Box<F>>,
+    future: Member<Pin<Box<F>>>,
     waker: Waker,
 }
 
@@ -88,7 +124,8 @@ struct Entry<F> {
 /// Only new and woken children are polled, in wake order. Dropping the set
 /// drops unfinished children in insertion order. If a child panics, that
 /// child is removed and dropped, the panic reaches the caller, and the set
-/// stays usable for its siblings.
+/// stays usable for its siblings. Each abandoned child is dropped under
+/// separate panic isolation.
 pub struct FutureSet<F> {
     children: BTreeMap<Key, Entry<F>>,
     next: u64,
@@ -132,7 +169,7 @@ impl<F> FutureSet<F> {
             queue: Arc::downgrade(&self.queue),
         });
         let entry = Entry {
-            future: Box::pin(future),
+            future: Member(Some(Box::pin(future))),
             waker: Waker::from(child.clone()),
         };
         self.children.insert(key, entry);
@@ -142,7 +179,9 @@ impl<F> FutureSet<F> {
     /// Take an unfinished child out of the set. Drop it to cancel it, or
     /// poll it elsewhere. Returns None if it completed or was removed.
     pub fn remove(&mut self, key: Key) -> Option<Pin<Box<F>>> {
-        self.children.remove(&key).map(|entry| entry.future)
+        self.children
+            .remove(&key)
+            .map(|entry| entry.future.release())
     }
 }
 
@@ -181,10 +220,14 @@ impl<F: Future> FutureSet<F> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            let mut probe = Probe {
+                queue: &self.queue,
+                child: Some(child),
+            };
             if crate::coop::poll_checkpoint(cx).is_pending() {
-                self.queue.unpop(child);
                 return Poll::Pending;
             }
+            let child = probe.child.take().unwrap();
             quota -= 1;
             // Clear the flag first. A wake during the poll queues it again.
             child.queued.swap(false, Ordering::AcqRel);
@@ -192,15 +235,18 @@ impl<F: Future> FutureSet<F> {
             let mut entry = self.children.remove(&child.key).unwrap();
             let polled = {
                 let mut cx = Context::from_waker(&entry.waker);
-                entry.future.as_mut().poll(&mut cx)
+                entry.future.0.as_mut().unwrap().as_mut().poll(&mut cx)
             };
             match polled {
                 Poll::Pending => {
                     self.children.insert(child.key, entry);
                 }
                 Poll::Ready(output) => {
-                    drop(entry);
-                    return Poll::Ready(Some((child.key, output)));
+                    // Preserve an ordinary completion destructor panic.
+                    // Its displaced output must then be disposed separately.
+                    let ready = Member(Some(output));
+                    drop(entry.future.release());
+                    return Poll::Ready(Some((child.key, ready.release())));
                 }
             }
         }
@@ -233,10 +279,11 @@ impl<F> FromIterator<F> for FutureSet<F> {
 /// children and outputs waiting for an earlier child, so a slow first child
 /// eventually stops admission. Dropping the set drops unfinished children in
 /// insertion order, then the waiting outputs. A child that panics is removed
-/// and later outputs remain available.
+/// and later outputs remain available. Dropping abandoned outputs isolates
+/// each destructor separately.
 pub struct OrderedSet<F: Future> {
     active: FutureSet<F>,
-    done: BTreeMap<Key, F::Output>,
+    done: BTreeMap<Key, Member<F::Output>>,
     limit: NonZeroUsize,
 }
 
@@ -279,14 +326,14 @@ impl<F: Future> OrderedSet<F> {
         loop {
             if let Some(oldest) = self.done.first_entry() {
                 if self.active.first_key().is_none_or(|k| *oldest.key() < k) {
-                    return Poll::Ready(Some(oldest.remove()));
+                    return Poll::Ready(Some(oldest.remove().release()));
                 }
             }
             match self.active.poll_next_with_key(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(None),
                 Poll::Ready(Some((key, output))) => {
-                    self.done.insert(key, output);
+                    self.done.insert(key, Member(Some(output)));
                 }
             }
         }
