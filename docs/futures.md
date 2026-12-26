@@ -9,16 +9,49 @@ task to join after cancellation.
 | race | Poll left first, return the first ready value | Drop loser before returning |
 | join | Wait for both, keep input order | Never poll a completed child again |
 | try_join | First observed error, left first on ties | Drop sibling and any completed value |
+| either | race for different output types | Drop loser before returning |
+| select | Poll left first, return the winner and the unfinished loser | Caller owns the loser |
+| race_all | First output of a collection, None if empty | Drop losers in input order before returning |
+| join_all | Wait for all, keep input order | Drop children and collected outputs with the parent |
+| try_join_all | First observed error | Drop siblings and collected values before returning |
+| fuse | Stay pending after completion | Drop the inner future as soon as it completes |
+| shared | Any clone drives one future, outputs are cloned | Last clone drops the future |
+| FutureSet | Yield outputs in completion order | Drop children in insertion order |
+| OrderedSet | Yield outputs in insertion order under a limit | Drop children, then waiting outputs |
 | buffered | Admit up to a nonzero active limit from a finite iterator | Return in input order, drop active children and buffered values with the parent |
 
-Buffered work scans the active window. Each admitted child is pinned in
-a box. A blocked first item does not stop later admissions when another
-child completes. The bound applies to admitted children, excluding any
-work the iterator already started. Collected outputs can grow with input
-size. A checkpoint after each productive pass gives peers a chance to run.
+A [FutureSet](../crates/ritsu/src/future/set.rs) gives each child its own
+waker. A wake puts that child in a ready queue, and a poll of the set visits
+queued children only. Lookup is a tree operation, so the cost per wake is
+logarithmic in the set size. Children are boxed. Each child poll spends one
+unit of the cooperative budget. One poll of the set visits at most as many
+children as it holds, which also bounds a child that wakes itself under an
+executor without a budget. A panicking child is removed and dropped. Its
+siblings stay usable.
+
+buffered and OrderedSet differ in what they bound. buffered limits running
+children only, so a blocked first item does not stop later admissions and
+outputs can grow with the input. OrderedSet also counts outputs waiting for
+an earlier child. It returns a rejected future to the caller.
+
 The [window proof](../crates/ritsu/proofs/window.rs) covers the single-write
 slot transition and commutativity of distinct result positions. Iterator,
 pinning, drop glue and fairness are outside that guarantee.
 
 Cancellation cannot undo an operation already dispatched to a kernel or
 blocking worker. A race loser may have completed an external side effect.
+
+## Shared futures
+
+A clone registers its waker, then polls the future only if it was woken since
+the last poll. Every wake reaches all waiting clones. This costs a wake per
+clone, but no clone depends on another one being polled or dropped. The
+future runs outside the lock. If it panics, the polling clone sees the
+original panic and every other clone panics with a fixed message.
+
+## Macros
+
+join! returns a flat tuple. select! polls branches from top to bottom, drops
+every future, then runs the handler of the winner. Both are plain
+macro_rules over join and either. Patterns must be irrefutable and there are
+no branch guards. Use Fuse for a branch that is finished or disabled.

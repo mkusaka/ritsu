@@ -1,0 +1,467 @@
+use ritsu::{
+    future::{
+        either, fuse, join_all, race_all, select, shared, try_join_all, Either, Fuse, FutureSet,
+        OrderedSet,
+    },
+    oneshot, LocalExecutor,
+};
+use std::{
+    cell::{Cell, RefCell},
+    future::{pending, poll_fn, ready, Future},
+    num::NonZeroUsize,
+    panic::{catch_unwind, AssertUnwindSafe},
+    pin::{pin, Pin},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
+};
+
+type Log = Rc<RefCell<Vec<usize>>>;
+struct Note(Log, usize);
+impl Drop for Note {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push(self.1);
+    }
+}
+
+#[derive(Default)]
+struct Count(AtomicUsize);
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+fn counted() -> (Arc<Count>, Waker) {
+    let count = Arc::new(Count::default());
+    (count.clone(), count.into())
+}
+impl Count {
+    fn get(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn poll<F: Future + Unpin>(future: &mut F, waker: &Waker) -> Poll<F::Output> {
+    Pin::new(future).poll(&mut Context::from_waker(waker))
+}
+
+#[test]
+fn select_returns_the_unfinished_loser() {
+    let ex = LocalExecutor::new();
+    let (tx, rx) = oneshot::channel();
+    let Either::Right((3, loser)) = ex.run_until(select(rx, ready(3))) else {
+        panic!("wrong side");
+    };
+    tx.send(4).unwrap();
+    assert_eq!(ex.run_until(loser), Ok(4));
+    assert!(matches!(
+        ex.run_until(select(ready(1), ready(2))),
+        Either::Left((1, _))
+    ));
+    assert_eq!(
+        ex.run_until(either(pending::<()>(), ready(2))),
+        Either::Right(2)
+    );
+}
+
+#[test]
+fn select_drops_both_when_cancelled() {
+    let log = Log::default();
+    let child = |id| {
+        let note = Note(log.clone(), id);
+        Box::pin(async move {
+            pending::<()>().await;
+            drop(note);
+        })
+    };
+    let mut op = Box::pin(select(child(0), child(1)));
+    assert!(poll(&mut op, Waker::noop()).is_pending());
+    drop(op);
+    log.borrow_mut().sort_unstable();
+    assert_eq!(*log.borrow(), [0, 1]);
+}
+
+#[test]
+fn macros_are_flat_biased_and_release_borrows() {
+    LocalExecutor::new().run_until(async {
+        let (a, b, c) = ritsu::join!(
+            async { 1 },
+            async {
+                ritsu::coop::yield_now().await;
+                "two"
+            },
+            ready(3.0),
+        );
+        assert_eq!((a, b, c), (1, "two", 3.0));
+        assert_eq!(ritsu::join!(ready(1)), (1,));
+        let mut value = 1;
+        let mut edit = async || {
+            value += 1;
+            value
+        };
+        let got = ritsu::select! {
+            () = pending() => unreachable!(),
+            n = edit() => { let next = edit().await; (n, next) },
+            _ = async { panic!("polled after a winner") } => unreachable!(),
+        };
+        assert_eq!(got, (2, 3));
+        let mut turn = 0;
+        loop {
+            turn += 1;
+            ritsu::select! { x = ready(turn) => if x == 3 { break } }
+        }
+        assert_eq!(turn, 3);
+    });
+}
+
+#[test]
+fn collections_keep_order_and_drop_losers_first() {
+    let ex = LocalExecutor::new();
+    assert_eq!(
+        ex.run_until(race_all(Vec::<std::future::Ready<()>>::new())),
+        None
+    );
+    let delayed = |n: usize| async move {
+        for _ in 0..n {
+            ritsu::coop::yield_now().await;
+        }
+        n
+    };
+    assert_eq!(ex.run_until(join_all([3, 0, 2].map(delayed))), [3, 0, 2]);
+    let log = Log::default();
+    let noted = |id| {
+        let note = Note(log.clone(), id);
+        async move {
+            if id != 1 {
+                pending::<()>().await;
+            }
+            drop(note);
+            id
+        }
+    };
+    ex.run_until(async {
+        assert_eq!(race_all([0, 1, 2].map(noted)).await, Some(1));
+        assert_eq!(*log.borrow(), [1, 0, 2]);
+    });
+}
+
+#[test]
+fn first_error_drops_siblings_and_values() {
+    let log = Log::default();
+    let child = |id| {
+        let note = Note(log.clone(), id);
+        async move {
+            match id {
+                0 => Ok(note),
+                1 => Err("failed"),
+                _ => pending().await,
+            }
+        }
+    };
+    LocalExecutor::new().run_until(async {
+        let result = try_join_all([0, 1, 2].map(child)).await;
+        assert_eq!(result.err(), Some("failed"));
+        let mut dropped = log.borrow().clone();
+        dropped.sort_unstable();
+        assert_eq!(dropped, [0, 1, 2]);
+        let all = try_join_all([1, 2].map(|x| ready(Ok::<_, ()>(x)))).await;
+        assert_eq!(all, Ok(vec![1, 2]));
+    });
+}
+
+#[test]
+fn fuse_drops_early_and_stays_pending() {
+    let log = Log::default();
+    let note = Note(log.clone(), 0);
+    let mut fused = pin!(fuse(async move {
+        let _note = note;
+    }));
+    assert!(!fused.is_terminated());
+    assert!(poll(&mut fused, Waker::noop()).is_ready());
+    assert_eq!(*log.borrow(), [0]);
+    assert!(fused.is_terminated());
+    assert!(poll(&mut fused, Waker::noop()).is_pending());
+    assert!(poll(
+        &mut Fuse::<std::future::Ready<()>>::terminated(),
+        Waker::noop()
+    )
+    .is_pending());
+}
+
+#[test]
+fn only_woken_children_are_polled() {
+    const N: usize = 1000;
+    let polls = Rc::new(Cell::new(0));
+    let mut set = FutureSet::new();
+    let mut senders = Vec::new();
+    for i in 0..N {
+        let (tx, mut rx) = oneshot::channel();
+        senders.push(Some(tx));
+        let polls = polls.clone();
+        set.push(poll_fn(move |cx| {
+            polls.set(polls.get() + 1);
+            Pin::new(&mut rx).poll(cx).map(|v| (i, v.unwrap()))
+        }));
+    }
+    let (count, waker) = counted();
+    let mut cx = Context::from_waker(&waker);
+    assert!(set.poll_next(&mut cx).is_pending());
+    assert_eq!(polls.get(), N);
+    for i in [700, 3] {
+        senders[i].take().unwrap().send(i).unwrap();
+    }
+    assert_eq!(count.get(), 1, "one wake until the set is polled");
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some((700, 700))));
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some((3, 3))));
+    assert!(set.poll_next(&mut cx).is_pending());
+    assert_eq!(polls.get(), N + 2);
+    assert_eq!(set.len(), N - 2);
+}
+
+#[test]
+fn a_self_waking_child_cannot_monopolize_a_poll() {
+    // No Ritsu executor here, so there is no ambient budget.
+    let mut set = FutureSet::new();
+    set.push(poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        Poll::<()>::Pending
+    }));
+    let (count, waker) = counted();
+    let mut cx = Context::from_waker(&waker);
+    assert!(set.poll_next(&mut cx).is_pending());
+    assert!(count.get() > 0);
+}
+
+#[test]
+fn a_panicking_child_leaves_the_set_usable() {
+    let log = Log::default();
+    let note = Note(log.clone(), 9);
+    type Child = Pin<Box<dyn Future<Output = i32>>>;
+    let mut set: FutureSet<Child> = FutureSet::new();
+    set.push(Box::pin(async move {
+        let _note = note;
+        panic!("child")
+    }));
+    set.push(Box::pin(ready(2)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(catch_unwind(AssertUnwindSafe(|| set.poll_next(&mut cx))).is_err());
+    assert_eq!(*log.borrow(), [9]);
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some(2)));
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(None));
+}
+
+#[test]
+fn removal_late_wakes_and_drop_order() {
+    let log = Log::default();
+    let wakers = Rc::new(RefCell::new(Vec::new()));
+    let mut set = FutureSet::new();
+    let mut keys = Vec::new();
+    for id in 0..4 {
+        let (note, wakers) = (Note(log.clone(), id), wakers.clone());
+        keys.push(set.push(async move {
+            let _note = note;
+            poll_fn(|cx| {
+                wakers.borrow_mut().push(cx.waker().clone());
+                Poll::<()>::Pending
+            })
+            .await
+        }));
+    }
+    let (count, waker) = counted();
+    let mut cx = Context::from_waker(&waker);
+    assert!(set.poll_next(&mut cx).is_pending());
+    wakers.borrow()[2].wake_by_ref();
+    drop(set.remove(keys[2]).unwrap());
+    assert!(set.remove(keys[2]).is_none());
+    assert!(set.poll_next(&mut cx).is_pending());
+    assert_eq!(wakers.borrow().len(), 4, "a removed child is not polled");
+    drop(set);
+    assert_eq!(*log.borrow(), [2, 0, 1, 3]);
+    let before = count.get();
+    for waker in wakers.borrow_mut().drain(..) {
+        waker.wake();
+    }
+    assert_eq!(count.get(), before);
+}
+
+#[test]
+fn wakes_from_threads_are_not_lost() {
+    let mut set = FutureSet::new();
+    let mut senders = Vec::new();
+    for _ in 0..64 {
+        let (tx, rx) = oneshot::channel();
+        senders.push(tx);
+        set.push(rx);
+    }
+    let mut threads = Vec::new();
+    while !senders.is_empty() {
+        let part = senders.split_off(senders.len() - 16);
+        threads.push(std::thread::spawn(move || {
+            for tx in part {
+                tx.send(1).unwrap();
+            }
+        }));
+    }
+    let total = LocalExecutor::new().run_until(async {
+        let mut total = 0;
+        while let Some(value) = set.next().await {
+            total += value.unwrap();
+        }
+        total
+    });
+    assert_eq!(total, 64);
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn ordered_set_bounds_admission_and_order() {
+    let mut set = OrderedSet::new(NonZeroUsize::new(2).unwrap());
+    let (first, rx) = oneshot::channel();
+    set.try_push(rx).ok().unwrap();
+    let (second, rx) = oneshot::channel();
+    set.try_push(rx).ok().unwrap();
+    let (third, rx) = oneshot::channel();
+    let rejected = set.try_push(rx).unwrap_err();
+    let mut cx = Context::from_waker(Waker::noop());
+    second.send(2).unwrap();
+    assert!(set.poll_next(&mut cx).is_pending());
+    assert!(set.is_full(), "a waiting output still occupies its slot");
+    first.send(1).unwrap();
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some(Ok(1))));
+    set.try_push(rejected).ok().unwrap();
+    third.send(3).unwrap();
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some(Ok(2))));
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some(Ok(3))));
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(None));
+    assert!(set.is_empty());
+}
+
+#[test]
+fn shared_survives_the_driving_clone() {
+    let (tx, rx) = oneshot::channel();
+    let mut first = shared(async move { rx.await.unwrap() });
+    let mut second = first.clone();
+    let (one, waker_one) = counted();
+    let (two, waker_two) = counted();
+    assert!(poll(&mut second, &waker_two).is_pending());
+    assert!(poll(&mut first, &waker_one).is_pending());
+    drop(first);
+    tx.send("value".to_string()).unwrap();
+    assert_eq!((one.get(), two.get()), (0, 1));
+    assert_eq!(second.peek(), None);
+    assert_eq!(poll(&mut second, &waker_two), Poll::Ready("value".into()));
+    assert_eq!(poll(&mut second, &waker_two), Poll::Ready("value".into()));
+    assert_eq!(second.clone().peek(), Some("value".into()));
+}
+
+#[test]
+fn shared_drops_the_future_once() {
+    let log = Log::default();
+    let note = Note(log.clone(), 1);
+    let first = shared(async move {
+        let _note = note;
+        pending::<()>().await
+    });
+    let mut second = first.clone();
+    assert!(poll(&mut second, Waker::noop()).is_pending());
+    drop(second);
+    assert!(log.borrow().is_empty());
+    drop(first);
+    assert_eq!(*log.borrow(), [1]);
+}
+
+#[test]
+fn shared_panic_poisons_other_clones() {
+    let log = Log::default();
+    let note = Note(log.clone(), 1);
+    let (tx, rx) = oneshot::channel::<()>();
+    let mut first = shared(async move {
+        let _note = note;
+        let _ = rx.await;
+        if true {
+            panic!("original");
+        }
+    });
+    let mut second = first.clone();
+    let (count, waker) = counted();
+    assert!(poll(&mut second, &waker).is_pending());
+    tx.send(()).unwrap();
+    assert_eq!(count.get(), 1);
+    let payload = catch_unwind(AssertUnwindSafe(|| poll(&mut first, Waker::noop()))).unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"original"));
+    assert_eq!(*log.borrow(), [1]);
+    for _ in 0..2 {
+        let payload = catch_unwind(AssertUnwindSafe(|| poll(&mut second, &waker))).unwrap_err();
+        let text = payload.downcast_ref::<&str>().unwrap();
+        assert!(text.contains("shared future panicked"), "{text}");
+    }
+}
+
+#[test]
+fn shared_wake_during_a_poll_reaches_a_busy_clone() {
+    // The second clone is polled from inside the first clone's poll. It must
+    // be woken again once the future is available, even if the first is gone.
+    type Inner = Pin<Box<dyn Future<Output = i32>>>;
+    type Slot = Rc<RefCell<Option<ritsu::future::Shared<Inner>>>>;
+    let slot = Slot::default();
+    let (count, waker) = counted();
+    let inner = {
+        let (slot, waker) = (slot.clone(), waker.clone());
+        let mut polls = 0;
+        poll_fn(move |cx| {
+            polls += 1;
+            if polls == 2 {
+                return Poll::Ready(7);
+            }
+            cx.waker().wake_by_ref();
+            let mut second = slot.borrow_mut();
+            assert!(poll(second.as_mut().unwrap(), &waker).is_pending());
+            Poll::Pending
+        })
+    };
+    let mut first = shared(Box::pin(inner) as Inner);
+    *slot.borrow_mut() = Some(first.clone());
+    assert!(poll(&mut first, Waker::noop()).is_pending());
+    drop(first);
+    assert_eq!(count.get(), 1);
+    let mut second = slot.borrow_mut().take().unwrap();
+    assert_eq!(poll(&mut second, &waker), Poll::Ready(7));
+}
+
+#[test]
+fn shared_across_threads() {
+    let (tx, rx) = oneshot::channel();
+    let future = shared(async move {
+        for _ in 0..100 {
+            ritsu::coop::yield_now().await;
+        }
+        rx.await.unwrap()
+    });
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let future = future.clone();
+            std::thread::spawn(move || LocalExecutor::new().run_until(future))
+        })
+        .collect();
+    drop(future);
+    tx.send(11).unwrap();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), 11);
+    }
+}
+
+#[test]
+fn sendable_children_make_sendable_sets() {
+    fn check<T: Send>(_: T) {}
+    check(FutureSet::<std::future::Ready<u8>>::new());
+    check(OrderedSet::<std::future::Ready<u8>>::new(NonZeroUsize::MIN));
+    check(shared(ready(1)));
+    check(join_all([ready(1)]));
+    check(race_all([ready(1)]));
+    check(select(ready(1), ready(2)));
+}

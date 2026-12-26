@@ -5,8 +5,13 @@ use std::{
     future::{poll_fn, Future},
     num::NonZeroUsize,
     pin::{pin, Pin},
-    task::Poll,
+    task::{Context, Poll},
 };
+
+mod set;
+mod shared;
+pub use set::{FutureSet, Key, OrderedSet};
+pub use shared::{shared, Shared};
 
 /// Poll left before right. Drop the losing future before returning.
 pub async fn race<T>(left: impl Future<Output = T>, right: impl Future<Output = T>) -> T {
@@ -62,47 +67,223 @@ window_steps!(items);
 
 /// Pull at most `limit` active futures from a finite iterator. Admit a
 /// replacement whenever a child completes. Return results in input order.
-/// Each poll scans the active window. Output storage grows with input size.
+/// Only woken children are polled. Output storage grows with input size.
 pub async fn buffered<I, F>(input: I, limit: NonZeroUsize) -> Vec<F::Output>
 where
     I: IntoIterator<Item = F>,
     F: Future,
 {
     let mut rest = input.into_iter().fuse();
-    let mut active: Vec<(usize, Pin<Box<F>>)> = Vec::new();
+    let mut active = FutureSet::new();
     let mut results = Vec::new();
     loop {
         while active.len() < limit.get() {
             let Some(next) = rest.next() else { break };
-            let id = results.len();
+            let key = active.push(next);
+            debug_assert_eq!(key.0, results.len() as u64);
             results.push(None);
-            active.push((id, Box::pin(next)));
         }
-        if active.is_empty() {
+        let Some((key, value)) = active.next_with_key().await else {
             break;
-        }
-        poll_fn(|cx| {
-            let mut progress = false;
-            let mut i = 0;
-            while i < active.len() {
-                let (id, future) = &mut active[i];
-                match future.as_mut().poll(cx) {
-                    Poll::Pending => i += 1,
-                    Poll::Ready(value) => {
-                        assert!(store_result(&mut results[*id], value));
-                        drop(active.swap_remove(i));
-                        progress = true;
-                    }
-                }
-            }
-            if progress {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-        crate::coop::checkpoint().await;
+        };
+        assert!(store_result(&mut results[key.0 as usize], value));
     }
     results.into_iter().map(Option::unwrap).collect()
+}
+
+/// One of two values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Either<A, B> {
+    /// The first alternative.
+    Left(A),
+    /// The second alternative.
+    Right(B),
+}
+
+/// Like [race] for different output types. Poll left before right and drop
+/// the losing future before returning.
+pub async fn either<A, B>(
+    left: impl Future<Output = A>,
+    right: impl Future<Output = B>,
+) -> Either<A, B> {
+    let (mut left, mut right) = (pin!(left), pin!(right));
+    poll_fn(|cx| match left.as_mut().poll(cx) {
+        Poll::Ready(value) => Poll::Ready(Either::Left(value)),
+        Poll::Pending => right.as_mut().poll(cx).map(Either::Right),
+    })
+    .await
+}
+
+/// Wait for either future and return the unfinished loser with the output.
+/// Left is polled first and wins ties. The winner is dropped before this
+/// returns. Dropping the select drops both futures if passed by value.
+///
+/// Both futures must be `Unpin`. Wrap others in [Box::pin], or in
+/// [pin!](std::pin::pin) to keep the loser borrowed.
+pub async fn select<A, B>(mut left: A, mut right: B) -> Either<(A::Output, B), (B::Output, A)>
+where
+    A: Future + Unpin,
+    B: Future + Unpin,
+{
+    match either(&mut left, &mut right).await {
+        Either::Left(value) => Either::Left((value, right)),
+        Either::Right(value) => Either::Right((value, left)),
+    }
+}
+
+/// Return the first output from a collection, or None if it is empty.
+/// The first polls follow input order, later ones follow wake order. All
+/// losers are dropped in input order before this returns.
+pub async fn race_all<I>(input: I) -> Option<<I::Item as Future>::Output>
+where
+    I: IntoIterator,
+    I::Item: Future,
+{
+    let mut children: FutureSet<_> = input.into_iter().collect();
+    children.next().await
+}
+
+/// Run a collection concurrently and return outputs in input order.
+/// Dropping the join drops unfinished children and collected outputs.
+pub async fn join_all<I>(input: I) -> Vec<<I::Item as Future>::Output>
+where
+    I: IntoIterator,
+    I::Item: Future,
+{
+    let children = input
+        .into_iter()
+        .map(|child| async { Ok::<_, std::convert::Infallible>(child.await) });
+    let Ok(outputs) = try_join_all(children).await;
+    outputs
+}
+
+/// Run a collection concurrently until all succeed or one fails. Return
+/// successes in input order. The first observed error drops all siblings
+/// and collected values before this returns.
+pub async fn try_join_all<I, T, E>(input: I) -> Result<Vec<T>, E>
+where
+    I: IntoIterator,
+    I::Item: Future<Output = Result<T, E>>,
+{
+    let mut children: FutureSet<_> = input.into_iter().collect();
+    let mut outputs: Vec<Option<T>> = (0..children.len()).map(|_| None).collect();
+    while let Some((key, output)) = children.next_with_key().await {
+        outputs[key.0 as usize] = Some(output?);
+    }
+    Ok(outputs.into_iter().map(Option::unwrap).collect())
+}
+
+pin_project_lite::pin_project! {
+    /// A future that stays pending after it completes. See [fuse].
+    pub struct Fuse<F> {
+        #[pin]
+        inner: Option<F>,
+    }
+}
+
+/// Make a future safe to poll after completion. The inner future is dropped
+/// as soon as it completes. Further polls are pending and register no waker,
+/// so a finished branch never wins a later [select].
+pub fn fuse<F: Future>(future: F) -> Fuse<F> {
+    Fuse {
+        inner: Some(future),
+    }
+}
+
+impl<F> Fuse<F> {
+    /// A fuse that never completes, for a branch that is disabled.
+    pub fn terminated() -> Self {
+        Self { inner: None }
+    }
+    /// True once the output was returned.
+    pub fn is_terminated(&self) -> bool {
+        self.inner.is_none()
+    }
+}
+
+impl<F: Future> Future for Fuse<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let mut inner = self.project().inner;
+        let Some(future) = inner.as_mut().as_pin_mut() else {
+            return Poll::Pending;
+        };
+        let output = std::task::ready!(future.poll(cx));
+        inner.set(None);
+        Poll::Ready(output)
+    }
+}
+
+/// Run several futures on this task and return a flat tuple of outputs.
+/// All futures are polled in argument order until each completes. Dropping
+/// the enclosing future drops the unfinished ones and collected outputs.
+///
+/// ```
+/// # ritsu::LocalExecutor::new().run_until(async {
+/// let (a, b, c) = ritsu::join!(async { 1 }, async { "two" }, async { 3.0 });
+/// assert_eq!((a, b, c), (1, "two", 3.0));
+/// # });
+/// ```
+#[macro_export]
+macro_rules! join {
+    (@future) => { ::std::future::ready(()) };
+    (@future $future:expr $(, $($rest:tt)*)?) => {
+        $crate::future::join($future, $crate::join!(@future $($($rest)*)?))
+    };
+    // Every expansion introduces a distinct hygienic `head`.
+    (@flat $outputs:expr; ($($head:ident)*)) => {{
+        let () = $outputs;
+        ($($head,)*)
+    }};
+    (@flat $outputs:expr; ($($head:ident)*) $future:expr $(, $($rest:tt)*)?) => {{
+        let (head, tail) = $outputs;
+        $crate::join!(@flat tail; ($($head)* head) $($($rest)*)?)
+    }};
+    (@ $($invalid:tt)*) => { ::std::compile_error!("expected futures separated by commas") };
+    ($($futures:tt)+) => {{
+        let outputs = $crate::join!(@future $($futures)+).await;
+        $crate::join!(@flat outputs; () $($futures)+)
+    }};
+}
+
+/// Wait for the first of several futures, then run its handler.
+///
+/// Branches are polled from top to bottom, so earlier ones win ties. All
+/// futures are dropped before the handler starts. The handler can therefore
+/// use values the futures borrowed, and can use `.await`, `?` and `return`.
+/// Patterns must be irrefutable. A loser may lose progress, so pass
+/// `&mut future` in a loop unless the operation is safe to restart. Use
+/// [Fuse](crate::future::Fuse) for branches that complete once.
+///
+/// ```
+/// # ritsu::LocalExecutor::new().run_until(async {
+/// let (tx, rx) = ritsu::channel::bounded(1);
+/// tx.try_send(7).unwrap();
+/// let got = ritsu::select! {
+///     message = rx.recv() => message.unwrap(),
+///     () = std::future::pending() => 0,
+/// };
+/// assert_eq!(got, 7);
+/// # });
+/// ```
+#[macro_export]
+macro_rules! select {
+    (@future) => { ::std::future::pending::<::std::convert::Infallible>() };
+    (@future $output:pat = $future:expr => $handler:expr $(, $($rest:tt)*)?) => {
+        $crate::future::either($future, $crate::select!(@future $($($rest)*)?))
+    };
+    (@handle $won:expr;) => { match $won {} };
+    (@handle $won:expr; $output:pat = $future:expr => $handler:expr $(, $($rest:tt)*)?) => {
+        match $won {
+            $crate::future::Either::Left($output) => $handler,
+            $crate::future::Either::Right(rest) => {
+                $crate::select!(@handle rest; $($($rest)*)?)
+            }
+        }
+    };
+    (@ $($invalid:tt)*) => { ::std::compile_error!("expected `pattern = future => handler,`") };
+    ($($branches:tt)+) => {{
+        let won = $crate::select!(@future $($branches)+).await;
+        $crate::select!(@handle won; $($branches)+)
+    }};
 }

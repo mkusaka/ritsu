@@ -1,0 +1,294 @@
+//! Dynamic sets of futures. Each child has its own waker, so a wake costs
+//! one poll of that child instead of a scan over its siblings.
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::{poll_fn, Future},
+    num::NonZeroUsize,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    task::{Context, Poll, Wake, Waker},
+};
+
+/// Identifies one child of a [FutureSet]. Keys increase in insertion order
+/// and are never reused within a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key(pub(super) u64);
+
+#[derive(Default)]
+struct Woken {
+    children: VecDeque<Arc<Child>>,
+    parent: Option<Waker>,
+}
+
+/// Children to poll next. No lock is held while user code runs.
+#[derive(Default)]
+struct ReadyQueue(Mutex<Woken>);
+
+impl ReadyQueue {
+    fn register(&self, waker: &Waker) {
+        let current = |old: &Waker| old.will_wake(waker);
+        if self.0.lock().unwrap().parent.as_ref().is_some_and(current) {
+            return;
+        }
+        let next = waker.clone();
+        let old = self.0.lock().unwrap().parent.replace(next);
+        crate::primitives::retire_observer(old);
+    }
+    fn pop(&self) -> Option<Arc<Child>> {
+        self.0.lock().unwrap().children.pop_front()
+    }
+    fn unpop(&self, child: Arc<Child>) {
+        self.0.lock().unwrap().children.push_front(child);
+    }
+}
+
+struct Child {
+    key: Key,
+    // True while the child is in the queue. At most one entry exists.
+    queued: AtomicBool,
+    // Weak because the queue owns children. A late wake must not keep an
+    // abandoned set alive.
+    queue: Weak<ReadyQueue>,
+}
+
+impl Wake for Child {
+    fn wake(self: Arc<Self>) {
+        Self::wake_by_ref(&self);
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        // Read-modify-write on both sides. A wake that finds the flag set
+        // still publishes its data to the poll that clears the flag.
+        if self.queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(queue) = self.queue.upgrade() else {
+            return;
+        };
+        let parent = {
+            let mut woken = queue.0.lock().unwrap();
+            woken.children.push_back(self.clone());
+            woken.parent.take()
+        };
+        if let Some(parent) = parent {
+            parent.wake();
+        }
+    }
+}
+
+struct Entry<F> {
+    future: Pin<Box<F>>,
+    waker: Waker,
+}
+
+/// An unordered set that yields outputs as children complete.
+///
+/// Only new and woken children are polled, in wake order. Dropping the set
+/// drops unfinished children in insertion order. If a child panics, that
+/// child is removed and dropped, the panic reaches the caller, and the set
+/// stays usable for its siblings.
+pub struct FutureSet<F> {
+    children: BTreeMap<Key, Entry<F>>,
+    next: u64,
+    queue: Arc<ReadyQueue>,
+}
+
+impl<F> Default for FutureSet<F> {
+    fn default() -> Self {
+        Self {
+            children: BTreeMap::new(),
+            next: 0,
+            queue: Arc::default(),
+        }
+    }
+}
+
+impl<F> FutureSet<F> {
+    /// Create an empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Count unfinished children.
+    pub fn len(&self) -> usize {
+        self.children.len()
+    }
+    /// True if no child is unfinished.
+    pub fn is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+    pub(super) fn first_key(&self) -> Option<Key> {
+        self.children.first_key_value().map(|(key, _)| *key)
+    }
+    /// Add a child without polling it. The set does not wake its task, so
+    /// poll the set again after adding work.
+    pub fn push(&mut self, future: F) -> Key {
+        let key = Key(self.next);
+        self.next = self.next.checked_add(1).expect("child key exhausted");
+        let child = Arc::new(Child {
+            key,
+            queued: AtomicBool::new(true),
+            queue: Arc::downgrade(&self.queue),
+        });
+        let entry = Entry {
+            future: Box::pin(future),
+            waker: Waker::from(child.clone()),
+        };
+        self.children.insert(key, entry);
+        self.queue.0.lock().unwrap().children.push_back(child);
+        key
+    }
+    /// Take an unfinished child out of the set. Drop it to cancel it, or
+    /// poll it elsewhere. Returns None if it completed or was removed.
+    pub fn remove(&mut self, key: Key) -> Option<Pin<Box<F>>> {
+        self.children.remove(&key).map(|entry| entry.future)
+    }
+}
+
+impl<F: Future> FutureSet<F> {
+    /// Wait for the next completed child. Returns None if the set is empty.
+    /// Dropping this future loses no output and cancels no child.
+    pub async fn next(&mut self) -> Option<F::Output> {
+        poll_fn(|cx| self.poll_next(cx)).await
+    }
+    /// Like [next](Self::next), with the key returned by [push](Self::push).
+    pub async fn next_with_key(&mut self) -> Option<(Key, F::Output)> {
+        poll_fn(|cx| self.poll_next_with_key(cx)).await
+    }
+    /// Poll form of [next](Self::next).
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<F::Output>> {
+        self.poll_next_with_key(cx)
+            .map(|next| next.map(|(_, output)| output))
+    }
+    /// Poll form of [next_with_key](Self::next_with_key).
+    ///
+    /// Each child poll spends one unit of the cooperative budget. Under any
+    /// executor, one call polls at most as many children as the set holds.
+    pub fn poll_next_with_key(&mut self, cx: &mut Context<'_>) -> Poll<Option<(Key, F::Output)>> {
+        if self.is_empty() {
+            return Poll::Ready(None);
+        }
+        // Register before looking for work so a concurrent wake is seen.
+        self.queue.register(cx.waker());
+        let mut quota = self.len();
+        while let Some(child) = self.queue.pop() {
+            if !self.children.contains_key(&child.key) {
+                continue; // Removed while queued.
+            }
+            if quota == 0 {
+                self.queue.unpop(child);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            if crate::coop::poll_checkpoint(cx).is_pending() {
+                self.queue.unpop(child);
+                return Poll::Pending;
+            }
+            quota -= 1;
+            // Clear the flag first. A wake during the poll queues it again.
+            child.queued.swap(false, Ordering::AcqRel);
+            // Own the entry during the poll. Unwinding then drops the child.
+            let mut entry = self.children.remove(&child.key).unwrap();
+            let polled = {
+                let mut cx = Context::from_waker(&entry.waker);
+                entry.future.as_mut().poll(&mut cx)
+            };
+            match polled {
+                Poll::Pending => {
+                    self.children.insert(child.key, entry);
+                }
+                Poll::Ready(output) => {
+                    drop(entry);
+                    return Poll::Ready(Some((child.key, output)));
+                }
+            }
+        }
+        if self.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl<F> Extend<F> for FutureSet<F> {
+    fn extend<I: IntoIterator<Item = F>>(&mut self, futures: I) {
+        for future in futures {
+            self.push(future);
+        }
+    }
+}
+impl<F> FromIterator<F> for FutureSet<F> {
+    fn from_iter<I: IntoIterator<Item = F>>(futures: I) -> Self {
+        let mut set = Self::new();
+        set.extend(futures);
+        set
+    }
+}
+
+/// A bounded set that yields outputs in insertion order.
+///
+/// All admitted children run concurrently. The limit covers unfinished
+/// children and outputs waiting for an earlier child, so a slow first child
+/// eventually stops admission. Dropping the set drops unfinished children in
+/// insertion order, then the waiting outputs. A child that panics is removed
+/// and later outputs remain available.
+pub struct OrderedSet<F: Future> {
+    active: FutureSet<F>,
+    done: BTreeMap<Key, F::Output>,
+    limit: NonZeroUsize,
+}
+
+impl<F: Future> OrderedSet<F> {
+    /// Create an empty set that admits at most `limit` futures.
+    pub fn new(limit: NonZeroUsize) -> Self {
+        Self {
+            active: FutureSet::new(),
+            done: BTreeMap::new(),
+            limit,
+        }
+    }
+    /// Count unfinished children and undelivered outputs.
+    pub fn len(&self) -> usize {
+        self.active.len() + self.done.len()
+    }
+    /// True if there is nothing left to deliver.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// True if [try_push](Self::try_push) would reject a future.
+    pub fn is_full(&self) -> bool {
+        self.len() >= self.limit.get()
+    }
+    /// Admit a future without polling it, or return it if the set is full.
+    pub fn try_push(&mut self, future: F) -> Result<(), F> {
+        if self.is_full() {
+            return Err(future);
+        }
+        self.active.push(future);
+        Ok(())
+    }
+    /// Wait for the oldest undelivered output. Returns None if the set is
+    /// empty. Dropping this future loses no output and cancels no child.
+    pub async fn next(&mut self) -> Option<F::Output> {
+        poll_fn(|cx| self.poll_next(cx)).await
+    }
+    /// Poll form of [next](Self::next).
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<F::Output>> {
+        loop {
+            if let Some(oldest) = self.done.first_entry() {
+                if self.active.first_key().is_none_or(|k| *oldest.key() < k) {
+                    return Poll::Ready(Some(oldest.remove()));
+                }
+            }
+            match self.active.poll_next_with_key(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some((key, output))) => {
+                    self.done.insert(key, output);
+                }
+            }
+        }
+    }
+}
