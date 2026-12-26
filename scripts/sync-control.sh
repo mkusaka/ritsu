@@ -313,3 +313,7 @@ http_control head_part 's/if empty { HeadPart::End }/if empty { HeadPart::Field 
     '(out==HeadPart::End)==($started && $empty)'
 http_control chunk_delimiter 's/Some(Chunk::DataEnd(true))/Some(Chunk::Size)/' \
     'else if !$first && $delim==13'
+http_control write_length 's/write_number(out, n, 10)/write_number(out, n, 16)/' \
+    'length_line($length_arg)'
+http_control write_chunk 's/out.extend_from_slice(data);/();/' \
+    'render($payload_arg.len() as u64,16)'

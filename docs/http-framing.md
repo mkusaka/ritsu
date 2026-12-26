@@ -47,6 +47,15 @@ and bounded body consumer call these functions directly.
   deliberately omit a body bypass these decisions.
 * The field-value byte test excludes CR and LF. It is also applied to
   the encoder's optional Connection value before writing any output.
+* The wire encoder writes decimal lengths and lowercase hexadecimal
+  chunk sizes using a 20-byte stack buffer. Its production loop cannot
+  underflow the buffer index. The decoder recovers the original u64 for
+  both radices, even after a nonempty output prefix. Length emission
+  selects exactly the requested field and the final blank line. A nonempty
+  chunk appends its encoded size, CRLF, data and CRLF. An empty data slice
+  leaves output unchanged. The contracts refer to the protocol's byte
+  literals. Wire tests compare the literal output against Rust formatting
+  at radix boundaries and at the largest representable length.
 
 The [wire tests](../crates/ritsu-http/tests/proto.rs) run the full request
 corpus at each split. Encoded fixed and chunked responses are decoded at
@@ -56,7 +65,8 @@ suite also exercises malformed values, permanent errors and refusal to
 modify preexisting output on rejection. The [controls](../scripts/sync-control.sh)
 require the verifier to reject mutations of the byte step, body debit,
 framing conflict, extension budget, scan result, numeric fold, final
-blank line and chunk delimiter for their expected postconditions.
+blank line, chunk delimiter, length field and chunk output for their
+expected postconditions.
 
 Run the checks from the workspace root.
 

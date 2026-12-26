@@ -1725,3 +1725,22 @@ cross-platform checks are separate gates.
   162 runtime Loom tests and rustdoc. After the starvation correction
   Clippy and all three parked tests passed on the targeted rerun
   (Clippy on stable, tests on stable and Ohm).
+
+### Shared return protocol and pre-poll I/O fallback
+
+- Replaced the rescue store with a release exchange. A first drain
+  avoids arming for credits already visible. This preserves a dense gate
+  history. The [matched measurements](storage.md) show 8.89 to 6.65 ns
+  with a return on every attempt. No handoff speedup is claimed.
+- Shared the actual rescan and return operations with iRC11 (14 and 52
+  verification results). Four direct coverage gaps closed. The OS wake
+  and eventual worker service remain separate obligations.
+- Shared the HTTP integer encoder with its proof. All 54 results and ten
+  controls passed. Added [Linux measurements](io.md#parked-endpoint-experiment)
+  and tested shared fallback before constructing the root. The
+  [macOS job](https://github.com/mkusaka/ritsu/actions/runs/52013462466/job/160820980621)
+  passed with the shared retirement hook.
+- With the parallel timer changes and before the isolated stdio test
+  serialization, 659 stable, 560 Ohm, 49 memory Loom and 163 runtime
+  Loom tests passed, along with Clippy and rustdoc. Coverage checked
+  178 shared bodies and 376 proof roots.

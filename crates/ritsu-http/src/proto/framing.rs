@@ -179,4 +179,56 @@ framing! {
     pub(super) fn is_text(byte: u8) -> bool {
         byte == b'\t' || (byte >= b' ' && byte != 0x7f)
     }
+
+    /// Framing to announce for an outgoing body.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum BodyLength {
+        /// Send no length field.
+        None,
+        /// Content-Length.
+        Fixed(u64),
+        /// Transfer-Encoding: chunked.
+        Chunked,
+    }
+
+    fn digit_byte(digit: u64) -> u8 {
+        if digit < 10 { b'0' + digit as u8 } else { b'a' + (digit - 10) as u8 }
+    }
+
+    // A u64 needs at most 20 decimal digits or 16 hexadecimal digits.
+    fn write_number(out: &mut Vec<u8>, value: u64, radix: u64) {
+        let mut scratch = [0u8; 20];
+        let mut start = 20usize;
+        let mut rest = value;
+        while rest >= radix {
+            start -= 1;
+            scratch[start] = digit_byte(rest % radix);
+            rest /= radix;
+        }
+        start -= 1;
+        scratch[start] = digit_byte(rest);
+        out.extend_from_slice(&scratch[start..]);
+    }
+
+    pub(super) fn write_length(out: &mut Vec<u8>, length: BodyLength) {
+        match length {
+            BodyLength::None => (),
+            BodyLength::Fixed(n) => {
+                out.extend_from_slice(b"Content-Length: ");
+                write_number(out, n, 10);
+                out.extend_from_slice(b"\r\n");
+            }
+            BodyLength::Chunked => out.extend_from_slice(b"Transfer-Encoding: chunked\r\n"),
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+
+    pub(super) fn write_chunk(out: &mut Vec<u8>, data: &[u8]) {
+        if !data.is_empty() {
+            write_number(out, data.len() as u64, 16);
+            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
 }

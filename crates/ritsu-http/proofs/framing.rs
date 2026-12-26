@@ -37,12 +37,24 @@ macro_rules! framing {
      pub(super) fn consistent($previous:ident:Option<u64>,$value:ident:u64)->bool $same:block
      $boundary:item
      pub(super) fn boundary($len:ident:Option<u64>,$te:ident:bool,$legacy:ident:bool)->Boundary $frame:block
-     pub(super) fn is_text($byte:ident:u8)->bool $text:block) => {
+     pub(super) fn is_text($byte:ident:u8)->bool $text:block
+     $length:item
+     fn digit_byte($sym:ident:u64)->u8 $show:block
+     fn write_number($dst:ident:&mut Vec<u8>,$original:ident:u64,$rad:ident:u64) {
+         let mut $buf20:ident=[0u8;20];
+         let mut $start20:ident=20usize;
+         let mut $rest20:ident=$initial:ident;
+         while $remain:ident >= $div:ident $write:block
+         $($tail20:tt)*
+     }
+     pub(super) fn write_length($output:ident:&mut Vec<u8>,$length_arg:ident:BodyLength) $wire:block
+     pub(super) fn write_chunk($sink:ident:&mut Vec<u8>,$payload_arg:ident:&[u8]) $chunk_wire:block) => {
         verus! {
             $line
             $boundary
             $kind
             $chunk
+            $length
 
             fn line_byte($v:&mut Vec<u8>,$cr:&mut bool,$b:u8,$lim:usize)->(out:LineStep)
                 ensures (Line{bytes:final($v)@,cr:*final($cr),step:out})==
@@ -201,12 +213,85 @@ macro_rules! framing {
                 ensures ok==($byte==9 || (32<=$byte && $byte!=127)),
                     ok ==> $byte!=10 && $byte!=13,
             $text
+
+            fn digit_byte($sym:u64)->(c:u8)
+                requires $sym<16,
+                ensures c==ascii($sym),symbol(c)==$sym,
+            $show
+
+            fn write_number($dst:&mut Vec<u8>,$original:u64,$rad:u64)
+                requires $rad==10 || $rad==16,
+                ensures final($dst)@==old($dst)@+render($original,$rad),
+            {
+                let mut $buf20=[0u8;20];
+                let mut $start20=20usize;
+                let mut $rest20=$initial;
+                assert(room(20)==100000000000000000000nat) by (compute);
+                assert($buf20@.skip(20) =~= Seq::<u8>::empty());
+                while $remain >= $div
+                    invariant
+                        $rad==10 || $rad==16,
+                        0<$start20<=20, $rest20<room($start20 as nat),
+                        render($original,$rad)==render($rest20,$rad)+$buf20@.skip($start20 as int),
+                    decreases $start20,
+                {
+                    let ghost previous=$buf20@;
+                    let ghost value=$rest20;
+                    proof {
+                        assert(room(1)==10) by (compute);
+                        assert($start20>1);
+                        if $rad==16 {} else {assert($rad==10);}
+                    }
+                    $write;
+                    proof {
+                        let last=ascii((value%$rad) as u64);
+                        assert($buf20@.skip($start20 as int) =~= seq![last]+previous.skip($start20+1));
+                        assert(render(value,$rad)==render($rest20,$rad).push(last));
+                        assert(render(value,$rad)+previous.skip($start20+1) =~=
+                            render($rest20,$rad)+$buf20@.skip($start20 as int));
+                    }
+                }
+                $($tail20)*
+            }
+
+            fn write_length($output:&mut Vec<u8>,$length_arg:BodyLength)
+                ensures final($output)@==old($output)@+length_line($length_arg)+b"\r\n"@,
+            $wire
+
+            fn write_chunk($sink:&mut Vec<u8>,$payload_arg:&[u8])
+                ensures final($sink)@==if $payload_arg.len()==0 {old($sink)@} else {
+                    old($sink)@+render($payload_arg.len() as u64,16)+b"\r\n"@+$payload_arg@+b"\r\n"@
+                },
+            $chunk_wire
         }
     }
 }
 include!("../src/proto/framing.rs");
 
 verus! {
+spec fn ascii(d:u64)->u8 {
+    if d<10 {(48+d) as u8} else {(87+d) as u8}
+}
+spec fn room(k:nat)->nat
+    decreases k,
+{
+    if k==0 {1} else {10*room((k-1) as nat)}
+}
+spec fn render(v:u64,r:u64)->Seq<u8>
+    decreases v,
+{
+    if (r==10 || r==16) && v>=r {
+        render(v/r,r).push(ascii(v%r))
+    } else {seq![ascii(v)]}
+}
+spec fn length_line(l:BodyLength)->Seq<u8> {
+    match l {
+        BodyLength::None=>Seq::empty(),
+        BodyLength::Fixed(n)=>b"Content-Length: "@+render(n,10)+b"\r\n"@,
+        BodyLength::Chunked=>b"Transfer-Encoding: chunked\r\n"@,
+    }
+}
+
 // Unlimited mathematical interpretation. Syntax errors and excessive
 // magnitude are distinct here, but both reject the field on the wire.
 spec fn symbol(b:u8)->nat {
@@ -433,6 +518,55 @@ fn payload_split(input:&[u8],size:usize,at:usize)->(used:usize)
     let next=chunk_delimiter(true,input[end+1]).unwrap();
     assert(next==Chunk::Size);
     end+2
+}
+}
+
+verus! {
+proof fn roundtrip(v:u64,r:u64)
+    requires r==10 || r==16,
+    ensures render(v,r).len()>0, magnitude(render(v,r),r)==Some(v as nat),
+        clean(render(v,r)),
+    decreases v,
+{
+    let digits=render(v,r);
+    if v<r {
+        assert(digits.drop_last() =~= Seq::<u8>::empty());
+        assert(digits.last()==ascii(v));
+        assert(symbol(digits.last())==v);
+        assert(magnitude(digits.drop_last(),r)==Some(0nat));
+        assert(magnitude(digits,r)==Some(v as nat));
+        assert forall|i:int|0<=i<digits.len() implies digits[i]!=13 && digits[i]!=10 by {
+            assert(digits[i]==ascii(v));
+        }
+    } else {
+        roundtrip(v/r,r);
+        assert(digits.drop_last() =~= render(v/r,r));
+        assert(digits.last()==ascii(v%r));
+        assert(symbol(digits.last())==v%r);
+        assert(magnitude(digits.drop_last(),r)==Some((v/r) as nat));
+        assert forall|i:int|0<=i<digits.len() implies digits[i]!=13 && digits[i]!=10 by {
+            if i<digits.len()-1 {assert(digits[i]==render(v/r,r)[i]);}
+            else {assert(digits[i]==digits.last());}
+        }
+        if r==10 {assert((v/10)*10+v%10==v);}
+        else {assert((v/16)*16+v%16==v);}
+        assert((v/r)*r+v%r==v);
+        assert(magnitude(digits,r)==Some(v as nat));
+    }
+}
+
+// Compose the actual mutable output with a subsequent decoder even if
+// unrelated bytes preceded the number in the output vector.
+fn wire_number(out:&mut Vec<u8>,value:u64,radix:u64)->(parsed:Option<u64>)
+    requires radix==10 || radix==16,
+    ensures parsed==Some(value),final(out)@==old(out)@+render(value,radix),
+{
+    let offset=out.len();
+    write_number(out,value,radix);
+    let digits=&out[offset..];
+    assert(digits@ =~= render(value,radix));
+    proof {roundtrip(value,radix);}
+    number(digits,radix)
 }
 }
 }

@@ -36,17 +36,23 @@ async fn exchange(mut stream: Stream, client: bool, count: usize) -> Vec<u64> {
 fn endpoint(fd: TcpStream, client: bool, mode: Mode, count: usize) -> Vec<u64> {
     fd.set_nonblocking(true).unwrap();
     fd.set_nodelay(true).unwrap();
+    // This arm skips task dispatch. It is not an eventfd-only delta.
+    if let Mode::Interruptible = mode {
+        let prepared = prepare(interrupt_fd);
+        // Never label a fallback sample as the private driver.
+        assert!(prepared.is_ok());
+        return run_endpoint(prepared, |driver| {
+            let socket = Stream(Async::register(fd, driver).unwrap());
+            exchange(socket, client, count)
+        })
+        .unwrap();
+    }
     let driver = match mode {
         Mode::Shared => Reactor::get(),
         _ => Reactor::create(),
     }
     .unwrap();
     let socket = Stream(Async::register(fd, driver.clone()).unwrap());
-    // Isolate the cost of the interruptible single-root path. This arm
-    // also skips local task dispatch, so it is not an eventfd-only delta.
-    if let Mode::Interruptible = mode {
-        return drive(&driver, exchange(socket, client, count));
-    }
     let ex = LocalExecutor::new();
     let done = Rc::new(Cell::new(false));
     let signal = done.clone();
@@ -165,10 +171,43 @@ impl Wake for Root {
 
 // A single root, with ownership of the interrupt descriptor independent
 // of escaped wakers. The stop token is private to this test reactor.
-fn drive<F: Future>(driver: &Reactor, future: F) -> F::Output {
+fn interrupt_fd() -> io::Result<OwnedFd> {
     use rustix::event::{eventfd, EventfdFlags};
-    let fd = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap());
-    epoll::add(&driver.epoll, &*fd, epoll::EventData::new_u64(0), Flags::IN).unwrap();
+    Ok(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?)
+}
+
+fn attach(driver: &Reactor, fd: OwnedFd) -> io::Result<Arc<OwnedFd>> {
+    epoll::add(&driver.epoll, &fd, epoll::EventData::new_u64(0), Flags::IN)?;
+    Ok(Arc::new(fd))
+}
+
+fn prepare(open: impl FnOnce() -> io::Result<OwnedFd>) -> io::Result<(Arc<Reactor>, Arc<OwnedFd>)> {
+    let driver = Reactor::create()?;
+    let fd = attach(&driver, open()?)?;
+    Ok((driver, fd))
+}
+
+// Choose the driver before registration or the first poll. Replaying a
+// partially executed future could duplicate a successful write.
+fn run_endpoint<F: Future>(
+    prepared: io::Result<(Arc<Reactor>, Arc<OwnedFd>)>,
+    make: impl FnOnce(Arc<Reactor>) -> F,
+) -> io::Result<F::Output> {
+    match prepared {
+        Ok((driver, fd)) => Ok(drive_attached(&driver, fd, make(driver.clone()))),
+        Err(_) => Ok(LocalExecutor::new().run_until(make(Reactor::get()?))),
+    }
+}
+
+fn drive<F: Future>(driver: &Reactor, future: F) -> F::Output {
+    drive_attached(
+        driver,
+        attach(driver, interrupt_fd().unwrap()).unwrap(),
+        future,
+    )
+}
+
+fn drive_attached<F: Future>(driver: &Reactor, fd: Arc<OwnedFd>, future: F) -> F::Output {
     let root = Arc::new(Root {
         fd: Arc::downgrade(&fd),
         owner: thread::current().id(),
@@ -292,4 +331,42 @@ fn busy_root_services_subscribed_socket() {
         }),
     );
     assert!(attempts > 1);
+}
+
+#[test]
+fn interrupt_setup_failure_uses_shared_driver_before_poll() {
+    use std::io::{Read, Write};
+    for setup in [
+        prepare(|| Err(Errno::MFILE.into())),
+        prepare(|| Ok(std::fs::File::open("/dev/null")?.into())),
+    ] {
+        assert!(setup.is_err());
+        let (mut sender, reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            sender.write_all(b"x").unwrap();
+        });
+        let mut byte = [0];
+        run_endpoint(setup, |driver| async move {
+            assert!(Arc::ptr_eq(&driver, &Reactor::get().unwrap()));
+            let socket = Async::register(reader, driver).unwrap();
+            let mut read = std::pin::pin!(socket.read_with(|mut fd| fd.read(&mut byte)));
+            let mut start = Some(tx);
+            std::future::poll_fn(|cx| {
+                let result = read.as_mut().poll(cx);
+                if let Some(tx) = start.take() {
+                    assert!(result.is_pending());
+                    tx.send(()).unwrap();
+                }
+                result
+            })
+            .await
+            .map(|n| assert_eq!(n, 1))
+        })
+        .unwrap()
+        .unwrap();
+        peer.join().unwrap();
+    }
 }

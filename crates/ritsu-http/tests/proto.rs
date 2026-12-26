@@ -698,3 +698,40 @@ fn wire_numbers_accept_u64_max_and_reject_the_next_integer() {
         Err(ParseError::InvalidChunkSize)
     );
 }
+
+#[test]
+fn numeric_wire_output_matches_decimal_and_lowercase_hex_formatting() {
+    let mut values = vec![0u64, 1, u64::MAX - 1, u64::MAX];
+    for base in [10u64, 16u64] {
+        let mut power = 1u64;
+        while let Some(next) = power.checked_mul(base) {
+            values.extend_from_slice(&[next - 1, next, next + 1]);
+            power = next;
+        }
+    }
+    for value in values {
+        let mut out = b"prefix".to_vec();
+        encode_response(
+            &mut out,
+            Status::OK,
+            &Headers::new(),
+            BodyLength::Fixed(value),
+            None,
+        )
+        .unwrap();
+        let expected = format!("prefixHTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\n");
+        assert_eq!(out, expected.as_bytes());
+    }
+    for len in [0, 1, 9, 10, 15, 16, 255, 256, 4095, 4096, 65535, 65536] {
+        let mut out = b"prefix".to_vec();
+        let data = vec![b'x'; len];
+        encode_chunk(&mut out, &data);
+        let mut expected = b"prefix".to_vec();
+        if len != 0 {
+            expected.extend_from_slice(format!("{len:x}\r\n").as_bytes());
+            expected.extend_from_slice(&data);
+            expected.extend_from_slice(b"\r\n");
+        }
+        assert_eq!(out, expected);
+    }
+}

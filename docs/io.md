@@ -756,3 +756,23 @@ were 81.08, 82.41 and 57.38 µs. Moving socket polling onto the waiting
 owner cut median latency by 40% relative to a dedicated thread. Private
 reactors alone had little effect. These are loopback results. Evaluate
 fallback, cross-thread interruption and idle CPU before changing defaults.
+
+The [four-mode run](https://github.com/mkusaka/ritsu/actions/runs/52013462268/job/160820979518)
+passed the idle and steal checks (98.48% minimum idle before, 99% after,
+zero steal). The [48 observations](../perf/interruptible-epoll.csv)
+give these medians across twelve rotations, in microseconds.
+
+| Mode | p50 | p99 | p99.9 |
+| --- | ---: | ---: | ---: |
+| Shared | 54.28 | 80.13 | 90.36 |
+| Dedicated | 55.75 | 82.93 | 94.14 |
+| Parked | 33.09 | 56.66 | 69.63 |
+| Interruptible | 33.21 | 55.10 | 66.82 |
+
+The single-root variant stayed close to Parked in this sample. This
+does not predict multi-task performance. A subsequent setup test forces
+both eventfd exhaustion and kernel rejection of a non-pollable descriptor.
+The driver choice precedes registration and construction of the future.
+On setup failure the shared reactor services a pending read. The benchmark
+rejects fallback samples. Recovery after a successful first poll,
+resources escaping their worker and fallback during a long poll are open.

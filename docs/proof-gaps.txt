@@ -31,10 +31,6 @@ direct  crates/ritsu/src/runtime.rs submit
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
 direct  crates/ritsu/src/runtime/join_set.rs drop
-direct  crates/ritsu/src/runtime/rescan.rs publish
-direct  crates/ritsu/src/runtime/rescan.rs take
-direct  crates/ritsu/src/runtime/returns.rs can_scan
-direct  crates/ritsu/src/runtime/returns.rs publish
 direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
 direct  crates/ritsu/src/sim.rs register
