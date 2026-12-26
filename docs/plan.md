@@ -15,16 +15,15 @@ optimization shipping.
 ## Current priorities
 
 An external review on 2026-12-27 found the evidence strong and the public
-API behind it. Take these in order before adding worker backends or
+API behind it. Items 1 and 2, join errors and rejected futures, are done.
+Take the rest in order before adding worker backends or
 primitives. Proof work follows the [proof backlog](#proof-backlog), which
 puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 1 | Separate panic from cancellation. RemoteTask, JoinSet and TaskGroup report both as Cancelled and discard the payload | A JoinError distinguishes them and gives access to the panic payload. Hostile payload destructors stay isolated |
-| 2 | Return the rejected future. A Full or Closed spawn drops it | The error returns ownership, and an async spawn waits for capacity with tested cancellation |
 | 3 | Reduce cross-worker TCP cost. The [worker_tcp controls](io.md#cross-worker-tcp-controls) put fixed Ritsu owners near 31 µs, Tokio with a dedicated I/O thread at 32 µs and freely migrating Tokio at 5 µs on a loaded guest. Placement and the separate readiness thread are the leading explanation, not the wake layout | [Low-noise controls](io.md#parked-endpoint-experiment) favor worker polling. Test external wakeups, fairness and fallback before adoption. Keep FIFO and started-task affinity for now |
-| 4 | Choose one default worker backend. Eight Runtime constructors are public. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved. Other backends become private or experimental |
+| 4 | Choose one default worker backend. The builder hides the others behind an experimental enum. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
 The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
@@ -47,9 +46,6 @@ Open rows are free to take. Remove a row once its fix is on main.
 | Blocking pool | A rejected closure is dropped | Return it, consistent with SpawnError | L |
 | Locks | into_inner panics after a forgotten guard. A finished Lock can be polled again | One documented rule | L |
 | Errors | Several error types lack std::error::Error. recv and try_recv differ by channel | Consistent types and signatures | L |
-| Tasks | RemoteTask has no detach, so dropping a handle cancels by surprise | detach, as on the local Task | L |
-| Runtime | Eight constructors, no builder, no block_on, no access to the current spawner | One builder with defaults | L |
-| Entry point | ritsu::main has no worker option | workers argument once the builder lands | L |
 | Mutex | Lock and unlock move the protected value | Keep the value in place. Needs a safety argument | Open |
 | Sources | 170 include! and 251 macro_rules! uses at a834982 obscure navigation | No new step files without a proof client. Merge those with one user | Open |
 | Platforms | Windows CI is new and its fallback has gaps, see [platforms](platforms.md) | Passing CI, then an independent cursor for positional I/O | L |
@@ -143,11 +139,10 @@ proofs. The Linux parked-worker experiment stays in the test harness.
 
 | Group L scope | Paths |
 | --- | --- |
-| Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
-| Poll-based readiness, split halves, socket options, ecosystem adapters | crates/ritsu/src/io.rs, src/io, crates/ritsu-compat |
+| Production worker-driven readiness, opt-in through RuntimeBuilder, building on the cloud group's parked-worker experiment | crates/ritsu/src/io/linux.rs, kqueue.rs, readiness.rs, executor.rs, ticket_executor.rs, runtime worker loops |
+| Bounded runtime shutdown and waiting forms of spawn_on | crates/ritsu/src/runtime.rs, src/runtime |
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
 | HTTP/1.1, TLS and WebSocket review fixes and integration | crates/ritsu-http, crates/ritsu-tls, crates/ritsu-ws |
-| Randomized cross-backend stress tests | crates/ritsu-stress |
 | Proofs of the returns and rescan handshakes, HTTP length kernels | crates/ritsu/proofs, docs/proof-coverage.md, docs/p0.md wording |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
