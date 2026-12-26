@@ -171,26 +171,40 @@ impl IndexQueue {
     }
 }
 
-/// Bounded MPMC handoff of owned boxes. An operation never waits for a
-/// suspended peer. In-flight pushes and pops count against capacity.
-/// The caller controls allocation and destruction outside the operation.
-pub struct BoxQueue<T> {
-    free: AtomicU8,
-    fifo: IndexQueue,
-    cells: [Cell<T>; 7],
+// Both transports hand off an exclusively reserved cell through an
+// IndexQueue ticket. There is no cell access on a speculative snapshot.
+pub(super) trait Transfer: Default {
+    type Value;
+    fn place(&self, value: Self::Value);
+    fn remove(&self) -> Option<Self::Value>;
 }
-impl<T> Default for BoxQueue<T> {
+impl<T> Default for Cell<T> {
     fn default() -> Self {
         Self::new()
     }
 }
-impl<T> BoxQueue<T> {
-    pub const CAPACITY: usize = 7;
-    pub fn new() -> Self {
+impl<T> Transfer for Cell<T> {
+    type Value = Box<T>;
+    fn place(&self, value: Self::Value) {
+        self.store(value);
+    }
+    fn remove(&self) -> Option<Self::Value> {
+        self.take()
+    }
+}
+
+pub(super) struct Transport<C> {
+    free: AtomicU8,
+    pub(super) fifo: IndexQueue,
+    cells: [C; 7],
+}
+
+impl<C: Transfer> Transport<C> {
+    pub(super) fn new() -> Self {
         Self {
             free: AtomicU8::new(127),
             fifo: IndexQueue::new(),
-            cells: std::array::from_fn(|_| Cell::new()),
+            cells: std::array::from_fn(|_| C::default()),
         }
     }
     fn reserve(&self) -> Option<usize> {
@@ -206,60 +220,31 @@ impl<T> BoxQueue<T> {
         }
         None
     }
-    fn push(&self, value: Box<T>, local: bool) -> Result<(), Box<T>> {
+    pub(super) fn push(&self, value: C::Value, local: bool) -> Result<(), C::Value> {
         let Some(index) = self.reserve() else {
             return Err(value);
         };
-        self.cells[index].store(value);
+        self.cells[index].place(value);
         if self.fifo.push(index as u8, local).is_err() {
             // A close can beat publication. No ticket escaped. This
-            // reservation still exclusively owns the unpublished box.
+            // reservation still exclusively owns the unpublished value.
             return Err(self.release(index));
         }
         Ok(())
     }
-    fn release(&self, index: usize) -> Box<T> {
+    pub(super) fn release(&self, index: usize) -> C::Value {
         let value = self.cells[index]
-            .take()
+            .remove()
             .expect("ticket requires initialized value");
         self.free
             .fetch_or(IndexQueue::release_mask(index as u8), RECLAIM);
         value
     }
-    /// Rejection returns the original allocation, including a racing close.
-    pub fn try_push(&self, value: Box<T>) -> Result<(), Box<T>> {
-        self.push(value, false)
-    }
-    /// This box can be removed only by try_pop or queue destruction.
-    pub fn try_push_local(&self, value: Box<T>) -> Result<(), Box<T>> {
-        self.push(value, true)
-    }
-    /// Claim the oldest published payload. Empty excludes pending publications.
-    pub fn try_pop(&self) -> Option<Box<T>> {
-        self.fifo.try_pop().map(|i| self.release(i as usize))
-    }
-    /// Claim the newest movable payload before closure.
-    pub fn try_steal(&self) -> Option<Box<T>> {
-        self.fifo.try_steal().map(|i| self.release(i as usize))
-    }
-    /// Claim the oldest movable payload before closure.
-    pub fn try_steal_oldest(&self) -> Option<Box<T>> {
-        self.fifo
-            .try_steal_oldest()
-            .map(|i| self.release(i as usize))
-    }
-    /// Stop publishing and stealing. Remaining boxes may be drained by try_pop.
-    pub fn close(&self) -> bool {
-        self.fifo.close()
-    }
-    pub fn is_closed(&self) -> bool {
-        self.fifo.is_closed()
-    }
-    /// A snapshot counting published boxes only.
-    pub fn len(&self) -> usize {
-        self.fifo.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.fifo.is_empty()
-    }
 }
+
+/// Bounded MPMC handoff of owned boxes. An operation never waits for a
+/// suspended peer. In-flight pushes and pops count against capacity.
+/// The caller controls allocation and destruction outside the operation.
+pub struct BoxQueue<T>(Transport<Cell<T>>);
+include!("transport_api.rs");
+transport_api!(BoxQueue, Box<T>);

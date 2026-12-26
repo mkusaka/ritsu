@@ -23,10 +23,8 @@ strong_steps!(rust_items);
 include!("anchor_steps.rs");
 anchor_steps!(rust_items);
 
-struct Allocation<T> {
-    owners: AtomicUsize,
-    value: T,
-}
+include!("strong_layout.rs");
+strong_layout!(rust_items);
 
 /// A shared owning reference without weak handles. Each live reference
 /// contributes one strong credit. The final releaser drops the value.

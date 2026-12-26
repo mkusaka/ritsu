@@ -2,35 +2,48 @@
 //! by prebuilding boxes, receiver buffers and threads.
 #![forbid(unsafe_code)]
 use concurrent_queue::ConcurrentQueue;
+use std::borrow::Borrow;
 use std::{
     sync::Barrier,
     thread,
     time::{Duration, Instant},
 };
-use verus_memory::BoxQueue;
+use verus_memory::{BoxQueue, InlineQueue};
 
 trait Queue: Sync {
-    fn push(&self, item: Box<usize>) -> Result<(), Box<usize>>;
-    fn pop(&self) -> Option<Box<usize>>;
+    type Item: From<usize> + Borrow<usize> + Send;
+    fn push(&self, item: Self::Item) -> Result<(), Self::Item>;
+    fn pop(&self) -> Option<Self::Item>;
 }
-impl Queue for ConcurrentQueue<Box<usize>> {
-    fn push(&self, item: Box<usize>) -> Result<(), Box<usize>> {
+impl<T: From<usize> + Borrow<usize> + Send> Queue for ConcurrentQueue<T> {
+    type Item = T;
+    fn push(&self, item: Self::Item) -> Result<(), Self::Item> {
         self.push(item).map_err(|e| e.into_inner())
     }
-    fn pop(&self) -> Option<Box<usize>> {
+    fn pop(&self) -> Option<Self::Item> {
         self.pop().ok()
     }
 }
 impl Queue for BoxQueue<usize> {
-    fn push(&self, item: Box<usize>) -> Result<(), Box<usize>> {
+    type Item = Box<usize>;
+    fn push(&self, item: Self::Item) -> Result<(), Self::Item> {
         self.try_push(item)
     }
-    fn pop(&self) -> Option<Box<usize>> {
+    fn pop(&self) -> Option<Self::Item> {
+        self.try_pop()
+    }
+}
+impl Queue for InlineQueue<usize> {
+    type Item = usize;
+    fn push(&self, item: usize) -> Result<(), usize> {
+        self.try_push(item)
+    }
+    fn pop(&self) -> Option<usize> {
         self.try_pop()
     }
 }
 const PER_THREAD: usize = 4096;
-fn run(queue: impl Queue, pairs: usize) -> Duration {
+fn run<Q: Queue>(queue: Q, pairs: usize) -> Duration {
     let ready = Barrier::new(2 * pairs + 1);
     let start = Barrier::new(2 * pairs + 1);
     let end = Barrier::new(2 * pairs + 1);
@@ -40,12 +53,12 @@ fn run(queue: impl Queue, pairs: usize) -> Duration {
         let mut readers = vec![];
         for id in 0..pairs {
             scope.spawn(move || {
-                let boxes: Vec<_> = (id * PER_THREAD..(id + 1) * PER_THREAD)
-                    .map(Box::new)
+                let values: Vec<_> = (id * PER_THREAD..(id + 1) * PER_THREAD)
+                    .map(Q::Item::from)
                     .collect();
                 r.wait();
                 s.wait();
-                for mut item in boxes {
+                for mut item in values {
                     while let Err(back) = q.push(item) {
                         item = back;
                         std::hint::spin_loop();
@@ -76,7 +89,7 @@ fn run(queue: impl Queue, pairs: usize) -> Duration {
         let mut result: Vec<_> = readers
             .into_iter()
             .flat_map(|j| j.join().unwrap())
-            .map(|v| *v)
+            .map(|v| *v.borrow())
             .collect();
         result.sort_unstable();
         assert!(result.into_iter().eq(0..pairs * PER_THREAD));
@@ -84,11 +97,25 @@ fn run(queue: impl Queue, pairs: usize) -> Duration {
     })
 }
 fn main() {
-    println!("pairs,round,transfers,box_queue_ns,concurrent_queue_ns");
+    let inline = std::env::args().nth(1).as_deref() == Some("--inline");
+    let layout = if inline { "inline" } else { "box" };
+    println!("pairs,round,transfers,{layout}_queue_ns,concurrent_queue_ns");
     for n in [1, 2, 4] {
         for round in 0..8 {
-            let candidate = || run(BoxQueue::new(), n);
-            let reference = || run(ConcurrentQueue::bounded(7), n);
+            let candidate = || {
+                if inline {
+                    run(InlineQueue::new(), n)
+                } else {
+                    run(BoxQueue::new(), n)
+                }
+            };
+            let reference = || {
+                if inline {
+                    run(ConcurrentQueue::<usize>::bounded(7), n)
+                } else {
+                    run(ConcurrentQueue::<Box<usize>>::bounded(7), n)
+                }
+            };
             let (a, b) = if round % 2 == 0 {
                 (candidate(), reference())
             } else {

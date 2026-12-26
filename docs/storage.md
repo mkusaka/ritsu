@@ -684,3 +684,64 @@ by the upgraded owner must return its exact handle for the serialized
 path. Detachment empties the cell before returning the payload. A weak
 observer checks that empty cell before the final anchor deallocation.
 The mutex supplies the cell permission and remains trusted.
+
+### Inline work transfer
+
+[InlineQueue](../crates/verus-memory/src/inline_queue.rs) stores seven
+arbitrary values directly in AtomicSlot cells. BoxQueue retains its
+pointer exchange backend. Both use one private transport for capacity,
+publication rollback and affinity. No operation allocates on behalf of
+an inline payload. Queue size grows with payload size. No new unsafe
+block is required. The existing slot implementation retains its
+UnsafeCell contract.
+
+[The SC proof](../crates/verus-memory/proofs/inline_queue.rs) connects
+the exclusive slot permission to the packed queue and free mask for any
+valid seven-cell state at operation boundaries. Admission, full and
+closed rejection, owner, newest and oldest extraction preserve unaffected
+slots. A close rejection must return both the original value and its
+reservation. Overlap between those cuts still relies on the separate
+ticket and slot protocols. Loom tests competing claims and close during
+staging. Strict Miri covers send-only values, reuse and destruction.
+
+Run `cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin queue -- --inline`
+for word-sized inline values. Omit the final option for boxed values.
+Three trials alternate candidate and concurrent-queue order within each
+trial, excluding round zero of each. Median milliseconds for 4,096
+transfers per producer follow.
+
+| Producer/consumer pairs | [Inline](../perf/inline_transport.csv) | Control | [Boxed](../perf/box_transport.csv) | Control |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.576 | 0.317 | 0.637 | 0.298 |
+| 2 | 1.084 | 0.659 | 2.086 | 1.466 |
+| 4 | 27.379 | 27.068 | 11.981 | 27.644 |
+
+The shared host showed large scheduling outliers for eight spinning
+threads. The four-pair numbers cannot rank the algorithms reliably.
+Allocation-free storage alone did not close the one-pair throughput gap.
+The two transports remain explicit alternatives.
+
+[Overlapping inline transfers](../crates/verus-memory/proofs/inline_overlap.rs)
+share the [phase ledger](../crates/verus-memory/proofs/support/slot_ledger.rs)
+with the pointer transport. A worker must present the matching exclusive
+token to initialize a slot or take its value. Other cuts leave occupancy
+unchanged. The two-producer witness delays one staged value while another
+is published and claimed, then checks both publication and close rollback
+of the delayed item. The final slot values and phase map equal the
+initial ones. This composes storage permissions at those cuts. The
+correspondence of the whole concurrent Rust loop to these steps remains
+a separate obligation.
+
+### Raw strong allocation
+
+[The raw transfer proof](../crates/verus-memory/proofs/strong_raw.rs)
+instantiates the [production header](../crates/verus-memory/src/strong_layout.rs)
+with a permissioned atomic. The nonempty layout is allocated at its
+required size and alignment. A checked retain, a failed stale CAS and a
+nonfinal release preserve the initialized pointer, its provenance and
+deallocation right. At zero, the finalizer receives the exact payload
+before deallocation. It borrows the deallocator permission for the
+duration of the call. Moving deallocation before the callback must fail
+the linear ownership check. The witness assumes a nonzero header layout
+and normal return from the callback. It does not model unwinding in
+Rust's Box drop glue or independently prove allocator correctness.

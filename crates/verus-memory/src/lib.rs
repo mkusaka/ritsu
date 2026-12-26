@@ -36,3 +36,8 @@ pub use box_queue::{BoxQueue, IndexQueue};
 mod atomic_slot;
 #[cfg(target_has_atomic = "8")]
 pub use atomic_slot::AtomicSlot;
+
+#[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
+mod inline_queue;
+#[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
+pub use inline_queue::InlineQueue;

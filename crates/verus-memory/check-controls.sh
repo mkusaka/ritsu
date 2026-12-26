@@ -390,3 +390,27 @@ if "$verus" "$tmp/proofs/packed.rs" --verify-root --verify-function steal_word >
     exit 1
 fi
 echo 'Negative control passed: a priority probe must choose the oldest movable ticket.'
+
+# Rollback must return both the inline payload and the mask credit.
+"$verus" crates/verus-memory/proofs/inline_overlap.rs
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i '/release_slot(.*Ghost(b),Ghost(returned));/d' "$tmp/proofs/inline_queue.rs"
+if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ready(final(q))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: inline rollback must restore its mask credit.'
+
+# A finalizer cannot borrow storage after the deallocation token moved.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+"$verus" crates/verus-memory/proofs/strong_raw.rs
+sed -i '/let result=invoke(p,allocation.value,finish/ {h;d;}; /deallocate(p as \*mut u8/ G' "$tmp/proofs/strong_raw.rs"
+if "$verus" "$tmp/proofs/strong_raw.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 's.free' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: finalization must precede deallocation.'
