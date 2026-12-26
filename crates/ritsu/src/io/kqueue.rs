@@ -35,6 +35,27 @@ struct Table {
     // kqueue identifies a filter by descriptor number. Adding one twice
     // would silently redirect the first owner's events to the second.
     descriptors: HashSet<RawFd>,
+    // The registration behind each reserved number.
+    owners: HashMap<RawFd, u64>,
+}
+impl Table {
+    /// Forget the owner of a number if that descriptor has been closed. An
+    /// Async leaked with a borrowed descriptor never deregisters itself.
+    /// Closing removes the kernel's filters, so an owner with none left can
+    /// receive no event. The caller holds the number's new descriptor open.
+    fn evict_closed(&mut self, queue: &OwnedFd, fd: RawFd) {
+        let Some(&token) = self.owners.get(&fd) else {
+            return;
+        };
+        // Enabling an enabled filter with its own token changes nothing. A
+        // pipe can lack one direction, so require that both are missing.
+        let missing = i64::from(Errno::NOENT.raw_os_error());
+        if matches!(change(queue, fd, Flags::ENABLE, token), Ok(codes) if codes == [missing; 2]) {
+            self.live.remove(&token);
+            self.descriptors.remove(&fd);
+            self.owners.remove(&fd);
+        }
+    }
 }
 struct Reactor {
     queue: OwnedFd,
@@ -215,7 +236,9 @@ impl Reactor {
 }
 
 /// One registered nonblocking descriptor. Wrap only pollable resources.
-/// A descriptor number can belong to one wrapper at a time.
+/// A descriptor number can belong to one wrapper at a time. Another attempt
+/// returns AlreadyExists. A wrapper leaked with a borrowed descriptor stops
+/// counting once that descriptor is closed.
 pub struct Async<T: AsFd> {
     // Present until into_inner or drop takes it.
     fd: Option<T>,
@@ -254,6 +277,7 @@ impl<T: AsFd> Async<T> {
             }
             let token = next_token(table.high)
                 .ok_or_else(|| io::Error::other("kqueue token exhaustion"))?;
+            table.evict_closed(&reactor.queue, raw);
             if !reserve_fd(&mut table.descriptors, raw) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -279,6 +303,7 @@ impl<T: AsFd> Async<T> {
                 return Err(error);
             }
             publish(&mut table.live, token, Arc::downgrade(&interest));
+            table.owners.insert(raw, token);
             token
         };
         Ok(Self {
@@ -293,6 +318,10 @@ impl<T: AsFd> Async<T> {
         let fd = self.fd.take()?;
         // Keep the number reserved until its filters are gone.
         let mut table = self.reactor.table.lock().unwrap();
+        if table.owners.get(&self.raw) != Some(&self.token) {
+            return Some(fd); // evicted, and the number may have a new owner
+        }
+        table.owners.remove(&self.raw);
         let Table {
             live, descriptors, ..
         } = &mut *table;
@@ -481,6 +510,39 @@ mod tests {
         let again = Async::register(&a, reactor.clone()).unwrap();
         within(again.readable()).unwrap();
         drop((alias, again));
+        let table = reactor.table.lock().unwrap();
+        assert!(table.live.is_empty() && table.descriptors.is_empty());
+        drop(table);
+        reactor.stop().unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_forgotten_borrow_does_not_reserve_its_number_after_close() {
+        let (reactor, worker) = started();
+        let (a, _b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let raw = a.as_raw_fd();
+        std::mem::forget(Async::register(&a, reactor.clone()).unwrap());
+        // Still open, so the number is taken.
+        let error = Async::register(&a, reactor.clone()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        // Give the number to another socket. The old one closes with it.
+        let (c, mut d) = UnixStream::pair().unwrap();
+        c.set_nonblocking(true).unwrap();
+        let mut slot = OwnedFd::from(a);
+        rustix::io::dup2(&c, &mut slot).unwrap();
+        assert_eq!(slot.as_raw_fd(), raw);
+        let next = Async::register(UnixStream::from(slot), reactor.clone()).unwrap();
+        within(async {
+            let mut ready = std::pin::pin!(next.readable());
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(ready.as_mut().poll(cx).is_pending())).await
+            );
+            d.write_all(b"x").unwrap();
+            ready.await.unwrap();
+        });
+        drop(next);
         let table = reactor.table.lock().unwrap();
         assert!(table.live.is_empty() && table.descriptors.is_empty());
         drop(table);
