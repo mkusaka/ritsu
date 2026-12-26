@@ -1631,3 +1631,25 @@ cross-platform checks are separate gates.
 - The merged snapshot passed 469 stable, 406 Ohm, 48 memory Loom and
   158 runtime Loom tests, Clippy and rustdoc. Raw TCP samples and the
   measured placement decision are linked above.
+
+## 2026-12-27 — Registry reuse, reader progress and placement controls
+
+- [Registry transitions](io.md#registration-proof-boundary) passed 20
+  Verus checks. Both a stale routing mutation and a leaked reservation
+  failed as expected. Linux and macOS now share checked table operations.
+  The kqueue path attempts cleanup even when a change failed without
+  returning both receipts. Kernel behavior and Weak upgrades are trusted.
+- [Broadcast retention](../perf/broadcast-retention.csv) tracks cold
+  storage separately from steady operation. Capacity one now reserves
+  just one entry at first send. Writer service uses per-reader fairness.
+- [Bounded LIFO](../perf/wake-order.md) reduced pair latency but increased
+  background dispatch delay. Keep FIFO. The [started-job skew experiment](../perf/started-skew.md)
+  found a real cost for pinned jobs. Moving them requires a separate
+  wake and pinning argument.
+- Before the concurrent HTTP and combinator integration, 470 stable,
+  407 Ohm, 48 storage Loom and 159 runtime Loom cases passed, plus Clippy,
+  rustdoc, six readiness interleavings tests and the comparison checks.
+  The earlier combined iRC11 sweep completed both suites successfully.
+- After integrating HTTP and combinators, 571 stable and 508 Ohm tests
+  passed with Clippy and rustdoc. The stream cancellation test now pins
+  its local future on the stack to meet the warning gate.
