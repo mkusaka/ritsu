@@ -287,3 +287,51 @@ guard and one-word path. Respective single-slot recycling medians were
 52.2, 53.5 and 52.9 ns. The extra count maintenance can still show up
 on very short jobs. The 4096-slot two-survivor case stayed at 132 ns
 after the guard change.
+
+### Shared signal storage
+
+A ticket slot now keeps its separately allocated signal in one field
+throughout use and retirement. Installing an embedded job leaves the
+spare in place and bypasses it for both notification and polling.
+Retiring an embedded job also leaves the spare alone. The next routed
+job takes the spare and resets it only if `Arc::get_mut` succeeds.
+An escaped waker or abort handle therefore prevents reuse of that
+allocation. The active route stays explicit because inline completion
+can consume the reservation before the poll guard runs.
+
+The Verus harness in `proofs/ticket_route.rs` imports installation,
+selection and unwind removal from `src/ticket_storage.rs`.
+`pick_spare_control` incorrectly chooses the cached signal while
+running an embedded task. The mixed-route test runs three generations
+in one physical slot under Miri and invokes both kinds of stale wake.
+
+[Storage measurements](../perf/ticket-storage.csv) compare release
+builds of the same source snapshot with the two executor layouts.
+Each executable ran 24 times in alternating order, excluding round
+zero. The table records median allocator counts, bytes or nanoseconds
+per task or tick. CPU affinity is recorded per case. On this 64-bit
+host every preallocated slot saved eight bytes. With four workers and
+1,024 slots each the atomic lifecycle fell from 510,516 to 477,748
+bytes at 134 allocations. The inline pool fell from 306,148 to 273,380
+bytes at 136 allocations.
+
+Warm slot reuse went from 58.1 to 56.0 ns. Post-burst medians moved by
+at most 3.4%. The first two-CPU sample showed 10–14% higher latency
+on large retained captures. Repeating on the same CPU pair gave
+changes from -1.6% to +2.2% for those captures. Another pair gave
+mixed results including an 11% slowdown in the bounded case. Treat
+these timings as inconclusive on a shared host. The memory reduction
+was consistent. Recheck large captures on isolated cores before using
+the timing data for a default-backend decision.
+
+`proofs/ticket_reuse.rs` checks the reset and publication decisions
+with a linear pointer permission and a separate SC owner counter.
+Given the exclusivity decision of `Arc::get_mut`, a sole owner may
+clear cancellation and reset the existing gate. With outstanding
+owners, the fresh allocation is disjoint, and a stale publication
+remains suppressed until those owners release the old gate. This
+models the Arc contract, including the absence of weak references
+for this private signal. `alias_reset_control` attempts to reset
+without exclusivity. Loom races recycling against the last escaped
+notification. Miri checks both pointer reuse after cancellation and
+the distinct allocation with a retained abort handle.

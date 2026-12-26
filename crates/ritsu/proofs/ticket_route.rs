@@ -278,3 +278,44 @@ fn sole_word(cursor:usize,count:usize,byte:u8)->(out:usize)
     slot
 }
 }
+
+include!("../src/ticket_storage.rs");
+macro_rules! checked_storage {
+    (fn install_route<T>($cache:ident:&mut Option<T>,$incoming:ident:Option<T>)->bool $bind:block
+     fn selected_route<T>($cell:ident:&Option<T>,$flag:ident:bool)->Option<&T> $active:block
+     fn unwind_route<T>($spare:ident:&mut Option<T>,$embedded:ident:bool)->Option<T> $take:block) => {
+        verus! {
+            fn install_route<T>($cache:&mut Option<T>,$incoming:Option<T>)->(out:bool)
+                requires $incoming.is_some() ==> old($cache).is_none(),
+                ensures out==$incoming.is_none(),
+                    *final($cache)==if out {*old($cache)} else {$incoming},
+            $bind
+            fn selected_route<T>($cell:&Option<T>,$flag:bool)->(out:Option<&T>)
+                ensures out.is_some()==(!$flag && $cell.is_some()),
+                    out.is_some() ==> *out.unwrap()==$cell.unwrap(),
+            $active
+            fn unwind_route<T>($spare:&mut Option<T>,$embedded:bool)->(out:Option<T>)
+                ensures out==if $embedded {None} else {*old($spare)},
+                    *final($spare)==if $embedded {*old($spare)} else {None},
+            $take
+        }
+    }
+}
+route_storage!(checked_storage);
+
+verus! {
+fn embedded_between<T>(cache:&mut Option<T>,next:T)->(old_signal:Option<T>)
+    ensures old_signal==*old(cache),*final(cache)==Some(next),
+{
+    let embedded=install_route(cache,None);
+    let chosen=selected_route(cache,embedded && !cfg!(pick_spare_control));
+    assert(chosen.is_none());
+    let removed=unwind_route(cache,embedded);
+    assert(removed.is_none());
+    let old_signal=cache.take();
+    let fresh=install_route(cache,Some(next));
+    let active=selected_route(cache,fresh);
+    assert(active.is_some() && *active.unwrap()==next);
+    old_signal
+}
+}

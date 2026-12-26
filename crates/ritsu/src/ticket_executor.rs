@@ -19,12 +19,15 @@ include!("ticket_owned.rs");
 include!("ticket_abort.rs");
 include!("ticket_words.rs");
 include!("ticket_route.rs");
+include!("ticket_storage.rs");
 include!("extent_steps.rs");
 include!("region_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 ticket_route!(rust_items);
+route_storage!(rust_items);
+reset_steps!(rust_items);
 owner_steps!(rust_items);
 owned_steps!(rust_items);
 abort_steps!(rust_items);
@@ -83,40 +86,36 @@ impl AbortHandle {
     }
 }
 
-enum Body {
+enum Job {
     Pinned(Pin<Box<dyn Future<Output = ()>>>),
     Inline(crate::runtime::Inline),
 }
-impl Body {
-    fn poll(&mut self, cx: &mut Context<'_>) -> std::task::Poll<()> {
-        match self {
-            Body::Pinned(f) => f.as_mut().poll(cx),
-            Body::Inline(f) => f.poll(cx),
-        }
-    }
-}
-
-enum Job {
-    Routed(Arc<Signal>, Body),
-    Embedded(crate::runtime::Inline),
-}
 impl Job {
-    fn signal(&self) -> &Signal {
-        match self {
-            Self::Routed(signal, _) => signal,
-            Self::Embedded(job) => job.signal(),
+    fn signal<'a>(&'a self, routed: &'a Option<Arc<Signal>>, embedded: bool) -> &'a Signal {
+        match selected_route(routed, embedded) {
+            Some(signal) => signal,
+            None => match self {
+                Self::Inline(job) => job.signal(),
+                Self::Pinned(_) => unreachable!("pinned job requires a route"),
+            },
         }
     }
-    fn waker(&self) -> Waker {
-        match self {
-            Self::Routed(signal, _) => Waker::from(signal.clone()),
-            Self::Embedded(job) => job.waker(),
+    fn begin(&self, routed: &Option<Arc<Signal>>, embedded: bool) -> Option<Waker> {
+        if let Some(signal) = selected_route(routed, embedded) {
+            signal.gate.begin();
+            return can_poll(&signal.aborted).then(|| Waker::from(signal.clone()));
         }
+        let Self::Inline(job) = self else {
+            unreachable!("pinned job requires a route")
+        };
+        let signal = job.signal();
+        signal.gate.begin();
+        can_poll(&signal.aborted).then(|| job.waker())
     }
     fn poll(&mut self, cx: &mut Context<'_>) -> std::task::Poll<()> {
         match self {
-            Self::Routed(_, future) => future.poll(cx),
-            Self::Embedded(job) => job.poll(cx),
+            Self::Pinned(f) => f.as_mut().poll(cx),
+            Self::Inline(f) => f.poll(cx),
         }
     }
 }
@@ -125,7 +124,10 @@ impl Job {
 struct Slot {
     job: Option<Job>,
     draining: bool,
-    spare: Option<Arc<Signal>>,
+    embedded: bool,
+    // A separately routed job uses this allocation until retirement.
+    // Between such jobs it is the spare, even while an embedded job runs.
+    routed: Option<Arc<Signal>>,
 }
 
 // On completion, cancellation or unwind, retire before dropping user code.
@@ -139,7 +141,7 @@ impl Drop for PollGuard<'_> {
     fn drop(&mut self) {
         let slot = &mut self.owner.slots[self.id];
         if let Some(job) = take_job(&mut slot.job, self.pending) {
-            slot.draining = job.signal().gate.retire();
+            slot.draining = job.signal(&slot.routed, slot.embedded).gate.retire();
             finish_slot(
                 self.id,
                 slot.draining,
@@ -150,11 +152,8 @@ impl Drop for PollGuard<'_> {
                 release_region(self.owner.shards.occupied(self.id));
             }
             if thread::panicking() {
+                drop(unwind_route(&mut slot.routed, slot.embedded));
                 let _ = crate::blocking::isolated(|| drop(job));
-                return;
-            }
-            if let Job::Routed(signal, _) = job {
-                slot.spare = Some(signal);
             }
         }
     }
@@ -250,14 +249,14 @@ impl TicketExecutor {
     }
 
     fn install(&mut self, id: usize, future: Pin<Box<dyn Future<Output = ()>>>) -> AbortHandle {
-        self.install_body(id, Body::Pinned(future))
+        self.install_body(id, Job::Pinned(future))
     }
 
     pub(crate) fn try_spawn_inline(&mut self, job: crate::runtime::Inline) -> bool {
         let Some(id) = admit(&mut self.free) else {
             return false;
         };
-        self.install_body(id, Body::Inline(job));
+        self.install_body(id, Job::Inline(job));
         true
     }
 
@@ -271,30 +270,33 @@ impl TicketExecutor {
         job.bind(Signal::new(&self.shards, shard, slot));
         self.live += 1;
         claim_region(self.shards.occupied(id));
-        let installed = self.slots[id].job.insert(Job::Embedded(job));
-        installed.signal().notify();
+        let slot = &mut self.slots[id];
+        slot.embedded = install_route(&mut slot.routed, None);
+        let installed = slot.job.insert(Job::Inline(job));
+        installed.signal(&slot.routed, slot.embedded).notify();
         true
     }
 
-    fn install_body(&mut self, id: usize, future: Body) -> AbortHandle {
+    fn install_body(&mut self, id: usize, future: Job) -> AbortHandle {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
         // A stale waker or abort handle forbids reusing its allocation.
         let (shard, slot) = locate(id);
         self.extent = extend(self.extent, shard);
         let signal = self.slots[id]
-            .spare
+            .routed
             .take()
             .and_then(|mut previous| {
                 let unique = Arc::get_mut(&mut previous)?;
-                unique.gate = Gate::new();
-                *unique.aborted.get_mut() = false;
+                reset_route(&mut unique.gate, unique.aborted.get_mut(), Gate::new());
                 Some(previous)
             })
             .unwrap_or_else(|| Arc::new(Signal::new(&self.shards, shard, slot)));
         self.live += 1;
         claim_region(self.shards.occupied(id));
-        self.slots[id].job = Some(Job::Routed(signal.clone(), future));
+        let slot = &mut self.slots[id];
+        slot.embedded = install_route(&mut slot.routed, Some(signal.clone()));
+        slot.job = Some(future);
         signal.wake_by_ref();
         AbortHandle(signal)
     }
@@ -379,13 +381,9 @@ impl TicketExecutor {
             id,
             pending: false,
         };
-        let job = guard.owner.slots[id]
-            .job
-            .as_mut()
-            .expect("ticket must have an owner");
-        job.signal().gate.begin();
-        if can_poll(&job.signal().aborted) {
-            let waker = job.waker();
+        let slot = &mut guard.owner.slots[id];
+        let job = slot.job.as_mut().expect("ticket must have an owner");
+        if let Some(waker) = job.begin(&slot.routed, slot.embedded) {
             if crate::coop::scoped(|| job.poll(&mut Context::from_waker(&waker))).is_pending() {
                 // The job stays in its slot until a later wake or cancellation.
                 guard.pending = true;
@@ -411,11 +409,54 @@ impl TicketExecutor {
 impl Drop for TicketExecutor {
     fn drop(&mut self) {
         self.shards.close();
-        for job in self.slots.iter().filter_map(|slot| slot.job.as_ref()) {
-            job.signal().gate.retire();
+        for slot in &self.slots {
+            if let Some(job) = &slot.job {
+                job.signal(&slot.routed, slot.embedded).gate.retire();
+            }
         }
         // A job can run arbitrary destructors and wake any other job. All
         // gates are already retired before removing the first owner.
         crate::primitives::run_batch(self.slots.iter_mut().filter_map(|s| s.job.take()), drop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn exclusive_signal_resets_but_an_escaped_abort_allocates_a_fresh_route() {
+        let mut executor = TicketExecutor::with_capacity(1);
+        let first = executor
+            .try_spawn(async { panic!("aborted job was polled") })
+            .ok()
+            .unwrap();
+        let address = Arc::as_ptr(&first.0);
+        first.abort();
+        assert!(executor.try_tick());
+        first.abort();
+        drop(first);
+        let polls = Rc::new(Cell::new(0));
+        let counted = polls.clone();
+        let second = executor
+            .try_spawn(async move { counted.set(counted.get() + 1) })
+            .ok()
+            .unwrap();
+        assert_eq!(address, Arc::as_ptr(&second.0));
+        assert!(executor.try_tick());
+        assert_eq!(polls.get(), 1);
+
+        let counted = polls.clone();
+        let third = executor
+            .try_spawn(async move { counted.set(counted.get() + 1) })
+            .ok()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&second.0, &third.0));
+        second.abort();
+        assert!(executor.try_tick());
+        assert_eq!(polls.get(), 2);
+        assert!(!executor.try_tick());
+        assert_eq!(executor.available(), 1);
     }
 }

@@ -453,6 +453,52 @@ mod tests {
     }
 
     #[test]
+    fn embedded_between_routed_jobs_ignores_escaped_signals() {
+        use std::{
+            future::poll_fn,
+            sync::mpsc,
+            task::{Poll, Waker},
+        };
+        let mut executor = TicketExecutor::with_capacity(1);
+        let first = executor.try_spawn(async {}).ok().unwrap();
+        assert!(executor.try_tick());
+        let inbox = Inbox::new(1, true, usize::MAX);
+        let (send, receive) = mpsc::channel();
+        let mut initial = true;
+        let (job, join) = Inline::atomic::<_, Waker>(
+            poll_fn(move |cx| {
+                if std::mem::take(&mut initial) {
+                    send.send(cx.waker().clone()).unwrap();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(42)
+                }
+            }),
+            inbox.claim().unwrap(),
+            usize::MAX,
+        );
+        assert!(executor.try_spawn_embedded(job));
+        assert!(executor.try_tick());
+        let escaped = receive.try_recv().unwrap();
+        first.abort();
+        assert!(!executor.try_tick());
+        escaped.wake_by_ref();
+        assert!(executor.try_tick());
+        assert_eq!(LocalExecutor::new().run_until(join), Ok(42));
+        let (send, receive) = mpsc::channel();
+        let last = executor
+            .try_spawn(async move { send.send(()).unwrap() })
+            .ok()
+            .unwrap();
+        escaped.wake();
+        first.abort();
+        assert!(executor.try_tick());
+        receive.try_recv().unwrap();
+        assert!(!executor.try_tick());
+        drop(last);
+    }
+
+    #[test]
     fn closed_offer_returns_unstarted_body_and_partial_lane_credit() {
         struct Body {
             lanes: Arc<Vec<Lane>>,

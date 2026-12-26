@@ -357,3 +357,34 @@ fn withdrawal_races_result_publication_and_gate_retirement() {
         assert!(!gate.claim());
     });
 }
+
+mod storage {
+    include!("../../src/ticket_storage.rs");
+    macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
+    route_storage!(items);
+    reset_steps!(items);
+    use super::*;
+
+    #[test]
+    fn last_escaped_wake_races_route_recycling() {
+        loom::model(|| {
+            let mut signal = Arc::new((Gate::new(), true));
+            assert!(!signal.0.retire());
+            let old = signal.clone();
+            let stale = thread::spawn(move || assert!(!old.0.claim()));
+            if let Some(unique) = Arc::get_mut(&mut signal) {
+                reset_route(&mut unique.0, &mut unique.1, Gate::new());
+            } else {
+                signal = Arc::new((Gate::new(), false));
+            }
+            let mut cache = None;
+            let embedded = install_route(&mut cache, Some(signal));
+            let active = selected_route(&cache, embedded).unwrap();
+            assert!(!active.1);
+            assert!(active.0.claim());
+            stale.join().unwrap();
+            active.0.begin();
+            assert!(!active.0.retire());
+        });
+    }
+}
