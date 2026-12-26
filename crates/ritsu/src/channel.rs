@@ -1,6 +1,7 @@
 //! FIFO handoff with explicit closure and cancellation-safe waits.
 //! Single-side endpoints require exclusive access and cannot be cloned.
-use crate::primitives::Event;
+use crate::primitives::{Ticket, Tickets};
+use std::task::{Poll, Waker};
 use std::{
     collections::VecDeque,
     fmt,
@@ -12,6 +13,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 channel_steps!(rust_items);
+include!("writer_steps.rs");
+writer_steps!(rust_items);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
@@ -63,14 +66,12 @@ struct State<T> {
     queue: VecDeque<T>,
     closed: bool,
     sleepers: usize,
-    readers: bool,
-    writers: bool,
+    readers: Tickets,
+    writers: Tickets,
 }
 struct Shared<T> {
     state: Mutex<State<T>>,
     limit: usize,
-    readable: Event,
-    writable: Event,
     available: Condvar,
 }
 impl<T> Shared<T> {
@@ -79,11 +80,14 @@ impl<T> Shared<T> {
         let changed = seal(&mut state.closed);
         // A previously sealed channel still owns the buffered payloads.
         let discarded = discard.then(|| std::mem::take(&mut state.queue));
+        let readers = std::mem::take(&mut state.readers.pending);
+        let writers = std::mem::take(&mut state.writers.pending);
         drop(state);
         if changed {
             self.available.notify_all();
-            self.readable.notify_all();
-            self.writable.notify_all();
+            for wake in readers.into_values().chain(writers.into_values()).flatten() {
+                wake.wake();
+            }
         }
         drop(discarded);
         changed
@@ -146,12 +150,10 @@ fn pair<T>(limit: usize) -> (Sender<T>, Receiver<T>) {
             queue: VecDeque::new(),
             closed: false,
             sleepers: 0,
-            readers: false,
-            writers: false,
+            readers: Tickets::default(),
+            writers: Tickets::default(),
         }),
         limit,
-        readable: Event::new(),
-        writable: Event::new(),
         available: Condvar::new(),
     });
     (
@@ -171,44 +173,124 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
     pair(usize::MAX)
 }
 
+// Each successful transfer wakes at most one asynchronous peer. A ticket
+// removed by the peer carries a retry opportunity, never ownership of data.
+// Cancelling it must forward the wake while the condition still holds.
+struct Subscription<'a, T> {
+    shared: &'a Shared<T>,
+    sending: bool,
+    ticket: Option<Ticket>,
+}
+impl<T> Subscription<'_, T> {
+    fn queue<'s>(&self, state: &'s mut State<T>) -> &'s mut Tickets {
+        if self.sending {
+            &mut state.writers
+        } else {
+            &mut state.readers
+        }
+    }
+    fn ready(&self, state: &State<T>) -> bool {
+        state.closed
+            || if self.sending {
+                state.queue.len() < self.shared.limit
+            } else {
+                !state.queue.is_empty()
+            }
+    }
+    async fn wait(&mut self) {
+        std::future::poll_fn(|cx| {
+            let wake = cx.waker().clone();
+            let mut state = self.shared.state.lock().unwrap();
+            // A spurious poll must preserve the original queue position.
+            if let Some(waiter) = self
+                .ticket
+                .and_then(|id| self.queue(&mut state).pending.get_mut(&id))
+            {
+                let old = waiter.replace(wake);
+                drop(state);
+                drop(old);
+                return Poll::Pending;
+            }
+            self.ticket = None;
+            let result = if self.ready(&state) {
+                Poll::Ready(())
+            } else {
+                self.ticket = Some(self.queue(&mut state).insert(Some(wake)));
+                Poll::Pending
+            };
+            drop(state);
+            result
+        })
+        .await
+    }
+}
+fn select(queue: &mut Tickets) -> Option<Waker> {
+    queue.pending.pop_first().and_then(|(_, wake)| wake)
+}
+impl<T> Drop for Subscription<'_, T> {
+    fn drop(&mut self) {
+        let Some(id) = self.ticket else { return };
+        let mut state = self.shared.state.lock().unwrap();
+        let old = self.queue(&mut state).pending.remove(&id);
+        let forward = if old.is_none() && self.ready(&state) {
+            select(self.queue(&mut state))
+        } else {
+            None
+        };
+        drop(state);
+        drop(old);
+        if let Some(wake) = forward {
+            wake.wake()
+        }
+    }
+}
+
 impl<T> Sender<T> {
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+        self.try_commit(value, false)
+    }
+    fn try_commit(&self, value: T, waited: bool) -> Result<(), TrySendError<T>> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
         let closed = state.closed;
         commit(&mut state.queue, closed, shared.limit, value)?;
         let sleeping = state.sleepers > 0;
-        let readers = std::mem::take(&mut state.readers);
+        let reader = select(&mut state.readers);
+        let writer = if pass_writer(waited, state.queue.len(), shared.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
         drop(state);
+        if let Some(wake) = writer {
+            wake.wake();
+        }
         if sleeping {
             shared.available.notify_one();
         }
-        if readers {
-            shared.readable.notify_all();
+        if let Some(wake) = reader {
+            wake.wake();
         }
         Ok(())
     }
     /// Cancelling a pending send discards its uncommitted value.
     pub async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
-        let mut listener = None;
+        let mut waited = false;
         loop {
-            value = match self.try_send(value) {
+            value = match self.try_commit(value, waited) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Closed(v)) => return Err(SendError(v)),
                 Err(TrySendError::Full(v)) => v,
             };
-            if let Some(wait) = listener.take() {
-                wait.await;
-            } else {
-                // Mark the subscription under the queue lock, then retry
-                // before sleeping. A cancelled subscription can leave a
-                // redundant broadcast, never a missed one.
-                let shared = self.shared();
-                let mut state = shared.state.lock().unwrap();
-                state.writers = true;
-                listener = Some(shared.writable.listen());
+            waited = true;
+            Subscription {
+                shared: self.shared(),
+                sending: true,
+                ticket: None,
             }
+            .wait()
+            .await;
         }
     }
 }
@@ -217,35 +299,35 @@ impl<T> Receiver<T> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
         let closed = state.closed;
+        let before = state.queue.len();
         let value = consume(&mut state.queue, closed)?;
-        let writers = std::mem::take(&mut state.writers);
+        let writer = if start_writer(before, shared.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
         drop(state);
-        if writers {
-            shared.writable.notify_all();
+        if let Some(wake) = writer {
+            wake.wake();
         }
         Ok(value)
     }
     /// Cancelling a receive before Ready consumes nothing.
     pub async fn recv(&self) -> Result<T, RecvError> {
         crate::coop::checkpoint().await;
-        let mut listener = None;
         loop {
             match self.try_recv() {
                 Ok(value) => return Ok(value),
                 Err(TryRecvError::Closed) => return Err(RecvError),
                 Err(TryRecvError::Empty) => {}
             }
-            if let Some(wait) = listener.take() {
-                wait.await;
-            } else {
-                // Mark the subscription under the queue lock, then retry
-                // before sleeping. A cancelled subscription can leave a
-                // redundant broadcast, never a missed one.
-                let shared = self.shared();
-                let mut state = shared.state.lock().unwrap();
-                state.readers = true;
-                listener = Some(shared.readable.listen());
+            Subscription {
+                shared: self.shared(),
+                sending: false,
+                ticket: None,
             }
+            .wait()
+            .await;
         }
     }
     /// For dedicated blocking workers. Never call from a cooperative poll.
@@ -258,11 +340,16 @@ impl<T> Receiver<T> {
             state.sleepers -= 1;
         }
         let closed = state.closed;
+        let before = state.queue.len();
         let value = consume(&mut state.queue, closed).map_err(|_| RecvError)?;
-        let writers = std::mem::take(&mut state.writers);
+        let writer = if start_writer(before, shared.limit) {
+            select(&mut state.writers)
+        } else {
+            None
+        };
         drop(state);
-        if writers {
-            shared.writable.notify_all();
+        if let Some(wake) = writer {
+            wake.wake();
         }
         Ok(value)
     }

@@ -66,3 +66,44 @@ fn bounded_history<T>(first: T, second: T, overflow: T, late: T)
 }
 }
 fn main() {}
+
+include!("../src/writer_steps.rs");
+macro_rules! writers {
+    (fn start_writer($n:ident: usize, $m:ident: usize) -> bool $begin:block
+     fn pass_writer($w:ident: bool, $a:ident: usize, $b:ident: usize) -> bool $pass:block) => {
+        verus! {
+            fn start_writer($n:usize, $m:usize) -> (out:bool)
+                ensures out == ($n == $m),
+            $begin
+            fn pass_writer($w:bool, $a:usize, $b:usize) -> (out:bool)
+                ensures out == ($w && $a < $b),
+            $pass
+        }
+    }
+}
+writer_steps!(writers);
+verus! {
+// With one full queue drained to any lower occupancy and enough waiting
+// writers, servicing one selected sender per step fills all free space.
+// Assumes no barging, cancellation or close during this service interval.
+fn service_writers(queue: &mut VecDeque<usize>, limit: usize)
+    requires old(queue)@.len() < limit,
+    ensures final(queue)@.len() == limit,
+        final(queue)@.take(old(queue)@.len() as int) == old(queue)@,
+{
+    let mut owed = start_writer(limit, limit);
+    while owed
+        invariant
+            queue@.len() <= limit, owed == (queue@.len() < limit),
+            old(queue)@.len() <= queue@.len(),
+            queue@.take(old(queue)@.len() as int) == old(queue)@,
+        decreases limit - queue@.len(),
+    {
+        let n = queue.len();
+        let result = commit(queue, false, limit, n);
+        assert(result.is_ok());
+        assert(queue@.take(old(queue)@.len() as int) =~= old(queue)@);
+        owed = pass_writer(true, queue.len(), limit);
+    }
+}
+}

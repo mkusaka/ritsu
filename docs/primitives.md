@@ -102,9 +102,16 @@ by address space. There is no rendezvous mode.
 - Explicit close or final sender drop rejects further sends and allows
   draining. Final receiver drop discards the remaining items outside the
   lock. Dedicated workers use recv_blocking. Cooperative tasks use recv.
-- Async waiters subscribe under the state mutex and retry before sleeping.
-  Read and write flags suppress unnecessary broadcasts. A redundant wake is
-  harmless. Slow waiters can starve because concurrent retries are unordered.
+- Async waiters recheck readiness and register under the same mutex.
+  Each push selects one waiting reader. A pop from a full queue starts
+  a writer retry chain. Each writer resuming after a wait selects the
+  next writer if space remains after commit. This avoids waking many
+  producers while one is already refilling the queue. Service requires
+  the selected future to be polled or dropped. A spurious repoll replaces
+  its waker in place. If a selected waiter cancels while the condition is
+  still true, it forwards a retry to its successor. Close selects everyone.
+  Selection grants a retry only. Concurrent retries can race with new
+  callers, so a slow waiter can still starve.
 - The file drivers use the same channel, including blocking receive and
   terminal inbox draining. The counter example exercises async backpressure.
 
@@ -118,7 +125,7 @@ by address space. There is no rendezvous mode.
 | Mutex | [Withdraw, restore](../crates/ritsu/proofs/locks.rs), Loom interleavings and native FIFO cancellation tests | Queue dispatch, borrow lifetime, destructor ordering and starvation freedom remain open |
 | RwLock | Same transfer and shared count predicate, tests for reader drain and cancelled writer | Count-to-reader correspondence and turnstile service assumed |
 | Semaphore | Credit model and executable handoff, Loom cancellation versus grant | Queue and eventual service assumptions above |
-| SPSC, MPSC, MPMC | [Push, pop, seal and typed capacity-two history](../crates/ritsu/proofs/channel.rs), thread and cancellation tests | Topology wrappers, wait flags, endpoint destruction and arbitrary histories remain open |
+| SPSC, MPSC, MPMC | [Push, pop, seal and typed capacity-two history](../crates/ritsu/proofs/channel.rs), thread and cancellation tests | Topology wrappers, retry forwarding, endpoint destruction and arbitrary histories remain open |
 | Barrier | Reuse and withdrawal tests | Generation progress and refinement open |
 
 Run `bash scripts/sync-control.sh` to reject over-capacity commits, a
@@ -140,13 +147,33 @@ and range of seven samples in milliseconds.
 
 | Operation | Ritsu | async-lock or async-channel |
 | --- | ---: | ---: |
-| Mutex write then read | 1.002 (0.984–1.161) | 1.134 (1.083–2.166) |
-| RwLock write then read | 5.955 (5.810–6.150) | 5.969 (5.879–9.296) |
-| Acquire and drop owned permit | 1.408 (1.350–1.524) | 2.017 (1.955–3.689) |
-| Try send then receive | 0.891 (0.862–1.246) | 2.594 (2.538–8.379) |
-| Async send then receive | 1.960 (1.884–2.121) | 3.299 (3.230–3.413) |
+| Mutex write then read | 1.001 (0.984–1.063) | 1.099 (1.085–1.239) |
+| RwLock write then read | 5.866 (5.843–5.933) | 5.882 (5.858–5.898) |
+| Acquire and drop owned permit | 1.339 (1.336–1.357) | 1.967 (1.953–1.978) |
+| Try send then receive | 1.114 (1.112–1.127) | 2.555 (2.545–2.585) |
+| Async send then receive | 1.667 (1.648–1.692) | 3.373 (3.343–4.145) |
 
 The channel cases use a capacity of 64 and one producer and consumer using
-MPMC endpoints. These medians do not characterize contention or prove a
-speedup. Measure tails, allocations, competing writers, concurrent channel
-loads, unbounded growth and each waiter separately before promotion.
+MPMC endpoints. These medians do not characterize contention.
+
+## Channel contention
+
+Run `cargo +stable run --manifest-path perf/Cargo.toml --locked --release --bin contended`.
+Four producer threads each send 25,000 sequence-numbered items to a single
+receiver, using capacity 64 and one LocalExecutor per thread on both sides
+of the comparison. Timing includes the start barrier, cooperative checkpoints
+in native channels and per-producer FIFO assertions. Thread setup and joining
+are excluded. As above, discard round zero and alternate order.
+
+| Implementation | Median and range in ms | async-channel in the same run |
+| --- | ---: | ---: |
+| [Initial broadcast](../perf/contended-broadcast.csv) | 874.277 (86.885–1159.006) | 140.959 (47.373–158.177) |
+| [Targeted retries](../perf/contended-targeted.csv) | 452.654 (400.898–527.307) | 118.898 (78.342–231.941) |
+| [Chained writer retries](../perf/contended.csv) | 66.588 (41.736–93.625) | 96.184 (50.657–184.301) |
+
+The service witness verifies filling a partially drained bounded FIFO under
+serial service without interference. Loom checks the second pop racing the
+first writer. Cancellation forwarding is exercised in the runtime tests.
+The sample ranges overlap. Host variability is substantial.
+Profile queue lock contention, wake frequency, allocator traffic and tail latency
+on a dedicated machine before selecting a replacement for high fan-in use.

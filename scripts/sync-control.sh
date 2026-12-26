@@ -8,6 +8,7 @@ tmp=$(mktemp -d .tools/sync.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/sync" "$tmp/src/primitives" "$tmp/proofs"
 cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
+cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
 sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
 sed 's/!removed/removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
@@ -27,3 +28,11 @@ for name in channel locks wait_queue; do
     fi
     echo "Negative control passed for $name."
 done
+sed 's/waited && after < limit/waited \&\& after <= limit/' crates/ritsu/src/writer_steps.rs >"$tmp/src/writer_steps.rs"
+cp crates/ritsu/src/channel_steps.rs "$tmp/src/"
+if "$verus" "$tmp/proofs/channel.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected writer handoff without free capacity'

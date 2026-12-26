@@ -131,3 +131,28 @@ fn cancellation_racing_selection_restores_one_credit() {
         assert_eq!(*state.lock().unwrap(), (1, false));
     });
 }
+
+include!("../../src/writer_steps.rs");
+writer_steps!(run);
+#[test]
+fn second_pop_or_writer_commit_preserves_retry() {
+    loom::model(|| {
+        // Queue starts full with two sleeping writers. The first pop
+        // selects one. A second removal races the selected commit.
+        assert!(start_writer(2, 2));
+        let pair = Arc::new(Mutex::new((1usize, 0usize)));
+        let p = pair.clone();
+        let sender = thread::spawn(move || {
+            let mut state = p.lock().unwrap();
+            state.0 += 1;
+            state.1 += usize::from(pass_writer(true, state.0, 2));
+        });
+        {
+            let mut state = pair.lock().unwrap();
+            state.1 += usize::from(start_writer(state.0, 2));
+            state.0 -= 1;
+        }
+        sender.join().unwrap();
+        assert_eq!(*pair.lock().unwrap(), (1, 1));
+    });
+}

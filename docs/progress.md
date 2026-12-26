@@ -295,3 +295,33 @@ An arbitrary predicate search was slower than the reference deque. The
 worker now keeps separate links for FIFO admission and the most recent
 movable job. The [storage comparison](storage.md) includes before/after
 samples, a 100k-step differential history and the remaining proof boundary.
+
+## 2026-12-26 — Native foundations and retirement of Linux adapters
+
+The [acceptance ledger](p0.md) records ownership and promotion gates.
+Commits 8c84623c through 24011470 introduced native synchronization and
+channels, a generational storage library, the indexed admission deque,
+cooperative polling, pending-task cancellation handles, a Linux reactor
+and timer, pooled file cursors and the single-owner submission ring.
+Linux normal dependencies now exclude the runtime adapters even with
+all features. Keep the separate comparison graph and non-Linux fallback.
+
+[Checks at 24011470](https://github.com/mkusaka/ritsu/actions/runs/51961074404)
+passed all eight jobs. The strict Linux job ran 21 tests and 160 seconds
+with native files and ticket stealing. It completed 46,828 rounds, 749,248
+jobs and 1,123,872 file operations with 372,929 file cancellations.
+Descriptors were 7 before and after, sampled peak 8. RSS was 3,040 to
+3,500 KiB. This short sample is insufficient for a leak verdict. The
+earlier endurance job uses the old backend and cannot qualify this one.
+Run bash scripts/check.sh uring on a permitted kernel. The local sandbox
+rejects ring setup. The Miri job checks storage and synthetic completions.
+
+## 2026-12-26 — Writer handoff under contention
+
+The initial broadcast channel regressed substantially on four producers.
+Selecting one writer per removal still created competing retries. Start
+service on a full-to-writable transition and forward after a waited commit
+if more space remains. See [contracts and three runs](primitives.md).
+Run the contended perf target, scripts/sync-control.sh and the models suite.
+The serial fill witness assumes no interference. Cancellation forwarding,
+the actual queue lock and fairness under barging need stronger refinement.

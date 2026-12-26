@@ -182,7 +182,7 @@ fn cancelled_send_receive_and_disconnect_drop_once() {
 }
 
 #[test]
-fn capacity_one_broadcast_and_unique_delivery() {
+fn capacity_one_contention_and_unique_delivery() {
     let (tx, rx) = channel::mpmc::bounded(1);
     std::thread::scope(|s| {
         let mut consumers = Vec::new();
@@ -215,4 +215,67 @@ fn capacity_one_broadcast_and_unique_delivery() {
         seen.sort_unstable();
         assert_eq!(seen, (0..512).collect::<Vec<_>>());
     });
+}
+
+#[test]
+fn selected_channel_cancellation_forwards_one_retry() {
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let a = Arc::new(Count(AtomicUsize::new(0)));
+    let b = Arc::new(Count(AtomicUsize::new(0)));
+    let wa = Waker::from(a.clone());
+    let wb = Waker::from(b.clone());
+    let mut ca = Context::from_waker(&wa);
+    let mut cb = Context::from_waker(&wb);
+    let (tx, rx) = channel::bounded(1);
+    let mut first = Box::pin(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    assert!(first.as_mut().poll(&mut ca).is_pending());
+    assert!(second.as_mut().poll(&mut cb).is_pending());
+    assert!(first.as_mut().poll(&mut ca).is_pending());
+    tx.try_send(20).unwrap();
+    assert_eq!(a.0.load(Ordering::Relaxed), 1);
+    assert_eq!(b.0.load(Ordering::Relaxed), 0);
+    drop(first);
+    assert_eq!(b.0.load(Ordering::Relaxed), 1);
+    assert_eq!(second.as_mut().poll(&mut cb), Poll::Ready(Ok(20)));
+    tx.try_send(21).unwrap();
+    let mut first = Box::pin(tx.send(22));
+    let mut second = std::pin::pin!(tx.send(23));
+    assert!(first.as_mut().poll(&mut ca).is_pending());
+    assert!(second.as_mut().poll(&mut cb).is_pending());
+    assert_eq!(rx.recv_blocking(), Ok(21));
+    assert_eq!(a.0.load(Ordering::Relaxed), 2);
+    assert_eq!(b.0.load(Ordering::Relaxed), 1);
+    drop(first);
+    assert_eq!(b.0.load(Ordering::Relaxed), 2);
+    assert_eq!(second.as_mut().poll(&mut cb), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(23));
+}
+
+#[test]
+fn draining_a_full_batch_services_each_waiter_even_after_withdrawal() {
+    let (tx, rx) = channel::bounded(3);
+    for n in 0..3 {
+        tx.try_send(n).unwrap();
+    }
+    let mut first = Box::pin(tx.send(3));
+    let mut second = Box::pin(tx.send(4));
+    let mut third = Box::pin(tx.send(5));
+    for f in [&mut first, &mut second, &mut third] {
+        assert!(once(f.as_mut()).is_pending());
+    }
+    assert_eq!(rx.recv_blocking(), Ok(0));
+    assert_eq!(rx.try_recv(), Ok(1));
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert!(once(third.as_mut()).is_pending());
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    drop(second);
+    assert_eq!(once(third.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(3));
+    assert_eq!(rx.try_recv(), Ok(5));
 }
