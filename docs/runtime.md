@@ -425,3 +425,40 @@ do not allocate this relay. The [SC control witness](../crates/ritsu/proofs/cont
 checks the relay's last successful upgrade, rejection of a stale CAS and
 release of the original control before the compact weak rights drain.
 The standard Arc implementation and trait-object forwarding are trusted.
+
+### Monotonic timer progress
+
+The clock keeps two instants under the deadline queue lock. The latest
+driver observation prevents a delayed registration from adding overdue
+work to the prefix the driver is draining. The advertised wake time is
+a lower bound on all queued deadlines while the driver sleeps. Inserting
+an earlier timer signals the condition variable. Cancellation may leave
+an early wake scheduled but cannot delay the next timer. Once awake, the
+driver recomputes the bound. Repeated polls with an equivalent observer
+leave the existing registration in place.
+
+The [deadline proof](../crates/ritsu/proofs/deadline.rs) checks the
+production B-tree update, minimum selection, cancellation and driver
+turn with ordered numeric ticks in place of Instant. For an uncancelled
+timer whose deadline has been observed, each service turn removes one
+member of a finite prefix. Competing admissions cannot increase its size.
+A direct repoll that has already elapsed can also complete the timer.
+Progress assumes a monotone clock, continued driver turns, returning
+callbacks, lock acquisition and OS wake delivery. The ordering of
+Instant and the condition variable implementation remain trusted.
+
+The release clock benchmark uses 1,024 unexpired timers sharing a
+deadline, a repeated poll with the same no-op observer, then reverse-order
+cancellation. Each of [ten alternating pairs](../perf/clock-pairs.csv)
+pinned to CPU 3 contributes the median of twelve warm rounds.
+[Before](../perf/clock-before.csv) and [after](../perf/clock.csv) samples
+are separate single runs. Median process times in microseconds follow.
+
+| Phase | Previous Ritsu | Current Ritsu | smol in current runs |
+| --- | ---: | ---: | ---: |
+| Registration | 97.69 | 101.78 | 113.90 |
+| Refresh | 58.76 | 52.64 | 25.82 |
+| Cancellation | 148.29 | 61.58 | 72.56 |
+
+Registration became slightly more expensive. The benchmark excludes
+expiration latency and background work deferred by the drivers.

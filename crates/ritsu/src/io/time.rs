@@ -10,10 +10,14 @@ use std::{
 include!("timer_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 timer_steps!(rust_items);
+include!("deadline_steps.rs");
+deadline_steps!(rust_items);
 type Key = (Instant, u64);
 #[derive(Default)]
 struct Deadlines {
     high: u64,
+    examined: Option<Instant>,
+    waiting: Option<Instant>,
     queue: BTreeMap<Key, Waker>,
 }
 #[derive(Default)]
@@ -35,18 +39,18 @@ impl Clock {
     fn run(&self) {
         let mut state = self.state.lock().unwrap();
         loop {
-            let Some((&(due, _), _)) = state.queue.first_key_value() else {
-                state = self.changed.wait(state).unwrap();
-                continue;
-            };
             let now = Instant::now();
-            if due > now {
-                state = self.changed.wait_timeout(state, due - now).unwrap().0;
-            } else {
-                let (_, wake) = state.queue.pop_first().unwrap();
+            state.examined = Some(now);
+            let (wait, wake) = check_clock(&mut state.queue, now);
+            state.waiting = wait;
+            if let Some(wake) = wake {
                 drop(state);
                 let _ = crate::blocking::isolated(|| wake.wake());
                 state = self.state.lock().unwrap();
+            } else if let Some(due) = wait {
+                state = self.changed.wait_timeout(state, due - now).unwrap().0;
+            } else {
+                state = self.changed.wait(state).unwrap();
             }
         }
     }
@@ -79,8 +83,9 @@ impl Timer {
     fn remove(&mut self) {
         if let Some(key) = unregister(&mut self.key) {
             let driver = clock();
-            let old = driver.state.lock().unwrap().queue.remove(&key);
-            driver.changed.notify_one();
+            // Cancellation can only postpone the next deadline. A driver
+            // still sleeping until this deadline will recheck early.
+            let old = remove_timer(&mut driver.state.lock().unwrap().queue, key);
             drop(old);
         }
     }
@@ -104,25 +109,81 @@ impl Future for Timer {
         let Some(due) = self.deadline else {
             return Poll::Pending;
         };
-        if Instant::now() >= due {
+        if elapsed(due, Instant::now()) {
             self.remove();
             self.deadline = None;
             return Poll::Ready(due);
         }
-        let next = cx.waker().clone();
         let driver = clock();
+        if let Some(key) = self.key {
+            if driver
+                .state
+                .lock()
+                .unwrap()
+                .queue
+                .get(&key)
+                .is_some_and(|old| old.will_wake(cx.waker()))
+            {
+                return Poll::Pending;
+            }
+        }
+        let next = cx.waker().clone();
         let mut state = driver.state.lock().unwrap();
-        let key = *self.key.get_or_insert_with(|| {
-            state.high = new_stamp(state.high).expect("timer identity exhausted");
-            (due, state.high)
-        });
-        let old = state.queue.insert(key, next);
-        let first = state.queue.first_key_value().unwrap().0 == &key;
+        let key = if let Some(key) = self.key {
+            key
+        } else {
+            let Some(stamp) = new_stamp(state.high) else {
+                drop(state);
+                panic!("timer identity exhausted");
+            };
+            state.high = stamp;
+            (due, stamp)
+        };
+        // A delayed registration cannot enter the prefix that the driver
+        // has already begun draining. Only the driver advances this time.
+        let elapsed = state.examined.is_some_and(|now| elapsed(due, now));
+        let (old, unused) = update_timer(&mut state.queue, key, next, elapsed);
+        if unused.is_some() {
+            self.key = None;
+            self.deadline = None;
+            drop(state);
+            drop((old, unused));
+            return Poll::Ready(due);
+        }
+        self.key = Some(key);
+        let signal = advance_sleep(&mut state.waiting, due);
         drop(state);
-        if first && old.is_none() {
+        if signal {
             driver.changed.notify_one()
         }
         drop(old);
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_turn_selects_earliest_deadline_and_respects_equal_deadline_order() {
+        let mut queue = BTreeMap::new();
+        let now = Instant::now();
+        let next = now + Duration::from_secs(1);
+        let end = next + Duration::from_secs(1);
+        assert_eq!(check_clock::<_, u8>(&mut queue, now), (None, None));
+        for (deadline, stamp) in [(end, 1), (next, 2), (next, 3)] {
+            assert_eq!(
+                update_timer(&mut queue, (deadline, stamp), stamp as u8, false),
+                (None, None)
+            );
+        }
+        assert_eq!(check_clock(&mut queue, now), (Some(next), None));
+        assert_eq!(check_clock(&mut queue, next), (None, Some(2)));
+        let displaced = update_timer(&mut queue, (next, 3), 4, elapsed(next, next));
+        assert_eq!(displaced, (Some(3), Some(4)));
+        assert_eq!(check_clock(&mut queue, next), (Some(end), None));
+        assert_eq!(check_clock(&mut queue, end), (None, Some(1)));
+        assert!(queue.is_empty());
     }
 }
