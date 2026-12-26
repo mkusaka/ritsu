@@ -67,12 +67,12 @@ expected benefit. L marks work group L has started.
 | 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | One process-wide readiness thread, so every wait crosses threads | Let a parked worker or LocalExecutor drive readiness. Keep the thread as fallback | Open |
 | 2 | Where a woken task runs | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | Try a bounded LIFO slot, with a fairness bound and tail latency | Open |
 | 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Measure skew first. Moving a started task needs a pinning and wake-route argument | Open |
-| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. verus-memory has an unused wheel | Join timers to the driver of item 1, then compare the wheel | Open |
+| 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. The verus-memory wheel registers and cancels three to seven times faster but lacks a next-deadline query and long deadlines, see [time](time.md) | Join timers to the driver of item 1. Compare again once the wheel has both | Open |
 | 5 | Admission | Tokio and smol spawn never report Full | Bounded per worker, and callers must handle Full | Keep the bound as a strength. Make waiting spawn the easy path | L |
 | 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | Fixed pools that the application creates and passes around | A default lazily grown pool with a limit and idle exit | Open |
 | 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Separate by default, one allocation in the embedded backend | Bounded embedding as default, see priority 4 | Open |
 | 8 | Ecosystem | Tokio traits, futures-io, hyper and TLS integrations | Own traits only | ritsu-compat, ritsu-http and ritsu-tls | L |
-| 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | sim has a separate clock that real timers ignore. No metrics | A pausable clock for Timer, timeout and Interval, then counters | Open |
+| 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | io::TestClock is scoped to an executor or future. Counters are opt-in | Auto-advance on worker runtimes | Partly done |
 | 10 | Shutdown | Tokio offers shutdown_timeout and shutdown_background | Shutdown joins every worker, so one blocking poll holds it | A bounded shutdown that reports what is still running | Open |
 
 Do not copy everything. Bounded admission, cancellation when a handle is
@@ -148,7 +148,6 @@ proofs. The Linux parked-worker experiment stays in the test harness.
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
 | HTTP/1.1 and TLS | crates/ritsu-http, crates/ritsu-tls |
 | WebSocket | crates/ritsu-ws |
-| Pausable clock and timer storage | crates/ritsu/src/io/time.rs, clock_owner.rs, interval.rs |
 | Randomized cross-backend stress tests | crates/ritsu-stress |
 | Proofs of the returns and rescan handshakes, HTTP length kernels | crates/ritsu/proofs, docs/proof-coverage.md, docs/p0.md wording |
 | Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
