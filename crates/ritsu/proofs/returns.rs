@@ -5,7 +5,7 @@ include!("../src/runtime/return_steps.rs");
 macro_rules! checked_returns {
     (fn apply_returns($l:ident:&mut usize,$k:ident:usize) $body:block) => {
         verus! {
-            fn apply_returns($l:&mut usize,$k:usize)
+            pub(crate) fn apply_returns($l:&mut usize,$k:usize)
                 requires $k <= *old($l),
                 ensures *final($l) + $k == *old($l),
             $body

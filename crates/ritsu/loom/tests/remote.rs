@@ -172,3 +172,23 @@ fn failed_cleanup_displaces_the_output_even_if_observer_withdraws() {
         assert!(matches!(*slot.lock().unwrap(), Slot::Taken));
     })
 }
+
+#[test]
+fn repeated_return_or_rescan_reuses_the_same_gate() {
+    loom::model(|| {
+        let returns = Arc::new(Returns::default());
+        for _ in 0..2 {
+            let source = returns.clone();
+            let publisher = thread::spawn(move || source.publish());
+            let mut live = 1;
+            let scan = returns.can_scan(&mut live, 1);
+            let notified = publisher.join().unwrap();
+            if !scan {
+                assert!(notified);
+                assert!(returns.can_scan(&mut live, 1));
+            }
+            assert_eq!(live, 0);
+            assert_eq!(returns.pending.load(Ordering::Acquire), 0);
+        }
+    });
+}

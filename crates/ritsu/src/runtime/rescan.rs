@@ -1,4 +1,6 @@
 // Also compiled by the worker park model with Loom atomics and thread tokens.
+include!("rescan_steps.rs");
+
 struct Rescan {
     requested: AtomicBool,
     owner: Thread,
@@ -6,11 +8,10 @@ struct Rescan {
 
 impl Rescan {
     fn publish(&self) {
-        self.requested.swap(true, Ordering::AcqRel);
-        self.owner.unpark();
+        request_rescan!(self.requested, self.owner.unpark());
     }
 
     fn take(&self) -> bool {
-        self.requested.swap(false, Ordering::Acquire)
+        take_rescan!(self.requested)
     }
 }

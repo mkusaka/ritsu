@@ -2592,3 +2592,69 @@ attempt and prior published releases. All 64 obligations and an omitted
 debit mutation passed. The input still supplies the failed iRC11 events
 with their actual observed values. The pinned executable wrapper passes
 the expected operand to the failure relation.
+
+### B205. Worker rescan publication
+
+The [rescan client](../crates/verus-memory/irc11/worker_rescan.rs)
+executes both shared swaps against typed weak atomics. The notification
+point carries the post-swap permission. Moving notification before
+publication fails the control. A take after a contiguous burst sees
+every publishing thread's view. All 14 obligations and the shared-token
+Loom case passed. OS unpark and eventual thread service remain external.
+
+### B206. Worker capacity and return publication
+
+The [returns client](../crates/verus-memory/irc11/worker_returns.rs)
+executes the shared publish, drain and scan bodies. Its pending frontier
+is a dense count history. A live reservation bounds the increment, and
+a drain subtracts the exchange result rather than the possibly stale
+load. A saturated worker either observes new capacity or the publisher
+owes a wake. The proof covers both serial orders and a full scan between
+the producer's increment and exchange, from a dense gate frontier.
+It does not establish arbitrary gate history density after the reset
+store, or service of the waiter. The client passed 50 obligations and
+the disarmed-gate mutation. The original arithmetic and dispatch proofs
+passed 33 and 73 obligations. Seven remote and ticket pool Loom cases,
+Clippy and Ohm passed with both worker changes.
+
+### B207. Reusable return gate and conditional progress
+
+The saturated worker first drains already visible returns. A stale zero
+still takes the armed path. Only a successful second drain needs a
+reset, now a Release exchange. This preserves the contiguous RMW
+history through reset. A plain store could leave timestamp gaps in the
+pinned model. This is a proof limitation of the earlier version, not an
+observed missed wake. The pending increment requires an outstanding
+reservation. The client does not yet own that reservation's unique token.
+
+The executable client initializes both locations and reuses them over
+any finite sequence of the three B206 schedules with capacity one.
+A blocked scan leaves a posted return. One more scanner turn then
+recovers capacity. Omitting that turn fails the new control. All 52
+obligations, both controls and seven remote Loom cases passed. The
+caller must still arrange the next turn and the proof does not cover
+all instruction-level interleavings.
+
+[Matched measurements](../perf/returns.csv) use Rust 1.101.0, alternating
+execution order, four warmups and 26 measured pairs. Each serial sample
+runs 700,000 saturated attempts. The two-thread handoff sample includes
+50,000 spin handoffs and thread startup. The benchmark excludes the
+inbox mutex, actual waker and task scheduling.
+
+| Return interval | Prior median ns | Current median ns |
+| --- | ---: | ---: |
+| Every attempt | 8.89 | 6.65 |
+| Every 8 | 3.03 | 2.75 |
+| Every 64 | 2.30 | 2.25 |
+| Two-thread handoff | 584.05 | 569.27 |
+
+Handoff times varied widely on the shared runner. The small differences
+there and at interval 64 do not establish a speedup. A preliminary
+exchange-only version cost 12.27 vs 9.38 ns on the always-ready case,
+which motivated the first drain.
+
+```sh
+rustc +stable --edition 2021 -O perf/src/bin/returns.rs -o target/returns
+taskset -c 7 target/returns
+taskset -c 7,8 target/returns handoff
+```

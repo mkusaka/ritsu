@@ -2317,3 +2317,45 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: the credit obtained after a lost retain must retire.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    "$IRC11_VERUS" crates/verus-memory/irc11/worker_rescan.rs
+    mkdir -p "$tmp/worker/crates"/{verus-memory,ritsu/src/runtime}
+    cp -r crates/verus-memory/{irc11,proofs} "$tmp/worker/crates/verus-memory"
+    cp crates/ritsu/src/runtime/rescan_steps.rs "$tmp/worker/crates/ritsu/src/runtime"
+    sed -i 's/let result = /let early = $notify; let result = /;s/(result, $notify)/(result, early)/' "$tmp/worker/crates/ritsu/src/runtime/rescan_steps.rs"
+    if "$IRC11_VERUS" "$tmp/worker/crates/verus-memory/irc11/worker_rescan.rs" --verify-root --verify-function exchange >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out.2@==if publish' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a rescan notification must follow the latch swap.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    "$IRC11_VERUS" crates/verus-memory/irc11/worker_returns.rs
+    dir="$tmp/credits/crates"
+    mkdir -p "$dir"/{verus-memory,ritsu/src/runtime,ritsu/proofs,verus-async}
+    cp -r crates/verus-memory/{irc11,proofs} "$dir/verus-memory"
+    cp -r crates/verus-async/{proofs,src} "$dir/verus-async"
+    cp crates/ritsu/proofs/returns.rs "$dir/ritsu/proofs"
+    cp crates/ritsu/src/runtime/return_{steps,handshake}.rs "$dir/ritsu/src/runtime"
+    sed -i 's/parked_full.swap(true/parked_full.swap(false/' "$dir/ritsu/src/runtime/return_handshake.rs"
+    if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_returns.rs" --verify-root --verify-function scan >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq '!ok ==> final(s).action.is_some()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a saturated scanner must leave the return gate armed.'
+    cp crates/ritsu/src/runtime/return_handshake.rs "$dir/ritsu/src/runtime"
+    sed -i '/service(\&cell,\&mut live/d' "$dir/verus-memory/irc11/worker_returns.rs"
+    if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_returns.rs" --verify-root --verify-function repeat >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(live==0)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: delayed publication requires another scanner turn.'
+fi
