@@ -1,6 +1,6 @@
 //! A local FIFO executor. Only scheduling metadata crosses threads.
 
-use crate::state::{step, Effect, Event, State};
+use crate::state::{apply, step, Effect, Event, State};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -70,12 +70,9 @@ struct Signal {
 impl Signal {
     fn apply(self: &Arc<Self>, event: Event) -> Effect {
         let mut state = self.state.lock().unwrap();
-        let previous = *state;
-        let (next, effect) = step(previous, event);
+        let (next, effect, enqueue) = apply(*state, event);
         *state = next;
-        // A queued cancellation already has a queue entry. An idle cancellation
-        // needs one so the owner thread can destroy the non-Send future.
-        if effect == Effect::Enqueue || (previous == State::Idle && effect == Effect::Drop) {
+        if enqueue {
             if let Some(queue) = self.queue.upgrade() {
                 queue.enqueue(self.clone());
             }

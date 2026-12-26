@@ -95,6 +95,56 @@ proof fn conservation(s: Rights, t: Rights, e: Event)
         s.state == State::Terminal ==> t.state == State::Terminal,
 {}
 
+// Apply the executable decision followed by exactly its requested insertion.
+// The caller is responsible for holding a live queue and publishing once.
+spec fn publish_if_requested(t: Rights, enqueue: bool) -> Rights {
+    if enqueue { Rights { owed: 0, queued: t.queued + 1, ..t } } else { t }
+}
+
+proof fn apply_refines_dispatch(s: Rights, e: Event, t: Rights)
+    requires valid(s), dispatch(s, e, t),
+    ensures ({
+        let (next, effect, enqueue) = apply(s.state, e);
+        let u = publish_if_requested(t, enqueue);
+        &&& next == t.state
+        &&& effect == step(s.state, e).1
+        &&& t.owed == s.owed + (if enqueue { 1nat } else { 0nat })
+        &&& enqueue ==> queue_or_join(t, u)
+        &&& valid(u)
+        &&& u.owed == s.owed
+        &&& u.queued == s.queued + (if enqueue { 1nat } else { 0nat })
+        &&& u.claimed + (if effect == Effect::Poll { 1nat } else { 0nat }) == s.claimed
+        &&& s.state == State::Idle && e == Event::Cancel ==>
+            u.state == State::Terminal && u.queued == 1
+        &&& s.state == State::Queued && e == Event::Cancel ==>
+            u.state == State::Terminal && tickets(u) == 1 && u.claimed == s.claimed
+    }),
+{
+    conservation(s, t, e);
+    let enqueue = apply(s.state, e).2;
+    if enqueue {
+        let u = publish_if_requested(t, true);
+        assert(t.owed == 1);
+        assert(queue_or_join(t, u));
+        conservation(t, u, e);
+    }
+}
+
+// A queued cancellation may race a worker between pop and Begin. Terminal
+// claims go straight to cleanup even though Begin itself returns no effect.
+proof fn cancel_after_claim(s: Rights)
+    requires valid(s), s.state == State::Queued, s.claimed == 1,
+    ensures ({
+        let t = Rights { state: State::Terminal, ..s };
+        let u = Rights { claimed: 0, cleanup: 1, ..t };
+        &&& dispatch(s, Event::Cancel, t)
+        &&& apply(s.state, Event::Cancel) == (State::Terminal, Effect::Drop, false)
+        &&& apply(t.state, Event::Begin) == (State::Terminal, Effect::None, false)
+        &&& queue_or_join(t, u)
+        &&& valid(u) && tickets(u) == 0 && u.polling == 0
+    }),
+{}
+
 proof fn begin_needs_claim(s: Rights, t: Rights)
     requires valid(s), dispatch(s, Event::Begin, t),
     ensures
