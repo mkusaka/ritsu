@@ -13,7 +13,7 @@ use ritsu_http::{
 };
 use ritsu_tls::{
     http::{HttpsConnector, HttpsStream},
-    rustls, Acceptor, TlsStream,
+    rustls, Acceptor, Connector, TlsStream,
 };
 use std::{
     future::Future,
@@ -277,6 +277,37 @@ fn many_clients_are_served_beside_stalled_and_vanished_handshakes() {
         assert_eq!(report.accepted as usize, handshakes + 2 * STALLED);
         assert_eq!(report.aborted, 0);
         drop(stalled);
+    });
+}
+
+#[test]
+fn the_server_ends_a_connection_with_close_notify() {
+    let runtime = Runtime::new(2, 64).unwrap();
+    let ca = Authority::new();
+    let server = Server::start(&runtime, &ca, patient_server());
+    let mut config = ca.client();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = Connector::new(Arc::new(config));
+    on(&runtime, async move {
+        let address = ([127, 0, 0, 1], server.port).into();
+        let stream = Stream::connect(address).await.unwrap();
+        let mut stream = connector.connect(name("localhost"), stream).await.unwrap();
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        stream.write_all(request).await.unwrap();
+        let mut response = Vec::new();
+        let mut piece = [0; 256];
+        loop {
+            // A missing close_notify would be UnexpectedEof.
+            let count = stream.read(&mut piece).await.unwrap();
+            if count == 0 {
+                break;
+            }
+            response.extend(&piece[..count]);
+        }
+        assert!(response.ends_with(b"\r\n\r\nsecure"));
+        stream.shutdown().await.unwrap();
+        drop(stream);
+        server.stop().await;
     });
 }
 

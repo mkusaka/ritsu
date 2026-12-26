@@ -1,5 +1,8 @@
 //! Ciphertext transport. Independent of the TLS state machine.
-use ritsu::io::{AsyncRead, AsyncWrite, Transfer};
+use ritsu::{
+    coop::unconstrained,
+    io::{AsyncRead, AsyncWrite, Transfer},
+};
 use std::{
     future::Future,
     io,
@@ -233,7 +236,9 @@ impl<W: AsyncWrite + 'static> Sender<W> {
             Slot::Idle(io) => {
                 self.unflushed = matches!(task, Task::Records);
                 let buffer = std::mem::take(&mut self.buffer);
-                self.slot = Slot::Busy(Box::pin(perform(io, buffer, task)));
+                // A used up budget must not hold back records that the writer
+                // has room for. One batch bounds the work.
+                self.slot = Slot::Busy(Box::pin(unconstrained(perform(io, buffer, task))));
             }
             other => {
                 debug_assert!(false, "an operation is in progress");

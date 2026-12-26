@@ -121,9 +121,8 @@ of the client includes the handshake.
 
 A server needs no feature. Call `Acceptor::accept` in the setup function of
 `ritsu_http::serve_with`. The handshake then runs in the task of its connection and
-is bounded by `setup_timeout`. The server does not send `close_notify` when it
-closes a connection yet, so a client reports a response that ends with the
-connection as truncated.
+is bounded by `setup_timeout`. It ends each connection with
+`close_notify`, so clients can tell a complete response from a truncated one.
 
 ## Examples and tests
 

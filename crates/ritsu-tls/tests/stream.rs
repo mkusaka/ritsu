@@ -214,3 +214,21 @@ fn generic_writers_reach_the_tls_flush_and_shutdown() {
         assert!(received == sent[..count]);
     });
 }
+
+#[test]
+fn a_used_up_budget_does_not_hold_records_back() {
+    run(async {
+        for spent in 0..=ritsu::coop::DEFAULT_BUDGET {
+            let (mut client, _server) = pair(SMOOTH, SMOOTH).await.unwrap();
+            let tap = client.get_ref().outgoing();
+            let before = tap.buffered();
+            // Begin a poll with a full budget and spend a part of it.
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                ritsu::coop::checkpoint().await;
+            }
+            client.write(b"x").await.unwrap();
+            assert!(tap.buffered() > before, "after {spent} units");
+        }
+    });
+}

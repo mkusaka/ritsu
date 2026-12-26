@@ -21,10 +21,9 @@ use std::{
 ///
 /// [`write`](Self::write) encrypts, hands the records to the inner stream and
 /// returns without waiting for a slow peer. Records the inner stream did not
-/// take yet are sent by the next write, read, flush or shutdown. This includes
-/// the case that the cooperative budget of the current poll is used up, even if
-/// the inner stream has room. Request and response protocols therefore progress
-/// without a flush. Call [`flush`](Self::flush) before waiting for anything other than this stream,
+/// take yet are sent by the next write, read, flush or shutdown. Request and
+/// response protocols therefore progress without a flush. Call
+/// [`flush`](Self::flush) before waiting for anything other than this stream,
 /// and [`shutdown`](Self::shutdown) before dropping it. Dropping it earlier
 /// can discard the end of an accepted write and always looks truncated.
 ///
