@@ -11,3 +11,14 @@ macro_rules! exit_steps {
         }
     };
 }
+
+// A callback cannot drive a wait that requires its own return.
+macro_rules! self_wait_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn self_wait(owner:bool,reaper:bool,outstanding:usize)->bool {
+                owner || (reaper && outstanding!=0)
+            }
+        }
+    };
+}

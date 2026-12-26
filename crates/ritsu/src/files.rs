@@ -406,6 +406,23 @@ impl Handle {
     }
 }
 
+// Check every poll. A waiter can migrate after subscribing, including
+// into a callback on the very thread whose exit it awaits.
+pub(crate) async fn guarded_drain(
+    blocked: impl Fn() -> bool,
+    wait: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    let mut wait = std::pin::pin!(wait);
+    std::future::poll_fn(|cx| {
+        if blocked() {
+            Poll::Ready(Err(io::ErrorKind::WouldBlock.into()))
+        } else {
+            wait.as_mut().poll(cx)
+        }
+    })
+    .await
+}
+
 struct BlockingGroup {
     remaining: crate::sync::InlineLatch,
     failed: std::sync::atomic::AtomicBool,
@@ -562,22 +579,26 @@ impl Driver {
     /// leaves the service closed and another caller can resume waiting.
     /// Use [Self::shutdown] for thread joins. Manual drivers return
     /// Unsupported without closing because they need a synchronous caller.
+    /// Polling from a worker needed for completion returns WouldBlock.
     pub async fn drain(&self) -> io::Result<()> {
         match &self.owner {
             Owner::Manual(_) => Err(io::ErrorKind::Unsupported.into()),
             Owner::Blocking(workers, group) => {
-                if workers
-                    .iter()
-                    .any(|h| h.thread().id() == thread::current().id())
-                {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                self.close();
-                group.remaining.wait().await;
-                if group.failed.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(io::Error::other("file worker panicked"));
-                }
-                Ok(())
+                guarded_drain(
+                    || {
+                        let me = thread::current().id();
+                        workers.iter().any(|h| h.thread().id() == me)
+                    },
+                    async {
+                        self.close();
+                        group.remaining.wait().await;
+                        if group.failed.load(std::sync::atomic::Ordering::Acquire) {
+                            return Err(io::Error::other("file worker panicked"));
+                        }
+                        Ok(())
+                    },
+                )
+                .await
             }
             #[cfg(all(target_os = "linux", feature = "uring"))]
             Owner::Native(ring) => ring.as_ref().unwrap().drain().await,
@@ -631,6 +652,31 @@ impl std::ops::Deref for Driver {
 #[cfg(test)]
 mod tests {
     use super::checked_buffer;
+
+    #[test]
+    fn migration_to_owner_drops_the_wait_before_repoll() {
+        use super::*;
+        use std::task::Waker;
+        let owner = thread::current().id();
+        let latch = crate::sync::InlineLatch::new(1);
+        let mut wait = std::pin::pin!(guarded_drain(|| thread::current().id() == owner, async {
+            latch.wait().await;
+            Ok(())
+        },));
+        thread::scope(|s| {
+            let mut other = wait.as_mut();
+            s.spawn(move || {
+                assert!(other
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+            });
+        });
+        let result = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(result, Poll::Ready(Err(e)) if e.kind()==io::ErrorKind::WouldBlock));
+        assert_eq!(latch.remaining(), 1);
+        assert!(latch.count_down());
+    }
 
     #[test]
     fn expired_drain_removes_only_its_listener() {

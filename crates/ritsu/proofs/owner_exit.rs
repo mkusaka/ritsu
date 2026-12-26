@@ -35,3 +35,16 @@ fn enrolled_exit<W,R>(head:Head<Option<W>>,queue:Tail<Option<W>>,mut next:u128,r
     (result.unwrap(),head,tail,key)
 }
 }
+
+macro_rules! checked_wait {
+    (fn self_wait($w:ident:bool,$r:ident:bool,$n:ident:usize)->bool $body:block) => {
+        verus! {
+            fn self_wait($w:bool,$r:bool,$n:usize)->(blocked:bool)
+                ensures $w ==> blocked,
+                    $r && $n>0 ==> blocked,
+                    !$w && (!$r || $n==0) ==> !blocked,
+            $body
+        }
+    }
+}
+self_wait_steps!(checked_wait);

@@ -1483,3 +1483,23 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   pressure result is established here.
 - Local checks passed 435 stable, 384 Ohm, 47 memory and 153 runtime
   Loom tests, E2E and synchronization controls, TCB, Clippy and rustdoc.
+
+## Recurring service and callback safety
+
+- A115 checks a selected mutex ticket before cloning a replacement.
+  A pinned handoff experiment improved four spurious polls from 89.74
+  to 76.53 ns. Replacing the observer cost 67.06 ns versus 62.98 ns.
+  Keep that case in the benchmark. B176–180 verify typed delivery and
+  closed FIFO and mask retry suffixes. Both weak suites passed locally
+  on the earlier D103 snapshot.
+- C127–134 tie an abort-pending worker to service, recurring epochs and
+  a terminal cut. The cumulative iRC11 client passed 613 checks. Epoch
+  progress assumes fair worker service and the stated trace premises.
+- D111–112 guard every asynchronous drain poll, including migration to
+  a blocking worker or a reentrant buffer callback on the native reaper.
+  Eight Miri tests, the shared guard contract, its inversion control
+  and the Loom drainer identity check passed. Low-level monitor users
+  must avoid synchronously blocking the recovery thread.
+- Local checks passed 439 stable, 386 Ohm, 47 memory and 156 runtime
+  Loom tests, E2E and synchronization controls, Clippy, TCB and rustdoc.
+  All eight CI checks passed on fc641928.

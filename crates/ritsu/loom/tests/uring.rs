@@ -468,3 +468,26 @@ fn owner_exit_detaches_or_bypasses_waiter_before_retirement() {
         assert_eq!((*result, *waiting), (Some(7), None));
     });
 }
+
+self_wait_steps!(exit_items);
+
+#[test]
+fn reaper_callback_rejects_only_its_own_live_wait() {
+    loom::model(|| {
+        let status = Arc::new(loom::sync::Mutex::new((None, 1usize)));
+        let check = |state: &(Option<thread::ThreadId>, usize)| {
+            self_wait(false, state.0 == Some(thread::current().id()), state.1)
+        };
+        let recovery = status.clone();
+        let worker = thread::spawn(move || {
+            recovery.lock().unwrap().0 = Some(thread::current().id());
+            assert!(check(&recovery.lock().unwrap()));
+            recovery.lock().unwrap().1 = 0;
+            assert!(!check(&recovery.lock().unwrap()));
+        });
+        assert!(!check(&status.lock().unwrap()));
+        worker.join().unwrap();
+        assert_eq!(status.lock().unwrap().1, 0);
+        assert!(self_wait(true, false, 0));
+    });
+}

@@ -813,3 +813,21 @@ covered 8,721 EMFILE recoveries alongside 52,266 lost or delayed
 completion requests. Both processes returned to baseline descriptors
 and threads. There is no guarantee for a permanently lost prefix with
 a nonempty submission queue.
+
+### Reentrant retirement
+
+The asynchronous drain checks the calling thread on every poll.
+The recovery owner installs its thread identity under the status
+lock before processing any late buffer returns. A request to drain
+from that thread while any flight is unresolved returns WouldBlock.
+A terminal count permits the reaper to observe the completed result.
+The ring worker itself remains excluded. Blocking file workers use
+the same per-poll guard. A migrated waiter can therefore fail after
+an earlier poll already closed admission. Its registration is dropped
+without returning a loan or overwriting the exit result.
+
+The shared decision in the owner-exit proof uses trusted thread
+identity comparisons and the published unresolved count. Miri drives
+a real pooled waiter from synthetic completion and drain retirement,
+and exercises listener migration. The raw monitor remains observational.
+Do not synchronously wait on it from the callback publishing its result.

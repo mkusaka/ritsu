@@ -24,6 +24,7 @@ include!("scan_steps.rs");
 scan_steps!(report_item);
 include!("exit_steps.rs");
 exit_steps!(report_item);
+self_wait_steps!(report_item);
 mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
@@ -229,10 +230,16 @@ struct Report {
     hide_first_drain: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     delayed_data: std::sync::Mutex<Option<(u64, i32)>>,
-    status: std::sync::Mutex<Option<RecoveryDetails>>,
+    status: std::sync::Mutex<Progress>,
     exit: std::sync::Mutex<OwnerState>,
     // Allocate the retirement event only for pending observers.
     retired: std::sync::OnceLock<crate::primitives::Event>,
+}
+
+#[derive(Default)]
+struct Progress {
+    details: Option<RecoveryDetails>,
+    drainer: Option<thread::ThreadId>,
 }
 
 #[derive(Default)]
@@ -340,12 +347,14 @@ impl Recovery {
 
     /// Inspect recovery progress without retaining any payload.
     pub fn details(&self) -> Option<RecoveryDetails> {
-        *self.0.status.lock().unwrap()
+        self.0.status.lock().unwrap().details
     }
 
     /// Wait for retirement of an already observed failed batch. Returns
     /// None if recovery has not started. A missing completion without a
     /// safe drain may wait forever. Dropping this wait leaves recovery intact.
+    /// Never block the owner or reaper inside a callback on this monitor.
+    /// [Driver::drain] checks for those self-waits.
     pub async fn wait_for_retirement(&self) -> Option<RecoveryStatus> {
         let current = self.snapshot()?;
         if current.unresolved == 0 {
@@ -371,7 +380,7 @@ impl Recovery {
     fn observe(&self, status: RecoveryStatus, scan: Option<bool>) {
         {
             let mut slot = self.0.status.lock().unwrap();
-            let entry = slot.get_or_insert(RecoveryDetails {
+            let entry = slot.details.get_or_insert(RecoveryDetails {
                 status,
                 initially_live: status.unresolved,
                 quarantined: if status.deferred {
@@ -507,14 +516,25 @@ impl Driver {
     /// Cancelling a polled drain keeps admission closed and the owner
     /// running. It neither reclaims storage nor prevents another wait.
     /// A missing terminal witness can leave the wait pending indefinitely.
+    /// Polls on the owner or on its unresolved reaper return WouldBlock.
     pub async fn drain(&self) -> io::Result<()> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.thread().id() == thread::current().id())
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
+        crate::files::guarded_drain(
+            || {
+                let me = thread::current().id();
+                let owner = self.worker.as_ref().is_some_and(|w| w.thread().id() == me);
+                let progress = self.recovery.0.status.lock().unwrap();
+                self_wait(
+                    owner,
+                    progress.drainer == Some(me),
+                    progress.details.map_or(0, |d| d.status.unresolved),
+                )
+            },
+            self.drain_inner(),
+        )
+        .await
+    }
+
+    async fn drain_inner(&self) -> io::Result<()> {
         self.handle.tx.close();
         let exit = &self.recovery.0.exit;
         let result = loop {
@@ -644,6 +664,46 @@ mod tests {
 
 #[cfg(test)]
 mod monitor_tests {
+    #[test]
+    fn migrated_drain_refuses_a_live_reaper_and_preserves_exit() {
+        let (handle, _rx) = Handle::pair(1);
+        let recovery = Recovery::default();
+        let driver = Driver {
+            handle,
+            recovery: recovery.clone(),
+            worker: None,
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut wait = std::pin::pin!(driver.drain());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let pending = RecoveryStatus {
+            batch: 1,
+            consumed: 1,
+            unresolved: 1,
+            deferred: true,
+            drain_armed: true,
+            retired_by_drain: 0,
+        };
+        recovery.report(pending);
+        recovery.0.status.lock().unwrap().drainer = Some(thread::current().id());
+        assert!(matches!(wait.as_mut().poll(&mut cx),
+            Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::WouldBlock));
+        assert_eq!(recovery.snapshot(), Some(pending));
+        drop(ExitGuard {
+            recovery: recovery.clone(),
+            result: Ok(()),
+        });
+        recovery.report(RecoveryStatus {
+            unresolved: 0,
+            retired_by_drain: 1,
+            ..pending
+        });
+        assert!(matches!(
+            std::pin::pin!(driver.drain()).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
     #[test]
     fn drain_cancellation_preserves_both_exit_and_retirement() {
         let (handle, _rx) = Handle::pair(1);

@@ -221,6 +221,14 @@ fn release_tail(batch: &mut [Option<Flight>], consumed: usize) {
 }
 
 impl Recovery {
+    fn claim_drainer(&self, owner: RecoveryOwner) {
+        let mut progress = self.0.status.lock().unwrap();
+        progress.drainer = Some(thread::current().id());
+        if let Some(entry) = progress.details.as_mut() {
+            entry.owner = Some(owner);
+        }
+    }
+
     fn record(
         &self,
         batch: &[Option<Flight>],
@@ -412,9 +420,7 @@ fn defer(
     // On resource exhaustion, the existing owner continues the drain.
     handoff(
         move |owner| {
-            if let Some(entry) = recovery.0.status.lock().unwrap().as_mut() {
-                entry.owner = Some(owner);
-            }
+            recovery.claim_drainer(owner);
             drain_visible(&mut ring, &mut batch, consumed);
             if !pending_prefix(&batch, consumed) {
                 recovery.record(&batch, consumed, true, false, 0);
@@ -754,6 +760,69 @@ mod tests {
             }
         }
         assert_eq!(handle.permits.available_permits(), 2);
+    }
+
+    #[test]
+    fn pool_callback_cannot_await_its_own_retirement() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Wake, Waker};
+        struct Probe(Driver, AtomicBool);
+        impl Wake for Probe {
+            fn wake(self: Arc<Self>) {
+                let mut cx = Context::from_waker(Waker::noop());
+                let result = std::pin::pin!(self.0.drain()).poll(&mut cx);
+                self.1.store(
+                    matches!(result, Poll::Ready(Err(e)) if e.kind()==io::ErrorKind::WouldBlock),
+                    Ordering::Release,
+                );
+            }
+        }
+        for marker in [false, true] {
+            let pool = crate::io::BufferPool::new(1, 8).unwrap();
+            let (handle, rx) = Handle::pair(1);
+            let op = handle
+                .read_pooled(
+                    File::open("/dev/null").unwrap(),
+                    pool.try_acquire().unwrap(),
+                    0,
+                )
+                .unwrap();
+            let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
+            drop(job.reply.take());
+            drop(op);
+            let mut batch = [Some(job)];
+            let recovery = Recovery::default();
+            recovery.record(&batch, 1, true, marker, 0);
+            recovery.claim_drainer(RecoveryOwner::Reaper);
+            let probe = Arc::new(Probe(
+                Driver {
+                    handle,
+                    worker: None,
+                    recovery: recovery.clone(),
+                },
+                AtomicBool::new(false),
+            ));
+            let waker = Waker::from(probe.clone());
+            {
+                let mut waiter = std::pin::pin!(pool.acquire());
+                assert!(waiter
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+                if marker {
+                    assert_eq!(retire_drained(&mut batch, true), 1);
+                } else {
+                    complete(&mut batch, 0, 8).unwrap();
+                }
+                assert!(probe.1.load(Ordering::Acquire));
+                assert_eq!(recovery.snapshot().unwrap().unresolved, 1);
+            }
+            assert_eq!(pool.available(), 1);
+            assert_eq!(
+                recovery.record(&batch, 1, true, marker, usize::from(marker)),
+                0
+            );
+        }
     }
 
     #[test]
