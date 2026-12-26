@@ -774,3 +774,28 @@ and eventually service each outstanding slot. Then the mask eventually
 stays at 255, all seven cells stay empty, the ticket sequence is empty
 and all slot rights have returned to the pool. Fair dispatch is still
 a premise. A stalled holder can prevent shutdown.
+
+### Sharded storage
+
+[ShardedSlab](../crates/verus-memory/src/shard.rs) assigns each insertion
+to an independently locked slab using a caller-supplied affinity hint.
+A key stores the shard index and the original generational key.
+No global routing counter is required. A surviving lease keeps its own
+shard alive. Other shards are released when the pool drops. Occupancy
+sums separate snapshots and can span concurrent changes.
+
+[The proof](../crates/verus-memory/proofs/shard.rs) checks the production
+placement and routing decisions plus arena identity and generation checks.
+It assumes the chosen shard supplies its own slots. Loom races retirement
+and remote lease release on separate shards. Strict Miri exercises stale
+keys, parallel slot recycling and destruction of unrelated shards. Locks,
+allocator behavior and service of pending claim drops remain trusted.
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin shards`.
+[Samples](../perf/shards.csv) compare one shard per worker to a single
+shared shard under identical scoped insertion, read and retirement.
+Each worker executes 8,192 cycles. Excluding round zero, median elapsed
+nanoseconds per aggregate operation were 39.02 versus 39.54 for one
+worker, 21.86 versus 185.42 for two, and 20.95 versus 165.91 for four.
+This is a balanced placement test. A single hot hint can concentrate
+contention, and creating extra shards increases cold allocations.

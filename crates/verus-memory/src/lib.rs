@@ -41,3 +41,6 @@ pub use atomic_slot::AtomicSlot;
 mod inline_queue;
 #[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
 pub use inline_queue::InlineQueue;
+
+mod shard;
+pub use shard::{ShardedKey, ShardedSlab};

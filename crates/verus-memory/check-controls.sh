@@ -425,3 +425,14 @@ if "$verus" "$tmp/proofs/transport_close.rs" --verify-root --verify-function clo
     exit 1
 fi
 echo 'Negative control passed: close must stop new reservations.'
+
+# A key can originate in a pool with more shards.
+"$verus" crates/verus-memory/proofs/shard.rs
+sed -i 's/index < count/index <= count/' "$tmp/src/shard_steps.rs"
+if "$verus" "$tmp/proofs/shard.rs" --verify-root --verify-function route >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==if $i<$m' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: shard lookup rejects the one-past-end index.'

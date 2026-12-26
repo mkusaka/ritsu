@@ -14,7 +14,10 @@ mod weak {
 mod slab {
     include!("../../src/slab.rs");
 }
-use slab::ConcurrentSlab;
+use slab::{ConcurrentSlab, Lease};
+mod shard {
+    include!("../../src/shard.rs");
+}
 
 #[test]
 fn retain_racing_retirement() {
@@ -193,5 +196,30 @@ fn scoped_borrow_covers_retire_and_last_group() {
         let next = slab.insert(11);
         assert_ne!(key, next);
         assert!(slab.with(key, |_| ()).is_none());
+    });
+}
+
+#[test]
+fn retired_shard_is_independent_of_foreign_leases() {
+    loom::model(|| {
+        let pool = Arc::new(shard::ShardedSlab::new(
+            std::num::NonZeroUsize::new(2).unwrap(),
+        ));
+        let a = pool.insert(0, 1);
+        let b = pool.insert(1, 2);
+        let reader = pool.acquire(a).unwrap();
+        let peer = pool.clone();
+        let worker = thread::spawn(move || {
+            assert_eq!(peer.with(b, |v| *v), Some(2));
+            assert!(peer.retire(b));
+            if let Some(other) = peer.acquire(a) {
+                assert_eq!(*other, 1);
+            }
+            assert_eq!(*reader, 1);
+            drop(reader);
+        });
+        assert!(pool.retire(a));
+        worker.join().unwrap();
+        assert_eq!(pool.occupied(), 0);
     });
 }
