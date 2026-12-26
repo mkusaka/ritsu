@@ -621,7 +621,7 @@ impl Acquire {
         );
         drop(state);
         let mut delivery = Delivery(stage_lease(&mut this.pool, ready));
-        drop(old);
+        retire_observer(old);
         if ready {
             Poll::Ready(commit_lease(&mut delivery.0))
         } else {

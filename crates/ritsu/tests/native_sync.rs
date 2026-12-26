@@ -733,45 +733,74 @@ fn cancel_while_unwinding<F: Future>(future: F) {
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
 
-#[test]
-fn refresh_during_unwind_preserves_primary_panic_and_installs_new_waker() {
-    use ritsu::primitives::Listener;
+fn refresh_while_unwinding<F: Future>(mut listener: Pin<&mut F>) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    struct Refresh<'a>(&'a mut Listener, &'a mut bool);
-    impl Drop for Refresh<'_> {
+    struct Refresh<'a, F: Future>(Pin<&'a mut F>, &'a mut bool);
+    impl<F: Future> Drop for Refresh<'_, F> {
         fn drop(&mut self) {
             // Catch a leaked callback panic here so a broken implementation
             // fails the assertion below instead of aborting the test process.
-            let result = catch_unwind(AssertUnwindSafe(|| once(Pin::new(&mut *self.0))));
+            let result = catch_unwind(AssertUnwindSafe(|| once(self.0.as_mut())));
             *self.1 = matches!(result, Ok(Poll::Pending));
         }
     }
 
+    let count = Arc::new(AtomicUsize::new(0));
+    let old = Waker::from(Arc::new(PanicOnRetirement(count.clone())));
+    assert!(listener
+        .as_mut()
+        .poll(&mut Context::from_waker(&old))
+        .is_pending());
+    drop(old);
+    let mut refreshed = false;
+    let primary = catch_unwind(AssertUnwindSafe(|| {
+        let _refresh = Refresh(listener.as_mut(), &mut refreshed);
+        panic!("primary");
+    }))
+    .unwrap_err();
+    assert_eq!(primary.downcast_ref::<&str>(), Some(&"primary"));
+    assert!(refreshed);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn refresh_during_unwind_preserves_primary_panic_and_installs_new_waker() {
     for overflow in [false, true] {
         let queue = WaitQueue::new();
         let peer = overflow.then(|| queue.register());
         let mut listener = queue.register();
-        let count = Arc::new(AtomicUsize::new(0));
-        let old = Waker::from(Arc::new(PanicOnRetirement(count.clone())));
-        assert!(Pin::new(&mut listener)
-            .poll(&mut Context::from_waker(&old))
-            .is_pending());
-        drop(old);
-        let mut refreshed = false;
-        let primary = catch_unwind(AssertUnwindSafe(|| {
-            let _refresh = Refresh(&mut listener, &mut refreshed);
-            panic!("primary");
-        }))
-        .unwrap_err();
-        assert_eq!(primary.downcast_ref::<&str>(), Some(&"primary"));
-        assert!(refreshed);
-        assert_eq!(count.load(Ordering::Relaxed), 1);
+        refresh_while_unwinding(Pin::new(&mut listener));
         drop(peer);
         assert!(queue.wake_one());
         assert!(once(Pin::new(&mut listener)).is_ready());
         assert!(queue.is_empty());
     }
+}
+
+#[test]
+fn pending_signal_refresh_is_guarded_during_unwind() {
+    use ritsu::sync::{CancellationToken, Notify, Semaphore};
+
+    let token = CancellationToken::new();
+    let mut wait = std::pin::pin!(token.cancelled());
+    refresh_while_unwinding(wait.as_mut());
+    assert!(token.cancel());
+    assert!(once(wait.as_mut()).is_ready());
+
+    let notify = Notify::new();
+    let mut notified = notify.notified();
+    refresh_while_unwinding(Pin::new(&mut notified));
+    notify.notify_one();
+    assert!(once(Pin::new(&mut notified)).is_ready());
+
+    let pool = Semaphore::new(1);
+    let permit = pool.try_acquire().unwrap();
+    let mut acquire = std::pin::pin!(pool.acquire());
+    refresh_while_unwinding(acquire.as_mut());
+    drop(permit);
+    assert!(once(acquire.as_mut()).is_ready());
+    assert!(pool.try_acquire().is_some());
 }
 
 #[test]

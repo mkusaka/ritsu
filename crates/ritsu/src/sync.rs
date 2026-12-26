@@ -129,7 +129,7 @@ impl Future for WaitCancelled<'_> {
             sticky_broadcast!(listen read_token(&this.flag.cancelled),
                 observer, queue.poll_retry(&mut this.ticket,observer,false))
         };
-        drop(retired);
+        crate::primitives::retire_observer(retired);
         if ready {
             Poll::Ready(())
         } else {
