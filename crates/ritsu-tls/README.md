@@ -1,0 +1,98 @@
+# ritsu-tls
+
+TLS clients and servers over any Ritsu byte stream. [rustls](https://docs.rs/rustls)
+does all protocol and cryptographic work. This crate contains no unsafe code.
+
+```rust,no_run
+use ritsu::io::{Listener, Stream};
+use ritsu_tls::{rustls, Acceptor, Connector};
+use std::{io, sync::Arc};
+
+async fn ask(tcp: Stream, config: Arc<rustls::ClientConfig>) -> io::Result<Vec<u8>> {
+    let name = "example.com".try_into().unwrap();
+    let mut tls = Connector::new(config).connect(name, tcp).await?;
+    tls.write_all(b"question").await?;
+    tls.flush().await?;
+    let mut answer = vec![0; 6];
+    tls.read_exact(&mut answer).await?;
+    tls.shutdown().await?;
+    Ok(answer)
+}
+
+async fn answer(listener: Listener, config: Arc<rustls::ServerConfig>) -> io::Result<()> {
+    let (tcp, _) = listener.accept().await?;
+    let mut tls = Acceptor::new(config).accept(tcp).await?;
+    let mut question = [0; 8];
+    tls.read_exact(&mut question).await?;
+    tls.write_all(b"answer").await?;
+    tls.shutdown().await
+}
+```
+
+Wrap handshakes in `ritsu::io::timeout`. A silent peer can delay them forever.
+Run the handshake in the task of its connection, not in the accept loop.
+
+## Configuration
+
+`client_config` trusts the roots you pass. `webpki_client_config` and
+`platform_client_config` use public roots. `server_config` serves one
+certificate. For anything else, such as client certificates, use the builders
+of the re-exported `rustls`. No helper disables verification.
+
+Set `alpn_protocols` on a configuration to negotiate a protocol, then read
+`TlsStream::alpn_protocol`. `Accepting::read` returns the `ClientHello` first, so
+a server can choose its configuration by SNI host name or ALPN offer. Early data
+is not supported. A server configuration that enables it is refused.
+
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `aws-lc-rs` | yes | AWS-LC, with post-quantum key exchange. Used if both providers are enabled |
+| `ring` | no | *ring*, without post-quantum key exchange |
+| `tls12` | yes | TLS 1.2 besides 1.3 |
+| `webpki-roots` | no | Mozilla's roots, compiled in |
+| `platform-verifier` | no | Trust store and policy of the operating system |
+
+AWS-LC is the default because rustls uses it by default and has deprecated its
+*ring* provider for the missing post-quantum support. On an Apple silicon Mac a
+clean build of rustls took 42 seconds of CPU time with AWS-LC and 11 with *ring*.
+Both need only a C compiler there. For *ring*, disable the default features and
+enable `ring` and `tls12`. Without either provider, pass configurations with your
+own `CryptoProvider`.
+
+## Guarantees
+
+- A write returns the number of bytes accepted by TLS. A dropped write accepted
+  none, so repeating it cannot duplicate data.
+- Encrypted records are sent by an operation stored in the stream. Dropping any
+  future leaves it there, and the next call resumes it. Records are never torn,
+  repeated or reordered. This holds even if the inner write suspends after
+  unreported progress. It costs one allocation per batch of records.
+- A dropped read loses no plaintext. The inner read must not consume bytes and
+  then suspend. The streams in `ritsu::io` satisfy this.
+- At most one batch of about 64 KiB is pending. The next write waits for it.
+- The end of input is clean only after `close_notify`. Otherwise reads return
+  `UnexpectedEof`, after all plaintext that arrived intact.
+
+A write does not wait for a slow peer. The rest of its records is sent by the
+next write, read, flush or shutdown. Call `flush` before waiting for something
+else, and `shutdown` before dropping the stream. Otherwise the end of the last
+write can be lost.
+
+## Limits
+
+- One task uses the stream at a time. There is no split into halves, because
+  `AsyncRead` and `AsyncWrite` borrow the whole inner stream. A read first sends
+  pending records, so two peers that both write without reading can block each
+  other, as on a plain socket.
+- `shutdown` sends `close_notify` but leaves the inner stream open. Use `get_ref`
+  to shut down a socket direction.
+
+## Example and tests
+
+```sh
+cargo run -p ritsu-tls --features webpki-roots --example https_get -- example.com
+cargo test -p ritsu-tls --all-features
+```
+
+The tests use loopback sockets and in-memory streams. They check interoperability
+with `openssl s_client` if it is installed.

@@ -83,6 +83,27 @@ fn a_read_sends_the_rest_of_an_unflushed_request() {
 }
 
 #[test]
+fn a_read_served_from_the_buffer_still_advances_the_last_write() {
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().unwrap().outgoing();
+        server.write_all(b"ab").await.unwrap();
+        let mut byte = [0];
+        client.read_exact(&mut byte).await.unwrap();
+        let request = pattern(50_000);
+        assert_eq!(client.write(&request).await.unwrap(), request.len());
+        assert_eq!(tap.buffered(), 4096);
+        tap.resize(usize::MAX);
+        client.read_exact(&mut byte).await.unwrap();
+        assert_eq!(&byte, b"b");
+        assert!(tap.buffered() > request.len());
+        let mut received = vec![0; request.len()];
+        server.read_exact(&mut received).await.unwrap();
+        assert!(received == request);
+    });
+}
+
+#[test]
 fn eof_without_close_notify_is_an_error_after_the_plaintext() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();

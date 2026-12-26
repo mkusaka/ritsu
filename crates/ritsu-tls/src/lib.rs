@@ -28,3 +28,7 @@ pub use config::webpki_client_config;
 pub use config::{client_config, crypto_provider, server_config};
 pub use handshake::{Accepting, Acceptor, Connector};
 pub use stream::TlsStream;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

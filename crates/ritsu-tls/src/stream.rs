@@ -14,10 +14,11 @@ use std::{
 ///
 /// [`write`](Self::write) encrypts, hands the records to the inner stream and
 /// returns without waiting for a slow peer. Records the inner stream did not
-/// take yet are sent by the next write, read, flush or shutdown. Call
+/// take yet are sent by the next write, read, flush or shutdown. Request and
+/// response protocols therefore progress without a flush. Call
 /// [`flush`](Self::flush) before waiting for anything other than this stream,
-/// and [`shutdown`](Self::shutdown) before dropping it. The `AsyncWrite` trait
-/// has no flush, so generic code cannot do this for you.
+/// and [`shutdown`](Self::shutdown) before dropping it. Dropping it earlier
+/// can discard the end of an accepted write and always looks truncated.
 ///
 /// A new write waits until all earlier records are sent. This bounds output to
 /// one batch of about 64 KiB. Input is bounded by one 18 KiB buffer plus what
@@ -32,7 +33,7 @@ use std::{
 /// - Records are sent by an operation stored in this value, not in the future.
 ///   The next call resumes it. Records are never torn, repeated or reordered,
 ///   even if the inner write suspends after unreported progress.
-/// - A dropped read loses no plaintext. Ciphertext is recorded in the same poll
+/// - A dropped read loses no plaintext. A later read returns it. Ciphertext is recorded in the same poll
 ///   in which the inner stream delivers it. The inner stream must not consume
 ///   bytes and then suspend, which holds for the streams in `ritsu::io`. If one
 ///   does, decryption fails. It never yields altered plaintext.
@@ -144,6 +145,8 @@ impl<S: AsyncRead + AsyncWrite + 'static> TlsStream<S> {
         }
         loop {
             ritsu::coop::checkpoint().await;
+            // Buffered plaintext must not hold back an unfinished write.
+            self.push().await;
             match self.conn.reader().read(dst) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
                 result => return result,

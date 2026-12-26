@@ -1,6 +1,6 @@
 //! Certificates, an in-memory pipe with scripted progress, and bounded runs.
 #![allow(dead_code)]
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use ritsu::{
     io::{AsyncRead, AsyncWrite},
     LocalExecutor,
@@ -35,6 +35,11 @@ pub struct Authority(CertifiedIssuer<'static, KeyPair>);
 impl Authority {
     pub fn new() -> Self {
         let mut params = CertificateParams::default();
+        // OpenSSL takes a certificate with equal issuer and subject for
+        // self-signed, so do not keep the default name everywhere.
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "Ritsu test authority");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         Self(CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap())
     }
