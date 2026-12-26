@@ -8,13 +8,13 @@ macro_rules! atomic_slot_steps {
             const BUSY:u8=2;
             fn exchange(&self,next:Option<T>)->Result<Option<T>,Option<T>> {
                 let (expected,after)=if next.is_some() {(EMPTY,FULL)} else {(FULL,EMPTY)};
-                let claim=self.state.compare_exchange(expected,BUSY,Ordering::SeqCst,Ordering::SeqCst);
+                let claim=self.state.compare_exchange(expected,BUSY,Ordering::Acquire,Ordering::Relaxed);
                 if claim.is_err(){ return Err(next); }
                 // SAFETY: only a successful claim can enter BUSY. No other
                 // operation reads or writes the cell while BUSY. This
                 // replacement moves both options without dropping T.
                 let prior=unsafe { replace_cell(&self.data,next) };
-                self.state.store(after,Ordering::SeqCst);
+                self.state.store(after,Ordering::Release);
                 Ok(prior)
             }
         }

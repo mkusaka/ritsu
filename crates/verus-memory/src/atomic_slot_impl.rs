@@ -13,8 +13,8 @@ pub struct AtomicSlot<T> {
 }
 
 // SAFETY: the sole cell access follows a successful EMPTY or FULL to
-// BUSY CAS. Other callers cannot claim BUSY. The following SC store
-// publishes the finished transfer to the next successful claim. No
+// BUSY CAS. Other callers cannot claim BUSY. The following release store
+// publishes the finished transfer to the next acquiring claim. No
 // user code runs inside a claim, and no cell reference is exposed.
 // The payload only crosses threads by ownership transfer.
 #[allow(unsafe_code)]

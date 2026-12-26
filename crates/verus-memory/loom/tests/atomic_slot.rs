@@ -40,3 +40,38 @@ fn consumer_racing_reuse_cannot_duplicate_or_overwrite() {
         assert!(cell.try_pop().is_none());
     })
 }
+
+#[test]
+fn full_hands_off_initialization_and_empty_hands_off_reuse() {
+    use sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    loom::model(|| {
+        let cell = Arc::new(AtomicSlot::new());
+        let state = Arc::new(AtomicUsize::new(0));
+        let read = state.clone();
+        let rx = cell.clone();
+        let consumer = thread::spawn(move || {
+            if rx.try_pop().is_some() {
+                assert_eq!(read.load(Relaxed), 1);
+            }
+        });
+        state.store(1, Relaxed);
+        cell.try_push(1u8).unwrap();
+        consumer.join().unwrap();
+    });
+
+    loom::model(|| {
+        let cell = Arc::new(AtomicSlot::new());
+        cell.try_push(1u8).unwrap();
+        let state = Arc::new(AtomicUsize::new(0));
+        let read = state.clone();
+        let tx = cell.clone();
+        let producer = thread::spawn(move || {
+            if tx.try_push(2u8).is_ok() {
+                assert_eq!(read.load(Relaxed), 1);
+            }
+        });
+        state.store(1, Relaxed);
+        assert_eq!(cell.try_pop(), Some(1));
+        producer.join().unwrap();
+    });
+}

@@ -8,10 +8,10 @@ macro_rules! checked_exclusive {
     ($empty:item $full:item $busy:item
     fn exchange(&$this:ident,$next:ident:Option<T>)->Result<Option<T>,Option<T>> {
         let ($expected:ident,$after:ident)=$choice:expr;
-        let $claim:ident=$cas:ident.state.compare_exchange($before:ident,BUSY,Ordering::SeqCst,Ordering::SeqCst);
+        let $claim:ident=$cas:ident.state.compare_exchange($before:ident,BUSY,Ordering::Acquire,Ordering::Relaxed);
         if $failed:ident.is_err(){return Err($reject:ident);}
         let $prior:ident=unsafe { replace_cell(&$cell:ident.data,$value:ident) };
-        $publish:ident.state.store($state:ident,Ordering::SeqCst);
+        $publish:ident.state.store($state:ident,Ordering::Release);
         Ok($result:ident)
     }) => {
         verus! {

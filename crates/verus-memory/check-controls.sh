@@ -530,3 +530,61 @@ if "$verus" "$tmp/proofs/slab_node.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: node release requires a separate physical credit.'
+
+# A winning claim needs acquire and both EMPTY and FULL need release.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/atomic_slot.rs
+    for order in Acquire Release; do
+        sed "s/Ordering::$order/Ordering::Relaxed/" crates/verus-memory/src/atomic_slot_steps.rs >"$tmp/src/atomic_slot_steps.rs"
+        if "$IRC11_VERUS" "$tmp/irc11/atomic_slot.rs" --verify-root --verify-function acquire >"$tmp/log" 2>&1 ||
+           ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+           ! grep -Fq 'ThreadView::contains_trans(c.end,' "$tmp/log"; then
+            cat "$tmp/log" >&2
+            exit 1
+        fi
+        echo "Negative control passed: a slot transfer needs $order."
+    done
+fi
+
+# Without exclusive ownership a later publication could hide this tag.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline.rs
+    sed -i 's/ \&\& tag.after.hist().is_max_timestamp(tag.time)//' "$tmp/irc11/inline.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline.rs" --verify-root --verify-function must_win >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(c.op.load_timestamp==tag.time)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: slot observation needs the latest published tag.'
+fi
+
+# The publication must follow its own BUSY claim in the thread view.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_history.rs
+    sed -i 's/\&\&\& e.to.start.contains(c.end)/\&\&\& true/' "$tmp/irc11/inline_history.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_history.rs" --verify-root --verify-function transition >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'get_timestamp_monotonic(e.to.start,c.end)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: publication follows the claim.'
+fi
+
+# A successful producer must move the slot from Reserved to Initialized.
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_phase.rs
+    sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(resident(b.phase)==e.push)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: claim phases determine the slot tag.'
+fi

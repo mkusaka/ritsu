@@ -10,9 +10,9 @@ still have their own synchronization.
 ## Safety and progress
 
 `verus_memory::AtomicSlot<T>` accepts ownership of one value. A push
-claims EMPTY and a pop claims FULL. Both operations make a single SC CAS
-to BUSY. The winner replaces the owned Option and performs an SC store to
-publish the new tag. No reference to the data is ever returned. A failed
+claims EMPTY and a pop claims FULL. Both operations make a single CAS
+to BUSY. Success uses Acquire, and failure uses Relaxed. The winner
+replaces the owned Option and uses a Release store to publish the tag. No reference to the data is ever returned. A failed
 push returns the value and a failed pop returns None. Failure can indicate
 a competing operation, so None alone cannot establish stable emptiness.
 A suspended claimant delays reuse of its one seat. No other seat depends
@@ -47,7 +47,15 @@ level protocol changes.
   the failed-push result. The [worker proof](../crates/ritsu/proofs/atomic_pool.rs)
   uses this specialization through slot staging and destructive take.
 - Both harnesses match the [production transition](../crates/verus-memory/src/atomic_slot_steps.rs),
-  including the SC orders, and instantiate the same public method bodies.
+  including the orders, and instantiate the same public method bodies.
+  They check permissions at SC cuts. The separate
+  [iRC11 proof](../crates/verus-memory/irc11/atomic_slot.rs) takes the
+  production orders directly from the transition. When a winning CAS
+  reads a completed publication, the winner sees the prior replacement.
+  This holds for FULL and for EMPTY, including reuse after rollback.
+  A failed CAS changes no cell permissions or tag history. Weakening
+  either successful acquisition or publication fails the visibility
+  proof. Mapping Rust executions to these related cuts remains open.
   The replacement primitive is interpreted as PCell::replace. Its pointer
   representation, Sync boundary, compiler and standard atomics remain
   trusted. A local negative control that made push claim FULL instead of
@@ -58,7 +66,17 @@ level protocol changes.
   exercises the real replacement under strict provenance and Tree Borrows,
   including Send-only payloads, repeated reuse and destructor accounting.
 
-## Measurements
+## B55. Ordering comparison
+
+The [round-trip runner](../perf/src/bin/slot_roundtrip.rs) performs 262,144
+push/pop pairs per round, checking every returned word. Four release
+binary pairs alternate the old SC implementation and the current one.
+[Measurements](../perf/slot_roundtrip.csv) exclude round zero from each
+median. Cell transfers took 4.50 ns per pair versus 9.71 ns before.
+InlineQueue took 14.23 ns versus 19.25 ns. These local measurements
+exclude contention, wakeups and thread scheduling.
+
+## Earlier measurements
 
 Run the release atomic_workers benchmark pinned to CPU 3. The
 [same-process comparison](../perf/atomic-slot-worker.csv) rotates backend
@@ -79,3 +97,55 @@ on CPUs 1–5 measured uncontended submission at 67.81 and 72.18 ns.
 and on CPUs 4–5 produced conflicting throughput results. The one-core
 measurements show a small overhead on most placements. The multi-core
 results are too variable for a promotion decision.
+
+## B56. Exclusive transfers under weak memory
+
+[The inline transport proof](../crates/verus-memory/irc11/inline.rs)
+combines the tag history with RMW chains on two other locations.
+Ticket publication and claim carry the FULL store to the consumer.
+The producer retains that view when publication rolls back locally.
+The mask return and next reservation carry EMPTY to the next producer.
+Each chain can include unrelated updates by other workers.
+
+Given a latest tag matching the expected state, the acquired view sets
+a lower bound on the timestamp read by the slot CAS. The latest-store
+property supplies the matching upper bound. A failed strong CAS would
+have to read the expected value and reject it, a contradiction.
+The result explains the exclusive callers' success assertions after
+publication. Removing the latest-tag premise breaks both timestamp
+equalities. The separate phase ledger supplies the ownership protocol.
+The proof still assumes its correspondence to the observed tag history
+and initial publication of the containing queue before its first use.
+
+## B57. Deriving the latest-tag property
+
+[The history proof](../crates/verus-memory/irc11/inline_history.rs)
+starts with a singleton EMPTY history. The first producer must see this
+state. Its BUSY RMW advances the timestamp by one. Publication after that
+claim advances it again and establishes the latest FULL tag. Induction
+then maintains the latest-tag property for arbitrary finite histories.
+Each step carries a ticket chain, a mask chain or the rollback owner's
+local view. Failed unrelated probes leave the history unchanged.
+
+This removes the need to posit a fresh maximum timestamp for every
+handoff. The history still assumes that the ledger assigns the correct
+expected state and excludes interfering writes to the same cell.
+Erasing the ordering from BUSY claim to publication fails the timestamp
+proof. This is an iRC11 relation result using the observed CAS value.
+
+## B58. Projecting the six ownership phases
+
+Both storage backends' SC lease operations now prove the same
+[phase relation](../crates/verus-memory/proofs/support/slot_phase.rs)
+used by the [iRC11 induction](../crates/verus-memory/irc11/inline_phase.rs).
+A consistent tag names an occupied slot exactly in Initialized, Published
+and Claimed. For a probe starting at Reserved or Claimed the shared
+relation determines the expected tag and the next occupancy. Thus each
+projected strong CAS succeeds, including across histories interleaving
+steps on other cells. Returning directly from Reserved to Free during
+a successful push fails the occupancy assertion.
+
+This checks histories projected from completed atomic transfers. It
+requires those histories to carry the correct slot's ticket, mask or
+rollback views. Constructing that projection from all Rust worker
+interleavings remains an open refinement obligation.

@@ -2,9 +2,8 @@
 // executable mask and byte FIFO decisions from BoxQueue.
 include!("box_queue.rs");
 
+include!("support/slot_phase.rs");
 verus! {
-
-enum Phase { Free, Reserved, Initialized, Published, Claimed, Returned }
 
 spec fn free_bit(bits:u8, i:u8) -> bool { bits & (1u8 << i) != 0 }
 

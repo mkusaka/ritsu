@@ -51,6 +51,7 @@ proof fn checkout(tracked l:&mut Ledger,i:u8,to:Phase)->(tracked token:Lease)
         || (old(l).auth@[i]==Phase::Published && to==Phase::Claimed),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(i,to),
+        slot_step(old(l).auth@[i],to),
         debt(final(l).auth@)+units(old(l).auth@[i])==debt(old(l).auth@)+units(to),
         held(final(l),&token,i,to),
 {
@@ -69,6 +70,7 @@ proof fn advance(tracked l:&mut Ledger,tracked token:&mut Lease,from:Phase,to:Ph
         || (from==Phase::Claimed && to==Phase::Returned),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(old(token).key(),to),
+        slot_step(old(l).auth@[old(token).key()],to),
         debt(final(l).auth@)+units(from)==debt(old(l).auth@)+units(to),
         held(final(l),final(token),old(token).key(),to),
 {
@@ -84,6 +86,7 @@ proof fn checkin(tracked l:&mut Ledger,tracked mut token:Lease,to:Phase)
         || (token.value()==Phase::Returned && to==Phase::Free),
     ensures sound(final(l)), final(l).auth.id()==old(l).auth.id(),
         final(l).auth@==old(l).auth@.insert(token.key(),to),
+        slot_step(old(l).auth@[token.key()],to),
         debt(final(l).auth@)+units(token.value())==debt(old(l).auth@)+units(to),
 {
     token.agree(&l.auth);
@@ -91,11 +94,5 @@ proof fn checkin(tracked l:&mut Ledger,tracked mut token:Lease,to:Phase)
     token.update(&mut l.auth,to);
     l.central.combine_points_to(token);
     assert(l.auth@ =~= old(l).auth@.insert(token.key(),to));
-}
-}
-
-verus! {
-spec fn resident(p:Phase)->bool {
-    p==Phase::Initialized || p==Phase::Published || p==Phase::Claimed
 }
 }
