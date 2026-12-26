@@ -1210,3 +1210,38 @@ share, proves the key expired and returns the original value through
 physical deallocation. The final view includes both logical and physical
 release contributions. Omitting the retirement flag update fails the
 control.
+
+### B78. Retirement after logical drops with delayed physical owners
+
+Retiring the last admission now accepts any finite number of physical
+holders left after their own group CAS. The immediate and delayed cases
+use one arena-removal function. Zero peers require no service assumption.
+With peers, the drain receives their exact physical shares and views.
+Both cases acquire previous physical and logical release contributions.
+A failed CAS preserves the delayed holders for retry. The slab controls
+cover both pre-CAS and post-CAS view loss.
+
+### B79. Conditional progress for retired groups
+
+The [logical service client](../crates/verus-memory/irc11/slab_progress.rs)
+reuses the ownership schedule from Strong. Starting at admission debit,
+each scheduled group release must have a corresponding successful CAS.
+For finite initial groups under the service condition, the final count
+is derived to be zero. Exactly one release returns the key. Every
+outstanding group loan ends before its release and its supplied read
+view reaches the last CAS. A failure chain already observing retirement
+is bounded by the initial group count when its history ends at that CAS.
+Removing the release correspondence fails the control. This proof
+assumes fair release service and does not guarantee mutex fairness.
+
+### B80. Zero-sized and allocated BoxQueue payloads
+
+The [raw box permission](../crates/verus-memory/proofs/support/raw_box.rs)
+now handles every sized payload. Nonempty values carry a typed region
+and exact deallocation permission. Zero-sized values receive independent
+initialized permissions at an aligned non-null address and never free
+allocator bytes. The SC pointer exchange consumes the permission once
+and proves that a second destructive claim sees null. The new strict
+Miri test uses two equal-address 4096-aligned zero-sized objects and
+checks independent drop counts after stealing, reuse and queue teardown.
+The Rust Box allocator and conversion functions remain trusted.

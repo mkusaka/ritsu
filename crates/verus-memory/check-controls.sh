@@ -806,7 +806,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/slab_retire.rs
-    sed -i 's/let tracked mut view=remover;/let tracked mut view=ViewSeen::new();/' "$tmp/irc11/slab_retire.rs"
+    sed -i '/let Tracked(rest)=release(raw/i\    proof {view=ViewSeen::new();}' "$tmp/irc11/slab_retire.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function remove_and_drain >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
        ! grep -Fq 'assert(rest.seen.contains(remover@))' "$tmp/log"; then
@@ -818,7 +818,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i -e '/let tracked mut view=\*views.tracked_borrow(me);/a\    let tracked original=view;' -e 's/Tracked(groups),Tracked(view),Tracked(rights)/Tracked(groups),Tracked(original),Tracked(rights)/' "$tmp/irc11/slab_retire.rs"
+    sed -i -e '/let tracked mut view=\*views.tracked_borrow(me);/a\    let tracked original=view;' -e '/Tracked(updated)/s/Tracked(groups),Tracked(view),Tracked(rights)/Tracked(groups),Tracked(original),Tracked(rights)/' "$tmp/irc11/slab_retire.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_retire.rs" --verify-only-module arena --verify-function final_claim >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'remover@.contains(v)' "$tmp/log"; then
@@ -851,4 +851,17 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: admission must close before the retirement CAS.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/slab_progress.rs
+    sed -i '/\&\&\& forall|i:nat| #\[trigger\] recorded(c,r,i)/d' "$tmp/irc11/slab_progress.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_progress.rs" --verify-root --verify-function final_group >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(recorded(c,r,k))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: every scheduled release needs a logical CAS.'
 fi

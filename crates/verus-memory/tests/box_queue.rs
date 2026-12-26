@@ -187,3 +187,28 @@ fn masks_select_each_free_id_once() {
         assert_eq!(returned, initial);
     }
 }
+
+#[test]
+fn equal_zst_addresses_keep_independent_drop_rights() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    #[repr(align(4096))]
+    struct Marker;
+    impl Drop for Marker {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let queue = BoxQueue::new();
+    for _ in 0..7 {
+        assert!(queue.try_push(Box::new(Marker)).is_ok());
+    }
+    let oldest = queue.try_pop().unwrap();
+    let stolen = queue.try_steal().unwrap();
+    assert_eq!(std::mem::size_of_val(&*oldest), 0);
+    assert_eq!(std::ptr::from_ref(&*oldest), std::ptr::from_ref(&*stolen));
+    assert!(queue.try_push(stolen).is_ok());
+    drop(queue);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 6);
+    drop(oldest);
+    assert_eq!(DROPS.load(Ordering::Relaxed), 7);
+}

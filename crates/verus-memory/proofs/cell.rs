@@ -1,25 +1,15 @@
 // SC witness for the two destructive pointer exchanges in a queue slot.
 include!("box_queue.rs");
 use vstd::atomic::PAtomicPtr;
-use vstd::raw_ptr::{allocate, deallocate, ptr_mut_write, ptr_mut_read, PointsTo};
-use vstd::layout::layout_for_type_is_valid;
+include!("support/raw_box.rs");
 verus! {
 fn transfer<T>(value:T, bits:u8) -> (out:T)
-    requires 0 < bits < 128, vstd::layout::size_of::<T>() > 0,
+    requires 0 < bits < 128,
     ensures out == value,
 {
-    layout_for_type_is_valid::<T>();
-    let size = core::mem::size_of::<T>();
-    let align = core::mem::align_of::<T>();
-    let (raw, Tracked(region), Tracked(free)) = allocate(size, align);
-    let tracked mut owned = region.into_typed::<T>(raw.addr());
-    let ptr = raw as *mut T;
-    ptr_mut_write(ptr, Tracked(&mut owned), value);
-    let claimed = retrieve(ptr, bits, Tracked(&owned));
-    let result = ptr_mut_read(claimed, Tracked(&mut owned));
-    let tracked bytes = owned.into_raw();
-    deallocate(claimed as *mut u8, size, align, Tracked(bytes), Tracked(free));
-    result
+    let (ptr,Tracked(owned))=pack(value);
+    let claimed=retrieve(ptr,bits,Tracked(&owned.body));
+    consume(claimed,Tracked(owned))
 }
 
 // The exchange itself needs no assumption on the size of the payload.

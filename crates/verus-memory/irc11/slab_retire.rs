@@ -18,7 +18,7 @@ fn remove_and_drain<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,
         old(slots)@[key.1 as int].generation==key.2,
         old(slots)@[key.1 as int].value.unwrap().0==p,
         owns(&s,&old(slots)@[key.1 as int].value.unwrap().1@),
-        count>0,s.n==count+1,service(r),rights.dom()==(r.state)(0).live,
+        s.n==count+1,count>0 ==> service(r) && rights.dom()==(r.state)(0).live,
         views.dom()==rights.dom(),rights.dom().len()==count,
         forall|i:nat| #[trigger] rights.dom().contains(i) ==> owns(&s,&rights[i]),
         forall|v:ThreadView| #[trigger] g.seen.contains(v) ==> remover@.contains(v),
@@ -26,18 +26,33 @@ fn remove_and_drain<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,
         expired(final(slots)@,recycle(chain,key.1,key.2),key.1,key.2),
         out.0==s.credit.resource().value().value.value,
         out.1@@.contains(remover@),
+        forall|v:ThreadView| #[trigger] s.seen.contains(v) ==> out.1@@.contains(v),
         forall|v:ThreadView| #[trigger] g.seen.contains(v) ==> out.1@@.contains(v),
         forall|i:nat| #[trigger] views.dom().contains(i) ==> out.1@@.contains(views[i]@),
 {
     assert(g.auth@.dom().is_empty());
     let (raw,entry)=retire(slots,key.1,free,Ghost(chain),Ghost(active)).unwrap();
     let tracked mut view=remover;
+    if count==0 {
+        assert(views.dom().is_empty());
+        let value=release(raw,Tracked(s),entry,Tracked(&mut view),
+            |n:Node<T>| -> (v:T) ensures v==n.value, {n.value}).unwrap();
+        proof {
+            assert forall|v:ThreadView| #[trigger] g.seen.contains(v) implies view@.contains(v) by {
+                ThreadView::contains_trans(view@,remover@,v);
+            }
+        }
+        return (value,Tracked(view));
+    }
     let Tracked(rest)=release(raw,Tracked(s),entry,Tracked(&mut view),|_unused:Node<T>| ()).unwrap_err();
     let (v,Tracked(last))=drain(p,Tracked(rest),Tracked(rights),Tracked(views),count,Ghost(r),
         |node:Node<T>| -> (value:T) ensures value==node.value, {node.value});
     proof {
         assert(rest.seen.contains(remover@));
         assert(last@.contains(remover@));
+        assert forall|u:ThreadView| #[trigger] s.seen.contains(u) implies last@.contains(u) by {
+            assert(rest.seen.contains(u));
+        }
         assert forall|u:ThreadView| #[trigger] g.seen.contains(u) implies last@.contains(u) by {
             ThreadView::contains_trans(last@,remover@,u);
         }
@@ -120,27 +135,33 @@ fn final_claim<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,
     }
 }
 
-// With no outstanding leases or delayed owners, the arena entry is
-// the only physical share. A miss keeps the retired admission receipt.
-type Pending<T>=(Pool<Node<T>>,Groups,Group,ViewSeen);
+// No logical lease remains. Earlier logical drop operations can still
+// own physical shares. A miss keeps the retired admission receipt.
+type Pending<T>=(Pool<Node<T>>,Groups,Group,ViewSeen,Claims<T>,Views);
 fn unclaimed<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,retired:&mut bool,
     arena:usize,key:Key,p:*mut Allocation<Node<T>>,seen:usize,
     Tracked(s):Tracked<Pool<Node<T>>>,Tracked(g):Tracked<Groups>,Tracked(admission):Tracked<Group>,
-    Tracked(caller):Tracked<ViewSeen>,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    Tracked(caller):Tracked<ViewSeen>,Tracked(rights):Tracked<Claims<T>>,Tracked(views):Tracked<Views>,
+    count:usize,Ghost(r):Ghost<Suffix>,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
     ->(out:Result<(T,Tracked<ViewSeen>),Tracked<Pending<T>>>)
     requires !*old(retired),linked(p,&s),live(&s,&g),held(&g,&admission),admission.key()==0,
-        g.n==1,s.n==1,g.key==key,arena==key.0,seen>0,
+        g.n==1,s.n==count+1,g.key==key,arena==key.0,seen>0,
+        count>0 ==> service(r) && rights.dom()==(r.state)(0).live,
+        rights.dom().len()==count,rights.dom()==views.dom(),
+        forall|i:nat| #[trigger] rights.dom().contains(i) ==> owns(&s,&rights[i]),
         state(old(slots)@,*old(free),chain,active),active.contains(key.1),
         old(slots)@[key.1 as int].generation==key.2,
         old(slots)@[key.1 as int].value.unwrap().0==p,
         owns(&s,&old(slots)@[key.1 as int].value.unwrap().1@),
     ensures *final(retired),match out {
         Err(retry)=>final(slots)@==old(slots)@ && *final(free)==*old(free) &&
-            retry@.0==s && retry@.1==g && retry@.2==admission && retry@.3@.contains(caller@),
+            retry@.0==s && retry@.1==g && retry@.2==admission && retry@.3@.contains(caller@) &&
+            retry@.4==rights && retry@.5==views,
         Ok(result)=>state(final(slots)@,*final(free),recycle(chain,key.1,key.2),active.remove(key.1)) &&
             expired(final(slots)@,recycle(chain,key.1,key.2),key.1,key.2) &&
             result.0==s.credit.resource().value().value.value &&
             result.1@@.contains(caller@) &&
+            (forall|i:nat| #[trigger] views.dom().contains(i) ==> result.1@@.contains(views[i]@)) &&
             (forall|v:ThreadView| #[trigger] g.seen.contains(v) ==> result.1@@.contains(v)) &&
             (forall|v:ThreadView| #[trigger] s.seen.contains(v) ==> result.1@@.contains(v)),
     },
@@ -155,23 +176,26 @@ fn unclaimed<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,retired:&mu
     match result {
         Err(token)=>{
             let Tracked(t)=token;
-            Err(Tracked((s,groups,t,view)))
+            Err(Tracked((s,groups,t,view,rights,views)))
         },
         Ok(right)=>{
             assert(groups.auth@.dom().is_empty());
             let chosen=right.unwrap();
-            let (raw,last)=retire(slots,chosen.1,free,Ghost(chain),Ghost(active)).unwrap();
-            assert(expired(slots@,recycle(chain,key.1,key.2),key.1,key.2));
-            let ghost acquired=view@;
-            let value=release(raw,Tracked(s),last,Tracked(&mut view),
-                |n:Node<T>| -> (v:T) ensures v==n.value, {n.value}).unwrap();
             proof {
-                ThreadView::contains_trans(view@,acquired,caller@);
-                assert forall|v:ThreadView| #[trigger] g.seen.contains(v) implies view@.contains(v) by {
-                    ThreadView::contains_trans(view@,acquired,v);
+                assert forall|u:ThreadView| #[trigger] groups.seen.contains(u) implies view@.contains(u) by {
+                    if u!=caller@ {assert(g.seen.contains(u));}
                 }
             }
-            Ok((value,Tracked(view)))
+            let (value,Tracked(last))=remove_and_drain(slots,free,arena,chosen,p,
+                Tracked(s),Tracked(groups),Tracked(view),Tracked(rights),Tracked(views),count,
+                Ghost(chain),Ghost(active),Ghost(r));
+            proof {
+                assert(groups.seen.contains(caller@));
+                assert forall|u:ThreadView| #[trigger] g.seen.contains(u) implies last@.contains(u) by {
+                    assert(groups.seen.contains(u));
+                }
+            }
+            Ok((value,Tracked(last)))
         }
     }
 }
