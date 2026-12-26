@@ -7,7 +7,7 @@ use ritsu::sync::{
     Barrier, CancellationToken, Condvar, CountdownLatch, Mutex, MutexGuard, OnceCell, Party,
     Phaser, RwLock, RwLockReadGuard, RwLockWriteGuard, VersionedEvent, WaitGroup,
 };
-use ritsu_stress::{explore, model, note, Ledger, Probes, Rng, Slot, Token, World};
+use ritsu_stress::{explore, model, note, Ledger, Probe, Probes, Rng, Slot, Token, World};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -433,9 +433,6 @@ struct Conditions<'a> {
     /// In the order in which they started to wait.
     waits: Vec<(usize, Wait)>,
     next: usize,
-    /// A selected waiter forwards its notification when it is dropped, even
-    /// if notify_all was called in between.
-    strict: bool,
 }
 impl Conditions<'_> {
     fn select(&mut self) -> bool {
@@ -465,10 +462,10 @@ impl<'a> World<'a> for Conditions<'a> {
             }
             6 => {
                 note(|| "notify_all".into());
-                if !self.strict {
-                    let selected = self.waits.iter_mut().filter(|(_, wait)| *wait == Wait::One);
-                    selected.for_each(|(_, wait)| *wait = Wait::All);
-                }
+                // The implementation also ends the forwarding by waiters that
+                // notify_one selected earlier. See the ignored test below.
+                let selected = self.waits.iter_mut().filter(|(_, wait)| *wait == Wait::One);
+                selected.for_each(|(_, wait)| *wait = Wait::All);
                 let asleep = self
                     .waits
                     .iter_mut()
@@ -522,7 +519,18 @@ impl<'a> World<'a> for Conditions<'a> {
 #[test]
 fn condvar_model() {
     model("condvar_model", 150, |rng, steps| {
-        conditions(rng, steps, false)
+        let lock = Mutex::new(0);
+        let condition = Condvar::new();
+        let mut world = Conditions {
+            lock: &lock,
+            condition: &condition,
+            guard: None,
+            waits: Vec::new(),
+            next: 0,
+        };
+        explore(&mut world, rng, steps);
+        drop(world);
+        assert!(lock.try_lock().is_some(), "the mutex stayed closed");
     });
 }
 
@@ -531,27 +539,18 @@ fn condvar_model() {
 /// predicate guarded by the mutex hides this, because the next waiter started
 /// after both calls. Either the text or the code should change.
 #[test]
-#[ignore = "documentation mismatch: notify_all revokes forwarding by selected waiters"]
-fn condvar_model_as_documented() {
-    model("condvar_model_as_documented", 150, |rng, steps| {
-        conditions(rng, steps, true)
-    });
-}
-
-fn conditions(rng: &mut Rng, steps: usize, strict: bool) {
-    let lock = Mutex::new(0);
+#[ignore = "documentation mismatch: notify_all ends the forwarding of notify_one"]
+fn condvar_forwards_after_notify_all() {
+    let lock = Mutex::new(());
     let condition = Condvar::new();
-    let mut world = Conditions {
-        lock: &lock,
-        condition: &condition,
-        guard: None,
-        waits: Vec::new(),
-        next: 0,
-        strict,
-    };
-    explore(&mut world, rng, steps);
-    drop(world);
-    assert!(lock.try_lock().is_some(), "the mutex stayed closed");
+    let mut first = Probe::new(condition.wait(lock.try_lock().unwrap()));
+    assert!(first.poll(false).is_pending());
+    assert!(condition.notify_one());
+    assert_eq!(condition.notify_all(), 0);
+    let mut second = Probe::new(condition.wait(lock.try_lock().unwrap()));
+    assert!(second.poll(false).is_pending());
+    drop(first);
+    assert!(second.woken(), "the notification disappeared");
 }
 
 struct Member {

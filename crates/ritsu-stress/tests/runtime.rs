@@ -545,6 +545,66 @@ fn collections_keep_every_result() {
     });
 }
 
+/// Tasks that always wake themselves may not keep a worker from admitting,
+/// waking, timing or stopping others.
+#[test]
+fn busy_workers_serve_everyone() {
+    stress("busy_workers_serve_everyone", |rng| {
+        each_backend(rng, |rng, runtime, site, workers, capacity| {
+            let mut spinners = Vec::new();
+            for worker in 0..workers {
+                for _ in 1..capacity {
+                    let spin = async { pause(usize::MAX).await };
+                    spinners.push(spawn(&site.spawner, Place::On(worker), spin).unwrap());
+                }
+            }
+            for _ in 0..rng.range(1, 12) {
+                let worker = rng.below(workers);
+                let (tx, rx) = ritsu::oneshot::channel();
+                let mut timed = None;
+                let mut outside = Some(async move { rx.await.is_ok() });
+                if rng.chance(50) {
+                    outside = None;
+                    let time = Duration::from_micros(rng.below(300) as u64);
+                    timed = Some(ritsu::io::sleep(time));
+                }
+                let mut task = None;
+                until(|| {
+                    // The previous task may still hold the last slot.
+                    let (gate, time) = (outside.take(), timed.take());
+                    let future = async move {
+                        match (gate, time) {
+                            (Some(gate), _) => gate.await,
+                            (_, Some(time)) => {
+                                time.await;
+                                true
+                            }
+                            _ => true,
+                        }
+                    };
+                    task = spawn(&site.spawner, Place::On(worker), future).ok();
+                    task.is_some()
+                });
+                let _ = tx.send(());
+                match block_on(join(task.unwrap())) {
+                    Outcome::Done(_) => {}
+                    Outcome::Stopped => panic!("a task was lost"),
+                }
+                if rng.chance(30) && !spinners.is_empty() {
+                    let spinner = spinners.swap_remove(rng.below(spinners.len()));
+                    spinner.abort();
+                    assert_eq!(block_on(join(spinner)), Outcome::Stopped);
+                }
+            }
+            if rng.chance(50) {
+                drop(spinners);
+                check_capacity(&site.spawner, workers, capacity);
+            }
+            runtime.shutdown();
+        });
+    });
+}
+
 /// Run a spawn that may drop a refused hostile future, which panics here.
 fn guarded<T>(spawn: impl FnOnce() -> T) -> Option<T> {
     match catch_unwind(AssertUnwindSafe(spawn)) {

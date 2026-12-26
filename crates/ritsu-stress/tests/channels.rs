@@ -101,8 +101,9 @@ impl Queue for Mpmc {
         Some(rx.clone())
     }
     fn len(rx: &Self::Rx) -> Option<usize> {
-        assert_eq!(rx.is_empty(), rx.len() == 0);
-        Some(rx.len())
+        let len = rx.len();
+        assert_eq!(rx.is_empty(), len == 0);
+        Some(len)
     }
     plain_operations!();
 }

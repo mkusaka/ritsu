@@ -1,0 +1,76 @@
+# ritsu-stress
+
+Seeded stress and model tests for ritsu. They use only the public API and know
+nothing about the implementation. The crate is not published.
+
+```sh
+cargo +stable test -p ritsu-stress
+```
+
+Each test runs new cases for half a second. A failure or a hang prints the test,
+the seed and a command that replays it.
+
+## Settings
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `RITSU_STRESS_SECS` | Seconds per test. Use it for long runs | 0.5 |
+| `RITSU_STRESS_BASE` | Start of the seed sequence. Change it to explore other cases | 0 |
+| `RITSU_STRESS_SEED` | Run only this case and record its operations | |
+| `RITSU_STRESS_REPEAT` | How often to run that case | 1 |
+| `RITSU_STRESS_STEPS` | Steps of a model case, to replay a shortened one | set by the test |
+| `RITSU_STRESS_HANG_SECS` | Time limit of one case. A hang ends the process with an error | 120 |
+| `RITSU_STRESS_SHOW_INJECTED` | Also print the panics that tests cause on purpose | |
+
+```sh
+# A long run with other seeds.
+RITSU_STRESS_SECS=60 RITSU_STRESS_BASE=$RANDOM cargo +stable test --release -p ritsu-stress -- --nocapture
+# Replay one case of a threaded test until it fails again.
+RITSU_STRESS_SEED=123 RITSU_STRESS_REPEAT=1000 cargo +stable test -p ritsu-stress channel_storm
+```
+
+A seed fixes every choice of a test. For tests ending in `_model` this
+reproduces the run exactly. After a failure they also search for the smallest
+number of steps that still fails. Tests with threads, timers or sockets depend
+on the schedule as well, so repeat their seeds. They may still not fail again.
+
+## Suites
+
+| File | What it checks |
+| --- | --- |
+| `channels.rs` | Every channel kind against a sequential model: order, capacity, closing, replies |
+| `sync.rs` | Locks, permits, signals, barriers, phasers and cells against sequential models |
+| `executors.rs` | `LocalExecutor` and `TicketExecutor` with aborts, late wakes and panics |
+| `runtime.rs` | Every `Runtime` constructor: results, destruction, capacity, fairness, shutdown |
+| `storm.rs` | Channels and locks between worker threads with dropped operations |
+| `streams.rs` | Pipes, TCP, Unix sockets, timers, idle connections, driver restarts |
+| `blocking.rs` | Blocking pools, cursor files, positional file drivers |
+| `reentrant.rs` | Wakers that use the object that wakes them, or panic |
+| `known.rs` | Known issues, all ignored |
+| `harness.rs` | The harness itself, with faulty objects |
+
+## Finding missed wakes
+
+`Probe` polls a future by hand and records the wakes of every waker it used.
+`explore` starts, polls and drops such futures at random. From time to time it
+serves all wakes until none is left and then polls every remaining future once
+more. A future that completes at that point was ready without a wake. The
+explorer also rejects wakes of replaced wakers and wakers that survive the
+future. Some polls run with an exhausted cooperative budget.
+
+## Known issues
+
+Ignored tests name a row of the usability backlog in
+[docs/plan.md](../../docs/plan.md) or explain a mismatch with the documentation.
+They fail today. Remove the attribute together with the fix.
+
+```sh
+cargo +stable test -p ritsu-stress --test known -- --ignored
+```
+
+The two ignored fixtures in `harness.rs` fail on purpose and stay ignored.
+
+## Changing task and spawn errors
+
+Only `src/adapter.rs` names the error types of tasks, spawns and blocking jobs.
+Update it when they change.
