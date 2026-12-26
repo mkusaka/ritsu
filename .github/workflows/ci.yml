@@ -7,7 +7,9 @@ permissions:
   contents: read
 concurrency:
   group: revision-checks-${{ github.ref }}
-  cancel-in-progress: true
+  # Several agents push to main. Let a started run finish there, then check
+  # the newest pending revision. Superseded pull request runs still stop.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
     runs-on: ubuntu-24.04
