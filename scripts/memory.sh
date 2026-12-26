@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_offer.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_priority.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -303,3 +303,20 @@ if "$IRC11_VERUS" --cfg silent_offer_control --verify-root --verify-function off
     exit 1
 fi
 echo "iRC11 rejected an unbooked successful transfer."
+
+if "$IRC11_VERUS" --cfg unpin_offer_control --verify-root --verify-function offer_attempt "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'local ==> !rows(out.0).contains(id)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected offering a pinned worker entry."
+
+model=crates/verus-memory/irc11/worker_priority.rs
+if "$IRC11_VERUS" --cfg count_newest_control --verify-root --verify-function survivor_step "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'priority(m) ==> k<n' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected counting a newer removal as priority progress."

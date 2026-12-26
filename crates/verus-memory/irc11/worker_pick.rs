@@ -2,9 +2,11 @@
 // update, including affinity tags and both priority policies.
 include!("worker_progress.rs");
 verus! {pub closed spec fn present(w:u64,id:u8)->bool {ticket(id)(w)}}
+include!("worker_affinity.rs");
+include!("priority_rows.rs");
 mod pick {
     include!("../proofs/index_owner.rs");
-    use super::{ticket,bit,lane_matches};
+    use super::{ticket,bit,lane_matches,Mutation,row_step};
     verus! {
     spec fn encoded(b:[u8;8])->u64 { spec_u64_from_le_bytes(b@) }
     }
@@ -26,15 +28,64 @@ mod pick {
     pub closed spec fn initialized(b:[u8;8],p:Board,id:u8)->bool {
         live(b,p) && id<7 && p.slots[id]==Phase::Initialized
     }
+    proof fn as_rows(b:[u8;8])
+        requires valid(b),
+        ensures super::rows(encoded(b))==contents(b),
+    {word_roundtrip(encoded(b),b);}
+
+    pub fn owner_edit(b:[u8;8],close:bool,Ghost(p):Ghost<Board>)->(out:u64)
+        requires live(b,p),
+        ensures super::edit(spec_u64_from_le_bytes(b@),out),
+            row_step(spec_u64_from_le_bytes(b@),out,Mutation::Keep) ||
+                row_step(spec_u64_from_le_bytes(b@),out,Mutation::Remove(0,false)),
+    {
+        proof {as_rows(b);}
+        if close {
+            let after=seal(b);
+            proof {as_rows(after);assert(super::edit(encoded(b),encoded(after)));}
+            u64_from_le_bytes(&after)
+        } else {
+            let (after,r,next)=owner_equivalent(b);
+            proof {
+                as_rows(after);
+                if r.is_some() {
+                    contents(b).remove_ensures(0);
+                    assert(contents(after) =~= contents(b).remove(0));
+                    assert(super::rows(encoded(after))==super::rows(encoded(b)).remove(0));
+                    assert(exists|n:int|0<=n<super::rows(encoded(b)).len() && super::rows(encoded(after))==#[trigger] super::rows(encoded(b)).remove(n));
+                    assert(super::edit(encoded(b),encoded(after)));
+                }
+            }
+            next
+        }
+    }
+
     pub fn submit(b:[u8;8],id:u8,local:bool,Ghost(p):Ghost<Board>)->(out:(u64,bool))
         requires initialized(b,p,id),
         ensures !super::present(spec_u64_from_le_bytes(b@),id),
             super::present(out.0,id)==out.1,
+            super::edit(spec_u64_from_le_bytes(b@),out.0),
+            local ==> !super::rows(out.0).contains(id),
+            out.1 ==> row_step(spec_u64_from_le_bytes(b@),out.0,
+                Mutation::Append(if local {(id+128) as u8} else {id})),
             !out.1 ==> out.0==spec_u64_from_le_bytes(b@),
     {
         let (after,sent,next)=publish_index(b,id,local,Ghost(p.bits),Ghost(p.slots));
         proof {
             route(p.bits,b,p.slots,id);
+            projection(b);
+            as_rows(b);
+            as_rows(after);
+            if contents(b).contains(id) {
+                let n=contents(b).index_of(id);
+                assert(ids(b)[n]==id);
+                assert(ids(b).to_set().contains(id));
+            }
+            if sent {
+                let v=if local {(id+128) as u8} else {id};
+                assert(super::rows(encoded(after))==super::rows(encoded(b)).push(v));
+                assert(super::edit(encoded(b),encoded(after)));
+            }
             if sent {route(p.bits,after,p.slots.insert(id,Phase::Published),id);}
         }
         (next,sent)
@@ -45,6 +96,10 @@ mod pick {
         ensures out.1.is_some() ==> {
             let id=out.1.unwrap();
             &&& id<7 && movable(b,oldest,id)
+            &&& super::rows(spec_u64_from_le_bytes(b@)).contains(id)
+            &&& exists|k:int| #[trigger] row_step(spec_u64_from_le_bytes(b@),out.0,Mutation::Remove(k,oldest))
+                && super::rows(spec_u64_from_le_bytes(b@))[k]==id
+            &&& super::edit(spec_u64_from_le_bytes(b@),out.0)
             &&& super::present(spec_u64_from_le_bytes(b@),id) && !super::present(out.0,id)
         },
         out.1.is_none() ==> out.0==spec_u64_from_le_bytes(b@),
@@ -66,6 +121,16 @@ mod pick {
                 }
                 let i=choose|i:usize| #[trigger] selected(b,i,oldest)
                     && id==b[i as int] && contents(after)==contents(b).remove(i as int);
+                as_rows(b);
+                as_rows(after);
+                assert(contents(b)[i as int]==id);
+                assert(super::rows(encoded(after))==super::rows(encoded(b)).remove(i as int));
+                if oldest {
+                    assert forall|j:int|0<=j<i implies #[trigger] contents(b)[j]>=128 by {
+                        assert(b[j]>=128);
+                    }
+                }
+                assert(row_step(encoded(b),next,Mutation::Remove(i as int,oldest)));
                 remove_index(p.bits,b,p.slots,after,i as int);
                 assert(raw_id(b[i as int])==id);
                 route(p.bits,b,p.slots,id);
@@ -88,7 +153,8 @@ fn peer_attempt(b:[u8;8],oldest:bool,cas:Result<u64,u64>,Ghost(p):Ghost<pick::Bo
         ->(out:(u64,Result<Option<u8>,u64>))
     requires pick::live(b,p),cas.is_ok() ==> cas==Ok::<u64,u64>(vstd::bytes::spec_u64_from_le_bytes(b@)),
     ensures match out.1 {
-        Ok(Some(id))=>cas.is_ok() && peer_winner(b,oldest,id,vstd::bytes::spec_u64_from_le_bytes(b@),out.0),
+        Ok(Some(id))=>cas.is_ok() && peer_winner(b,oldest,id,vstd::bytes::spec_u64_from_le_bytes(b@),out.0)
+            && rows(vstd::bytes::spec_u64_from_le_bytes(b@)).contains(id),
         Ok(None)=>out.0==vstd::bytes::spec_u64_from_le_bytes(b@),
         Err(actual)=>cas==Err::<u64,u64>(actual),
     },

@@ -39,10 +39,10 @@ fn offer_attempt(b:[u8;8],id:u8,local:bool,cas:Result<u64,u64>,Ghost(p):Ghost<pi
         Ok(true)=>cas.is_ok() && !ticket(id)(vstd::bytes::spec_u64_from_le_bytes(b@)) && ticket(id)(out.0),
         Ok(false)=>out.0==vstd::bytes::spec_u64_from_le_bytes(b@) && !ticket(id)(out.0),
         Err(actual)=>cas==Err::<u64,u64>(actual),
-    },
+    }, local ==> !rows(out.0).contains(id),
 {
     let current=vstd::bytes::u64_from_le_bytes(&b);
-    let (next,sent)=pick::submit(b,id,local,Ghost(p));
+    let (next,sent)=pick::submit(b,id,local && !cfg!(unpin_offer_control),Ghost(p));
     let result=index_attempt!(current,next,if cfg!(silent_offer_control) {false} else {sent},cas);
     (next,result)
 }
@@ -63,6 +63,7 @@ fn inbox_pair(b:[u8;8],c:[u8;8],id:u8,local:bool,oldest:bool,
     ensures out.0==(x.ready[x.put].next,Ok::<bool,u64>(true))
             && out.1==(x.ready[x.steal].next,Ok::<Option<u8>,u64>(Some(id))) ==> {
         &&& pick::movable(c,oldest,id) && shipped(x,d)
+        &&& edits(x) ==> !local
         &&& source(x.ready,ticket(id),x.put,x.steal)
         &&& accepted(x.read,x.full,false) && landed(x,d)
     },
@@ -75,6 +76,10 @@ fn inbox_pair(b:[u8;8],c:[u8;8],id:u8,local:bool,oldest:bool,
             latest_post(x,labels);
             assert(shipped(x,d));
             stolen(x,d);
+            if edits(x) && local {
+                pin_chain(x,id,x.steal);
+                assert(false);
+            }
         }
     }
     (post,claim)

@@ -827,3 +827,30 @@ same-seat posts with distinct reservations in the source lease
 interval. The mask proof excludes a second reservation, recovering the
 latest rising edge and the acquired slot. The board at each cut and
 the unique booking of labels are still premises of this replay.
+
+`worker_affinity.rs` excludes the transfer of a local-only post.
+Across the intermediate cuts the source ticket stays present. Each
+offer adds one lane for a previously absent ID, each drain or steal
+deletes one lane, and closure preserves the lanes. None can introduce
+an untagged copy of the pending local ticket. The worker proof checks
+these edit classes against the packed bodies and derives that a
+successful peer transfer began as a movable submission. The
+`unpin_offer_control` mutation loses the local bit at submission and
+fails the raw-byte postcondition.
+
+### Priority service across peer history
+
+`worker_priority.rs` bounds progress for one movable occurrence in
+a lane. The packed updates project onto `priority_rows.rs` as seal,
+append or indexed removal. The first-probe policy must select the
+oldest movable entry. Before the tracked occurrence is taken, every
+successful priority claim removes one predecessor. Other claims may
+remove a successor, but they cannot increase its position. Arrivals
+append behind it. Seven successful priority claims in this lane imply
+that the occurrence was taken, possibly by an ordinary claim earlier
+in the history. No assumption of unique IDs across time is needed.
+
+The bound requires successful priority claims. A closed lane or a
+thief unable to obtain destination credit need not provide them.
+Counting newest-first claims toward the same bound fails the single
+step proof under `count_newest_control`.
