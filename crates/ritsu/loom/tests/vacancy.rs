@@ -170,3 +170,44 @@ fn one_fence_covers_the_queue_of_the_worker_too() {
         assert!(claimed || waiter.attempt(&slots));
     });
 }
+
+// Both maps initially contain ticket one. The first callback synchronously
+// consumes the advertised credit. Dropping a selected pinned waiter must
+// still pass its notification to the next pinned observer.
+#[test]
+fn a_reentrant_global_claim_cannot_suppress_a_pinned_handoff() {
+    struct Claim(Arc<Slots>);
+    impl Wake for Claim {
+        fn wake(self: std::sync::Arc<Self>) {
+            assert!(self.0.claim());
+        }
+    }
+
+    loom::model(|| {
+        let global = Arc::new(Vacancy::default());
+        let pinned = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let mut first = Ticket::new(global.clone());
+        first.register(Waker::from(std::sync::Arc::new(Claim(slots.clone()))));
+        let mut departing = Waiter::new(&pinned);
+        let mut survivor = Waiter::new(&pinned);
+        assert!(!departing.attempt(&slots));
+        assert!(!survivor.attempt(&slots));
+
+        let (events, own, free) = (global.clone(), pinned.clone(), slots.clone());
+        let publisher = thread::spawn(move || {
+            free.release(&events);
+            own.offered();
+        });
+        drop(departing);
+        publisher.join().unwrap();
+
+        assert!(survivor.parent.woken());
+        assert!(!survivor.attempt(&slots));
+        slots.release(&global);
+        pinned.offered();
+        assert_eq!(survivor.parent.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(survivor.attempt(&slots));
+        assert!(!slots.claim());
+    });
+}

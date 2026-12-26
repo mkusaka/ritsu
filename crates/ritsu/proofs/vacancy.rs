@@ -387,6 +387,10 @@ proof fn if_missing<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:i
     }
 }
 
+spec fn depleted(masks:Seq<u8>,release:int)->bool {
+    exists|k:int|release<k<masks.len() && #[trigger] masks[k]==0
+}
+
 fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
         Ghost(updates):Ghost<Seq<Map<u64,W>>>,Ghost(edits):Ghost<Seq<Edit<W>>>,
         Ghost(masks):Ghost<Seq<u8>>,Ghost(p):Ghost<Pair>,Ghost(tip):Ghost<int>)
@@ -399,22 +403,25 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
         0<=p.returned<masks.len(),0<=p.seen_mask<masks.len(),
         forall|i:int|0<=i<masks.len() ==> #[trigger] masks[i]<128,
         masks[p.returned]!=0,masks[p.seen_mask]==0,
-        forall|i:int|p.returned<=i<masks.len() ==> #[trigger] masks[i]!=0,
-    ensures (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
+    ensures depleted(masks,p.returned)
+        || (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
         || (out.is_some() && out.unwrap().0<=id && updates[tip].contains_key(out.unwrap().0)
             && out.unwrap().1==updates[tip][out.unwrap().0]),
 {
     proof {
-        no_double_miss(p,updates,masks,id);
-        assert(p.seen_mask<p.returned);
-        assert(p.registered<=p.seen_count);
-        assert(active(updates,edits,id,p.registered,tip));
-        assert(active(updates,edits,id,p.registered,p.seen_count));
-        if !updates[tip].contains_key(id) {
-            if_missing(updates,edits,id,p.registered,tip);
-        } else if observed==0 {
-            assert(!updates[p.seen_count].contains_key(id));
-            if_missing(updates,edits,id,p.registered,p.seen_count);
+        if !depleted(masks,p.returned) {
+            assert forall|k:int|p.returned<=k<masks.len() implies #[trigger] masks[k]!=0 by {}
+            no_double_miss(p,updates,masks,id);
+            assert(p.seen_mask<p.returned);
+            assert(p.registered<=p.seen_count);
+            assert(active(updates,edits,id,p.registered,tip));
+            assert(active(updates,edits,id,p.registered,p.seen_count));
+            if !updates[tip].contains_key(id) {
+                if_missing(updates,edits,id,p.registered,tip);
+            } else if observed==0 {
+                assert(!updates[p.seen_count].contains_key(id));
+                if_missing(updates,edits,id,p.registered,p.seen_count);
+            }
         }
     }
     if observed!=0 {
@@ -460,5 +467,46 @@ fn minimum<W>(parked:&BTreeMap<u64,W>)->(out:Option<u64>)
         Some(k)=>Some(*k),
         None=>None,
     }
+}
+}
+
+verus! {
+// The global and pinned maps need not share any ticket or cut index.
+// The count loads follow the same release fence even if an intervening
+// callback runs arbitrary operations against either queue.
+struct Line<W> {
+    updates:Seq<Map<u64,W>>,
+    edits:Seq<Edit<W>>,
+    pair:Pair,
+    tip:int,
+}
+
+spec fn registered_line<W>(q:Queue<W>,seen:usize,id:u64,masks:Seq<u8>,h:Line<W>)->bool {
+    let p=h.pair;
+    &&& valid(q) && fenced(p)
+    &&& 0<=p.registered<h.updates.len() && 0<=p.seen_count<=h.tip<h.updates.len()
+    &&& seen==h.updates[p.seen_count].len() && h.updates[p.registered].contains_key(id)
+    &&& q.parked@==h.updates[h.tip]
+    &&& p.registered<=h.tip ==> active(h.updates,h.edits,id,p.registered,h.tip)
+    &&& 0<=p.returned<masks.len() && 0<=p.seen_mask<masks.len()
+    &&& masks[p.returned]!=0 && masks[p.seen_mask]==0
+}
+
+spec fn offered_line<W>(h:Line<W>,id:u64,out:Option<(u64,W)>)->bool {
+    ||| exists|k:int|h.pair.registered<k<=h.tip && #[trigger] issued(h.updates,h.edits,id,k)
+    ||| out.is_some() && out.unwrap().0<=id && h.updates[h.tip].contains_pair(out.unwrap().0,out.unwrap().1)
+}
+
+fn paired_release<W>(any:&mut Queue<W>,local:&mut Queue<W>,a:usize,b:usize,i:u64,j:u64,
+        Ghost(masks):Ghost<Seq<u8>>,Ghost(x):Ghost<Line<W>>,Ghost(y):Ghost<Line<W>>)
+        ->(out:(Option<(u64,W)>,Option<(u64,W)>))
+    requires registered_line(*old(any),a,i,masks,x),registered_line(*old(local),b,j,masks,y),
+        x.pair.returned==y.pair.returned,x.pair.release_fence==y.pair.release_fence,
+        forall|k:int|0<=k<masks.len() ==> #[trigger] masks[k]<128,
+    ensures depleted(masks,x.pair.returned)
+        || (offered_line(x,i,out.0) && offered_line(y,j,out.1)),
+{
+    // RELEASE_LINES
+    (general,pinned)
 }
 }

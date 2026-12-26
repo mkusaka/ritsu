@@ -96,6 +96,20 @@ def project():
 
     protocol = (ROOT / 'crates/verus-async/proofs/shared/vacancy.rs').read_text()
     code = change(TEMPLATE, '// SHUTDOWN', protocol)
+    check(SPAWN,
+          'shard.vacancy.released();shard.pinned.offered();',
+          'drop((src,dst));local.vacancy.released();remote.pinned.offered();return Some(entry);',
+          'admit_wait(&self.vacancy, future, |f| self.spawn_observed(f)).await',
+          'Some(line) => admit_wait(line, future, |f| self.spawn_on(worker,f)).await',
+          'Some(line) => admit_wait(line, future, |f| self.spawn_preferred(worker,f)).await')
+    lines = body(pool, 'fn released(lanes: &Lanes) {', '\n}')
+    for name, action, out, queue, count, key, h in [
+            ('vacancy', 'released', 'general', 'any', 'a', 'i', 'x'),
+            ('pinned', 'offered', 'pinned', 'local', 'b', 'j', 'y')]:
+        lines = change(lines, f'lanes.{name}.{action}();',
+                       f'let {out}=release_check({queue},{count},{key},Ghost({h}.updates),'
+                       f'Ghost({h}.edits),Ghost(masks),Ghost({h}.pair),Ghost({h}.tip));')
+    code = change(code, '// RELEASE_LINES', lines)
     for key, text in [('INIT', init), ('STEP', step), ('REGISTER', reg), ('CANCEL', cancel), ('RETRY', retry),
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
@@ -111,6 +125,7 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('(general,pinned)', '(general,None)', 'paired_release', 'postcondition not satisfied'),
             ('None => (None,true)', 'None => (None,false)', 'cancel', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',

@@ -154,3 +154,29 @@ one lock. The new control ignores a positive count of exactly one and
 must fail the delivery condition. The map history must correspond to
 the modification order of the count stores. Relating those orders uses
 the mutex contract.
+
+## Global and worker-specific queues
+
+One atomic lease release fences once. First it signals the global
+admission queue, then it offers the same availability to the pinned
+queue for that worker. A callback between them may change either map
+or even consume the last slot. The shared fence can be reused for
+both count loads. This is checkable with independent waiter histories
+and one physical free mask history.
+
+The `paired_release` projection extracts both calls. It considers a
+registered waiter on each line that read a full mask. Either the mask
+became empty again after publication, or both queues independently
+satisfy the earlier delivery condition. The waiters may have identical
+numeric tickets. A control discards only the pinned selection. The
+source check also guards the locked worker release and the transfer
+that offers the victim's returned capacity. Neither queue is granted
+the slot by a callback. Continued competition can still cause retries.
+The caller must supply coherent histories, the common fence and
+return from each callback.
+
+The Loom case `a_reentrant_global_claim_cannot_suppress_a_pinned_handoff`
+uses the real waiter queues and a synchronous global callback that
+takes the only credit immediately. Cancellation of the first pinned
+waiter races that release. Its successor must be notified, fail to
+acquire the occupied slot, register again and acquire the next release.
