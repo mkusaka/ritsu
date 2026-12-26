@@ -362,6 +362,8 @@ fn runtime_children_restart_and_drain() {
         assert_eq!((report.reason, report.restarts), (Reason::Shutdown, 2));
     }
     rt.shutdown();
+    // Miri reports a timer thread that outlives the process.
+    ritsu::io::shutdown_idle_timer().unwrap();
 }
 
 #[test]

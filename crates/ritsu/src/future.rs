@@ -11,6 +11,11 @@ use std::{
 mod set;
 mod shared;
 pub(crate) use set::Member;
+/// The primitives whose interleavings Loom explores. The Loom tests compile
+/// `set` and `shared` unchanged against their own version of this module.
+mod sync {
+    pub(super) use std::sync::{atomic::AtomicBool, Mutex};
+}
 pub use set::{FutureSet, Key, OrderedSet};
 pub use shared::{shared, Shared};
 

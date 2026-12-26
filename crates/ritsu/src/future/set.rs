@@ -1,14 +1,12 @@
 //! Dynamic sets of futures. Each child has its own waker, so a wake costs
 //! one poll of that child instead of a scan over its siblings.
+use super::sync::{AtomicBool, Mutex};
 use std::{
     collections::{BTreeMap, VecDeque},
     future::{poll_fn, Future},
     num::NonZeroUsize,
     pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
-    },
+    sync::{atomic::Ordering, Arc, Weak},
     task::{Context, Poll, Wake, Waker},
 };
 

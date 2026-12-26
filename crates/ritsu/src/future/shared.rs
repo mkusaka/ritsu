@@ -1,11 +1,13 @@
 //! One computation with many observers.
 use super::set::Member;
+use super::sync::Mutex;
 use crate::primitives::{retire_observer, wake_batch, wake_selected};
 use std::{
     collections::BTreeMap,
     future::Future,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Wake, Waker},
 };
 
@@ -124,25 +126,6 @@ impl<F: Future> Core<F> {
     }
 }
 
-/// Exclusive ownership of the future during a poll. Unwinding drops the
-/// future first and then poisons the shared state.
-struct Attempt<'a, F: Future> {
-    core: &'a Core<F>,
-    future: Option<Pin<Box<F>>>,
-    settled: bool,
-}
-impl<F: Future> Drop for Attempt<'_, F> {
-    fn drop(&mut self) {
-        if !self.settled {
-            // A poll failure is already unwinding. Isolate the child
-            // destructor before publishing the terminal state.
-            drop(Member(self.future.take()));
-            self.core.publish(State::Panicked);
-            self.core.relay.wake_all();
-        }
-    }
-}
-
 /// A cloneable handle to one future. Create it with [shared].
 ///
 /// Any clone can drive the future. A wake of the future wakes one waiting
@@ -256,35 +239,46 @@ where
             retire_observer(old);
             return Poll::Pending;
         };
-        let mut attempt = Attempt {
-            core,
-            future: Some(future),
-            settled: false,
-        };
-        // User code. A panic here counts as one during the poll.
-        retire_observer(old);
         let waker = Waker::from(core.relay.clone());
-        let future = attempt.future.as_mut().unwrap().as_mut();
-        match future.poll(&mut Context::from_waker(&waker)) {
-            Poll::Pending => {
-                core.publish(State::Idle(attempt.future.take().unwrap()));
-                attempt.settled = true;
+        // Contain panics so that the other clones are released before this
+        // one unwinds. The future is finished and dropped in both cases.
+        let attempt = catch_unwind(AssertUnwindSafe(move || {
+            // If a panic is already unwinding, isolate the child destructor.
+            let mut child = Member(Some(future));
+            retire_observer(old);
+            let future = child.0.as_mut().unwrap().as_mut();
+            match future.poll(&mut Context::from_waker(&waker)) {
+                Poll::Pending => Err(child.release()),
+                Poll::Ready(output) => {
+                    // If the completed child panics in Drop, the output
+                    // is still unobserved. Preserve the destructor panic.
+                    let output = Member(Some(output));
+                    drop(child.release());
+                    Ok(Arc::new(output.release()))
+                }
+            }
+        }));
+        let output = match attempt {
+            Ok(Err(future)) => {
                 // A wake during this poll selected this clone, which will
                 // poll again or pass the notification on when dropped.
-                Poll::Pending
+                core.publish(State::Idle(future));
+                return Poll::Pending;
             }
-            Poll::Ready(output) => {
-                // If the completed child panics in Drop, the output
-                // is still unobserved. Preserve the destructor panic.
-                let output = Member(Some(output));
-                drop(attempt.future.take());
-                let output = Arc::new(output.release());
+            Ok(Ok(output)) => {
                 core.publish(State::Done(output.clone()));
-                attempt.settled = true;
-                core.relay.leave(self.id);
-                core.relay.wake_all();
-                Poll::Ready((*output).clone())
+                Ok(output)
             }
+            Err(payload) => {
+                core.publish(State::Panicked);
+                Err(payload)
+            }
+        };
+        core.relay.leave(self.id);
+        core.relay.wake_all();
+        match output {
+            Ok(output) => Poll::Ready((*output).clone()),
+            Err(payload) => resume_unwind(payload),
         }
     }
 }

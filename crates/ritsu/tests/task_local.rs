@@ -87,10 +87,11 @@ fn values_move_with_the_future() {
 #[test]
 fn stealing_runtime_keeps_values_apart() {
     let rt = Runtime::with_work_stealing(4, 64).unwrap();
-    let tasks: Vec<_> = (0..64)
+    let (tasks, yields) = if cfg!(miri) { (8, 5) } else { (64, 50) };
+    let tasks: Vec<_> = (0..tasks)
         .map(|id| {
             let body = async move {
-                for _ in 0..50 {
+                for _ in 0..yields {
                     assert_eq!(ID.get(), id);
                     yield_now().await;
                 }

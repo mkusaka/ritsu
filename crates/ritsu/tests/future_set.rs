@@ -193,7 +193,7 @@ fn fuse_drops_early_and_stays_pending() {
 
 #[test]
 fn only_woken_children_are_polled() {
-    const N: usize = 1000;
+    const N: usize = if cfg!(miri) { 50 } else { 1000 };
     let polls = Rc::new(Cell::new(0));
     let mut set = FutureSet::new();
     let mut senders = Vec::new();
@@ -210,11 +210,12 @@ fn only_woken_children_are_polled() {
     let mut cx = Context::from_waker(&waker);
     assert!(set.poll_next(&mut cx).is_pending());
     assert_eq!(polls.get(), N);
-    for i in [700, 3] {
+    let late = N / 2;
+    for i in [late, 3] {
         senders[i].take().unwrap().send(i).unwrap();
     }
     assert_eq!(count.get(), 1, "one wake until the set is polled");
-    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some((700, 700))));
+    assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some((late, late))));
     assert_eq!(set.poll_next(&mut cx), Poll::Ready(Some((3, 3))));
     assert!(set.poll_next(&mut cx).is_pending());
     assert_eq!(polls.get(), N + 2);

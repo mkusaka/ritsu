@@ -50,3 +50,25 @@ the production weak pointer, and a single slot represents the deque.
 The model combines shutdown and queued cleanup in one thread. It omits
 polling, notifications, worker failure, further admission and repeated
 steals. The model is a manual abstraction and must track scheduler changes.
+
+## Future sets and shared futures
+
+[`tests/futures.rs`](tests/futures.rs) compiles the production sources
+[`set.rs`](../src/future/set.rs) and [`shared.rs`](../src/future/shared.rs)
+instead of a model. Both import their mutex and flag from a small `sync`
+module, which the test replaces with Loom types. No protocol step is copied,
+so the tests cannot drift from the implementation.
+
+The tests race wakes with polls, removal and replacement of a child, drops of
+the set, drops of the driving and of the last clone, and panics during a
+poll. The futures signal readiness with relaxed atomics, so a poll that
+follows a wake sees the data only if the protocol orders it. A lost wake is a
+deadlock. One control clears the queued flag with a store instead of a swap
+and must deadlock. Another keeps a woken clone idle and shows the documented
+limit of a shared future.
+
+`Arc` and `Weak` come from std because `Waker` requires them. Loom does not
+interleave inside their operations. Preemptions are bounded to two or three.
+The cooperative budget and the isolation of panicking wakers are replaced by
+plain versions. Loom cannot switch threads during an unwind, so destructors
+that run in one are not raced.
