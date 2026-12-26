@@ -13,8 +13,9 @@ pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&
     if peer {
         let _=subscribe_event(&mut head,&mut tail,&mut next,None);
     }
-    let _=history(head,tail,next,edits,after_poll,subscribed,rechecked,retiring);
-
+    let (selected,withdrawn,latest)=history(head,tail,next,edits,after_poll,subscribed,rechecked,retiring);
+    assert(selected.is_some()!=withdrawn.is_some());
+    if !retiring {assert(selected==Some(latest));}
 }
 }
 
@@ -31,10 +32,16 @@ pub enum Edit {
 }
 
 fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u128,
-    edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize,retiring:bool)->(out:(Option<Option<usize>>,Option<usize>))
+    edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize,retiring:bool)
+    ->(out:(Option<Option<usize>>,Option<Option<usize>>,Option<usize>))
     requires btree_map_wf(&tail), fifo(head,tail@), fresh(members(head,tail@),next),
         next+edits.len()+2<=u128::MAX,subscribed<rechecked,
-    ensures out.0.is_some() ==> out.0.unwrap()==out.1,
+    // An outer Some owns the registration. Its observer may still be empty.
+    ensures if out.0.is_some() {
+        out.0==Some(out.2) && out.1.is_none()
+    } else {
+        retiring && out.1==Some(out.2)
+    },
 {
     let key=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut latest=None;
@@ -97,13 +104,14 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
     }
     // A terminal operation drops its listener even after a racing
     // notification. A completed wait needs notification, not cancellation.
+    let mut withdrawn=None;
     if retiring {
         let removed=cancel_event(&mut head,&mut tail,key);
+        if !cfg!(lost_retirement_control) {withdrawn=removed;}
         if captured.is_none() {
-            assert(removed==Some(latest));
-            captured=removed;
+            assert(withdrawn==Some(latest));
         } else {
-            assert(removed.is_none());
+            assert(withdrawn.is_none());
         }
         assert(!members(head,tail@).contains_key(key));
     } else if captured.is_none() {
@@ -113,13 +121,13 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
         captured=visit_history(batch,rest,key);
         assert(captured==Some(latest));
     }
-    assert(captured==Some(latest));
+    assert(captured.is_some()!=withdrawn.is_some());
     let fresh_id=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut ticket=key;
     let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(rechecked));
     assert(result==Err::<Option<usize>,Option<usize>>(Some(rechecked)));
     assert(members(head,tail@).contains_key(fresh_id));
-    (captured,latest)
+    (captured,withdrawn,latest)
 }
 }
 

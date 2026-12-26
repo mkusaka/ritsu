@@ -198,3 +198,11 @@ if "$verus" "$model" --cfg skip_visit_control --verify-root --verify-function vi
     exit 1
 fi
 echo 'Rejected skipping the selected ticket in an arbitrary detached batch.'
+
+if "$verus" "$model" --cfg lost_retirement_control --verify-root --verify-function history >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(withdrawn==Some(latest))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected dropping the terminal registration without assigning retirement ownership.'
