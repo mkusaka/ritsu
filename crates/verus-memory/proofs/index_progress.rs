@@ -12,7 +12,7 @@ mod queued_strong {
         let (ptr,Tracked(mut state),Tracked(first))=create(value);
         let Tracked(second)=copy(ptr,Tracked(&mut state),Tracked(&first),1).unwrap().unwrap();
         assert(state.physical.count.value()==2);
-        let (prior,next,immediate)=super::same_word(
+        let (prior,next,immediate)=super::same_word::<(*mut Allocation<T>,Tracked<Right<T>>)>(
             (ptr,Tracked(first)),(ptr,Tracked(second)),thief,pinned);
         let (p,Tracked(old_right))=prior;
         let (q,Tracked(new_right))=next;
@@ -56,7 +56,7 @@ mod cancelled_weak {
 
         let (q,rights)=super::pool::<Queued<T>>();
         let ghost initial=rights@;
-        let (returned,batch)=super::rollback_and_dispose(q,rights,(p,active,anchor,root),local);
+        let (returned,batch)=super::rollback_and_dispose::<Queued<T>>(q,rights,(p,active,anchor,root),local);
         assert forall|i:int| 0<=i<7 implies #[trigger] batch@[i]==None by {
             assert(batch@[i]==super::occupied_value(&initial,i as u8));
         }

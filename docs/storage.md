@@ -3176,3 +3176,11 @@ an external upgrade with the returned owner's release. A successful
 upgrade must defer payload destruction. Destruction itself attempts
 another upgrade and must observe a detached anchor. The model checks
 the production queue and counted owner with instrumented atomics.
+
+### B254. Reentrant cancellation when one queued destructor unwinds
+
+The SC clients require returning callbacks. A native regression covers
+the unwind boundary with seven weak-capable payloads and an outstanding
+upgrade. One destructor panics before later slots are visited. All other
+cancelled owners must detach exactly once. Only the upgraded survivor
+may remain live, and its release must close the final observer.
