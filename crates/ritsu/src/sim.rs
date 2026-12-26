@@ -149,7 +149,7 @@ impl Interval {
 impl Future for Sleep {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        Pin::new(&mut self.rx).poll(cx).map(|_| ())
+        self.rx.poll_unmetered(cx).map(|_| ())
     }
 }
 impl Drop for Sleep {

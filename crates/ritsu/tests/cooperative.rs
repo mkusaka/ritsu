@@ -163,3 +163,216 @@ fn an_unconstrained_probe_ignores_and_preserves_the_budget() {
     };
     assert_eq!(ritsu::LocalExecutor::new().run_until(run), 2);
 }
+
+mod metered {
+    use ritsu::{
+        coop::DEFAULT_BUDGET,
+        future::race,
+        io::{timeout, Elapsed},
+        mailbox, oneshot,
+        sync::{CancellationToken, Mutex, Notify, RwLock, Semaphore},
+        LocalExecutor,
+    };
+    use std::{
+        cell::Cell,
+        future::{poll_fn, Future},
+        pin::pin,
+        task::Poll,
+        time::Duration,
+    };
+
+    // The operation never waits. Without a budget one poll runs it forever.
+    // Bound that case so an unfixed runtime fails instead of hanging.
+    fn yields<F: Future<Output = ()>>(mut operation: impl FnMut() -> F) {
+        let count = Cell::new(0u32);
+        let polls = Cell::new(0u32);
+        LocalExecutor::new().run_until(async {
+            let mut busy = pin!(async {
+                while count.get() < 10 * DEFAULT_BUDGET {
+                    operation().await;
+                    count.set(count.get() + 1);
+                }
+            });
+            poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                busy.as_mut().poll(cx)
+            })
+            .await
+        });
+        assert!(polls.get() >= 10, "only {} polls", polls.get());
+    }
+
+    #[test]
+    fn uncontended_primitives_yield_within_a_poll() {
+        let lock = Mutex::new(());
+        yields(|| async { drop(lock.lock().await) });
+        let lock = RwLock::new(());
+        yields(|| async { drop(lock.read().await) });
+        yields(|| async { drop(lock.write().await) });
+        assert!(lock.try_write().is_some());
+        let permits = Semaphore::new(2);
+        yields(|| async { drop(permits.acquire().await) });
+        assert_eq!(permits.available_permits(), 2);
+        let notify = Notify::new();
+        yields(|| async {
+            notify.notify_one();
+            notify.notified().await;
+        });
+        yields(|| async {
+            let (tx, rx) = oneshot::channel();
+            tx.send(7).unwrap();
+            assert_eq!(rx.await, Ok(7));
+        });
+    }
+
+    #[test]
+    fn mailbox_yields_and_keeps_every_value() {
+        let (tx, mut rx) = mailbox::channel();
+        let mut polls = 0;
+        LocalExecutor::new().run_until(async {
+            let mut busy = pin!(async {
+                for n in 0..10 * DEFAULT_BUDGET {
+                    assert!(tx.send(n).await.is_ok());
+                    assert!(
+                        matches!(rx.recv().await, v if format!("{v:?}").contains(&n.to_string()))
+                    );
+                }
+            });
+            poll_fn(|cx| {
+                polls += 1;
+                busy.as_mut().poll(cx)
+            })
+            .await
+        });
+        assert!(polls >= 20, "only {polls} polls");
+    }
+
+    #[test]
+    fn a_timeout_interrupts_a_busy_lock_loop() {
+        let lock = Mutex::new(0u64);
+        let start = std::time::Instant::now();
+        let result = LocalExecutor::new().run_until(timeout(Duration::from_millis(5), async {
+            while start.elapsed() < Duration::from_secs(20) {
+                *lock.lock().await += 1;
+            }
+        }));
+        assert_eq!(result, Err(Elapsed));
+        assert!(lock.try_lock().is_some());
+    }
+
+    #[test]
+    fn yielding_takes_nothing_and_a_granted_waiter_is_not_delayed() {
+        let permits = Semaphore::new(1);
+        let lock = Mutex::new(());
+        let (tx, rx) = oneshot::channel();
+        tx.send(5).unwrap();
+        LocalExecutor::new().run_until(async {
+            let held = permits.acquire().await;
+            let guard = lock.lock().await;
+            let mut queued = pin!(permits.acquire());
+            let mut waiting = pin!(lock.lock());
+            let mut rx = pin!(rx);
+            let mut held = Some((held, guard));
+            poll_fn(|cx| {
+                if let Some(owned) = held.take() {
+                    assert!(queued.as_mut().poll(cx).is_pending());
+                    assert!(waiting.as_mut().poll(cx).is_pending());
+                    drop(owned);
+                    let mut spent = 0;
+                    while pin!(ritsu::coop::checkpoint()).poll(cx).is_ready() {
+                        spent += 1;
+                        assert!(spent <= DEFAULT_BUDGET);
+                    }
+                    // Both were granted before, so both complete now.
+                    assert!(queued.as_mut().poll(cx).is_ready());
+                    assert!(waiting.as_mut().poll(cx).is_ready());
+                    assert_eq!(permits.available_permits(), 1);
+                    // New work yields and leaves everything in place.
+                    assert!(pin!(permits.acquire()).poll(cx).is_pending());
+                    assert!(pin!(lock.lock()).poll(cx).is_pending());
+                    assert!(rx.as_mut().poll(cx).is_pending());
+                    assert_eq!(permits.available_permits(), 1);
+                    assert!(lock.try_lock().is_some());
+                    return Poll::Pending;
+                }
+                assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Ok(5)));
+                Poll::Ready(())
+            })
+            .await;
+        });
+    }
+
+    #[test]
+    fn many_idle_receivers_do_not_starve_the_last_one() {
+        let (senders, mut receivers): (Vec<_>, Vec<_>) =
+            (0..500).map(|_| oneshot::channel::<usize>()).unzip();
+        let mut senders = senders.into_iter().map(Some).collect::<Vec<_>>();
+        let mut polls = 0;
+        LocalExecutor::new().run_until(poll_fn(|cx| {
+            polls += 1;
+            assert!(polls < 10, "busy polling");
+            let mut done = false;
+            for rx in &mut receivers {
+                done |= std::pin::Pin::new(rx).poll(cx) == Poll::Ready(Ok(499));
+            }
+            if let Some(tx) = senders[499].take() {
+                tx.send(499).unwrap();
+            }
+            if done {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }));
+        assert!(polls <= 3);
+    }
+
+    #[test]
+    fn an_idle_receiver_without_budget_registers_and_does_not_spin() {
+        #[derive(Default)]
+        struct Count(std::sync::atomic::AtomicUsize);
+        impl std::task::Wake for Count {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let counts = [(); 2].map(|_| std::sync::Arc::new(Count::default()));
+        let seen = |i: usize| counts[i].0.load(std::sync::atomic::Ordering::Relaxed);
+        let (tx, mut rx) = oneshot::channel();
+        LocalExecutor::new().run_until(poll_fn(|cx| {
+            let mut poll = |i: usize| {
+                let waker = std::task::Waker::from(counts[i].clone());
+                let mut cx = std::task::Context::from_waker(&waker);
+                std::pin::Pin::new(&mut rx).poll(&mut cx).is_pending()
+            };
+            assert!(poll(0));
+            while pin!(ritsu::coop::checkpoint()).poll(cx).is_ready() {}
+            assert!(poll(1));
+            Poll::Ready(())
+        }));
+        assert_eq!((seen(0), seen(1)), (0, 0));
+        tx.send(1).unwrap();
+        // Only the waker of the latest poll is told.
+        assert_eq!((seen(0), seen(1)), (0, 1));
+    }
+
+    #[test]
+    fn cancellation_stays_responsive_beside_a_busy_future() {
+        let lock = Mutex::new(());
+        let stop = CancellationToken::new();
+        let rounds = Cell::new(0);
+        LocalExecutor::new().run_until(race(
+            async {
+                loop {
+                    drop(lock.lock().await);
+                    rounds.set(rounds.get() + 1);
+                    if rounds.get() == 1_000 {
+                        stop.cancel();
+                    }
+                    assert!(rounds.get() < 10_000);
+                }
+            },
+            stop.cancelled(),
+        ));
+    }
+}

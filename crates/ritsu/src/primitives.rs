@@ -607,6 +607,8 @@ impl Acquire {
     fn poll_grant(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shared> {
         let this = self.get_mut();
         if this.ticket.is_none() {
+            // A queued waiter may already own a permit. Never delay that one.
+            std::task::ready!(crate::coop::poll_available(cx));
             let mut state = this
                 .pool
                 .as_ref()
@@ -615,6 +617,7 @@ impl Acquire {
                 .unwrap();
             if take_signal(&mut state.free) {
                 drop(state);
+                crate::coop::spend();
                 return Poll::Ready(commit_lease(&mut this.pool));
             }
         }
@@ -637,6 +640,7 @@ impl Acquire {
         let mut delivery = Delivery(stage_lease(&mut this.pool, ready));
         retire_observer(old);
         if ready {
+            crate::coop::spend();
             Poll::Ready(commit_lease(&mut delivery.0))
         } else {
             Poll::Pending

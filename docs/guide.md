@@ -117,10 +117,10 @@ pool.shutdown();
 `submit_wait` waits for a place in the queue. `submit` fails when it is full. The
 job runs to completion even if you drop the receiver.
 
-Long computations also need to yield. Channels, sockets and file operations yield
-after 64 operations in one poll. Locks, semaphores, notifications and oneshot
-channels do not, so a loop that uses only those should call
-`coop::checkpoint().await`. Without it a surrounding timeout cannot fire.
+Long computations also need to yield. Channels, locks, sockets and file operations
+yield after 64 completions in one poll, so a surrounding timeout can fire. Code that
+only computes, or only uses `try_` calls, should call `coop::checkpoint().await` in
+its loop.
 
 ## Channels and locks
 

@@ -2,10 +2,15 @@
 //!
 //! Each poll of a task starts with [`DEFAULT_BUDGET`] units. Operations that
 //! reach a checkpoint spend one and yield once the budget is gone. These
-//! include socket I/O, [`crate::fs`], the queues in [`crate::channel`] and
-//! joins on a `JoinSet` or `TaskGroup`. The locks, semaphore, notifications,
-//! [`crate::oneshot`] and [`crate::mailbox`] do not. A loop that only uses
-//! those needs its own [`checkpoint`]. Computation is never interrupted.
+//! include socket I/O, [`crate::fs`], all channels, joins on a `JoinSet` or
+//! `TaskGroup`, and the mutex, read-write lock, semaphore and `Notify`. Those
+//! yield before taking anything, so yielding never loses a permit or a value.
+//!
+//! Timers, [`CancellationToken`](crate::sync::CancellationToken), `Event`, latches
+//! and barriers are not charged. They stay responsive when raced against a busy
+//! future in the same task. Nonblocking `try_` calls are not charged either, and
+//! computation is never interrupted. Loops using only those need their own
+//! [`checkpoint`].
 use std::{
     cell::Cell,
     future::{poll_fn, Future},
@@ -61,6 +66,29 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
         Poll::Pending
     } else {
         Poll::Ready(())
+    }
+}
+
+// Operations that can stay pending over many polls charge only when they
+// complete. Otherwise polling many idle ones would exhaust the budget before
+// reaching the last of them, on every poll.
+
+/// Yield if the budget is exhausted. Call before taking anything.
+#[inline]
+pub(crate) fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
+    if LEFT.get() == Some(0) {
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    } else {
+        Poll::Ready(())
+    }
+}
+
+/// Charge a completed operation.
+#[inline]
+pub(crate) fn spend() {
+    if let Some(left) = LEFT.get() {
+        LEFT.set(Some(verus_async::budget::charge(left).0));
     }
 }
 

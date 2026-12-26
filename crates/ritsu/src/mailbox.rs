@@ -118,12 +118,16 @@ impl<T> Sender<T> {
     ///
     /// Every freed slot wakes all waiting senders and they race for it, so there
     /// is no FIFO order between them. Dropping the future before it completes
-    /// discards the value. This does not consume the budget in [`crate::coop`].
+    /// discards the value.
     pub async fn send(&self, mut value: T) -> Result<(), T> {
         let mut listener = None;
         loop {
+            std::future::poll_fn(crate::coop::poll_available).await;
             value = match resolve_send(self.try_send(value)) {
-                Ok(done) => return done,
+                Ok(done) => {
+                    crate::coop::spend();
+                    return done;
+                }
                 Err(v) => v,
             };
             if let Some(wait) = listener.take() {
@@ -148,12 +152,13 @@ impl<T> Receiver<T> {
     }
 
     /// Wait for the oldest value. Returns None only after closure and draining.
-    /// Dropping a pending receive consumes nothing. This does not consume the
-    /// budget in [`crate::coop`].
+    /// Dropping a pending receive consumes nothing.
     pub async fn recv(&mut self) -> Option<T> {
         let mut listener = None;
         loop {
+            std::future::poll_fn(crate::coop::poll_available).await;
             if let Some(done) = resolve_receive(self.inner.try_recv()) {
+                crate::coop::spend();
                 return done;
             }
             if let Some(wait) = listener.take() {

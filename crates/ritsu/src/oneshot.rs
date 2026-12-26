@@ -93,6 +93,26 @@ impl<T> Drop for Sender<T> {
 impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.is_ready() {
+            // Yield before taking the value. Without one, register as usual,
+            // so an idle receiver neither spins nor keeps an outdated waker.
+            std::task::ready!(crate::coop::poll_available(cx));
+        }
+        let result = self.poll_unmetered(cx);
+        if result.is_ready() {
+            crate::coop::spend();
+        }
+        result
+    }
+}
+impl<T> Receiver<T> {
+    fn is_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|shared| !matches!(shared.lock().unwrap().0, Slot::Empty))
+    }
+    // Virtual timers must fire even if a busy sibling used up the budget.
+    pub(crate) fn poll_unmetered(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Closed>> {
         let Some(shared) = &self.0 else {
             return Poll::Ready(Err(Closed));
         };

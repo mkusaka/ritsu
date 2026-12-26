@@ -117,11 +117,18 @@ impl<'a, T> Future for Lock<'a, T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         if this.ticket.is_none() {
+            // A queued waiter may already own the lock. Never delay that one.
+            std::task::ready!(crate::coop::poll_available(cx));
             if let Some(guard) = this.lock.try_lock() {
+                crate::coop::spend();
                 return Poll::Ready(guard);
             }
         }
-        this.contended(cx)
+        let result = this.contended(cx);
+        if result.is_ready() {
+            crate::coop::spend();
+        }
+        result
     }
 }
 impl<'a, T> Lock<'a, T> {
@@ -311,7 +318,9 @@ impl<T> RwLock<T> {
     }
     /// Wait for shared access. Dropping a pending call leaves the queue.
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
+        std::future::poll_fn(crate::coop::poll_available).await;
         if let Some(reader) = self.try_read() {
+            crate::coop::spend();
             return reader;
         }
         let _turn = self.gate.acquire().await;
