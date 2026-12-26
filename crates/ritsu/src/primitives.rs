@@ -387,3 +387,32 @@ impl Drop for Acquire {
         }
     }
 }
+
+// Reuse the same FIFO credit protocol when the protected resource
+// and permit state must be updated under the same mutex.
+impl Tickets {
+    pub(crate) fn take_credit(free: &mut usize) -> bool {
+        take_signal(free)
+    }
+    pub(crate) fn claim_credit(
+        &mut self,
+        ticket: &mut Option<Ticket>,
+        free: &mut usize,
+        waker: Waker,
+    ) -> (bool, Option<Waker>) {
+        let (ready, displaced) =
+            poll_credit(&mut self.pending, &mut self.next, ticket, free, Some(waker));
+        (ready, displaced.flatten())
+    }
+    pub(crate) fn return_credit(&mut self, free: &mut usize) -> Option<Waker> {
+        give(&mut self.pending, free, false).and_then(|(_, w)| w)
+    }
+    pub(crate) fn abandon_credit(
+        &mut self,
+        ticket: &mut Option<Ticket>,
+        free: &mut usize,
+    ) -> (Option<Waker>, Option<Waker>) {
+        let (old, wake) = cancel_credit(&mut self.pending, ticket, free, false);
+        (old.flatten(), wake.and_then(|(_, w)| w))
+    }
+}

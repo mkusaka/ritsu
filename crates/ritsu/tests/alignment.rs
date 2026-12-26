@@ -38,3 +38,44 @@ fn invalid_layouts_are_rejected_before_allocation() {
         );
     }
 }
+
+#[test]
+fn cancellation_forwards_a_clean_grant_without_barging() {
+    use std::{
+        future::Future,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        task::{Context, Wake, Waker},
+    };
+    struct Inspect(BufferPool, AtomicUsize);
+    impl Wake for Inspect {
+        fn wake(self: Arc<Self>) {
+            assert_eq!(self.0.available(), 0);
+            assert!(self.0.try_acquire().is_none());
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let pool = BufferPool::new_aligned(1, 13, 32).unwrap();
+    let mut buf = pool.try_acquire().unwrap();
+    let address = buf.as_ptr().addr();
+    buf.fill(99);
+    let observer = Arc::new(Inspect(pool.clone(), AtomicUsize::new(0)));
+    let waker = Waker::from(observer.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut first = Box::pin(pool.acquire());
+    let mut second = std::pin::pin!(pool.acquire());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    drop(buf);
+    drop(first);
+    assert_eq!(observer.1.load(Ordering::Relaxed), 2);
+    let std::task::Poll::Ready(next) = second.as_mut().poll(&mut cx) else {
+        panic!("lost grant")
+    };
+    assert_eq!(next.as_ptr().addr(), address);
+    assert_eq!(&*next, &[0; 13]);
+    drop(next);
+    assert_eq!(pool.available(), 1);
+}

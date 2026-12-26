@@ -1,9 +1,11 @@
-//! Fixed-size initialized buffers. The permit outlives the free-list update.
-use crate::primitives::{OwnedPermit, Semaphore};
+//! Fixed-size initialized buffers. One lock covers the free list and FIFO grants.
+use crate::primitives::{Ticket, Tickets};
 use std::{
+    future::poll_fn,
     io,
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex},
+    task::Poll,
 };
 
 include!("buffer_pool_steps.rs");
@@ -12,15 +14,19 @@ pool_steps!(rust_items);
 clear_steps!(rust_items);
 include!("alignment_steps.rs");
 alignment_steps!(rust_items);
+struct Inventory {
+    entries: Vec<Vec<u8>>,
+    free: usize,
+    queue: Tickets,
+}
 struct Storage {
-    free: Mutex<Vec<Vec<u8>>>,
+    state: Mutex<Inventory>,
     size: usize,
 }
 type Cache = Arc<Storage>;
 #[derive(Clone)]
 pub struct BufferPool {
     cache: Cache,
-    slots: Semaphore,
 }
 impl BufferPool {
     pub fn new(count: usize, size: usize) -> io::Result<Self> {
@@ -48,29 +54,73 @@ impl BufferPool {
         }
         Ok(Self {
             cache: Arc::new(Storage {
-                free: Mutex::new(entries),
+                state: Mutex::new(Inventory {
+                    entries,
+                    free: count,
+                    queue: Tickets::default(),
+                }),
                 size,
             }),
-            slots: Semaphore::new(count),
         })
     }
     pub fn available(&self) -> usize {
-        self.slots.available_permits()
+        self.cache.state.lock().unwrap().free
     }
-    fn checkout(&self, permit: OwnedPermit) -> OwnedBuffer {
-        let bytes = checkout(&mut self.cache.free.lock().unwrap()).expect("one buffer per permit");
+    fn checkout(&self, state: &mut Inventory) -> OwnedBuffer {
+        let bytes = checkout(&mut state.entries).expect("one buffer per permit");
         OwnedBuffer {
             bytes,
             cache: self.cache.clone(),
-            _permit: permit,
         }
     }
     pub fn try_acquire(&self) -> Option<OwnedBuffer> {
-        Some(self.checkout(self.slots.try_acquire()?))
+        let mut state = self.cache.state.lock().unwrap();
+        Tickets::take_credit(&mut state.free).then(|| self.checkout(&mut state))
     }
     pub async fn acquire(&self) -> OwnedBuffer {
         crate::coop::checkpoint().await;
-        self.checkout(self.slots.acquire().await)
+        if let Some(buffer) = self.try_acquire() {
+            return buffer;
+        }
+        let mut waiter = Waiter {
+            pool: self,
+            ticket: None,
+        };
+        poll_fn(|cx| {
+            let next = cx.waker().clone();
+            let mut state = self.cache.state.lock().unwrap();
+            let Inventory { free, queue, .. } = &mut *state;
+            let (ready, old) = queue.claim_credit(&mut waiter.ticket, free, next);
+            let result = if ready {
+                Poll::Ready(self.checkout(&mut state))
+            } else {
+                Poll::Pending
+            };
+            drop(state);
+            // If observer destruction unwinds, result owns any popped allocation.
+            drop(old);
+            result
+        })
+        .await
+    }
+}
+struct Waiter<'a> {
+    pool: &'a BufferPool,
+    ticket: Option<Ticket>,
+}
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        if self.ticket.is_none() {
+            return;
+        }
+        let mut state = self.pool.cache.state.lock().unwrap();
+        let Inventory { free, queue, .. } = &mut *state;
+        let (old, wake) = queue.abandon_credit(&mut self.ticket, free);
+        drop(state);
+        drop(old);
+        if let Some(w) = wake {
+            w.wake();
+        }
     }
 }
 /// Unique, initialized byte storage. The last owner returns the allocation
@@ -78,7 +128,6 @@ impl BufferPool {
 pub struct OwnedBuffer {
     bytes: Vec<u8>,
     cache: Cache,
-    _permit: OwnedPermit,
 }
 impl Deref for OwnedBuffer {
     type Target = [u8];
@@ -95,11 +144,18 @@ impl DerefMut for OwnedBuffer {
 impl Drop for OwnedBuffer {
     fn drop(&mut self) {
         clear_bytes(&mut self.bytes);
-        recycle(
-            &mut self.cache.free.lock().unwrap(),
-            std::mem::take(&mut self.bytes),
-        );
-        // The guard is gone before automatic field drop wakes a waiter.
+        let mut state = self.cache.state.lock().unwrap();
+        let Inventory {
+            entries,
+            free,
+            queue,
+        } = &mut *state;
+        recycle(entries, std::mem::take(&mut self.bytes));
+        let wake = queue.return_credit(free);
+        drop(state);
+        if let Some(w) = wake {
+            w.wake();
+        }
     }
 }
 

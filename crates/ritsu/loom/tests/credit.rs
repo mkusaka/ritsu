@@ -127,3 +127,31 @@ fn published_credit_always_has_a_clean_buffer_after_cancellation() {
         assert_eq!(checkout(&mut storage.lock().unwrap()), Some(vec![0; 4]));
     });
 }
+
+#[test]
+fn combined_inventory_forwards_or_releases_exactly_once() {
+    loom::model(|| {
+        let mut state = State::default();
+        let mut first = None;
+        let mut second = None;
+        assert!(!state.poll(&mut first, 1));
+        assert!(!state.poll(&mut second, 2));
+        let inventory = Arc::new(Mutex::new((state, Vec::new())));
+        let producer = inventory.clone();
+        let release = thread::spawn(move || {
+            let mut bytes = vec![1; 3];
+            clear_bytes(&mut bytes);
+            let mut locked = producer.lock().unwrap();
+            recycle(&mut locked.1, bytes);
+            locked.0.release(false)
+        });
+        let forwarded = inventory.lock().unwrap().0.cancel(&mut first, false);
+        let sent = release.join().unwrap();
+        let mut locked = inventory.lock().unwrap();
+        assert_eq!(forwarded.or(sent).unwrap().1, 2);
+        assert_eq!(locked.0.free, 0);
+        assert!(locked.0.poll(&mut second, 2));
+        assert_eq!(checkout(&mut locked.1), Some(vec![0; 3]));
+        assert!(locked.0.q.is_empty() && locked.1.is_empty());
+    })
+}

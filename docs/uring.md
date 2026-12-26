@@ -221,3 +221,20 @@ Starting before visibility needs a separate arrival assumption. The
 kernel may never produce an observable witness. No fairness of the
 worker alone suffices in that case. The ring iterator, OS scheduling,
 pointer validity and actual thread startup are outside this projection.
+
+### Pooled recovery
+
+[The composed proof](../crates/ritsu/proofs/pooled_recovery.rs) starts
+with a frozen vector owner and arbitrary initialized contents. Recovery
+can return an unentered suffix or use a matching data CQE or authorized
+drain. In those cases the client consumes the tracked owner, clears
+the vector, pushes it onto the cache and accounts for the grant. In
+all other cases it retains the pointer and deallocation rights and leaves
+the queue, cache and free count unchanged. A negative control tries to
+recycle an outstanding entry and must fail the terminal-event condition.
+
+The tracked allocation represents the owner record. Its release does
+not free the vector backing storage. The model assumes a valid descriptor,
+stable allocation, a correct mapping of ring entries to owners, serialized
+cache transitions and kernel writes restricted to the submitted slice.
+It does not establish these premises from the kernel or the raw SQ push.

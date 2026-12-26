@@ -69,9 +69,9 @@ fork handling and per-runtime service shutdown are open.
 AsyncRead and AsyncWrite accept borrowed slices or transfer an OwnedBuffer
 through read_owned and write_owned. A completed operation returns its
 result and the same allocation, including on errors. BufferPool preallocates
-a fixed number of initialized fixed-size arrays. A checkout takes one
-semaphore permit. Drop clears and returns the array before releasing the
-permit. Cancelling a readiness operation releases the buffer, because no
+a fixed number of initialized fixed-size arrays. Grants and cached arrays
+share a mutex. Drop clears the bytes before locking, then pushes the
+array and transfers its credit before unlocking. Callbacks run afterward. Cancelling a readiness operation releases the buffer, because no
 syscall retains a borrow across a wait. Do not extend this rule to submitted
 kernel completions. The [file path](files.md) retains its separate owned Vec
 contract.
@@ -214,13 +214,13 @@ The negative control accepts no restart on a terminal interrupt.
 [The recycling proof](../crates/ritsu/proofs/recycle.rs) checks every
 iteration of the production clearing loop. It covers the initialized prefix
 used for alignment as well as the exposed bytes. Spare capacity is outside
-the claim. Recycling happens before dropping the permit. At a lock boundary
+the claim. Recycling happens before publishing the credit. Within a critical section
 each cached entry corresponds to a free credit, a selected waiter, a permit
 in transit to checkout or an unpublished return. The credit accounting
 uses actual live and queued ticket counts. It includes poll and cancellation
 and proves a successful poll has backing storage. Loom interleaves
-cancellation, clearing and release. The two mutexes, field destruction order,
-allocation identity and execution of destructors remain trusted.
+cancellation, clearing and release. The mutex, execution of Drop,
+allocation identity and callback behavior remain trusted.
 
 A one-slot reuse benchmark alternates Ritsu with the same vector cache
 using Tokio's owned semaphore. On the same host and toolchain as the
@@ -235,5 +235,13 @@ Both implementations recorded zero allocations after construction.
 | 65536 | 661 / 811 | 661 / 681 | 641 / 701 |
 
 Run `cargo run --release --locked --manifest-path perf/Cargo.toml --bin buffer_pool`.
-The loop preserved median latency here. The small-buffer gap warrants
-testing a single lock for free entries and grants before changing defaults.
+The loop preserved median latency here. The small-buffer gap motivated an integrated cache.
+
+The [integrated measurements](../perf/buffer-pool-integrated.csv) use
+one mutex for the cache and FIFO credit state. In the same size order
+the median p50 / p99 pairs were 50 / 60, 90 / 101 and 651 / 661 ns.
+The Tokio permit comparison in that run gave 50 / 51, 80 / 81 and
+641 / 651 ns. Ritsu avoids a second mutex and an extra Arc per lease.
+The verified transfer cuts still apply. The reentrant wake test checks
+that no queued grant is available to a new caller. Contention, hardware
+variance and kernel latency require separate measurements.

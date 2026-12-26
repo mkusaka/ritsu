@@ -51,7 +51,7 @@ mod permissions {
         }
 
         // held counts every physical permit, including the ones between
-        // locks. Only issued buffers are outside the free list.
+        // credit and cache updates. Only issued buffers are outside the free list.
         spec fn inventory<W>(q:Map<u128,W>,live:Set<u128>,next:u128,free:usize,
             issued:nat,claiming:nat,returning:nat,cache:nat,capacity:usize)->bool {
             &&& balanced(q,live,next,free,issued+claiming+returning,capacity)
@@ -106,7 +106,7 @@ use vstd::std_specs::btree::btree_map_wf;
 verus! {
 // Every buffer in storage is covered by exactly one available credit,
 // selected waiter, checked-out permit awaiting pop, or unpublished return.
-// The last category accounts for the interval between the two locks.
+// The last category accounts for the step between push and grant.
 spec fn covered(len:nat,free:usize,selected:nat,held:nat,unpublished:nat)->bool{
     len==free+selected+held+unpublished
 }
@@ -115,7 +115,7 @@ fn cache_return(cache:&mut Vec<Vec<u8>>,mut dirty:Vec<u8>,free:usize,
     Ghost(s):Ghost<nat>,Ghost(h):Ghost<nat>,Ghost(u):Ghost<nat>)
     requires old(cache).len()<usize::MAX,covered(old(cache)@.len(),free,s,h,u),
     ensures covered(final(cache)@.len(),free,s,h,u+1),
-        final(cache)@.drop_last()==old(cache)@,
+        final(cache)@.len()==old(cache)@.len()+1, final(cache)@.drop_last()==old(cache)@,
         final(cache)@.last().len()==dirty.len(),
         forall|j:int|0<=j<dirty.len() ==> #[trigger] final(cache)@.last()@[j]==0,
 {
@@ -136,7 +136,7 @@ fn publish_return<W>(q:&mut BTreeMap<u128,W>,free:&mut usize,
 fn reserve_buffer(free:&mut usize,Ghost(len):Ghost<nat>,Ghost(s):Ghost<nat>,
     Ghost(h):Ghost<nat>,Ghost(u):Ghost<nat>)->(ok:bool)
     requires covered(len,*old(free),s,h,u),
-    ensures covered(len,*final(free),s,if ok{h+1}else{h},u),
+    ensures ok==(*old(free)>0), covered(len,*final(free),s,if ok{h+1}else{h},u),
 {
     permissions::reserve(free)
 }
@@ -144,8 +144,36 @@ fn reserve_buffer(free:&mut usize,Ghost(len):Ghost<nat>,Ghost(s):Ghost<nat>,
 fn claim_buffer<T>(cache:&mut Vec<T>,free:usize,
     Ghost(s):Ghost<nat>,Ghost(h):Ghost<nat>,Ghost(u):Ghost<nat>)->(buf:T)
     requires covered(old(cache)@.len(),free,s,h+1,u),
-    ensures covered(final(cache)@.len(),free,s,h,u),buf==old(cache)@.last(),
+    ensures covered(final(cache)@.len(),free,s,h,u),buf==old(cache)@.last(), final(cache)@==old(cache)@.drop_last(),
 {
     checkout(cache).unwrap()
+}
+}
+
+verus! {
+// The integrated cache keeps h and u internal to a single critical section.
+// These functions discharge the pop precondition before the mutex opens.
+fn return_locked<W>(cache:&mut Vec<Vec<u8>>,dirty:Vec<u8>,q:&mut BTreeMap<u128,W>,
+    free:&mut usize,Ghost(s):Ghost<nat>)->(grant:Option<(u128,W)>)
+    requires old(cache).len()<usize::MAX,btree_map_wf(old(q)),
+        covered(old(cache)@.len(),*old(free),s,0,0),
+    ensures covered(final(cache)@.len(),*final(free),if grant.is_some(){s+1}else{s},0,0),
+        final(cache)@.len()==old(cache)@.len()+1, final(cache)@.drop_last()==old(cache)@, final(cache)@.last().len()==dirty.len(),
+        forall|j:int|0<=j<dirty.len() ==> #[trigger] final(cache)@.last()@[j]==0,
+{
+    cache_return(cache,dirty,*free,Ghost(s),Ghost(0),Ghost(0));
+    publish_return(q,free,Ghost(cache@.len()),Ghost(s),Ghost(0),Ghost(0))
+}
+
+fn try_locked<T>(cache:&mut Vec<T>,free:&mut usize,Ghost(s):Ghost<nat>)->(out:Option<T>)
+    requires covered(old(cache)@.len(),*old(free),s,0,0),
+    ensures covered(final(cache)@.len(),*final(free),s,0,0),
+        if *old(free)>0 {
+            out==Some(old(cache)@.last()) && final(cache)@==old(cache)@.drop_last()
+        } else {out.is_none() && final(cache)@==old(cache)@},
+{
+    if reserve_buffer(free,Ghost(cache@.len()),Ghost(s),Ghost(0),Ghost(0)) {
+        Some(claim_buffer(cache,*free,Ghost(s),Ghost(0),Ghost(0)))
+    } else {None}
 }
 }

@@ -48,3 +48,15 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected returning a buffer containing stale bytes'
+
+# Simulate granting the pool credit before a terminal recovery witness.
+cp crates/ritsu/proofs/{uring,readiness}.rs "$tmp/crates/ritsu/proofs/"
+model=crates/ritsu/proofs/pooled_recovery.rs
+sed 's/Err(retained)=>return Err(retained)/Err(retained)=>retained/' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'id%256>=consumed_prefix_spec' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected pooling an in-flight lease without a terminal witness'
