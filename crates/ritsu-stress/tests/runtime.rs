@@ -478,7 +478,9 @@ fn collections_keep_every_result() {
                 }
                 match action {
                     0..=2 => {
-                        if let Some(Ok(key)) = guarded(|| set.spawn(future.take().unwrap())) {
+                        // A refused future comes back. Drop it inside the guard.
+                        if let Some(Some(key)) = guarded(|| set.spawn(future.take().unwrap()).ok())
+                        {
                             let abort = rng.chance(20);
                             if abort {
                                 set.abort_handle(key).unwrap().abort();
@@ -487,7 +489,8 @@ fn collections_keep_every_result() {
                         }
                     }
                     3 | 4 => {
-                        if let Some(Ok(())) = guarded(|| group.spawn(future.take().unwrap())) {
+                        if let Some(Some(())) = guarded(|| group.spawn(future.take().unwrap()).ok())
+                        {
                             order.push_back((id, panics));
                         }
                     }

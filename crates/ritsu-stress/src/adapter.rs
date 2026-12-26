@@ -3,31 +3,36 @@
 
 use ritsu::blocking::{Pool, Rejected};
 use ritsu::oneshot;
-use ritsu::runtime::{RemoteTask, SpawnError, Spawner};
+use ritsu::runtime::{ExperimentalBackend as Backend, RemoteTask, SpawnErrorKind, Spawner};
 use ritsu::Runtime;
 use std::{future::Future, io};
 
 /// A constructor of [`Runtime`] with a name for reports.
 pub type Constructor = (&'static str, fn(usize, usize) -> io::Result<Runtime>);
 
-/// Every public way to start workers. Bounded wakes appear with a limit that
-/// embeds nothing, some and all of the tasks in these suites.
+fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
+    Runtime::builder()
+        .workers(workers)
+        .capacity(capacity)
+        .work_stealing(true)
+        .experimental_backend(backend)
+        .max_embedded_size(limit)
+        .build()
+}
+
+/// Every worker backend. The embedded one appears with a limit that embeds
+/// nothing, some and all of the tasks in these suites.
 pub const CONSTRUCTORS: &[Constructor] = &[
     ("new", Runtime::new),
-    ("with_work_stealing", Runtime::with_work_stealing),
-    ("with_ticket_stealing", Runtime::with_ticket_stealing),
-    ("with_inline_tasks", Runtime::with_inline_tasks),
-    ("with_atomic_stealing", Runtime::with_atomic_stealing),
-    ("with_atomic_slots", Runtime::with_atomic_slots),
-    ("with_embedded_wakes", Runtime::with_embedded_wakes),
-    ("with_bounded_wakes(0)", |w, c| {
-        Runtime::with_bounded_wakes(w, c, 0)
-    }),
-    ("with_bounded_wakes(256)", |w, c| {
-        Runtime::with_bounded_wakes(w, c, 256)
-    }),
-    ("with_bounded_wakes(max)", |w, c| {
-        Runtime::with_bounded_wakes(w, c, usize::MAX)
+    ("work_stealing", Runtime::with_work_stealing),
+    ("ticket", |w, c| start(w, c, Backend::Ticket, 0)),
+    ("inline", |w, c| start(w, c, Backend::Inline, 0)),
+    ("atomic", |w, c| start(w, c, Backend::Atomic, 0)),
+    ("atomic_slots", |w, c| start(w, c, Backend::AtomicSlots, 0)),
+    ("embedded(0)", |w, c| start(w, c, Backend::Embedded, 0)),
+    ("embedded(256)", |w, c| start(w, c, Backend::Embedded, 256)),
+    ("embedded(max)", |w, c| {
+        start(w, c, Backend::Embedded, usize::MAX)
     }),
 ];
 
@@ -66,14 +71,14 @@ where
         Place::On(worker) => spawner.spawn_on(worker, future),
         Place::Prefer(worker) => spawner.spawn_preferred(worker, future),
     };
-    result.map_err(refused)
+    result.map_err(|error| refused(error.kind()))
 }
 
-pub fn refused(error: SpawnError) -> Refused {
-    match error {
-        SpawnError::Full => Refused::Full,
-        SpawnError::Closed => Refused::Closed,
-        SpawnError::InvalidWorker => Refused::InvalidWorker,
+pub fn refused(kind: SpawnErrorKind) -> Refused {
+    match kind {
+        SpawnErrorKind::Full => Refused::Full,
+        SpawnErrorKind::Closed => Refused::Closed,
+        SpawnErrorKind::InvalidWorker => Refused::InvalidWorker,
     }
 }
 
