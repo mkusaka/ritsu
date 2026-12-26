@@ -1,5 +1,6 @@
 //! A client that keeps idle connections for each origin.
 use crate::{
+    body::Body,
     client::{ClientConnection, ConnectionConfig},
     proto::{Headers, InvalidHeader, Method, ResponseHead},
     url::{Origin, Scheme, Url},
@@ -226,7 +227,7 @@ impl<C: Connect> Client<C> {
 
     /// Send a GET request without additional fields.
     pub async fn get(&self, url: &str) -> Result<ClientResponse<C::Stream>, Error> {
-        self.request(Method::Get, url, Headers::new(), Vec::new())
+        self.request(Method::Get, url, Headers::new(), Body::empty())
             .await
     }
 
@@ -242,13 +243,23 @@ impl<C: Connect> Client<C> {
     /// content or preferences are sent to a different origin, so no
     /// credential leaves the original one. A redirect is returned instead
     /// of followed if it leads from https to http, would send a body to
-    /// another origin, has no usable Location or exceeds the limit.
+    /// another origin or a streamed body twice, has no usable Location or exceeds the limit.
     pub async fn request(
+        &self,
+        method: Method,
+        url: &str,
+        headers: Headers,
+        body: impl Into<Body>,
+    ) -> Result<ClientResponse<C::Stream>, Error> {
+        self.follow(method, url, headers, body.into()).await
+    }
+
+    async fn follow(
         &self,
         mut method: Method,
         url: &str,
         mut headers: Headers,
-        mut body: Vec<u8>,
+        mut body: Body,
     ) -> Result<ClientResponse<C::Stream>, Error> {
         if headers.contains("host") {
             return Err(InvalidHeader::Name.into());
@@ -256,7 +267,8 @@ impl<C: Connect> Client<C> {
         let mut url = Url::parse(url).map_err(Error::other)?;
         let mut redirects = self.0.config.max_redirects;
         loop {
-            let response = self.exchange(&method, &url, &headers, &body).await?;
+            let replay = body.replay();
+            let response = self.exchange(&method, &url, &headers, body).await?;
             if redirects == 0 {
                 return Ok(response);
             }
@@ -275,12 +287,14 @@ impl<C: Connect> Client<C> {
             let moved = next.origin() != url.origin();
             let downgrade =
                 url.origin().scheme() == Scheme::Https && next.origin().scheme() == Scheme::Http;
-            if downgrade || (moved && !rewrite && !body.is_empty()) {
-                return Ok(response);
-            }
+            body = match replay {
+                _ if downgrade => return Ok(response),
+                _ if rewrite => Body::empty(),
+                Some(body) if !moved || body.is_empty() => body,
+                _ => return Ok(response),
+            };
             if rewrite {
                 method = Method::Get;
-                body.clear();
                 headers.retain(|name| !describes_content(name));
             }
             if moved {
@@ -295,7 +309,7 @@ impl<C: Connect> Client<C> {
         method: &Method,
         url: &Url,
         headers: &Headers,
-        body: &[u8],
+        body: Body,
     ) -> Result<ClientResponse<C::Stream>, Error> {
         let Shared {
             connector,
@@ -311,16 +325,19 @@ impl<C: Connect> Client<C> {
             connection: Some(connection),
             pool: pool.clone(),
         };
+        let mut body = body;
         while let Some(mut connection) = pool.take(origin) {
             if connection.is_stale().await {
                 continue;
             }
+            let replay = body.replay().filter(|_| method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
-            match result.await {
-                Ok(head) => return Ok(answered(head, connection)),
-                Err(failed) if failed.unanswered && method.is_idempotent() => break,
-                Err(failed) => return Err(failed.error),
+            match (result.await, replay) {
+                (Ok(head), _) => return Ok(answered(head, connection)),
+                (Err(failed), Some(replay)) if failed.unanswered => body = replay,
+                (Err(failed), _) => return Err(failed.error),
             }
+            break;
         }
         let stream = timeout(config.connect_timeout, connector.connect(origin))
             .await
@@ -400,6 +417,12 @@ impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
     /// As [ClientConnection::read_to_end].
     pub async fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
         self.connection().read_to_end(limit).await
+    }
+
+    /// As [ClientConnection::finish_request]. Without it, a request that is
+    /// not completely sent is abandoned when this value is dropped.
+    pub async fn finish_request(&mut self) -> Result<(), Error> {
+        self.connection().finish_request().await
     }
 
     /// As [ClientConnection::trailers].

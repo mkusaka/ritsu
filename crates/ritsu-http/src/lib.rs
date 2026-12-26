@@ -8,7 +8,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod body;
 mod client;
+mod duplex;
 mod error;
 mod pool;
 pub mod proto;
@@ -18,6 +20,7 @@ mod transport;
 mod upgrade;
 mod url;
 
+pub use body::Body;
 pub use client::{ClientConnection, ConnectionConfig};
 pub use error::Error;
 pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};

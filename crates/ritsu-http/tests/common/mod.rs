@@ -104,3 +104,85 @@ impl AsyncWrite for Script {
         Ok(count)
     }
 }
+
+/// Two connected streams with a small buffer in each direction. Each side
+/// blocks when its peer stops reading.
+pub fn pipe(capacity: usize) -> (End, End) {
+    let (a, b) = (Arc::default(), Arc::default());
+    let end = |read: &Arc<Mutex<Lane>>, write: &Arc<Mutex<Lane>>| End {
+        read: read.clone(),
+        write: write.clone(),
+        capacity,
+    };
+    (end(&a, &b), end(&b, &a))
+}
+
+#[derive(Default)]
+struct Lane {
+    bytes: VecDeque<u8>,
+    closed: bool,
+    waiting: Vec<std::task::Waker>,
+}
+impl Lane {
+    fn wake(&mut self) {
+        self.waiting.drain(..).for_each(std::task::Waker::wake);
+    }
+}
+
+pub struct End {
+    read: Arc<Mutex<Lane>>,
+    write: Arc<Mutex<Lane>>,
+    capacity: usize,
+}
+impl Drop for End {
+    fn drop(&mut self) {
+        for lane in [&self.read, &self.write] {
+            let mut lane = lane.lock().unwrap();
+            lane.closed = true;
+            lane.wake();
+        }
+    }
+}
+/// Wait for a condition of a lane. Dropping the wait changes nothing.
+async fn on<T>(lane: &Mutex<Lane>, mut act: impl FnMut(&mut Lane) -> Option<T>) -> T {
+    std::future::poll_fn(|cx| {
+        let mut lane = lane.lock().unwrap();
+        match act(&mut lane) {
+            Some(value) => {
+                lane.wake();
+                std::task::Poll::Ready(value)
+            }
+            None => {
+                lane.waiting.push(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    })
+    .await
+}
+impl AsyncRead for End {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        let count = on(&self.read, |lane| {
+            let count = lane.bytes.len().min(dst.len());
+            for (slot, byte) in dst.iter_mut().zip(lane.bytes.drain(..count)) {
+                *slot = byte;
+            }
+            (count > 0 || lane.closed).then_some(count)
+        });
+        Ok(count.await)
+    }
+}
+impl AsyncWrite for End {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        let capacity = self.capacity;
+        on(&self.write, |lane| {
+            if lane.closed {
+                return Some(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            let count = src.len().min(capacity - lane.bytes.len());
+            lane.bytes.extend(&src[..count]);
+            (count > 0).then_some(Ok(count))
+        })
+        .await
+    }
+}

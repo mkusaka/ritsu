@@ -236,14 +236,15 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     /// Whether the connection can survive this exchange, judged when the
-    /// response head is written.
-    fn may_continue(&self) -> bool {
+    /// response head is written. A handler that starts a streamed response
+    /// may still read the request, however long it is.
+    fn may_continue(&self, streamed: bool) -> bool {
         // Nobody knows whether a client still waiting for permission will
         // send its body after seeing a final response.
         self.keep_alive
             && !self.expect
             && !self.shutdown.is_cancelled()
-            && self.body.remaining().unwrap_or(0) <= self.config.max_drain_bytes
+            && (streamed || self.body.remaining().unwrap_or(0) <= self.config.max_drain_bytes)
     }
 
     /// Queue the response head. No length means a streamed body.
@@ -252,6 +253,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         status: Status,
         mut headers: Headers,
         length: Option<u64>,
+        streamed: bool,
     ) -> Result<(), Error> {
         if self.sending != Sending::NotStarted {
             return Err(Error::InvalidState("the response has already started"));
@@ -263,7 +265,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if empty && length != Some(0) {
             return Err(Error::InvalidState("this status does not allow a body"));
         }
-        let mut keep_alive = self.may_continue();
+        let mut keep_alive = self.may_continue(streamed);
         let (framing, sending) = match length {
             _ if status.is_bodiless() => (BodyLength::None, Sending::Discard),
             Some(length) => (BodyLength::Fixed(length), Sending::Fixed(length)),
@@ -297,7 +299,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             headers,
             body,
         } = response;
-        self.begin(status, headers, Some(body.len() as u64))?;
+        self.begin(status, headers, Some(body.len() as u64), false)?;
         let body = match self.sending {
             Sending::Discard => &[],
             _ => &body[..],
@@ -577,7 +579,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
         length: Option<u64>,
     ) -> Result<(), Error> {
         let core = self.core();
-        core.begin(status, headers, length)?;
+        core.begin(status, headers, length, true)?;
         core.io.flush(core.config.write_timeout).await
     }
 

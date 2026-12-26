@@ -1,21 +1,17 @@
 //! One client connection, used for one request at a time.
 use crate::{
+    body::{Body, Content},
+    duplex::{receive, Upload, Wait},
     proto::{
         encode_request, response_framing, BodyDecoder, BodyLength, Framing, Headers, Limits,
         Method, ResponseHead, ResponseParser, Status,
     },
-    transport::Transport,
+    transport::{now, Transport},
     upgrade::{Upgrade, Upgraded},
     Error,
 };
-use ritsu::io::{timeout, AsyncRead, AsyncWrite};
-use std::{
-    future::{poll_fn, Future},
-    io,
-    pin::pin,
-    task::Poll,
-    time::Duration,
-};
+use ritsu::io::{AsyncRead, AsyncWrite};
+use std::{io, time::Duration};
 
 /// Informational responses skipped before one final response.
 const MAX_INTERIM: usize = 16;
@@ -27,11 +23,12 @@ pub struct ConnectionConfig {
     /// Parser limits.
     pub limits: Limits,
     /// Longest time from the end of the request to the end of the final
-    /// response head.
+    /// response head. No limit applies while the request is being sent.
     pub response_timeout: Duration,
     /// Longest wait for each piece of a response body.
     pub body_timeout: Duration,
-    /// Longest wait for each partial write to make progress.
+    /// Longest time with a blocked write and no progress in either
+    /// direction. Waiting for a streamed request body has no limit.
     pub write_timeout: Duration,
 }
 impl Default for ConnectionConfig {
@@ -51,12 +48,25 @@ impl Default for ConnectionConfig {
 /// before sending again. The connection becomes unusable after any error,
 /// after a cancelled send, and when the server asks to close it.
 ///
-/// The request is written completely before the response is read, because
-/// the stream cannot be split. A server that streams a large response while
-/// still receiving the request can stall both sides until a timeout.
+/// The response is received while the request is still being sent. If the
+/// head arrives early, the methods reading the body continue the request.
+/// Without such a call nothing is sent. A response can also end before the
+/// request does. [finish_request](Self::finish_request) then sends the rest,
+/// and dropping the connection abandons it.
+///
+/// # Requirements on the stream
+///
+/// The stream is not split. While a request is being sent, pending reads and
+/// writes are dropped and repeated. A dropped read must not lose input, and a
+/// dropped write must not have accepted any bytes. Ritsu sockets behave like
+/// this. A stream whose read waits for blocked output cannot profit from
+/// concurrent receiving, and can stall if both peers stop reading.
 pub struct ClientConnection<S> {
     io: Transport<S>,
     config: ConnectionConfig,
+    upload: Upload,
+    /// Input was the last direction to move while both were active.
+    reading: bool,
     body: BodyDecoder,
     open: bool,
 }
@@ -89,6 +99,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     pub fn new(stream: S, config: ConnectionConfig) -> Self {
         Self {
             io: Transport::new(stream),
+            upload: Upload::default(),
+            reading: false,
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
             open: true,
@@ -100,7 +112,10 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     pub fn is_reusable(&self) -> bool {
         // Bytes after a response answer no request. They could otherwise be
         // mistaken for the next response.
-        self.open && self.body.is_done() && self.io.buffered().is_empty() && !self.io.is_broken()
+        self.open
+            && self.upload.is_complete()
+            && self.body.is_done()
+            && self.io.buffered().is_empty()
     }
 
     /// Send a request and wait for the head of its final response.
@@ -113,9 +128,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         method: &Method,
         target: &str,
         headers: &Headers,
-        body: &[u8],
+        body: impl Into<Body>,
     ) -> Result<ResponseHead, Error> {
-        self.attempt(method, target, headers, body)
+        self.attempt(method, target, headers, body.into())
             .await
             .map_err(|failed| failed.error)
     }
@@ -125,7 +140,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         method: &Method,
         target: &str,
         headers: &Headers,
-        body: &[u8],
+        body: Body,
     ) -> Result<ResponseHead, Failed> {
         self.transact(Purpose::Exchange, method, target, headers, body)
             .await
@@ -162,7 +177,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         headers: &Headers,
     ) -> Result<Upgrade<S>, Error> {
         let head = self
-            .transact(purpose, method, target, headers, b"")
+            .transact(purpose, method, target, headers, Body::empty())
             .await
             .map_err(|failed| failed.error)?;
         let accepted = match purpose {
@@ -190,7 +205,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         method: &Method,
         target: &str,
         headers: &Headers,
-        body: &[u8],
+        body: Body,
     ) -> Result<ResponseHead, Failed> {
         if !self.is_reusable() {
             return Err(Error::InvalidState("the connection cannot be reused").into());
@@ -199,53 +214,41 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             return Err(Error::InvalidState("CONNECT needs ClientConnection::connect").into());
         }
         let expects_body = matches!(method, Method::Post | Method::Put | Method::Patch);
-        let length = match body {
-            [] if !expects_body => BodyLength::None,
-            _ => BodyLength::Fixed(body.len() as u64),
+        let length = match &body.0 {
+            Content::Bytes(bytes) if bytes.is_empty() && !expects_body => BodyLength::None,
+            Content::Bytes(bytes) => BodyLength::Fixed(bytes.len() as u64),
+            Content::Stream { length, .. } => length.map_or(BodyLength::Chunked, BodyLength::Fixed),
         };
         let connection = (purpose == Purpose::Upgrade).then_some("Upgrade");
-        encode_request(
-            &mut self.io.out,
-            method,
-            target,
-            headers,
-            length,
-            connection,
-        )
-        .map_err(Error::from)?;
+        let mut out = Vec::new();
+        encode_request(&mut out, method, target, headers, length, connection)
+            .map_err(Error::from)?;
         // Restored only by a complete head.
         self.open = false;
-        let written = match self.io.send(body, self.config.write_timeout).await {
-            Err(Error::Io(error)) => Err(error),
-            Err(error) => return Err(error.into()),
-            Ok(()) => Ok(()),
-        };
-        // A server may answer and close without reading the whole request.
+        self.upload = Upload::new(out, body);
         let mut received = false;
-        let limit = self.config.response_timeout;
-        let head = timeout(limit, self.next_head(purpose, &mut received))
-            .await
-            .unwrap_or(Err(Error::Timeout("response head")));
-        let head = match (head, written) {
-            (Ok(head), written) => {
-                self.open = written.is_ok();
-                head
-            }
-            (Err(_), Err(error)) => {
-                let unanswered = !received && is_closed(&error);
-                let error = error.into();
-                return Err(Failed { error, unanswered });
-            }
-            (Err(error), Ok(())) => {
+        let head = match self.next_head(purpose, &mut received).await {
+            Ok(head) => head,
+            Err(error) => {
                 let closed = match &error {
                     Error::UnexpectedEof => true,
                     Error::Io(error) => is_closed(error),
                     _ => false,
                 };
+                // A failed write is the earlier sign of the same problem.
+                let (error, closed) = match self.upload.take_failure() {
+                    Some(error) => {
+                        let closed = is_closed(&error);
+                        (error.into(), closed)
+                    }
+                    None => (error, closed),
+                };
                 let unanswered = !received && closed;
                 return Err(Failed { error, unanswered });
             }
         };
+        // A server may answer and close without reading the whole request.
+        self.open = true;
         let framing = response_framing(method, &head).map_err(|error| {
             self.open = false;
             Error::from(error)
@@ -280,7 +283,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                     }
                 }
                 None => {
-                    if self.io.fill().await? == 0 {
+                    let wait = Wait::Head(self.config.response_timeout);
+                    if self.receive(wait).await? == Some(0) {
                         return Err(Error::UnexpectedEof);
                     }
                     *received = true;
@@ -289,15 +293,63 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         }
     }
 
+    async fn receive(&mut self, wait: Wait) -> Result<Option<usize>, Error> {
+        let limit = self.config.write_timeout;
+        let Self {
+            io,
+            upload,
+            reading,
+            ..
+        } = self;
+        receive(io, upload, reading, wait, limit).await
+    }
+
     /// Read a piece of the response body. Zero means the end, or an empty
-    /// destination. Dropping a pending read loses nothing.
+    /// destination. Dropping a pending read loses nothing. Any rest of the
+    /// request is sent while waiting, and an error of its stream is returned.
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         if dst.is_empty() {
             return Ok(0);
         }
-        let limit = self.config.body_timeout;
-        let result = self.io.read_body(&mut self.body, dst, limit).await;
+        let result = self.read_body(dst).await;
         self.open &= result.is_ok();
+        result
+    }
+
+    async fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        loop {
+            if let Some(count) = self.io.take_body(&mut self.body, dst)? {
+                if count == 0 {
+                    self.upload.check_end().await?;
+                }
+                return Ok(count);
+            }
+            let wait = Wait::Body(self.config.body_timeout);
+            if self.receive(wait).await? == Some(0) && !self.body.end_input() {
+                return Err(Error::UnexpectedEof);
+            }
+        }
+    }
+
+    /// Send the rest of the request after the response has ended early. The
+    /// response body must have been read to its end. Dropping the future
+    /// keeps the rest for another call.
+    pub async fn finish_request(&mut self) -> Result<(), Error> {
+        if !self.body.is_done() || !self.io.buffered().is_empty() {
+            return Err(Error::InvalidState("the response has not been read"));
+        }
+        let result = match self.receive(Wait::Sent).await {
+            Ok(None) => match self.upload.take_failure() {
+                None => return Ok(()),
+                Some(error) => Err(error.into()),
+            },
+            Ok(Some(0)) => Err(Error::UnexpectedEof),
+            Ok(Some(_)) => Err(Error::InvalidState(
+                "the server sent data after its response",
+            )),
+            Err(error) => Err(error),
+        };
+        self.open = false;
         result
     }
 
@@ -327,8 +379,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// Check an idle connection without waiting. Any input is a close, an
     /// error or data that belongs to no request.
     pub(crate) async fn is_stale(&mut self) -> bool {
-        let mut read = pin!(self.io.fill());
-        poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_ready())).await
+        now(self.io.fill()).await.is_some()
     }
 }
 

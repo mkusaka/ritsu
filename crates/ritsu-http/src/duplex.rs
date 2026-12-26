@@ -1,0 +1,241 @@
+//! Sending a request while receiving its response on one unsplit stream.
+use crate::{
+    body::{Body, Content, Source},
+    proto::{encode_chunk, encode_last_chunk, Headers},
+    transport::{now, race, Either, Transport},
+    Error,
+};
+use ritsu::{
+    coop::checkpoint,
+    io::{timeout, AsyncRead, AsyncWrite},
+};
+use std::{
+    collections::VecDeque,
+    future::poll_fn,
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// First and longest time to wait in one direction before trying the other.
+const SLICE: Duration = Duration::from_millis(2);
+const MAX_SLICE: Duration = Duration::from_millis(64);
+/// Small bodies share a write with their head.
+const COALESCE: usize = 8 * 1024;
+
+/// The unsent part of a request.
+#[derive(Default)]
+pub(crate) struct Upload {
+    queue: VecDeque<Arc<Vec<u8>>>,
+    /// Bytes of the first piece already sent.
+    sent: usize,
+    source: Option<Source>,
+    /// Bytes still owed by a source of known length.
+    left: Option<u64>,
+    /// The stream refused a write, so the rest was discarded.
+    failure: Option<io::Error>,
+    /// When the last byte was sent or discarded.
+    ended: Option<Instant>,
+}
+
+impl Upload {
+    pub fn new(mut head: Vec<u8>, body: Body) -> Self {
+        let mut upload = Self::default();
+        let mut rest = None;
+        match body.0 {
+            Content::Bytes(bytes) if bytes.len() <= COALESCE => head.extend_from_slice(&bytes),
+            Content::Bytes(bytes) => rest = Some(bytes),
+            Content::Stream { source, length } => {
+                upload.source = Some(source);
+                upload.left = length;
+            }
+        }
+        upload.queue.push_back(Arc::new(head));
+        upload.queue.extend(rest);
+        upload
+    }
+
+    /// Nothing more will be written.
+    fn is_over(&self) -> bool {
+        self.queue.is_empty() && self.source.is_none()
+    }
+
+    /// The whole request is on the stream.
+    pub fn is_complete(&self) -> bool {
+        self.is_over() && self.failure.is_none()
+    }
+
+    pub fn take_failure(&mut self) -> Option<io::Error> {
+        self.failure.take()
+    }
+
+    /// Time since the end of the request, zero while it is being sent.
+    pub fn since_end(&self) -> Duration {
+        self.ended.map_or(Duration::ZERO, |ended| ended.elapsed())
+    }
+
+    fn settle(&mut self, written: io::Result<usize>) {
+        let front = self.queue.front().map_or(0, |piece| piece.len());
+        match written {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return,
+            Ok(count) if (1..=front - self.sent).contains(&count) => {
+                self.sent += count;
+                if self.sent == front {
+                    self.queue.pop_front();
+                    self.sent = 0;
+                }
+            }
+            other => {
+                let error = match other {
+                    Ok(0) => io::ErrorKind::WriteZero.into(),
+                    Ok(_) => io::ErrorKind::InvalidData.into(),
+                    Err(error) => error,
+                };
+                *self = Self {
+                    failure: Some(error),
+                    ..Self::default()
+                };
+            }
+        }
+        if self.is_over() {
+            self.ended = Some(Instant::now());
+        }
+    }
+
+    /// A server can answer once a body of known length is complete, before
+    /// the source has been asked for its end. Ask without waiting.
+    pub async fn check_end(&mut self) -> Result<(), Error> {
+        while self.queue.is_empty() && self.left == Some(0) {
+            let Some(source) = &mut self.source else {
+                break;
+            };
+            match now(poll_fn(|cx| source.as_mut().poll_next(cx))).await {
+                Some(piece) => self.accept(piece)?,
+                None => break,
+            }
+            checkpoint().await;
+        }
+        Ok(())
+    }
+
+    /// Queue the next piece of the source, or the end of the body.
+    fn accept(&mut self, piece: Option<Result<Vec<u8>, Error>>) -> Result<(), Error> {
+        let mut out = Vec::new();
+        match (piece.transpose()?, &mut self.left) {
+            (Some(piece), None) => encode_chunk(&mut out, &piece),
+            (Some(piece), Some(left)) => {
+                *left = left
+                    .checked_sub(piece.len() as u64)
+                    .ok_or(Error::InvalidState("the body exceeds its length"))?;
+                out = piece;
+            }
+            (None, Some(1..)) => {
+                return Err(Error::InvalidState("the body is shorter than its length"));
+            }
+            (None, left) => {
+                if left.is_none() {
+                    encode_last_chunk(&mut out, &Headers::new())?;
+                }
+                self.source = None;
+            }
+        }
+        if !out.is_empty() {
+            self.queue.push_back(Arc::new(out));
+        } else if self.is_over() {
+            self.ended = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
+/// Which limit applies once the request has been sent.
+#[derive(Clone, Copy)]
+pub(crate) enum Wait {
+    /// Return None as soon as the request has been sent.
+    Sent,
+    /// Input within this time of the end of the request.
+    Head(Duration),
+    /// Input within this time of the call or the end of the request.
+    Body(Duration),
+}
+
+/// Continue sending until some input arrives, and return its length. Zero is
+/// the end of the stream. The input buffer must be empty.
+///
+/// Both directions borrow the whole stream, so only one can wait at a time.
+/// Each is first tried once without waiting. If neither can proceed, wait
+/// in the direction that moved last, for a short time that doubles while
+/// nothing happens. A stall caused by the peer waiting for the other
+/// direction thus ends within one slice.
+///
+/// This drops pending reads and writes and repeats them later. The stream
+/// must therefore neither lose input in a dropped read nor accept bytes in a
+/// dropped write. It must also deliver input while output is blocked.
+pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
+    io: &mut Transport<S>,
+    upload: &mut Upload,
+    reading: &mut bool,
+    wait: Wait,
+    write_timeout: Duration,
+) -> Result<Option<usize>, Error> {
+    let mut moved = Instant::now();
+    let mut slice = SLICE;
+    loop {
+        checkpoint().await;
+        if upload.is_over() {
+            let (limit, what) = match wait {
+                Wait::Sent => return Ok(None),
+                Wait::Head(limit) => (limit.saturating_sub(upload.since_end()), "response head"),
+                Wait::Body(limit) => (limit, "body"),
+            };
+            let filled = timeout(limit, io.fill()).await;
+            return Ok(Some(filled.map_err(|_| Error::Timeout(what))??));
+        }
+        let Some(front) = upload.queue.front().cloned() else {
+            // Only the application delays the request now, so no limit applies.
+            let Some(source) = &mut upload.source else {
+                continue;
+            };
+            let next = poll_fn(|cx| source.as_mut().poll_next(cx));
+            match race(io.fill(), next).await {
+                Either::Left(filled) => return Ok(Some(filled?)),
+                Either::Right(piece) => upload.accept(piece)?,
+            }
+            moved = Instant::now();
+            continue;
+        };
+        let data = &front[upload.sent..];
+        let mut written = now(io.write_some(data)).await;
+        if written.is_none() {
+            if let Some(filled) = now(io.fill()).await {
+                *reading = true;
+                return Ok(Some(filled?));
+            }
+            let left = write_timeout.saturating_sub(moved.elapsed());
+            if left.is_zero() {
+                return Err(Error::Timeout("write"));
+            }
+            let hold = slice.min(left);
+            slice = (slice * 2).min(MAX_SLICE);
+            if *reading {
+                if let Ok(filled) = timeout(hold, io.fill()).await {
+                    return Ok(Some(filled?));
+                }
+            } else {
+                written = timeout(hold, io.write_some(data)).await.ok();
+            }
+        }
+        if let Some(written) = written {
+            upload.settle(written);
+            *reading = false;
+            moved = Instant::now();
+            slice = SLICE;
+            // Do not let a fast upload hold back an answer.
+            if !upload.is_over() {
+                if let Some(filled) = now(io.fill()).await {
+                    return Ok(Some(filled?));
+                }
+            }
+        }
+    }
+}

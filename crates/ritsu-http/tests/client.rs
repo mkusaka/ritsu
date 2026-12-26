@@ -4,8 +4,8 @@ use common::{within, Output, Script, Step};
 use ritsu::{io::Listener, sync::CancellationToken, Runtime};
 use ritsu_http::{
     proto::{Headers, Method, ParseError, Status},
-    serve, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error, Exchange,
-    Origin, Response, ServeConfig, TcpConnector,
+    serve, Body, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error,
+    Exchange, Origin, Response, ServeConfig, TcpConnector,
 };
 use std::{
     collections::VecDeque,
@@ -145,7 +145,7 @@ fn timeouts_and_cancellation_retire_the_connection() {
         assert!(matches!(c.read_to_end(9).await, Err(Error::Timeout(_))));
         assert!(!c.is_reusable());
 
-        let mut blocked = Script::text(OK).0;
+        let mut blocked = Script::new([Step::Stall]).0;
         blocked.write_size = 0;
         let mut c = ClientConnection::new(blocked, config);
         let result = c.send(&Method::Get, "/", &host(), b"").await;
@@ -279,6 +279,16 @@ fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
         fetch(&client, Method::Get, "http://a/2").await.unwrap();
     });
     assert_eq!(scripts.opened().len(), 2);
+    // A streamed body cannot be produced again, whatever the method.
+    let scripts = [closing(""), vec![Step::Data(OK.into())]];
+    let (client, scripts) = Scripts::client(scripts, ClientConfig::default());
+    within(async {
+        fetch(&client, Method::Get, "http://a/1").await.unwrap();
+        let body = Body::stream(None, ritsu::stream::iter([Ok(b"x".to_vec())]));
+        let sending = client.request(Method::Put, "http://a/2", Headers::new(), body);
+        assert!(matches!(sending.await, Err(Error::UnexpectedEof)));
+    });
+    assert_eq!(scripts.opened().len(), 1);
     // A new connection that closes is not repeated.
     let (client, scripts) = Scripts::client(
         [vec![], vec![Step::Data(OK.into())]],
@@ -381,7 +391,7 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
         };
         let hops = hops.into_iter().chain([vec![Step::Data(OK.into())]]);
         let (client, scripts) = Scripts::client(hops, config);
-        let response = within(client.request(method, start, headers.clone(), body.into()));
+        let response = within(client.request(method, start, headers.clone(), body));
         let response = response.unwrap();
         (
             response.head().status.code(),
@@ -421,6 +431,15 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
     let (_, _, opened) = run("http://a/x/", Method::Post, "data", 1, vec![close(303)]);
     assert!(opened[1].1.starts_with("GET /x/y ") && opened[1].1.ends_with("\r\n\r\n"));
     assert!(!opened[1].1.contains("Content-"));
+
+    let config = ClientConfig {
+        max_redirects: 1,
+        ..ClientConfig::default()
+    };
+    let (client, _) = Scripts::client([close(307), vec![Step::Data(OK.into())]], config);
+    let body = Body::stream(None, ritsu::stream::iter([Ok(b"x".to_vec())]));
+    let response = within(client.request(Method::Post, "http://a/", Headers::new(), body));
+    assert_eq!(response.unwrap().head().status.code(), 307);
 
     // Returned instead of followed.
     for (start, method, body, hop) in [

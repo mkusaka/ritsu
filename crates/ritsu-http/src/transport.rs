@@ -126,6 +126,12 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         Ok(())
     }
 
+    /// Write a prefix without the rules for a broken stream. The caller
+    /// keeps track of progress.
+    pub async fn write_some(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.stream.write(data).await
+    }
+
     /// Decode from buffered input only. None means more input is needed.
     /// Zero bytes in a nonempty destination means the end of the body.
     pub fn take_body(
@@ -168,6 +174,18 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
 pub(crate) enum Either<A, B> {
     Left(A),
     Right(B),
+}
+
+/// Poll a future once and drop it.
+pub(crate) async fn now<F: Future>(future: F) -> Option<F::Output> {
+    let mut future = pin!(future);
+    poll_fn(|cx| {
+        Poll::Ready(match future.as_mut().poll(cx) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        })
+    })
+    .await
 }
 
 /// Wait for either future, preferring the first. The other one is dropped.

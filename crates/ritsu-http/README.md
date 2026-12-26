@@ -109,13 +109,23 @@ of an https origin itself.
 - Redirects are returned unless `max_redirects` allows following them. Only an
   allowlist of harmless fields reaches a different origin. A redirect from
   https to http, or one that would send a body to another origin, is returned
+- A `Body` is held in memory or produced by a `ritsu::stream::Stream` while it
+  is sent. The response is received at the same time. If it ends first,
+  `finish_request` sends the rest and dropping the response abandons it
 - URLs with user information are rejected. Characters outside ASCII must be
   percent-encoded by the caller
 
+### Sending and receiving on one stream
+
+Reads and writes both borrow the whole stream. The client therefore tries each
+direction once and then waits in the one that moved last, switching after 2 to
+64 ms without progress. This needs a stream where a dropped read loses no input
+and a dropped write accepted no bytes, and where a read can finish while output
+is blocked. Ritsu sockets qualify. A stream that sends blocked output before
+reading, as some TLS implementations do, can still stall.
+
 ## Current limits
 
-- Request bodies are sent from memory, and completely before the response is
-  read. The stream cannot be split yet
 - No CONNECT on the server, and no proxies, compression or cookies
 - No flush and no half close, since the stream traits lack them. After an
   early response the server discards input for up to `drain_timeout`
