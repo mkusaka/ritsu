@@ -1,0 +1,397 @@
+//! Owned positional file operations with explicit backend selection.
+//! Backend selection happens before admission. A failed write is never replayed.
+use crate::oneshot;
+use async_lock::{Semaphore, SemaphoreGuardArc};
+use std::{
+    fs::File,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    thread,
+};
+
+use crate::uring_state::Gate;
+
+include!("files_policy.rs");
+macro_rules! items {
+    ($($i:item)*) => { $($i)* };
+}
+file_policy!(items);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Native,
+    Blocking,
+    Manual,
+}
+
+/// Rejection transfers both resources back without dispatch.
+#[derive(Debug)]
+pub struct Rejected {
+    pub error: io::Error,
+    pub file: File,
+    pub buffer: Vec<u8>,
+}
+
+/// The buffer is returned even for short operations, errors and cancellation.
+#[derive(Debug)]
+pub struct Completion {
+    pub result: io::Result<usize>,
+    pub buffer: Vec<u8>,
+}
+
+enum Pending {
+    Queued(Arc<Gate>, oneshot::Receiver<Completion>),
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    Native(crate::uring::Operation),
+}
+
+/// The outer error reports driver loss. Inspect the inner operation result too.
+#[must_use = "dropping a file operation requests cancellation"]
+pub struct Operation(Pending);
+impl Operation {
+    /// True only when this call won the race against dispatch.
+    pub fn cancel(&self) -> bool {
+        match &self.0 {
+            Pending::Queued(gate, _) => gate.cancel(),
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Pending::Native(op) => op.cancel(),
+        }
+    }
+}
+impl Drop for Operation {
+    fn drop(&mut self) {
+        // Native operations implement their own cancellation on drop.
+        match &self.0 {
+            Pending::Queued(gate, _) => {
+                gate.cancel();
+            }
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Pending::Native(_) => {}
+        }
+    }
+}
+impl Future for Operation {
+    type Output = io::Result<Completion>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match &mut self.0 {
+            Pending::Queued(_, rx) => Pin::new(rx)
+                .poll(cx)
+                .map_err(|_| io::ErrorKind::BrokenPipe.into()),
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Pending::Native(op) => Pin::new(op).poll(cx).map_ok(|c| Completion {
+                result: c.result,
+                buffer: c.buffer,
+            }),
+        }
+    }
+}
+
+struct Request {
+    file: File,
+    buffer: Vec<u8>,
+    offset: u64,
+    write: bool,
+    response: oneshot::Sender<Completion>,
+    gate: Arc<Gate>,
+    permit: SemaphoreGuardArc,
+}
+
+impl Request {
+    fn execute(self) {
+        let Self {
+            file,
+            mut buffer,
+            offset,
+            write,
+            response,
+            gate,
+            permit,
+        } = self;
+        let result = match dispatch(gate.start(), buffer.len(), write) {
+            Dispatch::Cancelled => Err(io::ErrorKind::Interrupted.into()),
+            Dispatch::Empty => Ok(0),
+            Dispatch::Read => positional(&file, &mut buffer, offset, false),
+            Dispatch::Write => positional(&file, &mut buffer, offset, true),
+        };
+        drop(file);
+        assert!(gate.finish());
+        drop(permit);
+        let _ = response.send(Completion { result, buffer });
+    }
+}
+
+#[cfg(unix)]
+fn positional(f: &File, b: &mut [u8], offset: u64, write: bool) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    if write {
+        f.write_at(b, offset)
+    } else {
+        f.read_at(b, offset)
+    }
+}
+#[cfg(windows)]
+fn positional(f: &File, b: &mut [u8], offset: u64, write: bool) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    if write {
+        f.seek_write(b, offset)
+    } else {
+        f.seek_read(b, offset)
+    }
+}
+#[cfg(not(any(unix, windows)))]
+fn positional(_: &File, _: &mut [u8], _: u64, _: bool) -> io::Result<usize> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[derive(Clone)]
+enum Route {
+    Queue(async_channel::Sender<Request>, Arc<Semaphore>),
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    Native(crate::uring::Handle),
+}
+
+/// Cloneable producer. Explicit shutdown closes admission for every producer.
+#[derive(Clone)]
+pub struct Handle(Route);
+impl Handle {
+    /// Request at most buffer.len() bytes. Inspect the returned byte count.
+    pub fn read_at(&self, file: File, buffer: Vec<u8>, offset: u64) -> Result<Operation, Rejected> {
+        self.submit(file, buffer, offset, false)
+    }
+    /// Issue one write. Use regular files opened without append mode.
+    pub fn write_at(
+        &self,
+        file: File,
+        buffer: Vec<u8>,
+        offset: u64,
+    ) -> Result<Operation, Rejected> {
+        self.submit(file, buffer, offset, true)
+    }
+    fn submit(
+        &self,
+        file: File,
+        buffer: Vec<u8>,
+        offset: u64,
+        write: bool,
+    ) -> Result<Operation, Rejected> {
+        let (tx, permits) = match &self.0 {
+            Route::Queue(tx, permits) => (tx, permits),
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Route::Native(driver) => {
+                return if write {
+                    driver.write_at(file, buffer, offset)
+                } else {
+                    driver.read_at(file, buffer, offset)
+                }
+                .map(|op| Operation(Pending::Native(op)))
+                .map_err(|r| Rejected {
+                    error: r.error,
+                    file: r.file,
+                    buffer: r.buffer,
+                });
+            }
+        };
+        if offset > i64::MAX as u64 || buffer.len() > i32::MAX as usize {
+            return Err(Rejected {
+                error: io::ErrorKind::InvalidInput.into(),
+                file,
+                buffer,
+            });
+        }
+        let Some(permit) = permits.try_acquire_arc() else {
+            let kind = if tx.is_closed() {
+                io::ErrorKind::BrokenPipe
+            } else {
+                io::ErrorKind::WouldBlock
+            };
+            return Err(Rejected {
+                error: kind.into(),
+                file,
+                buffer,
+            });
+        };
+        let gate = Arc::new(Gate::new());
+        let (response, rx) = oneshot::channel();
+        tx.try_send(Request {
+            file,
+            buffer,
+            offset,
+            write,
+            response,
+            gate: gate.clone(),
+            permit,
+        })
+        .map_err(|e| {
+            let kind = if e.is_closed() {
+                io::ErrorKind::BrokenPipe
+            } else {
+                io::ErrorKind::WouldBlock
+            };
+            let Request { file, buffer, .. } = e.into_inner();
+            Rejected {
+                error: kind.into(),
+                file,
+                buffer,
+            }
+        })?;
+        Ok(Operation(Pending::Queued(gate, rx)))
+    }
+}
+
+enum Owner {
+    Manual(async_channel::Receiver<Request>),
+    Blocking(Vec<thread::JoinHandle<()>>),
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    Native(Option<crate::uring::Driver>),
+}
+
+/// Bounded service for regular files. Always call shutdown to wait for cleanup.
+pub struct Driver {
+    handle: Handle,
+    owner: Owner,
+}
+
+impl Driver {
+    /// Capacity bounds queued plus running operations, from 1 to 256.
+    pub fn new(policy: Policy, capacity: usize) -> io::Result<Self> {
+        if !(1..=256).contains(&capacity) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if matches!(policy, Policy::Auto | Policy::Native) {
+            match Self::native(capacity) {
+                Ok(driver) => return Ok(driver),
+                Err(e) => {
+                    let unavailable = matches!(
+                        e.kind(),
+                        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+                    ) || (cfg!(target_os = "linux")
+                        && e.raw_os_error() == Some(38));
+                    if !fallback(policy, unavailable) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let (tx, rx) = async_channel::bounded::<Request>(capacity);
+        let handle = Handle(Route::Queue(tx, Arc::new(Semaphore::new(capacity))));
+        let owner = if policy == Policy::Manual {
+            Owner::Manual(rx)
+        } else {
+            let mut workers = Vec::new();
+            for id in 0..capacity.min(4) {
+                let inbox = rx.clone();
+                workers.push(
+                    thread::Builder::new()
+                        .name(format!("ritsu-file-{id}"))
+                        .spawn(move || {
+                            while let Ok(request) = inbox.recv_blocking() {
+                                request.execute();
+                            }
+                        })?,
+                );
+            }
+            Owner::Blocking(workers)
+        };
+        Ok(Self { handle, owner })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    fn native(capacity: usize) -> io::Result<Self> {
+        let ring = crate::uring::Driver::new(capacity)?;
+        Ok(Self {
+            handle: Handle(Route::Native(ring.handle())),
+            owner: Owner::Native(Some(ring)),
+        })
+    }
+    #[cfg(not(all(target_os = "linux", feature = "uring")))]
+    fn native(_: usize) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn backend(&self) -> Backend {
+        match self.owner {
+            Owner::Manual(_) => Backend::Manual,
+            Owner::Blocking(_) => Backend::Blocking,
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Owner::Native(_) => Backend::Native,
+        }
+    }
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    /// Perform one real synchronous request on the manual owner.
+    pub fn step(&mut self) -> io::Result<bool> {
+        let Owner::Manual(rx) = &self.owner else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        if let Ok(job) = rx.try_recv() {
+            job.execute();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn close(&self) {
+        match &self.handle.0 {
+            Route::Queue(tx, _) => {
+                tx.close();
+            }
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Route::Native(_) => {}
+        }
+    }
+
+    /// Drain accepted work and join workers. Call outside the driver.
+    pub fn shutdown(mut self) -> io::Result<()> {
+        self.close();
+        match &mut self.owner {
+            Owner::Manual(rx) => {
+                while let Ok(job) = rx.try_recv() {
+                    job.execute();
+                }
+                Ok(())
+            }
+            Owner::Blocking(workers) => {
+                if workers
+                    .iter()
+                    .any(|h| h.thread().id() == thread::current().id())
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let mut failed = false;
+                for worker in workers.drain(..) {
+                    failed |= worker.join().is_err();
+                }
+                if failed {
+                    Err(io::Error::other("file worker panicked"))
+                } else {
+                    Ok(())
+                }
+            }
+            #[cfg(all(target_os = "linux", feature = "uring"))]
+            Owner::Native(ring) => ring.take().unwrap().shutdown(),
+        }
+    }
+}
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.close();
+        // A surviving sender must never strand a manual response.
+        if let Owner::Manual(rx) = &self.owner {
+            while let Ok(job) = rx.try_recv() {
+                drop(job);
+            }
+        }
+    }
+}
+impl std::ops::Deref for Driver {
+    type Target = Handle;
+    fn deref(&self) -> &Handle {
+        &self.handle
+    }
+}

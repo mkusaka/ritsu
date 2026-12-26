@@ -7,15 +7,14 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{atomic, mpsc, Arc},
+    sync::{mpsc, Arc},
     task::{Context, Poll},
     thread,
 };
 use tokio_uring::buf::BoundedBuf;
 
-#[path = "uring_state.rs"]
-mod state;
-use state::Gate;
+use crate::files::{dispatch, Dispatch};
+use crate::uring_state::Gate;
 
 /// A completed request returns its original vector, including on syscall error.
 /// Only the first `result?` bytes of a read were read from the file.
@@ -89,25 +88,29 @@ impl Request {
             response,
             permit,
         } = self;
-        let (result, buffer) = if !gate.start() {
-            drop(file);
-            (Err(io::ErrorKind::Interrupted.into()), buffer)
-        } else if buffer.is_empty() {
-            drop(file);
-            (Ok(0), buffer)
-        } else {
-            let file = tokio_uring::fs::File::from_std(file);
-            let (result, buffer) = match kind {
-                Kind::Read => {
+        let decision = dispatch(gate.start(), buffer.len(), matches!(kind, Kind::Write));
+        let (result, buffer) = match decision {
+            Dispatch::Cancelled => {
+                drop(file);
+                (Err(io::ErrorKind::Interrupted.into()), buffer)
+            }
+            Dispatch::Empty => {
+                drop(file);
+                (Ok(0), buffer)
+            }
+            Dispatch::Read | Dispatch::Write => {
+                let file = tokio_uring::fs::File::from_std(file);
+                let (result, buffer) = if matches!(decision, Dispatch::Read) {
                     // Vec's io_uring capacity can exceed its initialized length.
                     let len = buffer.len();
                     let (result, slice) = file.read_at(buffer.slice(..len), offset).await;
                     (result, slice.into_inner())
-                }
-                Kind::Write => file.write_at(buffer, offset).submit().await,
-            };
-            let closed = file.close().await;
-            (result.and_then(|n| closed.map(|()| n)), buffer)
+                } else {
+                    file.write_at(buffer, offset).submit().await
+                };
+                let closed = file.close().await;
+                (result.and_then(|n| closed.map(|()| n)), buffer)
+            }
         };
         assert!(gate.finish());
         drop(permit);

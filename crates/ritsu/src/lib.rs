@@ -13,10 +13,13 @@ pub mod io;
 pub mod sim;
 pub mod sync;
 
+pub mod files;
 #[cfg(all(target_os = "linux", feature = "uring"))]
 pub mod uring;
 
 #[cfg(feature = "compact")]
 pub mod compact;
+mod uring_state;
+use std::sync::atomic;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;

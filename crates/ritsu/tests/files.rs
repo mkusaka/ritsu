@@ -1,0 +1,150 @@
+use ritsu::{
+    files::{Backend, Driver, Policy},
+    LocalExecutor,
+};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+fn scratch() -> io::Result<(Temp, File)> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = std::env::temp_dir().join(format!(
+        "ritsu-files-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&name)?;
+    Ok((Temp(name), file))
+}
+fn conformance(mut driver: Driver) -> io::Result<()> {
+    let (temp, file) = scratch()?;
+    let ex = LocalExecutor::new();
+    let write = driver
+        .write_at(file.try_clone()?, b"abc".to_vec(), 1)
+        .unwrap();
+    if driver.backend() == Backend::Manual {
+        assert!(driver.step()?);
+    }
+    let completed = ex.run_until(write)?;
+    assert_eq!(completed.result?, 3);
+    assert_eq!(completed.buffer, b"abc");
+    let read = driver.read_at(file.try_clone()?, vec![0; 8], 2).unwrap();
+    let eof = driver.read_at(file.try_clone()?, vec![1], 4).unwrap();
+    let failed = driver.write_at(File::open(&temp.0)?, vec![23], 0).unwrap();
+    let handle = driver.handle();
+    driver.shutdown()?;
+    let done = ex.run_until(read)?;
+    assert_eq!(done.result?, 2);
+    assert_eq!(&done.buffer[..2], b"bc");
+    assert_eq!(ex.run_until(eof)?.result?, 0);
+    let done = ex.run_until(failed)?;
+    assert!(done.result.is_err());
+    assert_eq!(done.buffer, [23]);
+    let err = handle.read_at(file, vec![1], 0).err().unwrap();
+    assert_eq!(err.error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(err.buffer, [1]);
+    Ok(())
+}
+#[test]
+fn deterministic_conformance() -> io::Result<()> {
+    conformance(Driver::new(Policy::Manual, 3)?)
+}
+#[test]
+fn blocking_conformance() -> io::Result<()> {
+    conformance(Driver::new(Policy::Blocking, 3)?)
+}
+#[test]
+fn automatic_setup() -> io::Result<()> {
+    let driver = Driver::new(Policy::Auto, 3)?;
+    #[cfg(not(all(target_os = "linux", feature = "uring")))]
+    assert_eq!(driver.backend(), Backend::Blocking);
+    if std::env::var_os("RITSU_REQUIRE_URING").is_some()
+        && cfg!(all(target_os = "linux", feature = "uring"))
+    {
+        assert_eq!(driver.backend(), Backend::Native);
+    }
+    conformance(driver)
+}
+#[cfg(all(target_os = "linux", feature = "uring"))]
+#[test]
+fn strict_native_conformance() -> io::Result<()> {
+    match Driver::new(Policy::Native, 3) {
+        Ok(driver) => {
+            assert_eq!(driver.backend(), Backend::Native);
+            conformance(driver)
+        }
+        Err(e)
+            if matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+#[test]
+fn cancelled_write_retains_capacity_without_side_effects() -> io::Result<()> {
+    let (_temp, file) = scratch()?;
+    let ex = LocalExecutor::new();
+    let mut driver = Driver::new(Policy::Manual, 1)?;
+    let op = driver.write_at(file.try_clone()?, vec![98], 0).unwrap();
+    assert!(op.cancel());
+    assert!(!op.cancel());
+    let rejected = driver
+        .write_at(file.try_clone()?, vec![99], 0)
+        .err()
+        .unwrap();
+    assert_eq!(rejected.error.kind(), io::ErrorKind::WouldBlock);
+    assert!(driver.step()?);
+    let result = ex.run_until(op)?;
+    assert_eq!(
+        result.result.unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(result.buffer, [98]);
+    let retry = driver.write_at(rejected.file, rejected.buffer, 0).unwrap();
+    drop(retry);
+    assert!(driver.step()?);
+    assert!(!driver.step()?);
+    assert_eq!(file.metadata()?.len(), 0);
+    Ok(())
+}
+#[test]
+fn manual_driver_loss_closes_pending_requests() -> io::Result<()> {
+    let (_temp, file) = scratch()?;
+    let driver = Driver::new(Policy::Manual, 1)?;
+    let handle = driver.handle();
+    let rejected = driver.read_at(file, vec![7], u64::MAX).err().unwrap();
+    assert_eq!(rejected.error.kind(), io::ErrorKind::InvalidInput);
+    let op = handle.read_at(rejected.file, rejected.buffer, 0).unwrap();
+    drop(driver);
+    assert_eq!(
+        LocalExecutor::new().run_until(op).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    drop(handle);
+    Ok(())
+}
+
+#[test]
+fn invalid_capacity_cannot_silently_fall_back() {
+    for capacity in [0, 257] {
+        assert_eq!(
+            Driver::new(Policy::Auto, capacity).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}

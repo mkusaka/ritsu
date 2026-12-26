@@ -17,7 +17,7 @@ case "${1:-all}" in
     ;;
   uring)
     cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
-    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring
+    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring --test files
     ;;
   models)
     bash scripts/memory.sh

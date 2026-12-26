@@ -139,3 +139,12 @@ The optional async-task backend extends the TCB. Keep the reference default.
 memory Loom suite (10 tests including controls) and native tests. The
 [mailbox](mailbox.md) passes four integration tests. Only the seven-ticket
 word has a lock-free progress argument. Payload ownership remains locked.
+
+## 2026-12-26 — M3 file ownership and M4 worker cleanup
+
+[Owned file operations](files.md) now share the dispatch decision across
+manual, blocking and native drivers. Verus checked eight items. Local Linux
+denied ring setup, so only CI can establish native execution here.
+[Worker cleanup](worker-cleanup.md) composes transfer, discharge and result
+observation (23 verified items including imports). Sixteen worker and
+runtime tests passed. Lock ordering and destructor refinement remain trusted.
