@@ -48,5 +48,28 @@ class Summary(unittest.TestCase):
                 report(broken, 7200)
 
 
+class RecoveryReport(unittest.TestCase):
+    def test_mixed_paths(self):
+        parse = runpy.run_path(str(pathlib.Path(__file__).with_name("fault-report.py")))["report"]
+        log = """fault_progress waves=256 worst_ms=241 resources=(9, 3)
+wave_ms p50=205 p95=211 p99=215 overflow=0
+fault_max_ms lost=240 lost_denied=230 delayed=106 delayed_denied=110 delayed_requests=600
+double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) after=(6, 2)
+"""
+        self.assertIn("300 six-lane waves", parse(log, 60))
+        for bad in (
+            log + log,
+            log.replace("62000", "59000"),
+            log.replace("600", "599"),
+            log.replace("1200", "1199"),
+            log.replace("p95=211", "p95=220"),
+            log.replace("overflow=0", "overflow=2"),
+            log.replace("lost=240", "lost=242"),
+            log.replace("after=(6, 2)", "after=(6, 3)"),
+        ):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                parse(bad, 60)
+
+
 if __name__ == "__main__":
     unittest.main()

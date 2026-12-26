@@ -1156,3 +1156,34 @@ Loom cases and the real worker race under strict Miri passed.
 - D verified 57 weak-memory checks through file reply publication and
   a unique owner witness. The lost-reply control fails at the terminal
   frontier. OS ownership and actual failed-CAS observations remain open.
+
+## 2026-12-27 — Reuse and disconnected ownership
+
+- A links detached listener tickets to the shared batch traversal.
+  The proof requires total callback and secondary disposal contracts.
+- B checks that a stale empty observation alone cannot establish a
+  current empty word. The combined queue verifier includes each prior
+  positive client and keeps isolated mutation checks.
+- C connects withdrawal to immediate seat reuse. The new test checks
+  both embedded and distinct signals, including stale wake after shutdown.
+- D links 70 weak checks through disconnection, generation matching
+  and permission return. An unarmed drain fails the retirement contract.
+  The SC proof uses the same history and still checks raw deallocation.
+- The integrated stable run passed 402 tests and both Loom suites
+  passed 45 and 146 tests. Native execution remains a separate CI gate.
+
+## 2026-12-27 — Observer generations and recovery timing
+
+The eight regular checks on 09092773 passed. The local weak suite
+on 84cce13b completed in 12m14s including the narrowed checkout control.
+
+- A now checks overlapping registration generations. Negative controls
+  cover leaked receipts and lost secondary failure disposal.
+- B checks when a full observation can still justify rejecting a push.
+  Concurrent interference is distinct from an exclusive current word.
+- C shares the locked resolution and withdrawal bodies with the
+  worker proof and the Loom projection.
+- D separates delayed data from lost data in the six-lane Linux fixture.
+  The local sandbox cannot establish strict native behavior. The
+  workflow validates the report and checks dedicated and fallback
+  ownership independently.

@@ -222,8 +222,15 @@ freedom or bound on recovery time follows from this run.
 ### Repeated fault timing
 
 The [fault workflow](../.github/workflows/recovery-soak.yml) times
-four concurrent writes per wave. Each lane hides the data completion
-and the first drain. Two lanes also deny reaper creation. Latencies
+six concurrent writes per wave. Four lanes hide the data completion
+and the first drain. Two hold a real CQE until the first periodic scan
+after disconnection. This delays dispatch, not the kernel operation.
+Half of each class denies reaper creation. The other half must run on
+a dedicated reaper. Each lane checks the final classification, the
+returned pool address and the file image after an intervening write.
+The [report](../scripts/fault-report.py) checks sample counts, elapsed
+time, resource endpoints and class maxima. Earlier four-lane runs
+measured only missing completions. Latencies
 include file setup, timeout, recovery and worker join. The test uses
 nearest ranks with integer millisecond bins. Values of at least ten
 seconds occupy the last bin and increment the reported overflow count.

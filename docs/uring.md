@@ -596,3 +596,13 @@ failure branch. Rust expects a successful terminal CAS. The separate
 no_terminal_miss lemma rules out a conflicting byte under the actual
 strong-CAS observation relation and exclusive terminal authority.
 This gap still matters for an unconditional refinement claim.
+
+[Disconnected flight](../crates/verus-memory/irc11/file_quarantine.rs)
+uses the production tag generator and the [same CQ history](../crates/ritsu/proofs/support/completions.rs)
+as the raw allocation proof. A successful loss CAS advances a started
+request to phase four. It grants no right to read the payload. The
+reaper must still observe the exact generation and slot or a successful
+armed drain covering the frozen prefix. A scan with no such observation
+returns the original typed pointer and its unique permission for the
+next scan. The proof does not derive the arm from Linux, model DMA or
+guarantee that any terminal event will arrive.

@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_seal.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_reopen.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -402,7 +402,7 @@ fi
 echo "iRC11 rejected missing a seal after a failed CAS."
 
 model=crates/verus-memory/irc11/file_cas.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/file_reply.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/file_quarantine.rs
 if "$IRC11_VERUS" --cfg unchanged_gate_control --verify-root --verify-function attempt "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Fq 'assert(frontier(*p,base,last+1,next))' "$log"; then
@@ -417,3 +417,17 @@ if "$IRC11_VERUS" --cfg lose_reply_control --verify-root --verify-function settl
     exit 1
 fi
 echo "iRC11 rejected reporting a lost reply as a completion."
+if "$IRC11_VERUS" --cfg revive_control --verify-root --verify-function post_again crates/verus-memory/irc11/worker_reopen.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.0.is_none(),out.1.is_ok()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected reviving an old signal during seat reuse."
+if "$IRC11_VERUS" --cfg spurious_drain_control --verify-root --verify-function scan_loan crates/verus-memory/irc11/file_quarantine.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.is_ok() <==> terminal(events@,id,pending,armed)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected authorizing retirement from an unarmed drain."

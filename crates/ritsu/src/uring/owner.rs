@@ -321,6 +321,15 @@ fn reap_visible(
     armed: bool,
     #[cfg(test)] monitor: &Recovery,
 ) -> usize {
+    // Tests can hold a real data CQE across the disconnect boundary.
+    // Dispatch before a marker so this slot counts as a data completion.
+    #[cfg(test)]
+    {
+        let held = monitor.0.delayed_data.lock().unwrap().take();
+        if let Some((token, rc)) = held {
+            complete(&mut batch[..consumed], token, rc).unwrap();
+        }
+    }
     let mut confirmed = false;
     for cqe in ring.completion() {
         if witnessed(armed, cqe.user_data(), cqe.result()) {
@@ -980,7 +989,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn native_stalled_completion_enters_recovery() -> io::Result<()> {
-        stalled_write(0, false, false)
+        stalled_write(0, false, Fault::Missing)
     }
 
     #[cfg(not(miri))]
@@ -996,7 +1005,7 @@ mod tests {
                         let mut samples = Vec::new();
                         for _ in 0..8 {
                             let start = std::time::Instant::now();
-                            stalled_write(lane, denied, false)?;
+                            stalled_write(lane, denied, Fault::Missing)?;
                             samples.push(start.elapsed().as_micros());
                         }
                         Ok::<_, io::Error>(samples)
@@ -1019,7 +1028,8 @@ mod tests {
     }
 
     // The long test runs alone so process-wide descriptor and thread
-    // counts are meaningful. Ordinary strict CI runs one four-lane wave.
+    // counts are meaningful. Each wave pairs both ownership modes
+    // with four missing-CQE and two delayed-CQE scenarios.
     #[cfg(not(miri))]
     #[test]
     fn native_double_loss_endurance() -> io::Result<()> {
@@ -1045,15 +1055,31 @@ mod tests {
         let mut bins = vec![0u64; 10_001];
         let mut waves = 0u64;
         let mut worst = Duration::ZERO;
+        let mut class_worst = [Duration::ZERO; 4];
         loop {
             let round = Instant::now();
             thread::scope(|scope| -> io::Result<()> {
                 let mut workers = Vec::new();
-                for lane in 5..=8 {
-                    workers.push(scope.spawn(move || stalled_write(lane, lane % 2 == 0, true)));
+                for lane in 5..=10 {
+                    workers.push(scope.spawn(move || {
+                        let denied = lane % 2 == 0;
+                        let delayed = lane >= 9;
+                        let fault = if delayed {
+                            Fault::Delayed
+                        } else {
+                            Fault::DoubleLoss
+                        };
+                        let started = Instant::now();
+                        stalled_write(lane, denied, fault)?;
+                        Ok::<_, io::Error>((
+                            2 * usize::from(delayed) + usize::from(denied),
+                            started.elapsed(),
+                        ))
+                    }));
                 }
                 for worker in workers {
-                    worker.join().unwrap()?;
+                    let (class, time) = worker.join().unwrap()?;
+                    class_worst[class] = class_worst[class].max(time);
                 }
                 Ok(())
             })?;
@@ -1063,7 +1089,7 @@ mod tests {
             waves += 1;
             if waves.is_multiple_of(256) {
                 eprintln!(
-                    "double_loss waves={waves} worst_ms={} resources={:?}",
+                    "fault_progress waves={waves} worst_ms={} resources={:?}",
                     worst.as_millis(),
                     resources()?
                 );
@@ -1095,6 +1121,9 @@ mod tests {
                         quantile(99),
                         bins[10_000]
                     );
+                    let [lost, fallback, delayed, delayed_fallback] =
+                        class_worst.map(|t| t.as_millis());
+                    eprintln!("fault_max_ms lost={lost} lost_denied={fallback} delayed={delayed} delayed_denied={delayed_fallback} delayed_requests={}",waves*2);
                     eprintln!("double_loss waves={waves} requests={} worst_ms={} elapsed_ms={} before={expected:?} after={observed:?}",waves*4,worst.as_millis(),start.elapsed().as_millis());
                     break;
                 }
@@ -1109,7 +1138,15 @@ mod tests {
     }
 
     #[cfg(not(miri))]
-    fn stalled_write(lane: usize, denied: bool, double_loss: bool) -> io::Result<()> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        Missing,
+        DoubleLoss,
+        Delayed,
+    }
+
+    #[cfg(not(miri))]
+    fn stalled_write(lane: usize, denied: bool, fault: Fault) -> io::Result<()> {
         use std::{os::unix::fs::FileExt, time::Duration};
         let mut ring = match IoUring::new(8) {
             Ok(ring) => ring,
@@ -1139,7 +1176,8 @@ mod tests {
         let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
         job.publish(&mut ring)?;
         assert_eq!(ring.submit_and_wait(1)?, 1);
-        assert_eq!(ring.completion().next().unwrap().result(), 4);
+        let cqe = ring.completion().next().unwrap();
+        assert_eq!((cqe.user_data(), cqe.result()), (0, 4));
         file.write_all_at(&[5; 4], 0)?;
         let watch = Watch::new(5_000_000);
         loop {
@@ -1151,10 +1189,13 @@ mod tests {
         }
         assert!(pool.try_acquire().is_none());
         let monitor = Recovery::default();
-        monitor
-            .0
-            .hide_first_drain
-            .store(double_loss, std::sync::atomic::Ordering::SeqCst);
+        monitor.0.hide_first_drain.store(
+            fault == Fault::DoubleLoss,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if fault == Fault::Delayed {
+            *monitor.0.delayed_data.lock().unwrap() = Some((cqe.user_data(), cqe.result()));
+        }
         if denied {
             let mut attempted = false;
             recover_with(ring, vec![Some(job)], true, monitor.clone(), |_| {
@@ -1176,7 +1217,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((final_state.consumed, final_state.unresolved), (1, 0));
-        assert!(final_state.deferred && final_state.drain_armed);
+        assert!(final_state.deferred);
+        assert!(fault == Fault::Delayed || final_state.drain_armed);
         let details = monitor.details().unwrap();
         assert_eq!(details.status, final_state);
         assert_eq!((details.initially_live, details.quarantined), (1, 1));
@@ -1186,9 +1228,9 @@ mod tests {
                 Some(RecoveryOwner::SpawnFailed(io::ErrorKind::WouldBlock))
             );
         } else {
-            assert!(details.owner.is_some());
+            assert_eq!(details.owner, Some(RecoveryOwner::Reaper));
         }
-        if double_loss {
+        if fault == Fault::DoubleLoss {
             assert!(details.backup_queued && details.scans >= 6);
         }
         assert!(!monitor
@@ -1199,8 +1241,8 @@ mod tests {
             final_state.retirement(),
             Some(Retirement {
                 unsubmitted: 0,
-                completed_by_cqe: 0,
-                retired_by_drain: 1
+                completed_by_cqe: usize::from(fault == Fault::Delayed),
+                retired_by_drain: usize::from(fault != Fault::Delayed)
             })
         );
         let returned = pool.try_acquire().unwrap();
