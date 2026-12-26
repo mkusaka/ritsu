@@ -27,8 +27,8 @@ fn issue<T>(a:&PAtomicWeakU8,mut bits:u8,Ghost(word):Ghost<[u8;8]>,Tracked(b):Tr
 {
     let (id,left)=packed::candidate(bits).unwrap();
     let tracked rel=ReleaseViewSeen::new();
-    let (cas,Tracked(acq),Ghost(op))=a.compare_exchange(bits,left,RESERVE,READ,
-        Tracked(&mut *vs),Tracked(rel),Tracked(&mut *p));
+    let (cas,Tracked(acq),Ghost(op))=queue_atomic!(reserve a,bits,left,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)));
     if refresh_word!(bits,cas).is_none() {return Err(bits);}
     let ghost c=Rmw{before:*old(p),after:*p,start:old(vs)@,end:vs@,release:rel@,
         acquire:acq@,previous:bits,next:left,op,order:RESERVE};

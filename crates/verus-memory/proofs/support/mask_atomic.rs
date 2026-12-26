@@ -2,7 +2,7 @@
 macro_rules! mask_orders {
     ($swap:ident,$load:ident,$claim:ident,$retire:ident) => {
         verus! {
-            const READ:Ordering=Ordering::$load;
+            const MASK_READ:Ordering=Ordering::$load;
             const RESERVE:Ordering=Ordering::$claim;
             const RECLAIM:Ordering=Ordering::$retire;
         }
@@ -21,8 +21,8 @@ fn set_bits(a:&PAtomicWeakU8,bits:u8,Tracked(p):Tracked<&mut AtomicPointsTo<u8>>
         out.1@.start==old(vs)@,out.1@.end==final(vs)@,out.1@.op.load_timestamp==last,
 {
     let tracked rel=ReleaseViewSeen::new();
-    let (previous,Tracked(acq),Ghost(op))=a.fetch_or(bits,RECLAIM,Tracked(&mut *vs),
-        Tracked(rel),Tracked(&mut *p));
+    let (previous,Tracked(acq),Ghost(op))=queue_atomic!(release a,bits,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)));
     let ghost r=Rmw{before:*old(p),after:*p,start:old(vs)@,end:vs@,release:rel@,
         acquire:acq@,previous,next:previous|bits,op,order:RECLAIM};
     proof {extend(r,base,last,current);}

@@ -22,6 +22,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo +stable test --release --locked -p ritsu --lib --features uring --no-run
+          # Check both sides of the SQ-depth guard before the timed waves.
+          for case in native_loss_with_unentered_tail_never_replays_writes native_drain_reclaims_a_missing_completion_without_replay; do
+            timeout 60s cargo +stable test --release --locked -p ritsu --lib --features uring \
+              "uring::owner::tests::$case" -- --exact |& tee -a preflight.log
+            grep -Fq "test uring::owner::tests::$case ... ok" preflight.log
+          done
           export RITSU_FD_SECONDS="$RITSU_FAULT_SECONDS"
           export RITSU_PAIRED_PRESSURE=1
           timeout 2000s cargo +stable test --release --locked -p ritsu --lib --features uring \
@@ -36,6 +42,7 @@ jobs:
         with:
           name: double-loss-${{ github.sha }}
           path: |
+            preflight.log
             recovery.log
             pressure.log
           retention-days: 14

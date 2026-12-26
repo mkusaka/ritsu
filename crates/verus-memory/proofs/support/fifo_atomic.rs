@@ -2,9 +2,9 @@
 macro_rules! fifo_orders {
     ($load:ident,$win:ident,$loss:ident) => {
         verus! {
-            const OBSERVE:Ordering=Ordering::$load;
-            const WIN:Ordering=Ordering::$win;
-            const LOSS:Ordering=Ordering::$loss;
+            const SNAPSHOT:Ordering=Ordering::$load;
+            const COMMIT:Ordering=Ordering::$win;
+            const REFRESH:Ordering=Ordering::$loss;
         }
     }
 }
@@ -24,11 +24,11 @@ fn attempt(a:&PAtomicWeakU64,current:u64,next:u64,Tracked(p):Tracked<&mut Atomic
     },
 {
     let tracked rel=ReleaseViewSeen::new();
-    let (cas,Tracked(acq),Ghost(op))=a.compare_exchange(current,next,WIN,LOSS,
-        Tracked(&mut *vs),Tracked(rel),Tracked(&mut *p));
+    let (cas,Tracked(acq),Ghost(op))=queue_atomic!(commit a,current,next,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)));
     if let Err(lost)=cas {return Err(lost);}
     let ghost c=Rmw{before:*old(p),after:*p,start:old(vs)@,end:vs@,release:rel@,
-        acquire:acq@,previous:current,next,op,order:WIN};
+        acquire:acq@,previous:current,next,op,order:COMMIT};
     proof {extend(c,base,last,actual);}
     Ok(Ghost(c))
 }

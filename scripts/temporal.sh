@@ -47,6 +47,18 @@ tar -xzf "$archive" --strip-components=1 -C "$tmp/upstream"
 
 registration="$root/temporal/registration.rs"
 tla_args=(--extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" --import "verus_temporal_logic=$tmp/tla.vir")
+# Keep closed receive cancellation distinct from payload consumption.
+sed '/closed_fifo.rs/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
+    "$root/temporal/permit.rs" >"$tmp/permit.rs"
+sed 's/t.items.last is Read || t.items.last is Batch/t.items.last is Cancel || t.items.last is Batch/' \
+    "$root/temporal/closed_fifo.rs" >"$tmp/closed_fifo.rs"
+if "$verus" "${tla_args[@]}" "$tmp/permit.rs" --verify-only-module projection --verify-function close_descent >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'close_work(s)>0 && close_service()(s,t)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected counting cancellation as consumption of a buffered message.'
 "$verus" "${tla_args[@]}" "$registration"
 sed -e "s|include!(\"\.\./|include!(\"$PWD/$root/|g" -e 's/Handshake{owed:false,registered:false,in_flight:s.registered,..s}$/s/' "$registration" >"$tmp/bad_registration.rs"
 if "$verus" "${tla_args[@]}" "$tmp/bad_registration.rs" >"$tmp/log" 2>&1 ||

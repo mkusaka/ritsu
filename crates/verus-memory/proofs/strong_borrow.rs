@@ -58,7 +58,7 @@ fn clone_share<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     proof {h.agree(&s.credit);}
     let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
     let permission=Tracked(&mut s.count);
-    let attempt=retain_attempt!(seen,next,header.owners.compare_exchange(permission,seen,next));
+    let attempt=owner_cas!(retain header.owners,seen,[permission]);
     match attempt {
         None=>Ok(None),
         Some(Err(actual))=>Err(actual),
@@ -84,14 +84,16 @@ fn release_share<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Poo
 {
     let tracked mut s=s;
     proof {h.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
-    let previous=header.owners.fetch_sub(Tracked(&mut s.count),1);
-    proof {s.credit.combine(h);}
-    if !owns_allocation(previous) {return Err(Tracked(s));}
-    assert(s.credit.frac()==1 as real);
-    let tracked (body,_)=s.credit.take_resource();
-    let tracked raw=Physical{body,count:s.count,free:s.free};
-    Ok(finalize_raw(p,Tracked(raw),finish))
+    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(h.borrow()))],
+        [verus_exec_expr!(Tracked(&mut s.count))],previous=>verus_exec_expr!({
+            proof {s.credit.combine(h);}
+            previous
+        }),verus_exec_expr!({
+            assert(s.credit.frac()==1 as real);
+            let tracked (body,_)=s.credit.take_resource();
+            let tracked raw=Physical{body,count:s.count,free:s.free};
+            Ok(finalize_raw(p,Tracked(raw),finish))
+        }),verus_exec_expr!(Err(Tracked(s))))
 }
 
 fn use_ref<T>(r:&T)->(out:&T)

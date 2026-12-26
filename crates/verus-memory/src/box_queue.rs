@@ -101,7 +101,7 @@ impl IndexQueue {
         released(index)
     }
     fn snapshot(&self) -> u8 {
-        self.0.load(SNAPSHOT).to_le_bytes()[7]
+        queue_atomic!(observe self.0).to_le_bytes()[7]
     }
     /// Number of queued tickets at the time of the call.
     pub fn len(&self) -> usize {
@@ -117,7 +117,7 @@ impl IndexQueue {
     }
     /// Snapshot only. A concurrent claim or close may revoke this opportunity.
     pub fn has_movable(&self) -> bool {
-        victim(self.0.load(SNAPSHOT).to_le_bytes()).is_some()
+        victim(queue_atomic!(observe self.0).to_le_bytes()).is_some()
     }
     // No pointers or payload reads before a successful claim. ABA of
     // the complete word merely selects the current occupant at that CAS.
@@ -128,14 +128,14 @@ impl IndexQueue {
         })
     }
     fn apply_word<R>(&self, step: impl Fn(u64) -> (u64, R)) -> R {
-        let mut current = self.0.load(SNAPSHOT);
+        let mut current = queue_atomic!(observe self.0);
         loop {
             let (next, result) = step(current);
             let attempt = index_attempt!(
                 current,
                 next,
                 result,
-                self.0.compare_exchange(current, next, COMMIT, REFRESH)
+                queue_atomic!(commit self.0, current, next)
             );
             if let Some(answer) = refresh_word!(current, attempt) {
                 return answer;
@@ -213,14 +213,16 @@ impl<C: Transfer> Transport<C> {
         }
     }
     pub(super) fn close(&self) -> bool {
-        close_transport!(self.fifo.close(), bit, self.free.fetch_or(bit, RECLAIM))
+        close_transport!(
+            self.fifo.close(),
+            bit,
+            queue_atomic!(release self.free, bit)
+        )
     }
     fn reserve(&self) -> Option<usize> {
-        let mut bits = self.free.load(MASK_READ);
+        let mut bits = queue_atomic!(available self.free);
         while let Some((index, remaining)) = IndexQueue::reserve_mask(bits) {
-            let attempt = self
-                .free
-                .compare_exchange(bits, remaining, RESERVE, MASK_READ);
+            let attempt = queue_atomic!(reserve self.free, bits, remaining);
             if refresh_word!(bits, attempt).is_some() {
                 return Some(index as usize);
             }
@@ -243,8 +245,7 @@ impl<C: Transfer> Transport<C> {
         let value = self.cells[index]
             .remove()
             .expect("ticket requires initialized value");
-        self.free
-            .fetch_or(IndexQueue::release_mask(index as u8), RECLAIM);
+        queue_atomic!(release self.free, IndexQueue::release_mask(index as u8));
         value
     }
 }

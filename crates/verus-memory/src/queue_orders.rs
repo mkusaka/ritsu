@@ -22,3 +22,24 @@ macro_rules! box_orderings {
         $emit!(AcqRel, Relaxed, Acquire, Release);
     };
 }
+
+// The queue and its executable weak-memory clients share all free-mask
+// and FIFO operations. Only the proof clients supply trailing resources.
+#[allow(unused_macros)]
+macro_rules! queue_atomic {
+    (observe $word:expr $(, $arg:expr)*) => {
+        $word.load(SNAPSHOT $(, $arg)*)
+    };
+    (commit $word:expr, $old:expr, $new:expr $(, $arg:expr)*) => {
+        $word.compare_exchange($old, $new, COMMIT, REFRESH $(, $arg)*)
+    };
+    (available $mask:expr $(, $arg:expr)*) => {
+        $mask.load(MASK_READ $(, $arg)*)
+    };
+    (reserve $mask:expr, $old:expr, $new:expr $(, $arg:expr)*) => {
+        $mask.compare_exchange($old, $new, RESERVE, MASK_READ $(, $arg)*)
+    };
+    (release $mask:expr, $bits:expr $(, $arg:expr)*) => {
+        $mask.fetch_or($bits, RECLAIM $(, $arg)*)
+    };
+}

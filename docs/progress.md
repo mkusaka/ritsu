@@ -1824,3 +1824,24 @@ cross-platform checks are separate gates.
   The drive projection passed 15 results and two controls. BoxQueue
   pointer exchange passed both Miri borrow models and the physical
   weak-memory client. Pointer-to-view correspondence remains trusted.
+
+### Admission wait and unstarted future recovery
+
+- Integrated the [waiting spawn projection](vacancy-proof.md). It passed
+  12 Verus results and three controls. Sequentially consistent fence
+  semantics remain a premise. Run the projection scripts for process and
+  vacancy in the proof gate so templates are always populated before use.
+- The inline runner shares its freshness test and guarded body take with
+  Verus and Loom. The inline proof passed 187 results. Removing the guard
+  failed verification. The rejected-future test passed strict-provenance
+  Miri with both borrow models. The exclusive runner, stable Arc, dynamic
+  type and pin projection still require review. The returned body proof
+  tracks a logical option, not the allocation address across polling.
+- The queue CAS and physical Strong interference clients are described
+  in [storage](storage.md). Stable passed 717 tests, Ohm 618, memory Loom
+  49 and runtime Loom 170. Coverage checks 180 bodies and 384 roots.
+  Vacancy is projected from source, so it is still listed as lacking a
+  direct include. The coverage report also lists its unexpanded template.
+- The recovery workflow now requires native marker and unentered-suffix
+  checks before the thirty-minute pressure run. No new soak result is
+  claimed here.

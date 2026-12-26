@@ -29,7 +29,6 @@ direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/runtime/atomic_pool.rs submit
 direct  crates/ritsu/src/runtime/idle.rs leave
 direct  crates/ritsu/src/runtime/join_set.rs drop
-direct  crates/ritsu/src/runtime/reply/inline.rs reclaim
 direct  crates/ritsu/src/runtime/vacancy.rs update
 direct  crates/ritsu/src/sim.rs advance
 direct  crates/ritsu/src/sim.rs drop
@@ -72,6 +71,7 @@ no-proof  crates/verus-memory/src/arena_claim.rs
 no-proof  crates/verus-memory/src/inline_queue.rs
 no-proof  crates/verus-memory/src/transport_api.rs transport_api!
 no-source  crates/ritsu/proofs/process.rs
+no-source  crates/ritsu/proofs/vacancy.rs
 no-source  crates/verus-async/proofs/completion.rs
 no-source  crates/verus-async/proofs/recycler.rs
 no-source  crates/verus-async/temporal/fifo.rs

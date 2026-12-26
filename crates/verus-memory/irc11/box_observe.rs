@@ -13,7 +13,8 @@ fn observe<T>(a:&PAtomicWeakU64,Tracked(s):Tracked<&Machine<T>>,Tracked(vs):Trac
         final(vs)@.contains(s.fifo.p.hist().get(out.1@).unwrap().1),
         out.1@==s.fifo.last ==> out.0==s.word,
 {
-    let (word,_,Ghost(ld))=a.load(OBSERVE,Tracked(&mut *vs),Tracked(&s.fifo.p));
+    let (word,_,Ghost(ld))=queue_atomic!(observe a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.fifo.p)));
     let bytes=packed::decode(word);
     proof {
         let t=ld.timestamp;

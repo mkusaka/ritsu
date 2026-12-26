@@ -2737,3 +2737,27 @@ destructive reads, publication, vacancy and recovery. Eight native
 BoxQueue tests passed under both strict Miri borrow modes, and nine
 Loom cases passed. Relating the PCell exchange to the weak pointer
 event and converting the raw pointer back to Box remain assumptions.
+
+### B214. Queue reservation, publication and recycle atomics
+
+[The queue adapter](../crates/verus-memory/src/queue_orders.rs) shares
+the FIFO and mask loads, both CAS operations and the release OR with
+the executable weak clients of both queue types. Weakening any winning
+order fails its corresponding control. The boxed and inline full roots
+passed 298 and 246 obligations. Eleven native tests passed in both
+strict Miri modes and 12 Loom cases passed. A real failed CAS observation
+still enters the separate failure relation. The adapter does not extend
+the executable weak wrapper's postcondition for the returned word.
+
+### B215. Physical SC clone interference
+
+[The SC client](../crates/verus-memory/proofs/strong_interference.rs)
+generates failed clone attempts from real increments and decrements on
+the same typed allocation. A fractional loan survives every attempt.
+Each failed CAS supplies its actual winning count, and the quiet attempt
+yields a new right. All remaining rights are consumed before physical
+finalization. The trace is finite and bounded below counter exhaustion.
+This closes the failed-result premise for this SC client only. The
+weak wrapper discrepancy remains. All 23 obligations and a lost-refresh
+mutation passed, as did the outstanding-borrow control and the bound,
+progress, weak and slab clients.

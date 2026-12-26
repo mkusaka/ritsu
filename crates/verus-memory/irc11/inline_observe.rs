@@ -12,7 +12,8 @@ fn observe<T>(q:&Inline<T>,Tracked(s):Tracked<&State<T>>,Tracked(vs):Tracked<&mu
         final(vs)@.contains(s.fifo.p.hist().get(out.1@).unwrap().1),
         out.1@==s.fifo.last ==> out.0==s.bytes,
 {
-    let (word,_,Ghost(ld))=q.fifo.load(OBSERVE,Tracked(&mut *vs),Tracked(&s.fifo.p));
+    let (word,_,Ghost(ld))=queue_atomic!(observe q.fifo,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.fifo.p)));
     let bytes=packed::decode(word);
     proof {
         let t=ld.timestamp;
@@ -38,7 +39,8 @@ fn observe_mask<T>(q:&Inline<T>,Tracked(s):Tracked<&State<T>>,Tracked(vs):Tracke
         out.0>=128 ==> s.bits>=128,final(vs)@.contains(old(vs)@),
         s.mask.base<=out.1@<=s.mask.last,s.mask.p.hist().get(out.1@).unwrap().0==out.0,
 {
-    let (bits,_,Ghost(ld))=q.mask.load(READ,Tracked(&mut *vs),Tracked(&s.mask.p));
+    let (bits,_,Ghost(ld))=queue_atomic!(available q.mask,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.mask.p)));
     proof {
         assert(s.mask.p.hist().contains_timestamp(ld.timestamp));
         assert(s.mask.p.hist().get(ld.timestamp)==Some((bits,ld.message_view)));

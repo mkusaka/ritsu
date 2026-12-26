@@ -2777,3 +2777,27 @@ waits have already started. A signal sent between waits is consumed
 on the next park under the separate assumption that the consumer
 eventually parks again. A fresh control rejects treating a repeated
 release swap as resumption of a sleeping consumer.
+
+### Closing channels with buffered messages
+
+**Proof scope.** The existing closure snapshot tracks every live call
+through a registry cutoff. It also has access to the tracked FIFO
+payload sequence, so Verus can check that closed reads remove exactly
+its head and final discard returns the entire residual sequence.
+Conditional progress can compose those facts if the pre-close callers
+receive polls or cancellation and a nonempty closed queue continues
+to see reads, a batch drain or final receiver drop. Keeping an idle
+receiver open forever can retain buffered messages.
+
+The temporal client now composes the two frozen caller sets, the
+ordered sequence of payload permissions, both detached observer maps
+and an in-flight callback. Calls admitted after the snapshot cannot
+extend the original sets. Their reads can consume the residual FIFO.
+The checked close operations preserve those permissions on cancellation,
+consume the head on a nonempty receive and return the complete residual
+sequence on batch drain or final discard. The progress proof assumes
+fair callback visits and returns, service for each old caller and a
+read or disposal input while buffered messages remain. Its terminal
+state excludes pending observer permissions, buffered values and
+private offers from the cutoff. A control rejects crediting a receive
+cancellation as a payload-consuming operation.

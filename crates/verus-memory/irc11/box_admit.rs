@@ -17,7 +17,8 @@ fn admit<T>(a:&PAtomicWeakU8,Tracked(s):Tracked<&mut Machine<T>>,Tracked(vs):Tra
             Err(actual)=>actual!=out.0 && *final(s)==*old(s),
         },
 {
-    let (bits,_,Ghost(ld))=a.load(READ,Tracked(&mut *vs),Tracked(&s.mask.p));
+    let (bits,_,Ghost(ld))=queue_atomic!(available a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&s.mask.p)));
     proof {
         assert(s.mask.p.hist().contains_timestamp(ld.timestamp));
         assert(s.mask.p.hist().get(ld.timestamp)==Some((bits,ld.message_view)));

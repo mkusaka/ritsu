@@ -49,8 +49,8 @@ fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
 {
     let (id,left)=packed::candidate(bits).unwrap();
     let tracked rel=ReleaseViewSeen::new();
-    let (cas,Tracked(acq),Ghost(op))=q.mask.compare_exchange(bits,left,RESERVE,READ,
-        Tracked(&mut *vs),Tracked(rel),Tracked(&mut s.mask.p));
+    let (cas,Tracked(acq),Ghost(op))=queue_atomic!(reserve q.mask,bits,left,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut s.mask.p)));
     if refresh_word!(bits,cas).is_none() {return Err(bits);}
     let ghost c=Rmw{before:old(s).mask.p,after:s.mask.p,start:old(vs)@,end:vs@,release:rel@,
         acquire:acq@,previous:bits,next:left,op,order:RESERVE};

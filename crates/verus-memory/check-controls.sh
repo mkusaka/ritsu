@@ -1169,7 +1169,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/a.fetch_or(bits,RECLAIM/a.fetch_or(bits,READ/' "$tmp/proofs/support/mask_atomic.rs"
+    sed -i 's/\$bits, RECLAIM/$bits, MASK_READ/' "$tmp/src/queue_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_word.rs" --verify-root --verify-function set_bits >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(r,base,last,current)' "$tmp/log"; then
@@ -1181,7 +1181,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/a.compare_exchange(bits,left,RESERVE,READ/a.compare_exchange(bits,left,READ,READ/' "$tmp/irc11/box_issue.rs"
+    sed -i 's/\$new, RESERVE, MASK_READ/$new, MASK_READ, MASK_READ/' "$tmp/src/queue_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_issue.rs" --verify-root --verify-function issue >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(c,base,last,current)' "$tmp/log"; then
@@ -1193,7 +1193,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/a.compare_exchange(current,next,WIN,LOSS/a.compare_exchange(current,next,LOSS,LOSS/' "$tmp/proofs/support/fifo_atomic.rs"
+    sed -i 's/\$new, COMMIT, REFRESH/$new, REFRESH, REFRESH/' "$tmp/src/queue_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_fifo.rs" --verify-root --verify-function attempt >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(c,base,last,actual)' "$tmp/log"; then
@@ -1707,7 +1707,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/compare_exchange(bits,left,RESERVE,READ/compare_exchange(bits,left,READ,READ/' "$tmp/irc11/inline_reserve.rs"
+    sed -i 's/\$new, RESERVE, MASK_READ/$new, MASK_READ, MASK_READ/' "$tmp/src/queue_orders.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_reserve.rs" --verify-root --verify-function reserve >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(c,s.mask.base,s.mask.last,s.bits)' "$tmp/log"; then
@@ -2410,3 +2410,14 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a successful retain CAS must install the increment.'
 fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+"$verus" crates/verus-memory/proofs/strong_interference.rs
+sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
+if "$verus" "$tmp/proofs/strong_interference.rs" --verify-root --verify-function contended >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(previous==count)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a losing clone must retry with the physical winner.'
