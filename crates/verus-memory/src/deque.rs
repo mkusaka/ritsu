@@ -7,6 +7,8 @@ macro_rules! ring_rust {
 ring_steps!(ring_rust);
 include!("erase_steps.rs");
 erase_steps!(ring_rust);
+include!("grow_steps.rs");
+grow_steps!(ring_rust);
 
 /// Fixed-capacity FIFO with all slots usable. Zero capacity always rejects.
 pub struct Ring<T> {
@@ -70,10 +72,7 @@ impl<T> StealDeque<T> {
         if let Err(item) = self.0.try_push(item) {
             let capacity = self.len().checked_mul(2).expect("deque overflow").max(4);
             let mut larger = Ring::with_capacity(capacity);
-            while let Some(value) = self.pop_front() {
-                assert!(larger.try_push(value).is_ok());
-            }
-            assert!(larger.try_push(item).is_ok());
+            larger.len = grow_and_push(&mut self.0.slots, self.0.head, &mut larger.slots, item);
             self.0 = larger;
         }
     }

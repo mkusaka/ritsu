@@ -244,3 +244,34 @@ fn arena_values_skip_holes_and_follow_reused_slots() {
     let _fourth = arena.insert(4);
     assert!(arena.values().copied().eq([4, 3]));
 }
+
+#[test]
+fn grow_wrapped_full_deque_transfers_each_box_once() {
+    for cap in 0..=if cfg!(miri) { 3 } else { 12 } {
+        for head in 0..cap.max(1) {
+            let mut q = StealDeque::with_capacity(cap);
+            let mut addresses = VecDeque::new();
+            for i in 0..cap + head + 1 {
+                if i >= cap && i < cap + head {
+                    let removed: Box<usize> = q.pop_front().unwrap();
+                    assert_eq!(
+                        addresses.pop_front(),
+                        Some(std::ptr::from_ref(removed.as_ref()))
+                    );
+                }
+                let job = Box::new(i);
+                addresses.push_back(std::ptr::from_ref(job.as_ref()));
+                q.push_back(job);
+            }
+            for i in head..=head + cap {
+                let item = q.pop_front().unwrap();
+                assert_eq!(*item, i);
+                assert_eq!(
+                    addresses.pop_front(),
+                    Some(std::ptr::from_ref(item.as_ref()))
+                );
+            }
+            assert!(addresses.is_empty() && q.is_empty());
+        }
+    }
+}

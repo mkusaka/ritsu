@@ -212,3 +212,14 @@ if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: removing the tail repairs the endpoint.'
+
+# Ignoring the current head changes FIFO order after wrapped growth.
+sed -i 's/let from = physical(head, i, source.len());/let from = i;/' "$tmp/src/grow_steps.rs"
+"$verus" crates/verus-memory/proofs/grow.rs
+if "$verus" "$tmp/proofs/grow.rs" --multiple-errors 4 >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'fn grow_and_push<T>' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: growth must respect wrapped FIFO order.'
