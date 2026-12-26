@@ -1,8 +1,10 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu-http/src/pool.rs acquire
+direct  crates/ritsu-http/src/pool.rs drop
+direct  crates/ritsu-http/src/pool.rs new
 direct  crates/ritsu-http/src/pool.rs update
 direct  crates/ritsu-http/src/serve.rs drop
 direct  crates/ritsu-http/src/server.rs collect
-direct  crates/ritsu-http/src/server.rs drop
 direct  crates/ritsu-stress/src/harness.rs drop
 direct  crates/ritsu-stress/src/harness.rs new
 direct  crates/ritsu-stress/src/harness.rs note
@@ -12,7 +14,7 @@ direct  crates/ritsu/src/channel.rs try_recv
 direct  crates/ritsu/src/channel.rs try_send
 direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
-direct  crates/ritsu/src/coop.rs scoped
+direct  crates/ritsu/src/coop.rs with_budget
 direct  crates/ritsu/src/future/set.rs poll_next_with_key
 direct  crates/ritsu/src/future/set.rs pop
 direct  crates/ritsu/src/future/set.rs push

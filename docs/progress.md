@@ -1927,3 +1927,21 @@ cross-platform checks are separate gates.
   that regression by default. Thirteen ignored cases in the original
   counts included two deliberate harness failures. The five new direct
   coverage entries belong to the stress harness.
+
+### Protect abandoned values and preserve neighboring flights
+
+- Nine new regressions failed before the cleanup changes. Buffered
+  futures, stream collection, chunks and supervision now isolate
+  discarded values on cancellation and secondary panic.
+- Shared the Strong initializer, checked clone retry and fast release
+  bodies across production and verification. Targeted checks included
+  both Miri modes and Loom. Pointer conversion is still trusted.
+- The io_uring framed client checked 167 results. A mutation hiding
+  neighboring live slots after successful retirement failed. Peers
+  enter as an exclusive snapshot, without a proof of their history.
+- Passed 220 Loom tests and the temporal suite. After the HTTP close
+  integration, passed stable (876), Ohm (762), Clippy and rustdoc.
+  Fourteen skips include the two local pathname cases. Recorded the
+  changed pool and budget coverage gaps. A full proof rerun uses
+  an immutable snapshot after an upstream script update interrupted
+  the earlier shell during its final dispatch.

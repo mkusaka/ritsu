@@ -877,14 +877,16 @@ behind a gate while three completions are missing and the other five
 have been processed. It checks that replacement is refused before release
 and succeeds once the terminal drain is observed.
 
-The [last-flight composition](../crates/ritsu/proofs/flight_settlement.rs)
-checks the final occupied slot after all peers have retired. Without
-withdrawal or a terminal witness, the same descriptor and loan remain
-live, the free list and waiters are unchanged and the driver reservation
-remains charged even after exit. Otherwise the returned storage is clear
-and a reservation can be refunded only after exit. This projection assumes
-exclusive observation and an accurate exit flag. It does not prove kernel
-completion, mutex behavior or the correspondence of every earlier slot.
+The [framed retirement proof](../crates/ritsu/proofs/flight_settlement.rs)
+places a selected descriptor and loan back into their actual index if
+neither withdrawal nor a terminal witness permits release. Otherwise
+it returns cleared storage. The exact outstanding scan runs over the
+whole reconstructed frame. Every peer retains its original permission.
+Even after owner exit, any live peer prevents a refund. A control hides
+the peers only after successful retirement of the selected position.
+The proof assumes exclusive observation, a faithful peer snapshot and
+an accurate exit flag. It does not establish delivery by the kernel or
+prove that all earlier peer histories produced this snapshot.
 
 ### Marker enter permission
 

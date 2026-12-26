@@ -255,10 +255,10 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.
 fi
 echo 'Rejected ignoring a live flight during ring budget settlement.'
 
-if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/flight_settlement.rs --cfg early_refund_control --verify-only-module ledger --verify-function last >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/log" ||
-   ! grep -Fq 'assert(live@[0].is_some())' "$tmp/log"; then
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/flight_settlement.rs --cfg early_refund_control --verify-root --verify-function framed_flight >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.2==Some(slots)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
-echo 'Rejected concealing the last outstanding descriptor and buffer at settlement.'
+echo 'Rejected ignoring neighboring live descriptors and buffers at settlement.'
