@@ -1,6 +1,6 @@
 // A live worker's notification gate and its packed ticket FIFO have
 // separate modification orders. Only the first wake publishes a byte.
-include!("transport.rs");
+include!("inline.rs");
 include!("../../ritsu/src/ticket_owner.rs");
 macro_rules! ordering_spec {
     ($w:ident,$b:ident,$r:ident) => {

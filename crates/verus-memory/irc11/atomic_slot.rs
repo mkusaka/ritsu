@@ -23,6 +23,9 @@ macro_rules! slot_orders {
             pub(super) closed spec fn state(push:bool)->(u8,u8) {
                 if push {(EMPTY,FULL)} else {(FULL,EMPTY)}
             }
+            pub(super) proof fn state_pair(push:bool)
+                ensures state(push)==if push {(0u8,1u8)} else {(1u8,0u8)},
+            {}
             pub(super) proof fn dual(push:bool)
                 ensures state(push).0==state(!push).1, state(push).0!=state(push).1,
             {}

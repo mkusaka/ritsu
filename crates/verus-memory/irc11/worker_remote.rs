@@ -7,18 +7,13 @@ mod reply {
     include!("../../ritsu/proofs/shared/inline_steps.rs");
     include!("../../verus-async/proofs/shared/remote_outcome.rs");
     verus! {
-    pub fn first_poll<C,T,H>(credit:&mut Option<C>,receipt:&mut Option<H>,byte:u8,
-            value:Option<T>,early:bool,abandoned:bool,clean:bool,parent:Option<usize>)
-            ->(out:(C,H,bool,Option<T>,Option<T>,Option<usize>))
-        requires old(credit).is_some(),old(receipt).is_some(),early ==> value.is_none(),
-        ensures final(credit).is_none(),final(receipt).is_none(),
-            out.0==old(credit).unwrap(),out.1==old(receipt).unwrap(),out.2==!early,
-            out.3==if !abandoned && clean {value} else {None},
-            out.4==if abandoned || !clean {value} else {None},
-            out.5==parent,
+    pub fn settle<C,T>(credit:&mut Option<C>,byte:u8,value:Option<T>,early:bool)
+            ->(out:(C,Option<T>,Option<Option<u8>>,bool))
+        requires old(credit).is_some(),early ==> value.is_none(),
+        ensures final(credit).is_none(),out.0==old(credit).unwrap(),out.1==value,
+            out.2==if early {None} else {Some(Some(byte))},out.3==!early,
     {
         let mut worker=Some(None::<u8>);
-        let mut slot=Slot::<Option<T>,usize>::Waiting(parent);
         if early {
             let captured=disarm(&mut worker);
             assert(captured.is_none());
@@ -29,16 +24,44 @@ mod reply {
         };
         let outcome=if run {value} else {None};
         let (released,result)=settle_inline(credit,Some(outcome)).unwrap();
+        (released,result,worker,run)
+    }
+
+    pub fn publish<T,H>(receipt:&mut Option<H>,mut worker:Option<Option<u8>>,byte:u8,
+            result:Option<T>,abandoned:bool,clean:bool,parent:Option<usize>)
+            ->(out:(H,Option<T>,Option<T>,Option<usize>))
+        requires old(receipt).is_some(),worker.is_none() || worker==Some(Some(byte)),
+        ensures final(receipt).is_none(),out.0==old(receipt).unwrap(),
+            out.1==if !abandoned && clean {result} else {None},
+            out.2==if abandoned || !clean {result} else {None},out.3==parent,
+    {
+        let mut slot=Slot::<Option<T>,usize>::Waiting(parent);
+        let run=worker.is_some();
         let (deliver,reject)=after_cleanup(result,None,clean);
         let old=disarm(&mut worker);
         assert(old==if run {Some(byte)} else {None});
         let (finished,owner,wake,observed)=consume(&mut slot,receipt,deliver,abandoned);
         let discarded=if clean {None} else {reject.unwrap()};
         if observed {
-            (released,owner,run,finished,discarded,wake)
+            (owner,finished,discarded,wake)
         } else {
-            (released,owner,run,None,if clean {finished} else {discarded},wake)
+            (owner,None,if clean {finished} else {discarded},wake)
         }
+    }
+
+    pub fn first_poll<C,T,H>(credit:&mut Option<C>,receipt:&mut Option<H>,byte:u8,
+            value:Option<T>,early:bool,abandoned:bool,clean:bool,parent:Option<usize>)
+            ->(out:(C,H,bool,Option<T>,Option<T>,Option<usize>))
+        requires old(credit).is_some(),old(receipt).is_some(),early ==> value.is_none(),
+        ensures final(credit).is_none(),final(receipt).is_none(),
+            out.0==old(credit).unwrap(),out.1==old(receipt).unwrap(),out.2==!early,
+            out.3==if !abandoned && clean {value} else {None},
+            out.4==if abandoned || !clean {value} else {None},
+            out.5==parent,
+    {
+        let (released,result,worker,run)=settle(credit,byte,value,early);
+        let (owner,seen,discarded,wake)=publish(receipt,worker,byte,result,abandoned,clean,parent);
+        (released,owner,run,seen,discarded,wake)
     }
     }
 }

@@ -732,3 +732,35 @@ fails `--cfg weak_lease_control`.
 The owner task slot and admission lease can have different physical
 indices. The mask trace assumes no other producer releases the owned
 bit. It does not prove that every Rust execution supplies such a trace.
+
+### Atomic lease inside remote completion
+
+[The atomic round](../crates/verus-memory/irc11/worker_transfer.rs)
+now splits settlement and result publication at the same point as
+`Inline::step`. It consumes the claimed lease after settlement and
+checks the released bit before publishing the typed result. The owner
+returns its independent ticket slot later. A matching next reservation
+sees both cleanup and the earlier admission even if that reservation
+precedes ticket retirement.
+
+The claim, cleanup and release views must describe this dispatch.
+The proof supplies no timing guarantee that a next matching reservation
+exists. Its lane may differ from the ticket shard.
+
+### AtomicSlot on a stolen route
+
+[The steal client](../crates/verus-memory/irc11/worker_steal.rs)
+connects the latest matching packed queue grant to a thief's strong
+AtomicSlot compare. The claimant has reserved a destination credit.
+It clears the source cell before releasing its old credit. The next
+source reservation sees that clearing and the original initialization.
+The worker's initial signal inherits the destination reservation and
+the same initialization.
+
+[The typed transfer](../crates/verus-memory/irc11/worker_cell.rs)
+checks the production tag choice and replacement arguments with a
+linear PCell permission. Both the producer and thief must win under
+the acquired views and exclusive tag history. The same typed value
+reaches the owner and the source cell returns to empty. This takes
+the matching exclusive permission and history projection as input.
+The unsafe raw replacement remains a representation boundary.
