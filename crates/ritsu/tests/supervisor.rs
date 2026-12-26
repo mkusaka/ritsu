@@ -379,3 +379,44 @@ fn backoff_saturates() {
     assert_eq!(Backoff::constant(ns(7)).delay(u32::MAX), ns(7));
     assert_eq!(NO_DELAY.delay(9), Duration::ZERO);
 }
+
+#[test]
+fn a_payload_that_panics_on_drop_is_contained() {
+    struct Hostile;
+    impl Drop for Hostile {
+        fn drop(&mut self) {
+            panic!("payload drop");
+        }
+    }
+    // Panics with a hostile payload, or fails with a hostile error and then
+    // panics when it is destroyed.
+    struct Child(u32);
+    impl Future for Child {
+        type Output = Result<(), Hostile>;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+            match self.0 {
+                1 => std::panic::panic_any(Hostile),
+                2 => Poll::Ready(Err(Hostile)),
+                _ => Poll::Ready(Ok(())),
+            }
+        }
+    }
+    impl Drop for Child {
+        fn drop(&mut self) {
+            if self.0 == 2 {
+                panic!("child drop");
+            }
+        }
+    }
+    let mut run = 0;
+    let report = LocalExecutor::new().run_until(supervise(
+        spec(Restart::OnFailure, Some((9, 1_000_000_000_000)), NO_DELAY),
+        Monotonic::new(),
+        CancellationToken::new(),
+        |_| {
+            run += 1;
+            Child(run)
+        },
+    ));
+    assert_eq!((report.reason, report.restarts), (Reason::Completed, 2));
+}
