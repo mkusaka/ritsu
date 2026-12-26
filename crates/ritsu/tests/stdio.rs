@@ -90,6 +90,30 @@ fn role() {
             let text = format!("{:?}\n", error.kind());
             stderr().write_all(text.as_bytes()).await.unwrap();
         }),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "full" => {
+            use rustix::{
+                fs::{fcntl_getfl, fcntl_setfl, OFlags},
+                io::{write, Errno},
+            };
+            // Stays in the buffer of std until the next write flushes it.
+            print!("P");
+            let raw = std::io::stdout();
+            let flags = fcntl_getfl(&raw).unwrap();
+            fcntl_setfl(&raw, flags | OFlags::NONBLOCK).unwrap();
+            for size in [4096, 1] {
+                while write(&raw, &vec![b'z'; size]) != Err(Errno::AGAIN) {}
+            }
+            ex.run_until(async {
+                let mut output = stdout();
+                let mut pending = std::pin::pin!(output.write_all(b"A1"));
+                assert!(timeout(Duration::from_millis(50), pending.as_mut())
+                    .await
+                    .is_err());
+                stderr().write_all(b"full\n").await.unwrap();
+                pending.await.unwrap();
+            });
+        }
         other => panic!("unknown role {other}"),
     }
     // Leave at once. A completed write must already be visible.
@@ -151,5 +175,20 @@ fn a_closed_output_is_an_error() {
     line.clear();
     lines.read_to_string(&mut line).unwrap();
     assert_eq!(line, "BrokenPipe\n");
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_full_nonblocking_output_is_waited_for_and_never_duplicated() {
+    let mut child = start("full");
+    let mut lines = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    lines.read_line(&mut line).unwrap();
+    assert_eq!(line, "full\n");
+    let mut output = Vec::new();
+    let mut stdout = child.stdout.take().unwrap();
+    stdout.read_to_end(&mut output).unwrap();
+    assert!(output.ends_with(b"zzPA1"));
     assert!(child.wait().unwrap().success());
 }

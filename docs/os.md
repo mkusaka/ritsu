@@ -95,14 +95,23 @@ exits.
   take input meant for a child that shares the terminal.
 - **Shutdown.** Neither `Runtime::shutdown` nor the end of main waits for
   that thread.
-- **Writes.** A call completes after the bytes were written and flushed, or
-  returns the error. An immediate exit then loses nothing. Each call costs a
-  thread handoff, so batch small writes.
-- **Cancelled writes.** Bytes already handed to the thread are still written,
-  ahead of later writes.
+- **Writes.** A call returns the number of bytes the OS accepted. An
+  immediate exit then loses nothing. Each call costs a thread handoff, so
+  batch small writes. After an error none of the bytes of that call are
+  written, now or later.
+- **Nonblocking descriptors.** Another process may set this mode on a shared
+  descriptor. Ritsu then waits for readiness on its thread instead of
+  returning WouldBlock.
+- **Cancelled writes.** The thread still writes bytes it already received,
+  ahead of later writes. If the process exits first, they are lost. Await the
+  write to be certain.
 - **Mixing.** Both sides use the locks of `std::io`, so `println!` does not
-  interleave within one write of at most 64 KiB. Do not hold such a lock
+  interleave within one write of at most 64 KiB. Text that `print!` still
+  buffers is flushed first, so the order is kept. Do not hold such a lock
   across an await.
+
+Systems other than Linux and macOS write through the buffer of `std::io`.
+After an error there, the bytes may still appear later.
 
 ## Example and checks
 

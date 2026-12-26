@@ -57,7 +57,7 @@ impl Stdin {
     /// process sharing stdin may miss the bytes it takes.
     pub async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         static SHARED: OnceLock<Input> = OnceLock::new();
-        let input = started(&SHARED, || Input::new(|bytes| io::stdin().read(bytes)))?;
+        let input = started(&SHARED, || Input::new(receive))?;
         input.read(bytes).await
     }
 }
@@ -70,29 +70,29 @@ impl AsyncRead for Stdin {
 macro_rules! output {
     ($kind:ty, $target:path) => {
         impl $kind {
-            /// Write a prefix and flush it. The result covers the actual
-            /// system calls, so there is no separate flush and a completed
-            /// write survives an immediate exit. Up to 64 KiB are copied
-            /// and written per call. After an error, an unknown part of
-            /// them may have been written.
+            /// Write a prefix directly to the descriptor, after anything
+            /// that [std::io] still buffers for it. Returns the exact
+            /// number of bytes accepted by the OS, so a completed write
+            /// survives an immediate exit. An error means that none of
+            /// these bytes were or will be written. At most 64 KiB are
+            /// copied and written per call. If another process made the
+            /// descriptor nonblocking, this waits for space. On systems
+            /// other than Linux and macOS the bytes pass through the
+            /// buffer of [std::io], and an error leaves their fate unknown.
             ///
             /// Cancellation does not revoke bytes already handed to the
-            /// thread. They are written later, before those of any
-            /// following call. Do not hold the lock of the matching
-            /// [std::io] handle while waiting for this.
+            /// thread. It still writes them, before those of any following
+            /// call, unless the process exits first. Do not hold the lock
+            /// of the matching [std::io] handle while waiting for this.
             pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
                 static SHARED: OnceLock<Pool> = OnceLock::new();
                 let pool = started(&SHARED, || Pool::new(1, 1))?;
-                write(pool, bytes, |bytes| {
-                    let mut target = $target().lock();
-                    target.write_all(bytes)?;
-                    target.flush()
-                })
-                .await
+                write(pool, bytes, |bytes| deliver($target().lock(), bytes)).await
             }
 
-            /// Write everything in order. Cancellation leaves an unknown
-            /// prefix written.
+            /// Write everything in order. Cancellation or an error leaves
+            /// an unknown prefix written. Use [crate::io::Transfer] to
+            /// retain its length.
             pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
                 crate::io::Transfer::new(bytes).write_all(self).await
             }
@@ -106,6 +106,70 @@ macro_rules! output {
 }
 output!(Stdout, io::stdout);
 output!(Stderr, io::stderr);
+
+/// Block until the descriptor may be usable again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait(descriptor: &impl std::os::fd::AsFd, direction: rustix::event::PollFlags) {
+    use rustix::event::{poll, PollFd, PollFlags};
+    let mut entries = [PollFd::new(descriptor, direction)];
+    let result = poll(&mut entries, None);
+    // Some devices cannot be polled. Never retry them in a tight loop.
+    if result.is_err() || entries[0].revents().contains(PollFlags::NVAL) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Another process sharing the descriptor can make it nonblocking.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn receive(bytes: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match io::stdin().read(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wait(&io::stdin(), rustix::event::PollFlags::IN)
+            }
+            result => return result,
+        }
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn receive(bytes: &mut [u8]) -> io::Result<usize> {
+    io::stdin().read(bytes)
+}
+
+/// Bypass the buffer of the target. It could keep bytes of a failed call
+/// and print them later, after the caller has retried.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn deliver(mut target: impl Write + std::os::fd::AsFd, bytes: &[u8]) -> io::Result<usize> {
+    use rustix::{event::PollFlags, io::Errno};
+    // Text printed earlier goes first. A failed flush keeps only what was
+    // not written, so repeating it duplicates nothing.
+    while let Err(error) = target.flush() {
+        match error.kind() {
+            io::ErrorKind::WouldBlock => wait(&target, PollFlags::OUT),
+            io::ErrorKind::Interrupted => (),
+            _ => return Err(error),
+        }
+    }
+    let mut count = 0;
+    while count < bytes.len() {
+        match rustix::io::write(&target, &bytes[count..]) {
+            Ok(0) => break,
+            Ok(written) => count += written,
+            Err(Errno::INTR) => (),
+            Err(Errno::AGAIN) => wait(&target, PollFlags::OUT),
+            // Report the prefix. A lasting error returns with the next call.
+            Err(_) if count > 0 => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(count)
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn deliver(mut target: impl Write, bytes: &[u8]) -> io::Result<usize> {
+    target.write_all(bytes)?;
+    target.flush()?;
+    Ok(bytes.len())
+}
 
 /// Failure to start a thread is not remembered. A loser of a race drops its
 /// unused pool, which ends the extra thread.
@@ -127,17 +191,16 @@ fn rejected(reason: Rejected) -> io::Error {
 async fn write(
     pool: &'static Pool,
     bytes: &[u8],
-    target: fn(&[u8]) -> io::Result<()>,
+    target: fn(&[u8]) -> io::Result<usize>,
 ) -> io::Result<usize> {
     crate::coop::checkpoint().await;
     if bytes.is_empty() {
         return Ok(0);
     }
     let bytes = bytes[..bytes.len().min(OUTPUT)].to_vec();
-    let count = bytes.len();
     let written = pool.submit_wait(move || target(&bytes)).await;
     match written.map_err(rejected)?.await {
-        Ok(result) => result.map(|()| count),
+        Ok(result) => result,
         Err(_) => Err(io::Error::other("standard stream write panicked")),
     }
 }
@@ -323,12 +386,12 @@ mod tests {
     #[test]
     fn an_admitted_write_survives_cancellation_in_order() {
         static WRITTEN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-        fn target(bytes: &[u8]) -> io::Result<()> {
+        fn target(bytes: &[u8]) -> io::Result<usize> {
             WRITTEN.lock().unwrap().extend_from_slice(bytes);
             if bytes == b"fail" {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
-            Ok(())
+            Ok(bytes.len())
         }
         let pool: &'static Pool = Box::leak(Box::new(Pool::new(1, 1).unwrap()));
         {
