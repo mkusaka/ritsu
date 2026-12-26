@@ -431,3 +431,40 @@ fn status_reader_sees_backup_and_scan_count_together() {
         assert_eq!(*status.lock().unwrap(), (2, true));
     });
 }
+
+include!("../../src/exit_steps.rs");
+macro_rules! exit_items {
+    ($item:item) => {
+        $item
+    };
+}
+exit_steps!(exit_items);
+
+#[test]
+fn owner_exit_detaches_or_bypasses_waiter_before_retirement() {
+    loom::model(|| {
+        let state = Arc::new(loom::sync::Mutex::new((None, None)));
+        let publisher = state.clone();
+        let owner = thread::spawn(move || {
+            let mut state = publisher.lock().unwrap();
+            let (result, waiting) = &mut *state;
+            exit_signal(result, waiting, 7)
+        });
+        let observed = {
+            let mut state = state.lock().unwrap();
+            if state.0.is_none() {
+                state.1 = Some(13);
+            }
+            state.0
+        };
+        let notification = owner.join().unwrap();
+        assert!(matches!(
+            (observed, notification),
+            (None, Some(13)) | (Some(7), None)
+        ));
+        let mut state = state.lock().unwrap();
+        let (result, waiting) = &mut *state;
+        assert_eq!(exit_signal(result, waiting, 8), None);
+        assert_eq!((*result, *waiting), (Some(7), None));
+    });
+}

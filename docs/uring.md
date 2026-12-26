@@ -780,3 +780,30 @@ a large admission bound and sparse use justify the growth cost.
 The same-binary comparison in `bash scripts/ring-start.sh` alternates
 policy order for 32 measured rounds after warmup. Neither policy
 changes the kernel depth, owner count or recovery protocol.
+
+[The alternating run](https://github.com/mkusaka/ritsu/actions/runs/52003246253/job/160788207660)
+on 0941a656 used one release binary. The [raw samples](../perf/ring-alternating.csv)
+include round zero. Median times across 32 measured rounds for a
+32-read burst were 150,378 ns eager and 152,330.5 ns on demand. The
+1.3% difference is much smaller than the earlier 11.3%. Neither is a
+stable estimate of a general speed advantage. The median reallocation
+counts were three and six. Capacity 256 idle bytes were 45,959 and
+903 respectively. Eager remains the compatibility default.
+
+### Asynchronous drain
+
+Polling Driver::drain closes admission for every handle. The listener
+registers under the owner-exit lock. The exiting worker publishes its
+result and detaches the event there, then notifies without holding that
+lock. An observer arriving later reads the stored result. A second
+wait covers outstanding recovery, including a reaper running after
+the owner loop returned. Cancellation removes only that caller's wait.
+
+A successful return is distinct from joining the OS thread. Call
+shutdown to join it and obtain the original I/O error. A failed owner
+reports its error kind and unwind reports Other. A caller on the ring
+thread gets WouldBlock. An owner panic may leave quarantined storage
+without a terminal witness. Timeout is never evidence for reusing
+storage. The [owner-exit client](../crates/ritsu/proofs/owner_exit.rs)
+checks enrollment, result stability and one event handoff. Mutex
+exclusion, callback execution and Rust unwind remain trusted.

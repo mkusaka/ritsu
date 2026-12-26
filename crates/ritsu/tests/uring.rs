@@ -289,3 +289,26 @@ fn adopting_timed_ring_keeps_live_requests_and_closes_existing_handles() -> io::
     );
     Ok(())
 }
+
+#[test]
+fn async_drain_closes_clones_before_join() -> io::Result<()> {
+    let Some(driver) = driver()? else {
+        return Ok(());
+    };
+    let handle = driver.handle();
+    let file = temporary_file("drain")?;
+    let op = handle
+        .write_at(file.try_clone()?, vec![41; 8], 0)
+        .map_err(|e| e.error)?;
+    let ex = LocalExecutor::new();
+    ex.run_until(ritsu::io::timeout(
+        std::time::Duration::from_secs(5),
+        driver.drain(),
+    ))
+    .unwrap()?;
+    assert_eq!(ex.run_until(op)?.result?, 8);
+    let rejected = handle.read_at(file, vec![0; 8], 0).err().unwrap();
+    assert_eq!(rejected.error.kind(), io::ErrorKind::BrokenPipe);
+    ex.run_until(driver.drain())?;
+    driver.shutdown()
+}

@@ -22,6 +22,8 @@ report_steps!(report_item);
 partition_steps!(report_item);
 include!("scan_steps.rs");
 scan_steps!(report_item);
+include!("exit_steps.rs");
+exit_steps!(report_item);
 mod owner;
 
 use crate::files::{checked_buffer, route_buffer, Inbox, Pack, Reply, Storage, Transfer};
@@ -228,8 +230,37 @@ struct Report {
     #[cfg(test)]
     delayed_data: std::sync::Mutex<Option<(u64, i32)>>,
     status: std::sync::Mutex<Option<RecoveryDetails>>,
-    // Successful drivers need no event allocation.
+    exit: std::sync::Mutex<OwnerState>,
+    // Allocate the retirement event only for pending observers.
     retired: std::sync::OnceLock<crate::primitives::Event>,
+}
+
+#[derive(Default)]
+struct OwnerState {
+    result: Option<Result<(), io::ErrorKind>>,
+    waiters: Option<crate::primitives::Event>,
+}
+
+struct ExitGuard {
+    recovery: Recovery,
+    result: Result<(), io::ErrorKind>,
+}
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut state = self
+                .recovery
+                .0
+                .exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let OwnerState { result, waiters } = &mut *state;
+            exit_signal(result, waiters, self.result)
+        };
+        if let Some(event) = waiters {
+            event.notify_guarded();
+        }
+    }
 }
 
 /// Last observed recovery boundary. Counts describe only the frozen
@@ -438,7 +469,13 @@ impl Driver {
                 if started.try_send(()).is_err() {
                     return Ok(());
                 }
-                owner::drive(ring, rx, reporter, stall_ns, reserve)
+                let mut exit = ExitGuard {
+                    recovery: reporter.clone(),
+                    result: Err(io::ErrorKind::Other),
+                };
+                let result = owner::drive(ring, rx, reporter, stall_ns, reserve);
+                exit.result = result.as_ref().map(|_| ()).map_err(io::Error::kind);
+                result
             })?;
         if ready.recv_blocking().is_err() {
             worker
@@ -459,6 +496,42 @@ impl Driver {
 
     pub fn handle(&self) -> Handle {
         self.handle.clone()
+    }
+
+    /// Close admission for all handles and wait asynchronously for the
+    /// owner loop and any reported recovery to finish. The error preserves
+    /// the owner's error kind. Use [Self::shutdown] to join the thread and
+    /// retrieve the original error. A panic reports Other.
+    ///
+    /// Wrap this in [crate::io::timeout] to bound the caller's wait.
+    /// Cancelling a polled drain keeps admission closed and the owner
+    /// running. It neither reclaims storage nor prevents another wait.
+    /// A missing terminal witness can leave the wait pending indefinitely.
+    pub async fn drain(&self) -> io::Result<()> {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.thread().id() == thread::current().id())
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.handle.tx.close();
+        let exit = &self.recovery.0.exit;
+        let result = loop {
+            let listener = {
+                let mut state = exit.lock().unwrap();
+                if let Some(result) = state.result {
+                    break result;
+                }
+                state
+                    .waiters
+                    .get_or_insert_with(crate::primitives::Event::new)
+                    .listen()
+            };
+            listener.await;
+        };
+        self.recovery.wait_for_retirement().await;
+        result.map_err(io::Error::from)
     }
 
     /// Close admission, drain accepted operations and join the worker.
@@ -571,6 +644,59 @@ mod tests {
 
 #[cfg(test)]
 mod monitor_tests {
+    #[test]
+    fn drain_cancellation_preserves_both_exit_and_retirement() {
+        let (handle, _rx) = Handle::pair(1);
+        let recovery = Recovery::default();
+        let driver = Driver {
+            handle,
+            recovery: recovery.clone(),
+            worker: None,
+        };
+        let exit = ExitGuard {
+            recovery: recovery.clone(),
+            result: Err(io::ErrorKind::TimedOut),
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(!driver.handle.tx.is_closed());
+        {
+            let mut abandoned = std::pin::pin!(driver.drain());
+            assert!(abandoned.as_mut().poll(&mut cx).is_pending());
+        }
+        assert!(driver.handle.tx.is_closed());
+        let mut wait = std::pin::pin!(driver.drain());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let initial = RecoveryStatus {
+            batch: 2,
+            consumed: 1,
+            unresolved: 1,
+            deferred: true,
+            drain_armed: false,
+            retired_by_drain: 0,
+        };
+        recovery.report(initial);
+        drop(exit);
+        assert!(recovery.0.exit.lock().unwrap().waiters.is_none());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut other = std::pin::pin!(driver.drain());
+            assert!(other.as_mut().poll(&mut cx).is_pending());
+        }
+        recovery.observe(
+            RecoveryStatus {
+                unresolved: 0,
+                ..initial
+            },
+            Some(false),
+        );
+        for result in [
+            wait.as_mut().poll(&mut cx),
+            std::pin::pin!(driver.drain()).poll(&mut cx),
+        ] {
+            assert!(matches!(result,Poll::Ready(Err(e)) if e.kind()==io::ErrorKind::TimedOut));
+        }
+    }
+
     use super::*;
     use std::task::Waker;
     #[test]
