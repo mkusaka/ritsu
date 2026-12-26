@@ -5,13 +5,13 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: revision-checks-${{ github.ref }}
-  # Several agents push to main. Let a started run finish there, then check
-  # the newest pending revision. Superseded pull request runs still stop.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
+    # A long Miri run must not delay the next independent proof check.
+    # Finish the current main job, then run its newest pending revision.
+    concurrency:
+      group: suite-${{ github.workflow }}-${{ github.ref }}-${{ matrix.suite }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
