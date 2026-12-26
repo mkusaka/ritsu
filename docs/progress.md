@@ -571,3 +571,19 @@ The strict Linux suite also exercises atomic admission with native files.
 - D. File callbacks cannot abort the rest of a manual drain. Targeted
   native-feature tests passed locally (36), with six Miri ownership cases.
   The [wave benchmark](files.md) uses the new collector at depths 8 and 32.
+
+## 2026-12-27 — Wake selection, FIFO removal and batch dispatch
+
+- A. The writer installs one observer behind the turnstile. The last
+  reader signals after the shared reference retires. Cancellable drain
+  tests cover overlap between physical and reported references.
+- B. The runtime uses the verified slice bodies for wrapped push, pop
+  and selected removal. Tests compare boxed identities and all positions
+  in small wrapped queues. Arena iteration skips holes.
+- C. The atomic scheduler selectively signals an eligible thief. A peer
+  scan still precedes parking. The [worker samples](../perf/atomic-workers.csv)
+  are noisy. Parking, fairness and the full weak-memory composition remain open.
+- D. The driver now detaches a FIFO per batch. The swap proof and its
+  mutation passed. Ten ring Loom tests and seven Miri owner tests passed.
+  New stream cursors retain confirmed progress and reject invalid counts.
+  The [previous comparison](files.md) records both strict native depths.

@@ -137,3 +137,15 @@ unused permits. The virtual clock supplies `interval_at` in nonzero
 integer ticks. Both implementations execute the same verified policy
 arithmetic. Monotonic clock observations, timer registration, conversion
 from Duration and scheduler progress are outside the arithmetic proof.
+
+### Exact transfers
+
+TCP and Unix streams support vectored reads, exact reads and complete
+writes. Keep an `io::Transfer` over a borrowed slice to resume from
+the confirmed prefix after cancelling a wait. Its position advances only
+on positive in-range counts. Zero on a nonempty suffix reports UnexpectedEof
+or WriteZero. Empty transfers do not touch the driver. Interrupted calls
+retry with a cooperative checkpoint. The [cursor proof](../crates/ritsu/proofs/buffered.rs)
+checks monotone progress and bounds over a finite sequence of counts.
+The cursor cannot account for unreported side effects on an arbitrary
+underlying driver. Never automatically resubmit an ambiguous file write.

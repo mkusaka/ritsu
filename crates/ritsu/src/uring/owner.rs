@@ -88,6 +88,10 @@ impl Flight {
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         if let Some(reply) = self.reply {
             isolate(|| reply.complete(Completion { result, buffer }));
+        } else {
+            // The returned pool permit may wake another user even after
+            // the original observer disconnected.
+            isolate(|| drop(buffer));
         }
     }
 }
@@ -221,12 +225,18 @@ fn reap_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usiz
             let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
         }
     }
-    if confirmed {
-        for slot in &mut batch[..consumed] {
-            if let Some(flight) = after_drain(slot, confirmed) {
-                // No byte count is inferred. The observer is already gone.
-                drop(ManuallyDrop::into_inner(flight.data));
-            }
+    retire_drained(&mut batch[..consumed], confirmed);
+}
+
+fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) {
+    if !confirmed {
+        return;
+    }
+    for slot in prefix {
+        if let Some(flight) = after_drain(slot, confirmed) {
+            // No result is inferred. Only the reaper, after disconnection,
+            // can retire unresolved payloads using a confirmed marker.
+            isolate(|| drop(ManuallyDrop::into_inner(flight.data)));
         }
     }
 }
@@ -298,14 +308,12 @@ pub(super) fn drive(
 ) -> io::Result<()> {
     let mut batch = Vec::with_capacity(capacity);
     let mut epoch = 0u64;
-    while let Ok(first) = inbox.recv_blocking() {
+    let mut incoming = std::collections::VecDeque::with_capacity(capacity);
+    while inbox.recv_batch(&mut incoming).is_ok() {
         batch.clear();
         let mut entered = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for request in std::iter::once(first)
-                .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
-                .take(capacity)
-            {
+            for request in incoming.drain(..) {
                 let tag = data_tag(epoch, batch.len())
                     .ok_or_else(|| io::Error::other("ring token space exhausted"))?;
                 if let Some(flight) = request.prepare(tag) {
@@ -361,6 +369,54 @@ mod tests {
             }
         }
         assert_eq!(handle.permits.available_permits(), 2);
+    }
+
+    #[test]
+    fn panicking_pool_waiter_cannot_strand_other_flights() {
+        use std::task::{Wake, Waker};
+        struct Fault;
+        impl Wake for Fault {
+            fn wake(self: Arc<Self>) {
+                panic!("pool callback fault")
+            }
+        }
+        for marker in [true, false] {
+            let pool = crate::io::BufferPool::new(2, 16).unwrap();
+            let (handle, rx) = Handle::pair(2);
+            let mut batch = Vec::new();
+            for id in 0..2 {
+                let op = handle
+                    .read_pooled(
+                        File::open("/dev/null").unwrap(),
+                        pool.try_acquire().unwrap(),
+                        0,
+                    )
+                    .unwrap();
+                let mut flight = rx.try_recv().unwrap().prepare(id).unwrap();
+                drop(flight.reply.take());
+                drop(op);
+                batch.push(Some(flight));
+            }
+            {
+                let mut waiter = std::pin::pin!(pool.acquire());
+                let waker = Waker::from(Arc::new(Fault));
+                assert!(waiter
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+                retire_drained(&mut batch, false);
+                assert_eq!(pool.available(), 0);
+                if marker {
+                    retire_drained(&mut batch, true);
+                } else {
+                    complete(&mut batch, 0, 0).unwrap();
+                    complete(&mut batch, 1, 0).unwrap();
+                }
+                assert!(batch.iter().all(Option::is_none));
+                assert_eq!(pool.available(), 1);
+            }
+            assert_eq!(pool.available(), 2);
+        }
     }
 
     #[test]

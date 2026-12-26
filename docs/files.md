@@ -176,3 +176,20 @@ A file receipt now isolates observer panics both on successful publication
 and on worker loss. The gate closes and the permit is released before
 the observer runs. Manual dispatch tests include a failing first callback
 and a second queued receipt during shutdown and abandonment.
+
+### Native depth baseline
+
+[Depth measurements](../perf/depth-native.csv) from
+[CI at 15d5e00d](https://github.com/mkusaka/ritsu/actions/runs/51969937306/job/160682328243)
+predate exchanging inbox queues in the ring driver.
+
+| Engine | Depth 8 total ms | Depth 32 total ms | Depth 8 wave p99 µs | Depth 32 wave p99 µs |
+| --- | ---: | ---: | ---: | ---: |
+| Ritsu native | 14.87 | 11.44 | 46.27 | 110.07 |
+| Ritsu blocking | 16.83 | 7.50 | 55.79 | 106.44 |
+| Tokio | 29.14 | 29.93 | 96.89 | 363.36 |
+| smol | 26.35 | 16.09 | 82.30 | 217.23 |
+
+Depth 32 favored four blocking workers over a single ring driver in
+this cached workload. Compare before and after on the same machine before
+attributing any change to the inbox.

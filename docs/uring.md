@@ -155,3 +155,17 @@ the recovery boundary directly, without causing a kernel fault. The kernel
 ABI, SQ measurements, eventual completion, callback behavior and raw pointer
 lifetime remain trusted. See [io_uring_enter](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)
 and the pinned io-uring crate's SubmissionQueue and register_sync_cancel.
+
+### Batch ownership
+
+One ring thread swaps an empty reusable deque with the nonempty inbox
+under the channel lock. It processes the detached FIFO without callbacks
+under that lock. Producers can fill the replacement deque while the
+driver prepares the current generation. The same admission permits
+cover both queues and submitted work. A closing inbox still drains
+accepted items. The channel proof checks the actual swap and its
+preconditions. A missing swap is rejected by the mutation suite.
+
+Late completion and drain paths isolate a panicking callback on a
+returned pool permit. The observer can disappear before this callback
+exists. A synthetic two-slot test checks both release paths in Miri.

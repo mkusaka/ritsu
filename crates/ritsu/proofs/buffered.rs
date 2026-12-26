@@ -39,3 +39,39 @@ fn refill(capacity:usize,reported:usize,consumed:usize)
 }
 }
 fn main(){}
+
+include!("../src/io/transfer_steps.rs");
+macro_rules! transfer {
+    (fn commit_count($p:ident:&mut usize,$l:ident:usize,$n:ident:usize)->bool $body:block) => {
+        verus! {
+            fn commit_count($p:&mut usize,$l:usize,$n:usize)->(ok:bool)
+                ensures ok <==> $n>0 && *old($p) as int+$n <= $l,
+                    ok ==> *old($p)<*final($p)<=$l && *final($p)==*old($p)+$n,
+                    !ok ==> *final($p)==*old($p),
+            $body
+        }
+    }
+}
+transfer_steps!(transfer);
+
+verus! {
+fn confirmed_prefix(end:usize,counts:Vec<usize>)->(result:usize)
+    ensures result<=end,
+{
+    let mut pos=0usize;
+    let mut i=0usize;
+    while i<counts.len()
+        invariant i<=counts@.len(),pos<=end,
+        decreases counts.len()-i,
+    {
+        let before=pos;
+        if !commit_count(&mut pos,end,counts[i]){
+            assert(pos==before);
+            return pos;
+        }
+        assert(end-pos < end-before);
+        i+=1;
+    }
+    pos
+}
+}

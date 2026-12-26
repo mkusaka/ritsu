@@ -425,3 +425,41 @@ pub mod mpsc {
 pub mod mpmc {
     pub use super::{bounded, unbounded, Receiver, Sender};
 }
+
+#[cfg(all(target_os = "linux", feature = "uring"))]
+mod batch {
+    use super::*;
+    include!("batch_steps.rs");
+    batch_steps!(rust_items);
+    impl<T> Receiver<T> {
+        /// The ring worker exchanges two bounded queues. No user callback or
+        /// payload drop runs while holding the queue lock.
+        pub(crate) fn recv_batch(&self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
+            assert!(out.is_empty());
+            let shared = self.shared();
+            let mut state = shared.state.lock().unwrap();
+            while !state.closed && state.queue.is_empty() {
+                state.sleepers += 1;
+                state = shared.available.wait(state).unwrap();
+                state.sleepers -= 1;
+            }
+            let before = state.queue.len();
+            if !detach_batch(&mut state.queue, out) {
+                return Err(RecvError);
+            }
+            if shared.limit == 1 {
+                shared.hint.publish(false);
+            }
+            let writer = if start_writer(before, shared.limit) {
+                select(&mut state.writers)
+            } else {
+                None
+            };
+            drop(state);
+            if let Some(wake) = writer {
+                wake.wake();
+            }
+            Ok(())
+        }
+    }
+}

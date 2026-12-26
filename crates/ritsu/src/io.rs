@@ -59,18 +59,6 @@ impl Stream {
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read_with(|mut socket| socket.read(buf)).await
     }
-    /// Cancellation can leave a prefix written.
-    pub async fn write_all(&mut self, mut buf: &[u8]) -> io::Result<()> {
-        while !buf.is_empty() {
-            match self.0.write_with(|mut socket| socket.write(buf)).await {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => buf = &buf[n..],
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Nonblocking UDP socket. One successful call consumes or emits one datagram.
@@ -127,6 +115,8 @@ impl UnixListener {
     }
 }
 
+mod transfer;
+pub use transfer::Transfer;
 mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod buffers;
@@ -199,6 +189,22 @@ macro_rules! byte_stream {
             }
         }
         impl $kind {
+            /// Fill the slice or report early EOF. Use Transfer for progress after cancellation.
+            pub async fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+                Transfer::new(bytes).read_exact(self).await
+            }
+            /// Cancellation may leave a written prefix. Transfer retains its length.
+            pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+                Transfer::new(bytes).write_all(self).await
+            }
+            pub async fn read_vectored(
+                &mut self,
+                parts: &mut [io::IoSliceMut<'_>],
+            ) -> io::Result<usize> {
+                self.0
+                    .read_with(|mut socket| socket.read_vectored(parts))
+                    .await
+            }
             pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
                 self.0.get_ref().shutdown(how)
             }

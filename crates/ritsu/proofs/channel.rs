@@ -107,3 +107,17 @@ fn service_writers(queue: &mut VecDeque<usize>, limit: usize)
     }
 }
 }
+
+include!("../src/batch_steps.rs");
+macro_rules! check_batch {
+    (fn detach_batch<T>($q:ident:&mut VecDeque<T>,$o:ident:&mut VecDeque<T>)->bool $body:block) => {
+        verus!{
+            fn detach_batch<T>($q:&mut VecDeque<T>,$o:&mut VecDeque<T>)->(ok:bool)
+                ensures ok <==> old($o)@.len()==0 && old($q)@.len()>0,
+                    ok ==> final($o)@ == old($q)@ && final($q)@.len()==0,
+                    !ok ==> final($o)@ == old($o)@ && final($q)@ == old($q)@,
+            $body
+        }
+    }
+}
+batch_steps!(check_batch);

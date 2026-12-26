@@ -9,6 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/sync" "$tmp/src/primitives" "$tmp/proofs"
 cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
+cp crates/ritsu/src/batch_steps.rs "$tmp/src/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
 sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
 sed 's/!removed/removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
@@ -48,6 +49,7 @@ echo 'Rejected an exhausted revision that remains open'
 # Restore both earlier mutations before testing the shared cancellation path.
 cp crates/ritsu/proofs/retry.rs "$tmp/proofs/"
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
+cp crates/ritsu/src/batch_steps.rs "$tmp/src/"
 cp crates/ritsu/src/primitives/wait_steps.rs "$tmp/src/primitives/"
 sed 's/!removed && ready/removed \&\& ready/' crates/ritsu/src/retry_steps.rs >"$tmp/src/retry_steps.rs"
 if "$verus" "$tmp/proofs/retry.rs" >"$tmp/log" 2>&1 ||
@@ -76,3 +78,13 @@ if "$verus" "$tmp/proofs/parker.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected parking without publishing the wrapped waiting state'
+
+cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
+sed 's/std::mem::swap(queue,out);/let _ = queue;/' crates/ritsu/src/batch_steps.rs >"$tmp/src/batch_steps.rs"
+if "$verus" "$tmp/proofs/channel.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'final($o)@ == old($q)@' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected reporting a successful batch without transferring ownership'

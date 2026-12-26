@@ -183,3 +183,24 @@ fn slot_reuse_requires_the_current_generation() {
         assert_eq!(claim_completion(&mut slot, current, current), Some(9));
     });
 }
+
+include!("../../src/batch_steps.rs");
+use std::collections::VecDeque;
+batch_steps!(items);
+#[test]
+fn drain_swap_and_concurrent_admission_preserve_fifo() {
+    loom::model(|| {
+        let queue = Arc::new(loom::sync::Mutex::new(VecDeque::from([1])));
+        let producer = queue.clone();
+        let publish = thread::spawn(move || producer.lock().unwrap().push_back(2));
+        let mut current = VecDeque::new();
+        assert!(detach_batch(&mut queue.lock().unwrap(), &mut current));
+        publish.join().unwrap();
+        assert!(!detach_batch(&mut queue.lock().unwrap(), &mut current));
+        let mut drained = current.drain(..).collect::<Vec<_>>();
+        if detach_batch(&mut queue.lock().unwrap(), &mut current) {
+            drained.extend(current);
+        }
+        assert_eq!(drained, [1, 2]);
+    });
+}
