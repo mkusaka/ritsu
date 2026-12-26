@@ -86,6 +86,7 @@ impl<P,W> Signals<P,W> {
             } else {
                 &&& *final(source)==*old(source) && final(ticket).is_some()
                 &&& final(self).queue@==old(self).queue@.insert(final(ticket).unwrap(),observer)
+                &&& out.2==if old(ticket).is_some() {Some(old(self).queue@[old(ticket).unwrap()])} else {None}
                 &&& *final(ticket)==if old(ticket).is_some() {*old(ticket)}else{Some(old(self).next)}
             },
     {
@@ -117,7 +118,7 @@ impl<P,W> Signals<P,W> {
             final(self).merged@==old(self).merged@+if out.0.is_none() && old(self).free>0 {1nat}else{0nat},
             out.0.is_some()==old(self).queue@.contains_key(id),
             if out.0.is_some() {
-                final(self).queue@==old(self).queue@.remove(id) && out.1.is_none()
+                final(self).queue@==old(self).queue@.remove(id) && out.1.is_none() && out.0==Some(old(self).queue@[id])
             } else {
                 given(old(self).queue@,old(self).free,final(self).queue@,final(self).free,out.1,true)
             },

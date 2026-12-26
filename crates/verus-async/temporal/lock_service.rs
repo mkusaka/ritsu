@@ -198,3 +198,99 @@ proof fn guard_eventually_received(model:TempPred<Frame>,rank:nat)
     assert(model.entails(p(rank+2).leads_to(p(0))));
 }
 }
+
+include!("../../ritsu/proofs/shared/observer_cut.rs");
+include!("registered_observers.rs");
+
+verus! {
+fn poll_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+        id:&mut Option<u128>,Tracked(token):Tracked<Option<WaitToken>>,wake:W)
+    ->(out:(Option<Held<T>>,Tracked<Option<WaitToken>>,Option<W>))
+    requires old(q).inv(),witnesses(old(q).queue@,*old(r)),
+        ticket_owner(&old(q).live@,*old(id),token),
+        old(id).is_some() || old(q).next<u128::MAX ||
+            (old(q).value.is_some() && !old(q).reserved),
+    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+        ticket_owner(&final(q).live@,*final(id),out.1@),
+        if let Some(g)=out.0 {
+            &&& g.belongs(final(q)) && Some(g.owner@)==old(q).owner@
+            &&& out.2==Some(wake) && *final(r)==*old(r) && final(id).is_none()
+        } else {
+            let k=final(id).unwrap();
+            &&& final(id).is_some() && final(r).contains_key(k) && final(r)[k].value()==wake
+            &&& out.2==value_of(right_at(*old(r),k))
+            &&& final(r).remove(k)==old(r).remove(k)
+        },
+        old(id).is_some() ==> event(watching(old(q).queue@,old(id).unwrap()),
+            if out.0.is_some() {Wait::Observed} else {watching(final(q).queue@,old(id).unwrap())},
+            Input::PollTarget),
+{
+    let (ptr,Tracked(owner))=PPtr::new(wake);
+    let (guard,handle,retired)=q.poll(id,Tracked(token),ptr);
+    proof {
+        if old(id).is_some() {
+            let k=old(id).unwrap();
+            assert(ahead(old(q).queue@,k) =~= ahead(q.queue@,k));
+        } else {assert(!old(q).queue@.contains_key(old(q).next));}
+    }
+    let (old_wake,_)=apply_change(Ghost(old(q).queue@),Ghost(q.queue@),Tracked(r),
+        Ghost(*id),Ghost(Some(ptr)),Tracked(Some(owner)),retired,None);
+    (guard,handle,old_wake)
+}
+
+fn unlock_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+        guard:Held<T>)->(out:Option<W>)
+    requires old(q).inv(),witnesses(old(q).queue@,*old(r)),guard.belongs(old(q)),
+    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+        final(q).owner@==Some(guard.owner@),out.is_some()==!old(r).is_empty(),
+        forall|k:u128| #[trigger] old(r).contains_key(k) ==> {
+            &&& event(watching(old(q).queue@,k),watching(final(q).queue@,k),Input::Unlock)
+            &&& !final(r).contains_key(k) ==> out==Some(old(r)[k].value()) && *final(r)==old(r).remove(k)
+        },
+{
+    let selected=q.unlock(guard);
+    let (_,out)=apply_change(Ghost(old(q).queue@),Ghost(q.queue@),Tracked(r),
+        Ghost(None),Ghost(None),Tracked(None),None,selected);
+    proof {
+        assert forall|k:u128| #[trigger] old(r).contains_key(k) implies {
+            &&& event(watching(old(q).queue@,k),watching(q.queue@,k),Input::Unlock)
+            &&& !r.contains_key(k) ==> out==Some(old(r)[k].value()) && *r==old(r).remove(k)
+        } by {oldest(old(q).queue@,q.queue@,selected,k);}
+    }
+    out
+}
+}
+
+verus! {
+fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+        id:u128,Tracked(token):Tracked<WaitToken>)->(out:(Option<W>,Option<W>))
+    requires old(q).inv(),witnesses(old(q).queue@,*old(r)),
+        token.id()==old(q).live@.id(),token.key()==id,
+    ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
+        final(q).live@@==old(q).live@@.remove(id),
+        final(q).owner==old(q).owner,final(q).lease==old(q).lease,
+        out.0==value_of(right_at(*old(r),id)),
+        if old(r).contains_key(id) {out.1.is_none() && *final(r)==old(r).remove(id)}
+        else {
+            &&& out.1.is_some()==!old(r).is_empty()
+            &&& forall|k:u128| #[trigger] old(r).contains_key(k) ==> {
+                &&& event(watching(old(q).queue@,k),watching(final(q).queue@,k),Input::CancelSelected)
+                &&& !final(r).contains_key(k) ==> out.1==Some(old(r)[k].value())
+                    && *final(r)==old(r).remove(k)
+            }
+        },
+{
+    let (removed,forward)=q.cancel(id,Tracked(token));
+    let out=apply_change(Ghost(old(q).queue@),Ghost(q.queue@),Tracked(r),
+        Ghost(Some(id)),Ghost(None),Tracked(None),removed,forward);
+    proof {
+        if !old(r).contains_key(id) {
+            assert forall|k:u128| #[trigger] old(r).contains_key(k) implies {
+                &&& event(watching(old(q).queue@,k),watching(q.queue@,k),Input::CancelSelected)
+                &&& !r.contains_key(k) ==> out.1==Some(old(r)[k].value()) && *r==old(r).remove(k)
+            } by {oldest(old(q).queue@,q.queue@,forward,k);}
+        }
+    }
+    out
+}
+}

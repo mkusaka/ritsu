@@ -155,7 +155,7 @@ impl<P,W> Pool<P,W> {
             final(self).held@==old(self).held@,final(self).live@@==old(self).live@@.remove(id),
             out.0==pool,out.1.is_some()==old(self).queue@.contains_key(id),
             if out.1.is_some() {
-                final(self).queue@==old(self).queue@.remove(id) && out.2.is_none()
+                final(self).queue@==old(self).queue@.remove(id) && out.2.is_none() && out.1==Some(old(self).queue@[id])
             } else {
                 given(old(self).queue@,old(self).free,final(self).queue@,final(self).free,out.2,false)
             },

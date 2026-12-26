@@ -266,7 +266,7 @@ fn cancel_signal<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut u
         out.0.is_none() ==> out.1.is_some()==!old(q)@.is_empty(),
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         if out.0.is_some() {
-            final(q)@==old(q)@.remove(old(ticket).unwrap())
+            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.0==Some(old(q)@[old(ticket).unwrap()])
         } else {given(old(q)@,*old(free),final(q)@,*final(free),out.1,true)},
 {
     let id=ticket.unwrap();

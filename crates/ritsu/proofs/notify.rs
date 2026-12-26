@@ -53,7 +53,8 @@ fn wait_signal<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128
         old(ticket).is_none() ==> out.0==(*old(free)>0),
         out.0 ==> out.1==Some(wake) && final(q)@==old(q)@,
         !out.0 ==> *final(ticket)==if old(ticket).is_some() {*old(ticket)}else{Some(*old(next))},
-        !out.0 ==> final(q)@==old(q)@.insert(final(ticket).unwrap(),wake),
+        !out.0 ==> final(q)@==old(q)@.insert(final(ticket).unwrap(),wake)
+            && out.1==if old(ticket).is_some() {Some(old(q)@[old(ticket).unwrap()])} else {None},
         old(ticket).is_some() ==> final(q)@.dom()==old(q)@.dom()
             && out.0==!old(q)@.contains_key(old(ticket).unwrap()),
         old(ticket).is_none() ==> final(q)@.dom()==if out.0 {
@@ -86,7 +87,7 @@ fn withdraw_signal<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut
             if out.0.is_none() && *old(free)>0 {m+1} else {m}),
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         if out.0.is_some() {
-            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none()
+            final(q)@==old(q)@.remove(old(ticket).unwrap()) && out.1.is_none() && out.0==Some(old(q)@[old(ticket).unwrap()])
         } else {given(old(q)@,*old(free),final(q)@,*final(free),out.1,true)},
 {
     let id=ticket.unwrap();

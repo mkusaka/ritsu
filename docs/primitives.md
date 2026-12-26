@@ -2401,3 +2401,27 @@ moves both maps to the dispatcher. Each iteration consumes one
 permission and returns one observer. Condvar still enrolls before
 unlocking the associated mutex and can receive a notification before
 its first observer is installed. It retains the optional callback type.
+
+### Mutex observer permissions
+
+The mutex now uses the channel's registered observer proof for poll,
+unlock and withdrawal. Each queue key has one permission for a callback
+value. Refresh returns its exact predecessor. Unlock and selected
+cancellation consume one permission when a successor exists, return
+the corresponding observer and establish the service step for every
+waiting ticket. An ordinary withdrawal consumes only its own observer.
+The observer map and the mutex payload permission remain separate.
+The actual Waker vtable and external executor repoll remain trusted.
+
+### Grant callback ownership
+
+The [registered credit projection](../crates/verus-async/temporal/registered_credit.rs)
+instantiates the observer transfer proof for Semaphore, Notify and
+AutoResetEvent. Enqueue, refresh and selected repoll now carry the
+callback permissions alongside the future or staged delivery. A
+returned charge, publication, failed delivery or selected cancellation
+removes exactly one observer whenever the pending map is nonempty.
+Each removal establishes the same service step for every remaining
+target. Ordinary cancellation returns the removed observer without
+sending a notice. Swapping these two outputs failed the cancellation
+contract. External callback execution is still an assumption.
