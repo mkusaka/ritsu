@@ -195,4 +195,10 @@ impl AsyncWrite for End {
         })
         .await
     }
+    async fn close_write(&mut self) -> io::Result<()> {
+        let mut lane = self.write.lock().unwrap();
+        lane.closed = true;
+        lane.wake();
+        Ok(())
+    }
 }

@@ -58,8 +58,9 @@ connection. Requests on one connection are handled strictly in order.
 | Malformed request | One error response, then close |
 | Handler fails or panics before responding | 500, or the status matching a failed body read, then close |
 | Handler fails after starting a response | Truncate the response and close |
-| Shutdown token cancelled | Idle connections close, active ones finish their response first |
+| Shutdown token cancelled | Idle connections half-close and wait up to `drain_timeout` for the client, active ones finish their response first |
 | Upgrade offered | Ignored unless the handler calls `upgrade` |
+| Connection ends | Half-close, then discard input until the client closes, for up to `drain_timeout` |
 | CONNECT | 501, then close |
 
 Timeouts cover the wait for a request, the whole head, each body read and
@@ -132,8 +133,8 @@ reading, as some TLS implementations do, can still stall.
 ## Current limits
 
 - No CONNECT on the server, and no proxies, compression or cookies
-- No flush and no half close, since the stream traits lack them. After an
-  early response the server discards input for up to `drain_timeout`
+- A stream whose `close_write` is unsupported can still lose the end of a
+  response if the client sends more input while the server closes
 
 ## Examples
 

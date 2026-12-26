@@ -234,6 +234,7 @@ fn streamed_requests_reuse_a_pooled_connection() {
             assert_eq!(response.read_to_end(9).await.unwrap(), b"ok");
         }
         assert_eq!(client.idle_connections(), 1);
+        client.close_idle();
         stop.cancel();
         let (_, report) = server.join_next().await.unwrap();
         assert_eq!(report.unwrap().unwrap().accepted, 1);

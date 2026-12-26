@@ -121,6 +121,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         // mistaken for the next response.
         self.open
             && self.upload.is_complete()
+            && !self.io.is_unflushed()
             && self.body.is_done()
             && self.io.buffered().is_empty()
     }

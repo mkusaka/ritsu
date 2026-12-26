@@ -60,6 +60,12 @@ impl<S: AsyncWrite> AsyncWrite for Upgraded<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         self.stream.write(src).await
     }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush().await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.stream.close_write().await
+    }
 }
 
 /// The server's answer to a request to leave HTTP.

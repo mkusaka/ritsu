@@ -46,8 +46,8 @@ pub struct ServerConfig {
     /// Unread request body bytes discarded to keep a connection usable.
     /// A connection with more unread data is closed instead.
     pub max_drain_bytes: u64,
-    /// Longest time spent discarding input, before either the next request
-    /// or closing. Closing with unread input could destroy the response.
+    /// Longest time spent discarding input before the next request, and again
+    /// before closing. Closing with unread input could destroy the response.
     pub drain_timeout: Duration,
 }
 /// A lower bound on the speed of a request body.
@@ -438,9 +438,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if clean && self.keep_alive && self.drain().await {
             return true;
         }
-        if !self.until_close {
-            self.linger().await;
-        }
+        self.close().await;
         false
     }
 
@@ -480,22 +478,24 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         matches!(drained.await, Ok(Ok(true)))
     }
 
-    /// Give the peer time to read the response before a close with unread
-    /// input resets the stream. Without a half close, a peer that waits for
-    /// the end of the stream sees it only after this timeout.
-    async fn linger(&mut self) {
-        if self.body.is_done() && self.io.buffered().is_empty() && !self.lost {
-            return;
+    /// End the connection after complete output. Closing a socket with
+    /// unread input, or input that arrives soon after, resets it, which can
+    /// destroy a response the peer is still reading. So announce the end of
+    /// the output and discard input until the peer closes too, for a
+    /// bounded time.
+    ///
+    /// A stream without a half close tells the peer nothing until it is
+    /// dropped. It is dropped at once, unless input is known to be unread and
+    /// the response has its own end.
+    async fn close(&mut self) {
+        let half_closed = match self.io.close_write(self.config.write_timeout).await {
+            Ok(half_closed) => half_closed,
+            Err(_) => return,
+        };
+        let unread = !self.body.is_done() || !self.io.buffered().is_empty() || self.lost;
+        if half_closed || (unread && !self.until_close) {
+            self.io.discard_input(self.config.drain_timeout).await;
         }
-        let _ = timeout(self.config.drain_timeout, async {
-            loop {
-                self.io.consume(self.io.buffered().len());
-                if !matches!(self.io.fill().await, Ok(1..)) {
-                    return;
-                }
-            }
-        })
-        .await;
     }
 }
 
@@ -704,9 +704,10 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
 
 /// A connection ready to serve requests.
 ///
-/// The stream must tolerate a dropped pending read, as Ritsu sockets do.
-/// Since the stream has neither flush nor half close, writes must reach the
-/// peer without further calls.
+/// The stream must tolerate a dropped pending read, as Ritsu sockets do. It
+/// is flushed after each piece of a response. After a complete response it is
+/// closed with [close_write](AsyncWrite::close_write), which for TLS proves
+/// that nothing was cut off. A truncated response ends without it.
 pub struct ServerConnection<S> {
     core: Box<Core<S>>,
     peer: Option<SocketAddr>,
@@ -728,7 +729,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
     }
 
     /// Stop gracefully once this token is cancelled. An idle connection
-    /// closes at once. A request in progress completes first.
+    /// closes at once, but waits up to the drain timeout for its peer. A request in progress completes first.
     pub fn shutdown(mut self, token: CancellationToken) -> Self {
         self.core.shutdown = token;
         self
@@ -754,7 +755,10 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         loop {
             let head = match core.next_head(&mut parser).await {
                 Ok(Some(head)) => head,
-                Ok(None) => return Ok(()),
+                Ok(None) => {
+                    core.close().await;
+                    return Ok(());
+                }
                 Err(error) => {
                     let status = match &error {
                         Error::Parse(error) => ParseError::status(*error),

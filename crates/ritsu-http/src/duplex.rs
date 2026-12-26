@@ -160,6 +160,17 @@ pub(crate) enum Wait {
     Body(Duration, Instant),
 }
 
+/// Write some of this data, or flush without any.
+async fn push<S: AsyncRead + AsyncWrite>(
+    io: &mut Transport<S>,
+    data: Option<&[u8]>,
+) -> io::Result<usize> {
+    match data {
+        Some(data) => io.write_some(data).await,
+        None => io.flush_stream().await.map(|()| 0),
+    }
+}
+
 /// Continue sending until some input arrives, and return its length. Zero is
 /// the end of the stream. The input buffer must be empty.
 ///
@@ -183,7 +194,9 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     let mut slice = SLICE;
     loop {
         checkpoint().await;
-        if upload.is_over() {
+        let front = upload.queue.front().cloned();
+        let settled = front.is_none() && !io.is_unflushed();
+        if settled && upload.source.is_none() {
             let (limit, what) = match wait {
                 Wait::Sent => return Ok(None),
                 Wait::Head(limit) => (limit.saturating_sub(upload.since_end()), "response head"),
@@ -195,11 +208,8 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             let filled = timeout(limit, io.fill()).await;
             return Ok(Some(filled.map_err(|_| Error::Timeout(what))??));
         }
-        let Some(front) = upload.queue.front().cloned() else {
+        if let Some(source) = upload.source.as_mut().filter(|_| settled) {
             // Only the application delays the request now, so no limit applies.
-            let Some(source) = &mut upload.source else {
-                continue;
-            };
             let next = poll_fn(|cx| source.as_mut().poll_next(cx));
             match race(io.fill(), next).await {
                 Either::Left(filled) => return Ok(Some(filled?)),
@@ -207,9 +217,10 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             }
             moved = Instant::now();
             continue;
-        };
-        let data = &front[upload.sent..];
-        let mut written = now(io.write_some(data)).await;
+        }
+        // Without queued data, the stream still has to be flushed.
+        let data = front.as_deref().map(|piece| &piece[upload.sent..]);
+        let mut written = now(push(io, data)).await;
         if written.is_none() {
             if let Some(filled) = now(io.fill()).await {
                 *reading = true;
@@ -226,11 +237,17 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                     return Ok(Some(filled?));
                 }
             } else {
-                written = timeout(hold, io.write_some(data)).await.ok();
+                written = timeout(hold, push(io, data)).await.ok();
             }
         }
         if let Some(written) = written {
-            upload.settle(written);
+            match written {
+                Ok(_) if data.is_none() => (),
+                written => upload.settle(written),
+            }
+            if upload.failure.is_some() {
+                io.forget_flush();
+            }
             *reading = false;
             moved = Instant::now();
             slice = SLICE;

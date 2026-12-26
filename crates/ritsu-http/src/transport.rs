@@ -30,6 +30,8 @@ pub(crate) struct Transport<S> {
     // Set while a message is being written. If that fails or is cancelled,
     // an unknown prefix is on the wire and nothing may follow it.
     broken: bool,
+    /// Something was written after the last completed flush.
+    unflushed: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite> Transport<S> {
@@ -42,6 +44,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             out: Vec::new(),
             sent: 0,
             broken: false,
+            unflushed: false,
         }
     }
 
@@ -106,7 +109,13 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         self.resume(limit).await?;
         let mut sent = 0;
         while sent < rest.len() {
+            self.unflushed = true;
             sent += write_once(&mut self.stream, &rest[sent..], limit).await?;
+        }
+        if self.unflushed {
+            timeout(limit, self.flush_stream())
+                .await
+                .map_err(|_| Error::Timeout("write"))??;
         }
         self.broken = false;
         Ok(())
@@ -116,6 +125,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// continues where this one stopped. Only a failure breaks the stream.
     pub async fn resume(&mut self, limit: Duration) -> Result<(), Error> {
         while self.sent < self.out.len() {
+            self.unflushed = true;
             let unsent = &self.out[self.sent..];
             match write_once(&mut self.stream, unsent, limit).await {
                 Ok(count) => self.sent += count,
@@ -135,7 +145,57 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// Write a prefix without the rules for a broken stream. The caller
     /// keeps track of progress.
     pub async fn write_some(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.unflushed = true;
         self.stream.write(data).await
+    }
+
+    pub fn is_unflushed(&self) -> bool {
+        self.unflushed
+    }
+
+    /// Give up on the output after a failure.
+    pub fn forget_flush(&mut self) {
+        self.unflushed = false;
+    }
+
+    /// Flush the stream itself. Repeat it after dropping the future.
+    pub async fn flush_stream(&mut self) -> io::Result<()> {
+        loop {
+            match self.stream.flush().await {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => checkpoint().await,
+                result => {
+                    result?;
+                    self.unflushed = false;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Announce the end of the output. Returns false if the stream cannot,
+    /// and an error if the peer is gone or does not accept the output.
+    pub async fn close_write(&mut self, limit: Duration) -> Result<bool, Error> {
+        match timeout(limit, self.stream.close_write()).await {
+            Err(_) => Err(Error::Timeout("write")),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::Unsupported => Ok(false),
+            Ok(result) => {
+                result?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Discard input until the end of the stream or this limit.
+    pub async fn discard_input(&mut self, limit: Duration) {
+        let _ = timeout(limit, async {
+            loop {
+                self.consume(self.buffered().len());
+                if !matches!(self.fill().await, Ok(1..)) {
+                    return;
+                }
+            }
+        })
+        .await;
     }
 
     /// Decode from buffered input only. None means more input is needed.

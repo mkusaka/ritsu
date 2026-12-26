@@ -535,6 +535,8 @@ fn client_and_server_agree_over_tcp() {
             .unwrap();
         assert_eq!(response.head().status, Status::CONTENT_TOO_LARGE);
         drop(response);
+        // The server waits for idle peers to close as well.
+        client.close_idle();
         stop.cancel();
         let (_, report) = server.join_next().await.unwrap();
         let report = report.unwrap().unwrap();
