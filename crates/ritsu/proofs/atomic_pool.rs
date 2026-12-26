@@ -1,5 +1,7 @@
 // A complete successful steal from one lane. Includes the queue CAS,
 // source and destination masks, exclusive slot handoff and reply.
+mod cell { include!("../../verus-memory/proofs/exclusive_slot.rs"); }
+use cell::AtomicSlot;
 mod sleep { include!("idle.rs"); }
 mod control { include!("control.rs"); }
 mod worker {
@@ -9,19 +11,29 @@ include!("../../verus-memory/proofs/index_lifetime.rs");
 include!("../src/runtime/handoff_steps.rs");
 macro_rules! checked_handoff {
     (fn accept_claim<T>($job:ident: Option<T>, $closed:ident: bool) -> Result<Option<T>, Option<T>> $accept:block
-     fn stage_slot<T>($s:ident:&mut Option<T>, $v:ident:T) $put:block
-     fn take_slot<T>($t:ident:&mut Option<T>) -> T $take:block) => {
+     fn stage_legacy<T>($a:ident:&mut Option<T>, $x:ident:T) $legacy_put:block
+     fn take_legacy<T>($b:ident:&mut Option<T>) -> T $legacy_take:block
+     fn stage_slot<T>($s:ident:&AtomicSlot<T>, $v:ident:T) $put:block
+     fn take_slot<T>($t:ident:&AtomicSlot<T>) -> T $take:block) => {
         verus! {
             fn accept_claim<T>($job:Option<T>,$closed:bool) -> (out:Result<Option<T>,Option<T>>)
                 ensures out == (if $closed {Err($job)} else {Ok($job)}),
             $accept
-            fn stage_slot<T>($s:&mut Option<T>, $v:T)
-                requires old($s).is_none(),
-                ensures *final($s) == Some($v),
+            fn stage_legacy<T>($a:&mut Option<T>, $x:T)
+                requires old($a).is_none(),
+                ensures *final($a) == Some($x),
+            $legacy_put
+            fn take_legacy<T>($b:&mut Option<T>) -> (out:T)
+                requires old($b).is_some(),
+                ensures *old($b)==Some(out),final($b).is_none(),
+            $legacy_take
+            fn stage_slot<T>($s:&mut AtomicSlot<T>, $v:T)
+                requires old($s).wf(),old($s).value().is_none(),
+                ensures final($s).wf(),final($s).value() == Some($v),
             $put
-            fn take_slot<T>($t:&mut Option<T>) -> (out:T)
-                requires old($t).is_some(),
-                ensures *old($t) == Some(out), final($t).is_none(),
+            fn take_slot<T>($t:&mut AtomicSlot<T>) -> (out:T)
+                requires old($t).wf(), old($t).value().is_some(),
+                ensures final($t).wf(),old($t).value() == Some(out), final($t).value().is_none(),
             $take
         }
     }
@@ -30,7 +42,7 @@ handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
     lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool,
-    phase:u8, competing:bool, peer:bool, turns:u8)
+    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8)
     -> (out:(u8,u8,Option<T>,Option<T>))
     requires phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
@@ -50,9 +62,14 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let granted=reserve_attempt(&source,Tracked(&mut free),127,Ghost(empty),Ghost(initial));
     let id=granted.unwrap().unwrap();
     let ghost reserved = initial.insert(id,Phase::Reserved);
-    let mut slot = None;
+    let mut slot = AtomicSlot::new();
     let control=control::Control::allocate(name,external);
-    stage_slot(&mut slot, (control,value));
+    let mut legacy=None;
+    if atomic {
+        stage_slot(&mut slot, (control,value));
+    } else {
+        stage_legacy(&mut legacy, (control,value));
+    }
     proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
     let ghost staged = reserved.insert(id,Phase::Initialized);
     let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
@@ -106,7 +123,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let ghost claimed=published.insert(id,Phase::Claimed);
     let ghost after=choose |after:[u8;8]| #[trigger] encoded(after)==tickets.value()
         && live_word(free.value(),after,claimed) && len(after)+1==len(word);
-    let task=take_slot(&mut slot);
+    let task=if atomic {take_slot(&mut slot)}else{take_legacy(&mut legacy)};
     proof {pointer_cut(free.value(),plain(after),claimed,taken,Phase::Returned);}
     let ghost returned=claimed.insert(taken,Phase::Returned);
     release_slot(&source,Tracked(&mut free),taken,Ghost(after),Ghost(returned));

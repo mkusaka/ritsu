@@ -4,12 +4,16 @@ use loom::sync;
 mod queue {
     include!("../../../verus-memory/src/box_queue.rs");
 }
+mod slot {
+    include!("../../../verus-memory/loom/tests/support/slot.rs");
+}
 mod protocol {
     use super::queue::IndexQueue;
+    use super::slot::AtomicSlot;
     use loom::{
         sync::{
             atomic::{AtomicU8, Ordering},
-            Arc, Mutex,
+            Arc,
         },
         thread,
     };
@@ -26,9 +30,9 @@ mod protocol {
             let closer = target.clone();
             let closer = thread::spawn(move || closer.close());
             let lease = Lease::claim(&free, 0).unwrap();
-            let mut slot = None;
-            stage_slot(&mut slot, 41usize);
-            let task = take_slot(&mut slot);
+            let slot = AtomicSlot::new();
+            stage_slot(&slot, 41usize);
+            let task = take_slot(&slot);
             let closed = target.is_closed();
             let accepted = accept_claim(Some((task, lease)), closed);
             assert_eq!(accepted.is_err(), closed);
@@ -45,7 +49,8 @@ mod protocol {
             let destination = Arc::new(vec![Lane::new(1)]);
             let queue = Arc::new(IndexQueue::new());
             let lease = Lease::claim(&source, 0).unwrap();
-            let slot = Arc::new(Mutex::new(Some(lease)));
+            let slot = Arc::new(AtomicSlot::new());
+            stage_slot(&slot, lease);
             queue.try_push(0).unwrap();
             let other = slot.clone();
             let remote = queue.clone();
@@ -53,7 +58,7 @@ mod protocol {
             let thief = thread::spawn(move || {
                 let dst = Lease::claim(&credit, 0).unwrap();
                 if let Some(ticket) = remote.try_steal() {
-                    let task = other.try_lock().unwrap().take().unwrap();
+                    let task = take_slot(&other);
                     assert_eq!(locate(task.position).1, ticket);
                     drop(task);
                     drop(dst);
@@ -65,14 +70,14 @@ mod protocol {
             queue.close();
             let owned = queue.try_pop();
             if let Some(ticket) = owned {
-                let task = slot.try_lock().unwrap().take().unwrap();
+                let task = take_slot(&slot);
                 assert_eq!(locate(task.position).1, ticket);
                 drop(task);
             }
             assert_ne!(owned.is_some(), thief.join().unwrap());
             assert_eq!(source[0].free.load(Ordering::Acquire), 1);
             assert_eq!(destination[0].free.load(Ordering::Acquire), 1);
-            assert!(slot.try_lock().unwrap().is_none());
+            assert!(slot.try_pop().is_none());
         });
     }
 
@@ -81,16 +86,16 @@ mod protocol {
         loom::model(|| {
             let queue = Arc::new(IndexQueue::new());
             let source = Arc::new(vec![Lane::new(1)]);
-            let slot = Arc::new(Mutex::new(None));
+            let slot = Arc::new(AtomicSlot::new());
             let next = queue.clone();
             let free = source.clone();
             let other = slot.clone();
             let writer = thread::spawn(move || {
                 let lease = Lease::claim(&free, 0).unwrap();
                 let id = locate(lease.position).1;
-                *other.try_lock().unwrap() = Some(lease);
+                stage_slot(&other, lease);
                 if next.try_push_local(id).is_err() {
-                    drop(other.try_lock().unwrap().take().unwrap());
+                    drop(take_slot(&other));
                     false
                 } else {
                     true
@@ -99,7 +104,7 @@ mod protocol {
             queue.close();
             let pulled = queue.try_pop();
             if let Some(ticket) = pulled {
-                let task = slot.try_lock().unwrap().take().unwrap();
+                let task = take_slot(&slot);
                 assert_eq!(locate(task.position).1, ticket);
                 drop(task);
             }

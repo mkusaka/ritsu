@@ -265,6 +265,10 @@ join latency are outside the warm admission claim.
 
 ## Atomic admission and steals
 
+[Atomic transfer slots](atomic-slot.md) are available separately through
+Runtime::with_atomic_slots. This opt-in replaces per-seat try_lock with
+a single checked CAS, in-place replacement and publication store.
+
 Runtime::with_atomic_stealing uses the inline layout and ticket executor.
 Each worker preallocates seven-seat lanes, truncating the final lane to
 the requested capacity. A producer claims a free bit, stores its runner

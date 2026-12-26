@@ -13,7 +13,7 @@ use std::{
     },
     thread::{self, Thread},
 };
-use verus_memory::IndexQueue;
+use verus_memory::{AtomicSlot, IndexQueue};
 
 include!("seat.rs");
 include!("idle.rs");
@@ -25,16 +25,24 @@ const _: () = assert!(IndexQueue::CAPACITY == 7);
 impl Inbox {
     // The writing producer owns the slot until publication. Successful
     // pop, steal or failed publication transfers it to exactly one taker.
-    // Mutex supplies safe interior mutability. No operation waits for it.
+    // The cell checks each ownership transfer with one SC claim.
     fn take(&self, position: usize) -> Inline {
-        take_slot(&mut self.slots[position].try_lock().expect("exclusive ticket"))
+        match &self.slots {
+            Slots::Atomic(cells) => take_slot(&cells[position]),
+            Slots::Legacy(cells) => {
+                take_legacy(&mut cells[position].try_lock().expect("exclusive ticket"))
+            }
+        }
     }
     fn publish(&self, position: usize, task: Inline, movable: bool) -> Result<(), SpawnError> {
         let (lane, id) = locate(position);
         let ready = &self.lanes[lane].ready;
-        {
-            let mut slot = self.slots[position].try_lock().expect("exclusive lease");
-            stage_slot(&mut slot, task);
+        match &self.slots {
+            Slots::Atomic(cells) => stage_slot(&cells[position], task),
+            Slots::Legacy(cells) => stage_legacy(
+                &mut cells[position].try_lock().expect("exclusive lease"),
+                task,
+            ),
         }
         let published = if movable {
             ready.try_push(id)
@@ -52,15 +60,19 @@ impl Inbox {
     }
 }
 
+enum Slots {
+    Legacy(Box<[Mutex<Option<Inline>>]>),
+    Atomic(Box<[AtomicSlot<Inline>]>),
+}
 pub(super) struct Inbox {
     lanes: Arc<Vec<Lane>>,
-    slots: Box<[Mutex<Option<Inline>>]>,
+    slots: Slots,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
     idle: Idle,
 }
 impl Inbox {
-    pub(super) fn new(capacity: usize) -> Self {
+    pub(super) fn new(capacity: usize, atomic: bool) -> Self {
         const N: usize = IndexQueue::CAPACITY;
         Self {
             lanes: Arc::new(
@@ -69,7 +81,11 @@ impl Inbox {
                     .map(|base| Lane::new(capacity - base))
                     .collect(),
             ),
-            slots: (0..capacity).map(|_| Mutex::new(None)).collect(),
+            slots: if atomic {
+                Slots::Atomic((0..capacity).map(|_| AtomicSlot::new()).collect())
+            } else {
+                Slots::Legacy((0..capacity).map(|_| Mutex::new(None)).collect())
+            },
             owner: OnceLock::new(),
             hint: AtomicUsize::new(0),
             idle: Idle::default(),
@@ -266,7 +282,7 @@ mod tests {
     #[test]
     fn short_lanes_never_grant_past_the_flat_payload_array() {
         for capacity in 1..=23 {
-            let inbox = Inbox::new(capacity);
+            let inbox = Inbox::new(capacity, true);
             let mut held = Vec::new();
             for expected in 0..capacity {
                 let lease = inbox.claim().unwrap();
@@ -287,7 +303,7 @@ mod tests {
 
     #[test]
     fn close_between_steal_and_install_returns_destination_lease() {
-        let pool = [Inbox::new(1), Inbox::new(1)];
+        let pool = [Inbox::new(1, true), Inbox::new(1, true)];
         let join = submit::<_, std::task::Waker>(
             &pool,
             [0].into_iter(),

@@ -49,17 +49,16 @@ fn main() {
             if hot && workers == 1 {
                 continue;
             }
-            for round in 0..=8 {
+            for round in 0..=9 {
                 let mut variants = [
                     (
                         "inline",
                         Runtime::with_inline_tasks as fn(usize, usize) -> _,
                     ),
                     ("atomic", Runtime::with_atomic_stealing),
+                    ("slots", Runtime::with_atomic_slots),
                 ];
-                if round % 2 == 1 {
-                    variants.reverse();
-                }
+                variants.rotate_left(round % 3);
                 for (name, build) in variants {
                     let rt = build(workers, BATCH).unwrap();
                     measure(name, &rt, workers, round, hot);

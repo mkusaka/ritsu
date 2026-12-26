@@ -31,3 +31,8 @@ pub use slab::{ConcurrentSlab, Lease};
 mod box_queue;
 #[cfg(target_has_atomic = "64")]
 pub use box_queue::{BoxQueue, IndexQueue};
+
+#[cfg(target_has_atomic = "8")]
+mod atomic_slot;
+#[cfg(target_has_atomic = "8")]
+pub use atomic_slot::AtomicSlot;
