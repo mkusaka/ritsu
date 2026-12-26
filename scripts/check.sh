@@ -22,6 +22,7 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness edge::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness attempt_tests
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib files::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib repeated_immediate_edges
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test readiness expiration_drops_pending_once
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test transfer --test clock_shutdown

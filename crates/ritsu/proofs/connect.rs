@@ -46,3 +46,24 @@ fn ordered(attempts:&[Option<Result<usize,u8>>],timeout:u8)->(out:(usize,Result<
     }
 }
 }
+
+include!("shared/attempt.rs");
+verus! {
+// One poll of an active candidate, including the operation-first tie.
+fn candidate(i:&mut usize,n:usize,obs:Option<Result<usize,u8>>,due:bool,timeout:u8)
+    ->(out:Option<Result<usize,u8>>)
+    requires *old(i)<n,
+    ensures *final(i)<n,
+        observed(Attempt{left:(n-*old(i)) as nat,due},
+            Attempt{left:if out.is_some(){0nat}else{(n-*final(i)) as nat},due:false},
+            obs.is_some(),obs.is_some() && obs.unwrap().is_ok()),
+        out.is_some() && out.unwrap().is_ok() ==> out==obs,
+        !due && obs.is_none() ==> *final(i)==*old(i) && out.is_none(),
+{
+    match resolve(obs,due,timeout) {
+        None=>None,
+        Some(Ok(value))=>finish_attempt(i,n,value),
+        Some(Err(e))=>finish_attempt(i,n,Err(e)),
+    }
+}
+}

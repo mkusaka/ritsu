@@ -12,6 +12,7 @@ pub use initialization::{Condvar, OnceCell, OnceLock};
 mod phaser;
 pub use phaser::{Party, Phaser};
 mod groups;
+pub(crate) use groups::InlineLatch;
 pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
 mod locks;
 pub use locks::{Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};

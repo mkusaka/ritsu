@@ -575,3 +575,14 @@ was skipped and an error can be returned only at the last index.
 DNS, descriptor lifetime, connect readiness and clock progress remain
 external. The loopback test checks a refused attempt, first-success
 selection, pool resolution, invalid limits and deadline ties.
+
+The candidate poll client also composes the operation-first race with
+the retry body on pending, expired and ready observations. Its shared
+[relation](../crates/ritsu/proofs/shared/attempt.rs) feeds the
+[termination argument](../crates/verus-async/temporal/connect.rs).
+Each remaining address costs two service steps before expiry and one
+after expiry. Stuttering polls are free. Delivery of the deadline and
+repoll after expiry must receive fair service. A cancellation can
+terminate the trace early. The model abstracts opening a candidate,
+cooperative rescheduling and the time to drop each socket. It gives
+no wall-clock bound for name resolution or the OS.

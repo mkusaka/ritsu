@@ -161,3 +161,23 @@ It checks allocation identities, initialized prefixes and pool counts.
 A single read may be short. Descriptor duplication, actual file contents,
 drop behavior and OS offset isolation are assumptions. This argument
 does not establish ordering for conflicting writes.
+
+### Blocking pool setup
+
+The blocking group embeds the same latch state used by CountdownLatch
+inside the shared worker group. Completion futures borrow its mutex.
+The observer queue, last-worker wake and failure publication rules are
+unchanged. There is no additional reference count for the latch.
+
+Run cargo run --release --locked --manifest-path perf/Cargo.toml --bin
+file_start (one line). Counts span construction through joining all
+workers, with one warmup per size. In a local matched release build
+each of 100 samples gave the following allocation totals.
+
+| Workers | Nested latch | Embedded latch |
+| --- | --- | --- |
+| 1 | 14 calls, 770 bytes | 13 calls, 754 bytes |
+| 4 | 29 calls, 1256 bytes | 28 calls, 1240 bytes |
+
+Thread scheduling on a shared host dominates the time column. These
+measurements establish an allocation difference only.

@@ -407,7 +407,7 @@ impl Handle {
 }
 
 struct BlockingGroup {
-    remaining: crate::sync::CountdownLatch,
+    remaining: crate::sync::InlineLatch,
     failed: std::sync::atomic::AtomicBool,
 }
 
@@ -470,7 +470,7 @@ impl Driver {
             let mut workers = Vec::new();
             let count = capacity.min(4);
             let group = Arc::new(BlockingGroup {
-                remaining: crate::sync::CountdownLatch::new(count),
+                remaining: crate::sync::InlineLatch::new(count),
                 failed: std::sync::atomic::AtomicBool::new(false),
             });
             for id in 0..count {
@@ -638,7 +638,7 @@ mod tests {
         use std::task::Waker;
         let (tx, rx) = crate::channel::bounded(1);
         let group = Arc::new(BlockingGroup {
-            remaining: crate::sync::CountdownLatch::new(1),
+            remaining: crate::sync::InlineLatch::new(1),
             failed: std::sync::atomic::AtomicBool::new(false),
         });
         let worker = FileWorker(group.clone());
@@ -673,7 +673,7 @@ mod tests {
         use super::*;
         use std::sync::atomic::{AtomicBool, Ordering};
         let group = Arc::new(BlockingGroup {
-            remaining: crate::sync::CountdownLatch::new(2),
+            remaining: crate::sync::InlineLatch::new(2),
             failed: AtomicBool::new(false),
         });
         let error = FileWorker(group.clone());

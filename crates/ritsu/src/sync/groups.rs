@@ -88,7 +88,7 @@ struct Work {
 }
 type Shared = Arc<Mutex<Work>>;
 
-fn finish(shared: &Shared) -> bool {
+fn finish(shared: &Mutex<Work>) -> bool {
     let mut state = shared.lock().unwrap();
     if !finish_work(&mut state.remaining) {
         return false;
@@ -100,7 +100,7 @@ fn finish(shared: &Shared) -> bool {
 }
 
 struct Completion<'a> {
-    shared: &'a Shared,
+    shared: &'a Mutex<Work>,
     ticket: Option<Ticket>,
 }
 impl Future for Completion<'_> {
@@ -129,15 +129,14 @@ impl Drop for Completion<'_> {
     }
 }
 
-/// A fixed countdown. Once open, this latch stays open.
-#[derive(Clone)]
-pub struct CountdownLatch(Shared);
-impl CountdownLatch {
+// An owner already behind an Arc can embed this state directly.
+pub(crate) struct InlineLatch(Mutex<Work>);
+impl InlineLatch {
     pub fn new(count: usize) -> Self {
-        Self(Arc::new(Mutex::new(Work {
+        Self(Mutex::new(Work {
             remaining: count,
             ..Work::default()
-        })))
+        }))
     }
     pub fn remaining(&self) -> usize {
         self.0.lock().unwrap().remaining
@@ -154,6 +153,26 @@ impl CountdownLatch {
             ticket: None,
         }
         .await
+    }
+}
+
+/// A fixed countdown. Once open, this latch stays open.
+#[derive(Clone)]
+pub struct CountdownLatch(Arc<InlineLatch>);
+impl CountdownLatch {
+    pub fn new(count: usize) -> Self {
+        Self(Arc::new(InlineLatch::new(count)))
+    }
+    pub fn remaining(&self) -> usize {
+        self.0.remaining()
+    }
+
+    /// Return true only on the transition from one to zero.
+    pub fn count_down(&self) -> bool {
+        self.0.count_down()
+    }
+    pub async fn wait(&self) {
+        self.0.wait().await
     }
 }
 

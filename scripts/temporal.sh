@@ -285,6 +285,8 @@ fi
 echo 'Rejected reopening owner service after handoff to retirement.'
 
 cp crates/ritsu/proofs/connect.rs "$tmp/clock/proofs/"
+mkdir -p "$tmp/clock/proofs/shared"
+cp crates/ritsu/proofs/shared/attempt.rs "$tmp/clock/proofs/shared/"
 sed 's/result.is_err()/result.is_ok()/' crates/ritsu/src/io/connect_steps.rs >"$tmp/clock/src/io/connect_steps.rs"
 if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -293,6 +295,14 @@ if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected retrying a successful connection.'
+"$verus" "${tla_args[@]}" "$root/temporal/connect.rs"
+if "$verus" "${tla_args[@]}" --cfg reset_due_control --verify-root --verify-function account "$root/temporal/connect.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures budget(t)<=budget(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected resetting an expired attempt without advancing.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/probe.rs"
 if "$verus" "${tla_args[@]}" --cfg same_probe_control --verify-root --verify-function decreases_on_attempt "$root/temporal/probe.rs" >"$tmp/log" 2>&1 ||
@@ -311,6 +321,14 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
+"$verus" "${tla_args[@]}" "$root/temporal/worker_service.rs"
+if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures work_rank(t)<work_rank(s)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected a worker transition that discards a visit.'
 
 # Single-observer cleanup must use the isolated adapter during an unwind.
 sed -e 's|include!("../../ritsu/src/primitives/finish_steps.rs");|include!("finish_steps.rs");|' \
@@ -324,3 +342,13 @@ if "$verus" "${tla_args[@]}" "$tmp/finish.rs" --verify-only-module observer \
     exit 1
 fi
 echo 'Rejected invoking an unguarded observer during unwind.'
+
+# A queued refresh can repeat forever without handing off the guard.
+if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg queued_repoll_control \
+    --verify-only-module mutex_projection --verify-function '*decreases_on_service*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'serviced()(s,t) && obligation(s)>0 ==> obligation(t)<obligation(s)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected treating a queued mutex repoll as release service.'
