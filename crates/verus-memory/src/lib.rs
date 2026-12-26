@@ -8,3 +8,9 @@ use std::sync;
 
 mod slot;
 pub use slot::{oneshot, Publisher, Receiver, TryTakeError};
+
+#[cfg(target_has_atomic = "64")]
+/// Experimental bounded FIFO for byte-sized tickets. No borrowed payloads.
+/// Producers must close explicitly. An empty queue without producers still
+/// reports Empty until closed.
+pub mod tickets;

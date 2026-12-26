@@ -132,3 +132,10 @@ samples gave 9 total allocations on the reference and 6 on either compact
 configuration. Only the reserved small task used one spawn allocation.
 Five compact tests cover local state, remote wake, reuse and shutdown.
 The optional async-task backend extends the TCB. Keep the reference default.
+
+## 2026-12-26 — M2 tickets and M3 mailbox
+
+[Ticket FIFO](queue.md) passes the shared executable Verus harness (9 items),
+memory Loom suite (10 tests including controls) and native tests. The
+[mailbox](mailbox.md) passes four integration tests. Only the seven-ticket
+word has a lock-free progress argument. Payload ownership remains locked.

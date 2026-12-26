@@ -18,3 +18,5 @@ pub mod uring;
 
 #[cfg(feature = "compact")]
 pub mod compact;
+#[cfg(target_has_atomic = "64")]
+pub mod mailbox;

@@ -1,0 +1,111 @@
+#![cfg(target_has_atomic = "64")]
+use ritsu::{
+    mailbox::{channel, TrySendError, CAPACITY},
+    LocalExecutor,
+};
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Wake, Waker},
+};
+
+#[derive(Default)]
+struct Flag(AtomicBool);
+impl Wake for Flag {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn cancellation_does_not_strand_another_sender() {
+    let (tx, mut rx) = channel();
+    for n in 0..CAPACITY {
+        tx.try_send(n).unwrap()
+    }
+    assert_eq!(tx.try_send(77), Err(TrySendError::Full(77)));
+    let flag = Arc::new(Flag::default());
+    let waker = Waker::from(flag.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut a = Box::pin(tx.send(77));
+    let mut b = Box::pin(tx.send(88));
+    assert!(a.as_mut().poll(&mut cx).is_pending());
+    assert!(b.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(rx.try_recv(), Ok(0));
+    drop(a);
+    assert!(flag.0.load(Ordering::Relaxed));
+    assert_eq!(LocalExecutor::new().run_until(b), Ok(()));
+    assert!(rx.close());
+    assert!(!rx.close());
+    assert_eq!(tx.try_send(9), Err(TrySendError::Closed(9)));
+    LocalExecutor::new().run_until(async {
+        for n in 1..CAPACITY {
+            assert_eq!(rx.recv().await, Some(n));
+        }
+        assert_eq!(rx.recv().await, Some(88));
+        assert_eq!(rx.recv().await, None);
+    });
+}
+
+#[test]
+fn receiver_drop_reclaims_buffer_and_wakes_blocked_sender() {
+    let (tx, rx) = channel();
+    let value = Arc::new(());
+    for _ in 0..CAPACITY {
+        tx.try_send(value.clone()).unwrap()
+    }
+    let flag = Arc::new(Flag::default());
+    let waker = Waker::from(flag.clone());
+    let mut send = Box::pin(tx.send(value.clone()));
+    assert!(send
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(rx);
+    assert!(flag.0.load(Ordering::Relaxed));
+    assert_eq!(Arc::strong_count(&value), 2);
+    let returned = LocalExecutor::new().run_until(send).unwrap_err();
+    assert!(Arc::ptr_eq(&value, &returned));
+}
+
+#[test]
+fn cancelled_receive_leaves_next_item_for_successor() {
+    let (tx, mut rx) = channel();
+    let mut recv = Box::pin(rx.recv());
+    assert!(recv
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    tx.try_send(String::from("value")).unwrap();
+    drop(recv);
+    assert_eq!(rx.try_recv().unwrap(), "value");
+}
+
+#[test]
+fn concurrent_producers_preserve_order_and_last_drop_closes() {
+    let (tx, mut rx) = channel();
+    std::thread::scope(|scope| {
+        for id in 0..4 {
+            let tx = tx.clone();
+            scope.spawn(move || {
+                LocalExecutor::new().run_until(async move {
+                    for n in 0..256 {
+                        tx.send((id, n)).await.unwrap();
+                    }
+                })
+            });
+        }
+        drop(tx);
+        LocalExecutor::new().run_until(async {
+            let mut next = [0; 4];
+            while let Some((id, n)) = rx.recv().await {
+                assert_eq!(n, next[id]);
+                next[id] += 1;
+            }
+            assert_eq!(next, [256; 4]);
+        });
+    });
+}
