@@ -17,3 +17,24 @@ macro_rules! gate_transition {
         }
     };
 }
+
+#[allow(unused_macros)]
+macro_rules! gate_orders {
+    ($emit:ident) => {
+        $emit! { Acquire, AcqRel, Acquire }
+    };
+}
+
+#[allow(unused_macros)]
+macro_rules! gate_retry {
+    ($emit:ident) => {
+        $emit! {
+            fn retry_phase(phase:&mut u8, result:Result<u8,u8>)->bool {
+                match result {
+                    Ok(_) => true,
+                    Err(actual) => { *phase=actual; false }
+                }
+            }
+        }
+    };
+}

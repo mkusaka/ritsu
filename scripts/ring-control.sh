@@ -64,3 +64,13 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Rejected kernel mutation of an unentered buffer"
+
+cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
+sed 's/\*phase=actual;/let _=actual;/' crates/ritsu/src/uring_transition.rs >"$tmp/src/uring_transition.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq '*final($p)==match $r' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected ignoring the competing file phase on CAS failure"

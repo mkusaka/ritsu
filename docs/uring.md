@@ -238,3 +238,24 @@ not free the vector backing storage. The model assumes a valid descriptor,
 stable allocation, a correct mapping of ring entries to owners, serialized
 cache transitions and kernel writes restricted to the submitted slice.
 It does not establish these premises from the kernel or the raw SQ push.
+
+### Gate retries and visibility
+
+The [SC client](../crates/ritsu/proofs/uring.rs) runs two contested CAS
+operations using the same phase transition and result handler as the file
+driver. Starting from queued, a successful competitor can start or cancel,
+then finish or lose the request. No third successful competing modification
+is possible. Rejecting directly from a stale observation still requires the
+operation-specific authorization rules. This argument does not impose a
+wall-clock bound.
+
+The [iRC11 client](../crates/verus-memory/irc11/file_gate.rs) reuses the
+packed queue RMW chain and failed observation lemmas. A terminal CAS
+imports the preceding owner's view. A failed acquire CAS observing that
+winner imports its published view too. Relaxing that acquisition fails
+the visibility postcondition. The ordering constants, phase decisions
+and failure handler are shared with production. Run `scripts/memory.sh`
+with `IRC11_VERUS` configured. The pinned wrapper passes the expected
+operand to update_fail on Err. The proof therefore requires an explicit
+relation on the observed value. Binding that relation to a compiler
+intrinsic, and mapping the kernel ABI, remain trust assumptions.

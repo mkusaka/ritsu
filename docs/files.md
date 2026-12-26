@@ -209,3 +209,29 @@ offset and alignment. An unsuitable filesystem can reject direct I/O.
 There is no automatic replay. The Linux test requires an aligned 4 KiB
 round trip when RITSU_REQUIRE_DIRECT is set. It checks the returned bytes
 and address, without asserting how the kernel caches the request.
+
+## Fresh and pooled reads at depth
+
+`cargo run --release --locked --manifest-path perf/Cargo.toml --bin depth_loans`
+runs cached 4 KiB positional reads at depths 8 and 32. Each wave duplicates
+descriptors, acquires fresh or recycled buffers, checks selected bytes,
+collects results in order and retires buffers. The pool starts full and
+must return to full between waves. The instrumented system allocator
+counts process-wide requests. Preallocation is excluded. Every backend
+uses the same local executor. The strict Linux job adds native routes.
+
+[Local samples](../perf/depth-loans.csv) on shared AMD EPYC 9V74 Linux,
+nine visible CPUs, Rust 1.101.0. Each cell gives median total ms for
+4,096 reads and median wave p99 µs over seven rounds after warmup.
+
+| Route | Depth 8 | Depth 32 |
+| --- | ---: | ---: |
+| Ritsu blocking, fresh | 25.50 / 120 | 19.21 / 275 |
+| Ritsu blocking, pooled | 24.07 / 86 | 20.47 / 265 |
+| Smol unblock | 29.97 / 111 | 23.73 / 381 |
+| Tokio spawn_blocking | 42.07 / 180 | 43.47 / 794 |
+
+Reusing the pool removed one allocation and 4,096 requested bytes per
+read. Total time increased at depth 32 on this host. Keep both ownership
+paths available. Compare only within this benchmark, since other depth
+runs reuse vectors across waves without an instrumented allocator.

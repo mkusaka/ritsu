@@ -6,6 +6,15 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 gate_transition!(rust_items);
+gate_retry!(rust_items);
+macro_rules! orderings {
+    ($load:ident,$success:ident,$failure:ident) => {
+        const LOAD: Ordering = Ordering::$load;
+        const SUCCESS: Ordering = Ordering::$success;
+        const FAILURE: Ordering = Ordering::$failure;
+    };
+}
+gate_orders!(orderings);
 
 // Queued (0) branches into running (1) or cancelled (2), both finish (3).
 // Losing the request owner before finish closes any nonterminal phase (4).
@@ -17,14 +26,11 @@ impl Gate {
     }
 
     fn apply(&self, action: Action) -> bool {
-        let mut before = self.0.load(Ordering::Acquire);
+        let mut before = self.0.load(LOAD);
         while let Some(next) = transition(before, action) {
-            match self
-                .0
-                .compare_exchange(before, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return true,
-                Err(actual) => before = actual,
+            let attempt = self.0.compare_exchange(before, next, SUCCESS, FAILURE);
+            if retry_phase(&mut before, attempt) {
+                return true;
             }
         }
         false

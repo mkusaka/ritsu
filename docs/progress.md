@@ -733,3 +733,16 @@ proving eventual reaper service remain open.
 - A. One-shot publication and observer registration now use one mutex.
   [Fused samples](../perf/messages-fused.csv) reduce pending handoff
   time from 1.249 to 0.550 ms for 16,384 calls in this comparison.
+
+### File gate interference and wake delivery
+
+- A. Coalesced parker publication now has an iRC11 acquisition control.
+  Observer cleanup guards preserve an existing unwind across batch
+  notification and grant return.
+- B. The ticket retry proof accounts for interference even across ABA.
+  The failed observation relation is shared with the file gate. The
+  pinned failed-CAS wrapper limitation remains open.
+- D. The file gate uses a shared failure handler. Losing to two legal
+  modifications precludes another retry. The [weak-memory checks](uring.md)
+  reject relaxed observation. [Allocation measurements](files.md)
+  include checkout and retirement per read.

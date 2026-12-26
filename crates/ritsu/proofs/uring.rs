@@ -387,3 +387,43 @@ spec fn consumed_prefix_spec(n:usize,pending:usize)->int {
     if pending>n {n as int} else {n-pending}
 }
 }
+
+macro_rules! checked_retry {
+    (fn retry_phase($p:ident:&mut u8,$r:ident:Result<u8,u8>)->bool $body:block) => {
+        verus! {
+            fn retry_phase($p:&mut u8,$r:Result<u8,u8>)->(ok:bool)
+                ensures ok==$r.is_ok(), *final($p)==match $r {Ok(_)=>*old($p),Err(actual)=>actual},
+            $body
+        }
+    };
+}
+gate_retry!(checked_retry);
+
+verus! {
+// The first CAS can lose to start or cancel. The second can lose
+// only to a terminal transition. A no-op rejection needs no CAS.
+fn two_losses(ours:Action,first:Action,second:Action)
+    requires decide(0,ours).is_some(), decide(0,first).is_some(),
+        decide(decide(0,first).unwrap(),second).is_some(),
+{
+    let (gate,Tracked(mut right))=PAtomicU8::new(0);
+    let mut phase=gate.load(Tracked(&right));
+    let candidate=transition(phase,ours).unwrap();
+    let other=transition(0,first).unwrap();
+    let first_win=gate.compare_exchange(Tracked(&mut right),0,other);
+    assert(first_win.is_ok());
+    let missed=gate.compare_exchange(Tracked(&mut right),phase,candidate);
+    let won=retry_phase(&mut phase,missed);
+    assert(!won && phase==other);
+    if let Some(next)=transition(phase,ours) {
+        let terminal=transition(other,second).unwrap();
+        let second_win=gate.compare_exchange(Tracked(&mut right),other,terminal);
+        assert(second_win.is_ok());
+        let failed=gate.compare_exchange(Tracked(&mut right),phase,next);
+        let finished=retry_phase(&mut phase,failed);
+        assert(!finished && phase==terminal);
+        let no_retry=transition(phase,ours);
+        assert(no_retry.is_none());
+    }
+}
+}

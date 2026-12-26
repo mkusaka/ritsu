@@ -53,3 +53,23 @@ if "$IRC11_VERUS" --cfg lease_relaxed_control "$model" >"$log" 2>&1 ||
     exit 1
 fi
 echo "iRC11 rejected reusing a stolen destination without acquiring retirement."
+
+model=crates/verus-memory/irc11/park.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg park_relaxed_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'error: assertion failed' "$log" ||
+   ! grep -Fq 'cuts[last].end.contains(cuts[k].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing a coalesced parker publication."
+
+model=crates/verus-memory/irc11/file_gate.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg gate_relaxed_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'end.contains(w.start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a relaxed failed file gate CAS."
