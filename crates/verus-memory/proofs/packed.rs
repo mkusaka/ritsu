@@ -93,6 +93,7 @@ fn offer_equivalent(b:[u8;8],id:u8,local:bool)->(out:([u8;8],bool,u64))
     ensures valid(out.0), closed(out.0)==closed(b),
         out.2==spec_u64_from_le_bytes(out.0@),
         out.1==(!closed(b) && id<128 && len(b)<7),
+        out.1 ==> out.2==stamp(spec_u64_from_le_bytes(b@),if local {(id+128) as u8} else {id}),
         !out.1 ==> out.0==b,
         out.1 ==> contents(out.0)==contents(b).push(if local {(id+128) as u8} else {id}),
         out.1 ==> len(out.0)==len(b)+1,

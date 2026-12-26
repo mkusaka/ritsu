@@ -44,6 +44,7 @@ proof fn place<T>(tracked l:&mut Ledger,tracked c:Cell<T>,tracked b:RawBox<T>,pu
         valid(put),put.order==exchange(),c.last.after==put.before,
         allocated(put.next,&b),put.start.contains(initialized),
     ensures final(l).auth.id()==old(l).auth.id(),coherent(final(l),&out.0),out.0.id==c.id,out.0.last==put,
+        adjacent(c.last,put),
         held(final(l),&out.1,c.id,Phase::Initialized),
         out.0.value.unwrap().payload==b,out.0.value.unwrap().initialized==initialized,
         final(l).auth@==old(l).auth@.insert(c.id,Phase::Initialized),

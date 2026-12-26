@@ -15,7 +15,13 @@ spec fn ranked(a:Layout)->bool {
         && a.slots[i]!=a.mask && a.slots[i]!=a.fifo
     &&& forall|i:u8,j:u8|i<j<7 ==> #[trigger] a.slots[i]!=#[trigger] a.slots[j]
 }
+enum Edge {
+    Private,
+    Visible(Rmw<u64>),
+    Recycled(Rmw<u8>),
+}
 tracked struct Board<T> {
+    ghost edges:Map<u8,Edge>,
     ghost layout:Layout,
     tracked ledger:Ledger,
     tracked cells:Map<u8,Cell<T>>,
@@ -26,8 +32,21 @@ spec fn aligned<T>(l:&Ledger,cells:Map<u8,Cell<T>>,a:Layout,i:u8)->bool {
         coherent(l,&cells[i]) && cells[i].id==i && cells[i].last.after.loc()==a.slots[i]
     } else {l.auth@[i]==Phase::Free}
 }
+spec fn corresponds<T>(b:&Board<T>,id:u8)->bool {
+    &&& b.edges.dom().contains(id)==b.cells.dom().contains(id)
+    &&& b.cells.dom().contains(id) ==> match b.edges[id] {
+        Edge::Private=>b.ledger.auth@[id]==Phase::Initialized,
+        Edge::Visible(r)=> b.ledger.auth@[id]==Phase::Published &&
+            valid(r) && r.order==commit() && r.after.loc()==b.layout.fifo &&
+            granted(r,ticket(id)) && r.start.contains(b.cells[id].last.end),
+        Edge::Recycled(r)=> b.ledger.auth@[id]==Phase::Free &&
+            returned(b.layout,id,b.cells[id].last,r),
+    }
+}
+
 spec fn ready<T>(b:&Board<T>)->bool {
     &&& ranked(b.layout) && sound(&b.ledger)
+    &&& forall|i:u8|i<7 ==> #[trigger] corresponds(b,i)
     &&& forall|i:u8|i<7 ==> #[trigger] aligned(&b.ledger,b.cells,b.layout,i)
     &&& forall|i:u8|#[trigger] b.cells.dom().contains(i) ==> i<7
 }
@@ -38,7 +57,7 @@ proof fn create_board<T>(a:Layout)->(tracked b:Board<T>)
 {
     let empty=Map::<u8,Phase>::new(set![0u8,1u8,2u8,3u8,4u8,5u8,6u8],|_i:u8|Phase::Free);
     let tracked ledger=begin(empty);
-    Board{layout:a,ledger,cells:Map::tracked_empty()}
+    Board{edges:Map::empty(),layout:a,ledger,cells:Map::tracked_empty()}
 }
 
 // Changes to one phase cannot move the other cells into a different
@@ -49,8 +68,12 @@ proof fn frame<T>(old_board:&Board<T>,b:&Board<T>,id:u8)
         b.ledger.auth@==old_board.ledger.auth@.insert(id,b.ledger.auth@[id]),
         b.cells.dom().contains(id),aligned(&b.ledger,b.cells,b.layout,id),
         b.cells==old_board.cells.insert(id,b.cells[id]),
+        b.edges==old_board.edges.insert(id,b.edges[id]),corresponds(b,id),
     ensures ready(b),
 {
+    assert forall|i:u8|i<7 implies #[trigger] corresponds(b,i) by {
+        if i!=id {assert(corresponds(old_board,i));}
+    }
     assert forall|i:u8|i<7 implies #[trigger] aligned(&b.ledger,b.cells,b.layout,i) by {
         if i!=id {assert(aligned(&old_board.ledger,old_board.cells,b.layout,i));}
     }
@@ -73,6 +96,7 @@ proof fn install<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
     assert(aligned(&b.ledger,b.cells,b.layout,id));
     let tracked (c,lease)=first_place(&mut b.ledger,id,raw,put,reserve,base,msg,initialized);
     b.cells.tracked_insert(id,c);
+    b.edges=b.edges.insert(id,Edge::Private);
     frame(old(b),b,id);
     lease
 }
@@ -87,9 +111,11 @@ proof fn announce<T>(tracked b:&mut Board<T>,tracked lease:Lease,id:u8,grant:Rmw
     ensures ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Published),
+        final(b).edges==old(b).edges.insert(id,Edge::Visible(grant)),
 {
     assert(aligned(&b.ledger,b.cells,b.layout,id));
     commit_cell(&mut b.ledger,b.cells.tracked_borrow(id),lease);
+    b.edges=b.edges.insert(id,Edge::Visible(grant));
     assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
     frame(old(b),b,id);
 }
@@ -108,7 +134,7 @@ fn receive<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
         chain(q,0,j),!ticket(id)(q[0].previous),removed(q[j],ticket(id)),
         newest(q,ticket(id),i,j),q[i].order==commit(),q[j].order==commit(),
         q[j].after.loc()==old(b).layout.fifo,
-        q[i].start.contains(old(b).cells[id].last.end),take.start.contains(q[j].end),
+        old(b).edges[id]==Edge::Visible(q[i]),take.start.contains(q[j].end),
         valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
         old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),
     ensures ready(final(b)),final(b).layout==old(b).layout,
@@ -117,19 +143,81 @@ fn receive<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
         out==old(b).cells[id].value.unwrap().payload.body.value(),
         take.end.contains(old(b).cells[id].value.unwrap().initialized),
         r.start.contains(old(b).cells[id].value.unwrap().initialized),
+        final(b).edges==old(b).edges.insert(id,Edge::Recycled(r)),
         take.after.loc()==old(b).layout.slots[id],source(q,ticket(id),i,j),
         forall|k:u8|k!=id && #[trigger] old(b).cells.dom().contains(k) ==>
             final(b).cells.dom().contains(k) && final(b).cells[k]==old(b).cells[k],
 {
     assert(aligned(&b.ledger,b.cells,b.layout,id));
+    assert(corresponds(b,id));
     let tracked c=b.cells.tracked_remove(id);
     let (result,Tracked(empty))=pop(p,Tracked(&mut b.ledger),Tracked(c),Ghost(take),Ghost(q),Ghost(i),Ghost(j));
     proof {
         ThreadView::contains_trans(r.start,take.end,c.value.unwrap().initialized);
         b.cells.tracked_insert(id,empty);
+        b.edges=b.edges.insert(id,Edge::Recycled(r));
         assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
         frame(old(b),b,id);
     }
     result
+}
+}
+
+verus! {
+proof fn replace<T>(tracked b:&mut Board<T>,tracked raw:RawBox<T>,id:u8,
+    put:Rmw<*mut T>,m:Seq<Rmw<u8>>,start:int,i:int,j:int,initialized:ThreadView)
+    ->(tracked token:Lease)
+    requires ready(old(b)),id<7,old(b).cells.dom().contains(id),
+        old(b).edges[id]==Edge::Recycled(m[i]),
+        start<=i,chain(m,start,j),!bit(id)(m[start].previous),removed(m[j],bit(id)),
+        newest(m,bit(id),i,j),m[j].order==reserve_order(),m[j].after.loc()==old(b).layout.mask,
+        put.start.contains(m[j].end),valid(put),put.order==exchange(),
+        old(b).cells[id].last.after==put.before,
+        allocated(put.next,&raw),put.start.contains(initialized),
+    ensures ready(final(b)),final(b).layout==old(b).layout,
+        held(&final(b).ledger,&token,id,Phase::Initialized),
+        final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+        final(b).edges==old(b).edges.insert(id,Edge::Private),
+        final(b).cells[id].last.op.load_timestamp==old(b).cells[id].last.op.load_timestamp+1,
+{
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    assert(corresponds(b,id));
+    let tracked before=b.cells.tracked_remove(id);
+    let tracked (c,lease)=place(&mut b.ledger,before,raw,put,m,start,i,j,initialized);
+    b.cells.tracked_insert(id,c);
+    b.edges=b.edges.insert(id,Edge::Private);
+    assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
+    frame(old(b),b,id);
+    lease
+}
+
+fn return_private<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
+    Tracked(lease):Tracked<Lease>,Ghost(take):Ghost<Rmw<*mut T>>,Ghost(r):Ghost<Rmw<u8>>)
+    ->(out:T)
+    requires ready(old(b)),old(b).cells.dom().contains(id),
+        held(&old(b).ledger,&lease,id,Phase::Initialized),
+        valid(take),take.order==exchange(),take.next==ptr_null_mut::<T>(),take.previous==p,
+        old(b).cells[id].last.after==take.before,returned(old(b).layout,id,take,r),
+        take.start.contains(old(b).cells[id].last.end),
+    ensures ready(final(b)),final(b).layout==old(b).layout,
+        final(b).ledger.auth.id()==old(b).ledger.auth.id(),
+        final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Free),
+        out==old(b).cells[id].value.unwrap().payload.body.value(),
+        final(b).edges==old(b).edges.insert(id,Edge::Recycled(r)),
+        old(b).edges[id]==Edge::Private,take.after.loc()==old(b).layout.slots[id],
+{
+    assert(aligned(&b.ledger,b.cells,b.layout,id));
+    assert(corresponds(b,id));
+    proof {lease.agree(&b.ledger.auth);}
+    let tracked before=b.cells.tracked_remove(id);
+    let (value,Tracked(empty))=rollback(p,Tracked(&mut b.ledger),Tracked(before),Tracked(lease),Ghost(take));
+    proof {
+        b.cells.tracked_insert(id,empty);
+        b.edges=b.edges.insert(id,Edge::Recycled(r));
+        assert(b.cells =~= old(b).cells.insert(id,b.cells[id]));
+        frame(old(b),b,id);
+    }
+    value
 }
 }

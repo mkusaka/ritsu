@@ -212,3 +212,37 @@ fn equal_zst_addresses_keep_independent_drop_rights() {
     drop(oldest);
     assert_eq!(DROPS.load(Ordering::Relaxed), 7);
 }
+
+#[test]
+fn unwinding_drop_still_destroys_every_other_box_once() {
+    struct Job<'a> {
+        drops: &'a AtomicUsize,
+        fail: bool,
+    }
+    impl Drop for Job<'_> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+            if self.fail {
+                panic!("one destructor failed");
+            }
+        }
+    }
+    for failure in 0..7 {
+        let drops = [const { AtomicUsize::new(0) }; 7];
+        let queue = BoxQueue::new();
+        for (i, count) in drops.iter().enumerate() {
+            let job = Job {
+                drops: count,
+                fail: i == failure,
+            };
+            assert!(queue.try_push(Box::new(job)).is_ok());
+        }
+        let result = std::panic::catch_unwind(|| drop(queue));
+        let payload = result.unwrap_err();
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"one destructor failed")
+        );
+        assert!(drops.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+    }
+}

@@ -1012,3 +1012,41 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: a physical cell cannot be removed twice.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/b.edges=b.edges.insert(id,Edge::Recycled(r));/b.edges=b.edges.insert(id,Edge::Private);/' "$tmp/irc11/box_board.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_board.rs" --verify-root --verify-function return_private >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'frame(old(b),b,id)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: private rollback must retain its exact recycle event.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_drain.rs
+    sed -i 's/while i<7/while i<6/' "$tmp/irc11/box_drain.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_drain.rs" --verify-root --verify-function teardown >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(i==7)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: queue destruction must reach the last physical cell.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_packed.rs
+    sed -i '/if attempt.is_err()/d' "$tmp/irc11/box_packed.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_packed.rs" --verify-root --verify-function advertise >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'announce(b,lease,id,grant)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed ticket CAS cannot publish the raw receipt.'
+fi

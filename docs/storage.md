@@ -1441,3 +1441,36 @@ return. Removing one physical cell twice fails the control.
 These checks assume the actual layout has distinct atomic locations
 and the input cuts describe their modification orders. The projection
 still models the ledger across whole operations.
+
+### B95. Per-cell publication and recycle records
+
+The board now records each initialized cell as private, visible through
+one exact FIFO update or free through one exact mask update. Reuse
+must consume that recorded mask update as the source of its reservation.
+The next pointer event advances the cell timestamp by one. A successful
+claim must refer to the recorded FIFO event. A rejected publication
+uses its private lease, returns the exact payload and records the actual
+mask return. Retaining a private marker after rollback fails verification.
+
+### B96. Whole-queue exclusive destruction
+
+The [seven-cell teardown](../crates/verus-memory/irc11/box_drain.rs)
+consumes a board with no in-flight leases. Each supplied final exchange
+must target the assigned location. Exactly the published cells yield
+their original payloads and acquire their initialization views. The
+client collects these values to identify the destructor inputs. It
+does not model Rust's drop glue. Skipping the seventh cell fails the
+control. A strict Miri test independently injects one destructor panic
+at each of the seven queue positions and checks that every payload
+still drops once. All seven BoxQueue tests passed.
+
+### B97. Packed ticket publication and raw cell lease
+
+The [packed board client](../crates/verus-memory/irc11/box_packed.rs)
+uses the SC phase projection and executable packed-word append to
+compute the candidate FIFO update. A matching successful CAS publishes
+the exact initialized cell. The ticket rises in the actual encoded
+word, including pinned tickets. Closed queues and failed CAS attempts
+preserve the entire board and return the original lease for rollback
+or retry. Dropping the failure guard breaks the publication proof.
+The caller supplies the successful RMW relation at the computed word.
