@@ -78,7 +78,10 @@ def check(source, registration):
         let EventQueue{head,tail,..}=&mut *queue;
         let replacement=refresh_event(head,tail,&mut this.ticket,Some(next));
         drop(queue);
-        if replacement.is_ok(){Poll::Pending}else{Poll::Ready(())}
+        match replacement{
+            Ok(old)=>{retire_observer(old);Poll::Pending}
+            Err(unused)=>{retire_observer(unused);Poll::Ready(())}
+        }
     """)
     exact(body(source, "Drop for Enrollment<Q>"), "fn drop(", """
         if listening(self.ticket){
@@ -210,7 +213,8 @@ def main(root):
         (1, "super::wake_selected(waker);"), (1, "queue.0.lock().unwrap().select()"),
         (0, "std::thread::panicking()"), (0, "finish_observer(waker,drop);"),
         (0, "ticket:self.subscribe()"), (0, "refresh_event(head,tail,&mutthis.ticket,Some(next))"),
-        (0, "drop(queue);ifreplacement.is_ok()"), (0, "cancel_event(head,tail,self.ticket)"),
+        (0, "drop(queue);matchreplacement"), (0, "retire_observer(old);Poll::Pending"),
+        (0, "retire_observer(unused);Poll::Ready(())"), (0, "cancel_event(head,tail,self.ticket)"),
         (0, "retire_observer(old.flatten());"),
         (0, "self.0.lock().unwrap().batch()"), (0, ".chain(tail.into_values())"),
         (0, "run_batch(observers,Waker::wake);"), (0, "std::panic::resume_unwind(payload);"),

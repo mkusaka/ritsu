@@ -402,10 +402,17 @@ impl<Q: std::ops::Deref<Target = Mutex<EventQueue>> + Unpin> Future for Enrollme
         let EventQueue { head, tail, .. } = &mut *queue;
         let replacement = refresh_event(head, tail, &mut this.ticket, Some(next));
         drop(queue);
-        if replacement.is_ok() {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
+        // Retiring the previous registration may run user code while
+        // this listener is being polled from another destructor.
+        match replacement {
+            Ok(old) => {
+                retire_observer(old);
+                Poll::Pending
+            }
+            Err(unused) => {
+                retire_observer(unused);
+                Poll::Ready(())
+            }
         }
     }
 }
