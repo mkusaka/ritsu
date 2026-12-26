@@ -27,7 +27,7 @@ thread's park token and must run outside other drivers using that token.
 `with_capacity(n)` preallocates exactly n slots and a free index stack.
 Zero capacity rejects all admissions. Owner-side slot selection and release
 take constant time. `available()` excludes slots awaiting a stale publication.
-A task's box and signal are allocated at admission. A typed result uses
+Each direct admission boxes the future. A slot may reuse its signal. A typed result uses
 additional one-shot storage.
 
 `try_spawn_result` returns the original future on saturation. On success
@@ -52,7 +52,7 @@ can cost a full scan of S shard headers per tick.
 
 ## Publication and reuse
 
-Each task has a fresh Arc signal. Only a wake that changes Idle to
+Each task starts with a reset or freshly allocated Arc signal. Only a wake that changes Idle to
 Queued publishes a [ticket](queue.md) and unparks the owner. Coalesced
 wakes still perform a release operation. After dequeue the owner swaps
 Queued back to Idle with acquire semantics before checking cancellation
@@ -95,3 +95,21 @@ allocated shards cover capacity. The Verus FIFO proof covers each queue's
 transitions. The [E2E witness](e2e.md) now composes gate and free list for one generation. Unrestricted composition with parking
 remains open. The inbox benchmark measures queue delivery
 only and cannot establish a speedup for this executor.
+
+## Signal storage
+
+Each slot can retain one retired Arc. It can reset that Arc only after
+quarantine drains and Arc::get_mut confirms unique ownership. Escaped
+wakers and abort handles force a fresh signal. The shard, owner thread
+and slot index stay fixed. Reset clears cancellation and restores the gate
+to idle. This adds one pointer per slot and retains signal storage up to
+the prior occupancy peak. Uniqueness and the absence of outstanding
+tickets are distinct obligations. Arc semantics remain trusted.
+
+The release perf binary ticket_reuse drives 32,768 one-poll jobs on one
+slot, dropping their abort handles before the poll. On Linux x86_64
+EPYC 9V74 with stable 1.101.0 the ten warm batches had a median elapsed
+time of [2.486 ms](../perf/ticket-reuse-before.csv) before and
+[1.686 ms](../perf/ticket-reuse.csv) after reuse. Allocations fell from
+65,536 to 32,768 and bytes from 1,835,008 to 524,288. Cold setup still
+needs one signal. Typed results and remote admission have separate costs.

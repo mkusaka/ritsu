@@ -250,3 +250,28 @@ fn result_closes_after_abort_unwind_or_owner_drop() {
     assert!(observer.run_until(panicked).is_err());
     assert!(observer.run_until(stopped).is_err());
 }
+
+#[test]
+fn aborted_slot_resets_for_reuse_but_escaped_waker_stays_retired() {
+    let mut owner = TicketExecutor::with_capacity(1);
+    let task = owner.try_spawn(pending()).ok().unwrap();
+    task.abort();
+    drop(task);
+    assert!(owner.try_tick());
+    let (tx, rx) = mpsc::channel();
+    assert!(owner
+        .try_spawn(poll_fn(move |cx| {
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::Ready(())
+        }))
+        .is_ok());
+    assert!(owner.try_tick());
+    let stale = rx.try_recv().unwrap();
+    let new = owner.try_spawn(pending()).ok().unwrap();
+    assert!(owner.try_tick());
+    thread::spawn(move || stale.wake()).join().unwrap();
+    assert!(!owner.try_tick());
+    new.abort();
+    owner.run();
+    assert_eq!(owner.available(), 1);
+}

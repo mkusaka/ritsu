@@ -32,7 +32,7 @@ Use a standalone LocalExecutor for non-Send work.
   Existing tasks wake through the executor queue even when all slots are full.
 - Polling a child, waking a waiter and dropping a discarded queue happen outside
   the inbox lock. The relaxed cursor chooses a starting index only. Publication
-  uses mutex synchronization and the one-shot channel.
+  uses the shared worker and result control lock.
 
 ## Optional work stealing
 
@@ -61,8 +61,7 @@ assert_eq!(sum, 5);
 - Workers register a waiter before scanning. Publishers notify peers
   after releasing the admission lock. A successful claim schedules a
   rescan so a coalesced wake cannot strand available work. Releasing a
-  full worker's slot also wakes that worker. [Targeted notification](fanout.md) recruits at most one peer per movable submission. Searching a mixed queue may
-  scan every pinned entry. Evaluate contention before enabling this policy.
+  full worker's slot also wakes that worker. [Targeted notification](fanout.md) recruits at most one peer per movable submission. The indexed admission deque skips pinned entries in constant time. Evaluate contention before enabling this policy.
 
 ### Skew probe
 
@@ -95,7 +94,7 @@ sample,fixed_ns,stealing_ns
 
 ## Cancellation and shutdown
 
-Dropping RemoteTask or calling abort closes the cancellation channel. A poll
+Dropping RemoteTask or calling abort disarms the worker registration. A poll
 already underway may complete. With unwinding enabled, a panic in a submitted
 future's poll resolves the join as Cancelled. Panics in destructors or external
 wakers may still terminate a worker. Its owner guard closes that shard.
@@ -137,3 +136,32 @@ for the exact coverage of transfer and shutdown.
 [Ticket workers with work stealing](ticket-pool.md) combine the existing
 bounded inbox transfer with private, sharded ticket queues. Use
 `Runtime::with_ticket_stealing` on targets with 64-bit atomics.
+
+## Shared remote ownership
+
+Each remote admission allocates a pinned job and one [control block](../crates/ritsu/src/runtime/reply.rs)
+for both cancellation and result delivery. Both worker backends use this
+path. The job arms its worker waker before polling. Abort disarms it under
+the same mutex used for completion. The payload is destroyed and the physical
+reservation released before publishing the result, even on shutdown before
+first poll. Withdrawal disarms the worker and takes any pending registration
+or completed value. All wake callbacks, displaced wakers and rejected values
+run or drop after unlocking. A weak abort handle does not keep the job or
+its output alive, but can retain the control allocation sized for the output
+until the last weak reference drops. Consider boxing very large return types.
+
+Run the release perf binary remote with a single ticket worker stalled at a
+barrier. Enqueue 256 ready futures and then split one cancellation handle per
+job. The worker cannot install any of them during measurement. The program
+releases the barrier and validates every result. On shared Linux x86_64
+EPYC 9V74 with stable 1.101.0, excluding the first of eleven rounds,
+[before](../perf/remote-before.csv) and [after](../perf/remote.csv) gave:
+
+| Phase | Allocations per job | Bytes per job | Median batch time in microseconds |
+| --- | --- | --- | --- |
+| Submit | 3 to 2 | 184 to 128 | 20.18 to 14.55 |
+| Split abort | 1 to 0 | 40 to 0 | 4.97 to 0.98 |
+
+These counts exclude worker installation, result consumption, user allocations
+and initial inbox growth. They do not imply one allocation per remote task.
+Reproducing the allocator assertions requires a standalone release process.

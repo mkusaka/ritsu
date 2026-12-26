@@ -172,3 +172,25 @@ two allocations took 64, 72 and 4,160 bytes respectively. The
 [combined](../perf/publication.csv) allocation took 48, 56 and 4,144.
 The CI check requires exactly one allocation and a matching free. Runtime
 setup, job storage, registration and payload-owned allocations are excluded.
+
+## Interference during remote cleanup
+
+The [remote witness](../crates/verus-async/proofs/remote.rs) uses the
+production transfer and release arithmetic, registration, cancellation,
+withdrawal, finish and observation. It allows the original worker to
+refill immediately and a destination peer to finish before the stolen
+task. Early cancellation prevents polling. A later abort can lose to an
+in-flight Ready. A withdrawn result is returned for disposal rather than
+published. The client checks destination capacity and the rescan decision.
+The stolen_ticket witness composes this with one physical slot's retirement,
+drain and reuse, including a preexisting wake. The ticket trace is a separate
+projection. It assumes valid peer indices, serialized inbox transactions,
+normal callbacks, matching destructor order and accurate Arc lifetimes.
+
+The memory one-shot proofs above still apply to standalone channels and
+direct ticket results. Remote submission now uses the [paired worker
+control](runtime.md). Loom runs [the shared operations](../crates/ritsu/loom/tests/remote.rs)
+with competing disarm, replacement, withdrawal and completion. These
+bounded checks do not prove arbitrary interleavings, the relation between
+all peer slots or progress of blocked workers. Run the remote and E2E
+proof files independently. Counts of 28 and 113 include imported items.

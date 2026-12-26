@@ -4,6 +4,12 @@
 use loom::sync::{Arc, Mutex};
 use loom::thread;
 
+include!("../../../verus-async/src/join.rs");
+include!("../../../verus-async/src/remote.rs");
+macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
+join_transitions!(items);
+remote_steps!(items);
+
 struct Reservation {
     owner: usize,
 }
@@ -21,7 +27,7 @@ fn release(pool: &Pool, worker: usize, ticket: Reservation) {
     assert_eq!(worker, ticket.owner);
     let mut shard = pool[ticket.owner].lock().unwrap();
     assert_eq!(shard.live, 1);
-    shard.live -= 1;
+    assert!(release_live(&mut shard.live, Some(1)));
 }
 
 fn steal(pool: &Pool, source: usize) -> Option<Reservation> {
@@ -39,8 +45,7 @@ fn steal(pool: &Pool, source: usize) -> Option<Reservation> {
     assert_eq!(ticket.owner, source);
     assert_eq!((src.live, dst.live), (1, 0));
     ticket.owner = 1 - source;
-    src.live -= 1;
-    dst.live += 1;
+    transfer_live(&mut src.live, &mut dst.live);
     Some(ticket)
 }
 

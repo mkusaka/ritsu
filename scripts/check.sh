@@ -26,6 +26,8 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features compact --test compact
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin cold
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
+    cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin ticket_reuse
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin burst
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin compact_signals
     ;;

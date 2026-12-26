@@ -66,6 +66,7 @@ struct Job {
 struct Slot {
     job: Option<Job>,
     draining: bool,
+    spare: Option<Arc<Signal>>,
 }
 
 // On completion, cancellation or unwind, retire before dropping user code.
@@ -85,6 +86,7 @@ impl Drop for PollGuard<'_> {
         if let Some(job) = self.slot.job.take() {
             self.slot.draining = job.signal.gate.retire();
             finish_slot(self.id, self.slot.draining, self.live, self.free);
+            self.slot.spare = Some(job.signal);
         }
     }
 }
@@ -183,14 +185,28 @@ impl TicketExecutor {
     }
 
     fn install(&mut self, id: usize, future: Pin<Box<dyn Future<Output = ()>>>) -> AbortHandle {
-        let (shard, slot) = locate(id);
-        let signal = Arc::new(Signal {
-            slot,
-            tx: self.shards[shard].tx.clone(),
-            owner: thread::current(),
-            gate: Gate::new(),
-            aborted: AtomicBool::new(false),
-        });
+        debug_assert!(!self.slots[id].draining);
+        // The same physical slot always has the same route and thread.
+        // A stale waker or abort handle forbids reusing its allocation.
+        let signal = self.slots[id]
+            .spare
+            .take()
+            .and_then(|mut previous| {
+                let unique = Arc::get_mut(&mut previous)?;
+                unique.gate = Gate::new();
+                *unique.aborted.get_mut() = false;
+                Some(previous)
+            })
+            .unwrap_or_else(|| {
+                let (shard, slot) = locate(id);
+                Arc::new(Signal {
+                    slot,
+                    tx: self.shards[shard].tx.clone(),
+                    owner: thread::current(),
+                    gate: Gate::new(),
+                    aborted: AtomicBool::new(false),
+                })
+            });
         self.live += 1;
         self.slots[id].job = Some(Job {
             signal: signal.clone(),

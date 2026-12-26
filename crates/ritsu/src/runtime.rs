@@ -1,6 +1,8 @@
 //! Fixed-owner workers with bounded admission and cooperative shutdown.
 
-use crate::{oneshot, Cancelled, LocalExecutor};
+use crate::{Cancelled, LocalExecutor};
+mod reply;
+pub use reply::{AbortHandle, RemoteTask};
 use std::future::{poll_fn, Future};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -9,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
+use verus_async::remote::{release_live, transfer_live};
 use verus_memory::AdmissionDeque;
 
 trait Job: Future<Output = ()> + Send {
@@ -38,8 +41,7 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(shard) = self.0.upgrade() {
             let mut inbox = shard.lock().unwrap();
-            let was_full = self.1 == Some(inbox.live);
-            inbox.live -= 1;
+            let was_full = release_live(&mut inbox.live, self.1);
             // A saturated thief may have skipped a previous notification.
             if was_full {
                 let waiter = inbox.waiter.take();
@@ -58,9 +60,8 @@ pin_project_lite::pin_project! {
 struct Submitted<F: Future> {
     #[pin]
     payload: Option<F>,
-    cancel: oneshot::Receiver<()>,
     reservation: Option<Reservation>,
-    result: Option<oneshot::Sender<F::Output>>,
+    result: reply::Completion<F::Output>,
 }
 
 }
@@ -78,7 +79,7 @@ impl<F: Future> Future for Submitted<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let mut this = self.project();
-        if Pin::new(this.cancel).poll(cx).is_ready() {
+        if !this.result.begin(cx) {
             return Poll::Ready(());
         }
         let future = this.payload.as_mut().as_pin_mut().unwrap();
@@ -88,70 +89,10 @@ impl<F: Future> Future for Submitted<F> {
             Ok(Poll::Ready(value)) => {
                 this.payload.set(None);
                 drop(this.reservation.take());
-                let _ = this.result.take().unwrap().send(value);
+                this.result.resolve(Ok(value));
                 Poll::Ready(())
             }
         }
-    }
-}
-
-/// A cross-thread join handle. Dropping it requests cancellation.
-#[must_use = "keep the handle until completion or the task will be cancelled"]
-pub struct RemoteTask<T> {
-    cancel: Mutex<Cancel>,
-    result: oneshot::Receiver<T>,
-}
-
-type Signal = Mutex<Option<oneshot::Sender<()>>>;
-enum Cancel {
-    Direct(Option<oneshot::Sender<()>>),
-    Shared(Arc<Signal>),
-}
-
-/// Does not keep a task alive. The join handle still owns cancellation on drop.
-#[derive(Clone)]
-pub struct AbortHandle(Weak<Signal>);
-impl AbortHandle {
-    pub fn abort(&self) {
-        if let Some(shared) = self.0.upgrade() {
-            let sender = shared.lock().unwrap().take();
-            drop(sender);
-        }
-    }
-}
-
-impl<T> RemoteTask<T> {
-    /// Split cancellation from observation only on demand.
-    pub fn abort_handle(&self) -> AbortHandle {
-        let mut cancel = self.cancel.lock().unwrap();
-        if let Cancel::Direct(sender) = &mut *cancel {
-            *cancel = Cancel::Shared(Arc::new(Mutex::new(sender.take())));
-        }
-        let Cancel::Shared(shared) = &*cancel else {
-            unreachable!()
-        };
-        AbortHandle(Arc::downgrade(shared))
-    }
-
-    /// Request cancellation on the owner. A running poll may still complete.
-    pub fn abort(&self) {
-        let mut cancel = self.cancel.lock().unwrap();
-        let sender = match &mut *cancel {
-            Cancel::Direct(sender) => sender.take(),
-            Cancel::Shared(shared) => shared.lock().unwrap().take(),
-        };
-        drop(cancel);
-        drop(sender);
-    }
-}
-
-impl<T> Future for RemoteTask<T> {
-    type Output = Result<T, Cancelled>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.get_mut().result)
-            .poll(cx)
-            .map_err(|_| Cancelled)
     }
 }
 
@@ -298,20 +239,18 @@ impl Spawner {
                 error = SpawnError::Full;
                 continue;
             }
-            let (abort, cancel) = oneshot::channel();
-            let (result, join) = oneshot::channel();
+            let (result, join) = reply::pair();
             inbox.live += 1;
             inbox.queue.push_back(
                 Entry {
                     movable,
                     job: Box::new(Submitted {
                         payload: Some(future),
-                        cancel,
                         reservation: Some(Reservation(
                             Arc::downgrade(shard),
                             self.directory.is_some().then_some(self.capacity),
                         )),
-                        result: Some(result),
+                        result,
                     }),
                 },
                 movable,
@@ -344,10 +283,7 @@ impl Spawner {
                     }
                 }
             }
-            return Ok(RemoteTask {
-                cancel: Mutex::new(Cancel::Direct(Some(abort))),
-                result: join,
-            });
+            return Ok(join);
         }
         Err(error)
     }
@@ -403,8 +339,7 @@ impl Spawner {
                         dir.work.clear(victim);
                     }
                     dir.idle.clear(id);
-                    src.live -= 1;
-                    dst.live += 1;
+                    transfer_live(&mut src.live, &mut dst.live);
                     return Some(entry);
                 }
             }

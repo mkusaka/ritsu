@@ -51,7 +51,7 @@ mod channel {
 }
 
 mod parent {
-    include!("../../verus-async/proofs/rights.rs");
+    include!("../../verus-async/proofs/remote.rs");
     verus! {
         // Resolve, model the sender's destructor, and observe through the latest waker.
         pub fn join<T>(value: Result<Option<T>, ()>) -> (out: Result<Option<T>, ()>)
@@ -561,5 +561,35 @@ fn observer_race<T, W>(payload: Option<T>, old_waker: W, replacement: W,
         assert(wake.is_none());
         (value, previous, removed, false)
     }
+}
+}
+
+verus! {
+// Compose the reservation and reply witness with physical ticket capacity.
+// Peer completion is on a different slot. Ticket dispatch is represented
+// separately from the serial transfer, with the given valid-peer premise.
+fn stolen_ticket<T>(value:T, source:usize, destination:usize, cap:usize,
+                    peer_finishes:bool, early:bool, late:bool, abandoned:bool,
+                    id:usize, peers:[u8;8], schedule:u8)
+    -> (out:(Option<T>,Option<T>,usize))
+    requires 0 < source <= cap, destination < cap, peer_finishes ==> destination > 0,
+             fifo::valid_peers(peers, id), schedule <= 2,
+    ensures out.0 == (if early || abandoned {None} else {Some(value)}),
+            out.1 == (if !early && abandoned {Some(value)} else {None}),
+            out.2 == id,
+{
+    let mut free = Vec::new();
+    free.push(id);
+    let slot = fifo::start_ticket(&mut free, peers);
+    let (src, dst, observed, discarded) = parent::stolen_resolution(
+        value, source, destination, cap, peer_finishes, early, late, abandoned,
+    );
+    assert(src == source && dst <= destination);
+    let mut local = 1usize;
+    let retired = fifo::finish_ticket(slot, schedule, &mut local, &mut free);
+    assert(local == 0 && free@ =~= seq![id]);
+    let next = fifo::reuse_ticket(&mut free, retired);
+    assert(free@.len() == 0);
+    (observed, discarded, next)
 }
 }

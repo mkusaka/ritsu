@@ -31,3 +31,10 @@ pub mod budget {
     include!("budget.rs");
     budget_steps!(rust_items);
 }
+
+/// Worker registration and paired inbox accounting at serialized action boundaries.
+pub mod remote {
+    use super::join::Slot;
+    include!("remote.rs");
+    remote_steps!(rust_items);
+}
