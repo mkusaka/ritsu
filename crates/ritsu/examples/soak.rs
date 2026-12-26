@@ -168,7 +168,26 @@ fn main() -> io::Result<()> {
     } else {
         Policy::Auto
     };
-    let driver = Driver::new(policy, WIDTH)?;
+    let driver = if let Some(value) = std::env::var_os("RITSU_STALL_MS") {
+        #[cfg(all(target_os = "linux", feature = "uring"))]
+        {
+            let millis = value
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let ring =
+                ritsu::uring::Driver::with_stall_timeout(WIDTH, Duration::from_millis(millis))?;
+            println!("stall_ms={millis}");
+            Driver::from_native(ring)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "uring")))]
+        {
+            let _ = value;
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    } else {
+        Driver::new(policy, WIDTH)?
+    };
     let pool = ritsu::io::BufferPool::new(WIDTH, SIZE)?;
     let atomic = std::env::var_os("RITSU_ATOMIC_STEALING").is_some();
     let ticket = std::env::var_os("RITSU_TICKET_STEALING").is_some();

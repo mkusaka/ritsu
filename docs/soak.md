@@ -175,3 +175,13 @@ and after, with a sampled peak of eight. RSS endpoints were 2,584
 and 2,972 KiB. The post-warmup fit over 8,553 samples was +0.75
 KiB/hour. Ordinary cancellation does not imply fatal owner loss.
 The finite run cannot rule out leaks or cover later revisions.
+
+### Native wait policy
+
+Use `RITSU_STALL_MS=3000` with a Linux uring build to require bounded
+completion waits. This selects a native driver explicitly and cannot
+silently select a blocking backend. It is independent of the five-second
+outer batch timeout. Short CI uses it for the atomic scheduler run. The
+ticket-stealing control retains the original wait policy. Before this
+change [strict native tests on 8ba95144](https://github.com/mkusaka/ritsu/actions/runs/51980322900/job/160715055213)
+passed 54 cases, including the lost-completion timeout and actual drain.

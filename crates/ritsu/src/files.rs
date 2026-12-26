@@ -464,11 +464,17 @@ impl Driver {
 
     #[cfg(all(target_os = "linux", feature = "uring"))]
     fn native(capacity: usize) -> io::Result<Self> {
-        let ring = crate::uring::Driver::new(capacity)?;
-        Ok(Self {
+        crate::uring::Driver::new(capacity).map(Self::from_native)
+    }
+
+    /// Use an already configured native owner without changing its capacity,
+    /// stall policy, outstanding jobs or recovery monitor. No fallback occurs.
+    #[cfg(all(target_os = "linux", feature = "uring"))]
+    pub fn from_native(ring: crate::uring::Driver) -> Self {
+        Self {
             handle: Handle(Route::Native(ring.handle())),
             owner: Owner::Native(Some(ring)),
-        })
+        }
     }
     #[cfg(not(all(target_os = "linux", feature = "uring")))]
     fn native(_: usize) -> io::Result<Self> {

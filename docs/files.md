@@ -254,3 +254,12 @@ Pooling saved 16 MiB of requested bytes per 4,096 reads on the native
 path. At depth 32 it increased median total time by about 8 percent.
 Keep pooling explicit. These cached reads provide no evidence of durable
 write throughput or cold device performance.
+
+### Adopting a configured ring
+
+With Linux uring enabled, `files::Driver::from_native` takes ownership
+of an existing `uring::Driver`. This preserves its capacity, recovery
+monitor, wait policy and any operations already admitted. Cloned native
+handles and new file handles use the same owner. Closing the common
+driver also closes admission for the older handles. No fallback or
+operation replay takes place.

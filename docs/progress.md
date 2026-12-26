@@ -878,3 +878,20 @@ proving eventual reaper service remain open.
 - D. The combined serial and worker cursor check verified 87 items
   including imports. The selected predecessor cancellation test passed
   on stable and Ohm. OS-level work remains outside the proof.
+
+### Guard ownership, peer service and timeout disposition
+
+- A. Mutex restoration and the RwLock turnstile now use the same
+  checked guard return. The combined gate check verified 77 items.
+- B. Typed raw permissions can be borrowed across another handle's
+  release. The last owner needs the recombined permission. Bitmap
+  checks also cover wheel traversal and strict progression.
+- C. Under continuous local admission a ready peer previously waited
+  for 96 local jobs. The regression test requires service within 33.
+  [Paired measurements](../perf/priority-pairs.csv) show placement
+  sensitivity. A first-tick priority variant was rejected.
+- D. Absolute and relative timeout disposition is shared. Verus-TLA
+  checked 18 items, four deadline Loom tests and the strict Miri tie
+  test passed. The ready-value loss mutation failed. The new unified
+  file driver can adopt the native owner's wait policy. Stable all
+  features passed 343 tests and Ohm passed 306 before driver adoption.

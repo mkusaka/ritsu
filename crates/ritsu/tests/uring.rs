@@ -228,3 +228,42 @@ fn timed_owner_completes_regular_batches() -> io::Result<()> {
     assert!(driver.recovery().snapshot().is_none());
     driver.shutdown()
 }
+
+#[test]
+fn adopting_timed_ring_keeps_live_requests_and_closes_existing_handles() -> io::Result<()> {
+    let ring = match Driver::with_stall_timeout(2, std::time::Duration::from_secs(5)) {
+        Ok(d) => d,
+        Err(e)
+            if (matches!(e.raw_os_error(), Some(1 | 13 | 38))
+                || e.kind() == io::ErrorKind::Unsupported)
+                && std::env::var_os("RITSU_REQUIRE_URING").is_none() =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    };
+    let file = temporary_file("adopt")?;
+    let old = ring.handle();
+    let write = old
+        .write_at(file.try_clone()?, vec![45; 64], 0)
+        .map_err(|e| e.error)?;
+    let driver = ritsu::files::Driver::from_native(ring);
+    assert_eq!(driver.backend(), ritsu::files::Backend::Native);
+    let ex = LocalExecutor::new();
+    let bytes = ex.run_until(write)?.buffer;
+    let read = driver
+        .handle()
+        .read_at(file.try_clone()?, vec![0; 64], 0)
+        .map_err(|e| e.error)?;
+    let output = ex.run_until(read)?;
+    assert_eq!(output.result?, 64);
+    assert_eq!(output.buffer, bytes);
+    let monitor = driver.recovery().unwrap();
+    driver.shutdown()?;
+    assert!(monitor.snapshot().is_none());
+    assert_eq!(
+        old.read_at(file, bytes, 0).err().unwrap().error.kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    Ok(())
+}
