@@ -235,4 +235,53 @@ fn withdrawal<T>(stop: Stop) -> (out:Result<Option<T>,()>)
     parent::join(Err(()))
 }
 }
+mod fifo {
+    include!("../../verus-memory/proofs/tickets.rs");
+    verus! {
+        pub fn roundtrip(id: u8) -> (out: u8)
+            ensures out == id,
+        {
+            let empty = [0u8; 8];
+            let full = append(empty, id);
+            let closed_queue = seal(full);
+            assert(contents(empty).len() == 0);
+            assert(contents(closed_queue)[0] == id);
+            assert(len(closed_queue) == 1);
+            assert(closed_queue@[0] == closed_queue[0]);
+            let drained = remove(closed_queue);
+            assert(closed(drained) && len(drained) == 0);
+            assert(contents(closed_queue)[0] == closed_queue[0]);
+            closed_queue[0]
+        }
+    }
+}
+mod credits {
+    include!("permits.rs");
+    verus! {
+        pub fn pass(cancel_first: bool) -> (free: usize)
+            ensures free == 1,
+        {
+            // The parent owns the sole permit. The child waits behind an
+            // optional predecessor that abandons its selected grant.
+            let (f, r, o) = give_back(1, 0, 0, 1, false, true);
+            let (f, r, o) = if cancel_first {
+                give_back(1, f, r, o, true, true)
+            } else { (f, r, o) };
+            let (f, r, o) = observe(1, f, r, o, true);
+            let (f, _, _) = give_back(1, f, r, o, false, false);
+            f
+        }
+    }
+}
+
+verus! {
+fn admitted_delivery(id: u8, timing: Timing, cancel_first: bool) -> (out: Result<Option<u8>,()>)
+    ensures out == Ok(Some(id)),
+{
+    let value = fifo::roundtrip(id);
+    let available = credits::pass(cancel_first);
+    assert(available == 1);
+    path(Some(value), timing, false)
+}
+}
 fn main() {}

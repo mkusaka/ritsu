@@ -231,7 +231,6 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-task",
- "event-listener",
  "tokio-uring",
  "verus-async",
  "verus-memory",

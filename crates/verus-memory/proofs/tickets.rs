@@ -23,6 +23,7 @@ macro_rules! checked {
             fn seal(mut $d:[u8;8]) -> (out:[u8;8])
                 requires valid($d),
                 ensures valid(out), closed(out), contents($d) == contents(out),
+                    len(out) == len($d),
                     closed($d) ==> out == $d,
             $close
         }

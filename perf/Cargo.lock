@@ -297,7 +297,6 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-task",
- "event-listener",
  "verus-async",
  "verus-memory",
 ]

@@ -1,0 +1,196 @@
+use ritsu::{
+    primitives::{Event, Semaphore},
+    LocalExecutor,
+};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
+    thread,
+};
+
+fn poll<F: Future + Unpin>(future: &mut F, waker: &Waker) -> Poll<F::Output> {
+    Pin::new(future).poll(&mut Context::from_waker(waker))
+}
+
+#[derive(Default)]
+struct Count(AtomicUsize);
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn broadcast_snapshots_only_current_listeners() {
+    let event = Event::new();
+    let mut early = event.listen();
+    let mut replaced = event.listen();
+    let old = Arc::new(Count::default());
+    let latest = Arc::new(Count::default());
+    assert!(poll(&mut replaced, &old.clone().into()).is_pending());
+    assert!(poll(&mut replaced, &latest.clone().into()).is_pending());
+    drop(event.listen());
+    let remote = event.clone();
+    assert_eq!(
+        thread::spawn(move || remote.notify_all()).join().unwrap(),
+        2
+    );
+    assert_eq!(old.0.load(Ordering::Relaxed), 0);
+    assert_eq!(latest.0.load(Ordering::Relaxed), 1);
+    assert!(poll(&mut replaced, Waker::noop()).is_ready());
+    assert!(poll(&mut early, Waker::noop()).is_ready());
+    let mut later = event.listen();
+    assert!(poll(&mut later, Waker::noop()).is_pending());
+    assert_eq!(event.notify_all(), 1);
+}
+
+#[test]
+fn granted_credit_skips_cancelled_waiters_and_cannot_be_stolen() {
+    let sem = Semaphore::new(1);
+    let held = sem.try_acquire().unwrap();
+    let mut first = sem.acquire();
+    let mut second = sem.acquire();
+    let mut third = sem.acquire();
+    let counter = Arc::new(Count::default());
+    let waker = Waker::from(counter.clone());
+    assert!(poll(&mut first, &waker).is_pending());
+    assert!(poll(&mut second, &waker).is_pending());
+    assert!(poll(&mut third, &waker).is_pending());
+    drop(second);
+    drop(held);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert!(sem.try_acquire().is_none());
+    assert!(poll(&mut third, &waker).is_pending());
+    drop(first);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    assert_eq!(sem.available_permits(), 0);
+    let Poll::Ready(permit) = poll(&mut third, &waker) else {
+        panic!("missing grant")
+    };
+    drop(third);
+    assert!(sem.try_acquire().is_none());
+    drop(permit);
+    assert_eq!(sem.available_permits(), 1);
+}
+
+#[test]
+fn abort_holder_transfers_grant_on_owner() {
+    let ex = LocalExecutor::new();
+    let sem = Semaphore::new(1);
+    let acquire = sem.acquire();
+    let holder = ex.spawn_local(async move {
+        let _permit = acquire.await;
+        std::future::pending::<()>().await;
+    });
+    assert!(ex.tick());
+    let next = ex.spawn_local(sem.acquire());
+    assert!(ex.tick());
+    holder.abort();
+    let permit = ex.run_until(next).unwrap();
+    assert_eq!(sem.available_permits(), 0);
+    thread::spawn(move || drop(permit)).join().unwrap();
+    assert_eq!(sem.available_permits(), 1);
+}
+
+#[test]
+fn concurrent_grant_and_cancellation_conserve_capacity() {
+    let sem = Semaphore::new(1);
+    for _ in 0..64 {
+        let permit = sem.try_acquire().unwrap();
+        let mut waiter = sem.acquire();
+        assert!(poll(&mut waiter, Waker::noop()).is_pending());
+        let release = thread::spawn(move || drop(permit));
+        drop(waiter);
+        release.join().unwrap();
+        assert_eq!(sem.available_permits(), 1);
+    }
+}
+
+#[test]
+fn callbacks_run_outside_queue_lock() {
+    struct Inspect(Semaphore);
+    impl Wake for Inspect {
+        fn wake(self: Arc<Self>) {
+            assert_eq!(self.0.available_permits(), 0);
+        }
+    }
+    impl Drop for Inspect {
+        fn drop(&mut self) {
+            assert_eq!(self.0.available_permits(), 0);
+        }
+    }
+    let sem = Semaphore::new(1);
+    let held = sem.try_acquire().unwrap();
+    let mut waiter = sem.acquire();
+    for _ in 0..2 {
+        let waker = Waker::from(Arc::new(Inspect(sem.clone())));
+        assert!(poll(&mut waiter, &waker).is_pending());
+    }
+    drop(held);
+    drop(waiter);
+    assert_eq!(sem.available_permits(), 1);
+}
+
+#[test]
+fn capacity_boundaries() {
+    let max = Semaphore::new(usize::MAX);
+    drop(max.try_acquire().unwrap());
+    assert_eq!(max.available_permits(), usize::MAX);
+    let zero = Semaphore::new(0);
+    assert!(zero.try_acquire().is_none());
+    assert!(poll(&mut zero.acquire(), Waker::noop()).is_pending());
+    assert_eq!(zero.available_permits(), 0);
+}
+
+#[test]
+fn notify_coalesces_unused_signals_and_redirects_grants() {
+    let signal = ritsu::primitives::Notify::new();
+    signal.notify_one();
+    signal.notify_one();
+    let mut selected = signal.notified();
+    let mut next = signal.notified();
+    assert!(poll(&mut signal.notified(), Waker::noop()).is_ready());
+    assert!(poll(&mut selected, Waker::noop()).is_pending());
+    assert!(poll(&mut next, Waker::noop()).is_pending());
+    signal.notify_one();
+    assert!(poll(&mut next, Waker::noop()).is_pending());
+    drop(selected);
+    assert!(poll(&mut next, Waker::noop()).is_ready());
+    assert!(poll(&mut signal.notified(), Waker::noop()).is_pending());
+}
+
+#[test]
+fn notify_preserves_distinct_waiters_and_merges_unused_redelivery() {
+    let signal = ritsu::primitives::Notify::new();
+    let mut first = signal.notified();
+    let mut second = signal.notified();
+    assert!(poll(&mut first, Waker::noop()).is_pending());
+    assert!(poll(&mut second, Waker::noop()).is_pending());
+    signal.notify_one();
+    signal.notify_one();
+    signal.notify_one();
+    drop(first);
+    assert!(poll(&mut second, Waker::noop()).is_ready());
+    assert!(poll(&mut signal.notified(), Waker::noop()).is_ready());
+    assert!(poll(&mut signal.notified(), Waker::noop()).is_pending());
+}
+
+#[test]
+fn park_consumes_one_buffered_or_remote_wake() {
+    use std::time::Duration;
+    let mut parker = ritsu::primitives::Parker::new();
+    let sender = parker.unparker();
+    sender.unpark();
+    sender.unpark();
+    parker.park();
+    assert!(!parker.park_timeout(Duration::ZERO));
+    let remote = thread::spawn(move || sender.unpark());
+    assert!(parker.park_timeout(Duration::from_secs(5)));
+    remote.join().unwrap();
+    assert!(!parker.park_timeout(Duration::ZERO));
+}

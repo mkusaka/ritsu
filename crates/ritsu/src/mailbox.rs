@@ -1,6 +1,6 @@
 //! Experimental bounded MPSC. A mutex protects generic payload ownership.
 //! Only the underlying byte ticket primitive is lock-free.
-use event_listener::Event;
+use crate::primitives::Event;
 use std::sync::{Arc, Mutex};
 pub use tickets::{RecvError, CAPACITY};
 use verus_memory::tickets;
@@ -33,8 +33,8 @@ impl<T> Inner<T> {
             slots.closed = true;
             self.tx.close();
         }
-        self.writable.notify(usize::MAX);
-        self.readable.notify(usize::MAX);
+        self.writable.notify_all();
+        self.readable.notify_all();
         true
     }
 }
@@ -95,7 +95,7 @@ impl<T> Sender<T> {
                 .expect("free slot implies ticket capacity");
             slots.values[id] = Some(value);
         }
-        inner.readable.notify(1);
+        inner.readable.notify_all();
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl<T> Receiver<T> {
                 .expect("live ticket owns a slot")
         };
         // Cancellation of a notified sender cannot strand a free slot.
-        self.inner.writable.notify(usize::MAX);
+        self.inner.writable.notify_all();
         Ok(value)
     }
 

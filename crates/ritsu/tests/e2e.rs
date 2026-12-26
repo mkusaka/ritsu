@@ -108,3 +108,46 @@ fn panic_after_take_retires_stale_signal_and_discards_payload() {
     assert_eq!(ex.run_until(task), Err(Cancelled));
     assert_eq!(Arc::strong_count(&marker), 1);
 }
+
+#[cfg(target_has_atomic = "64")]
+#[test]
+fn selected_permit_withdrawal_then_mailbox_to_parent() {
+    use ritsu::{mailbox, primitives::Semaphore};
+    use std::task::{Context, Waker};
+    for cancel_first in [false, true] {
+        let ex = LocalExecutor::new();
+        let pool = Semaphore::new(1);
+        let owned = pool.try_acquire().unwrap();
+        let mut first = Box::pin(pool.acquire());
+        if cancel_first {
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+        }
+        let (tx, mut rx) = mailbox::channel();
+        let (reply, response) = oneshot::channel();
+        let parent = ex.spawn_local(response);
+        let remote_pool = pool.clone();
+        let worker = ex.spawn_local(async move {
+            let value = rx.recv().await.unwrap();
+            assert!(rx.recv().await.is_none());
+            let permit = remote_pool.acquire().await;
+            drop(permit);
+            reply.send(value).unwrap();
+        });
+        assert!(ex.tick());
+        assert!(ex.tick());
+        std::thread::spawn(move || tx.try_send(253u8).unwrap())
+            .join()
+            .unwrap();
+        assert!(ex.tick());
+        assert!(!ex.tick());
+        drop(owned);
+        drop(first);
+        assert_eq!(ex.run_until(parent), Ok(Ok(253)));
+        assert_eq!(ex.run_until(worker), Ok(()));
+        assert_eq!(pool.available_permits(), 1);
+        assert!(!ex.tick());
+    }
+}

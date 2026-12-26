@@ -42,3 +42,19 @@ prove the production executor refines this schedule. Its parent observations
 are normalized around the result transfer and do not model reentrant
 callbacks. The [separate temporal theorem](temporal.md) requires explicit
 fairness. No liveness follows merely from the executable witness.
+
+## Second client with bounded delivery and cancellation
+
+`admitted_delivery` composes three executable checks for any byte. The
+shared FIFO steps accept it in an empty queue, close admission, drain
+the same byte and establish empty closure. A single permit passes to
+a waiting child, optionally through a cancelled grant. The child returns
+the permit before the one-shot witness forwards the byte to the parent.
+The integration test `selected_permit_withdrawal_then_mailbox_to_parent`
+exercises this trace with a remote sender and a real mailbox.
+
+The FIFO proof abstracts the mailbox payload by its byte value. In Rust
+the ticket indexes a separate array. The slot correspondence, mutex
+serialization, ticket removal in the waiter map and waker invocation
+remain assumptions. The composition covers one serialized delivery,
+not arbitrary interleavings, weak memory or total correctness.

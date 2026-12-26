@@ -5,7 +5,7 @@ pub use async_channel::{
 };
 pub use async_lock::{Barrier, Mutex, RwLock, Semaphore};
 
-use event_listener::Event;
+use crate::primitives::Event;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -30,7 +30,7 @@ impl CancellationToken {
         if self.0.cancelled.swap(true, Ordering::AcqRel) {
             return false;
         }
-        self.0.changed.notify(usize::MAX);
+        self.0.changed.notify_all();
         true
     }
 

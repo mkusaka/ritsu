@@ -9,6 +9,7 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/e2e.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/crates/ritsu/proofs"
+ln -s "$PWD/crates/ritsu/proofs/permits.rs" "$tmp/crates/ritsu/proofs/permits.rs"
 for dir in crates/ritsu/src crates/verus-async crates/verus-memory; do
     ln -s "$PWD/$dir" "$tmp/$dir"
 done

@@ -148,3 +148,12 @@ denied ring setup, so only CI can establish native execution here.
 [Worker cleanup](worker-cleanup.md) composes transfer, discharge and result
 observation (23 verified items including imports). Sixteen worker and
 runtime tests passed. Lock ordering and destructor refinement remain trusted.
+
+## 2026-12-26 — M2 waiter migration and M3 composed delivery
+
+[Native waiters](primitives.md) back cancellation and the mailbox.
+Removed the direct event-listener dependency. The [second client](e2e.md)
+checks FIFO close/drain, credit return after a cancelled grant and one-shot
+join. Verus reports 72 verified items including imports. The missing
+registration control fails as intended. The integration trace passes.
+The earlier strict Linux ring CI job 160637209040 passed at e1b10bf.
