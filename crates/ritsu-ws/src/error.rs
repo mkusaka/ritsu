@@ -19,6 +19,11 @@ pub enum Error {
     Closed,
     /// The peer did not complete the closing handshake in time.
     CloseTimeout,
+    /// The opening handshake took longer than the configured limit.
+    HandshakeTimeout,
+    /// The stream took no byte of pending output for the configured time. A
+    /// frame may be cut short, so nothing can be sent any more.
+    SendTimeout,
     /// The peer was silent for longer than the configured limit.
     IdleTimeout,
     /// The client handshake failed.
@@ -37,6 +42,8 @@ impl fmt::Display for Error {
             Self::Eof => "stream ended without a close frame",
             Self::Closed => "WebSocket is closing or closed",
             Self::CloseTimeout => "peer did not complete the close in time",
+            Self::HandshakeTimeout => "WebSocket handshake took too long",
+            Self::SendTimeout => "peer stopped reading",
             Self::IdleTimeout => "peer was silent for too long",
             Self::Handshake(_) => "WebSocket handshake failed",
             Self::Rejected(_) => "upgrade request refused",

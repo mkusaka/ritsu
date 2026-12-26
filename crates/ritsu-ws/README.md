@@ -35,17 +35,13 @@ Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 ## Connection
 
 ```rust
-use ritsu::io::{timeout, Listener};
+use ritsu::io::Listener;
 use ritsu_ws::{accept, handshake::ServerOptions, Config};
-use std::time::Duration;
 
 async fn serve_one(listener: &Listener) -> Result<(), Box<dyn std::error::Error>> {
     let (stream, _) = listener.accept().await?;
     let options = ServerOptions::default();
-    let opening = accept(stream, &options, Config::default());
-    let mut socket = timeout(Duration::from_secs(10), opening)
-        .await
-        .map_err(|_| "handshake took too long")??;
+    let mut socket = accept(stream, &options, Config::default()).await?;
     while let Some(message) = socket.recv().await? {
         socket.send(&message).await?;
     }
@@ -72,10 +68,13 @@ guarantee that a dropped pending read or write had no effect. Ritsu's sockets do
 **Bounds.** `Config` limits received frames and messages, unsent output and the
 time of the closing handshake. At most 16 replies to pings
 are stored. Newer ones replace the oldest. The
-opening handshake has no time limit of its own.
+opening handshake may take 10 seconds. `send_timeout` is off by default. It fails
+a send when the peer takes no byte for that long, however slow it is otherwise.
 
 **Closing.** `close` sends a status, discards remaining messages and waits for
-the peer. `recv` returns `None` once both sides have closed. A stream that ends
+the peer. `recv` returns `None` once both sides have closed. A client then
+waits up to `server_close_timeout`, 1 second by default, for the server to close
+the stream. A stream that ends
 earlier is reported as `Error::Eof`, since data may be missing.
 
 ## Examples

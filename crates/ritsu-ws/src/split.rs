@@ -72,12 +72,13 @@ impl<W: AsyncWrite> Shared<W> {
         let Some(port) = &mut lease.port else {
             return Ok(());
         };
+        let limit = self.lock().out.send_timeout;
         loop {
             ritsu::coop::checkpoint().await;
             if port.chunk.rest().is_empty() && !self.lock().out.refill(&mut port.chunk)? {
                 return Ok(());
             }
-            let result = port.writer.write(port.chunk.rest()).await;
+            let result = port.chunk.write(&mut port.writer, limit).await;
             self.lock().out.wrote(&mut port.chunk, result)?;
         }
     }

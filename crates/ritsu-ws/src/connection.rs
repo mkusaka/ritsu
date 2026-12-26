@@ -38,7 +38,8 @@ const SLICE: Duration = Duration::from_millis(20);
 ///
 /// After [`recv`](Self::recv) returns `None`, take the stream with
 /// [`into_inner`](Self::into_inner) to close it in its own way, such as a TLS
-/// shutdown. The server should close first. After a protocol error, closing a
+/// shutdown. A server should do so at once. A client's last `recv` or `close`
+/// waits for that, see [`Config::server_close_timeout`]. After a protocol error, closing a
 /// socket with unread input can discard the close frame before the peer reads
 /// it. `close_gracefully` of Ritsu's streams avoids that.
 pub struct WebSocket<S> {
@@ -68,9 +69,20 @@ impl<S> fmt::Debug for WebSocket<S> {
 /// connection. A refused request is answered before this returns
 /// [`Error::Rejected`]. A malformed one is answered with status 400.
 ///
-/// There is no built-in time limit. Wrap the call in [`ritsu::io::timeout`].
-/// Dropping the future drops the stream.
+/// [`Config::handshake_timeout`] limits the whole exchange. A timeout, an error
+/// or dropping the future drops the stream.
 pub async fn accept<S: AsyncRead + AsyncWrite>(
+    stream: S,
+    options: &ServerOptions,
+    config: Config,
+) -> Result<WebSocket<S>, Error> {
+    let end = deadline(&config);
+    bounded(end, open_server(stream, options, config))
+        .await
+        .unwrap_or(Err(Error::HandshakeTimeout))
+}
+
+async fn open_server<S: AsyncRead + AsyncWrite>(
     mut stream: S,
     options: &ServerOptions,
     config: Config,
@@ -108,9 +120,20 @@ pub async fn accept<S: AsyncRead + AsyncWrite>(
 
 /// Send an upgrade request over a new stream and check the response.
 ///
-/// There is no built-in time limit. Wrap the call in [`ritsu::io::timeout`].
-/// Dropping the future drops the stream.
+/// [`Config::handshake_timeout`] limits the whole exchange. A timeout, an error
+/// or dropping the future drops the stream.
 pub async fn connect<S: AsyncRead + AsyncWrite>(
+    stream: S,
+    request: &ClientRequest,
+    config: Config,
+) -> Result<WebSocket<S>, Error> {
+    let end = deadline(&config);
+    bounded(end, open_client(stream, request, config))
+        .await
+        .unwrap_or(Err(Error::HandshakeTimeout))
+}
+
+async fn open_client<S: AsyncRead + AsyncWrite>(
     mut stream: S,
     request: &ClientRequest,
     config: Config,
@@ -129,6 +152,10 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
             return Ok(socket);
         }
     }
+}
+
+fn deadline(config: &Config) -> Option<Instant> {
+    Instant::now().checked_add(config.handshake_timeout?)
 }
 
 async fn fill<S: AsyncRead>(stream: &mut S, buffer: &mut [u8]) -> Result<usize, Error> {
@@ -219,7 +246,8 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     }
 
     /// Close and wait for the peer, discarding remaining messages. This takes
-    /// at most [`Config::close_timeout`] after the close started.
+    /// at most [`Config::close_timeout`] after the close started. A client may
+    /// add [`Config::server_close_timeout`].
     ///
     /// The close goes on if the future is dropped. Call `close` or `recv` again
     /// to complete it.
@@ -279,7 +307,8 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
                 self.retry = None;
                 return Ok(());
             }
-            let result = self.stream.write(self.chunk.rest()).await;
+            let limit = self.out.send_timeout;
+            let result = self.chunk.write(&mut self.stream, limit).await;
             self.out.wrote(&mut self.chunk, result)?;
         }
     }

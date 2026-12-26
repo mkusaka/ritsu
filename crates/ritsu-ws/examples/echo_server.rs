@@ -5,7 +5,7 @@
 //! cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
 //! ```
 use ritsu::{
-    io::{timeout, Listener, Stream},
+    io::{Listener, Stream},
     LocalExecutor,
 };
 use ritsu_ws::{
@@ -28,13 +28,10 @@ async fn serve(stream: Stream) -> Result<(), Error> {
     let config = Config {
         ping_interval: Some(Duration::from_secs(20)),
         idle_timeout: Some(Duration::from_secs(60)),
+        send_timeout: Some(Duration::from_secs(60)),
         ..Default::default()
     };
-    let opening = accept(stream, &options, config);
-    let Ok(socket) = timeout(Duration::from_secs(10), opening).await else {
-        return Ok(());
-    };
-    let mut socket = socket?;
+    let mut socket = accept(stream, &options, config).await?;
     let result = loop {
         match socket.recv().await {
             Ok(Some(message)) => match socket.send(&message).await {

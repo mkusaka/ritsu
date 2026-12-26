@@ -257,6 +257,7 @@ fn random_cancellation_with_both_forms() {
             read_buffer: 1 + rng.below(50),
             write_buffer: 1 + rng.below(200),
             ping_interval: rng.chance(2).then_some(Duration::from_millis(1)),
+            server_close_timeout: Duration::ZERO,
             ..Default::default()
         };
         let (client, server) = sockets(shape, &config);
@@ -593,6 +594,116 @@ fn close_is_bounded_and_eof_is_not_a_close() {
         drop(peer);
         assert_eq!(server.recv().await.unwrap(), Some(text("last")));
         assert_eq!(server.recv().await.unwrap(), None);
+    });
+}
+
+#[test]
+fn send_times_out_only_without_progress() {
+    let config = Config {
+        send_timeout: Some(Duration::from_millis(20)),
+        ..Default::default()
+    };
+    let narrow = Shape {
+        capacity: 4,
+        step: 4,
+        stutter: false,
+    };
+    for divided in [false, true] {
+        // The peer never reads.
+        let (mut peer, mut server) = raw_peer(narrow, &config);
+        let big = [1; 100];
+        run(async {
+            if divided {
+                let (_rx, mut tx) = server.into_split(End::split);
+                assert!(matches!(tx.send(&big[..]).await, Err(Error::SendTimeout)));
+                assert!(matches!(tx.send("x").await, Err(Error::SendTimeout)));
+            } else {
+                assert!(matches!(
+                    server.send(&big[..]).await,
+                    Err(Error::SendTimeout)
+                ));
+                assert!(matches!(server.send("x").await, Err(Error::SendTimeout)));
+                // Input is still readable after output failed.
+                let (last, ()) = join(server.recv(), peer.send(Opcode::Close, b"")).await;
+                assert_eq!(last.unwrap(), None);
+            }
+        });
+    }
+
+    // The total time is far beyond the limit, but each wait is judged alone. A
+    // cancelled send that resumes late gets a new chance.
+    let (mut peer, mut server) = raw_peer(narrow, &config);
+    run(async {
+        assert!(common::poll_times(3, server.send(&[1; 64][..]))
+            .await
+            .is_none());
+        sleep(Duration::from_millis(50)).await;
+        let slow = async {
+            let mut frames = 0;
+            while frames < 1 {
+                frames += usize::from(peer.next().await.is_some());
+            }
+        };
+        let (sent, ()) = join(server.flush(), slow).await;
+        sent.unwrap();
+    });
+}
+
+#[test]
+fn client_waits_for_the_server_to_close_the_stream() {
+    let config = |wait| Config {
+        server_close_timeout: wait,
+        ..Default::default()
+    };
+    // The server closes, after data that no longer counts.
+    let (mut client, mut server) = sockets(WIDE, &config(LONG));
+    run(async {
+        let closed = std::cell::Cell::new(false);
+        let serve = async {
+            assert_eq!(server.recv().await.unwrap(), None);
+            sleep(Duration::from_millis(10)).await;
+            let mut stream = server.into_inner();
+            Transfer::new(&b"\xff\xff"[..])
+                .write_all(&mut stream)
+                .await
+                .unwrap();
+            closed.set(true);
+        };
+        // Cancellation neither restarts nor skips the wait.
+        client.start_close(None);
+        let close = async {
+            dropping!(3, client.recv()).unwrap();
+            assert!(closed.get());
+        };
+        join(serve, close).await;
+        assert_eq!(client.recv().await.unwrap(), None);
+    });
+    // The server never closes.
+    for wait in [Duration::ZERO, Duration::from_millis(20)] {
+        let (mut client, mut server) = sockets(WIDE, &config(wait));
+        run(async {
+            let (a, b) = join(client.close(None), server.recv()).await;
+            a.unwrap();
+            assert_eq!(b.unwrap(), None);
+        });
+    }
+}
+
+#[test]
+fn handshakes_are_bounded() {
+    let config = Config {
+        handshake_timeout: Some(Duration::from_millis(20)),
+        ..Default::default()
+    };
+    let (_a, b) = pipe(WIDE);
+    let (c, _d) = pipe(WIDE);
+    run(async {
+        let options = ServerOptions::default();
+        let server = accept(b, &options, config.clone()).await;
+        assert!(matches!(server, Err(Error::HandshakeTimeout)));
+        let request = ClientRequest::new("example", "/");
+        let client = connect(c, &request, config).await;
+        assert!(matches!(client, Err(Error::HandshakeTimeout)));
     });
 }
 

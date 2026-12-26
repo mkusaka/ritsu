@@ -6,7 +6,7 @@ use crate::{
     frame::{Decoder, Encoder, Event, Limits, Opcode, ProtocolError, Role},
     CloseFrame, Error, Message, Payload,
 };
-use ritsu::io::{timeout_at, Elapsed};
+use ritsu::io::{timeout_at, AsyncWrite, Elapsed};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -35,6 +35,19 @@ pub struct Config {
     /// Limit on the closing handshake, from the moment either side starts it.
     /// 5 seconds by default.
     pub close_timeout: Duration,
+    /// Limit on the whole opening handshake in [`accept`](crate::accept) and
+    /// [`connect`](crate::connect). 10 seconds by default.
+    pub handshake_timeout: Option<Duration>,
+    /// Fail when the stream takes no byte of pending output for this long. A
+    /// slow peer that still reads is not affected. The time also counts between
+    /// calls, but a call always tries to write before it gives up. Off by
+    /// default, so that [`send`](crate::WebSocket::send) waits for the peer.
+    pub send_timeout: Option<Duration>,
+    /// How long a client waits for the server to close the stream after the
+    /// closing handshake, as RFC 6455 section 7.1.1 recommends. This leaves the
+    /// `TIME_WAIT` state to the side that closes first. The outcome does not
+    /// change how the connection ended. 1 second by default. Zero disables it.
+    pub server_close_timeout: Duration,
     /// Send a ping after this much silence of the peer. Off by default. Pings
     /// are only sent while a receive is pending.
     pub ping_interval: Option<Duration>,
@@ -51,6 +64,9 @@ impl Default for Config {
             write_buffer: 64 << 10,
             fragment_size: None,
             close_timeout: Duration::from_secs(5),
+            handshake_timeout: Some(Duration::from_secs(10)),
+            send_timeout: None,
+            server_close_timeout: Duration::from_secs(1),
             ping_interval: None,
             idle_timeout: None,
         }
@@ -78,12 +94,36 @@ impl Keys {
 pub(crate) struct Chunk {
     bytes: Vec<u8>,
     sent: usize,
+    /// When the stream was first asked to take the next byte.
+    stalled: Option<Instant>,
 }
 
 impl Chunk {
     pub(crate) fn rest(&self) -> &[u8] {
         &self.bytes[self.sent..]
     }
+    /// Write once, for at most `limit` since the last progress. Return None if
+    /// the limit passed. Dropping the future keeps the start of the wait.
+    pub(crate) async fn write<W: AsyncWrite>(
+        &mut self,
+        writer: &mut W,
+        limit: Option<Duration>,
+    ) -> Option<io::Result<usize>> {
+        let Some(limit) = limit else {
+            return Some(writer.write(self.rest()).await);
+        };
+        let since = *self.stalled.get_or_insert_with(Instant::now);
+        let end = since.checked_add(limit);
+        let mut result = bounded(end, writer.write(self.rest())).await;
+        if result.is_err() {
+            // The caller may have been away, or the attempt lacked budget.
+            ritsu::coop::yield_now().await;
+            result = bounded(end, writer.write(self.rest())).await;
+        }
+        self.stalled = None;
+        result.ok()
+    }
+
     /// Record a finished write of a prefix of [`Self::rest`].
     fn commit(&mut self, count: usize) -> io::Result<()> {
         match count {
@@ -130,7 +170,18 @@ pub(crate) struct Outbound {
     finished: bool,
     /// Output was given up. The stream may end inside a frame.
     abandoned: bool,
-    broken: Option<io::ErrorKind>,
+    broken: Option<Broken>,
+    pub(crate) send_timeout: Option<Duration>,
+    server_close_timeout: Duration,
+    /// End of the wait for the server to close the stream.
+    eof_deadline: Option<Instant>,
+}
+
+/// Why the output direction is unusable.
+#[derive(Debug, Clone, Copy)]
+enum Broken {
+    Io(io::ErrorKind),
+    Stalled,
 }
 
 impl Outbound {
@@ -156,6 +207,9 @@ impl Outbound {
             finished: false,
             abandoned: false,
             broken: None,
+            send_timeout: config.send_timeout,
+            server_close_timeout: config.server_close_timeout,
+            eof_deadline: None,
         }
     }
 
@@ -167,7 +221,8 @@ impl Outbound {
 
     fn usable(&self) -> Result<(), Error> {
         match self.broken {
-            Some(kind) => Err(io::Error::from(kind).into()),
+            Some(Broken::Io(kind)) => Err(io::Error::from(kind).into()),
+            Some(Broken::Stalled) => Err(Error::SendTimeout),
             None if self.abandoned => Err(Error::Closed),
             None => Ok(()),
         }
@@ -232,11 +287,11 @@ impl Outbound {
         debug_assert!(chunk.rest().is_empty());
         self.usable()?;
         if let Err(error) = self.reserve_keys(self.pongs.len() + 2) {
-            self.broken = Some(error.kind());
+            self.broken = Some(Broken::Io(error.kind()));
             self.abandon();
             return Err(error.into());
         }
-        chunk.sent = 0;
+        (chunk.sent, chunk.stalled) = (0, None);
         chunk.bytes.clear();
         // Do not keep the memory of an unusually large message.
         if chunk.bytes.capacity() > 2 * self.write_buffer {
@@ -265,12 +320,18 @@ impl Outbound {
     pub(crate) fn wrote(
         &mut self,
         chunk: &mut Chunk,
-        result: io::Result<usize>,
+        result: Option<io::Result<usize>>,
     ) -> Result<(), Error> {
+        let Some(result) = result else {
+            self.broken = Some(Broken::Stalled);
+            self.abandon();
+            *chunk = Chunk::default();
+            return Err(Error::SendTimeout);
+        };
         match result.and_then(|count| chunk.commit(count)) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(()),
             Err(error) => {
-                self.broken = Some(error.kind());
+                self.broken = Some(Broken::Io(error.kind()));
                 self.abandon();
                 *chunk = Chunk::default();
                 Err(error.into())
@@ -412,6 +473,26 @@ async fn finish_output<L: Link>(link: &mut L) -> bool {
     done
 }
 
+/// Let the server close the stream first. Input after its close frame has no
+/// meaning. Errors end the wait like EOF.
+async fn wait_for_server<L: Link>(link: &mut L, buffer: &mut [u8]) {
+    let end = link.with_out(|out| {
+        let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
+        if wait && out.eof_deadline.is_none() {
+            out.eof_deadline = Instant::now().checked_add(out.server_close_timeout);
+        }
+        out.eof_deadline
+    });
+    while end.is_some_and(|end| Instant::now() < end) {
+        ritsu::coop::checkpoint().await;
+        match link.wait(buffer, end).await {
+            Some(Ok(0)) => return,
+            Some(Err(error)) if error.kind() != io::ErrorKind::Interrupted => return,
+            _ => {}
+        }
+    }
+}
+
 /// Receive the next message. None reports a completed closing handshake.
 pub(crate) async fn receive<L: Link>(
     link: &mut L,
@@ -429,6 +510,7 @@ pub(crate) async fn receive<L: Link>(
             }
             Phase::PeerClosed => {
                 let done = finish_output(link).await;
+                wait_for_server(link, &mut inbound.buffer).await;
                 link.with_out(|out| out.finished = true);
                 return if done {
                     Ok(None)
