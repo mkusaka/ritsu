@@ -1,7 +1,7 @@
 // A selected ticket may be one of several grants. Other permit returns
 // cannot undo its selection. Completion includes unwinding the delivery
 // guard, which may itself cause a service step for another target.
-include!("../../ritsu/proofs/credit_handles.rs");
+include!("../../ritsu/proofs/signal_handles.rs");
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 
@@ -125,63 +125,76 @@ spec fn status<P,W>(q:Map<u128,W>,d:Option<Staged<P>>,ticket:Option<u128>)->Phas
     if d.is_some() {Phase::Delivering} else {position(q,ticket.unwrap())}
 }
 
-fn initial_cut<P,W>(pool:&mut Pool<P,W>,source:&mut Option<P>,wake:W)
-    ->(out:(Option<Staged<P>>,Option<u128>,Tracked<Option<Waiting<P>>>,Option<W>))
-    requires old(pool).inv(),old(source).is_some(),old(pool).free>0 || old(pool).next<u128::MAX,
-    ensures final(pool).inv(),same_pool(old(pool),final(pool)),
-        pending_handle(&final(pool).live@,out.2@,out.1,old(source).unwrap()),
-        if old(pool).free>0 {
-            out.0.is_some() && final(pool).staged(&out.0.unwrap()) && out.0.unwrap().pool==*old(source)
-                && status(final(pool).queue@,out.0,out.1)==Phase::Delivering
-        } else {
-            out.0.is_none() && *final(source)==*old(source) && out.1==Some(old(pool).next)
-                && status(final(pool).queue@,out.0,out.1)==Phase::Queued(old(pool).queue@.dom().len())
-        },
-{
-    let mut ticket=None;
-    let (d,h,w)=pool.poll(source,&mut ticket,Tracked(None),wake);
-    if d.is_none() {
-        assert(ahead(pool.queue@,old(pool).next) =~= old(pool).queue@.dom());
-    }
-    (d,ticket,h,w)
 }
 
-fn peer_cut<P,W>(pool:&mut Pool<P,W>,source:&mut Option<P>,ticket:&mut Option<u128>,
-    Tracked(peer):Tracked<Option<Waiting<P>>>,wake:W,Tracked(target):Tracked<&Waiting<P>>)
-    ->(out:(Option<Staged<P>>,Tracked<Option<Waiting<P>>>,Option<W>))
-    requires old(pool).inv(),old(source).is_some(),old(pool).live@.id()==target.id(),
-        pending_handle(&old(pool).live@,peer,*old(ticket),old(source).unwrap()),
-        old(ticket).is_some() || old(pool).next<u128::MAX || old(pool).free>0,
-    ensures final(pool).inv(),same_pool(old(pool),final(pool)),
-        pending_handle(&final(pool).live@,out.1@,*final(ticket),old(source).unwrap()),
-        position(final(pool).queue@,target.key())==transition(position(old(pool).queue@,target.key()),Input::Other),
-        out.0.is_some() ==> final(pool).staged(&out.0.unwrap()),
-{
-    proof {target.agree(pool.live.borrow());}
-    let out=pool.poll(source,ticket,Tracked(peer),wake);
-    proof {
-        assert(target.key()<old(pool).next);
-        assert(ahead(pool.queue@,target.key()) =~= ahead(old(pool).queue@,target.key()));
-    }
-    out
-}
+// Both clients run the same registration and delivery bodies. They
+// differ in what happens after normal completion or observer unwind.
+macro_rules! project_waiter {
+    ($pool_type:ident,$link:ident,$armed:ident,$initial:ident,$peer:ident,$repoll:ident) => {
+        verus! {
+            fn $initial<P,W>(pool:&mut $pool_type<P,W>,source:&mut Option<P>,wake:W)
+                ->(out:(Option<Staged<P>>,Option<u128>,Tracked<Option<Waiting<P>>>,Option<W>))
+                requires old(pool).inv(),old(source).is_some(),old(pool).free>0 || old(pool).next<u128::MAX,
+                ensures final(pool).inv(),$link(old(pool),final(pool)),
+                    pending_handle(&final(pool).live@,out.2@,out.1,old(source).unwrap()),
+                    if old(pool).free>0 {
+                        out.0.is_some() && final(pool).$armed(&out.0.unwrap()) && out.0.unwrap().pool==*old(source)
+                            && status(final(pool).queue@,out.0,out.1)==Phase::Delivering
+                    } else {
+                        out.0.is_none() && *final(source)==*old(source) && out.1==Some(old(pool).next)
+                            && status(final(pool).queue@,out.0,out.1)==Phase::Queued(old(pool).queue@.dom().len())
+                    },
+            {
+                let mut ticket=None;
+                let (d,h,w)=pool.poll(source,&mut ticket,Tracked(None),wake);
+                if d.is_none() {
+                    assert(ahead(pool.queue@,old(pool).next) =~= old(pool).queue@.dom());
+                }
+                (d,ticket,h,w)
+            }
 
-fn repoll_cut<P,W>(pool:&mut Pool<P,W>,source:&mut Option<P>,ticket:&mut Option<u128>,
-    Tracked(target):Tracked<Waiting<P>>,wake:W)->(out:(Option<Staged<P>>,Tracked<Option<Waiting<P>>>,Option<W>))
-    requires old(pool).inv(),old(pool).live@.id()==target.id(),
-        *old(source)==Some(target.value()),*old(ticket)==Some(target.key()),
-    ensures final(pool).inv(),same_pool(old(pool),final(pool)),
-        pending_handle(&final(pool).live@,out.1@,*final(ticket),target.value()),
-        status(final(pool).queue@,out.0,*final(ticket))==transition(position(old(pool).queue@,target.key()),Input::Poll),
-        if let Some(d)=out.0 {
-            final(pool).staged(&d) && d.pool==*old(source) && final(source).is_none() && out.2==Some(wake)
-        } else {*final(ticket)==*old(ticket) && *final(source)==*old(source)},
-{
-    let out=pool.poll(source,ticket,Tracked(Some(target)),wake);
-    assert(ahead(pool.queue@,target.key()) =~= ahead(old(pool).queue@,target.key()));
-    out
-}
+            fn $peer<P,W>(pool:&mut $pool_type<P,W>,source:&mut Option<P>,ticket:&mut Option<u128>,
+                Tracked(peer):Tracked<Option<Waiting<P>>>,wake:W,Tracked(target):Tracked<&Waiting<P>>)
+                ->(out:(Option<Staged<P>>,Tracked<Option<Waiting<P>>>,Option<W>))
+                requires old(pool).inv(),old(source).is_some(),old(pool).live@.id()==target.id(),
+                    pending_handle(&old(pool).live@,peer,*old(ticket),old(source).unwrap()),
+                    old(ticket).is_some() || old(pool).next<u128::MAX || old(pool).free>0,
+                ensures final(pool).inv(),$link(old(pool),final(pool)),
+                    pending_handle(&final(pool).live@,out.1@,*final(ticket),old(source).unwrap()),
+                    position(final(pool).queue@,target.key())==transition(position(old(pool).queue@,target.key()),Input::Other),
+                    out.0.is_some() ==> final(pool).$armed(&out.0.unwrap()),
+            {
+                proof {target.agree(pool.live.borrow());}
+                let out=pool.poll(source,ticket,Tracked(peer),wake);
+                proof {
+                    assert(target.key()<old(pool).next);
+                    assert(ahead(pool.queue@,target.key()) =~= ahead(old(pool).queue@,target.key()));
+                }
+                out
+            }
 
+            fn $repoll<P,W>(pool:&mut $pool_type<P,W>,source:&mut Option<P>,ticket:&mut Option<u128>,
+                Tracked(target):Tracked<Waiting<P>>,wake:W)->(out:(Option<Staged<P>>,Tracked<Option<Waiting<P>>>,Option<W>))
+                requires old(pool).inv(),old(pool).live@.id()==target.id(),
+                    *old(source)==Some(target.value()),*old(ticket)==Some(target.key()),
+                ensures final(pool).inv(),$link(old(pool),final(pool)),
+                    pending_handle(&final(pool).live@,out.1@,*final(ticket),target.value()),
+                    status(final(pool).queue@,out.0,*final(ticket))==transition(position(old(pool).queue@,target.key()),Input::Poll),
+                    if let Some(d)=out.0 {
+                        final(pool).$armed(&d) && d.pool==*old(source) && final(source).is_none() && out.2==Some(wake)
+                    } else {*final(ticket)==*old(ticket) && *final(source)==*old(source)},
+            {
+                let out=pool.poll(source,ticket,Tracked(Some(target)),wake);
+                assert(ahead(pool.queue@,target.key()) =~= ahead(old(pool).queue@,target.key()));
+                out
+            }
+        }
+    };
+}
+project_waiter!(Pool,same_pool,staged,initial_cut,peer_cut,repoll_cut);
+project_waiter!(Signals,linked,armed,signal_initial,signal_peer,signal_repoll);
+
+verus! {
 fn disposal_cut<P,W>(pool:&mut Pool<P,W>,delivery:Staged<P>,ok:bool)
     ->(out:Result<Permit<P>,(P,Option<(u128,W)>)>)
     requires old(pool).inv(),old(pool).staged(&delivery),
@@ -196,5 +209,72 @@ fn disposal_cut<P,W>(pool:&mut Pool<P,W>,delivery:Staged<P>,ok:bool)
         },
 {
     if ok {Ok(pool.expose(delivery))} else {Err(pool.unwind(delivery))}
+}
+}
+
+verus! {
+// Merging an offer requires a buffered signal, which implies no queued
+// target. In particular a selected target can coexist with that buffer.
+proof fn merge_offer<W>(q:Map<u128,W>,after:Map<u128,W>,free:usize,current:usize,wake:Option<(u128,W)>,k:u128)
+    requires notified(q,free),given(q,free,after,current,wake,true),
+    ensures position(after,k)==transition(position(q,k),Input::Offer),
+        q.contains_key(k) && !after.contains_key(k) ==> wake==Some((k,q[k])),
+{
+    if free==0 {offer(q,after,free,current,wake,k);}
+}
+
+fn signal_publish<P,W>(s:&mut Signals<P,W>,Tracked(target):Tracked<&Waiting<P>>)->(out:Option<(u128,W)>)
+    requires old(s).inv(),old(s).live@.id()==target.id(),
+    ensures final(s).inv(),linked(old(s),final(s)),final(s).published@==old(s).published@+1,
+        position(final(s).queue@,target.key())==transition(position(old(s).queue@,target.key()),Input::Offer),
+        old(s).queue@.contains_key(target.key()) && !final(s).queue@.contains_key(target.key())
+            ==> out==Some((target.key(),old(s).queue@[target.key()])),
+{
+    let out=s.set();
+    proof {merge_offer(old(s).queue@,s.queue@,old(s).free,s.free,out,target.key());}
+    out
+}
+
+fn signal_withdraw<P,W>(s:&mut Signals<P,W>,id:u128,Tracked(h):Tracked<Waiting<P>>,
+    Tracked(target):Tracked<&Waiting<P>>)->(out:(Option<W>,Option<(u128,W)>))
+    requires old(s).inv(),old(s).live@.id()==target.id(),h.id()==target.id(),h.key()==id,
+    ensures final(s).inv(),linked(old(s),final(s)),
+        position(final(s).queue@,target.key())==transition(position(old(s).queue@,target.key()),
+            withdraw_input(old(s).queue@,id,target.key())),
+        old(s).queue@.contains_key(target.key()) && !final(s).queue@.contains_key(target.key())
+            ==> out.1==Some((target.key(),old(s).queue@[target.key()])),
+{
+    let tracked mut peer=h;
+    proof {peer.disjoint(target);}
+    let out=s.cancel(id,Tracked(peer));
+    proof {
+        let k=target.key();
+        if !old(s).queue@.contains_key(id) {
+            merge_offer(old(s).queue@,s.queue@,old(s).free,s.free,out.1,k);
+        } else if old(s).queue@.contains_key(k) {
+            rank_after_removal(old(s).queue@,id,k);
+        }
+    }
+    out
+}
+
+// Closing one disposal interval is simultaneously an offer to any
+// pending peer on failure, or a stutter on normal consumption.
+fn signal_return<P,W>(s:&mut Signals<P,W>,d:Staged<P>,ok:bool)->(out:(P,Option<(u128,W)>))
+    requires old(s).inv(),old(s).armed(&d),
+    ensures final(s).inv(),linked(old(s),final(s)),Some(out.0)==d.pool,
+        final(s).published@==old(s).published@,
+        transition(Phase::Delivering,Input::Return(ok))==Phase::Complete(final(s).consumed@>old(s).consumed@),
+        forall|k:u128| #[trigger] position(final(s).queue@,k)==
+            transition(position(old(s).queue@,k),if ok {Input::Other}else{Input::Offer}),
+{
+    let out=s.resolve(d,ok);
+    proof {
+        assert forall|k:u128| #[trigger] position(s.queue@,k)==
+            transition(position(old(s).queue@,k),if ok {Input::Other}else{Input::Offer}) by {
+            if !ok {merge_offer(old(s).queue@,s.queue@,old(s).free,s.free,out.1,k);}
+        }
+    }
+    out
 }
 }

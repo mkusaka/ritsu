@@ -2037,3 +2037,34 @@ buffered signal. Verus rejected omitting the merge during rollback.
 Loom races an independent publication with rollback after selection.
 The actual AutoResetEvent test injects a panic in the disposal interval
 and covers the same paths under Miri, with and without a waiting peer.
+
+The same temporal service argument now covers both kinds of delivery.
+It instantiates the polling cuts against both concrete handle clients.
+A buffered auto-reset signal excludes a queued listener. Merging such
+a signal cannot undo an earlier selection. A successful delivery leaves
+peer ranks unchanged. A failed delivery is an offer to the next waiting
+peer even when it was originally reserved for a different caller.
+Treating all failed deliveries as stutters failed verification.
+
+### Listener and observer ownership
+
+[The live listener client](../crates/verus-async/temporal/listener_handles.rs)
+issues an affine ticket for each subscription and uses the same
+[observer permission map](../crates/verus-async/temporal/observer_map.rs)
+as the channel client. Its physical membership combines the inline
+head and overflow tree. A selected listener retains its ticket until
+poll or cancellation. The detached batch owns its callbacks independently
+of later queue reuse. An unpolled listener has a ticket but no observer.
+Selection, withdrawal, replacement and completion return exactly the
+permitted observer. Skipping a nonempty slot in ordered consumption
+failed the batch invariant. The standard consuming iterator and Waker
+callbacks remain trusted.
+
+The detached listener proof now gives a strictly increasing sequence
+of source tickets. Each output value matches its original ticket and
+the sequence length equals the initial number of permissions. Reversing
+ticket order failed both correspondence and ordering checks. The
+[batch service theorem](../crates/verus-async/temporal/batch_service.rs)
+covers both event and channel dispatch. A slot without an observer
+does not create a callback obligation. A nonempty slot requires return
+or caught unwind before the next slot can run.

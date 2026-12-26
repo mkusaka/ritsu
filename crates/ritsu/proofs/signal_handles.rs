@@ -77,6 +77,7 @@ impl<P,W> Signals<P,W> {
         ensures final(self).inv(),linked(old(self),final(self)),
             final(self).published@==old(self).published@,final(self).consumed@==old(self).consumed@,
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
+            old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),
             if let Some(d)=out.0 {
                 &&& final(self).armed(&d) && d.pool==*old(source) && out.2==Some(observer)
