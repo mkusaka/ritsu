@@ -7,7 +7,8 @@ states the cancellation behavior of each operation.
 
 | Tokio | Ritsu |
 | --- | --- |
-| `#[tokio::main]`, `Runtime::block_on` | `LocalExecutor::new().run_until(future)` |
+| `Runtime::block_on` | `LocalExecutor::new().run_until(future)` |
+| `#[tokio::main]`, `#[tokio::test]` | `#[ritsu::main]`, `#[ritsu::test]` with the `macros` feature. They use a `LocalExecutor` |
 | `tokio::spawn` | `Runtime::spawn`, or a cloned `Spawner` inside tasks |
 | `spawn_local`, `LocalSet` | `LocalExecutor::spawn_local` |
 | `JoinSet` | `Runtime::join_set`, or `Runtime::group` for submission order |
