@@ -1,0 +1,70 @@
+//! Production BTreeMap mutations under Loom locks. Integer observer IDs
+//! stand in for wakers. Only the owner removes its own registration.
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+use std::collections::BTreeMap;
+include!("../../src/primitives/wait_steps.rs");
+macro_rules! run {
+    ($($i:item)*) => { $($i)* };
+}
+wait_steps!(run);
+ticket_map!(run);
+
+#[test]
+fn cancellation_and_selection_deliver_one_credit_to_the_survivor() {
+    loom::model(|| {
+        let mut map = BTreeMap::new();
+        let mut next = 0;
+        let first = book(&mut map, &mut next, 1);
+        let second = book(&mut map, &mut next, 2);
+        assert_eq!(refresh(&mut map, first, 3), Ok(1));
+        let q = Arc::new(Mutex::new(map));
+        let other = q.clone();
+        let selecting = thread::spawn(move || extract(&mut other.lock().unwrap()).unwrap());
+        let removed = withdraw(&mut q.lock().unwrap(), first);
+        let forwarded = if forward(removed.is_some()) {
+            extract(&mut q.lock().unwrap())
+        } else {
+            None
+        };
+        let selected = selecting.join().unwrap();
+        assert_eq!(forwarded.unwrap_or(selected), (second, 2));
+        if let Some(old) = removed {
+            assert_eq!(old, 3);
+            assert!(forwarded.is_none());
+        } else {
+            assert_eq!(selected, (first, 3));
+        }
+        assert!(q.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn broadcast_and_refresh_do_not_duplicate_or_destroy_a_waker() {
+    loom::model(|| {
+        let mut map = BTreeMap::new();
+        let mut next = 0;
+        let id = book(&mut map, &mut next, 1);
+        let q = Arc::new(Mutex::new(map));
+        let other = q.clone();
+        let batch = thread::spawn(move || detach(&mut other.lock().unwrap()));
+        let outcome = refresh(&mut q.lock().unwrap(), id, 2);
+        let later = book(&mut q.lock().unwrap(), &mut next, 3);
+        let mut batch = batch.join().unwrap();
+        match outcome {
+            Ok(1) => assert_eq!(withdraw(&mut batch, id), Some(2)),
+            Err(2) => assert_eq!(withdraw(&mut batch, id), Some(1)),
+            _ => panic!("invalid replacement"),
+        }
+        let mut live = q.lock().unwrap();
+        assert_eq!(withdraw(&mut live, id), None);
+        let sides = (withdraw(&mut batch, later), withdraw(&mut live, later));
+        assert!(matches!(sides, (Some(3), None) | (None, Some(3))));
+        if outcome.is_err() {
+            assert_eq!(sides, (None, Some(3)));
+        }
+        assert!(batch.is_empty() && live.is_empty());
+    });
+}

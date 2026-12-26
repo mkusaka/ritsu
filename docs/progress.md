@@ -398,3 +398,25 @@ Verus harness checked 10 items and both mutations were rejected. Six
 ring Loom cases and two synthetic Miri tests passed. The real SQ tests
 require permissive Linux CI. A permanently absent final CQE or reaper
 creation failure remains a retention risk.
+
+## 2026-12-26 — Wait map, remote control and pointer claims
+
+The runtime now executes the checked ordered registration, refresh,
+withdraw, oldest selection and detach bodies. The wait map harness
+verified twelve items, including cancellation and batch composition.
+Two Loom cases passed for the map. Contended channel medians were
+94.871 ms and 96.622 ms for the reference on this shared host. Ranges
+overlap. See [waiter evidence](primitives.md).
+
+[Remote control](runtime.md) now shares one result and cancellation
+allocation. A separately pinned job owns the user future. Measured
+admission went from three allocations to two and splitting an abort
+handle from one to zero. [Ticket signal reuse](ticket-executor.md)
+requires unique Arc ownership after quarantine. Warm sequential ticket
+launches used one allocation each. Escaped signals can require another.
+The E2E client verified 113 items including imports. See [bounds](e2e.md).
+
+The [queue pointer witness](storage.md) transfers a nonzero-sized
+allocation through a checked SC exchange, rejects duplicate claims and
+returns the corresponding linear deallocation permission. It does not
+verify the production AcqRel exchange or the native allocator.

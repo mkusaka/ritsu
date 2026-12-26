@@ -27,6 +27,7 @@ macro_rules! wait_items {
     };
 }
 wait_steps!(wait_items);
+ticket_map!(rust_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -35,15 +36,41 @@ pub(crate) type Ticket = u128;
 #[derive(Default)]
 pub(crate) struct Tickets {
     next: Ticket,
-    pub(crate) pending: BTreeMap<Ticket, Option<Waker>>,
+    pending: BTreeMap<Ticket, Option<Waker>>,
 }
 
 impl Tickets {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
-        let ticket = self.next;
-        self.next = next_ticket(ticket).expect("waiter identity exhausted");
-        self.pending.insert(ticket, waker);
-        ticket
+        book(&mut self.pending, &mut self.next, waker)
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        ticket: Ticket,
+        next: Waker,
+    ) -> Result<Option<Waker>, Option<Waker>> {
+        refresh(&mut self.pending, ticket, Some(next))
+    }
+
+    pub(crate) fn remove(&mut self, ticket: Ticket) -> Option<Option<Waker>> {
+        withdraw(&mut self.pending, ticket)
+    }
+
+    #[inline]
+    pub(crate) fn select(&mut self) -> Option<(Ticket, Option<Waker>)> {
+        if self.is_empty() {
+            return None;
+        }
+        extract(&mut self.pending)
+    }
+
+    pub(crate) fn batch(&mut self) -> BTreeMap<Ticket, Option<Waker>> {
+        detach(&mut self.pending)
     }
 }
 
@@ -68,7 +95,7 @@ impl Event {
     // Shared driver threads must still visit other listeners if a callback unwinds.
     #[cfg(target_os = "linux")]
     pub(crate) fn notify_guarded(&self) -> usize {
-        let batch = std::mem::take(&mut self.0.lock().unwrap().pending);
+        let batch = self.0.lock().unwrap().batch();
         let count = batch.len();
         for waker in batch.into_values().flatten() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
@@ -78,7 +105,7 @@ impl Event {
 
     /// Mark every current listener ready and return their count.
     pub fn notify_all(&self) -> usize {
-        let batch = std::mem::take(&mut self.0.lock().unwrap().pending);
+        let batch = self.0.lock().unwrap().batch();
         let count = batch.len();
         for waker in batch.into_values().flatten() {
             waker.wake();
@@ -100,10 +127,9 @@ impl Future for Listener {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let next = cx.waker().clone();
         let mut queue = self.queue.lock().unwrap();
-        if let Some(waiter) = queue.pending.get_mut(&self.ticket) {
-            let old = waiter.replace(next);
-            drop(queue);
-            drop(old);
+        let replacement = queue.update(self.ticket, next);
+        drop(queue);
+        if replacement.is_ok() {
             Poll::Pending
         } else {
             Poll::Ready(())
@@ -113,7 +139,7 @@ impl Future for Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let old = self.queue.lock().unwrap().pending.remove(&self.ticket);
+        let old = self.queue.lock().unwrap().remove(self.ticket);
         drop(old);
     }
 }
@@ -136,7 +162,7 @@ fn release(pool: &Shared) {
     let (free, handoff) = release_credit(state.free, !state.queue.pending.is_empty());
     state.free = free;
     if handoff {
-        let (_, waker) = state.queue.pending.pop_first().unwrap();
+        let (_, waker) = state.queue.select().unwrap();
         drop(state);
         waker.unwrap().wake();
     }
@@ -230,13 +256,15 @@ impl Acquire {
             .lock()
             .unwrap();
         if let Some(ticket) = this.ticket {
-            if let Some(waiter) = state.queue.pending.get_mut(&ticket) {
-                let old = waiter.replace(next);
-                drop(state);
-                drop(old);
+            let replaced = state.queue.update(ticket, next);
+            drop(state);
+            // A missing ticket was already selected. Release the unused
+            // or replaced waker only after releasing the queue lock.
+            if replaced.is_ok() {
                 return Poll::Pending;
             }
-            // Already removed by release(), which reserved the credit for us.
+            drop(replaced);
+            return Poll::Ready(this.pool.take().unwrap());
         } else if state.free > 0 {
             state.free -= 1;
         } else {
@@ -251,7 +279,7 @@ impl Acquire {
 impl Drop for Acquire {
     fn drop(&mut self) {
         if let (Some(pool), Some(ticket)) = (&self.pool, self.ticket) {
-            let removed = pool.lock().unwrap().queue.pending.remove(&ticket);
+            let removed = pool.lock().unwrap().queue.remove(ticket);
             if forward(removed.is_some()) {
                 release(pool);
             }

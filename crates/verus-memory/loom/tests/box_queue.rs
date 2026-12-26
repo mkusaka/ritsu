@@ -37,3 +37,18 @@ fn concurrent_publication_retains_both_values() {
         assert_ne!(a, b);
     });
 }
+
+#[test]
+fn reuse_cannot_hide_the_first_publication() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push(Box::new(3)).unwrap();
+        let producer = q.clone();
+        let h = thread::spawn(move || producer.try_push(Box::new(8)).unwrap());
+        assert_eq!(*q.try_pop().unwrap(), 3);
+        let observed = q.try_pop();
+        h.join().unwrap();
+        assert_eq!(*observed.or_else(|| q.try_pop()).unwrap(), 8);
+        assert!(q.try_pop().is_none());
+    });
+}

@@ -27,11 +27,11 @@ struct State<T> {
 impl<T> State<T> {
     #[inline(always)]
     fn select(&mut self) -> Option<Waker> {
-        if self.queue.pending.is_empty() {
+        if self.queue.is_empty() {
             self.reserved = false;
             return None;
         }
-        let next = self.queue.pending.pop_first();
+        let next = self.queue.select();
         self.reserved = next.is_some();
         next.and_then(|(_, w)| w)
     }
@@ -98,14 +98,16 @@ impl<'a, T> Lock<'a, T> {
     #[cold]
     fn contended(&mut self, cx: &mut Context<'_>) -> Poll<MutexGuard<'a, T>> {
         let this = self;
-        let next = cx.waker().clone();
+        let mut next = cx.waker().clone();
         let mut state = this.lock.0.lock().unwrap();
         if let Some(id) = this.ticket {
-            if let Some(waiter) = state.queue.pending.get_mut(&id) {
-                let old = waiter.replace(next);
-                drop(state);
-                drop(old);
-                return Poll::Pending;
+            match state.queue.update(id, next) {
+                Ok(old) => {
+                    drop(state);
+                    drop(old);
+                    return Poll::Pending;
+                }
+                Err(unused) => next = unused.unwrap(),
             }
             // A selected ticket is absent. No newcomer may steal its grant.
             state.reserved = false;
@@ -129,7 +131,7 @@ impl<T> Drop for Lock<'_, T> {
     fn drop(&mut self) {
         if let Some(id) = self.ticket {
             let mut state = self.lock.0.lock().unwrap();
-            let removed = state.queue.pending.remove(&id);
+            let removed = state.queue.remove(id);
             let wake = if crate::primitives::forward(removed.is_some()) {
                 state.select()
             } else {
@@ -164,7 +166,7 @@ impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
         let mut state = self.lock.0.lock().unwrap();
         restore(&mut state.data, self.value.take().unwrap());
-        if state.queue.pending.is_empty() {
+        if state.queue.is_empty() {
             return;
         }
         let wake = state.select();

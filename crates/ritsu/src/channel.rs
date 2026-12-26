@@ -80,8 +80,8 @@ impl<T> Shared<T> {
         let changed = seal(&mut state.closed);
         // A previously sealed channel still owns the buffered payloads.
         let discarded = discard.then(|| std::mem::take(&mut state.queue));
-        let readers = std::mem::take(&mut state.readers.pending);
-        let writers = std::mem::take(&mut state.writers.pending);
+        let readers = state.readers.batch();
+        let writers = state.writers.batch();
         drop(state);
         if changed {
             self.available.notify_all();
@@ -202,15 +202,18 @@ impl<T> Subscription<'_, T> {
             let wake = cx.waker().clone();
             let mut state = self.shared.state.lock().unwrap();
             // A spurious poll must preserve the original queue position.
-            if let Some(waiter) = self
-                .ticket
-                .and_then(|id| self.queue(&mut state).pending.get_mut(&id))
-            {
-                let old = waiter.replace(wake);
-                drop(state);
-                drop(old);
-                return Poll::Pending;
-            }
+            let wake = if let Some(id) = self.ticket {
+                match self.queue(&mut state).update(id, wake) {
+                    Ok(old) => {
+                        drop(state);
+                        drop(old);
+                        return Poll::Pending;
+                    }
+                    Err(unused) => unused.unwrap(),
+                }
+            } else {
+                wake
+            };
             self.ticket = None;
             let result = if self.ready(&state) {
                 Poll::Ready(())
@@ -225,13 +228,13 @@ impl<T> Subscription<'_, T> {
     }
 }
 fn select(queue: &mut Tickets) -> Option<Waker> {
-    queue.pending.pop_first().and_then(|(_, wake)| wake)
+    queue.select().and_then(|(_, wake)| wake)
 }
 impl<T> Drop for Subscription<'_, T> {
     fn drop(&mut self) {
         let Some(id) = self.ticket else { return };
         let mut state = self.shared.state.lock().unwrap();
-        let old = self.queue(&mut state).pending.remove(&id);
+        let old = self.queue(&mut state).remove(id);
         let forward = if old.is_none() && self.ready(&state) {
             select(self.queue(&mut state))
         } else {

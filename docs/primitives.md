@@ -45,8 +45,8 @@ Notify also uses the decision after checking for a buffered signal, but
 the fixed-capacity invariant applies only to the semaphore.
 
 The proof assumes accurate counts, exclusive ownership of the returned credit,
-and zero free credits while waiters exist. It does not verify the ordered map,
-Rust destruction, lock synchronization, or notification delivery. The
+and zero free credits while waiters exist. A separate proof checks the map mutations below. Rust destruction,
+lock synchronization and notification delivery remain open. The
 [tests](../crates/ritsu/tests/primitives.rs) exercise replacement, withdrawal,
 FIFO handoff, callback reentry, capacity boundaries and racing cancellation.
 
@@ -120,8 +120,8 @@ by address space. There is no rendezvous mode.
 | Component | Executable and model evidence | Boundary and remaining checks |
 | --- | --- | --- |
 | AtomicWaker | Actual replacement and take in the one-shot witness. Loom covers registration versus publish | Single observer, callback identity and lock delivery assumed |
-| WaitQueue, Notify | [Fresh ticket and redelivery](../crates/ritsu/proofs/wait_queue.rs), abstract map cancellation round trip | B-tree selection, matching a live ticket and fairness remain open |
-| Event, Parker | Reentry, cancellation, wake buffering and timeout tests | No complete event or timed park refinement |
+| WaitQueue, Notify | [Executable ordered map](../crates/ritsu/proofs/wait_queue.rs), minimum selection and redelivery | Future-to-ticket uniqueness, callback delivery and fairness remain open |
+| Event, Parker | Batch detachment witness, reentry, cancellation, wake buffering and timeout tests | No complete event or timed park refinement |
 | Mutex | [Withdraw, restore](../crates/ritsu/proofs/locks.rs), Loom interleavings and native FIFO cancellation tests | Queue dispatch, borrow lifetime, destructor ordering and starvation freedom remain open |
 | RwLock | Same transfer and shared count predicate, tests for reader drain and cancelled writer | Count-to-reader correspondence and turnstile service assumed |
 | Semaphore | Credit model and executable handoff, Loom cancellation versus grant | Queue and eventual service assumptions above |
@@ -177,3 +177,42 @@ first writer. Cancellation forwarding is exercised in the runtime tests.
 The sample ranges overlap. Host variability is substantial.
 Profile queue lock contention, wake frequency, allocator traffic and tail latency
 on a dedicated machine before selecting a replacement for high fan-in use.
+
+## Executable waiter storage
+
+The [ticket operations](../crates/ritsu/src/primitives/wait_steps.rs) are
+used by the event queue, semaphore, Notify, Mutex and all channel topologies.
+The Verus client uses the standard vstd BTreeMap specifications for u128
+keys and leaves the element generic. No project axiom or external body is
+needed. The map must be well formed, all keys must precede the next ticket
+and the ticket counter must have room for a successor on registration.
+
+- Registration increases the counter and cannot overwrite another waiter.
+- Refresh preserves the domain and returns the old observer or the unused
+  replacement. Callers drop either value after unlocking.
+- Withdrawal removes only its argument. Selection reads the first key
+  then withdraws under the same lock. The ordered iterator specification
+  establishes minimality for any queue size, including holes.
+- Detachment moves the entire map into a private batch. The monotone
+  counter remains live. A stale cancellation cannot affect a new arrival.
+
+A two-waiter executable composition checks both orders between a release
+and a withdrawal after waker replacement. A second witness checks a
+broadcast followed by registration and stale withdrawal. The
+[Loom client](../crates/ritsu/loom/tests/wait_map.rs) exercises those map
+bodies under modeled locks. The runtime suite exercises 257 subscriptions
+with holes and a destructor reentering selection. The proof stops at the
+map boundary. It assumes serialized calls, distinct live waiter identities,
+normal callback completion and the standard collection contracts. The
+conditional FIFO progress proof still requires release, withdrawal and
+repoll fairness. It does not prove scheduler fairness for these futures.
+
+Run the sync and contended comparisons above with the same host and build
+settings. The [updated sync samples](../perf/wait-sync.csv) yielded median
+times of 1.124 versus 1.144 ms for Mutex, 6.199 versus 6.376 ms for RwLock,
+1.416 versus 2.096 ms for owned credits and 1.748 versus 3.556 ms for async
+channel transfer. Four consecutive [contention runs](../perf/wait-map.csv)
+discarded each round zero, retaining 28 samples per engine. Pooled medians
+were 94.871 ms native and 96.622 ms for async-channel. Ranges overlapped
+at 39.082–179.814 and 24.704–205.095 ms respectively. The native median
+was higher in three individual runs. No stable advantage is established.

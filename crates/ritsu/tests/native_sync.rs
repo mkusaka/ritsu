@@ -279,3 +279,62 @@ fn draining_a_full_batch_services_each_waiter_even_after_withdrawal() {
     assert_eq!(rx.try_recv(), Ok(3));
     assert_eq!(rx.try_recv(), Ok(5));
 }
+
+#[test]
+fn fifo_holes_across_nodes_keep_replacement_ownership() {
+    struct Mark(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+    impl Wake for Mark {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let queue = WaitQueue::new();
+    let mut live = Vec::new();
+    for n in 0..257 {
+        let mut future = Box::pin(queue.register());
+        for label in [usize::MAX, n] {
+            let waker = Waker::from(Arc::new(Mark(label, log.clone())));
+            assert!(future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        if n % 5 != 0 {
+            live.push((n, future));
+        }
+    }
+    for (n, mut future) in live {
+        assert!(queue.wake_one());
+        assert_eq!(log.lock().unwrap().pop(), Some(n));
+        assert!(once(future.as_mut()).is_ready());
+    }
+    assert!(log.lock().unwrap().is_empty());
+    assert!(!queue.wake_one());
+}
+
+#[test]
+fn replaced_observer_can_reenter_selection_from_its_destructor() {
+    struct Reselect(WaitQueue);
+    impl Wake for Reselect {
+        fn wake(self: Arc<Self>) {
+            panic!("obsolete waker received the notification")
+        }
+    }
+    impl Drop for Reselect {
+        fn drop(&mut self) {
+            assert!(self.0.wake_one());
+        }
+    }
+    let queue = WaitQueue::new();
+    let mut wait = std::pin::pin!(queue.register());
+    let waker = Waker::from(Arc::new(Reselect(queue.clone())));
+    assert!(wait
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(waker);
+    assert!(once(wait.as_mut()).is_pending());
+    assert!(once(wait.as_mut()).is_ready());
+    assert!(queue.is_empty());
+}

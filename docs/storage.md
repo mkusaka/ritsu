@@ -199,3 +199,22 @@ to exercise the matching phase permission. Atomic linearization, Rust
 pointer ownership, visibility, handling of failed CAS retries and callback
 progress are separate obligations. An explicit transfer may be abandoned
 between atomic cuts. Its reserved slot stays unavailable in that case.
+
+## Permissioned queue slot transfer
+
+The [slot client](../crates/verus-memory/proofs/cell.rs) connects selection,
+publication, dequeue and recycling to vstd PAtomicPtr exchanges. It checks
+that the claimed pointer retains the original address and provenance and a
+duplicate exchange sees null. An initialized PointsTo permission suffices
+for the exchange, including a zero-size payload. For a nonzero-size type a
+second client allocates the exact size and alignment, initializes the typed
+region, recovers the value through the exchanged pointer and consumes both
+the raw region and Dealloc token. The script rejects loading in place of
+the destructive exchange. The client uses SC cut points. It does not model
+the allocator behind Box, overlapping queue histories or the complete
+AcqRel release sequence. Loom additionally races consumption with a second
+publication and checks reuse.
+
+A local trial using a plain release store on the producer side showed
+inconsistent timings across producer counts. Keep the checked exchange
+until a change beats its matched control reproducibly.

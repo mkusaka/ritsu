@@ -48,3 +48,15 @@ if "$verus" "$tmp/proofs/strong.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: early physical deallocation rejected.'
+
+# Loading without clearing would let another consumer reconstruct the box.
+cp crates/verus-memory/src/box_steps.rs "$tmp/src/"
+sed -i 's/let claimed = cell.swap(Tracked(\&mut slot), empty);/let claimed = cell.load(Tracked(\&slot));/' "$tmp/proofs/cell.rs"
+"$verus" crates/verus-memory/proofs/cell.rs
+if "$verus" "$tmp/proofs/cell.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'duplicate == empty' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: duplicate pointer claim rejected.'

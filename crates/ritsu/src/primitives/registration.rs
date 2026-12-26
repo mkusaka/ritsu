@@ -40,7 +40,7 @@ impl WaitQueue {
     }
     pub fn wake_one(&self) -> bool {
         let queue = &self.0;
-        let next = queue.0.lock().unwrap().pending.pop_first();
+        let next = queue.0.lock().unwrap().select();
         if let Some((_, waker)) = next {
             if let Some(w) = waker {
                 w.wake();
