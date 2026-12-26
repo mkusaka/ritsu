@@ -8,7 +8,8 @@ proof fn checkout_claim<T>(tracked b:&mut Board<T>,id:u8,q:Seq<Rmw<u64>>,i:int,j
         chain(q,0,j),!ticket(id)(q[0].previous),removed(q[j],ticket(id)),
         newest(q,ticket(id),i,j),q[j].order==commit(),q[j].after.loc()==old(b).layout.fifo,
         old(b).edges[id]==Edge::Visible(q[i]),
-    ensures isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
+    ensures closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id)),
+        isolated(old(b),final(b),id),ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).ledger.auth@==old(b).ledger.auth@.insert(id,Phase::Claimed),
         final(b).edges==old(b).edges.insert(id,Edge::Taking(q[j])),
@@ -35,7 +36,8 @@ fn start<T>(before:[u8;8],Tracked(b):Tracked<&mut Board<T>>,Ghost(bits):Ghost<u8
         q[j].previous==spec_u64_from_le_bytes(before@),q[j].next==packed::shifted(before),
         q[j].order==commit(),q[j].after.loc()==old(b).layout.fifo,
         old(b).edges[packed::head(before)]==Edge::Visible(q[i]),
-    ensures isolated(old(b),final(b),out.1),ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
+    ensures closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(out.1)),
+        isolated(old(b),final(b),out.1),ready(final(b)),final(b).layout==old(b).layout,final(b).cells==old(b).cells,
         packed::repr(bits,out.0,final(b).ledger.auth@),spec_u64_from_le_bytes(out.0@)==q[j].next,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         final(b).edges==old(b).edges.insert(out.1,Edge::Taking(q[j])),
@@ -46,7 +48,7 @@ fn start<T>(before:[u8;8],Tracked(b):Tracked<&mut Board<T>>,Ghost(bits):Ghost<u8
     (after,id,Tracked(lease))
 }
 
-fn finish<T>(p:*mut T,mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
+fn finish_owner<T>(p:*mut T,mask:u8,id:u8,word:[u8;8],Tracked(b):Tracked<&mut Board<T>>,
     Tracked(lease):Tracked<Lease>,Ghost(winner):Ghost<Rmw<u64>>,
     Ghost(take):Ghost<Rmw<*mut T>>,Ghost(r):Ghost<Rmw<u8>>)->(out:T)
     requires ready(old(b)),held(&old(b).ledger,&lease,id,Phase::Claimed),

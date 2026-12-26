@@ -1,6 +1,7 @@
 // iRC11 has no executable AtomicPtr wrapper in the pinned vstd.
 // The client receives actual exchange cuts and typed raw permissions.
 include!("transport.rs");
+include!("../src/box_extract.rs");
 include!("../proofs/support/raw_box.rs");
 use vstd::raw_ptr::ptr_null_mut;
 
@@ -37,7 +38,8 @@ fn claim<T>(p:*mut T,Tracked(b):Tracked<Published<T>>,Ghost(take):Ghost<Rmw<*mut
         visible(seq![b.put,take],0,1);
         ThreadView::contains_trans(take.end,b.put.start,b.initialized);
     }
-    consume(p,Tracked(b.payload))
+    let perm=Tracked(b.payload);
+    box_extract!(p,consume(p,perm)).unwrap()
 }
 
 // Reuse of a cell joins the free-mask, ticket and pointer modification

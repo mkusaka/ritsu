@@ -1526,3 +1526,84 @@ submitter gets back the exclusive lease. There is no matching FIFO
 ticket. The rollback claim uses the shared detachment path, yielding
 the original allocation and a return lease for the delayed mask OR.
 Leaving the cell private after transitioning the ledger fails verification.
+
+### B103. Shared destructive swap branch
+
+[Cell::take](../crates/verus-memory/src/box_queue.rs), the SC
+pointer client and iRC11 teardown now share the same
+[conditional extraction](../crates/verus-memory/src/box_extract.rs).
+Only a non-null swap result evaluates the ownership recovery expression.
+Reversing the condition breaks the duplicate-take proof. The production
+allocator boundary remains Box::from_raw. Verification substitutes
+typed raw read and deallocation. SC and iRC11 teardown verified,
+47 memory tests, 11 Loom cases and 10 strict-provenance Tree Borrows
+Miri cases passed, as did Clippy and Ohm.
+
+### B104. Work stealing to raw payload detachment
+
+The [thief client](../crates/verus-memory/irc11/box_peer.rs) checks
+both production victim policies against packed phase ownership and the
+shared CAS response branch. A winning reply identifies a movable entry
+in an open FIFO. The matching iRC11 history gives the current grant,
+which authorizes the same destructive exchange as the owner. Skipping
+the CAS result check fails verification. As for owner claims, the
+successful event and corresponding current snapshot are inputs.
+
+### B105. Eventual physical emptiness after both seals
+
+The [weak-memory drain client](../crates/verus-memory/irc11/box_progress.rs)
+uses the same seven-slot progress argument and free-mask lemma as the
+SC inline queue. First or repeated placement, rejection, FIFO checkout,
+pointer extraction and mask return each prove the required single-phase
+transition. After both seals, every serviced slot consumes one of at
+most 28 remaining steps. Idle and failed CAS steps can stutter. Eventual
+service for every occupied slot implies a permanent closed empty FIFO,
+all mask bits returned, every lease pooled, and null last pointers in
+all touched cells. An indefinitely suspended owner violates the service
+premise. A returned box can live past queue shutdown. Permitting new
+reservations after sealing breaks the progress proof.
+
+### B106. Executing the weak mask return
+
+The [mask word client](../crates/verus-memory/irc11/box_word.rs)
+executes PAtomicWeakU8::fetch_or with the production release ordering.
+The shared [history lemma](../crates/verus-memory/proofs/support/history_dense.rs)
+forces an RMW to read the current value when modification timestamps
+are contiguous. This derives the returned mask event that the board
+previously received as an input. The ownership check consumes the
+detached lease while retaining the typed allocation. Weakening the OR
+to Relaxed fails verification. The mask permission and board must still
+be supplied together at the linearization point.
+
+### B107. Executing the weak reservation CAS
+
+The [reservation loop iteration](../crates/verus-memory/irc11/box_issue.rs)
+uses the shared candidate and retry code with PAtomicWeakU8::compare_exchange.
+A winning Acquire imports the previous empty-cell view from the current
+mask message and issues one reservation lease. The release OR now
+re-establishes visibility for every free slot. On a CAS miss the
+permissions and ledger remain unchanged. The pinned library models the
+failed load with the expected value, so the proof uses only inequality
+and unchanged permissions on that path. The Relaxed success mutation
+fails verification.
+
+### B108. Executing the weak FIFO publication CAS
+
+The [FIFO client](../crates/verus-memory/irc11/box_fifo.rs)
+executes PAtomicWeakU64::compare_exchange with production orderings.
+It computes a candidate from an open non-full snapshot. A CAS miss
+leaves the private lease and physical ledger unchanged. Success proves
+the snapshot matches the current history before transferring the lease.
+The new FIFO message covers the placement view of every published slot.
+Removing release semantics breaks the history proof. The failure path
+uses the same restricted facts as B107.
+
+### B109. Executing weak owner and thief claims
+
+The [claim client](../crates/verus-memory/irc11/box_take.rs)
+computes owner, oldest-thief or newest-thief candidates on a possibly
+stale packed word. No selection or a failed CAS leaves all permissions
+intact. A successful weak-atomic client CAS validates the candidate
+against the current board, imports the placement view of the current
+occupant and returns its unique lease. An identical prior FIFO image
+grants no rights. Substituting a reservation for the claim fails.

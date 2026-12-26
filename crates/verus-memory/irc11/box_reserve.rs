@@ -1,6 +1,6 @@
 // A reservation CAS does not touch the pointer. The projected partition
 // remains valid even if another thread seals the mask before placement.
-include!("box_split.rs");
+include!("box_word.rs");
 verus! {
 tracked struct Reservation {
     tracked lease:Lease,
@@ -67,7 +67,8 @@ proof fn initialize_slot<T>(tracked b:&mut Board<T>,id:u8,tracked r:Reservation,
         put.start.contains(r.event.end),allocated(put.next,&raw),put.start.contains(initialized),
         if old(b).cells.dom().contains(id) {old(b).cells[id].last.after==put.before}
         else {put.before.hist().is_singleton(base,(ptr_null_mut::<T>(),msg))},
-    ensures ready(final(b)),isolated(old(b),final(b),id),final(b).layout==old(b).layout,
+    ensures closing_action(old(b).ledger.auth@,final(b).ledger.auth@,Some(id)),
+        ready(final(b)),isolated(old(b),final(b),id),final(b).layout==old(b).layout,
         final(b).ledger.auth.id()==old(b).ledger.auth.id(),
         packed::repr(bits,word,final(b).ledger.auth@),held(&final(b).ledger,&token,id,Phase::Initialized),
         final(b).cells.dom().contains(id),final(b).cells[id].value.unwrap().payload==raw,

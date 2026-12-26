@@ -1,6 +1,7 @@
 use super::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::{marker::PhantomData, ptr};
 include!("queue_orders.rs");
+include!("box_extract.rs");
 include!("transport_close.rs");
 ticket_orderings!(rust_ticket_orderings);
 macro_rules! rust_box_orderings {
@@ -54,15 +55,12 @@ impl<T> Cell<T> {
     #[allow(unsafe_code)]
     fn take(&self) -> Option<Box<T>> {
         let value = self.value.swap(ptr::null_mut(), EXCHANGE);
-        if value.is_null() {
-            return None;
-        }
         // SAFETY: the only non-null writes are Box::into_raw above. No
         // reference is kept, the pointer never escapes, and only this
         // destructive swap may reconstruct the box. The AcqRel exchange
         // acquires the initialized allocation. There is no dereference
         // before taking ownership, even for equal ZST pointer addresses.
-        Some(unsafe { Box::from_raw(value) })
+        box_extract!(value, unsafe { Box::from_raw(value) })
     }
 }
 

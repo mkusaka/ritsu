@@ -1114,3 +1114,91 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: rejection must move the private cell into rollback.'
 fi
+
+cp -r crates/verus-memory/{src,proofs} "$tmp/"
+sed -i 's/addr() == 0/addr() != 0/' "$tmp/src/box_extract.rs"
+if "$verus" "$tmp/proofs/cell.rs" --verify-root --verify-function retrieve >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(next.is_none())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a duplicate exchange cannot reconstruct the box.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_peer.rs
+    sed -i 's/let reply=index_attempt!(current,next,r,cas);/let reply=Ok(r);/' "$tmp/irc11/box_peer.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_peer.rs" --verify-root --verify-function steal >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'Ok(Some(id))=>wins(' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a lost steal cannot authorize detachment.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_progress.rs
+    sed -i 's/a\[k\]!=Phase::Free \&\& b\[k\]!=Phase::Published/b[k]!=Phase::Published/' "$tmp/irc11/box_board.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_progress.rs" --verify-root --verify-function completed >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(units(a[k])==units(b[k])+1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: drain progress excludes fresh reservations after sealing.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_word.rs
+    sed -i 's/a.fetch_or(bits,RECLAIM/a.fetch_or(bits,READ/' "$tmp/irc11/box_word.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_word.rs" --verify-root --verify-function set_bits >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend(r,base,last,current)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the executed mask OR requires release ordering.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_issue.rs
+    sed -i 's/a.compare_exchange(bits,left,RESERVE,READ/a.compare_exchange(bits,left,READ,READ/' "$tmp/irc11/box_issue.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_issue.rs" --verify-root --verify-function issue >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend(c,base,last,current)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reservation cannot weaken its acquire CAS.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_fifo.rs
+    sed -i 's/a.compare_exchange(current,next,WIN,LOSS/a.compare_exchange(current,next,LOSS,LOSS/' "$tmp/irc11/box_fifo.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_fifo.rs" --verify-root --verify-function attempt >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend(c,base,last,actual)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: publication CAS must carry the placement view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_take.rs
+    sed -i 's/checkout(\&mut b.ledger,id,Phase::Claimed)/checkout(\&mut b.ledger,id,Phase::Reserved)/' "$tmp/irc11/box_take.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_take.rs" --verify-root --verify-function take >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'checkout(&mut b.ledger,id,Phase::Reserved)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a winning pop CAS must receive a published lease.'
+fi

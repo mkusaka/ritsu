@@ -68,14 +68,12 @@ fn teardown<T>(raw:[*mut T;7],Tracked(b):Tracked<Board<T>>,Ghost(swaps):Ghost<Ma
         let id=i as u8;
         assert(swaps.dom().contains(id));
         proof {classify(&board,id,p,swaps[id]);}
-        if p.addr()==0 {
-            out.push(None);
-        } else {
+        let recovered=if let Some(value)=box_extract!(p,p) {
             let tracked c=cells.tracked_remove(id);
             let tracked v=c.value.tracked_unwrap();
-            let value=claim(p,Tracked(v),Ghost(swaps[id]));
-            out.push(Some(value));
-        }
+            Some(claim(value,Tracked(v),Ghost(swaps[id])))
+        } else {None};
+        out.push(recovered);
         i+=1;
     }
     assert(i==7);

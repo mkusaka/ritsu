@@ -11,6 +11,7 @@ verus! {
 spec fn encoded(b:[u8;8])->u64 {spec_u64_from_le_bytes(b@)}
 }
 include!("../proofs/support/slot_fields.rs");
+include!("../proofs/support/free_mask.rs");
 verus! {
 spec fn stage(x:Stage)->Phase {
     match x {
@@ -31,6 +32,22 @@ pub(super) closed spec fn repr(bits:u8,b:[u8;8],s:Map<u8,Stage>)->bool {
 pub(super) closed spec fn target(b:[u8;8],id:u8,local:bool)->u64 {
     stamp(encoded(b),if local {(id+128) as u8} else {id})
 }
+pub(super) closed spec fn writable(b:[u8;8])->bool {valid(b) && b[7]<7}
+pub(super) fn propose(b:[u8;8],id:u8,local:bool)->(out:u64)
+    requires writable(b),id<7,
+    ensures out==target(b,id,local),out!=spec_u64_from_le_bytes(b@),
+{
+    let (after,_,next)=offer_equivalent(b,id,local);
+    proof {
+        if next==encoded(b) {
+            word_roundtrip(next,b);
+            word_roundtrip(next,after);
+            assert(after==b);
+        }
+    }
+    next
+}
+
 pub(super) fn publish(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,Stage>>)
     ->(out:([u8;8],bool,u64))
     requires repr(bits,b,s),id<7,s[id]==Stage::Initialized,
@@ -75,7 +92,30 @@ pub(super) fn owner_claim(b:[u8;8],Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,S
     (after,id,next)
 }
 
+pub(super) proof fn drained(mask:u8,b:[u8;8],s:Map<u8,Stage>)
+    requires repr(mask&127,b,s),mask>=128,b[7]>=8,
+        forall|i:u8|i<7 ==> #[trigger] s[i]==Stage::Free,
+    ensures mask==255,b[7]==8,
+{
+    assert forall|i:u8|i<7 implies #[trigger] free_bit(mask&127,i) by {
+        route(mask&127,b,phases(s),i);
+    }
+    free_mask(mask);
+    projection(b);
+    if len(b)>0 {
+        let k=ids(b)[0];
+        assert(ids(b).to_set().contains(k));
+        assert(phases(s)[k]==Phase::Published);
+    }
+}
+
 pub(super) closed spec fn choice(bits:u8)->(u8,u8) {choose_slot(bits)}
+
+pub(super) fn candidate(bits:u8)->(out:Option<(u8,u8)>)
+    ensures out.is_some()==(0<bits<128),out.is_some() ==> out.unwrap()==choice(bits),
+{
+    reserve_mask(bits)
+}
 
 pub(super) fn reserve(bits:u8,b:[u8;8],Ghost(s):Ghost<Map<u8,Stage>>)->(out:(u8,u8))
     requires repr(bits,b,s),0<bits<128,
@@ -117,12 +157,113 @@ pub(super) proof fn clear(bits:u8,b:[u8;8],id:u8,s:Map<u8,Stage>)
     assert(phases(s.insert(id,Stage::Returned)) =~= phases(s).insert(id,Phase::Returned));
 }
 
+pub(super) fn recycle_bit(id:u8,Ghost(bits):Ghost<u8>,Ghost(b):Ghost<[u8;8]>,Ghost(s):Ghost<Map<u8,Stage>>)
+    ->(out:u8)
+    requires repr(bits,b,s),id<7,s[id]==Stage::Returned,
+    ensures out==1u8<<id,!bit(id)(bits),
+{
+    proof {route(bits,b,phases(s),id);}
+    released(id)
+}
+
 pub(super) fn recycle(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)
     requires repr(bits,b,s),id<7,s[id]==Stage::Returned,
     ensures out==bits | (1u8<<id),repr(out,b,s.insert(id,Stage::Free)),
 {
     assert(phases(s.insert(id,Stage::Free)) =~= phases(s).insert(id,Phase::Free));
     return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s)))
+}
+
+pub(super) closed spec fn movable(b:[u8;8],oldest:bool,id:u8)->bool {
+    !closed(b) && exists|i:usize| #[trigger] selected(b,i,oldest)
+        && i<len(b) && b[i as int]==id && b[i as int]<128
+}
+
+pub(super) closed spec fn snapshot(b:[u8;8])->bool {valid(b)}
+pub(super) closed spec fn removal(b:[u8;8],after:[u8;8],id:u8)->bool {
+    valid(after) && exists|i:int| 0<=i<len(b) && raw_id(b[i])==id
+        && contents(after)==#[trigger] contents(b).remove(i)
+}
+
+pub(super) fn preview(b:[u8;8],peer:bool,oldest:bool)->(out:([u8;8],Option<u8>,u64))
+    requires snapshot(b),
+    ensures out.2==spec_u64_from_le_bytes(out.0@),out.1.is_none() ==> out.0==b,
+        out.1.is_some() ==> removal(b,out.0,out.1.unwrap()) && out.2!=spec_u64_from_le_bytes(b@)
+            && (peer ==> movable(b,oldest,out.1.unwrap())),
+{
+    let (after,r,next)=if !peer {owner_equivalent(b)}
+        else if oldest {oldest_equivalent(b)} else {thief_equivalent(b)};
+    proof {
+        if let Some(id)=r {
+            let i=if !peer {
+                assert(contents(after) =~= contents(b).remove(0));
+                assert(id==raw_id(b[0]));
+                0usize
+            } else if oldest {
+                choose|i:usize| #[trigger] oldest_chosen(b,i)
+                    && r==Some(b[i as int]) && contents(after)==contents(b).remove(i as int)
+            } else {
+                choose|i:usize| #[trigger] chosen(b,i)
+                    && r==Some(b[i as int]) && contents(after)==contents(b).remove(i as int)
+            };
+            assert(peer ==> selected(b,i,oldest));
+            assert(raw_id(b[i as int])==id);
+            assert(contents(after)==contents(b).remove(i as int));
+            if next==encoded(b) {
+                word_roundtrip(next,b);
+                word_roundtrip(next,after);
+                assert(after==b);
+                contents(b).remove_ensures(i as int);
+            }
+        }
+    }
+    (after,r,next)
+}
+
+pub(super) proof fn confirm(b:[u8;8],after:[u8;8],id:u8,bits:u8,s:Map<u8,Stage>)
+    requires repr(bits,b,s),removal(b,after,id),
+    ensures id<7,s[id]==Stage::Published,repr(bits,after,s.insert(id,Stage::Claimed)),
+        ticket(id)(spec_u64_from_le_bytes(b@)),!ticket(id)(spec_u64_from_le_bytes(after@)),
+{
+    let i=choose|i:int| 0<=i<len(b) && raw_id(b[i])==id
+        && contents(after)==#[trigger] contents(b).remove(i);
+    remove_index(bits,b,phases(s),after,i);
+    route(bits,b,phases(s),id);
+    route(bits,after,phases(s).insert(id,Phase::Claimed),id);
+    assert(phases(s.insert(id,Stage::Claimed)) =~= phases(s).insert(id,Phase::Claimed));
+}
+
+pub(super) fn peer(b:[u8;8],oldest:bool,Ghost(bits):Ghost<u8>,Ghost(s):Ghost<Map<u8,Stage>>)
+    ->(out:([u8;8],Option<u8>,u64))
+    requires repr(bits,b,s),
+    ensures out.2==spec_u64_from_le_bytes(out.0@),
+        out.1.is_none() ==> out.0==b,
+        out.1.is_some() ==> {
+            let id=out.1.unwrap();
+            &&& id<7 && s[id]==Stage::Published && movable(b,oldest,id)
+            &&& ticket(id)(spec_u64_from_le_bytes(b@)) && !ticket(id)(out.2)
+            &&& repr(bits,out.0,s.insert(id,Stage::Claimed))
+        },
+{
+    let (after,r,next)=if oldest {oldest_equivalent(b)} else {thief_equivalent(b)};
+    proof {
+        if let Some(id)=r {
+            let i=if oldest {
+                choose|i:usize| #[trigger] oldest_chosen(b,i)
+                    && r==Some(b[i as int]) && contents(after)==contents(b).remove(i as int)
+            } else {
+                choose|i:usize| #[trigger] chosen(b,i)
+                    && r==Some(b[i as int]) && contents(after)==contents(b).remove(i as int)
+            };
+            assert(selected(b,i,oldest));
+            remove_index(bits,b,phases(s),after,i as int);
+            assert(raw_id(b[i as int])==id);
+            route(bits,b,phases(s),id);
+            route(bits,after,phases(s).insert(id,Phase::Claimed),id);
+            assert(phases(s.insert(id,Stage::Claimed)) =~= phases(s).insert(id,Phase::Claimed));
+        }
+    }
+    (after,r,next)
 }
 
 pub(super) fn return_bit(bits:u8,b:[u8;8],id:u8,Ghost(s):Ghost<Map<u8,Stage>>)->(out:u8)

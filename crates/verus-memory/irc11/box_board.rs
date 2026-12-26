@@ -240,3 +240,13 @@ fn return_private<T>(p:*mut T,Tracked(b):Tracked<&mut Board<T>>,id:u8,
     value
 }
 }
+
+verus! {
+spec fn closing_action(a:Map<u8,Phase>,b:Map<u8,Phase>,id:Option<u8>)->bool {
+    match id {
+        None=>a==b,
+        Some(k)=>k<7 && a[k]!=Phase::Free && b[k]!=Phase::Published &&
+            slot_step(a[k],b[k]) && b==a.insert(k,b[k]),
+    }
+}
+}
