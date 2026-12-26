@@ -289,6 +289,15 @@ mod cancelled {
 
     #[test]
     fn observer_races_final_release_after_physical_rollback() {
+        race_rollback(true);
+    }
+
+    #[test]
+    fn upgraded_owner_can_release_concurrently_with_rollback() {
+        race_rollback(false);
+    }
+
+    fn race_rollback(keep: bool) {
         use super::{sync, thread, weak, Arc};
         use sync::atomic::AtomicUsize;
 
@@ -304,7 +313,7 @@ mod cancelled {
             }
         }
 
-        loom::model(|| {
+        loom::model(move || {
             let drops = Arc::new(AtomicUsize::new(0));
             let owner = weak::StrongWithWeak::new(Payload {
                 callback: sync::Mutex::new(None),
@@ -322,7 +331,18 @@ mod cancelled {
             drop(q);
 
             let remote = observer.clone();
-            let task = thread::spawn(move || remote.upgrade());
+            let task = thread::spawn(move || {
+                let peer = remote.upgrade();
+                if let Some(owner) = &peer {
+                    assert_eq!(owner.drops.load(Ordering::Relaxed), 0);
+                }
+                if keep {
+                    peer
+                } else {
+                    drop(peer);
+                    None
+                }
+            });
             drop(rejected);
             let retained = task.join().unwrap();
             let expected = usize::from(retained.is_none());

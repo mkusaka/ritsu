@@ -3197,3 +3197,23 @@ establish general weak-memory refinement or unwinding callback proofs.
 A further negative control queues the first release right twice while
 leaving the pointer and payload unchanged. The second move must fail
 before the queue can own two copies of that credit.
+
+### B256. Winning an upgrade after rollback
+
+The observer can acquire its two real shares before the rejected owner
+is released. The cancellation client now checks both outcomes. In the
+winning branch a reference obtained from the upgraded owner crosses
+the rejected owner's fast debit and anchor release. A later stale
+three-credit comparison must preserve the successor for the locked
+decrement. The earlier closed-anchor and reclamation checks apply to
+either path. The proof chooses one of the two schedules. Loom exercises
+their interleavings with instrumented production code.
+
+### B257. Concurrent release of a successful upgrade
+
+A second Loom schedule drops the upgraded owner on its own thread
+before join. This allows both owners to
+attempt the fast debit before either drop finishes. A successful
+observer reads through the payload reference and checks that no
+destructor has run. Both terminal paths still require exactly one
+destructor and permanent upgrade rejection.

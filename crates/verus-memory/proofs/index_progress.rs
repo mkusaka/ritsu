@@ -42,7 +42,7 @@ mod cancelled_weak {
     type Queued<T>=(*mut Allocation<T>,Tracked<Share<T>>,
         *mut Allocation<Slot<T>>,Tracked<Share<Slot<T>>>);
 
-    fn rollback_owner<T>(value:T,local:bool)->(out:T)
+    fn rollback_owner<T>(value:T,local:bool,upgrade_first:bool)->(out:T)
         requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
         ensures out==value,
     {
@@ -61,7 +61,35 @@ mod cancelled_weak {
             assert(batch@[i]==super::occupied_value(&initial,i as u8));
         }
         let (payload,credit,header,handle)=returned;
-        let held=fast(payload,Tracked(&mut owners),credit,2).unwrap();
+        let (remaining,root_credit,seen)=if upgrade_first {
+            let upgraded=clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2)
+                .unwrap().unwrap();
+            let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
+            let peer=clone_share(stored.0,Tracked(&mut owners),Tracked(stored.1.borrow()),2)
+                .unwrap().unwrap();
+            proof {peer.borrow().agree(&owners.credit);}
+            let live=independent(payload,Tracked(peer.borrow()));
+
+            let seen={
+                let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
+                body.owners.load(Tracked(&owners.count))
+            };
+            assert(seen==3);
+            let dropped=fast(payload,Tracked(&mut owners),credit,3);
+            assert(dropped.is_none());
+            let Tracked(rest)=nonfinal(header,Tracked(roots),handle);
+            proof {roots=rest;}
+            let borrowed=use_ref(live);
+            assert(*borrowed==value);
+            (peer,upgraded,seen)
+        } else {
+            let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
+            let seen=body.owners.load(Tracked(&owners.count));
+            assert(seen==2);
+            (credit,handle,seen)
+        };
+        assert(owners.count.value()==2 && roots.count.value()==2);
+        let held=fast(payload,Tracked(&mut owners),remaining,seen).unwrap();
         let Tracked(owners)=nonfinal(payload,Tracked(owners),held);
         let body=ptr_ref(payload as *const Allocation<T>,Tracked(owners.credit.borrow()));
         let count=body.owners.load(Tracked(&owners.count));
@@ -74,7 +102,7 @@ mod cancelled_weak {
             assert(visible.is_none());
             v
         }).unwrap();
-        let Tracked(roots)=nonfinal(header,Tracked(roots),handle);
+        let Tracked(roots)=nonfinal(header,Tracked(roots),root_credit);
         let denied=observer.borrow(Tracked(&permission));
         assert(denied.is_none());
         release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
