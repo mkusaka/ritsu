@@ -600,3 +600,29 @@ In the release `sync` harness 100,000 immediate write/read pairs measured
 [after](../perf/drain.csv) versus 6.072 ms for async-lock in the retest.
 Each median includes seven rounds per engine after excluding warm-up
 round zero. Contended tail latency needs a separate comparison.
+
+## Mutex reservation refinement
+
+The [Mutex client](../crates/ritsu/proofs/mutex.rs) relates the map
+domain to live acquisition rights. With no reservation these sets agree.
+With a reservation exactly one live key is absent and the payload must
+be stored. Only the absent live key can consume or forward that value.
+It checks initial state, uncontended attempts, polling, withdrawal and
+guard return, including the empty queue shortcut. A linear allocation
+witness follows guard return, selected cancellation, attempted bypass
+and successor acquisition. Removing the fast path's reservation check
+fails its postcondition. The client verified 33 items with imports.
+
+The runtime and [Loom](../crates/ritsu/loom/tests/mutex.rs) execute
+the same map transitions. The race combines cancellation, release and
+a newcomer attempting acquisition before the survivor polls. Callbacks
+and observers returned from these transitions run after unlock. The
+runtime builds the guard before disposing of an unused observer so a
+destructor unwind still returns the value. The refinement assumes each
+live future exclusively owns its key, every transition is serialized,
+ticket space remains available and guards return their own payload.
+It does not verify Rust destructor scheduling or external callbacks.
+
+Median times across seven post-warmup `sync` rounds for 100,000 immediate acquisitions
+were 1.047 ms [before](../perf/drain.csv), 1.015 ms
+[after](../perf/mutex.csv) and 1.099 ms for async-lock in the retest.

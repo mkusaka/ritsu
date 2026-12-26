@@ -27,19 +27,6 @@ struct State<T> {
     queue: Tickets,
     reserved: bool,
 }
-impl<T> State<T> {
-    #[inline(always)]
-    fn select(&mut self) -> Option<Waker> {
-        if self.queue.is_empty() {
-            self.reserved = false;
-            return None;
-        }
-        let next = self.queue.select();
-        self.reserved = next.is_some();
-        next.and_then(|(_, w)| w)
-    }
-}
-
 pub struct Mutex<T>(Cell<State<T>>);
 impl<T> Mutex<T> {
     pub fn new(value: T) -> Self {
@@ -59,12 +46,10 @@ impl<T> Mutex<T> {
     #[inline(always)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         let mut state = self.0.lock().unwrap();
-        if state.reserved {
-            return None;
-        }
+        let reserved = state.reserved;
         Some(MutexGuard {
             lock: self,
-            value: Some(withdraw(&mut state.data)?),
+            value: Some(crate::primitives::try_lock_slot(&mut state.data, reserved)?),
         })
     }
     pub fn into_inner(self) -> T {
@@ -101,32 +86,25 @@ impl<'a, T> Lock<'a, T> {
     #[cold]
     fn contended(&mut self, cx: &mut Context<'_>) -> Poll<MutexGuard<'a, T>> {
         let this = self;
-        let mut next = cx.waker().clone();
+        let next = cx.waker().clone();
         let mut state = this.lock.0.lock().unwrap();
-        if let Some(id) = this.ticket {
-            match state.queue.update(id, next) {
-                Ok(old) => {
-                    drop(state);
-                    drop(old);
-                    return Poll::Pending;
-                }
-                Err(unused) => next = unused.unwrap(),
-            }
-            // A selected ticket is absent. No newcomer may steal its grant.
-            state.reserved = false;
-            this.ticket = None;
-        } else if state.reserved || state.data.is_none() {
-            state.queue.subscribe(&mut this.ticket, next);
-            return Poll::Pending;
-        }
-        let value = withdraw(&mut state.data).unwrap();
+        let State {
+            data,
+            reserved,
+            queue,
+        } = &mut *state;
+        let (value, old) = queue.poll_lock(data, reserved, &mut this.ticket, next);
         drop(state);
-        let guard = MutexGuard {
-            lock: this.lock,
-            value: Some(value),
+        let result = match value {
+            None => Poll::Pending,
+            Some(value) => Poll::Ready(MutexGuard {
+                lock: this.lock,
+                value: Some(value),
+            }),
         };
-        drop(next);
-        Poll::Ready(guard)
+        // A guard must already own any value if observer destruction unwinds.
+        drop(old);
+        result
     }
 }
 impl<T> Drop for Lock<'_, T> {
@@ -134,8 +112,10 @@ impl<T> Drop for Lock<'_, T> {
     fn drop(&mut self) {
         if self.ticket.is_some() {
             let mut state = self.lock.0.lock().unwrap();
-            let (removed, transfer) = state.queue.abandon(&mut self.ticket);
-            let wake = if transfer { state.select() } else { None };
+            let State {
+                queue, reserved, ..
+            } = &mut *state;
+            let (removed, wake) = queue.cancel_lock(reserved, &mut self.ticket);
             drop(state);
             drop(removed);
             if let Some(waker) = wake {
@@ -168,7 +148,10 @@ impl<T> Drop for MutexGuard<'_, T> {
         if state.queue.is_empty() {
             return;
         }
-        let wake = state.select();
+        let State {
+            queue, reserved, ..
+        } = &mut *state;
+        let wake = queue.select_lock(reserved);
         drop(state);
         if let Some(waker) = wake {
             waker.wake();

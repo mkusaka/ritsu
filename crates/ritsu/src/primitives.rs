@@ -40,6 +40,15 @@ include!("primitives/subscription_steps.rs");
 subscription_steps!(rust_items);
 include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
+include!("primitives/mutex_steps.rs");
+macro_rules! mutex_items {
+    ($($i:item)*) => { $(#[inline] $i)* };
+}
+mutex_steps!(mutex_items);
+
+pub(crate) fn try_lock_slot<T>(slot: &mut Option<T>, reserved: bool) -> Option<T> {
+    take_unreserved(slot, reserved)
+}
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -67,6 +76,37 @@ impl Tickets {
 
     pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Option<Waker>>, bool) {
         abandon(&mut self.pending, ticket)
+    }
+
+    pub(crate) fn select_lock(&mut self, reserved: &mut bool) -> Option<Waker> {
+        select_lock(&mut self.pending, reserved).and_then(|(_, w)| w)
+    }
+
+    pub(crate) fn poll_lock<T>(
+        &mut self,
+        slot: &mut Option<T>,
+        reserved: &mut bool,
+        ticket: &mut Option<Ticket>,
+        wake: Waker,
+    ) -> (Option<T>, Option<Waker>) {
+        let (value, old) = poll_lock(
+            slot,
+            reserved,
+            &mut self.pending,
+            &mut self.next,
+            ticket,
+            Some(wake),
+        );
+        (value, old.flatten())
+    }
+
+    pub(crate) fn cancel_lock(
+        &mut self,
+        reserved: &mut bool,
+        ticket: &mut Option<Ticket>,
+    ) -> (Option<Waker>, Option<Waker>) {
+        let (removed, next) = cancel_lock(&mut self.pending, reserved, ticket);
+        (removed.flatten(), next.and_then(|(_, w)| w))
     }
 
     pub(crate) fn poll_retry(
