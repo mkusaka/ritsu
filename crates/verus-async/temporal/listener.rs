@@ -1,6 +1,6 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
-include!("../../ritsu/proofs/listener.rs");
+include!("../../ritsu/proofs/inline_event.rs");
 
 verus! {
 struct Interest {
@@ -67,76 +67,76 @@ spec fn remaining<W>(q:Map<u128,W>,ticket:u128)->nat {
     rank(visible(q,ticket))
 }
 
-fn subscribe<W>(q:&mut BTreeMap<u128,Option<W>>,next:&mut u128,Ghost(target):Ghost<u128>)->(id:u128)
-    requires btree_map_wf(old(q)),fresh(old(q)@,*old(next)),*old(next)<u128::MAX,target<*old(next),
-    ensures btree_map_wf(final(q)),fresh(final(q)@,*final(next)),
-        id==*old(next),remaining(final(q)@,id)==old(q)@.dom().len()+2,
-        remaining(final(q)@,target)==remaining(old(q)@,target),
-        crate::next()(visible(old(q)@,target),visible(final(q)@,target)),
+fn subscribe<W>(head:&mut Head<Option<W>>,q:&mut BTreeMap<u128,Option<W>>,next:&mut u128,Ghost(target):Ghost<u128>)->(id:u128)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),fresh(members(*old(head),old(q)@),*old(next)),*old(next)<u128::MAX,target<*old(next),
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),fresh(members(*final(head),final(q)@),*final(next)),
+        id==*old(next),remaining(members(*final(head),final(q)@),id)==members(*old(head),old(q)@).dom().len()+2,
+        remaining(members(*final(head),final(q)@),target)==remaining(members(*old(head),old(q)@),target),
+        crate::next()(visible(members(*old(head),old(q)@),target),visible(members(*final(head),final(q)@),target)),
 {
-    let id=book(q,next,None);
-    assert(q@.dom().filter(|k:u128|k<id) =~= old(q)@.dom());
-    assert(q@.dom().filter(|k:u128|k<target) =~= old(q)@.dom().filter(|k:u128|k<target));
+    let id=subscribe_event(head,q,next,None);
+    assert(members(*head,q@).dom().filter(|k:u128|k<id) =~= members(*old(head),old(q)@).dom());
+    assert(members(*head,q@).dom().filter(|k:u128|k<target) =~= members(*old(head),old(q)@).dom().filter(|k:u128|k<target));
     id
 }
 
-fn wake_one<W>(q:&mut BTreeMap<u128,W>,target:u128)->(out:Option<(u128,W)>)
-    requires btree_map_wf(old(q)),target<u128::MAX,
-    ensures btree_map_wf(final(q)),
-        crate::next()(visible(old(q)@,target),visible(final(q)@,target)),
-        notify()(visible(old(q)@,target),visible(final(q)@,target)),
-        remaining(final(q)@,target)==1 && old(q)@.contains_key(target)
-            ==> out==Some((target,old(q)@[target])),
+fn wake_one<W>(head:&mut Head<W>,q:&mut BTreeMap<u128,W>,target:u128)->(out:Option<(u128,W)>)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),target<u128::MAX,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        crate::next()(visible(members(*old(head),old(q)@),target),visible(members(*final(head),final(q)@),target)),
+        notify()(visible(members(*old(head),old(q)@),target),visible(members(*final(head),final(q)@),target)),
+        remaining(members(*final(head),final(q)@),target)==1 && members(*old(head),old(q)@).contains_key(target)
+            ==> out==Some((target,members(*old(head),old(q)@)[target])),
 {
-    let out=extract(q);
+    let out=select_event(head,q);
     if let Some((id,_))=out {
         proof {
-            assert(q@.dom() =~= old(q)@.dom().remove(id));
-            assert(old(q)@.dom().contains(id));
-            assert forall|j:u128| #[trigger] old(q)@.dom().contains(j) implies id<=j by { assert(old(q)@.contains_key(j)); }
+            assert(members(*head,q@).dom() =~= members(*old(head),old(q)@).dom().remove(id));
+            assert(members(*old(head),old(q)@).dom().contains(id));
+            assert forall|j:u128| #[trigger] members(*old(head),old(q)@).dom().contains(j) implies id<=j by { assert(members(*old(head),old(q)@).contains_key(j)); }
         }
     } else {
-        assert(q@.dom() =~= Set::<u128>::empty());
+        assert(members(*head,q@).dom() =~= Set::<u128>::empty());
     }
     out
 }
 
-fn broadcast<W>(q:&mut BTreeMap<u128,W>,target:u128)->(batch:BTreeMap<u128,W>)
-    requires btree_map_wf(old(q)),target<u128::MAX,
-    ensures btree_map_wf(final(q)),batch@==old(q)@,remaining(final(q)@,target)==1,
-        notify()(visible(old(q)@,target),visible(final(q)@,target)),
+fn broadcast<W>(head:&mut Head<W>,q:&mut BTreeMap<u128,W>,target:u128)->(batch:(Head<W>,Tail<W>))
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),target<u128::MAX,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),members(batch.0,batch.1@)==members(*old(head),old(q)@),remaining(members(*final(head),final(q)@),target)==1,
+        notify()(visible(members(*old(head),old(q)@),target),visible(members(*final(head),final(q)@),target)),
 {
-    let batch=detach(q);
-    assert(q@.dom() =~= Set::<u128>::empty());
+    let batch=detach_event(head,q);
+    assert(members(*head,q@).dom() =~= Set::<u128>::empty());
     batch
 }
 
-fn other_cancel<W>(q:&mut BTreeMap<u128,W>,next:u128,other:u128,target:u128)->(out:Option<W>)
-    requires btree_map_wf(old(q)),fresh(old(q)@,next),target<next,other!=target,
-    ensures btree_map_wf(final(q)),fresh(final(q)@,next),
-        crate::next()(visible(old(q)@,target),visible(final(q)@,target)),
-        old(q)@.contains_key(target) ==> final(q)@.contains_key(target),
+fn other_cancel<W>(head:&mut Head<W>,q:&mut BTreeMap<u128,W>,next:u128,other:u128,target:u128)->(out:Option<W>)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),fresh(members(*old(head),old(q)@),next),target<next,other!=target,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),fresh(members(*final(head),final(q)@),next),
+        crate::next()(visible(members(*old(head),old(q)@),target),visible(members(*final(head),final(q)@),target)),
+        members(*old(head),old(q)@).contains_key(target) ==> members(*final(head),final(q)@).contains_key(target),
 {
-    let removed=cancel(q,other,next);
-    let ghost earlier=old(q)@.dom().filter(|k:u128|k<target);
-    assert(q@.dom().filter(|k:u128|k<target) =~= earlier.remove(other));
+    let removed=cancel_event(head,q,other);
+    let ghost earlier=members(*old(head),old(q)@).dom().filter(|k:u128|k<target);
+    assert(members(*head,q@).dom().filter(|k:u128|k<target) =~= earlier.remove(other));
     removed
 }
 
-fn repoll<W>(q:&mut BTreeMap<u128,Option<W>>,ticket:&mut u128,wake:W)->(out:Result<Option<W>,Option<W>>)
-    requires btree_map_wf(old(q)),*old(ticket)<u128::MAX,
-    ensures btree_map_wf(final(q)),
-        repolled()(visible(old(q)@,*old(ticket)),visible(final(q)@,*final(ticket))),
-        out.is_err()==(remaining(final(q)@,*final(ticket))==0),
-        if remaining(old(q)@,*old(ticket))==1 {
-            remaining(final(q)@,*final(ticket))<remaining(old(q)@,*old(ticket))
+fn repoll<W>(head:&mut Head<Option<W>>,q:&mut BTreeMap<u128,Option<W>>,ticket:&mut u128,wake:W)->(out:Result<Option<W>,Option<W>>)
+    requires btree_map_wf(old(q)),fifo(*old(head),old(q)@),*old(ticket)<u128::MAX,
+    ensures btree_map_wf(final(q)),fifo(*final(head),final(q)@),
+        repolled()(visible(members(*old(head),old(q)@),*old(ticket)),visible(members(*final(head),final(q)@),*final(ticket))),
+        out.is_err()==(remaining(members(*final(head),final(q)@),*final(ticket))==0),
+        if remaining(members(*old(head),old(q)@),*old(ticket))==1 {
+            remaining(members(*final(head),final(q)@),*final(ticket))<remaining(members(*old(head),old(q)@),*old(ticket))
                 && out==Err::<Option<W>,_>(Some(wake))
         } else {
-            remaining(final(q)@,*final(ticket))==remaining(old(q)@,*old(ticket))
-                && out==Ok::<_,Option<W>>(old(q)@[*old(ticket)])
+            remaining(members(*final(head),final(q)@),*final(ticket))==remaining(members(*old(head),old(q)@),*old(ticket))
+                && out==Ok::<_,Option<W>>(members(*old(head),old(q)@)[*old(ticket)])
         },
 {
-    poll_listener(q,ticket,Some(wake))
+    refresh_event(head,q,ticket,Some(wake))
 }
 
 proof fn listener_progress(model:TempPred<Interest>,bound:nat)

@@ -143,9 +143,28 @@ impl Tickets {
     }
 }
 
+include!("primitives/inline_event_steps.rs");
+inline_event_steps!(mutex_items);
+
+#[derive(Default)]
+struct EventQueue {
+    next: Ticket,
+    head: Option<(Ticket, Option<Waker>)>,
+    tail: BTreeMap<Ticket, Option<Waker>>,
+}
+
+impl EventQueue {
+    fn select(&mut self) -> Option<(Ticket, Option<Waker>)> {
+        select_event(&mut self.head, &mut self.tail)
+    }
+    fn batch(&mut self) -> (Head<Option<Waker>>, Tail<Option<Waker>>) {
+        detach_event(&mut self.head, &mut self.tail)
+    }
+}
+
 /// A broadcast reaches all existing listeners. It stores no credit for later listeners.
 #[derive(Clone, Default)]
-pub struct Event(Arc<Mutex<Tickets>>);
+pub struct Event(Arc<Mutex<EventQueue>>);
 
 impl Event {
     pub fn new() -> Self {
@@ -154,7 +173,11 @@ impl Event {
 
     /// Subscribe immediately, even before the first poll.
     pub fn listen(&self) -> Listener {
-        let ticket = self.0.lock().unwrap().insert(None);
+        let ticket = {
+            let mut queue = self.0.lock().unwrap();
+            let EventQueue { next, head, tail } = &mut *queue;
+            subscribe_event(head, tail, next, None)
+        };
         Listener {
             queue: self.0.clone(),
             ticket,
@@ -163,9 +186,12 @@ impl Event {
 
     // Shared driver threads must still visit other listeners if a callback unwinds.
     pub(crate) fn notify_guarded(&self) -> usize {
-        let batch = self.0.lock().unwrap().batch();
-        let count = batch.len();
-        for waker in batch.into_values().flatten() {
+        let (head, tail) = self.0.lock().unwrap().batch();
+        let count = usize::from(head.is_some()) + tail.len();
+        if let Some((_, Some(waker))) = head {
+            let _ = crate::blocking::isolated(|| waker.wake());
+        }
+        for waker in tail.into_values().flatten() {
             let _ = crate::blocking::isolated(|| waker.wake());
         }
         count
@@ -174,9 +200,20 @@ impl Event {
     /// Mark every current listener ready and return their count.
     /// If a wake panics, finish the batch and resume the first panic.
     pub fn notify_all(&self) -> usize {
-        let batch = self.0.lock().unwrap().batch();
-        let count = batch.len();
-        wake_batch(batch.into_values().flatten());
+        let (head, tail) = self.0.lock().unwrap().batch();
+        let count = usize::from(head.is_some()) + tail.len();
+        if tail.is_empty() {
+            if let Some((_, Some(waker))) = head {
+                wake_selected(waker);
+            }
+        } else {
+            wake_batch(
+                head.into_iter()
+                    .map(|(_, w)| w)
+                    .chain(tail.into_values())
+                    .flatten(),
+            );
+        }
         count
     }
 }
@@ -216,7 +253,7 @@ pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnM
 /// Dropping a pending listener unregisters it.
 #[must_use]
 pub struct Listener {
-    queue: Arc<Mutex<Tickets>>,
+    queue: Arc<Mutex<EventQueue>>,
     ticket: Ticket,
 }
 
@@ -231,7 +268,8 @@ impl Future for Listener {
         }
         let next = cx.waker().clone();
         let mut queue = this.queue.lock().unwrap();
-        let replacement = poll_listener(&mut queue.pending, &mut this.ticket, Some(next));
+        let EventQueue { head, tail, .. } = &mut *queue;
+        let replacement = refresh_event(head, tail, &mut this.ticket, Some(next));
         drop(queue);
         if replacement.is_ok() {
             Poll::Pending
@@ -244,7 +282,11 @@ impl Future for Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         if listening(self.ticket) {
-            let old = self.queue.lock().unwrap().remove(self.ticket);
+            let old = {
+                let mut queue = self.queue.lock().unwrap();
+                let EventQueue { head, tail, .. } = &mut *queue;
+                cancel_event(head, tail, self.ticket)
+            };
             drop(old);
         }
     }

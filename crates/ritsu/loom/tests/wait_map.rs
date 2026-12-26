@@ -192,3 +192,77 @@ fn cancellation_and_batch_own_disjoint_observers() {
         assert!(q.lock().unwrap().is_empty());
     });
 }
+
+include!("../../src/primitives/inline_event_steps.rs");
+inline_event_steps!(run);
+
+#[test]
+fn cancelled_head_and_concurrent_selection_preserve_overflow_order() {
+    loom::model(|| {
+        let mut head = None;
+        let mut tail = BTreeMap::new();
+        let mut next = 0;
+        let id = subscribe_event(&mut head, &mut tail, &mut next, 1);
+        let second = subscribe_event(&mut head, &mut tail, &mut next, 2);
+        let state = Arc::new(Mutex::new((head, tail)));
+        let other = state.clone();
+        let selecting = thread::spawn(move || {
+            let mut lock = other.lock().unwrap();
+            let (h, t) = &mut *lock;
+            select_event(h, t)
+        });
+        let (removed, third) = {
+            let mut lock = state.lock().unwrap();
+            let (h, t) = &mut *lock;
+            (cancel_event(h, t, id), subscribe_event(h, t, &mut next, 3))
+        };
+        let selection = selecting.join().unwrap();
+        let mut lock = state.lock().unwrap();
+        let (h, t) = &mut *lock;
+        match removed {
+            Some(1) => assert_eq!(selection, Some((second, 2))),
+            None => {
+                assert_eq!(selection, Some((id, 1)));
+                assert_eq!(select_event(h, t), Some((second, 2)));
+            }
+            _ => panic!("withdrawn wrong observer"),
+        }
+        assert_eq!(select_event(h, t), Some((third, 3)));
+        assert_eq!(select_event(h, t), None);
+    });
+}
+
+#[test]
+fn inline_refresh_racing_detach_preserves_the_new_registration() {
+    loom::model(|| {
+        let mut head = None;
+        let mut tail = BTreeMap::new();
+        let mut next = 0;
+        let mut id = subscribe_event(&mut head, &mut tail, &mut next, 1);
+        let state = Arc::new(Mutex::new((head, tail)));
+        let other = state.clone();
+        let batch = thread::spawn(move || {
+            let mut lock = other.lock().unwrap();
+            let (h, t) = &mut *lock;
+            let batch = detach_event(h, t);
+            subscribe_event(h, t, &mut next, 3);
+            batch
+        });
+        let refreshed = {
+            let mut lock = state.lock().unwrap();
+            let (h, t) = &mut *lock;
+            refresh_event(h, t, &mut id, 2)
+        };
+        let (first, rest) = batch.join().unwrap();
+        assert!(rest.is_empty());
+        match refreshed {
+            Ok(1) => assert_eq!(first, Some((0, 2))),
+            Err(2) => assert_eq!(first, Some((0, 1))),
+            _ => panic!("invalid replacement"),
+        }
+        let mut lock = state.lock().unwrap();
+        let (h, t) = &mut *lock;
+        assert_eq!(cancel_event(h, t, id), None);
+        assert_eq!(select_event(h, t), Some((1, 3)));
+    });
+}

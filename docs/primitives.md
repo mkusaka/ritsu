@@ -16,7 +16,7 @@ operations listed here. It does not implement every adapter extension.
 | Semaphore::acquire | First pending poll | All available credits | Remove an unselected waiter or return the grant |
 | Parker::park | Blocking call on one consumer | One coalesced signal | The claim or final swap consumes a signal |
 
-Event broadcasts detach the entire current listener map under the mutex.
+Event broadcasts detach the inline listener and the overflow map under the mutex.
 A subscription created during callback execution belongs to the next batch.
 CancellationToken combines the event with a sticky atomic flag. It subscribes
 before rechecking the flag, covering cancellation between the initial check
@@ -354,8 +354,44 @@ including readiness checks. Allocation counts are per timed batch.
 These are immediate single-thread operations with allocation counters.
 The event-listener rows use owned listeners and measure matching
 registered handoffs only. Empty-queue behavior and cancellation contracts
-differ. Mutex-backed registrations remain slower in these samples.
+differ. This sample predates the inline queue below.
 Sleeping, contention and executor scheduling need separate measurements.
+
+## Inline Event and WaitQueue registration
+
+The [shared operations](../crates/ritsu/src/primitives/inline_event_steps.rs)
+store one entry in the queue itself. A registration takes this slot only
+if the tree is empty too. This matters when an earlier cancellation left a
+hole before older subscriptions. Detach moves both parts out under the
+lock. The protected driver visits each observer with separate panic
+isolation even when the head callback fails.
+
+[Verus](../crates/ritsu/proofs/inline_event.rs) projects the two physical
+parts to one map, proves the head precedes every overflow key and checks
+identity, withdrawal, replacement, selection and detach. Three tracked
+pointer permissions check reclamation through replacement, selection or
+cancellation, then stale withdrawal after reentry. The [progress proof](../crates/verus-async/temporal/listener.rs)
+uses this projection with the existing fair service and repoll premises.
+[Loom](../crates/ritsu/loom/tests/wait_map.rs) races cancellation against
+selection and refresh against detach followed by immediate reuse.
+
+Run the release binaries `waiters` and `groups` pinned to one CPU. These
+are pooled medians over three starts after each warmup, with 36 rounds
+for the waiter cases and 30 for revision. Each cell reports milliseconds
+and timed allocations. Construction is outside the timed region.
+
+| Case | Map only | Inline head | External |
+| --- | ---: | ---: | ---: |
+| 50,000 FIFO handoffs | 4.407 / 1 | 2.384 / 0 | event-listener 3.521 / 50,001 |
+| 6,250 broadcasts of eight | 3.449 / 6,250 | 3.569 / 6,250 | event-listener 3.040 / 50,000 |
+| 16,384 revision pairs | 1.589 / 16,384 | 1.305 / 0 | Tokio watch 3.057 / 0 |
+
+The revision case avoids 6,029,312 bytes of allocation traffic. Each
+shared event's mutex and state now occupy 112 bytes instead of 64 on
+this x86-64 host. The eight-listener sample increased by 3.5% and
+remains slower than event-listener. An earlier singleton extraction
+trial retained the tree node but slowed revisions and was discarded.
+These measurements cover immediate polls, excluding scheduler latency.
 
 ## Listener completion and callback failure
 
@@ -687,7 +723,7 @@ use the existing ticket space and do not require a wrapping generation.
 Run `cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin groups`.
 The [harness](../perf/src/bin/groups.rs) uses direct polling on the
 same thread and checks wake counts, both barrier roles and the final
-revision. [Raw samples](../perf/groups.csv) cover ten alternating
+revision. The [pre-inline samples](../perf/groups.csv) cover ten alternating
 rounds after warm-up, with 16,384 iterations per case. Time includes
 allocation counters. Counts are allocator calls per round.
 

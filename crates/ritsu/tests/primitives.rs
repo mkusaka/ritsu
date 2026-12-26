@@ -332,3 +332,24 @@ fn unwinding_guard_and_broadcast_preserve_original_failure() {
     assert!(poll(&mut wait, Waker::noop()).is_ready());
     assert_eq!(semaphore.available_permits(), 1);
 }
+
+#[test]
+fn inline_cancellation_keeps_older_overflow_subscriptions_first() {
+    let queue = ritsu::primitives::WaitQueue::new();
+    let first = queue.register();
+    let mut second = queue.register();
+    drop(first);
+    let mut third = queue.register();
+    assert_eq!(queue.len(), 2);
+    assert!(queue.wake_one());
+    assert!(poll(&mut second, Waker::noop()).is_ready());
+    assert!(poll(&mut third, Waker::noop()).is_pending());
+    assert_eq!(queue.wake_all(), 1);
+    let mut fourth = queue.register();
+    drop(third);
+    assert_eq!(queue.len(), 1);
+    assert!(poll(&mut fourth, Waker::noop()).is_pending());
+    assert!(queue.wake_one());
+    assert!(poll(&mut fourth, Waker::noop()).is_ready());
+    assert!(queue.is_empty());
+}

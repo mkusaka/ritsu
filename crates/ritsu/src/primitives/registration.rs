@@ -56,7 +56,8 @@ impl WaitQueue {
     }
     pub fn len(&self) -> usize {
         let queue = &self.0;
-        queue.0.lock().unwrap().pending.len()
+        let guard = queue.0.lock().unwrap();
+        guard.tail.len() + usize::from(guard.head.is_some())
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
