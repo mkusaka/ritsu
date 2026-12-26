@@ -254,9 +254,12 @@ impl<P: Share> AsyncWrite for WriteHalf<P> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
     }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.shutdown()
+    }
 }
 
-fn close_write<S: Socket>(stream: &S) -> io::Result<()> {
+pub(super) fn close_write<S: Socket>(stream: &S) -> io::Result<()> {
     match S::stop(stream.source().get_ref(), Shutdown::Write) {
         Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
         result => result,
@@ -302,8 +305,8 @@ impl<S: Socket> PollWrite for S {
     ) -> Poll<io::Result<usize>> {
         WriteHalf::new(&*self).poll_write_vectored(state, cx, src)
     }
-    fn close_write(&mut self) -> io::Result<()> {
-        close_write(self)
+    fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(close_write(self))
     }
 }
 impl<P: Share> PollWrite for WriteHalf<P> {
@@ -325,7 +328,7 @@ impl<P: Share> PollWrite for WriteHalf<P> {
         let source = self.stream.source();
         source.poll_write_with(state, cx, |fd| P::Stream::transmit_vectored(fd, src))
     }
-    fn close_write(&mut self) -> io::Result<()> {
-        self.shutdown()
+    fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.shutdown())
     }
 }

@@ -1,8 +1,8 @@
 #![cfg(unix)]
 use ritsu::{
     io::{
-        timeout, AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, PollRead, PollState,
-        PollWrite, Stream, UnixStream,
+        timeout, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, PollRead,
+        PollState, PollWrite, Stream, UnixStream,
     },
     LocalExecutor, Runtime,
 };
@@ -171,7 +171,12 @@ fn poll_traits_drive_streams_and_halves() {
         assert_eq!(n.unwrap(), 2);
         let n = poll_fn(|cx| read.poll_read(&mut input, cx, &mut bytes)).await;
         assert_eq!(&bytes[..n.unwrap()], b"ab");
-        write.close_write().unwrap();
+        poll_fn(|cx| write.poll_flush(&mut output, cx))
+            .await
+            .unwrap();
+        poll_fn(|cx| write.poll_close_write(&mut output, cx))
+            .await
+            .unwrap();
         let n = poll_fn(|cx| read.poll_read(&mut input, cx, &mut bytes)).await;
         assert_eq!(n.unwrap(), 0);
         let error = poll_fn(|cx| write.poll_write(&mut output, cx, b"late")).await;
@@ -185,4 +190,59 @@ fn poll_traits_drive_streams_and_halves() {
         let (_open, mut write) = b.into_split();
         exchange(&mut read, &mut write).await;
     });
+}
+
+#[test]
+fn close_write_reaches_every_stream_and_wrapper() {
+    // The reader drains earlier data before EOF. Repeating the call is safe.
+    async fn finish(mut write: impl AsyncWrite, mut read: impl AsyncRead) {
+        assert_eq!(write.write(b"end").await.unwrap(), 3);
+        write.flush().await.unwrap();
+        write.close_write().await.unwrap();
+        write.close_write().await.unwrap();
+        let mut bytes = [0; 8];
+        assert_eq!(read.read(&mut bytes).await.unwrap(), 3);
+        assert_eq!(read.read(&mut bytes).await.unwrap(), 0);
+        let error = write.write(b"late").await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        drop(read);
+        write.close_write().await.unwrap();
+    }
+    within(async {
+        let (a, b) = tcp_pair().await;
+        finish(a, b).await;
+        let (a, b) = UnixStream::pair().unwrap();
+        finish(a, b).await;
+        let (a, b) = tcp_pair().await;
+        let (_read, write) = a.into_split();
+        finish(write, b).await;
+        let (mut a, b) = tcp_pair().await;
+        finish(a.split().1, b).await;
+        let (a, b) = UnixStream::pair().unwrap();
+        finish(BufReader::with_capacity(8, a).unwrap(), b).await;
+        let (read, write) = ritsu::channel::pipe::pipe(8);
+        finish(write, read).await;
+    });
+}
+
+#[test]
+fn close_write_wakes_a_pending_pipe_reader_and_defaults_to_unsupported() {
+    struct Sink;
+    impl AsyncWrite for Sink {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> std::io::Result<usize> {
+            Ok(src.len())
+        }
+    }
+    let ex = LocalExecutor::new();
+    let (mut read, mut write) = ritsu::channel::pipe::pipe(1);
+    let reader = ex.spawn_local(async move { read.read(&mut [0]).await.unwrap() });
+    assert!(ex.tick());
+    ex.run_until(timeout(LIMIT, async {
+        write.close_write().await.unwrap();
+        assert_eq!(reader.await.unwrap(), 0);
+        Sink.flush().await.unwrap();
+        let error = Sink.close_write().await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }))
+    .unwrap();
 }

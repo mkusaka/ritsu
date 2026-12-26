@@ -53,8 +53,7 @@ pub trait PollRead: Send {
 }
 
 /// Writes for hand-written futures and adapters. Pending has written nothing
-/// and keeps the wait in the given state. Sockets have no userspace buffer to
-/// flush.
+/// and keeps the wait in the given state.
 pub trait PollWrite: Send {
     /// Write a possibly partial prefix.
     fn poll_write(
@@ -72,9 +71,20 @@ pub trait PollWrite: Send {
         src: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>>;
 
-    /// Send EOF without waiting for the peer. An already disconnected
-    /// socket counts as success. Later writes fail.
-    fn close_write(&mut self) -> io::Result<()>;
+    /// Poll form of [AsyncWrite::flush](super::AsyncWrite::flush). The
+    /// default suits writers without a userspace buffer.
+    fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    /// Poll form of [AsyncWrite::close_write](super::AsyncWrite::close_write).
+    /// Sockets finish immediately. An already disconnected socket counts as
+    /// success.
+    fn poll_close_write(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>>;
 }
 
 /// Broadcast for one direction, allocated on the first pending poll. The

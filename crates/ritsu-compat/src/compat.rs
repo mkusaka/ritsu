@@ -5,9 +5,9 @@ use ritsu::io::PollState;
 /// features: `futures_io`, `tokio::io` and `hyper::rt`.
 ///
 /// The wrapper stores the wait registrations. A pending call has transferred
-/// nothing, and dropping the wrapper cancels its waits. Flush does nothing
-/// because sockets have no userspace buffer. Close and shutdown send EOF
-/// without waiting for the peer. One task can read while another writes
+/// nothing, and dropping the wrapper cancels its waits. Flush, close and
+/// shutdown forward to the stream. On sockets flush does nothing, and close and
+/// shutdown send EOF without waiting for the peer. One task can read while another writes
 /// through the split helpers of either ecosystem, or through a wrapper for
 /// each half of [Stream::into_split](ritsu::io::Stream::into_split).
 #[derive(Debug)]

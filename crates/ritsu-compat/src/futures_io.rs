@@ -37,20 +37,22 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         let this = self.get_mut();
         this.inner.poll_write_vectored(&mut this.state, cx, src)
     }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        this.inner.poll_flush(&mut this.state, cx)
     }
-    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(self.get_mut().inner.close_write())
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        this.inner.poll_close_write(&mut this.state, cx)
     }
 }
 
 /// Gives any `futures_io` stream Ritsu's AsyncRead and AsyncWrite.
 ///
 /// The inner stream keeps its own requirements. If it needs a particular
-/// reactor or runtime, that must be running. Ritsu's AsyncWrite has no flush,
-/// so call [flush](Self::flush) when the inner writer buffers data.
-/// Cancelling a pending call follows the inner stream's rules.
+/// reactor or runtime, that must be running. Dropping a pending read or write
+/// transfers nothing, provided the inner stream follows the `futures_io` rule
+/// that a pending poll has transferred nothing.
 #[derive(Debug)]
 pub struct FromFutures<T>(T);
 
@@ -73,18 +75,6 @@ impl<T> FromFutures<T> {
     }
 }
 
-impl<T: AsyncWrite + Unpin> FromFutures<T> {
-    /// Push buffered data to its destination. This can be cancelled and
-    /// called again.
-    pub async fn flush(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
-    }
-    /// Flush and close the writer. After cancellation, call it again.
-    pub async fn close(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_close(cx)).await
-    }
-}
-
 impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromFutures<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_read(cx, dst)).await
@@ -94,5 +84,12 @@ impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromFutures<T> {
 impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromFutures<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
+    }
+    /// Calls `poll_close`. Some streams also stop reading when closed.
+    async fn close_write(&mut self) -> io::Result<()> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_close(cx)).await
     }
 }

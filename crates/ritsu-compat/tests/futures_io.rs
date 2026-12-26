@@ -93,14 +93,14 @@ fn futures_stream_gets_ritsu_traits() {
         assert!(sink.get_ref().get_ref().get_ref().is_empty());
         sink.flush().await.unwrap();
         assert_eq!(sink.get_ref().get_ref().get_ref(), b"buffered");
-        sink.close().await.unwrap();
+        sink.close_write().await.unwrap();
 
         // Both adapters together still speak to a socket and report errors.
         let (client, server) = pair().await;
         let mut client = FromFutures::new(Compat::new(client));
         let mut server = FromFutures::new(Compat::new(server));
         AsyncWrite::write(&mut client, b"z").await.unwrap();
-        client.close().await.unwrap();
+        client.close_write().await.unwrap();
         let mut bytes = [0; 2];
         assert_eq!(AsyncRead::read(&mut server, &mut bytes).await.unwrap(), 1);
         assert_eq!(AsyncRead::read(&mut server, &mut bytes).await.unwrap(), 0);

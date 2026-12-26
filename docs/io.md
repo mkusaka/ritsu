@@ -867,3 +867,20 @@ full receiver queue makes senders wait. The kernel need not signal the sender
 when another socket's queue drains, and macOS reports the condition as ENOBUFS.
 A waiting send therefore also retries every 10 ms. This only costs work while a
 queue is full.
+
+## Stream trait contracts
+
+| Operation | Contract | Exceptions in this workspace |
+| --- | --- | --- |
+| `AsyncRead::read` | Dropping a pending call loses no bytes. A later read returns them | `fs::File` on a pipe, terminal or other file that cannot seek |
+| `AsyncWrite::write` | Dropping a pending call has written nothing, unless the implementation documents otherwise | `fs::File`, `Stdout` and `Stderr` can still apply a dropped write |
+| `AsyncWrite::flush` | Pushes out a userspace buffer. Defaults to doing nothing | None |
+| `AsyncWrite::close_write` | Flushes and signals EOF while reads stay open. Safe to repeat. Defaults to Unsupported | `fs::File`, `Stdout`, `Stderr` and `ChildStdin` keep the default. Drop `ChildStdin` to signal EOF |
+
+Sockets and the byte pipe transfer only in the poll that completes the call.
+BufReader keeps fetched bytes in its buffer and forwards writes, flush and
+close_write to its source. A dropped file read seeks back by the number of
+bytes read before the next cursor operation runs. Adapters for futures-io and
+Tokio rely on the rule in those traits that a pending poll transfers nothing.
+Helpers such as read_exact and write_all call these operations repeatedly. Use
+Transfer or CopyState to resume them after cancellation.

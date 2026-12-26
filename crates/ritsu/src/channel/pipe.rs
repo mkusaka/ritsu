@@ -28,10 +28,10 @@ struct Ring {
 
 struct Half<const WRITE: bool>(Arc<Mutex<Ring>>);
 /// The reading half. Reads wait for data and return zero at EOF, after the
-/// writer is dropped and the buffer drained. Dropping it discards unread bytes.
+/// writer is dropped or closed and the buffer drained. Dropping it discards unread bytes.
 pub struct Reader(Half<false>);
 /// The writing half. Writes wait for space and may accept only a prefix. They
-/// fail with `BrokenPipe` after the reader is dropped.
+/// fail with `BrokenPipe` after the reader is dropped or `close_write`.
 pub struct Writer(Half<true>);
 
 /// Create a pipe with exactly the specified byte capacity.
@@ -48,8 +48,8 @@ pub fn pipe(capacity: usize) -> (Reader, Writer) {
     (Reader(Half(ring.clone())), Writer(Half(ring)))
 }
 
-impl<const WRITE: bool> Drop for Half<WRITE> {
-    fn drop(&mut self) {
+impl<const WRITE: bool> Half<WRITE> {
+    fn close(&self) {
         let mut ring = self.0.lock().unwrap();
         ring.closed = true;
         let peer = claim(&mut ring.observers[usize::from(!WRITE)]);
@@ -59,6 +59,11 @@ impl<const WRITE: bool> Drop for Half<WRITE> {
             wake_committed(peer);
         }
         retire_committed(own);
+    }
+}
+impl<const WRITE: bool> Drop for Half<WRITE> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -143,6 +148,12 @@ impl AsyncWrite for Writer {
         self.0
             .transfer(src.len(), |part| part.copy_from_slice(&src[..part.len()]))
             .await
+    }
+    /// The reader drains buffered bytes and then sees EOF, as after dropping
+    /// the writer. Succeeds if the reader is already gone.
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.0.close();
+        Ok(())
     }
 }
 impl Reader {

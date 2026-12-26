@@ -43,8 +43,8 @@ fn both_directions_work_without_a_tokio_runtime() {
         );
         assert!(early.await.is_err());
         assert_eq!(AsyncWrite::write(&mut a, b"longer").await.unwrap(), 4);
-        a.flush().await.unwrap();
-        a.shutdown().await.unwrap();
+        AsyncWrite::flush(&mut a).await.unwrap();
+        AsyncWrite::close_write(&mut a).await.unwrap();
         assert_eq!(AsyncRead::read(&mut b, &mut bytes).await.unwrap(), 4);
         assert_eq!(&bytes[..4], b"long");
         assert_eq!(AsyncRead::read(&mut b, &mut bytes).await.unwrap(), 0);

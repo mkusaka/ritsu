@@ -1,5 +1,5 @@
 //! Bounded byte-stream read-ahead. No parser or text encoding assumption.
-use super::AsyncRead;
+use super::{AsyncRead, AsyncWrite};
 use std::{future::Future, io};
 include!("cursor.rs");
 macro_rules! rust_items {($($i:item)*)=>{$($i)*};}
@@ -108,5 +108,18 @@ impl<R: AsyncRead> AsyncRead for BufReader<R> {
         dst[..n].copy_from_slice(&bytes[..n]);
         self.consume(n)?;
         Ok(n)
+    }
+}
+/// Writes go straight to the source, so a duplex stream stays usable while
+/// its reads are buffered. Cancellation follows the source.
+impl<S: AsyncRead + AsyncWrite> AsyncWrite for BufReader<S> {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.source.write(src).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.source.flush().await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.source.close_write().await
     }
 }

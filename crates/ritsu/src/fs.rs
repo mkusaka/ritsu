@@ -180,8 +180,9 @@ pub trait AsyncSeek: Send {
 ///
 /// Operations using the cursor run one at a time in FIFO order. An operation
 /// that was queued keeps its turn until it ends, even if its future is
-/// dropped. A cancelled read can therefore move the cursor and lose the data,
-/// and a cancelled write can still be applied. Most operations can fail with
+/// dropped. A cancelled [`File::read_owned`] or [`File::read_vectored`] can
+/// therefore move the cursor and lose the data, and a cancelled write can still
+/// be applied. A cancelled [`AsyncRead::read`] moves the cursor back instead. Most operations can fail with
 /// `WouldBlock` as described on [`FileSystem`].
 pub struct File<'a> {
     owner: &'a FileSystem,
@@ -385,21 +386,63 @@ impl AsyncSeek for File<'_> {
     }
 }
 
+/// Bytes read at the cursor that their caller has not received. Dropping them
+/// moves the cursor back before the next cursor operation gets its turn.
+struct Unclaimed<P> {
+    file: Arc<StdFile>,
+    data: Vec<u8>,
+    // Dropped last, after the cursor and the descriptor are settled.
+    _turn: P,
+}
+impl<P> Unclaimed<P> {
+    fn claim(mut self, dst: &mut [u8]) -> usize {
+        let data = std::mem::take(&mut self.data);
+        dst[..data.len()].copy_from_slice(&data);
+        data.len()
+    }
+}
+impl<P> Drop for Unclaimed<P> {
+    fn drop(&mut self) {
+        if !self.data.is_empty() {
+            // At most 64 KiB. This fails only on files without a position.
+            let _ = self
+                .file
+                .as_ref()
+                .seek(SeekFrom::Current(-(self.data.len() as i64)));
+        }
+    }
+}
+
+/// Dropping a pending read restores the cursor, so a later read returns the
+/// same bytes. Pipes, terminals and other files that cannot seek are an
+/// exception. They can lose the bytes of a dropped read.
 impl AsyncRead for File<'_> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         let limit = limit(dst.len());
-        let data = self
-            .run(move |mut f| {
+        let mut unclaimed = Unclaimed {
+            file: self.file.clone(),
+            data: Vec::new(),
+            _turn: self.serial.acquire().await,
+        };
+        let unclaimed = self
+            .owner
+            .run(move || {
                 let mut data = vec![0; limit];
-                let n = check_count(limit, f.read(&mut data)?).ok_or(io::ErrorKind::InvalidData)?;
+                let n = check_count(limit, unclaimed.file.as_ref().read(&mut data)?)
+                    .ok_or(io::ErrorKind::InvalidData)?;
                 data.truncate(n);
-                Ok(data)
+                unclaimed.data = data;
+                Ok(unclaimed)
             })
             .await?;
-        dst[..data.len()].copy_from_slice(&data);
-        Ok(data.len())
+        Ok(unclaimed.claim(dst))
     }
 }
+/// A dropped write can still be applied, in full or in part, after the call
+/// has reached the queue. Do not retry it without checking the file. Flush does
+/// nothing here because a finished write has reached the operating system. Use
+/// [`File::sync_all`] for durability. A file has no reader to signal, so
+/// `close_write` is unsupported.
 impl AsyncWrite for File<'_> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         let data = src[..limit(src.len())].to_vec();
@@ -443,6 +486,50 @@ mod tests {
         go.send(()).unwrap();
         ex.run_until(queued).unwrap();
         ex.run_until(later).unwrap();
+        ex.run_until(file.close()).unwrap();
+        fs.shutdown();
+    }
+
+    #[test]
+    fn dropped_trait_read_restores_the_cursor() {
+        let fs = FileSystem::new(1, 4).unwrap();
+        let ex = crate::LocalExecutor::new();
+        let expected = std::fs::read("Cargo.toml").unwrap();
+        let mut file = ex.run_until(fs.open("Cargo.toml")).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut bytes = [0; 8];
+        // Drop before the worker runs the read, then after it has finished.
+        for finished in [false, true] {
+            let (go, wait) = mpsc::channel::<()>();
+            let gate =
+                fs.0.submit(move || wait.recv_timeout(Duration::from_secs(5)).unwrap())
+                    .unwrap();
+            let mut read = Box::pin(AsyncRead::read(&mut file, &mut bytes));
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            if finished {
+                go.send(()).unwrap();
+                ex.run_until(gate).unwrap();
+                // The only worker runs jobs in order.
+                ex.run_until(fs.0.submit(|| {}).unwrap()).unwrap();
+                drop(read);
+            } else {
+                drop(read);
+                go.send(()).unwrap();
+                ex.run_until(gate).unwrap();
+            }
+        }
+        let n = ex
+            .run_until(crate::io::timeout(
+                Duration::from_secs(5),
+                AsyncRead::read(&mut file, &mut bytes),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes[..n], &expected[..8]);
+        // A received read does move the cursor.
+        ex.run_until(AsyncRead::read(&mut file, &mut bytes))
+            .unwrap();
+        assert_eq!(&bytes, &expected[8..16]);
         ex.run_until(file.close()).unwrap();
         fs.shutdown();
     }

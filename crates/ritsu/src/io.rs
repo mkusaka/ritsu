@@ -250,13 +250,25 @@ pub use buffers::{BufferPool, OwnedBuffer};
 /// Absolute deadline with operation-first tie breaking.
 pub use timeout_at as deadline;
 
-/// Borrowed byte streams. A successful read of zero on a nonempty buffer
-/// indicates EOF. Cancellation releases the borrow.
+/// Read bytes into a borrowed or owned buffer.
+///
+/// # Cancellation
+///
+/// Dropping a pending [read](Self::read) must not lose bytes. The next read
+/// returns everything the dropped one would have returned, so a caller can put
+/// a read under a timeout or in a race. The destination's contents are
+/// unspecified after a dropped read. An implementation that cannot keep this
+/// promise in some case must document it. Combinators that call read more than
+/// once, such as read_exact, keep earlier progress only in [Transfer] or
+/// [CopyState].
 pub trait AsyncRead: Send {
+    /// Read a prefix. Zero on a nonempty buffer means EOF.
     fn read<'a>(
         &'a mut self,
         dst: &'a mut [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    /// Read into a pooled buffer and return it with the result. Dropping the
+    /// future returns the buffer to its pool and loses no bytes.
     fn read_owned(
         &mut self,
         mut buffer: OwnedBuffer,
@@ -267,13 +279,25 @@ pub trait AsyncRead: Send {
         }
     }
 }
-/// Write a possibly partial prefix. Retrying a cancelled write requires
-/// application-level knowledge of any side effect.
+/// Write bytes from a borrowed or owned buffer.
+///
+/// # Cancellation
+///
+/// Dropping a pending [write](Self::write) must have written nothing, so the
+/// caller can retry the same bytes. An implementation may write a prefix or all
+/// bytes of a dropped call only if its documentation says so. Generic code that
+/// must support those writers cannot retry after cancellation. Combinators
+/// that call write more than once, such as write_all, can leave a written
+/// prefix. [Transfer] records its length.
 pub trait AsyncWrite: Send {
+    /// Write a possibly partial prefix and return its length.
     fn write<'a>(
         &'a mut self,
         src: &'a [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    /// Write the first count bytes of a pooled buffer and return it with the
+    /// result. Cancellation follows [write](Self::write) and returns the
+    /// buffer to its pool.
     fn write_owned(
         &mut self,
         buffer: OwnedBuffer,
@@ -286,6 +310,26 @@ pub trait AsyncWrite: Send {
             };
             (result, buffer)
         }
+    }
+
+    /// Push bytes that earlier writes left in a userspace buffer towards the
+    /// destination. The default does nothing, which is correct for writers
+    /// without such a buffer. Wrappers must forward it. This gives no
+    /// durability on files. After cancellation, call it again.
+    fn flush(&mut self) -> impl Future<Output = io::Result<()>> + Send + '_ {
+        async { Ok(()) }
+    }
+
+    /// Flush, then signal the end of the data. The reader sees EOF after it
+    /// has consumed everything written before. The opposite direction stays
+    /// open and later writes fail. This does not wait for the reader. After
+    /// success another call has no effect. After cancellation, call it again.
+    ///
+    /// The default returns Unsupported, because silently ignoring the request
+    /// could leave the reader waiting forever. Dropping the writer is the
+    /// usual alternative. Wrappers must forward this method.
+    fn close_write(&mut self) -> impl Future<Output = io::Result<()>> + Send + '_ {
+        async { Err(io::ErrorKind::Unsupported.into()) }
     }
 }
 
@@ -327,6 +371,9 @@ macro_rules! byte_stream {
         impl AsyncWrite for $kind {
             async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
                 Self::write(self, src).await
+            }
+            async fn close_write(&mut self) -> io::Result<()> {
+                split::close_write(self)
             }
         }
         impl $kind {

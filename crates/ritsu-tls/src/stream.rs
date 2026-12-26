@@ -274,4 +274,11 @@ impl<S: AsyncRead + AsyncWrite + 'static> AsyncWrite for TlsStream<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
     }
+    async fn flush(&mut self) -> io::Result<()> {
+        Self::flush(self).await
+    }
+    /// Sends `close_notify` like [`TlsStream::shutdown`].
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.shutdown().await
+    }
 }

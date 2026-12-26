@@ -189,3 +189,27 @@ fn shutdown_ends_only_one_direction() {
         assert!(received == sent);
     });
 }
+
+#[test]
+fn generic_writers_reach_the_tls_flush_and_shutdown() {
+    async fn finish(writer: &mut impl ritsu::io::AsyncWrite) -> io::Result<()> {
+        writer.flush().await?;
+        writer.close_write().await
+    }
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let sent = pattern(1 << 16);
+        // The pipe holds only a part, so records stay behind in the stream.
+        let count = client.write(&sent).await.unwrap();
+        assert!(client.get_ref().is_none());
+        let mut received = vec![0; count];
+        let receive = async {
+            server.read_exact(&mut received).await?;
+            server.read(&mut [0; 8]).await
+        };
+        let ((), end) = try_join(finish(&mut client), receive).await.unwrap();
+        assert_eq!(end, 0);
+        assert!(client.get_ref().is_some());
+        assert!(received == sent[..count]);
+    });
+}

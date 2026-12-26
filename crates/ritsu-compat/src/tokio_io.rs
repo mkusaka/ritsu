@@ -44,20 +44,22 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
     fn is_write_vectored(&self) -> bool {
         true
     }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        this.inner.poll_flush(&mut this.state, cx)
     }
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(self.get_mut().inner.close_write())
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        this.inner.poll_close_write(&mut this.state, cx)
     }
 }
 
 /// Gives any `tokio::io` stream Ritsu's AsyncRead and AsyncWrite.
 ///
 /// Tokio's own sockets still need a running Tokio reactor. In-memory streams
-/// and protocol layers do not. Ritsu's AsyncWrite has no flush, so call
-/// [flush](Self::flush) when the inner writer buffers data. Cancelling a
-/// pending call follows the inner stream's rules.
+/// and protocol layers do not. Dropping a pending read or write transfers
+/// nothing, provided the inner stream follows Tokio's rule that a pending poll
+/// has transferred nothing.
 #[derive(Debug)]
 pub struct FromTokio<T>(T);
 
@@ -80,18 +82,6 @@ impl<T> FromTokio<T> {
     }
 }
 
-impl<T: AsyncWrite + Unpin> FromTokio<T> {
-    /// Push buffered data to its destination. This can be cancelled and
-    /// called again.
-    pub async fn flush(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
-    }
-    /// Flush and shut down the writer. After cancellation, call it again.
-    pub async fn shutdown(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_shutdown(cx)).await
-    }
-}
-
 impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromTokio<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         let mut dst = ReadBuf::new(dst);
@@ -103,5 +93,12 @@ impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromTokio<T> {
 impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromTokio<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
+    }
+    /// Calls `poll_shutdown`.
+    async fn close_write(&mut self) -> io::Result<()> {
+        poll_fn(|cx| Pin::new(&mut self.0).poll_shutdown(cx)).await
     }
 }
