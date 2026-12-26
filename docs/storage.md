@@ -1965,3 +1965,95 @@ of further failures by the remaining timestamp budget. Omitting the
 expected-value refresh breaks the proof. This rules out infinite
 strong-CAS losses after sealing, conditional on actual reply events.
 It does not force a stalled thread to run.
+
+### B146. Executable weak inline slot and typed ownership
+
+[The inline client](../crates/verus-memory/irc11/inline_exec.rs)
+projects the production CAS, replacement and release store from the
+same macro. It creates the initial weak tag and typed PCell permission,
+executes the weak CAS and store, and proves the transferred value,
+advancing timestamps and visibility. A failed CAS retains both the
+input and the original permissions. The separate actual-reply relation
+excludes failure with a matching tag and the latest handoff view.
+The pinned weak wrapper still describes Err using the expected value.
+
+### B147. Executed inline API without occupancy assumptions
+
+[Push and pop](../crates/verus-memory/irc11/inline_api.rs)
+use the public API macro. Success now proves the prior occupancy
+from the acquired tag. A failed push returns the exact input and
+the original permission. An empty pop cannot have changed ownership.
+The last handoff view remains required. Replacing a successful pop
+with an empty result fails.
+
+### B148. Creation through final inline consumption
+
+[The executable round trip](../crates/verus-memory/irc11/inline_finish.rs)
+creates a fresh slot and follows its typed permission through a push,
+a pop and exclusive destruction. It handles each branch admitted by
+the pinned weak wrapper. Exactly one path returns the input via
+rejection, consumption or final drain. The final tag agrees with the
+physical option and retains its publication view. Discarding that
+option fails.
+
+### B149. Initial inline board
+
+[The board constructor](../crates/verus-memory/irc11/inline_board.rs)
+allocates seven slot permissions and joins their initial views. Each
+slot has its own weak state history and typed cell. The same six-phase
+ledger as BoxQueue starts with every slot free. Constructing six cells
+fails. The proof vector represents the fixed Rust array.
+
+### B150. Slot lease and physical replacement
+
+[Transfer](../crates/verus-memory/irc11/inline_transfer.rs)
+checks the reservation or claim lease before calling the executed
+exchange. A successful CAS advances exactly that lease and decreases
+the rank by one. All other payloads and phases are unchanged. A failed
+CAS returns the input and preserves the ledger, cell permissions and
+lease. Removing the lease advance fails.
+
+### B151. Shared packed representation for both transports
+
+[Inline creation](../crates/verus-memory/irc11/inline_words.rs)
+builds the mask and FIFO on the seven executable slot histories.
+The initial mask joins their tag views, and every pooled slot must
+remain covered by its respective word. BoxQueue and InlineQueue
+now consume a [single packed proof](../crates/verus-memory/proofs/support/packed_transport.rs).
+Both roots and both existing packed mutations pass. Removing initial
+view propagation fails.
+
+### B152. Inline reservation executes the weak mask CAS
+
+[Reservation](../crates/verus-memory/irc11/inline_reserve.rs)
+executes the production candidate and CAS orderings. A win checks
+out the exclusive lease and imports the selected slot view from
+the mask. Other free and published slots retain their coverage.
+BoxQueue and InlineQueue now share the executable mask OR and FIFO
+CAS helpers. Both order mutations still fail, as does a relaxed
+inline reservation.
+
+### B153. Inline payload access and private abort
+
+[Payload access](../crates/verus-memory/irc11/inline_payload.rs)
+executes the selected slot exchange while checking both transport
+words. No mask or FIFO permission changes. An abort after the FIFO
+seal converts the initialized lease to a claim without publishing
+a ticket. This preserves every physical permission for the subsequent
+destructive read. Omitting the acquired slot view fails.
+
+### B154. Inline publication
+
+[The publication client](../crates/verus-memory/irc11/inline_publish.rs)
+executes a FIFO CAS on a writable candidate. Only a winning comparison
+converts the private lease into a published slot and exports the new
+slot view. A loss returns the lease. Suppressing the acquired slot
+view fails.
+
+### B155. Inline owner and thief claims
+
+[Selection](../crates/verus-memory/irc11/inline_claim.rs) checks the
+owner, newest thief and oldest thief on the same packed decision.
+Every winning CAS removes a published position and acquires the view
+for the selected typed cell. Idle and lost attempts leave both words
+and all rights intact. Substituting a producer lease fails.

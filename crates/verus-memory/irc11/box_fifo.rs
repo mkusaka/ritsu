@@ -1,17 +1,7 @@
 // One actual AcqRel CAS carries every published slot's placement view.
 // Losing attempts cannot mint a claim or consume a private lease.
 include!("box_issue.rs");
-macro_rules! fifo_orders {
-    ($load:ident,$win:ident,$loss:ident) => {
-        verus! {
-            const OBSERVE:Ordering=Ordering::$load;
-            const WIN:Ordering=Ordering::$win;
-            const LOSS:Ordering=Ordering::$loss;
-        }
-    }
-}
-ticket_orderings!(fifo_orders);
-
+include!("../proofs/support/fifo_atomic.rs");
 verus! {
 spec fn advances(p:AtomicPointsTo<u64>,q:AtomicPointsTo<u64>,base:nat,last:nat,b:[u8;8])->bool {
     frontier(q,base,last,spec_u64_from_le_bytes(b@)) && prior(p,q,last)
@@ -48,28 +38,6 @@ proof fn carry_tickets<T>(a:&Board<T>,b:&Board<T>,id:u8,c:Rmw<u64>)
             ThreadView::contains_trans(c.op.store_message_view,c.start,b.cells[id].last.end);
         }
     }
-}
-
-fn attempt(a:&PAtomicWeakU64,current:u64,next:u64,Tracked(p):Tracked<&mut AtomicPointsTo<u64>>,
-    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,
-    Ghost(actual):Ghost<u64>)->(out:Result<Ghost<Rmw<u64>>,u64>)
-    requires a.loc()==old(p).loc(),frontier(*old(p),base,last,actual),
-    ensures a.loc()==final(p).loc(),match out {
-        Ok(c)=>valid(c@) && current==actual && c@.previous==current && c@.next==next &&
-            c@.order==commit() && c@.start==old(vs)@ && c@.end==final(vs)@ &&
-            c@.before==*old(p) && c@.after==*final(p) && c@.op.load_timestamp==last &&
-            frontier(*final(p),base,last+1,next),
-        Err(lost)=>lost!=current && *final(p)==*old(p),
-    },
-{
-    let tracked rel=ReleaseViewSeen::new();
-    let (cas,Tracked(acq),Ghost(op))=a.compare_exchange(current,next,WIN,LOSS,
-        Tracked(&mut *vs),Tracked(rel),Tracked(&mut *p));
-    if let Err(lost)=cas {return Err(lost);}
-    let ghost c=Rmw{before:*old(p),after:*p,start:old(vs)@,end:vs@,release:rel@,
-        acquire:acq@,previous:current,next,op,order:WIN};
-    proof {extend(c,base,last,actual);}
-    Ok(Ghost(c))
 }
 
 fn submit<T>(a:&PAtomicWeakU64,before:[u8;8],id:u8,local:bool,Tracked(b):Tracked<&mut Board<T>>,

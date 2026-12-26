@@ -578,7 +578,15 @@ fi
 # A successful producer must move the slot from Reserved to Initialized.
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,irc11,proofs} "$tmp/"
-    "$IRC11_VERUS" crates/verus-memory/irc11/inline_phase.rs
+    client=claim
+    for child in publish payload reserve words transfer board finish api exec phase history; do
+        if ! grep -Fxq "include!(\"inline_${child}.rs\");" "crates/verus-memory/irc11/inline_${client}.rs"; then
+            echo "Missing inline proof include from $client to $child" >&2
+            exit 1
+        fi
+        client=$child
+    done
+    "$IRC11_VERUS" crates/verus-memory/irc11/inline_claim.rs
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
@@ -1058,7 +1066,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/^    return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s).insert(id,Phase::Returned)))$/    bits/' "$tmp/irc11/box_packed.rs"
+    sed -i 's/^    return_cut(bits,id,Ghost(plain(b)),Ghost(phases(s).insert(id,Phase::Returned)))$/    bits/' "$tmp/proofs/support/packed_transport.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_packed.rs" --verify-only-module packed --verify-function return_bit >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'out==bits | (1u8<<id)' "$tmp/log"; then
@@ -1153,7 +1161,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/a.fetch_or(bits,RECLAIM/a.fetch_or(bits,READ/' "$tmp/irc11/box_word.rs"
+    sed -i 's/a.fetch_or(bits,RECLAIM/a.fetch_or(bits,READ/' "$tmp/proofs/support/mask_atomic.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_word.rs" --verify-root --verify-function set_bits >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(r,base,last,current)' "$tmp/log"; then
@@ -1177,7 +1185,7 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
-    sed -i 's/a.compare_exchange(current,next,WIN,LOSS/a.compare_exchange(current,next,LOSS,LOSS/' "$tmp/irc11/box_fifo.rs"
+    sed -i 's/a.compare_exchange(current,next,WIN,LOSS/a.compare_exchange(current,next,LOSS,LOSS/' "$tmp/proofs/support/fifo_atomic.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_fifo.rs" --verify-root --verify-function attempt >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'extend(c,base,last,actual)' "$tmp/log"; then
@@ -1615,4 +1623,124 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: a failed comparison must be refreshed with the actual reply.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/,a.start.contains(r.view),/,/' "$tmp/irc11/inline_exec.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_exec.rs" --verify-root --verify-function no_actual_miss >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'r.state.get_timestamp_monotonic(a.start,r.view)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the actual slot CAS needs the most recent handoff view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/Ok(\$taken)=>\$out/Ok($taken)=>None/' "$tmp/irc11/inline_api.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_api.rs" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'Ok($taken)=>None' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a successful inline pop cannot report an empty result.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/(state,value,Tracked(v))/(state,None,Tracked(v))/' "$tmp/irc11/inline_finish.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_finish.rs" --verify-root --verify-function finish >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'out.1==*r.data.value()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: exclusive finish cannot discard a stored inline value.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/while q.len()<7/while q.len()<6/' "$tmp/irc11/inline_board.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_board.rs" --verify-root --verify-function new_board >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'complete(out.0@,&out.1@)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: all seven inline cells need typed permissions.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/advance(\&mut t.ledger,token,source_phase(push),target_phase(push));/d' "$tmp/irc11/inline_transfer.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_transfer.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(matches(q@,t,id))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a successful slot exchange must advance its lease.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/127,Tracked(seen)/127,Tracked(ViewSeen::new())/' "$tmp/irc11/inline_words.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_words.rs" --verify-root --verify-function create >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ThreadView::contains_trans(mv@,seen@,table.seats[i].view)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the mask must publish all initial slot views.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/compare_exchange(bits,left,RESERVE,READ/compare_exchange(bits,left,READ,READ/' "$tmp/irc11/inline_reserve.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_reserve.rs" --verify-root --verify-function reserve >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'extend(c,s.mask.base,s.mask.last,s.bits)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an inline reservation must acquire its free-mask publication.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/old(vs)@.contains(old(s).table.seats\[id\].view),/true,/' "$tmp/irc11/inline_payload.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_payload.rs" --verify-root --verify-function payload >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'let result=transfer(&q.slots,id,next' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: inline exchange requires the acquired reservation or claim view.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/old(vs)@.contains(old(s).table.seats\[id\].view),/true,/' "$tmp/irc11/inline_publish.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_publish.rs" --verify-root --verify-function publish_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ticket_views(old(s),s,id,c)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the FIFO CAS must publish the initialized inline slot.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/checkout(\&mut s.table.ledger,id,Phase::Claimed)/checkout(\&mut s.table.ledger,id,Phase::Reserved)/' "$tmp/irc11/inline_claim.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_claim.rs" --verify-root --verify-function claim_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'checkout(&mut s.table.ledger,id,Phase::Reserved)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an inline ticket claim cannot mint a new producer reservation.'
 fi
