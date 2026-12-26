@@ -40,6 +40,8 @@ include!("primitives/subscription_steps.rs");
 subscription_steps!(rust_items);
 include!("primitives/reset_steps.rs");
 reset_steps!(rust_items);
+include!("primitives/credit_steps.rs");
+credit_steps!(rust_items);
 include!("primitives/mutex_steps.rs");
 macro_rules! mutex_items {
     ($($i:item)*) => { $(#[inline] $i)* };
@@ -68,10 +70,6 @@ impl Tickets {
 
     pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         book(&mut self.pending, &mut self.next, waker)
-    }
-
-    pub(crate) fn subscribe(&mut self, ticket: &mut Option<Ticket>, waker: Waker) {
-        subscribe(&mut self.pending, &mut self.next, ticket, Some(waker));
     }
 
     pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Option<Waker>>, bool) {
@@ -116,14 +114,6 @@ impl Tickets {
         ready: bool,
     ) -> (bool, Option<Option<Waker>>) {
         poll_retry(&mut self.pending, &mut self.next, ticket, Some(next), ready)
-    }
-
-    pub(crate) fn update(
-        &mut self,
-        ticket: Ticket,
-        next: Waker,
-    ) -> Result<Option<Waker>, Option<Waker>> {
-        refresh(&mut self.pending, ticket, Some(next))
     }
 
     pub(crate) fn remove(&mut self, ticket: Ticket) -> Option<Option<Waker>> {
@@ -244,16 +234,27 @@ type Shared = Arc<Mutex<Pool>>;
 #[inline]
 fn release(pool: &Shared) {
     let mut state = pool.lock().unwrap();
-    // Notify retains at most one unused signal. Semaphores never coalesce.
-    if merge_signal(state.coalesce, state.free) {
-        return;
+    let Pool {
+        coalesce,
+        free,
+        queue,
+    } = &mut *state;
+    let wake = give(&mut queue.pending, free, *coalesce);
+    drop(state);
+    if let Some((_, Some(w))) = wake {
+        w.wake();
     }
-    let (free, handoff) = release_credit(state.free, !state.queue.pending.is_empty());
-    state.free = free;
-    if handoff {
-        let (_, waker) = state.queue.select().unwrap();
-        drop(state);
-        waker.unwrap().wake();
+}
+
+// A grant already removed from the pool must survive an unwind from
+// the unused observer's destructor. Disarm only after that drop returns.
+struct Delivery(Option<Shared>);
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.0 {
+            release(pool);
+        }
     }
 }
 
@@ -284,8 +285,7 @@ impl Semaphore {
 
     pub fn try_acquire(&self) -> Option<OwnedPermit> {
         let mut state = self.0.lock().unwrap();
-        state.free = state.free.checked_sub(1)?;
-        Some(OwnedPermit(self.0.clone()))
+        take_signal(&mut state.free).then(|| OwnedPermit(self.0.clone()))
     }
 
     pub fn acquire(&self) -> Acquire {
@@ -344,32 +344,39 @@ impl Acquire {
             .expect("completed acquisition")
             .lock()
             .unwrap();
-        if let Some(ticket) = this.ticket {
-            let replaced = state.queue.update(ticket, next);
-            drop(state);
-            // A missing ticket was already selected. Release the unused
-            // or replaced waker only after releasing the queue lock.
-            if replaced.is_ok() {
-                return Poll::Pending;
-            }
-            drop(replaced);
-            return Poll::Ready(this.pool.take().unwrap());
-        } else if !take_signal(&mut state.free) {
-            state.queue.subscribe(&mut this.ticket, next);
+        let Pool { free, queue, .. } = &mut *state;
+        let (ready, old) = poll_credit(
+            &mut queue.pending,
+            &mut queue.next,
+            &mut this.ticket,
+            free,
+            Some(next),
+        );
+        drop(state);
+        if !ready {
+            drop(old);
             return Poll::Pending;
         }
-        drop(state);
-        Poll::Ready(this.pool.take().unwrap())
+        let mut delivery = Delivery(this.pool.take());
+        drop(old);
+        Poll::Ready(delivery.0.take().unwrap())
     }
 }
 
 impl Drop for Acquire {
     fn drop(&mut self) {
         if let (Some(pool), Some(_)) = (&self.pool, self.ticket) {
-            let (removed, transfer) = pool.lock().unwrap().queue.abandon(&mut self.ticket);
-            drop(removed);
-            if transfer {
-                release(pool);
+            let mut state = pool.lock().unwrap();
+            let Pool {
+                coalesce,
+                free,
+                queue,
+            } = &mut *state;
+            let (old, wake) = cancel_credit(&mut queue.pending, &mut self.ticket, free, *coalesce);
+            drop(state);
+            drop(old);
+            if let Some((_, Some(w))) = wake {
+                w.wake();
             }
         }
     }

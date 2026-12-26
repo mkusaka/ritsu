@@ -44,8 +44,9 @@ implies free is strictly below the machine maximum, even at maximum capacity.
 Notify also uses the decision after checking for a buffered signal, but
 the fixed-capacity invariant applies only to the semaphore.
 
-The proof assumes accurate counts, exclusive ownership of the returned credit,
-and zero free credits while waiters exist. A separate proof checks the map mutations below. Rust destruction,
+The count proof assumes accurate counts and exclusive ownership of the
+returned credit. The [map client](../crates/ritsu/proofs/credit.rs) below
+proves persistence of zero free credits while waiters exist. Rust destruction,
 lock synchronization and notification delivery remain open. The
 [tests](../crates/ritsu/tests/primitives.rs) exercise replacement, withdrawal,
 FIFO handoff, callback reentry, capacity boundaries and racing cancellation.
@@ -626,3 +627,31 @@ It does not verify Rust destructor scheduling or external callbacks.
 Median times across seven post-warmup `sync` rounds for 100,000 immediate acquisitions
 were 1.047 ms [before](../perf/drain.csv), 1.015 ms
 [after](../perf/mutex.csv) and 1.099 ms for async-lock in the retest.
+
+## Credit conservation from live keys
+
+Semaphore and Notify now serialize cancellation and forwarding under
+one mutex. Polling a selected credit consumes the acquisition ticket.
+On a ready path a temporary delivery guard covers the interval between
+taking the pool handle and discarding the unused observer. If that
+destructor unwinds, the guard returns the credit.
+
+The [credit client](../crates/ritsu/proofs/credit.rs) models outstanding
+future rights as a set of live keys. The physical queue is a subset.
+Each live key absent from the queue owns a credit. The initial state,
+fast acquire, slow registration, replacement, grant, poll, cancellation
+and release preserve the equality of capacity and the sum of free,
+selected and held credits. It checks FIFO selection and the upper bound
+on the free count before incrementing, including at maximum capacity.
+Coalescing uses a separate one-buffered-signal invariant for Notify.
+Removing redelivery on selected cancellation fails the postcondition.
+
+The client verified 35 items including imports. The argument assumes
+unique ticket ownership, accurate held-credit accounting and serialized
+operations. It does not verify Rust unwind or callback internals.
+[Loom](../crates/ritsu/loom/tests/credit.rs) races two simultaneous
+releases against cancellation and exercises signal merging. Miri covers
+the actual grant, cancellation and auto-reset behavior. Immediate
+acquire and drop measured a median 1.355 ms [before](../perf/mutex.csv)
+and 1.326 ms [after](../perf/credit.csv), versus 1.970 ms for async-lock,
+across seven post-warmup rounds of 100,000 operations.
