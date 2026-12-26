@@ -16,16 +16,24 @@ tls12 = ["rustls/tls12"]
 webpki-roots = ["dep:webpki-roots"]
 # The operating system's trust store and policy.
 platform-verifier = ["dep:rustls-platform-verifier"]
+# An https connector for the ritsu-http client.
+http = ["dep:ritsu-http"]
 
 [dependencies]
 ritsu = { path = "../ritsu" }
+ritsu-http = { path = "../ritsu-http", optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+ritsu-http = { path = "../ritsu-http" }
 
 [[example]]
 name = "https_get"
-required-features = ["webpki-roots"]
+required-features = ["http", "webpki-roots"]
+
+[[test]]
+name = "https"
+required-features = ["http"]

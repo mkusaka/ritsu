@@ -51,6 +51,7 @@ is not supported. A server configuration that enables it is refused.
 | `tls12` | yes | TLS 1.2 besides 1.3 |
 | `webpki-roots` | no | Mozilla's roots, compiled in |
 | `platform-verifier` | no | Trust store and policy of the operating system |
+| `http` | no | `http::HttpsConnector` for the `ritsu-http` client |
 
 AWS-LC is the default because rustls uses it by default and has deprecated its
 *ring* provider for the missing post-quantum support. On an Apple silicon Mac a
@@ -87,12 +88,26 @@ write can be lost.
 - `shutdown` sends `close_notify` but leaves the inner stream open. Use `get_ref`
   to shut down a socket direction.
 
-## Example and tests
+## HTTPS
+
+With the `http` feature, `HttpsConnector::new(TcpConnector::new(), config)` gives
+`ritsu_http::Client` both schemes. It offers `http/1.1` by ALPN, sends and verifies
+the host of the origin, and never pools the schemes together. The `connect_timeout`
+of the client includes the handshake.
+
+A server needs no feature. Call `Acceptor::accept` in the setup function of
+`ritsu_http::serve_with`. The handshake then runs in the task of its connection and
+is bounded by `setup_timeout`. The server does not send `close_notify` when it
+closes a connection yet, so a client reports a response that ends with the
+connection as truncated.
+
+## Examples and tests
 
 ```sh
-cargo run -p ritsu-tls --features webpki-roots --example https_get -- example.com
+cargo run -p ritsu-tls --example https_server
+cargo run -p ritsu-tls --features http,webpki-roots --example https_get -- example.com
 cargo test -p ritsu-tls --all-features
 ```
 
 The tests use loopback sockets and in-memory streams. They check interoperability
-with `openssl s_client` if it is installed.
+with `openssl s_client` and `curl` if they are installed.

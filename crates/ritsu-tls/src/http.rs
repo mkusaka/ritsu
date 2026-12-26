@@ -1,0 +1,98 @@
+//! TLS for the `ritsu-http` client.
+//!
+//! A server needs nothing from here. Run [`Acceptor::accept`] in the setup
+//! function of `ritsu_http::serve_with`, which also bounds its time.
+//!
+//! [`Acceptor::accept`]: crate::Acceptor::accept
+use crate::{Connector, TlsStream};
+use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu_http::{Connect, Origin, Scheme, TcpConnector, Url};
+use rustls::{pki_types::ServerName, ClientConfig};
+use std::{fmt, io, sync::Arc};
+
+/// Opens plain streams for http origins and TLS streams for https origins.
+///
+/// The certificate must be valid for the host of the origin, which is also
+/// sent as SNI unless it is an address. The client pools connections by
+/// origin, so the two schemes never share one.
+#[derive(Clone)]
+pub struct HttpsConnector<C = TcpConnector> {
+    transport: C,
+    tls: Connector,
+}
+
+impl<C> fmt::Debug for HttpsConnector<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpsConnector")
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C> HttpsConnector<C> {
+    /// Secure the streams of `transport`. Its connector is asked for an http
+    /// origin with the host and port of the https one.
+    ///
+    /// This replaces the ALPN offers of the configuration by `http/1.1`, the
+    /// only version the client speaks.
+    pub fn new(transport: C, mut config: ClientConfig) -> Self {
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Self {
+            transport,
+            tls: Connector::new(Arc::new(config)),
+        }
+    }
+}
+
+impl<C: Connect> Connect for HttpsConnector<C>
+where
+    C::Stream: 'static,
+{
+    type Stream = HttpsStream<C::Stream>;
+
+    /// Dropping the future closes the stream. The client bounds the time for
+    /// the connection and the handshake together by its `connect_timeout`.
+    async fn connect(&self, origin: &Origin) -> io::Result<Self::Stream> {
+        if origin.scheme() == Scheme::Http {
+            let stream = self.transport.connect(origin).await?;
+            return Ok(HttpsStream::Plain(stream));
+        }
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidInput, e);
+        let host = origin.host();
+        let address = host.trim_start_matches('[').trim_end_matches(']');
+        let name = ServerName::try_from(address.to_owned())
+            .map_err(|e| invalid(Box::<dyn std::error::Error + Send + Sync>::from(e)))?;
+        let plain = Url::parse(&format!("http://{host}:{}/", origin.port()))
+            .map_err(|e| invalid(e.into()))?;
+        let stream = self.transport.connect(plain.origin()).await?;
+        let stream = self.tls.connect(name, stream).await?;
+        Ok(HttpsStream::Tls(Box::new(stream)))
+    }
+}
+
+/// A stream from [`HttpsConnector`].
+#[derive(Debug)]
+pub enum HttpsStream<S> {
+    /// For an http origin.
+    Plain(S),
+    /// For an https origin.
+    Tls(Box<TlsStream<S>>),
+}
+
+impl<S: AsyncRead + AsyncWrite + 'static> AsyncRead for HttpsStream<S> {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(dst).await,
+            Self::Tls(stream) => stream.read(dst).await,
+        }
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + 'static> AsyncWrite for HttpsStream<S> {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(src).await,
+            Self::Tls(stream) => stream.write(src).await,
+        }
+    }
+}

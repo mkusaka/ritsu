@@ -756,6 +756,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "ritsu",
+ "ritsu-http",
  "rustls",
  "rustls-platform-verifier",
  "webpki-roots",

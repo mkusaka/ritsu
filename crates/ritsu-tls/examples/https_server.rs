@@ -1,0 +1,55 @@
+//! Usage: https_server [address]
+//!
+//! Serves a greeting with a new certificate for localhost and writes the
+//! authority that signed it to ritsu-ca.pem in the temporary directory.
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+use ritsu::{io::Listener, sync::CancellationToken, LocalExecutor, Runtime};
+use ritsu_http::{proto::Status, serve_with, Exchange, Response, ServeConfig};
+use ritsu_tls::{rustls::pki_types::PrivatePkcs8KeyDer, Acceptor};
+use std::{net::SocketAddr, sync::Arc};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let address: SocketAddr = std::env::args()
+        .nth(1)
+        .as_deref()
+        .unwrap_or("127.0.0.1:8443")
+        .parse()?;
+
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "Ritsu example authority");
+    let ca = CertifiedIssuer::self_signed(params, KeyPair::generate()?)?;
+    let key = KeyPair::generate()?;
+    let certificate = CertificateParams::new(["localhost".to_owned()])?.signed_by(&key, &ca)?;
+    let key = PrivatePkcs8KeyDer::from(key.serialize_der());
+    let mut config = ritsu_tls::server_config(vec![certificate.der().clone()], key.into())?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = Acceptor::new(Arc::new(config));
+
+    let runtime = Runtime::new(4, 1024)?;
+    let listener = Listener::bind(address)?;
+    let roots = std::env::temp_dir().join("ritsu-ca.pem");
+    std::fs::write(&roots, ca.pem())?;
+    let port = listener.local_addr()?.port();
+    println!(
+        "curl --cacert {} https://localhost:{port}/",
+        roots.display()
+    );
+
+    // The handshake runs in the task of its connection, within setup_timeout.
+    let setup = move |stream| {
+        let acceptor = acceptor.clone();
+        async move { acceptor.accept(stream).await }
+    };
+    let handler = |mut exchange: Exchange<_>| async move {
+        let greeting = Response::text(Status::OK, "Hello over TLS\n");
+        exchange.respond(greeting).await
+    };
+    let config = ServeConfig::default();
+    let stop = CancellationToken::new();
+    let serving = serve_with(listener, runtime.spawner(), config, stop, setup, handler);
+    LocalExecutor::new().run_until(serving)?;
+    Ok(())
+}

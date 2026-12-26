@@ -14,6 +14,8 @@ pub use rustls;
 #[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
 mod config;
 mod handshake;
+#[cfg(feature = "http")]
+pub mod http;
 mod stream;
 mod wire;
 
