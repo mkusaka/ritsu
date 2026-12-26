@@ -1,0 +1,6 @@
+[package]
+name = "ritsu-ws"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "WebSocket (RFC 6455) for Ritsu byte streams"
