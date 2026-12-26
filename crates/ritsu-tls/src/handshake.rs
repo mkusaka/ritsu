@@ -50,7 +50,9 @@ impl Acceptor {
         Self { config }
     }
 
-    /// Complete a server handshake, including its session tickets.
+    /// Complete a server handshake, including its session tickets. Tickets
+    /// take a few hundred bytes. If the stream buffers less than that, this
+    /// waits until the client reads.
     ///
     /// Errors, alerts, timeouts and cancellation behave as in
     /// [`Connector::connect`]. A configuration that accepts early data is
