@@ -8,7 +8,7 @@ use super::{
     message::{split_absolute, valid_target},
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
 };
-use std::fmt;
+use std::{fmt, net::Ipv6Addr};
 
 /// Bounds on everything a peer can make a parser retain or skip. A line
 /// excludes its CRLF. Totals include every byte on the wire.
@@ -385,7 +385,7 @@ fn status_line(line: &[u8]) -> Result<(Version, Status), ParseError> {
     Ok((version, status))
 }
 
-/// Host as a name or bracketed address with an optional decimal port.
+/// Host as a name or bracketed IPv6 address without a zone, with an optional decimal port.
 pub(crate) fn valid_host(host: &[u8]) -> bool {
     let name = |b: &u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+;=%".contains(b);
     let (host, port) = if let Some(rest) = host.strip_prefix(b"[") {
@@ -393,7 +393,8 @@ pub(crate) fn valid_host(host: &[u8]) -> bool {
             return false;
         };
         let (address, port) = rest.split_at(end);
-        if address.is_empty() || !address.iter().all(|b| name(b) || *b == b':') {
+        let parsed = std::str::from_utf8(address).map(str::parse::<Ipv6Addr>);
+        if !matches!(parsed, Ok(Ok(_))) {
             return false;
         }
         (&[][..], &port[1..])

@@ -735,3 +735,32 @@ fn numeric_wire_output_matches_decimal_and_lowercase_hex_formatting() {
         assert_eq!(out, expected);
     }
 }
+
+#[test]
+fn brackets_contain_only_ipv6_addresses() {
+    let host = |host: &str| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        requests([request.as_bytes()], Limits::default()).error
+    };
+    for valid in ["[::1]", "[::]:80", "[2001:DB8::1]", "[::ffff:127.0.0.1]:"] {
+        assert_eq!(host(valid), None, "{valid}");
+        assert!(ritsu_http::Url::parse(&format!("http://{valid}/")).is_ok());
+    }
+    for invalid in [
+        "[]",
+        "[x]",
+        "[localhost]",
+        "[127.0.0.1]",
+        "[:]",
+        "[1::2::3]",
+        "[v1.a]",
+        "[::1%25lo]",
+        "[::1]80",
+        "[::1]:x",
+        "a[::1]",
+        "[[::1]]",
+    ] {
+        assert_eq!(host(invalid), Some(ParseError::InvalidHost), "{invalid}");
+        assert!(ritsu_http::Url::parse(&format!("http://{invalid}/")).is_err());
+    }
+}
