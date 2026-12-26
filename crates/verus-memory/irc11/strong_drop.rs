@@ -33,6 +33,7 @@ tracked struct Pool<T> {
 
 spec fn dense(p:AtomicPointsTo<usize>,base:nat,last:nat,n:usize)->bool {
     &&& base<=last
+    &&& forall|i:nat| base<=i<last ==> (#[trigger] p.hist().get(i)).unwrap().0>0
     &&& forall|i:nat| #[trigger] p.hist().contains_timestamp(i)==(base<=i<=last)
     &&& p.hist().get(last).is_some() && p.hist().get(last).unwrap().0==n
 }
@@ -54,7 +55,7 @@ spec fn owns<T>(s:&Pool<T>,h:&Share<T>)->bool {
 }
 
 proof fn contiguous(c:Cut,base:nat,last:nat,n:usize,order:Ordering)
-    requires dense(c.before,base,last,n),update_success(c.before,c.after,c.start,c.end,
+    requires n>0,dense(c.before,base,last,n),update_success(c.before,c.after,c.start,c.end,
         c.release,c.acquire,c.previous,c.next,order,c.op),
     ensures c.op.load_timestamp==last,c.previous==n,
         dense(c.after,base,last+1,c.next),
@@ -65,6 +66,10 @@ proof fn contiguous(c:Cut,base:nat,last:nat,n:usize,order:Ordering)
     assert(c.before.hist().contains_timestamp(t));
     assert(!c.before.hist().contains_timestamp(t+1));
     assert(t==last);
+    assert forall|k:nat| base<=k<last+1 implies (#[trigger] c.after.hist().get(k)).unwrap().0>0 by {
+        assert(c.before.hist().contains_timestamp(k));
+        assert(c.before.hist().get(k)==c.after.hist().get(k));
+    }
     assert forall|k:nat| #[trigger] c.after.hist().contains_timestamp(k)==(base<=k<=last+1) by {
         if base<=k<=last+1 {
             if k<=last {assert(c.before.hist().contains_timestamp(k));}
@@ -128,6 +133,8 @@ fn release<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Pool<T>>,
         match out {
             Ok(v)=>s.n==1 && finish.ensures((s.credit.resource().value().value,),v),
             Err(rest)=>linked(p,&rest@) && rest@.credit.id()==s.credit.id()
+                && rest@.count.get_timestamp(final(vs)@).is_some()
+                && rest@.last<=rest@.count.get_timestamp(final(vs)@).unwrap()
                 && rest@.credit.resource()==s.credit.resource() && rest@.free==s.free
                 && rest@.n+1==s.n && rest@.seen==s.seen.insert(old(vs)@),
         },

@@ -73,7 +73,7 @@ fn lifecycle<T,R,F:FnOnce(T)->R>(v:T,trace:Vec<bool>,Tracked(remote):Tracked<Map
             decision
         } else {false};
         if want {
-            let (seen,_,_)=loan.owners.load(OBSERVE,Tracked(&mut view),Tracked(&s.count));
+            let seen=snapshot(loan,Tracked(&s),Tracked(&mut view));
             let result=retain(p,Tracked(&mut s),Tracked(&owner),Tracked(&mut view),seen);
             if let Some(h)=result {
                 let Tracked(new)=h;

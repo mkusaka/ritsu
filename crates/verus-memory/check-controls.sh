@@ -712,3 +712,41 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: every issued peer contributes its release view.'
 fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/forall|i:nat| base<=i<last ==>.*p.hist().get(i)/d' "$tmp/irc11/strong_drop.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_create.rs" --verify-root --verify-function snapshot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(seen>0)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: live Relaxed observations need positive historical counts.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_anchor.rs
+    sed -i 's/None => false/None => true/' "$tmp/src/anchor_steps.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_anchor.rs" --verify-root --verify-function try_shared_release >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.n+1==old(s).n)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a strong credit cannot be consumed without the anchor CAS.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    "$IRC11_VERUS" crates/verus-memory/irc11/strong_detach.rs
+    sed -i 's/s.last<=s.count.get_timestamp(old(vs)@).unwrap(),/true,/' "$tmp/irc11/strong_detach.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_detach.rs" --verify-root --verify-function locked_count >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(ld.timestamp==s.last)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: detachment must follow the local release observation.'
+fi

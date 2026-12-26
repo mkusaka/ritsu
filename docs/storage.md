@@ -1061,3 +1061,38 @@ finite, serialized access to the atomic permission and uses an explicit
 finite service schedule for the last owner. It assumes the callback
 returns. Rust unwinding and real thread scheduling remain outside this
 theorem.
+
+### B66. Positive live-count observations
+
+The raw pool now preserves positivity at every timestamp preceding its
+latest write. Even a stale Relaxed load through a live share observes
+a positive value. The shared production retain check can therefore
+reject a loaded value only at saturation. CAS failure still requires
+the separate retry argument. The zero transition ends the pool. A
+control that retains positivity only at the latest timestamp fails to
+verify the actual load.
+
+### B67. Physical credits on the weak-handle fast path
+
+The [anchor client](../crates/verus-memory/irc11/strong_anchor.rs)
+uses the same checked release branch as StrongWithWeak. Its Relaxed load
+and AcqRel CAS operate on the allocated header. A successful CAS rejoins
+exactly one fractional share, preserves the caller's view in the release
+history and leaves at least two credits. On refusal or a lost CAS the
+slow path receives the original share and the pool is unchanged. The
+proof ignores the wrapper's failure value. Reporting a successful debit
+without performing the CAS fails the control.
+
+### B68. Physical detachment after the local release
+
+The [slow path](../crates/verus-memory/irc11/strong_detach.rs) tracks
+the timestamp written by the active owner's release. With no intervening
+write, the following Acquire count load must see that timestamp. The
+production detach branch either keeps the anchor and its physical
+share or clears the pointer before releasing the last share. Only the
+latter case reaches the supplied callback and deallocation. Erasing the
+local timestamp bound breaks the load proof.
+
+This client assumes exclusive access to the option and serializes the
+count operations. The mutex implementation and possible fast-path
+updates between the decrement and load need separate reasoning.

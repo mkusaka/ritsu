@@ -47,10 +47,24 @@ fn create<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Pool<T>>,Tracked<Share<T
     (p,Tracked(pool),Tracked(owner),view)
 }
 
+// A Relaxed load can be stale, but every timestamp accessible to
+// this allocation while the root share is live still has owners.
+fn snapshot<T>(header:&Allocation<T>,Tracked(s):Tracked<&Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    ->(seen:usize)
+    requires s.count.loc()==header.owners.loc(), s.n>0,dense(s.count,s.base,s.last,s.n),
+    ensures seen>0,final(vs)@.contains(old(vs)@),
+{
+    let (seen,_,Ghost(ld))=header.owners.load(OBSERVE,Tracked(vs),Tracked(&s.count));
+    assert(s.count.hist().contains_timestamp(ld.timestamp));
+    assert(s.base<=ld.timestamp<=s.last);
+    assert(seen>0);
+    seen
+}
+
 fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     Tracked(h):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,seen:usize)
     ->(out:Option<Tracked<Share<T>>>)
-    requires linked(p,old(s)),owns(old(s),h),
+    requires linked(p,old(s)),owns(old(s),h),seen>0,
     ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
         final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
         final(vs)@.contains(old(vs)@),
@@ -68,7 +82,7 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     let operation=retain_attempt!(seen,next,header.owners.compare_exchange(
         seen,next,RETAIN,OBSERVE,view,fence,permission));
     let (result,Tracked(acq),Ghost(op))=match operation {
-        None=>return None,
+        None=>{assert(seen==usize::MAX); return None;},
         Some(result)=>result,
     };
     if result.is_err() {return None;}
