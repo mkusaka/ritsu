@@ -63,15 +63,15 @@ def project(code, poll=False):
         assert(wait < index);
         assert(trace@[wait as int].kind == Kind::Blocked);
         assert(owed == Some(wait));
-        physical::settle(attempt.after_poll,attempt.peer,wait,index);
+        physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);
         proof { owed = None; }""")
     if code.count("coop::checkpoint().await;") != 3 or not code.endswith("} }"):
         raise ValueError("review suspension boundaries")
     code = code.replace("coop::checkpoint().await;", "")
     if poll:
         # An unresolved registration has no delivery witness yet.
-        code = once(code, "physical::settle(attempt.after_poll,attempt.peer,wait,index);",
-                    "if !attempt.pending {physical::settle(attempt.after_poll,attempt.peer,wait,index);}")
+        code = once(code, "physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);",
+                    "if !attempt.pending {physical::settle(attempt.after_poll,attempt.peer,wait,index,attempt.edits);}")
     return code[:-1] + "End::Prefix(listener) }"
 
 
@@ -81,10 +81,10 @@ verus! {
 #[derive(Copy,Clone)]
 enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
-struct Attempt { kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
+struct Attempt<'a> { edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
-fn run(trace:&Vec<Attempt>) -> (out:End)
+fn run(trace:&Vec<Attempt<'_>>) -> (out:End)
     ensures match out {
         End::Done(i)=>i<trace@.len() && trace@[i as int].kind==Kind::Done,
         End::Failed(i)=>i<trace@.len() && trace@[i as int].failure.is_some()

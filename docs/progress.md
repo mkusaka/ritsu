@@ -2000,3 +2000,20 @@ cross-platform checks are separate gates.
 - The extended cooperative prototype passed all 61 enabled stress cases
   at eight seconds per model. Its integration and further combinator
   changes await the parallel branch landing described in the plan.
+
+### Admission receipts and event history composition
+
+- Both shared retry loop projections now take a finite queue history
+  for each completed wait. The event client checks 31 results, each
+  projection 48. Losing a detached batch or omitting a key breaks the
+  invariant. The visitor assumes ordered map iteration. Different waits
+  are not yet linked by a single system-wide trace.
+- Projected AtomicWaker retirement and final take through the receipt
+  ledger (68 temporal checks) with 14 source mutation controls. The
+  public observer adapter issue is still tracked in follow-ups.
+- Checked a synchronized cursor and a selected physical receipt across
+  first dispatch (677 iRC11 results), pinned replacements and rollback
+  after close. Progress assumes active service.
+- Passed 901 stable, 786 Ohm, 50 memory Loom and 171 runtime Loom tests
+  with Clippy and rustdoc. The two local filters and twelve upstream
+  ignores remain separate from the pass counts.

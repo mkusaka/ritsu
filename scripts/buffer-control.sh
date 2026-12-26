@@ -190,3 +190,11 @@ if "$verus" "$model" --cfg lost_batch_control --verify-root --verify-function hi
     exit 1
 fi
 echo 'Rejected losing the current listener when detaching a notification batch.'
+
+if "$verus" "$model" --cfg skip_visit_control --verify-root --verify-function visit_history >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'invariant not satisfied' "$tmp/log" ||
+   ! grep -Fq 'hit==if start.contains_key(key)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected skipping the selected ticket in an arbitrary detached batch.'

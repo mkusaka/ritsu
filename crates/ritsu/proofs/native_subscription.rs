@@ -4,7 +4,7 @@
 include!("inline_event.rs");
 
 verus! {
-pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize)
+pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize,edits:&Vec<Edit>)
     requires subscribed<rechecked,
 {
     let mut head=None;
@@ -13,24 +13,8 @@ pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize)
     if peer {
         let _=subscribe_event(&mut head,&mut tail,&mut next,None);
     }
-    let mut ticket=subscribe_event(&mut head,&mut tail,&mut next,None);
-    let original=ticket;
-    if after_poll {
-        let prior=refresh_event(&mut head,&mut tail,&mut ticket,Some(subscribed));
-        assert(prior==Ok::<Option<usize>,Option<usize>>(None));
-    }
-    let skip=empty_event(&head,&tail); assert(!skip);
-    let (batch,rest)=detach_event(&mut head,&mut tail);
-    assert(members(batch,rest@).contains_key(original));
-    if after_poll {
-        // This batch owns the callback. Actually invoking it needs service.
-        assert(members(batch,rest@)[original]==Some(subscribed));
-    }
-    // Reuse before the first poll or repoll cannot swallow the notification.
-    let fresh_id=subscribe_event(&mut head,&mut tail,&mut next,None);
-    let out=refresh_event(&mut head,&mut tail,&mut ticket,Some(rechecked));
-    assert(out==Err::<Option<usize>,Option<usize>>(Some(rechecked)));
-    assert(members(head,tail@).contains_key(fresh_id));
+    let _=history(head,tail,next,edits,after_poll,subscribed,rechecked);
+
 }
 }
 
@@ -38,7 +22,7 @@ pub fn settle(after_poll:bool,peer:bool,subscribed:usize,rechecked:usize)
 // A callback is labeled by the unique step at which it was registered.
 verus! {
 #[derive(Copy,Clone)]
-enum Edit {
+pub enum Edit {
     Enroll,
     Poll(u128),
     Cancel(u128),
@@ -47,17 +31,23 @@ enum Edit {
 }
 
 fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u128,
-    edits:Vec<Edit>)->(out:(Option<Option<usize>>,Option<usize>))
+    edits:&Vec<Edit>,after_poll:bool,subscribed:usize,rechecked:usize)->(out:(Option<Option<usize>>,Option<usize>))
     requires btree_map_wf(&tail), fifo(head,tail@), fresh(members(head,tail@),next),
-        next+edits.len()+1<=u128::MAX,
+        next+edits.len()+2<=u128::MAX,subscribed<rechecked,
     ensures out.0.is_some() ==> out.0.unwrap()==out.1,
 {
     let key=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut latest=None;
+    if after_poll {
+        let mut ticket=key;
+        let prior=refresh_event(&mut head,&mut tail,&mut ticket,Some(subscribed));
+        assert(prior==Ok::<Option<usize>,Option<usize>>(None));
+        latest=Some(subscribed);
+    }
     let mut captured=None;
     let mut i=0;
     while i<edits.len()
-        invariant i<=edits.len(), next+edits.len()-i<=u128::MAX, key<next,
+        invariant i<=edits.len(), next+edits.len()-i<u128::MAX, key<next,
             fifo(head,tail@),btree_map_wf(&tail),fresh(members(head,tail@),next),
             if captured.is_none() {
                 members(head,tail@).contains_key(key) && members(head,tail@)[key]==latest
@@ -96,18 +86,67 @@ fn history(mut head:Head<Option<usize>>,mut tail:Tail<Option<usize>>,mut next:u1
             Edit::NotifyAll=>{
                 let (batch,rest)=detach_event(&mut head,&mut tail);
                 if captured.is_none() {
-                    let mut h=batch;
-                    let mut t=rest;
-                    captured=cancel_event(&mut h,&mut t,key);
+                    captured=visit_history(batch,rest,key);
                     if cfg!(lost_batch_control) {captured=None;}
                 }
             }
         }
         i+=1;
     }
+    // Supply the terminal edge if the arbitrary prefix left the listener
+    // active. Retain the original stale-repoll check after key reuse.
+    if captured.is_none() {
+        let skip=empty_event(&head,&tail);
+        assert(!skip);
+        let (batch,rest)=detach_event(&mut head,&mut tail);
+        captured=visit_history(batch,rest,key);
+        assert(captured==Some(latest));
+    }
+    let fresh_id=subscribe_event(&mut head,&mut tail,&mut next,None);
     let mut ticket=key;
-    let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(i));
-    assert(result.is_err()==captured.is_some());
+    let result=refresh_event(&mut head,&mut tail,&mut ticket,Some(rechecked));
+    assert(result==Err::<Option<usize>,Option<usize>>(Some(rechecked)));
+    assert(members(head,tail@).contains_key(fresh_id));
     (captured,latest)
+}
+}
+
+// Model the detached head followed by BTreeMap::into_values() as
+// successive minimum-key visits. Labels identify registrations, not
+// distinct Waker objects. A callback may reenter the live queue, which
+// is disjoint from the owned batch.
+verus! {
+fn visit_history(first:Head<Option<usize>>,rest:Tail<Option<usize>>,key:u128)
+    ->(found:Option<Option<usize>>)
+    requires btree_map_wf(&rest), fifo(first,rest@),
+    ensures found==if members(first,rest@).contains_key(key) {
+        Some(members(first,rest@)[key])
+    } else {None},
+{
+    let mut head=first;
+    let mut tail=rest;
+    let ghost start=members(first,rest@);
+    let mut hit=None;
+    loop
+        invariant start==members(first,rest@), btree_map_wf(&tail), fifo(head,tail@),
+            if members(head,tail@).contains_key(key) {
+                hit.is_none() && start.contains_key(key) && start[key]==members(head,tail@)[key]
+            } else {
+                hit==if start.contains_key(key) {Some(start[key])} else {None}
+            },
+        decreases members(head,tail@).dom().len(),
+    {
+        let ghost prior=members(head,tail@);
+        match select_event(&mut head,&mut tail) {
+            None=>{assert(!prior.contains_key(key));return hit;},
+            Some((id,value))=>{
+                assert(members(head,tail@).dom() =~= prior.dom().remove(id));
+                if id==key {
+                    assert(hit.is_none());
+                    if !cfg!(skip_visit_control) {hit=Some(value);}
+                }
+            }
+        }
+    }
 }
 }

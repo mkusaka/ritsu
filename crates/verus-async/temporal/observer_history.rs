@@ -64,6 +64,7 @@ impl<W> History<W> {
             if let Some(d)=out {
                 let k=d.receipt@.key();
                 &&& final(self).owns(&d) && d.wake==wake
+                &&& final(self).pending@@==old(self).pending@@.insert(k,d.receipt@.value())
                 &&& k+1==old(self).values@.len()
                 &&& d.owner@.value()==old(self).values@.last()
                 &&& detach(wake)(old(self).phase(k),final(self).phase(k))
@@ -114,6 +115,7 @@ impl<W> History<W> {
         ensures final(self).valid(),final(self).pending@.id()==old(self).pending@.id(),
             final(self).slot==old(self).slot,final(self).owner==old(self).owner,
             final(self).values==old(self).values,
+            final(self).pending@@==old(self).pending@@.remove(token.key()),
             finish()(old(self).phase(token.key()),final(self).phase(token.key())),
             forall|k:nat| k!=token.key() ==> #[trigger] final(self).phase(k)==old(self).phase(k),
     {
@@ -178,6 +180,7 @@ fn finish_detached<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
         forall|r:Option<F>| #[trigger] guarded.ensures((d.receipt@.value(),),r) ==> r.is_none(),
     ensures final(s).valid(),final(s).slot==old(s).slot,final(s).owner==old(s).owner,
         finish()(old(s).phase(d.receipt@.key()),final(s).phase(d.receipt@.key())),
+        final(s).pending@@==old(s).pending@@.remove(d.receipt@.key()),
         recording()(old(s).label(Input::Idle),final(s).label(Input::Acknowledge(d.receipt@.key()))),
         if unwinding {out.is_none() && guarded.ensures((d.receipt@.value(),),out)}
         else {ordinary.ensures((d.receipt@.value(),),out)},
@@ -234,10 +237,11 @@ impl<W> History<W> {
                 if wake {Input::Wake} else if replacement.is_some() {Input::Register} else {Input::Take})),
             out.is_some()==old(self).slot.is_some(),
             if let Some(d)=out {
+                &&& final(self).pending@@==old(self).pending@@.insert(d.receipt@.key(),d.receipt@.value())
                 &&& final(self).owns(&d)
                 &&& d.receipt@.key()+1==old(self).values@.len()
                 &&& d.receipt@.value()==(old(self).values@.last(),wake)
-            } else {true},
+            } else {final(self).pending@@==old(self).pending@@},
             replacement.is_some() ==> final(self).phase(old(self).values@.len())==Observer::Stored
                 && final(self).values@.last()==replacement.unwrap(),
     {
@@ -255,6 +259,7 @@ impl<W> History<W> {
             final(self).slot==old(self).slot,final(self).owner==old(self).owner,
             final(self).pending@.id()==old(self).pending@.id(),
             finish()(old(self).phase(r.key()),final(self).phase(r.key())),
+            final(self).pending@@==old(self).pending@@.remove(r.key()),
             final(self).phase(r.key())==Observer::Finished(r.value().1),
             r.key()<final(self).values@.len(),final(self).values@[r.key() as int]==r.value().0,
     {
@@ -346,7 +351,7 @@ verus! {
 fn take_cut<W>(h:&mut History<W>)->(out:(Option<W>,Ghost<History<W>>))
     requires old(h).valid(),
     ensures recording()(old(h).label(Input::Idle),out.1@.label(Input::Take)),
-        final(h).valid(),final(h).slot.is_none(),out.0.is_some()==old(h).slot.is_some(),
+        final(h).valid(),final(h).slot.is_none(),final(h).pending@@==old(h).pending@@,out.0.is_some()==old(h).slot.is_some(),
         if let Some(w)=out.0 {
             let k=(old(h).values@.len()-1) as nat;
             &&& w==old(h).values@.last()
@@ -359,10 +364,85 @@ fn take_cut<W>(h:&mut History<W>)->(out:(Option<W>,Ghost<History<W>>))
     match prior {
         Some(d)=>{
             let (w,_,receipt)=h.begin(d);
+            let ghost id=receipt@.key();
+            assert(!old(h).modes@.contains_key(id));
+            assert(!old(h).pending@@.contains_key(id));
             h.acknowledge(receipt);
+            assert(h.pending@@ =~= old(h).pending@@);
             (Some(w),Ghost(detached))
         },
         None=>(None,Ghost(detached)),
     }
+}
+}
+
+verus! {
+// Exclusive destruction cannot race a borrowed slot operation. If an
+// observer is still stored, retirement uses a non-waking receipt and
+// the same guarded/ordinary destructor selector as a replacement.
+fn final_retirement<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
+    h:&mut History<W>,unwinding:bool,guarded:A,ordinary:B)
+    ->(out:Option<F>)
+    requires old(h).valid(),old(h).pending@@.is_empty(),
+        forall|w:W| #[trigger] guarded.requires(((w,false),)),
+        forall|w:W| #[trigger] ordinary.requires(((w,false),)),
+        forall|w:W,r:Option<F>| #[trigger] guarded.ensures(((w,false),),r) ==> r.is_none(),
+    ensures final(h).valid(),final(h).slot.is_none(),final(h).owner@.is_none(),
+        final(h).pending@@.is_empty(),final(h).values@.len()==old(h).values@.len(),
+        forall|i:nat| i<old(h).values@.len() ==>
+            #[trigger] final(h).phase(i)==if old(h).phase(i)==Observer::Stored {
+                Observer::Finished(false)
+            } else {old(h).phase(i)},
+        if old(h).slot.is_some() {
+            let value=(old(h).values@.last(),false);
+            if unwinding {out.is_none() && guarded.ensures((value,),out)}
+            else {ordinary.ensures((value,),out)}
+        } else {out.is_none()},
+{
+    let detached=h.update(None,false);
+    let ghost middle=*h;
+    match detached {
+        Some(d)=>{
+            let ghost k=d.receipt@.key();
+            let result=finish_detached(h,d,unwinding,guarded,ordinary);
+            assert(h.pending@@ =~= Map::<nat,(W,bool)>::empty());
+            assert forall|i:nat| i<old(h).values@.len() implies
+                #[trigger] h.phase(i)==if old(h).phase(i)==Observer::Stored {
+                    Observer::Finished(false)
+                } else {old(h).phase(i)} by {
+                assert(middle.phase(i)==after(old(h).phase(i),Input::Take,i));
+                if i!=k {assert(old(h).modes@.contains_key(i));}
+            }
+            result
+        }
+        None=>{
+            assert forall|i:nat| i<old(h).values@.len() implies
+                #[trigger] h.phase(i)==old(h).phase(i) by {
+                assert(old(h).modes@.contains_key(i));
+            }
+            None
+        }
+    }
+}
+
+// A caller can run its own fallible callback after take. Failure belongs
+// to that call. Earlier detached generation receipts remain outstanding.
+fn adopted<W,F,A:Fn(W)->Option<F>,D:Fn(F)>(
+    h:&mut History<W>,run:A,dispose:D)->(out:Ghost<Option<F>>)
+    requires old(h).valid(),
+        forall|w:W| #[trigger] run.requires((w,)),
+        forall|failure:F| #[trigger] dispose.requires((failure,)),
+    ensures final(h).valid(),final(h).slot.is_none(),final(h).pending@@==old(h).pending@@,
+        if old(h).slot.is_some() {run.ensures((old(h).values@.last(),),out@)}
+            else {out@.is_none()},
+        if let Some(f)=out@ {dispose.ensures((f,),())} else {true},
+{
+    let (owned,_)=take_cut(h);
+    if let Some(value)=owned {
+        let failure=run(value);
+        let ghost captured=failure;
+        if let Some(f)=failure {dispose(f);}
+        Ghost(captured)
+    } else {Ghost(None)}
 }
 }

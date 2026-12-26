@@ -35,8 +35,14 @@ default queue's subscribe, refresh, empty check and detach bodies. It
 covers a direct head and one peer forcing tail storage. Given one
 notification, a poll before detach publishes its callback into the
 batch. A poll after detach observes completion even if a new listener
-has occupied the head. These cuts are per-wait witnesses. They do not
-link arbitrary concurrent queue histories to each individual syscall.
+has occupied the head. Each completed wait takes a finite
+event history from its retry attempt. Interference may include earlier
+selection, callback replacement, cancellation and new peers. When the
+ticket survives, a final notification is supplied. Reuse and the stale
+repoll are checked after either kind of removal. Cancellation is a safety
+case and cannot itself establish an external wake. Each wait still has
+an independent witness. A single history spanning all syscalls and
+linking callbacks to scheduler dispatch is outside this check.
 The optional inline-readiness implementation, actual callback delivery,
 checkpoint scheduling, cancellation during suspension and mutex
 acquisition remain outside this projection.
@@ -49,10 +55,12 @@ one listener it checks every finite serialization of enroll, poll,
 cancel, notify-one and notify-all. The selected ticket either remains
 active with the latest callback or its first removal captures exactly
 that callback. A stale poll after removal cannot affect a new occupant.
-The notification batch is inspected with a destructive lookup in the
-proof. Actual notifier traversal and callback invocation are separate
-obligations. The mutation losing the selected entry at detach violates
-the loop invariant.
+The notification batch is drained in minimum-key order. An
+inductive visitor proves that the target occurs exactly once if present,
+including an entry with no waker. Its order models the inline head then
+the ordered map iterator. Actual iterator implementation and callback
+invocation remain separate obligations. Mutations losing a batch or
+skipping a selected ticket violate the loop invariants.
 
 The event mutex is assumed to serialize these operations. This argument
 uses the default event queue. It does not model the optional inline
