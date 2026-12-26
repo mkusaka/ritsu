@@ -1,0 +1,108 @@
+// Atomicity follows from the reactor table mutex. The lock and system
+// calls are trusted. Token allocation never reuses a retired identity.
+include!("readiness.rs");
+use vstd::std_specs::hash::{hash_map_wf,hash_set_wf};
+use std::collections::{HashMap,HashSet};
+macro_rules! checked_registry {
+    (fn publish<W>($a:ident:$ty:ty,$k:ident:u64,$v:ident:W) $insert:block
+     fn detach<W>($b:ident:$ty2:ty,$j:ident:u64) $remove:block
+     fn lookup<W>($c:ident:$ty3:ty,$h:ident:u64)->Option<&W> $get:block
+     #[cfg(target_os="macos")] fn reserve_fd($d:ident:$ty4:ty,$f:ident:i32)->bool $take:block
+     #[cfg(target_os="macos")] fn release_fd($e:ident:$ty5:ty,$g:ident:i32) $give:block) => {
+        verus! {
+            broadcast use vstd::std_specs::hash::group_hash_axioms;
+            fn publish<W>($a:$ty,$k:u64,$v:W)
+                requires !old($a)@.contains_key($k), hash_map_wf(old($a)),
+                ensures hash_map_wf(final($a)), final($a)@==old($a)@.insert($k,$v),
+            $insert
+            fn detach<W>($b:$ty2,$j:u64)
+                requires hash_map_wf(old($b)),
+                ensures hash_map_wf(final($b)), final($b)@==old($b)@.remove($j),
+            $remove
+            fn lookup<W>($c:$ty3,$h:u64)->(out:Option<&W>)
+                requires hash_map_wf($c),
+                ensures match out {
+                    Some(p)=>$c@.contains_key($h) && *p==$c@[$h],
+                    None=>!$c@.contains_key($h),
+                },
+            $get
+            fn reserve_fd($d:$ty4,$f:i32)->(ok:bool)
+                requires hash_set_wf(old($d)),
+                ensures hash_set_wf(final($d)), ok==!old($d)@.contains($f),final($d)@==old($d)@.insert($f),
+            $take
+            fn release_fd($e:$ty5,$g:i32)
+                requires hash_set_wf(old($e)),
+                ensures hash_set_wf(final($e)), final($e)@==old($e)@.remove($g),
+            $give
+        }
+    }
+}
+registry_steps!(checked_registry);
+
+verus! {
+// Project each live weak pointer onto the descriptor identity bound at
+// registration. There can be reserved descriptors with no visible route
+// while filters are installed, removed or the reactor has failed.
+spec fn coherent(routes:Map<u64,i32>,fds:Set<i32>,high:u64)->bool {
+    &&& forall|k:u64| #[trigger] routes.contains_key(k) ==> 0<k<=high && fds.contains(routes[k])
+    &&& forall|i:u64,j:u64| routes.contains_key(i) && routes.contains_key(j)
+        && #[trigger] routes[i]==#[trigger] routes[j] ==> i==j
+}
+
+fn install(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,raw:i32,success:bool)
+    ->(out:Option<u64>)
+    requires hash_map_wf(old(live)),hash_set_wf(old(fds)),coherent(old(live)@,old(fds)@,*old(high)),
+    ensures hash_map_wf(final(live)),hash_set_wf(final(fds)),
+        coherent(final(live)@,final(fds)@,*final(high)),
+        *final(high)>=*old(high),
+        out.is_some() <==> (*old(high)<u64::MAX && !old(fds)@.contains(raw) && success),
+        match out {
+            Some(key)=> key>*old(high) && key==*final(high)
+                && final(live)@==old(live)@.insert(key,raw)
+                && final(fds)@==old(fds)@.insert(raw),
+            None=>final(live)@==old(live)@ && final(fds)@==old(fds)@,
+        },
+{
+    let Some(key)=next_token(*high) else {return None;};
+    if !reserve_fd(fds,raw) {
+        assert(fds@ =~= old(fds)@);
+        return None;
+    }
+    *high=key;
+    if !success {
+        if !cfg!(leave_reserved_control) {release_fd(fds,raw);}
+        assert(fds@ =~= old(fds)@);
+        return None;
+    }
+    assert(!live@.contains_key(key));
+    publish(live,key,raw);
+    assert forall|i:u64,j:u64| live@.contains_key(i) && live@.contains_key(j)
+        && #[trigger] live@[i]==#[trigger] live@[j] implies i==j by {
+        if i!=key {assert(old(fds)@.contains(old(live)@[i]));}
+        if j!=key {assert(old(fds)@.contains(old(live)@[j]));}
+    }
+    Some(key)
+}
+
+fn replace(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,key:u64,raw:i32)
+    requires hash_map_wf(old(live)),hash_set_wf(old(fds)),coherent(old(live)@,old(fds)@,*old(high)),
+        old(live)@.contains_key(key),old(live)@[key]==raw,*old(high)<u64::MAX,
+    ensures coherent(final(live)@,final(fds)@,*final(high)),final(fds)@==old(fds)@,
+        !final(live)@.contains_key(key),final(live)@.contains_key(*final(high)),
+        final(live)@[*final(high)]==raw,
+{
+    detach(live,key);
+    let absent=lookup(live,key); assert(absent.is_none());
+    // The descriptor is still reserved at the deletion boundary.
+    assert(fds@.contains(raw));
+    release_fd(fds,raw);
+    assert forall|k:u64| #[trigger] live@.contains_key(k) implies 0<k<=*high && fds@.contains(live@[k]) by {
+        assert(old(live)@[k]!=old(live)@[key]);
+    }
+    assert(coherent(live@,fds@,*high));
+    let next=install(live,fds,high,raw,true).unwrap();
+    assert(fds@ =~= old(fds)@);
+    let stale=lookup(live,if cfg!(retarget_control) {next} else {key});
+    assert(stale.is_none());
+}
+}

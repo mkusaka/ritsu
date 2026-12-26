@@ -699,3 +699,13 @@ migration is isolated. Shared Tokio changes placement and scheduler
 policy together. Its additional advantage cannot be attributed entirely
 to migration. Keep the current default until the worker-driven experiment
 also measures fairness, CPU time and idle cost.
+
+The [registry proof](../crates/ritsu/proofs/registry.rs) checks the
+actual HashMap insert, remove and lookup bodies and the HashSet operations
+used on macOS. A descriptor projection couples fresh tokens to distinct
+reservations. A failed installation restores the set and burns its token.
+After detach and reuse, a stale lookup returns None. Loom also races the
+real lookup against replacement. The macOS fault test injects failure
+after real filter installation and requires a deletion attempt on both
+the syscall-error and per-filter-error paths. Native CI supplies the
+platform check. The proof does not cover failures of the deletion syscall.

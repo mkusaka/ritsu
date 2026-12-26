@@ -106,3 +106,18 @@ if "$verus" "$tmp/$model" --verify-root --verify-function retire >"$tmp/log" 2>&
     exit 1
 fi
 echo 'Rejected retiring a descriptor and its pool loan without a witness.'
+
+model=crates/ritsu/proofs/registry.rs
+for mutation in retarget_control leave_reserved_control; do
+    case "$mutation" in
+        retarget_control) routine=replace; expected='assert(stale.is_none())' ;;
+        leave_reserved_control) routine=install; expected='assert(fds@ =~= old(fds)@)' ;;
+    esac
+    if "$verus" "$model" --cfg "$mutation" --verify-root --verify-function "$routine" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'assertion failed' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log"
+        exit 1
+    fi
+    echo "Rejected registration mutation $mutation"
+done

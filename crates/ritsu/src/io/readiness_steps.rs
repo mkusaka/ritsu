@@ -32,3 +32,28 @@ macro_rules! shutdown_steps {
         }
     };
 }
+
+// Shared locked table operations. Kernel calls stay in each backend.
+macro_rules! registry_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn publish<W>(live:&mut std::collections::HashMap<u64,W>,key:u64,interest:W) {
+                live.insert(key,interest);
+            }
+            fn detach<W>(live:&mut std::collections::HashMap<u64,W>,key:u64) {
+                live.remove(&key);
+            }
+            fn lookup<W>(live:&std::collections::HashMap<u64,W>,key:u64)->Option<&W> {
+                live.get(&key)
+            }
+            #[cfg(target_os="macos")]
+            fn reserve_fd(set:&mut std::collections::HashSet<i32>,fd:i32)->bool {
+                set.insert(fd)
+            }
+            #[cfg(target_os="macos")]
+            fn release_fd(set:&mut std::collections::HashSet<i32>,fd:i32) {
+                set.remove(&fd);
+            }
+        }
+    };
+}

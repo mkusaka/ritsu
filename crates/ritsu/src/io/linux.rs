@@ -31,6 +31,7 @@ use std::{
 include!("readiness_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 readiness_steps!(rust_items);
+registry_steps!(rust_items);
 shutdown_steps!(rust_items);
 
 #[derive(Default)]
@@ -147,13 +148,8 @@ impl Reactor {
                 if is_stop(id) {
                     return;
                 }
-                let Some(interest) = self
-                    .table
-                    .lock()
-                    .unwrap()
-                    .live
-                    .get(&id)
-                    .and_then(Weak::upgrade)
+                let Some(interest) =
+                    lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
                 else {
                     continue;
                 };
@@ -183,7 +179,7 @@ pub struct Async<T: AsFd> {
 }
 impl<T: AsFd> Drop for Async<T> {
     fn drop(&mut self) {
-        self.reactor.table.lock().unwrap().live.remove(&self.token);
+        detach(&mut self.reactor.table.lock().unwrap().live, self.token);
         let _ = epoll::delete(&self.reactor.epoll, &self.fd);
     }
 }
@@ -213,7 +209,7 @@ impl<T: AsFd> Async<T> {
                 epoll::EventData::new_u64(token),
                 Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
             )?;
-            table.live.insert(token, Arc::downgrade(&interest));
+            publish(&mut table.live, token, Arc::downgrade(&interest));
             token
         };
         Ok(Self {

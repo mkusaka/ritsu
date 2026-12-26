@@ -35,6 +35,7 @@ use std::{
 include!("readiness_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 readiness_steps!(rust_items);
+registry_steps!(rust_items);
 shutdown_steps!(rust_items);
 
 #[derive(Default)]
@@ -207,13 +208,8 @@ impl Reactor {
                 if is_stop(id) {
                     return;
                 }
-                let Some(interest) = self
-                    .table
-                    .lock()
-                    .unwrap()
-                    .live
-                    .get(&id)
-                    .and_then(Weak::upgrade)
+                let Some(interest) =
+                    lookup(&self.table.lock().unwrap().live, id).and_then(Weak::upgrade)
                 else {
                     continue;
                 };
@@ -247,9 +243,9 @@ impl<T: AsFd> Drop for Async<T> {
     fn drop(&mut self) {
         // Keep the number reserved until its filters are gone.
         let mut table = self.reactor.table.lock().unwrap();
-        table.live.remove(&self.token);
+        detach(&mut table.live, self.token);
         let _ = change(&self.reactor.queue, self.raw, Flags::DELETE, self.token);
-        table.descriptors.remove(&self.raw);
+        release_fd(&mut table.descriptors, self.raw);
     }
 }
 impl<T: AsFd> Async<T> {
@@ -260,6 +256,14 @@ impl<T: AsFd> Async<T> {
         Self::register(fd, Reactor::get()?)
     }
     fn register(fd: T, reactor: Arc<Reactor>) -> io::Result<Self> {
+        Self::register_with(fd, reactor, change)
+    }
+
+    fn register_with(
+        fd: T,
+        reactor: Arc<Reactor>,
+        update: impl Fn(&OwnedFd, RawFd, Flags, u64) -> rustix::io::Result<[i64; 2]>,
+    ) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
         let raw = fd.as_fd().as_raw_fd();
         let token = {
@@ -269,20 +273,27 @@ impl<T: AsFd> Async<T> {
             }
             let token = next_token(table.high)
                 .ok_or_else(|| io::Error::other("kqueue token exhaustion"))?;
-            if table.descriptors.contains(&raw) {
+            if !reserve_fd(&mut table.descriptors, raw) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             table.high = token;
-            let outcome = change(&reactor.queue, raw, Flags::ADD | Flags::CLEAR, token)?;
-            // Some versions report EPIPE for a pipe without a peer. The operation
-            // itself then fails without waiting, so no event is needed.
-            let broken = i64::from(Errno::PIPE.raw_os_error());
-            if let Some(code) = outcome.into_iter().find(|&e| e != 0 && e != broken) {
-                let _ = change(&reactor.queue, raw, Flags::DELETE, token);
-                return Err(io::Error::from_raw_os_error(code as i32));
+            let result = update(&reactor.queue, raw, Flags::ADD | Flags::CLEAR, token)
+                .map_err(io::Error::from)
+                .and_then(|codes| {
+                    // A pipe without a peer can report EPIPE immediately.
+                    let broken = i64::from(Errno::PIPE.raw_os_error());
+                    match codes.into_iter().find(|&e| e != 0 && e != broken) {
+                        Some(code) => Err(io::Error::from_raw_os_error(code as i32)),
+                        None => Ok(()),
+                    }
+                });
+            if let Err(error) = result {
+                // Even a failed syscall can have applied one of the changes.
+                let _ = update(&reactor.queue, raw, Flags::DELETE, token);
+                release_fd(&mut table.descriptors, raw);
+                return Err(error);
             }
-            table.descriptors.insert(raw);
-            table.live.insert(token, Arc::downgrade(&interest));
+            publish(&mut table.live, token, Arc::downgrade(&interest));
             token
         };
         Ok(Self {
@@ -437,6 +448,38 @@ mod tests {
         reactor.stop().unwrap();
         worker.join().unwrap();
         assert_eq!(Arc::strong_count(&reactor), 1);
+    }
+
+    #[test]
+    fn failed_change_rolls_back_before_a_borrowed_descriptor_is_reused() {
+        let reactor = Reactor::create().unwrap();
+        let (a, _b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        for syscall_error in [true, false] {
+            let deletes = AtomicUsize::new(0);
+            let result = Async::register_with(&a, reactor.clone(), |queue, raw, flags, token| {
+                let codes = change(queue, raw, flags, token)?;
+                if flags.contains(Flags::DELETE) {
+                    deletes.fetch_add(1, Ordering::Relaxed);
+                    return Ok(codes);
+                }
+                // The kernel accepted filters but user space lost receipts.
+                if syscall_error {
+                    Err(Errno::IO)
+                } else {
+                    Ok([0, i64::from(Errno::IO.raw_os_error())])
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(deletes.load(Ordering::Relaxed), 1);
+            let table = reactor.table.lock().unwrap();
+            assert!(table.live.is_empty() && table.descriptors.is_empty());
+            let spent = table.high;
+            drop(table);
+            let retry = Async::register(&a, reactor.clone()).unwrap();
+            assert!(retry.token > spent);
+            drop(retry);
+        }
     }
 
     #[test]

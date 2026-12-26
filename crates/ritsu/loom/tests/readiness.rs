@@ -132,3 +132,27 @@ fn registration_cannot_acquire_an_idle_generation_after_detachment() {
         assert!(!is_stop(next_token(0).unwrap()));
     });
 }
+
+registry_steps!(items);
+
+#[test]
+fn stale_queue_entry_never_observes_the_successor() {
+    loom::model(|| {
+        let mut routes = std::collections::HashMap::new();
+        let old = next_token(0).unwrap();
+        publish(&mut routes, old, 12);
+        let shared = Arc::new(Mutex::new(routes));
+        let observer = shared.clone();
+        let dispatch = thread::spawn(move || lookup(&observer.lock().unwrap(), old).copied());
+        let new = next_token(old).unwrap();
+        {
+            let mut locked = shared.lock().unwrap();
+            detach(&mut locked, old);
+            publish(&mut locked, new, 34);
+        }
+        assert!(matches!(dispatch.join().unwrap(), None | Some(12)));
+        let locked = shared.lock().unwrap();
+        assert_eq!(lookup(&locked, old), None);
+        assert_eq!(lookup(&locked, new), Some(&34));
+    });
+}
