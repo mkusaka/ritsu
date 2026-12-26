@@ -1,0 +1,51 @@
+# Child signalling proof
+
+## Feasibility
+
+The handle uses exclusive mutable access. Its nonblocking wait and kill
+operations can be checked against arbitrary wait outcomes and a generation
+of child identity. Mechanically project the production methods into Verus
+with a small checked process stand-in. Successful reap and wait error
+must permanently disable signalling. An orphan transfer must remove the
+process from the handle before another owner may reap it. Cancellation of
+a call to async kill can happen before the first poll or after the
+synchronous start operation.
+
+A Unix PID alone is not a capability. This claim requires exclusive
+reaping of the child by this handle until ownership transfer and ordinary
+zombie retention. An external waitpid or automatic reaping between the
+last check and kill could invalidate the PID. Neither the mutable borrow
+nor readiness notifications protect against that race. The kernel,
+standard library effects, signal disposition and scheduling of a reaper
+thread are outside Verus. A pidfd used for readiness does not make a
+separate PID-based kill atomic with the check.
+
+## What runs
+
+`scripts/e2e.sh` runs `python3 scripts/process-proof.py`. It reads
+`src/process.rs` and `src/process/orphan.rs` from the ritsu crate.
+The projection inlines `running`, expands error propagation, substitutes
+opaque status and error representatives, and returns the value moved to
+`orphan::adopt` at the tail of Drop. It checks the actual retention
+predicate separately and composes it with Drop.
+
+Each process has a fixed identity, an arbitrary pair of wait results
+and a signal-attempt count. The first wait result covers a direct call,
+the second covers the extra check on drop. A signal requires an active
+process and a successful pending check. The handle postconditions hold
+for arbitrary valid states, even if a check happened earlier. Lost and
+Exited are absorbing for both methods. Only pending processes can move
+to the reaper and retained orphans keep the same identity and signal
+count. The wait stand-in and its environment model the assumptions above.
+Child construction, caller cancellation, OS actions, reaper scheduling
+and the global vector are outside the proof.
+
+The script also checks that removing the fresh wait, leaving a lost
+child marked Running or retaining an already reaped child fails a
+specific verification obligation. Linux integration coverage includes
+an externally reaped child before `start_kill`, cancelled waits,
+background reaping and kill on drop. Reproduce with
+
+```sh
+cargo nextest run -p ritsu --features process --lib --test process -E 'binary(process) | test(/^process::/)'
+```

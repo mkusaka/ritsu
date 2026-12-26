@@ -3,8 +3,13 @@
 include!("../../verus-async/proofs/remote.rs");
 include!("../src/runtime/return_steps.rs");
 macro_rules! checked_returns {
-    (fn apply_returns($l:ident:&mut usize,$k:ident:usize) $body:block) => {
+    (fn admit_live($x:ident:&mut usize) $inc:block
+     fn apply_returns($l:ident:&mut usize,$k:ident:usize) $body:block) => {
         verus! {
+            pub(crate) fn admit_live($x:&mut usize)
+                requires *old($x)<usize::MAX,
+                ensures *final($x)==*old($x)+1,
+            $inc
             pub(crate) fn apply_returns($l:&mut usize,$k:usize)
                 requires $k <= *old($l),
                 ensures *final($l) + $k == *old($l),

@@ -88,7 +88,9 @@ fn two_returns_racing_admission_preserve_exact_count() {
         let mut live = 2;
         returns.drain(&mut live);
         let admitted = live < 2;
-        live += usize::from(admitted);
+        if admitted {
+            admit_live(&mut live);
+        }
         assert!(!first.join().unwrap());
         assert!(!second.join().unwrap());
         returns.drain(&mut live);

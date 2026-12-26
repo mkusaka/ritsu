@@ -111,3 +111,42 @@ fn transfer_then_return(cell:&Returns,source:&mut usize,destination:&mut usize,c
     Ok(wake)
 }
 }
+
+verus! {
+// The shard is open and the caller owns the inbox lock. Failure
+// reconciles available returns but cannot mint a new reservation.
+fn admit(cell:&Returns,live:&mut usize,cap:usize,Tracked(s):Tracked<&mut State>,
+    Tracked(c):Tracked<&mut Credits>,Tracked(scanner):Tracked<&mut ViewSeen>)
+    ->(out:Option<Tracked<Reservation>>)
+    requires inv(cell,old(s)),balance(old(c),old(s),*old(live)),*old(live)<=cap,
+    ensures inv(cell,final(s)),balance(final(c),final(s),*final(live)),*final(live)<=cap,
+        final(c).auth.id()==old(c).auth.id(),
+        match out {
+            Some(h)=>h@.id()==final(c).auth.id() &&
+                *final(live)+old(s).n==*old(live)+final(s).n+1,
+            None=>*final(live)==cap && *final(c)==*old(c),
+        },
+{
+    drain(cell,live,Tracked(&mut *s),Tracked(scanner));
+    if *live==cap {return None;}
+    math::admit_live(live);
+    let tracked h=issue(c);
+    Some(Tracked(h))
+}
+
+// Even if a previous release was initially missed, a successful
+// admission followed by an immediate cancellation leaves exactly the
+// prior number of unreturned jobs.
+fn cancel_admission(cell:&Returns,live:&mut usize,cap:usize,Tracked(s):Tracked<&mut State>,
+    Tracked(c):Tracked<&mut Credits>,Tracked(scanner):Tracked<&mut ViewSeen>,Tracked(worker):Tracked<&mut ViewSeen>)
+    ->(out:Option<bool>)
+    requires inv(cell,old(s)),balance(old(c),old(s),*old(live)),*old(live)<=cap,
+    ensures inv(cell,final(s)),balance(final(c),final(s),*final(live)),*final(live)<=cap,
+        final(c).auth.id()==old(c).auth.id(),
+        *final(live)+old(s).n==*old(live)+final(s).n,
+        out.is_none() ==> *final(live)==cap,
+{
+    let Some(h)=admit(cell,live,cap,Tracked(&mut *s),Tracked(&mut *c),Tracked(scanner)) else {return None;};
+    Some(return_credit(cell,Tracked(s),Tracked(c),h,Tracked(worker),Ghost(*live)))
+}
+}

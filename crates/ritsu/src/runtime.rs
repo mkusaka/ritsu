@@ -355,7 +355,7 @@ impl Spawner {
             };
             #[cfg(not(target_has_atomic = "64"))]
             let (job, join) = separate(future, reservation);
-            inbox.live += 1;
+            admit_live(&mut inbox.live);
             inbox.queue.push_back(Entry { movable, job }, movable);
             if let Some(dir) = &self.directory {
                 if movable {

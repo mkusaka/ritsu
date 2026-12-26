@@ -2367,4 +2367,12 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: publication must consume the unique return right.'
+    sed -i 's/\*live += 1;/\*live += 0;/' "$dir/ritsu/src/runtime/return_steps.rs"
+    if "$IRC11_VERUS" "$dir/verus-memory/irc11/worker_credits.rs" --verify-only-module math --verify-function admit_live >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq '*final($x)==*old($x)+1' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a newly accepted job increments the live count.'
 fi

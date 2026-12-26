@@ -2672,3 +2672,15 @@ job's credit only to the destination. All 58 obligations and three
 controls passed, including the missing-consumption mutation. Eight
 remote Loom cases passed. Matching a Rust job to its point and locking
 both inboxes remain caller obligations.
+
+### B209. Accepted and immediately cancelled reservations
+
+The live increment in `Spawner::submit` now uses `admit_live`, also
+expanded in Loom and the arithmetic and iRC11 clients. An open locked
+shard drains first. A full result mints no point. Acceptance increments
+the live count and issues one point. Immediate cancellation consumes
+that point and preserves the number of unreturned jobs even after
+a stale drain. The proof covers this section of submission, excluding
+inbox selection, allocation, insertion and waiter callbacks. The iRC11
+client passed 61 obligations and four mutations, the arithmetic and
+dispatch clients passed 34 and 74, and all eight remote Loom cases passed.
