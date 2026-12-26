@@ -13,6 +13,33 @@ mod reply {
     include!("../../ritsu/proofs/shared/inline_steps.rs");
     include!("../../verus-async/proofs/shared/remote_outcome.rs");
     verus! {
+    pub fn pending_abort<C>(credit:&mut Option<C>,worker:&mut Option<Option<u8>>,byte:u8)
+            ->(due:Option<u8>)
+        requires old(credit).is_some(),old(worker).is_some(),
+        ensures *final(credit)==*old(credit),final(worker).is_none(),due==Some(byte),
+    {
+        let same=matches!(*worker,Some(Some(w)) if w==byte);
+        let poll=match worker_plan(worker,same) {
+            Some(run)=>run,
+            None=>arm(worker,byte).0,
+        };
+        assert(poll);
+        let result=settle_poll(credit,Some(Ok(Poll::<()>::Pending)),());
+        assert(result.is_none());
+        let wake=disarm(worker);
+        if cfg!(forget_abort_wake_control) {None} else {wake}
+    }
+
+    pub fn resume_cancelled<C,T>(credit:&mut Option<C>,worker:&Option<Option<u8>>)
+            ->(out:(C,Option<T>))
+        requires old(credit).is_some(),worker.is_none(),
+        ensures final(credit).is_none(),out==(old(credit).unwrap(),None::<T>),
+    {
+        let poll=worker_plan(worker,false).unwrap();
+        assert(!poll);
+        terminal_inline(credit,None::<T>,poll)
+    }
+
     pub fn settle<C,T>(credit:&mut Option<C>,byte:u8,value:Option<T>,early:bool)
             ->(out:(C,Option<T>,Option<Option<u8>>,bool))
         requires old(credit).is_some(),early ==> value.is_none(),

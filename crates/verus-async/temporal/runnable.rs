@@ -15,42 +15,10 @@ macro_rules! check_owned {
     };
 }
 owned_steps!(check_owned);
+include!("../proofs/shared/task_progress.rs");
 verus! {
-struct Task {
-    remaining:nat,
-    phase:Abort,
-}
-spec fn task_rank(s:Task)->nat {
-    if s.phase==Abort::Taken {0}
-    else if s.phase==Abort::Resolved {1}
-    else {12*s.remaining+rank(s.phase)}
-}
 spec fn waiting(n:nat)->StatePred<Task> {
     |s:Task| legal(s.phase) && task_rank(s)<=n
-}
-spec fn task_post()->ActionPred<Task> {
-    |s:Task,t:Task| s.remaining==t.remaining && posting()(s.phase,t.phase)
-}
-spec fn task_parent()->ActionPred<Task> {
-    |s:Task,t:Task| s.remaining==t.remaining && parent()(s.phase,t.phase)
-}
-// A wake can arrive before or after Pending. It may already have a
-// packed byte by the time the owner returns to its next tick.
-spec fn repoll(s:Task,t:Task)->bool {
-    &&& s.phase==Abort::Claimed && s.remaining>0
-    &&& t.remaining+(if cfg!(unbounded_pending_control) {0int} else {1int})==s.remaining
-    &&& match t.phase {
-        Abort::Captured|Abort::Owed=>true,
-        Abort::Published(n)=>n<7,
-        _=>false,
-    }
-}
-spec fn task_owner()->ActionPred<Task> {
-    |s:Task,t:Task| repoll(s,t)
-        || (s.remaining==t.remaining && owner_service()(s.phase,t.phase))
-}
-spec fn step_task()->ActionPred<Task> {
-    |s:Task,t:Task| s==t || task_post()(s,t) || task_owner()(s,t) || task_parent()(s,t)
 }
 spec fn selected_action(n:nat)->ActionPred<Task> {
     if n==1 {task_parent()}

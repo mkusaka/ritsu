@@ -92,6 +92,7 @@ fn drop_count(cell:&PAtomicWeakUsize,Tracked(pt):Tracked<&mut AtomicPointsTo<usi
     requires cell.loc()==old(pt).loc(),recording(q,*old(pt),base,value),
     ensures ({
         let c=out.1@;
+        &&& valid(c) && c.order==Ordering::Release && final(pt).loc()==cell.loc()
         &&& c.before==*old(pt) && c.after==*final(pt)
         &&& c.start==old(vs)@ && c.end==final(vs)@
         &&& c.previous==value && c.next==value-1
@@ -216,4 +217,6 @@ fn reclaim_weak<F>(dormant:Dormant<F>,weak:&PAtomicWeakUsize,
     done
 }
 }
+include!("worker_rights.rs");
+include!("worker_upgrade.rs");
 }

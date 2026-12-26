@@ -1046,3 +1046,46 @@ the implicit release. Its eventual last weak drop must contain that
 release in its history and acquires the cleanup view before reclamation.
 This projection assumes exactly one owned count for each drop and
 retains the Arc implementation boundary above.
+
+`worker_rights.rs` ties the counter to an authoritative map and a
+nonduplicable right for each holder. It starts from a fresh singleton
+atomic history, issues a new key through Relaxed fetch-add and consumes
+one returned key through the Release decrement. Exactly the transition
+to an empty map yields a last-release permission. A witness exercises
+two escaped clones, a return to the same numerical count, and delayed
+reclamation after the last explicit weak reference.
+
+`worker_upgrade.rs` models a weak registration as one weak count
+right and the strong map identity. A successful Acquire CAS creates
+exactly one new handle. After the last release, a retry with a stale
+positive count cannot restore a right. Removing the zero-count check
+invalidates the proof. Failed weak CAS attempts are treated only as
+leaving the modification history unchanged. No observation value,
+retry progress or uniqueness sentinel protocol is inferred here.
+
+### Cancellation after Pending
+
+`worker_pending.rs` follows two actual receives around a Pending
+decision. The first leaves the initialized job and lease in place.
+Disarming the remote receipt captures the registered byte. If it wins
+the gate claim, the packed publication reaches the next matching pop
+in at most seven successful removals. The owner skips the user poll
+on resumption, clears the same body address, releases the lease,
+publishes cancellation and restores one free seat. Both retirement
+and the next admission on the same lease observe the cancellation.
+Forgetting to return the captured wake breaks the shared decision.
+
+This slice requires a history containing the matching pop, no fresh
+wake debt on the final poll and the roster at the terminal owner cut.
+It does not assume other jobs leave all worker bookkeeping unchanged
+between the two receives.
+
+The executable `abort_pending` postcondition also constructs a
+transition trace for `verus-async/proofs/shared/task_progress.rs`.
+This is the same task relation and rank imported by the temporal
+repoll theorem. The trace starts at a claimed poll, records Pending
+and capture, follows the winning post and every receipt, and ends
+with cleanup, resolution and observation. It starts at rank 15 and
+ends at zero. Exactly those intervening queue operations that do not
+remove a byte preserve the rank. The unbounded-Pending mutation fails
+both the temporal decrease and the worker trace check.
