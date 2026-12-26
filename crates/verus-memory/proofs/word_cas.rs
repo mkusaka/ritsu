@@ -29,7 +29,7 @@ fn word_attempt(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,op:Reque
                 &&& op==Request::Receive ==> h.delivered.len()<h.accepted.len()
                     && h.accepted[h.delivered.len() as int]==before[0]
                 &&& exists|after:[u8;8]| #[trigger] enc(after)==final(p).value()
-                    && represents(after,committed(h,op,before))
+                    && represents(after,committed(h,op,before)) && (clean(before) ==> clean(after))
             } else { final(p).value()==enc(now) },
         },
 {
@@ -58,6 +58,7 @@ fn word_attempt(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,op:Reque
                 Request::Receive=>pop_commit(now,after,h),
                 Request::Close=>close_commit(now,after,h),
             }
+            if clean(seen) {normalized(seen,op,after);}
             assert(enc(after)==p.value());
             assert(represents(after,committed(h,op,seen)));
         }
@@ -96,3 +97,128 @@ macro_rules! check_reply {
     };
 }
 word_reply!(check_reply);
+
+verus! {
+// Environment changes can include recycling the whole word. Histories
+// identify the accepted prefix and the deliveries already accounted for.
+spec fn evolved(a:History,b:History)->bool {
+    &&& a.accepted.is_prefix_of(b.accepted)
+    &&& a.delivered.is_prefix_of(b.delivered)
+    &&& a.sealed ==> b.sealed && a.accepted==b.accepted
+}
+spec fn clean(b:[u8;8])->bool {
+    forall |k:int|len(b)<=k<7 ==> #[trigger] b[k]==0
+}
+spec fn samples(words:Seq<[u8;8]>,hs:Seq<History>)->bool {
+    &&& 0<words.len()==hs.len()
+    &&& forall|i:int|0<=i<words.len() ==> represents(#[trigger] words[i],hs[i]) && clean(words[i])
+    &&& forall|i:int,j:int|0<=i<j<words.len() ==> evolved(#[trigger] hs[i],#[trigger] hs[j])
+}
+
+spec fn advances(a:History,b:History)->bool {
+    a.accepted.len()<b.accepted.len() || a.delivered.len()<b.delivered.len() || (!a.sealed && b.sealed)
+}
+proof fn different(a:[u8;8],b:[u8;8],h:History,g:History)
+    requires represents(a,h),represents(b,g),evolved(h,g),clean(a),clean(b),a!=b,
+    ensures advances(h,g),
+{
+    if h==g {
+        assert(contents(a).len()==contents(b).len());
+        assert(a[7]==b[7]);
+        assert(a =~= b) by {
+            assert forall |k:int|0<=k<8 implies #[trigger] a[k]==b[k] by {
+                if k<len(a) {
+                    assert(contents(a)[k]==h.accepted[h.delivered.len()+k]);
+                    assert(contents(b)[k]==g.accepted[g.delivered.len()+k]);
+                }
+            }
+        }
+    }
+    if h.accepted.len()==g.accepted.len() {
+        assert(h.accepted =~= g.accepted);
+    }
+    if h.delivered.len()==g.delivered.len() {
+        assert(h.delivered =~= g.delivered);
+    }
+}
+}
+
+verus! {
+proof fn normalized(b:[u8;8],op:Request,after:[u8;8])
+    requires valid(b),clean(b),
+        match op {
+            Request::Send(t)=> b[7]<7 ==> after@==b@.update(b[7] as int,t).update(7,(b[7]+1) as u8),
+            Request::Receive=>len(b)>0 ==> after==[b[1],b[2],b[3],b[4],b[5],b[6],0u8,(b[7]-1) as u8],
+            Request::Close=>!closed(b) ==> after@==b@.update(7,(b[7]+8) as u8),
+        },
+        !changes(b,op) ==> after==b,
+    ensures clean(after),
+{
+    assert forall |k:int|len(after)<=k<7 implies #[trigger] after[k]==0 by {
+        if changes(b,op) && op==Request::Receive && k<6 {assert(b[k+1]==0);}
+    }
+}
+}
+
+verus! {
+fn decode_fifo(word:u64)->(b:[u8;8])
+    ensures enc(b)==word,
+{
+    let v=u64_to_le_bytes(word);
+    let b=[v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]];
+    proof {
+        assert(v@ =~= b@);
+        word_roundtrip(word,b);
+    }
+    b
+}
+
+fn fifo_until_quiet(
+    cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
+    words:&Vec<[u8;8]>,Ghost(hs):Ghost<Seq<History>>,op:Request,
+)->(out:(usize,[u8;8]))
+    requires samples(words@,hs),old(p).id()==cell.id(),old(p).value()==enc(words@[0]),
+    ensures final(p).id()==cell.id(),out.0<words.len(),out.1==words@[out.0 as int],
+        forall|k:int|0<=k<out.0 ==> advances(#[trigger] hs[k],hs[k+1]),
+        ({
+            let i=out.0 as int;
+            let j=if i+1<words.len(){i+1}else{i};
+            if changes(out.1,op) {
+                &&& out.1==words@[j]
+                &&& op==Request::Receive ==> hs[j].delivered.len()<hs[j].accepted.len()
+                    && hs[j].accepted[hs[j].delivered.len() as int]==out.1[0]
+                &&& exists|after:[u8;8]| #[trigger] enc(after)==final(p).value()
+                    && represents(after,committed(hs[j],op,out.1)) && clean(after)
+            } else { final(p).value()==enc(words@[j]) }
+        }),
+{
+    let mut current=cell.load(Tracked(&*p));
+    let mut i=0usize;
+    loop
+        invariant samples(words@,hs),i<words.len(),p.id()==cell.id(),
+            p.value()==current,current==enc(words@[i as int]),
+            forall|k:int|0<=k<i ==> advances(#[trigger] hs[k],hs[k+1]),
+        decreases words.len()-i,
+    {
+        let seen=decode_fifo(current);
+        proof {
+            word_roundtrip(current,seen);
+            word_roundtrip(current,words@[i as int]);
+            assert(seen =~= words@[i as int]);
+        }
+        let j=if i+1<words.len() {i+1} else {i};
+        let now=words[j];
+        if i<j {
+            let _=cell.swap(Tracked(&mut *p),u64_from_le_bytes(&now));
+        }
+        let attempt=word_attempt(cell,Tracked(&mut *p),op,seen,Ghost(now),Ghost(hs[j as int]));
+        if let Some(answer)=refresh_word!(current,attempt) {
+            return (i,answer);
+        }
+        assert(current==enc(now));
+        assert(words@[i as int]!=words@[j as int]);
+        proof { different(seen,now,hs[i as int],hs[j as int]); }
+        i+=1;
+    }
+}
+}

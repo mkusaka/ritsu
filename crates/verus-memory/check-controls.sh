@@ -313,3 +313,26 @@ if "$verus" "$tmp/proofs/index_retry.rs" --verify-root --verify-function claim_u
     exit 1
 fi
 echo 'Negative control passed: every stale claim must refresh its word.'
+
+# A different unused lane cannot count as progress by another worker.
+cp crates/verus-memory/src/commit.rs "$tmp/src/"
+sed -i 's/len(b)<=k<7/len(b)<k<7/' "$tmp/proofs/word_cas.rs"
+if "$verus" "$tmp/proofs/word_cas.rs" --verify-root --verify-function different >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'a[k]==b[k]' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: unused ticket lanes must remain canonical.'
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    retry=crates/verus-memory/irc11/retry.rs
+    "$IRC11_VERUS" "$retry"
+    if "$IRC11_VERUS" --cfg retry_relaxed_control "$retry" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'xs[j].end.contains(cuts[publish].start)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: failed CAS acquisition retains publication.'
+fi

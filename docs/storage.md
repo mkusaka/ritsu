@@ -249,7 +249,7 @@ lowering, pointer validity and eventual delivery of drops remain open.
 ## Weak-memory queue handoff
 
 The [iRC11 queue client](../crates/verus-memory/irc11/queue.rs) checks
-seven lemmas with the same verifier. For a contiguous sequence of
+ten lemmas with the same verifier. For a contiguous sequence of
 successful RMWs in modification order, a release at the beginning
 propagates its view to an acquire at the end. This applies independently
 to the credit mask and the FIFO word. For a single cell, adjacent
@@ -263,6 +263,20 @@ The client assumes valid per-location RMW histories, the pairing of
 the corresponding slots and program-order view inclusion. It does not
 derive those premises from queue loops or prove starvation freedom.
 The SC partition and pointer-permission proofs address separate obligations.
+
+[The retry client](../crates/verus-memory/irc11/retry.rs) proves that
+a strong CAS failure after a refresh must observe a strictly later
+timestamp, even with repeated ticket words. The bound uses the latest
+timestamp at the final observation. A failed acquire CAS also carries a
+publication through subsequent retries. The relaxed negative control
+loses that view. Set `IRC11_VERUS` when running
+`bash crates/verus-memory/check-controls.sh` to check both variants.
+
+The proof uses the iRC11 `update_fail` relation with the actual returned
+value and assumes that previously observed history entries persist.
+The pinned iRC11 executable wrapper supplies the expected word instead
+of the returned word in its failure postcondition. The relation-level
+proof therefore does not certify that wrapper.
 
 ## Bounded affinity and closure
 
@@ -532,7 +546,13 @@ sequence, even if the raw word has repeated since observation. The receive
 contract identifies the exact next byte from the accepted history. The
 reply functions distinguish full, temporarily empty and drained after
 close. The negative control checks for a retry after terminal drain.
-These are SC steps with the history invariant supplied at the CAS.
+The retry harness also checks a finite schedule with prefix-preserving
+histories supplied at the SC observations. Unused ticket lanes remain
+zero. Each failed CAS therefore witnesses an actual acceptance, delivery
+or closure between observations. A mutation permitting an arbitrary
+first unused byte breaks that argument. An eventual quiet attempt
+suffices for termination. A particular worker can still starve under
+unbounded interference.
 
 ### Optional weak ownership
 
