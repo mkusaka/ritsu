@@ -109,3 +109,53 @@ fn abort_racing_an_existing_wake_either_cancels_or_requeues_cleanup() {
         assert!(receipt::disarm(&mut worker.lock().unwrap()).is_none());
     });
 }
+
+#[test]
+fn embedded_registration_is_cleared_before_last_escaped_wake() {
+    use sync::Mutex;
+    struct Storage {
+        worker: Mutex<Option<Option<Arc<Self>>>>,
+        gate: Gate,
+        ready: tickets::Word,
+        disposed: Arc<AtomicU8>,
+    }
+    impl Drop for Storage {
+        fn drop(&mut self) {
+            assert!(self.worker.lock().unwrap().is_none());
+            assert!(!self.gate.claim());
+            assert_eq!(self.disposed.fetch_add(1, Ordering::SeqCst), 0);
+        }
+    }
+    loom::model(|| {
+        let disposed = Arc::new(AtomicU8::new(0));
+        let task = Arc::new(Storage {
+            worker: Mutex::new(Some(None)),
+            gate: Gate::new(),
+            ready: tickets::Word::new(),
+            disposed: disposed.clone(),
+        });
+        let (run, old) = receipt::arm(&mut task.worker.lock().unwrap(), task.clone());
+        assert!(run && old.is_none());
+        let escaped = task.clone();
+        let observer = task.clone();
+        let abort = thread::spawn(move || {
+            let captured = receipt::disarm(&mut observer.worker.lock().unwrap());
+            if let Some(w) = captured {
+                assert!(Arc::ptr_eq(&w, &observer));
+                if w.gate.claim() {
+                    w.ready.try_send(0).unwrap();
+                }
+            }
+        });
+        // Terminal cleanup disarms before the executor retires the gate.
+        drop(receipt::disarm(&mut task.worker.lock().unwrap()));
+        let debt = task.gate.retire();
+        drop(task);
+        abort.join().unwrap();
+        assert_eq!(disposed.load(Ordering::SeqCst), 0);
+        assert_eq!(escaped.ready.try_recv().ok(), debt.then_some(0));
+        assert!(!escaped.gate.claim());
+        drop(escaped);
+        assert_eq!(disposed.load(Ordering::SeqCst), 1);
+    });
+}

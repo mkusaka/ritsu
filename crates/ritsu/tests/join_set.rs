@@ -26,6 +26,8 @@ fn pools() -> Vec<Runtime> {
         Runtime::with_inline_tasks(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
         Runtime::with_atomic_stealing(2, 8).unwrap(),
+        #[cfg(target_has_atomic = "64")]
+        Runtime::with_embedded_wakes(2, 8).unwrap(),
     ]
 }
 

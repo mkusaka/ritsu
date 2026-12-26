@@ -538,6 +538,8 @@ enum Backend {
     Atomic,
     #[cfg(target_has_atomic = "64")]
     AtomicSlots,
+    #[cfg(target_has_atomic = "64")]
+    Embedded,
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
@@ -588,6 +590,15 @@ impl Runtime {
         Self::start(workers, capacity_per_worker, Backend::AtomicSlots)
     }
 
+    /// Atomic slots with one allocation for the remote task, join state
+    /// and wake route. Escaped wakers retain the entire empty task storage
+    /// after retirement. Prefer separate signals for large futures whose
+    /// wakers may outlive their joins.
+    #[cfg(target_has_atomic = "64")]
+    pub fn with_embedded_wakes(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
+        Self::start(workers, capacity_per_worker, Backend::Embedded)
+    }
+
     fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
         let stealing = !matches!(backend, Backend::Fixed);
         if workers == 0 || capacity_per_worker == 0 {
@@ -600,7 +611,7 @@ impl Runtime {
         // allocate a legacy mutex inbox and discovery bitmap per worker.
         let legacy = match backend {
             #[cfg(target_has_atomic = "64")]
-            Backend::Atomic | Backend::AtomicSlots => 0,
+            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => 0,
             _ => workers,
         };
         let mut runtime = Self {
@@ -610,12 +621,17 @@ impl Runtime {
                 #[cfg(target_has_atomic = "64")]
                 inline: matches!(backend, Backend::Inline),
                 #[cfg(target_has_atomic = "64")]
-                atomic: matches!(backend, Backend::Atomic | Backend::AtomicSlots).then(|| {
+                atomic: matches!(
+                    backend,
+                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded
+                )
+                .then(|| {
                     (0..workers)
                         .map(|_| {
                             atomic_pool::Inbox::new(
                                 capacity_per_worker,
-                                matches!(backend, Backend::AtomicSlots),
+                                !matches!(backend, Backend::Atomic),
+                                matches!(backend, Backend::Embedded),
                             )
                         })
                         .collect()
@@ -642,7 +658,7 @@ impl Runtime {
                 .spawn(move || match backend {
                     Backend::Fixed | Backend::Stealing => drive(owner.unwrap(), id, pool),
                     #[cfg(target_has_atomic = "64")]
-                    Backend::Atomic | Backend::AtomicSlots => {
+                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => {
                         let pool = pool.unwrap();
                         atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, pool.capacity);
                     }

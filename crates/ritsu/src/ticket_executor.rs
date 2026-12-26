@@ -1,5 +1,5 @@
 //! Experimental, bounded, single-owner scheduler with remote byte-ticket wakes.
-//! Futures may be !Send. Only the signal crosses threads.
+//! Local futures may be !Send. Remote embedded signals require a Send payload.
 use crate::oneshot;
 use std::{
     future::Future,
@@ -26,7 +26,7 @@ owner_steps!(rust_items);
 extent_steps!(rust_items);
 const _: () = assert!(CAPACITY == 7);
 
-struct Signal {
+pub(crate) struct Signal {
     slot: u8,
     offset: u8,
     block: Arc<Block>,
@@ -39,6 +39,22 @@ impl Wake for Signal {
         self.wake_by_ref()
     }
     fn wake_by_ref(self: &Arc<Self>) {
+        self.notify();
+    }
+}
+impl Signal {
+    fn new(shards: &Words, shard: usize, slot: u8) -> Self {
+        let (block, offset) = shards.route(shard);
+        Self {
+            slot,
+            offset,
+            block,
+            owner: thread::current(),
+            gate: Gate::new(),
+            aborted: AtomicBool::new(false),
+        }
+    }
+    pub(crate) fn notify(&self) {
         if !self.gate.claim() {
             return;
         }
@@ -74,9 +90,29 @@ impl Body {
     }
 }
 
-struct Job {
-    signal: Arc<Signal>,
-    future: Body,
+enum Job {
+    Routed(Arc<Signal>, Body),
+    Embedded(crate::runtime::Inline),
+}
+impl Job {
+    fn signal(&self) -> &Signal {
+        match self {
+            Self::Routed(signal, _) => signal,
+            Self::Embedded(job) => job.signal(),
+        }
+    }
+    fn waker(&self) -> Waker {
+        match self {
+            Self::Routed(signal, _) => Waker::from(signal.clone()),
+            Self::Embedded(job) => job.waker(),
+        }
+    }
+    fn poll(&mut self, cx: &mut Context<'_>) -> std::task::Poll<()> {
+        match self {
+            Self::Routed(_, future) => future.poll(cx),
+            Self::Embedded(job) => job.poll(cx),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -101,9 +137,11 @@ impl Drop for PollGuard<'_> {
             return;
         }
         if let Some(job) = self.slot.job.take() {
-            self.slot.draining = job.signal.gate.retire();
+            self.slot.draining = job.signal().gate.retire();
             finish_slot(self.id, self.slot.draining, self.live, self.free);
-            self.slot.spare = Some(job.signal);
+            if let Job::Routed(signal, _) = job {
+                self.slot.spare = Some(signal);
+            }
         }
     }
 }
@@ -205,6 +243,20 @@ impl TicketExecutor {
         true
     }
 
+    pub(crate) fn try_spawn_embedded(&mut self, job: crate::runtime::Inline) -> bool {
+        let Some(id) = admit(&mut self.free) else {
+            return false;
+        };
+        debug_assert!(!self.slots[id].draining);
+        let (shard, slot) = locate(id);
+        self.extent = extend(self.extent, shard);
+        job.bind(Signal::new(&self.shards, shard, slot));
+        self.live += 1;
+        let installed = self.slots[id].job.insert(Job::Embedded(job));
+        installed.signal().notify();
+        true
+    }
+
     fn install_body(&mut self, id: usize, future: Body) -> AbortHandle {
         debug_assert!(!self.slots[id].draining);
         // The same physical slot always has the same route and thread.
@@ -220,22 +272,9 @@ impl TicketExecutor {
                 *unique.aborted.get_mut() = false;
                 Some(previous)
             })
-            .unwrap_or_else(|| {
-                let (block, offset) = self.shards.route(shard);
-                Arc::new(Signal {
-                    slot,
-                    offset,
-                    block,
-                    owner: thread::current(),
-                    gate: Gate::new(),
-                    aborted: AtomicBool::new(false),
-                })
-            });
+            .unwrap_or_else(|| Arc::new(Signal::new(&self.shards, shard, slot)));
         self.live += 1;
-        self.slots[id].job = Some(Job {
-            signal: signal.clone(),
-            future,
-        });
+        self.slots[id].job = Some(Job::Routed(signal.clone(), future));
         signal.wake_by_ref();
         AbortHandle(signal)
     }
@@ -277,12 +316,10 @@ impl TicketExecutor {
             pending: false,
         };
         let job = guard.slot.job.as_mut().expect("ticket must have an owner");
-        job.signal.gate.begin();
-        if !job.signal.aborted.load(Ordering::Acquire) {
-            let waker = Waker::from(job.signal.clone());
-            if crate::coop::scoped(|| job.future.poll(&mut Context::from_waker(&waker)))
-                .is_pending()
-            {
+        job.signal().gate.begin();
+        if !job.signal().aborted.load(Ordering::Acquire) {
+            let waker = job.waker();
+            if crate::coop::scoped(|| job.poll(&mut Context::from_waker(&waker))).is_pending() {
                 // The job stays in its slot until a later wake or cancellation.
                 guard.pending = true;
             }
@@ -308,7 +345,7 @@ impl Drop for TicketExecutor {
     fn drop(&mut self) {
         self.shards.close();
         for job in self.slots.iter().filter_map(|slot| slot.job.as_ref()) {
-            job.signal.gate.retire();
+            job.signal().gate.retire();
         }
     }
 }

@@ -129,6 +129,8 @@ mod isolation {
             Runtime::with_atomic_stealing,
             #[cfg(target_has_atomic = "64")]
             Runtime::with_atomic_slots,
+            #[cfg(target_has_atomic = "64")]
+            Runtime::with_embedded_wakes,
         ] {
             let rt = start(1, capacity).unwrap();
             test(&rt);

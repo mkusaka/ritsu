@@ -394,3 +394,21 @@ one selected word with peer re-enqueue and abstracts other word visits.
 The [Loom race](../crates/ritsu/loom/tests/ticket_words.rs) checks
 cancellation against a previously published wake with the production
 gate, worker registration and packed FIFO orderings.
+
+## Embedded signal retention
+
+The [physical header model](../crates/ritsu/proofs/control.rs) now
+includes an optional worker self-registration and a finite number of
+escaped strong references below counter overflow. The disarm transition
+returns the registration once. The worker and join release their rights
+after payload destruction. Direct weak upgrades can still succeed while
+a stale waker exists, but cannot see an armed worker. The final escaped
+release permits destruction of the header once weak rights also drain.
+The stolen-task witness selects this path only if the worker has started.
+
+This checks terminal accounting in a serialized SC history. The model
+summarizes earlier clones and refreshes by their surviving references.
+It assumes correct Arc and OnceLock behavior. Loom checks a self-reference
+racing cancellation and gate retirement. Strict Miri tests cover a pinned
+Send-only stolen payload, slot reuse with stale wakers and the last strong
+release after normal return, abort, withdrawal and shutdown.

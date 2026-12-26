@@ -43,9 +43,10 @@ handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
     lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, compact:usize, upgrade:bool,
-    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool, prior:bool)
+    atomic:bool, phase:u8, competing:bool, peer:bool, turns:u8, priority:bool, prior:bool, embedded:bool, escaped:usize)
     -> (out:(u8,u8,Option<T>,Option<T>))
-    requires phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
+    requires escaped<=usize::MAX-5, (!embedded || closed_worker || (cancelled && polls==0)) ==> escaped==0,
+        phase<4, turns<32, 0 < destination < 128, external<usize::MAX, compact<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
@@ -153,7 +154,7 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             worker::discard_unstarted(identity,payload,false,&target,Tracked(&mut available),index)
         }
     };
-    let reclaimed=control::retire_observer(control,retired,external,compact,upgrade);
+    let reclaimed=control::retire_observer(control,retired,external,compact,upgrade,embedded && !closed_worker && (polls>0 || !cancelled),escaped);
     assert(reclaimed==name);
     (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
 }
@@ -267,7 +268,7 @@ fn close_overlap<T>(name:u64,value:T,atomic:bool,local:bool,early:bool,
         }
         all_returned(expected);
     }
-    let reclaimed=control::retire_observer(control,retired,direct,compact,upgrade);
+    let reclaimed=control::retire_observer(control,retired,direct,compact,upgrade,false,0);
     (sent,mask.load(Tracked(&free)),reclaimed)
 }
 

@@ -522,3 +522,39 @@ with atomic slots and two workers measured 1018 before and 1023 after
 for one hot source, 919 and 965 round-robin. The four-worker results
 varied widely on the shared host. These runs are a regression check,
 not evidence of a throughput improvement.
+
+## Embedded wake routes
+
+`Runtime::with_embedded_wakes(workers, capacity_per_worker)` opts into
+atomic slots and one shared allocation for the future, remote result,
+control and signal. The final owner binds the route exactly once after
+any steal. Only Send submissions can use this layout. A wake reads the
+immutable route and gate. It cannot access the private body projection.
+No new unsafe operation is required.
+
+A pending child can hold a strong reference to its own allocation
+through the registered worker waker. Disarming removes this reference
+on cancellation or resolution. The executor retires the gate before
+reusing its slot. Stale wakers still retain the empty allocation and
+its route, even after the worker has stopped. Large futures or outputs
+with long-lived wakers should use separate signals. Compact abort
+handles do not reduce storage retained by wakers.
+
+The [benchmark](../perf/src/bin/embedded_wakes.rs) submits 256 jobs
+after one warm-up job. Each returns a cloned waker. Allocation counts
+cover submission, installation, polling and join. The controller keeps
+all wakers until after shutdown. Escaped bytes count deallocations on
+waker release and include shared route metadata. These counts exclude
+runtime construction and user allocations. With ordinary jobs and no
+escaped wakers the separate layout can recycle a signal.
+
+| Capture | Layout | Allocations | Allocated bytes | Escaped bytes | Batch µs |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Separate | 511 | 36,824 | 10,328 | 87.5 |
+| 0 | Embedded | 256 | 34,816 | 34,904 | 79.1 |
+| 4096 | Separate | 511 | 1,085,400 | 10,328 | 506.2 |
+| 4096 | Embedded | 256 | 1,083,392 | 1,083,480 | 452.2 |
+
+[Raw data](../perf/embedded-wakes.csv) comes from one release process
+on CPUs 1 and 2. Times are medians of ten warm rounds and vary on this
+host. This comparison does not establish a general speedup.

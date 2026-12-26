@@ -6,7 +6,9 @@ enum Credit {
     Legacy(Reservation),
     Atomic(Lease),
 }
-use std::sync::TryLockError;
+use crate::ticket_executor::Signal;
+use std::sync::{OnceLock, TryLockError};
+use std::task::Wake;
 
 include!("inline_steps.rs");
 macro_rules! items { ($($i:item)*)=>{ $($i)* }; }
@@ -33,7 +35,56 @@ where
 }
 
 trait Runner: Send + Sync {
+    fn route(&self) -> &OnceLock<Signal> {
+        unreachable!("separate wake route")
+    }
+    fn waker(self: Arc<Self>) -> Waker {
+        unreachable!("separate wake route")
+    }
     fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()>;
+}
+
+// A waker reaches only this immutable, one-time route. The route is
+// installed after stealing, so it always points at the final owner.
+// The worker disarms its own stored waker on every terminal path.
+struct Embedded<F: Future, O> {
+    task: Allocation<F, O>,
+    signal: OnceLock<Signal>,
+}
+impl<F: Future, O> Cancel for Embedded<F, O> {
+    fn request(&self) {
+        self.task.request()
+    }
+}
+impl<F: Future + Send, O: Observer> Receipt<F::Output, O> for Embedded<F, O>
+where
+    F::Output: Send,
+{
+    fn state(&self) -> &Mutex<Pair<F::Output, O>> {
+        &self.task.control
+    }
+}
+impl<F: Future, O> Wake for Embedded<F, O> {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.signal.get().expect("bound route").notify();
+    }
+}
+impl<F: Future + Send + 'static, O: Observer> Runner for Embedded<F, O>
+where
+    F::Output: Send,
+{
+    fn route(&self) -> &OnceLock<Signal> {
+        &self.signal
+    }
+    fn waker(self: Arc<Self>) -> Waker {
+        Waker::from(self)
+    }
+    fn step(&self, cx: Option<&mut Context<'_>>, reservation: &mut Option<Credit>) -> Poll<()> {
+        self.task.step(cx, reservation)
+    }
 }
 
 // The only type that can call Runner::step. Never implement Clone or
@@ -61,6 +112,37 @@ impl Inline {
         F::Output: Send + 'static,
     {
         Self::allocate(future, Credit::Atomic(lease))
+    }
+    pub(in crate::runtime) fn embedded<F: Future + Send + 'static, O: Observer>(
+        future: F,
+        lease: Lease,
+    ) -> (Self, Handle<F::Output, O>)
+    where
+        F::Output: Send + 'static,
+    {
+        let storage = Arc::new(Embedded {
+            task: Allocation {
+                body: Mutex::new(Some(future)),
+                control: empty(),
+            },
+            signal: OnceLock::new(),
+        });
+        (
+            Self {
+                runner: storage.clone(),
+                reservation: Some(Credit::Atomic(lease)),
+            },
+            Handle(Some(storage)),
+        )
+    }
+    pub(crate) fn bind(&self, signal: Signal) {
+        assert!(self.runner.route().set(signal).is_ok(), "one wake route");
+    }
+    pub(crate) fn signal(&self) -> &Signal {
+        self.runner.route().get().expect("bound route")
+    }
+    pub(crate) fn waker(&self) -> Waker {
+        self.runner.clone().waker()
     }
     fn allocate<F: Future + Send + 'static, O: Observer>(
         future: F,

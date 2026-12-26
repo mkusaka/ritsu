@@ -4,6 +4,24 @@
 include!("../../verus-memory/proofs/strong.rs");
 use vstd::atomic::PermissionUsize;
 use vstd::simple_pptr::PointsTo;
+include!("../../verus-async/src/remote.rs");
+macro_rules! check_worker {
+    (pub fn arm<W>($w:ident:&mut Option<Option<W>>, $x:ident:W)->(bool,Option<W>) $register:block
+     pub fn disarm<W>($a:ident:&mut Option<Option<W>>)->Option<W> $take:block
+     $withdraw:item $move:item $release:item) => {
+        verus! {
+            fn arm<W>($w:&mut Option<Option<W>>,$x:W)->(out:(bool,Option<W>))
+                requires old($w).is_some(),
+                ensures out==(true,old($w).unwrap()),*final($w)==Some(Some($x)),
+            $register
+            fn disarm<W>($a:&mut Option<Option<W>>)->(out:Option<W>)
+                ensures final($a).is_none(),
+                    out==match *old($a) {Some(x)=>x,None=>None::<W>},
+            $take
+        }
+    }
+}
+remote_steps!(check_worker);
 
 verus! {
 struct Header {
@@ -49,12 +67,41 @@ impl Control {
 
     // A split abort handle may upgrade before both releases, or pause
     // after reading the count until both releases have completed.
-    pub fn retire(self,id:u64,external:usize,upgrade:bool)->(out:u64)
-        requires self.live(id,external),
+    pub fn retire(self,id:u64,external:usize,upgrade:bool,embedded:bool,escaped:usize)->(out:u64)
+        requires self.live(id,external),escaped<=usize::MAX-5,!embedded ==> escaped==0,
         ensures out==id,
     {
         let Control{p,owned:Tracked(mut owned),strong:Tracked(mut strong),weak:Tracked(mut weak)}=self;
         let header=p.borrow_mut(Tracked(&mut owned));
+        // An embedded worker holds a self-waker until disarm. The
+        // control cell remains alive even after both task rights are
+        // consumed if application code still holds wake references.
+        let mut worker=Some(None::<u64>);
+        if embedded {
+            let old=header.owners.fetch_add(Tracked(&mut strong),1);
+            assert(old==2);
+            let installed=arm(&mut worker,id);
+            assert(installed==(true,None::<u64>));
+        }
+        let base=if embedded {3usize}else{2usize};
+        let mut n=0usize;
+        while n<escaped
+            invariant n<=escaped, escaped<=usize::MAX-5,2<=base<=3,
+                strong.value()==base+n,header.owners.id()==strong.id(),
+            decreases escaped-n,
+        {
+            let old=header.owners.fetch_add(Tracked(&mut strong),1);
+            assert(old>0);
+            n+=1;
+        }
+        let payload=header.marker.take().unwrap();
+        if let Some(tag)=disarm(&mut worker) {
+            assert(embedded && tag==payload);
+            let old=header.owners.fetch_sub(Tracked(&mut strong),1);
+            assert(old>2);
+        }
+        let duplicate=disarm(&mut worker);
+        assert(duplicate.is_none() && strong.value()==escaped+2);
         let seen=header.owners.load(Tracked(&strong));
         let next=retained(seen).unwrap();
         let held=upgrade && external>0;
@@ -62,20 +109,38 @@ impl Control {
             let acquired=header.owners.compare_exchange(Tracked(&mut strong),seen,next);
             assert(acquired.is_ok());
         }
-        // Worker and observer may release in either order. If a weak
-        // upgrade holds the last strong right, the payload is already gone.
-        let payload=header.marker.take().unwrap();
         let first=header.owners.fetch_sub(Tracked(&mut strong),1);
         let one=owns_allocation(first); assert(!one);
         let second=header.owners.fetch_sub(Tracked(&mut strong),1);
-        let two=owns_allocation(second);
+        let mut final_owner=owns_allocation(second);
         if held {
-            assert(!two && header.marker.is_none());
-            let last=header.owners.fetch_sub(Tracked(&mut strong),1);
-            let three=owns_allocation(last); assert(three);
-        } else {
-            assert(two);
+            assert(!final_owner && header.marker.is_none());
+            let old=header.owners.fetch_sub(Tracked(&mut strong),1);
+            final_owner=owns_allocation(old);
         }
+        assert(final_owner==(escaped==0));
+        while n>0
+            invariant n==strong.value(),final_owner==(n==0),n<=escaped,escaped<=usize::MAX-5,
+                header.owners.id()==strong.id(),header.marker.is_none(),worker.is_none(),
+            decreases n,
+        {
+            // An upgrade while stale wakes keep storage alive cannot
+            // find a worker callback or resurrect an empty body.
+            if external>0 {
+                let now=header.owners.load(Tracked(&strong));
+                let added=retained(now).unwrap();
+                let ok=header.owners.compare_exchange(Tracked(&mut strong),now,added);
+                assert(ok.is_ok());
+                let stale=disarm(&mut worker);
+                assert(stale.is_none());
+                let prev=header.owners.fetch_sub(Tracked(&mut strong),1);
+                assert(prev>1);
+            }
+            let prev=header.owners.fetch_sub(Tracked(&mut strong),1);
+            final_owner=owns_allocation(prev);
+            n-=1;
+        }
+        assert(final_owner);
         assert(strong.value()==0);
         if external>0 {
             let late=header.owners.compare_exchange(Tracked(&mut strong),seen,next);
@@ -113,13 +178,13 @@ verus! {
 // The optional relay is shared even by repeated compact splits. Only
 // the observer and successful upgrades own a strong relay reference.
 // All other relay holders survive destruction of the full control cell.
-pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upgrade:bool)
+pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upgrade:bool,embedded:bool,escaped:usize)
     -> (out:u64)
-    requires control.live(id,direct),compact<usize::MAX,
+    requires control.live(id,direct),compact<usize::MAX,escaped<=usize::MAX-5,!embedded ==> escaped==0,
     ensures out==id,
 {
     if compact==0 {
-        return control.retire(id,direct,upgrade);
+        return control.retire(id,direct,upgrade,embedded,escaped);
     }
     let (p,Tracked(mut slot))=PPtr::new(Some(control));
     let (owners,Tracked(mut strong))=PAtomicUsize::new(1);
@@ -139,7 +204,7 @@ pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upg
     let release=owns_allocation(previous);
     assert(release && strong.value()==0);
     let target=p.borrow_mut(Tracked(&mut slot)).take().unwrap();
-    let identity=target.retire(id,direct,upgrade);
+    let identity=target.retire(id,direct,upgrade,embedded,escaped);
     assert(weak.value()==compact+1 && slot.value().is_none());
     let implicit=refs.fetch_sub(Tracked(&mut weak),1);
     let early=owns_allocation(implicit);

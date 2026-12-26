@@ -289,4 +289,58 @@ mod tests {
             Poll::Ready(Err(Cancelled))
         );
     }
+
+    #[cfg(target_has_atomic = "64")]
+    #[test]
+    fn embedded_wakes_release_the_last_strong_reference_after_shutdown() {
+        use std::{future::poll_fn, sync::mpsc, time::Duration};
+        for action in 0..4 {
+            let runtime = Runtime::with_embedded_wakes(1, 1).unwrap();
+            let marker = Arc::new(());
+            let guard = marker.clone();
+            let (send, wait) = mpsc::channel();
+            let mut once = Some(send);
+            let task = runtime
+                .spawn(poll_fn(move |cx| {
+                    let _ = &guard;
+                    let observer = cx.waker().clone();
+                    once.take().unwrap().send(observer.clone()).unwrap();
+                    if action == 0 {
+                        Poll::Ready(observer)
+                    } else {
+                        Poll::Pending
+                    }
+                }))
+                .unwrap();
+            let weak = task.abort_handle();
+            let wake = wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let ex = LocalExecutor::new();
+            match action {
+                0 => {
+                    let observed = ex.run_until(task).unwrap();
+                    assert!(wake.will_wake(&observed));
+                    runtime.shutdown();
+                }
+                1 => {
+                    weak.abort();
+                    assert!(ex.run_until(task).is_err());
+                    runtime.shutdown();
+                }
+                2 => {
+                    drop(task);
+                    runtime.shutdown();
+                }
+                _ => {
+                    runtime.shutdown();
+                    assert!(ex.run_until(task).is_err());
+                }
+            }
+            assert_eq!(Arc::strong_count(&marker), 1);
+            let storage = weak.0.as_ref().unwrap();
+            assert_eq!(storage.strong_count(), 1);
+            weak.abort();
+            wake.wake();
+            assert!(storage.upgrade().is_none());
+        }
+    }
 }

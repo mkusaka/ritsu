@@ -50,55 +50,57 @@ impl Drop for Pinned {
 
 #[test]
 fn stolen_pinned_send_only_payload_survives_remote_wake_and_abort() {
-    for abort in [false, true] {
-        let rt = Runtime::with_inline_tasks(2, 2).unwrap();
-        let pool = rt.spawner();
-        let ex = LocalExecutor::new();
-        let (unlock, gate) = mpsc::channel();
-        let (owner, home) = mpsc::channel();
-        let held = pool
-            .spawn_on(0, async move {
-                owner.send(thread::current().id()).unwrap();
-                gate.recv_timeout(LIMIT).unwrap();
-            })
-            .unwrap();
-        let source = home.recv_timeout(LIMIT).unwrap();
-        let (notify, started) = mpsc::channel();
-        let (report, dropped) = mpsc::channel();
-        let task = pool
-            .spawn_preferred(
-                0,
-                Pinned {
-                    address: Cell::new(None),
-                    owner: Cell::new(None),
-                    notify,
-                    report,
-                    _pin: PhantomPinned,
-                },
-            )
-            .unwrap();
-        let weak = task.abort_handle();
-        let wake = started.recv_timeout(LIMIT).unwrap();
-        if abort {
-            weak.abort()
-        } else {
-            wake.wake_by_ref()
-        }
-        let result = ex.run_until(task);
-        assert_eq!(
-            result,
+    for start in [Runtime::with_inline_tasks, Runtime::with_embedded_wakes] {
+        for abort in [false, true] {
+            let rt = start(2, 2).unwrap();
+            let pool = rt.spawner();
+            let ex = LocalExecutor::new();
+            let (unlock, gate) = mpsc::channel();
+            let (owner, home) = mpsc::channel();
+            let held = pool
+                .spawn_on(0, async move {
+                    owner.send(thread::current().id()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                })
+                .unwrap();
+            let source = home.recv_timeout(LIMIT).unwrap();
+            let (notify, started) = mpsc::channel();
+            let (report, dropped) = mpsc::channel();
+            let task = pool
+                .spawn_preferred(
+                    0,
+                    Pinned {
+                        address: Cell::new(None),
+                        owner: Cell::new(None),
+                        notify,
+                        report,
+                        _pin: PhantomPinned,
+                    },
+                )
+                .unwrap();
+            let weak = task.abort_handle();
+            let wake = started.recv_timeout(LIMIT).unwrap();
             if abort {
-                Err(Cancelled)
+                weak.abort()
             } else {
-                Ok(Box::new(42))
+                wake.wake_by_ref()
             }
-        );
-        assert_ne!(source, dropped.recv_timeout(LIMIT).unwrap());
-        unlock.send(()).unwrap();
-        ex.run_until(held).unwrap();
-        rt.shutdown();
-        wake.wake();
-        weak.abort();
+            let result = ex.run_until(task);
+            assert_eq!(
+                result,
+                if abort {
+                    Err(Cancelled)
+                } else {
+                    Ok(Box::new(42))
+                }
+            );
+            assert_ne!(source, dropped.recv_timeout(LIMIT).unwrap());
+            unlock.send(()).unwrap();
+            ex.run_until(held).unwrap();
+            rt.shutdown();
+            wake.wake();
+            weak.abort();
+        }
     }
 }
 

@@ -69,13 +69,14 @@ enum Slots {
 pub(super) struct Inbox {
     lanes: Arc<Vec<Lane>>,
     slots: Slots,
+    embedded: bool,
     owner: OnceLock<Thread>,
     hint: AtomicUsize,
     published: AtomicBool,
     idle: Idle,
 }
 impl Inbox {
-    pub(super) fn new(capacity: usize, atomic: bool) -> Self {
+    pub(super) fn new(capacity: usize, atomic: bool, embedded: bool) -> Self {
         const N: usize = IndexQueue::CAPACITY;
         Self {
             lanes: Arc::new(
@@ -84,6 +85,7 @@ impl Inbox {
                     .map(|base| Lane::new(capacity - base))
                     .collect(),
             ),
+            embedded,
             slots: if atomic {
                 Slots::Atomic((0..capacity).map(|_| AtomicSlot::new()).collect())
             } else {
@@ -163,7 +165,11 @@ where
             continue;
         };
         let position = lease.position;
-        let (task, join) = Inline::atomic(future, lease);
+        let (task, join) = if inbox.embedded {
+            Inline::embedded(future, lease)
+        } else {
+            Inline::atomic(future, lease)
+        };
         inbox.publish(position, task, movable)?;
         // Only a scheduling hint. The owner always checks every lane
         // on its final scan before park and every 32nd busy tick.
@@ -268,7 +274,11 @@ pub(super) fn drive(pool: &[Inbox], id: usize, capacity: usize) {
                     owner.0.idle.leave();
                     armed = false;
                 }
-                assert!(executor.try_spawn_inline(job));
+                if owner.0.embedded {
+                    assert!(executor.try_spawn_embedded(job));
+                } else {
+                    assert!(executor.try_spawn_inline(job));
+                }
             }
         }
         if armed {
@@ -314,9 +324,9 @@ mod tests {
     fn hot_lanes_cannot_starve_an_older_movable_ticket() {
         for atomic in [false, true] {
             let pool = [
-                Inbox::new(21, atomic),
-                Inbox::new(21, atomic),
-                Inbox::new(21, atomic),
+                Inbox::new(21, atomic, false),
+                Inbox::new(21, atomic, false),
+                Inbox::new(21, atomic, false),
             ];
             let mut joins = Vec::new();
             let target = Arc::new(());
@@ -364,7 +374,7 @@ mod tests {
         for atomic in [false, true] {
             for movable in [false, true] {
                 for early in [false, true] {
-                    let inbox = Inbox::new(15, atomic);
+                    let inbox = Inbox::new(15, atomic, false);
                     let owner = Owner(&inbox);
                     let marker = Arc::new(());
                     let mut staged = Vec::new();
@@ -417,7 +427,7 @@ mod tests {
     #[test]
     fn short_lanes_never_grant_past_the_flat_payload_array() {
         for capacity in 1..=23 {
-            let inbox = Inbox::new(capacity, true);
+            let inbox = Inbox::new(capacity, true, false);
             let mut held = Vec::new();
             for expected in 0..capacity {
                 let lease = inbox.claim().unwrap();
@@ -438,7 +448,7 @@ mod tests {
 
     #[test]
     fn close_between_steal_and_install_returns_destination_lease() {
-        let pool = [Inbox::new(1, true), Inbox::new(1, true)];
+        let pool = [Inbox::new(1, true, false), Inbox::new(1, true, false)];
         let join = submit::<_, std::task::Waker>(
             &pool,
             [0].into_iter(),
