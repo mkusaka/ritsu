@@ -1,0 +1,141 @@
+# Worker-driven readiness
+
+Opt in with `RuntimeBuilder::io_driver(IoDriver::Worker)` or
+`LocalExecutor::with_io_driver(IoDriver::Worker)`. A parked thread then waits
+in its own epoll or kqueue instead of a condition variable, so an event for
+its own task needs no second thread. The default stays the process-wide
+reactor thread. Linux and macOS only. Other targets keep the thread.
+
+## Decision
+
+| Question | One shared queue, polled in turns | One queue per worker |
+| --- | --- | --- |
+| Socket moves between threads | Nothing to do | The registration must move |
+| Event for another worker | The poller must wake it, as the thread does now | Rare after the move |
+| Polling worker starts a long poll | Every parked peer loses its events until someone takes over, so each turn needs a handoff | Peers poll their own queue |
+| Waking a parked worker | Needs to know who polls | Always the same queue |
+
+Tokio shares one queue. That fits, because a task woken by the poller usually
+runs on the poller. A started Ritsu task never leaves its owner. In a two
+worker exchange about half of all events would still cross threads, and more
+with more workers. The same rule makes a private queue safe to reason about:
+the thread that waits for the events is the only one that can run the tasks.
+
+**Choice: one queue per worker.** The cost is moving registrations and
+covering a worker that does not poll. Both are below.
+
+async-io lets any block_on caller drive one shared queue with a helper thread
+that backs off. The watchdog here borrows the backoff, but the helper never
+competes for a queue that is being served.
+
+## Who polls
+
+| Queue | Polled by |
+| --- | --- |
+| Shared | The reactor thread, always |
+| Private | Its owner when it parks, and without blocking after 32 task turns |
+| Private, owner stuck in one poll | The reactor thread, once every 10 ms |
+| Private, owner not running | Nobody. No wait may depend on it, see below |
+
+The bound counts completed turns, not time. If no worker is parked, each
+still serves its own queue at that bound.
+
+## Parking
+
+Each owner has a token with three states: empty, parked and notified. It
+behaves like the token of `std::thread::park`.
+
+1. The owner checks its run queue, then changes empty to parked. If the token
+   was notified it takes it and returns without sleeping.
+2. It waits in the kernel, resets the token, then dispatches the events.
+3. A waker publishes its work first, then swaps in notified. Only the caller
+   that saw parked interrupts the queue, through an eventfd or a user event.
+
+All updates are read-modify-write operations on one word, so either the owner
+sees the token or the waker sees parked. An interrupt is a kernel event and
+stays queued if the owner has not entered the kernel yet. Remote wakes,
+spawns, idle workers called to steal, shutdown and timers all use this path.
+Timers still run on their own thread.
+
+An early return is always allowed, because every caller checks its queues
+again. If another thread ever takes an interrupt from the queue, it must send
+it again.
+
+A waker holds the token strongly and the queue weakly. Keeping a waker does
+not keep a descriptor open.
+
+## Sockets that move
+
+A socket registers with the driver of the thread that creates it, or with the
+reactor thread if there is none. Before each wait the current thread compares
+the socket's home with its own driver:
+
+| Home | Current driver | Action |
+| --- | --- | --- |
+| Same | Same | None |
+| Shared or private, never moved | Another driver | Move to the current driver |
+| Private, never moved | None | Move to the reactor thread for good |
+| Private, moved before | Another or none | Move to the reactor thread for good |
+| Shared for good | Any | None |
+
+An accepted connection thus follows its task once. Halves used on two workers
+end on the reactor thread, which is the behavior without this option.
+
+A move adds the new registration before it removes the old one. Both point to
+the same wait queues. Adding reports readiness that already exists, so an
+event lost with the old registration shows up in the new one. A failed move
+is returned from the read or write. The old registration is unchanged and the
+call can be repeated.
+
+The order of a wait is subscribe, check the home, try the operation again.
+
+## When the owner leaves
+
+run_until and a worker's main loop attend their driver. On exit, also by a
+panic, the owner first stops being the current driver and then notifies every
+wait on that queue. A wait that survived, for example in a future sent to
+another thread, tries again and moves its socket.
+
+A nested run_until or `Runtime::block_on` hides the outer driver, so waits
+inside it move to the inner driver or the reactor thread.
+
+## Watchdog
+
+A task can block its owner while something waits on that queue. Examples are
+a foreign block_on inside a task, or the other half of a split socket. The
+reactor thread covers this:
+
+- While any owner is awake it checks every 10 ms. An owner that is awake and
+  has not polled between two checks is stuck, and the reactor thread takes
+  one round of its events and delivers them.
+- When every owner has been parked for a full check it sleeps without a
+  timeout. It announces that first and then looks at the owners again. An
+  owner leaving park changes its state first and then looks for the
+  announcement. With a fence on both sides one of them sees the other, and
+  the owner wakes the reactor thread.
+
+An idle process therefore has no periodic wakeups. A stuck owner delays
+events for others by up to about 20 ms.
+
+## Failure and shutdown
+
+| Case | Result |
+| --- | --- |
+| The queue or interrupt cannot be created | That worker uses the reactor thread. `Runtime::polling_workers` reports how many poll |
+| Waiting on a private queue fails | Its sockets report the error, as with the reactor thread. The owner sleeps in 1 ms steps and new sockets use the reactor thread |
+| Runtime dropped, sockets kept | They move on their next wait |
+| shutdown_idle_reactor | Returns false while a driver exists, because the watchdog needs the thread |
+
+## Invariants
+
+1. A wait never starts on a queue whose owner is not attending it.
+2. An owner that stops attending notifies all waits after it stopped.
+3. A registration is added before the old one is removed.
+4. Whoever takes an event from a queue delivers it, including an interrupt.
+5. An owner sleeps only in its own queue, and only after its token was empty.
+6. The reactor thread sleeps without a timeout only if all owners are parked
+   or gone.
+
+1 and 2 give no lost wake across owners. Suppose a wait passes the home check
+and the socket then moves to a queue whose owner leaves. The subscription
+came first, so the notification of 2 reaches it.
