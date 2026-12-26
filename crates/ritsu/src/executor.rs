@@ -13,6 +13,7 @@ use std::task::{Context, Poll, Wake, Waker};
 struct Ready {
     tasks: VecDeque<Arc<Signal>>,
     root: bool,
+    parked: bool,
 }
 
 #[derive(Default)]
@@ -23,14 +24,27 @@ struct Queue {
 
 impl Queue {
     fn enqueue(&self, signal: Arc<Signal>) {
-        self.ready.lock().unwrap().tasks.push_back(signal);
-        self.available.notify_one();
+        self.publish(|ready| ready.tasks.push_back(signal));
+    }
+
+    // Only the owner can wait. Test the flag under the same lock used by
+    // Condvar::wait so we cannot miss a concurrent transition to sleep.
+    fn publish(&self, update: impl FnOnce(&mut Ready)) {
+        let mut ready = self.ready.lock().unwrap();
+        update(&mut ready);
+        let parked = ready.parked;
+        drop(ready);
+        if parked {
+            self.available.notify_one();
+        }
     }
 
     fn wait(&self) -> bool {
         let mut ready = self.ready.lock().unwrap();
         while !ready.root && ready.tasks.is_empty() {
+            ready.parked = true;
             ready = self.available.wait(ready).unwrap();
+            ready.parked = false;
         }
         std::mem::take(&mut ready.root)
     }
@@ -42,8 +56,7 @@ impl Wake for Queue {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.ready.lock().unwrap().root = true;
-        self.available.notify_one();
+        self.publish(|ready| ready.root = true);
     }
 }
 
