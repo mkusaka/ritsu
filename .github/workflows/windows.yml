@@ -1,0 +1,25 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows.yml'
+      - 'crates/**'
+      - 'Cargo.lock'
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  fallback:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
+      - run: cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
