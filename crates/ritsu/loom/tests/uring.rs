@@ -409,3 +409,25 @@ fn redundant_markers_compete_with_the_late_data_completion() {
         assert_eq!(*retired[0], 73);
     });
 }
+
+include!("../../src/scan_steps.rs");
+scan_steps!(items);
+
+#[test]
+fn status_reader_sees_backup_and_scan_count_together() {
+    loom::model(|| {
+        let status = Arc::new(loom::sync::Mutex::new((0u64, false)));
+        let report = status.clone();
+        let worker = thread::spawn(move || {
+            for observed in [None, Some(true), Some(false)] {
+                let mut snapshot = report.lock().unwrap();
+                *snapshot = next_scan(snapshot.0, snapshot.1, observed);
+            }
+        });
+        let (count, queued) = *status.lock().unwrap();
+        assert_eq!(queued, count > 0);
+        assert!(count <= 2);
+        worker.join().unwrap();
+        assert_eq!(*status.lock().unwrap(), (2, true));
+    });
+}

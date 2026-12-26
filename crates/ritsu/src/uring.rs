@@ -20,6 +20,7 @@ macro_rules! report_item {
 }
 report_steps!(report_item);
 partition_steps!(report_item);
+include!("scan_steps.rs");
 scan_steps!(report_item);
 mod owner;
 

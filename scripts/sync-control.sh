@@ -126,6 +126,7 @@ if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a cursor result larger than its owned buffer'
 
+cp crates/ritsu/src/scan_steps.rs "$tmp/src/"
 sed 's/unresolved==0/unresolved==1/' crates/ritsu/src/report_steps.rs >"$tmp/src/report_steps.rs"
 if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

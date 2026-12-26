@@ -564,3 +564,21 @@ have entered the kernel. The scan counter saturates and cannot authorize
 retirement. The counter and sticky backup flag share their implementation
 with the retirement proof. Thread selection and mutex exclusion are
 checked by tests and remain outside that proof.
+
+### Weak gate to transfer
+
+[File admission](../crates/verus-memory/irc11/file_cas.rs) executes
+an acquire load and a strong compare-exchange using the production
+orders. Under a dense single-gate history a winning update extends
+the frontier and carries the prior publication into the new view.
+The client checks the same transfer code used in the blocking and
+native drivers. Cancellation and empty input return the same owner,
+and a read or write requires a winning start. Finish and loss are
+then the only legal state changes.
+
+The request owner and cancelling observer are the only actors at
+this cut. A failed comparison leaves the request intact. A separate
+lemma uses the actual failed observation relation to show that the
+only possible conflicting phase is cancellation. The pinned wrapper
+does not provide this relation on its returned byte. Neither the
+scheduler's handoff nor OS effects follow from this check.

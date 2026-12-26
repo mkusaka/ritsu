@@ -1128,3 +1128,17 @@ Loom cases and the real worker race under strict Miri passed.
 - Recovery details distinguish failed thread creation, returned work
   and dedicated reaping. Monitor counts are diagnostic only. The
   updated retirement client passed 35 checks. Kernel tests are separate.
+
+## 2026-12-26 — Admission, reuse and physical drain
+
+- A tracks reader retirement and semaphore delivery, including a
+  rollback that merges a notification. B composes the mask, FIFO
+  and slot ledger through both seals. Permanent emptiness still
+  depends on service of outstanding reservations and claims.
+- C saves eight bytes per ticket slot. [Startup and warm data](ticket-executor.md)
+  include the noisy retained-capture timings. The new reuse proof and
+  controls check that an escaped signal cannot be reset.
+- D connects the weak gate to owned buffer dispatch. The 51 checks
+  keep actual failed observations as a separate premise. Loom now
+  exercises coherent backup and scan snapshots. This fixes the
+  unused macro failure in the models job on fae7c610.

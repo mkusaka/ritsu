@@ -400,3 +400,13 @@ if "$IRC11_VERUS" --cfg missed_seal_control --verify-root --verify-function refr
     exit 1
 fi
 echo "iRC11 rejected missing a seal after a failed CAS."
+
+model=crates/verus-memory/irc11/file_cas.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg unchanged_gate_control --verify-root --verify-function attempt "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(frontier(*p,base,last+1,next))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a successful file CAS that failed to advance the phase."

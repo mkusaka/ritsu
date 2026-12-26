@@ -70,13 +70,13 @@ macro_rules! owned {
          -> (T, Result<usize, E>) $check:block
     ) => {
         verus! {
-            enum Transfer<T> $variants
+            pub enum Transfer<T> $variants
             // The pair models initialized bytes and an opaque owner identity.
             // AsRef and the kernel keeping the same owner are trust boundaries.
             fn initialized<T>(buffer:&(Vec<u8>,T))->(n:usize)
                 ensures n == buffer.0@.len(),
             { buffer.0.len() }
-            fn route_buffer<T>($s: bool, $w: bool, $b: (Vec<u8>,T)) -> (out: Transfer<(Vec<u8>,T)>)
+            pub fn route_buffer<T>($s: bool, $w: bool, $b: (Vec<u8>,T)) -> (out: Transfer<(Vec<u8>,T)>)
                 ensures match out {
                     Transfer::Cancelled(b) => !$s && b == $b,
                     Transfer::Empty(b) => $s && b == $b && b.0@.len() == 0,

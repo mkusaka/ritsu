@@ -74,3 +74,19 @@ if "$verus" "$tmp/crates/ritsu/proofs/returns.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: draining a batch must return its entire capacity.'
+
+if "$verus" crates/ritsu/proofs/ticket_route.rs --verify-root --verify-function embedded_between --cfg pick_spare_control >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(chosen.is_none())' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected treating a spare signal as an embedded route.'
+
+if "$verus" crates/ritsu/proofs/ticket_reuse.rs --verify-root --verify-function after_retirement --cfg alias_reset_control >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(owners==1)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected resetting a ticket signal with a live alias.'

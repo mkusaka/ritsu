@@ -165,4 +165,5 @@ macro_rules! checked_scan {
         }
     };
 }
+include!("../src/scan_steps.rs");
 scan_steps!(checked_scan);
