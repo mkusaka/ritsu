@@ -134,7 +134,12 @@ io_uring, storage and proof upkeep.
 | Signals, child processes, standard streams | crates/ritsu/src/signal.rs, process.rs, stdio.rs |
 | Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
 | HTTP/1.1 and TLS | crates/ritsu-http, crates/ritsu-tls |
-| Public API comments and the user guide | doc comments in channel, sync, fs, files, uring and primitives |
+| WebSocket | crates/ritsu-ws |
+| Pausable clock and timer storage | crates/ritsu/src/io/time.rs, clock_owner.rs, interval.rs |
+| Randomized cross-backend stress tests | crates/ritsu-stress |
+| Windows support statement and CI | cfg gates and .github/workflows/windows.yml |
+| Proof coverage report | scripts/proof-coverage.py |
+| Channel, lock, budget, blocking pool and file system fixes | behavior in channel, sync, oneshot, blocking, fs, files, mailbox, coop and primitives |
 
 ## Implementation milestones
 
