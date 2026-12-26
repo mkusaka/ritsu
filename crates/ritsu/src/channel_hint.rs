@@ -1,0 +1,38 @@
+include!("hint_steps.rs");
+macro_rules! hint_items {
+    ($($i:item)*) => { $($i)* };
+}
+hint_steps!(hint_items);
+
+#[derive(Default)]
+struct Hint {
+    occupied: AtomicBool,
+    misses: AtomicU16,
+}
+
+impl Hint {
+    fn publish(&self, occupied: bool) {
+        self.occupied.store(occupied, Ordering::Relaxed);
+    }
+
+    // Only one-shot backpressure at capacity one can benefit here.
+    // A single-thread executor cannot advance its peer inside this
+    // poll. Back off after repeated misses and sample again later.
+    fn probe(&self, sending: bool) {
+        let misses = self.misses.load(Ordering::Relaxed);
+        let mut left = probe_limit(misses);
+        loop {
+            let occupied = self.occupied.load(Ordering::Relaxed);
+            left = probe_again(left, sending, occupied);
+            if left == 0 {
+                if sending == occupied {
+                    self.misses.store(miss_count(misses), Ordering::Relaxed);
+                } else if misses != 0 {
+                    self.misses.store(0, Ordering::Relaxed);
+                }
+                break;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}

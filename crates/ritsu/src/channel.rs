@@ -5,9 +5,13 @@ use std::task::{Poll, Waker};
 use std::{
     collections::VecDeque,
     fmt,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU16, Ordering},
+        Arc, Condvar, Mutex,
+    },
 };
 
+include!("channel_hint.rs");
 include!("channel_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
@@ -75,6 +79,7 @@ struct Shared<T> {
     state: Mutex<State<T>>,
     limit: usize,
     available: Condvar,
+    hint: Hint,
 }
 impl<T> Shared<T> {
     fn close(&self, discard: bool) -> bool {
@@ -155,6 +160,7 @@ fn pair<T>(limit: usize) -> (Sender<T>, Receiver<T>) {
         }),
         limit,
         available: Condvar::new(),
+        hint: Hint::default(),
     });
     (
         Sender(Arc::new(Producers(shared.clone()))),
@@ -200,6 +206,10 @@ impl<T> Subscription<'_, T> {
     async fn wait(&mut self) {
         std::future::poll_fn(|cx| {
             let wake = cx.waker().clone();
+            if self.ticket.is_none() && self.shared.limit == 1 {
+                self.shared.hint.probe(self.sending);
+            }
+            // A stale hint cannot skip registration or claim readiness.
             let mut state = self.shared.state.lock().unwrap();
             let ready = self.ready(&state);
             let (retry, old) = self
@@ -248,6 +258,9 @@ impl<T> Sender<T> {
         let mut state = shared.state.lock().unwrap();
         let closed = state.closed;
         commit(&mut state.queue, closed, shared.limit, value)?;
+        if shared.limit == 1 {
+            shared.hint.publish(true);
+        }
         let sleeping = state.sleepers > 0;
         let reader = select(&mut state.readers);
         let writer = if pass_writer(waited, state.queue.len(), shared.limit) {
@@ -294,6 +307,9 @@ impl<T> Receiver<T> {
         let closed = state.closed;
         let before = state.queue.len();
         let value = consume(&mut state.queue, closed)?;
+        if shared.limit == 1 {
+            shared.hint.publish(false);
+        }
         let writer = if start_writer(before, shared.limit) {
             select(&mut state.writers)
         } else {
@@ -335,6 +351,9 @@ impl<T> Receiver<T> {
         let closed = state.closed;
         let before = state.queue.len();
         let value = consume(&mut state.queue, closed).map_err(|_| RecvError)?;
+        if shared.limit == 1 {
+            shared.hint.publish(false);
+        }
         let writer = if start_writer(before, shared.limit) {
             select(&mut state.writers)
         } else {

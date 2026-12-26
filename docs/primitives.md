@@ -452,3 +452,42 @@ the median across eight alternating rounds after warm-up.
 All capacity-one cases favor async-channel on this shared host. Capacity
 64 reduces elapsed time for Ritsu with higher median message latency.
 The samples do not isolate executor parking from queue contention.
+
+## Capacity-one retry cost
+
+After a failed transfer on a one-slot channel, a new subscription
+samples a relaxed occupancy hint up to 128 times before taking the
+registration lock. The probe returns no readiness decision. A stale
+sample only changes the delay. Pending tickets never probe. A shared
+miss counter reduces the limit to one after 32 misses. A hit or counter
+rollover restores the short spin window. Updates can overwrite each
+other because the counter is only a tuning hint. This spends CPU to
+avoid park and wake cycles when a remote peer is active.
+
+[Verus](../crates/ritsu/proofs/channel_hint.rs) checks the shared
+bounded countdown and exact subscription outcome with arbitrary stale
+samples (29 including imports). A nondecreasing countdown fails the
+postcondition. [Loom](../crates/ritsu/loom/tests/channel_hint.rs) runs
+the atomic probe and a publication race in the one-sample mode. The
+latter checks the receiver and sender on both stale observations.
+It also runs the full countdown without competition. Neither load
+nor store supplies ordering for payloads. The mutex remains mandatory.
+
+The [repeat](../perf/channels-hint.csv) used the same channel harness.
+
+| Capacity-one endpoint | Original ms | Repeat ms | async-channel repeat ms | Repeat p99 µs, Ritsu / async-channel |
+| --- | ---: | ---: | ---: | ---: |
+| SPSC | 313.53 | 3.91 | 260.16 | 0.89 / 50.21 |
+| MPSC | 345.59 | 77.17 | 195.92 | 108.01 / 313.59 |
+| MPMC | 337.48 | 40.64 | 125.25 | 59.28 / 198.78 |
+
+The [one-thread control](../perf/src/bin/turns.rs) runs 32,768 transfers
+in two futures sharing one driver. Use the same command with `--bin turns`.
+Twelve alternating samples after warm-up measured median one-slot time
+of 7.749 ms [before](../perf/turns-before.csv) and 7.247 ms
+[after](../perf/turns.csv), versus 5.464 for async-channel in the
+repeat. Capacity 64 measured 0.761 and 0.664 ms respectively. Dedicated
+thread samples vary sharply with scheduling. These shared-host timings
+do not establish a speedup on other machines, CPU efficiency or a bound
+on end-to-end delay. Measure CPU and pinned-core distributions before
+extending the optimization to other capacities.
