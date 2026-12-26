@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/macos.yml'
-      - 'crates/ritsu/Cargo.toml'
-      - 'crates/ritsu/src/io.rs'
-      - 'crates/ritsu/src/io/**'
-      - 'crates/ritsu/src/oneshot.rs'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/src/**'
+      - 'crates/*/tests/**'
       - 'Cargo.lock'
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -29,5 +31,5 @@ jobs:
       - run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
       - run: 'cargo +stable test --locked -p ritsu --lib io::'
       - run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
-      - run: cargo +stable test --locked -p ritsu --test io --test transfer --test buffered --test readiness --test clock_shutdown --test fs
+      - run: cargo +stable test --locked --workspace
       - run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network

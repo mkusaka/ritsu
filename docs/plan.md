@@ -30,6 +30,22 @@ The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
 cost of idle connections found in the same review. Track macro and include
 growth in production sources during items 1 to 4. It makes review harder.
 
+### Work in progress
+
+Two groups of agents push to main. Group L works in local branches and
+integrates in batches. Avoid these paths until the row is removed, or keep
+edits small. Everything else is open, including item 3, Linux measurements,
+io_uring, storage and proof upkeep.
+
+| Group L scope | Paths |
+| --- | --- |
+| Items 1 and 2, async spawn, builder, block_on | crates/ritsu/src/runtime.rs, src/runtime, src/executor.rs |
+| Poll-based readiness, split halves, socket options, ecosystem adapters | crates/ritsu/src/io.rs, src/io, crates/ritsu-compat |
+| Signals, child processes, standard streams | crates/ritsu/src/signal.rs, process.rs, stdio.rs |
+| Combinators, streams, task locals, supervision, retry | crates/ritsu/src/future.rs, stream.rs, task_local.rs, time.rs, supervisor.rs |
+| HTTP/1.1 and TLS | crates/ritsu-http, crates/ritsu-tls |
+| Public API comments and the user guide | doc comments in channel, sync, fs, files, uring and primitives |
+
 ## Implementation milestones
 
 M1–M5 track this implementation pass across the seven long-term phases.
