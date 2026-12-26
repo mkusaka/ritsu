@@ -1060,3 +1060,15 @@ Loom cases and the real worker race under strict Miri passed.
   tail regression and the repeat with a checked empty notification path.
   Forty runtime and fourteen Loom tests passed alongside strict Miri
   on repeated ready edges. Apple readiness also passed on 55699a8c.
+
+## 2026-12-26 — Ownership across completion
+
+- A checks which role closes on final endpoint drop and late commits
+  after the last decrement. B tracks box generations through teardown
+  and ties successful packed publication to a cell permission.
+- C derives steal and offer grants from packed CAS results. Fault
+  controls distinguish failed steals and unrecorded successful offers.
+- D shares both slice bodies with Verus. A short update preserves
+  padding and the unread suffix. Counts cannot include padding.
+  The changes add no dependency. Performance acceptance still requires
+  matched measurements and the kernel write remains a modeled effect.

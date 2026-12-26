@@ -151,6 +151,7 @@ echo 'Rejected skipping the drain retry countdown'
 cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
 mkdir -p "$tmp/src/io"
 cp crates/ritsu/proofs/{alignment,padded}.rs "$tmp/proofs/"
+cp crates/ritsu/src/buffer_steps.rs "$tmp/src/"
 cp crates/ritsu/src/io/alignment_steps.rs "$tmp/src/io/"
 sed 's/initialized-size/0/' crates/ritsu/src/io/window_steps.rs >"$tmp/src/io/window_steps.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-only-module window --verify-function window_start >"$tmp/log" 2>&1 ||
@@ -160,3 +161,23 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-onl
     exit 1
 fi
 echo 'Rejected passing alignment padding to the kernel'
+
+sed 's/let (_,body)=bytes.split_at_mut/let (body,_)=bytes.split_at_mut/' \
+    crates/ritsu/src/io/window_steps.rs >"$tmp/src/io/window_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-only-module window --verify-function exposed_mut >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out@==old($y)@.subrange' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected exposing the prefix instead of the owned window'
+
+cp crates/ritsu/src/io/window_steps.rs "$tmp/src/io/"
+sed 's/n <= initialized(\&buffer)/n <= buffer.data.len()/' crates/ritsu/src/buffer_steps.rs >"$tmp/src/buffer_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-only-module window --verify-function checked_buffer >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.1==match $r' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected counting alignment padding in an I/O result'

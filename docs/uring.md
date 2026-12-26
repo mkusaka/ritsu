@@ -487,6 +487,11 @@ The runtime shares the exposed-window calculation with this client.
 The SQ plan contains only the aligned range. A lost observation preserves
 the original base, provenance and both permissions. A terminal witness
 permits joining them again before deallocating the original capacity.
+The same client verifies both production slice functions on a Vec,
+the untouched padding and suffix of a prefix read, and rejection of
+completion counts above the exposed size even when they fit the Vec.
+This uses a copy to model the kernel effect. AsRef dispatch and the
+identity of the slice address across raw kernel access remain trusted.
 The typed model does not prove Vec internals or replace the separate
 [pool return proof](../crates/ritsu/proofs/pooled_recovery.rs).
 

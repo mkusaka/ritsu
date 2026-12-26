@@ -134,13 +134,12 @@ pub struct OwnedBuffer {
 impl Deref for OwnedBuffer {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.bytes[window_start(self.bytes.len(), self.cache.size)..]
+        exposed(self.bytes.as_slice(), self.cache.size)
     }
 }
 impl DerefMut for OwnedBuffer {
     fn deref_mut(&mut self) -> &mut [u8] {
-        let start = window_start(self.bytes.len(), self.cache.size);
-        &mut self.bytes[start..]
+        exposed_mut(self.bytes.as_mut_slice(), self.cache.size)
     }
 }
 impl Drop for OwnedBuffer {
