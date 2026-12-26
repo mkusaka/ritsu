@@ -4,8 +4,8 @@ use ritsu::{
 };
 use std::io::{self, ErrorKind, Read};
 
-struct Slice(&'static [u8]);
-impl AsyncRead for Slice {
+struct Slice<'a>(&'a [u8]);
+impl AsyncRead for Slice<'_> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         self.0.read(dst)
     }
@@ -95,4 +95,36 @@ fn cancelled_refill_retains_prefix_and_resumes_without_duplicate_bytes() {
             assert_eq!(byte, [b'f']);
         }))
         .unwrap()
+}
+
+#[test]
+fn first_match_in_every_lane_with_partial_prefix_and_limits() {
+    LocalExecutor::new().run_until(async {
+        for cap in [7, 8, 9, 15, 16, 17, 32] {
+            for first in 0..32 {
+                let mut bytes = [0x80; 33];
+                bytes[first] = 0;
+                bytes[first + 1] = 0;
+                let mut reader = BufReader::with_capacity(cap, Slice(&bytes)).unwrap();
+                let mut dst = vec![42];
+                let cut = first + 1;
+                let err = reader.read_until(0, &mut dst, cut).await.unwrap_err();
+                assert_eq!(err.kind(), ErrorKind::InvalidData);
+                assert_eq!(&dst[1..], &bytes[..first]);
+                assert_eq!(reader.read_until(0, &mut dst, cut + 1).await.unwrap(), 1);
+                assert_eq!(dst[0], 42);
+                assert_eq!(&dst[1..], &bytes[..=first]);
+                dst.clear();
+                assert_eq!(reader.read_until(0, &mut dst, 1).await.unwrap(), 1);
+                assert_eq!(dst, [0]);
+                let (rest, mut suffix) = reader.into_parts();
+                suffix.extend_from_slice(rest.0);
+                assert_eq!(suffix, &bytes[first + 2..]);
+                let mut full = BufReader::with_capacity(cap, Slice(&bytes)).unwrap();
+                dst.clear();
+                assert_eq!(full.read_until(0, &mut dst, 33).await.unwrap(), first + 1);
+                assert_eq!(dst, &bytes[..=first]);
+            }
+        }
+    });
 }

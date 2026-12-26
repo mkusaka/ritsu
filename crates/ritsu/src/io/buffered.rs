@@ -4,6 +4,8 @@ use std::{future::Future, io};
 include!("cursor.rs");
 macro_rules! rust_items {($($i:item)*)=>{$($i)*};}
 cursor_steps!(rust_items);
+include!("delimiter_steps.rs");
+delimiter_steps!(rust_items);
 
 pub trait AsyncBufRead: AsyncRead {
     /// Return the unconsumed bytes of a single fill. Empty means EOF.
@@ -72,12 +74,11 @@ impl<R: AsyncRead> BufReader<R> {
                 return Ok(dst.len() - before);
             }
             let chunk = &bytes[..remaining.min(bytes.len())];
-            let split = chunk.iter().position(|b| *b == delimiter);
-            let n = split.map_or(chunk.len(), |i| i + 1);
+            let (n, found) = scan_record(chunk, delimiter);
             dst.try_reserve(n).map_err(io::Error::other)?;
-            dst.extend_from_slice(&chunk[..n]);
+            append_record(dst, &chunk[..n]);
             self.consume(n)?;
-            if split.is_some() {
+            if found {
                 return Ok(dst.len() - before);
             }
         }

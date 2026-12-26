@@ -702,3 +702,17 @@ proving eventual reaper service remain open.
   [recovery proof](uring.md) connects terminal evidence to clearing and
   credit transfer. The 288-test local all-feature run does not establish
   kernel behavior. Atomic native endurance is tracked separately.
+
+### Bounded stream progress
+
+- A. Bounded priority dispatch preserves FIFO within ties. Actor requests
+  carry a single-use reply. Caller cancellation can abandon that reply.
+- B. The anchor proof now includes stale observations and weak-memory
+  reclamation. Packed removal preserves the pinned prefix. See [storage](storage.md).
+- D. [Delimiter scans](buffered.md) check first-match order, byte contents
+  and service under a finite budget. The scalar experiment regressed and
+  was replaced before integration. Local all-feature and Ohm suites passed
+  298 and 267 tests respectively.
+- C. Timer registration and cancellation recheck the advertised sleep.
+  [Paired samples](../perf/clock-pairs.csv) show cheaper cancellation and
+  slightly higher registration cost. The due-set argument assumes service.

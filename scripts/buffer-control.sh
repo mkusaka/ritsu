@@ -60,3 +60,14 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected pooling an in-flight lease without a terminal witness'
+
+model=crates/ritsu/proofs/buffered.rs
+sed 's/(chunk\[i+7\]==delimiter)/(chunk[i+6]==delimiter)/' crates/ritsu/src/io/delimiter_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
+sed 's|../src/io/delimiter_steps.rs|broken.rs|' "$model" >"$tmp/$model"
+if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'invariant not satisfied at end of loop body' "$tmp/log" ||
+    ! grep -Fq '$b@[j]!=$d' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected skipping the last byte of a scan block'
