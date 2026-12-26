@@ -14,3 +14,10 @@ pub use slot::{oneshot, Publisher, Receiver, TryTakeError};
 /// Producers must close explicitly. An empty queue without producers still
 /// reports Empty until closed.
 pub mod tickets;
+
+mod deque;
+mod storage;
+pub use deque::{Ring, StealDeque};
+pub use storage::{Arena, Key};
+mod slab;
+pub use slab::{ConcurrentSlab, Lease};

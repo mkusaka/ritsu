@@ -257,3 +257,11 @@ completed 1,105,056 file operations and 736,704 jobs. Descriptors stayed
 at eight. Post-warmup RSS moved from 2,064 to 2,072 KiB. The separate
 [two-hour native job](https://github.com/mkusaka/ritsu/actions/runs/51958064456)
 started at 7e91617. Its result must be read independently of the short CI run.
+
+## 2026-12-26 — P0 storage foundations
+
+Added a ring, movable-entry deque, arena and concurrent slab to verus-memory.
+The storage harness checks nine items including actual generation and count
+decisions. Three native cases and the Loom crate's storage cases passed.
+Underlying Arc, mutex serialization and the mapping to concurrent histories
+remain trusted. Integration and benchmark status are tracked separately.

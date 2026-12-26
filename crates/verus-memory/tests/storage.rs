@@ -1,0 +1,89 @@
+use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use verus_memory::{Arena, ConcurrentSlab, Ring, StealDeque};
+
+#[test]
+fn wrapped_storage_and_stolen_jobs_match_reference() {
+    for capacity in 0..=8 {
+        let mut ring = Ring::with_capacity(capacity);
+        let mut deque = StealDeque::with_capacity(capacity);
+        let mut model = VecDeque::new();
+        for i in 0..200 {
+            if capacity == 0 {
+                assert_eq!(ring.try_push(i), Err(i));
+            } else {
+                assert_eq!(ring.try_push(i), Ok(()));
+                assert_eq!(ring.pop(), Some(i));
+            }
+            deque.push_back(i);
+            model.push_back(i);
+            if i % 3 == 1 {
+                let selected = model
+                    .iter()
+                    .rposition(|v| v % 4 == 0)
+                    .and_then(|pos| model.remove(pos));
+                assert_eq!(deque.steal_matching(|v| v % 4 == 0), selected);
+            }
+            if i % 2 == 0 {
+                assert_eq!(deque.pop_front(), model.pop_front());
+            }
+        }
+        while let Some(value) = model.pop_front() {
+            assert_eq!(deque.pop_front(), Some(value));
+        }
+        assert!(deque.is_empty());
+    }
+}
+
+#[test]
+fn stale_and_foreign_keys_never_alias() {
+    let mut a = Arena::new();
+    let mut b = Arena::new();
+    let old = a.insert(String::from("first"));
+    let foreign = b.insert(23);
+    assert!(a.get(foreign).is_none());
+    assert_eq!(a.remove(old).unwrap(), "first");
+    let key = a.insert(String::from("second"));
+    assert!(a.get_mut(old).is_none());
+    assert!(a.remove(old).is_none());
+    assert_eq!(a.get(key).unwrap(), "second");
+}
+
+struct Probe(Arc<AtomicUsize>);
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn concurrent_retirement_waits_for_every_observer() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let slab = ConcurrentSlab::new();
+    let key = slab.insert(Probe(drops.clone()));
+    let lease = slab.acquire(key).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let extra = lease.clone();
+            let slab = &slab;
+            scope.spawn(move || {
+                let _extra_after_close = extra.clone();
+                slab.retire(key)
+            });
+        }
+    });
+    assert!(!slab.retire(key));
+    assert!(slab.acquire(key).is_none());
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    assert_eq!(slab.occupied(), 1);
+    drop(lease);
+    assert_eq!(slab.occupied(), 0);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    let current = slab.insert(Probe(drops.clone()));
+    assert_ne!(key, current);
+    assert!(slab.retire(current));
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
