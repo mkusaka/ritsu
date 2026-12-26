@@ -1,0 +1,7 @@
+# Working on Ritsu
+
+- Write code, comments, documentation, and commits in English.
+- Read docs/design.md, docs/plan.md and the latest docs/progress.md entry first.
+- Split independent tasks by the ownership table in docs/plan.md. Give workers separate checkouts or disjoint paths. Share protocol changes before implementation. Only the integrator updates main. Check the remote head before each push and preserve concurrent work. Never force push.
+- Provision the environment once using README.md. Reuse the Cargo cache. Run targeted tests while editing, use bash scripts/check.sh fast for Ohm iteration, and run bash scripts/check.sh on the integrated change. Use official stable for measurements.
+- Keep each commit independently reviewable. Update docs/progress.md at milestone boundaries with reproducible evidence, trust assumptions and the next open question. Distinguish model checks, executable proofs, tests and performance observations.

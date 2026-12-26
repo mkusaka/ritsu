@@ -3,3 +3,28 @@
 ## 2026-12-26 — Design baseline
 
 Selected an owner-thread executor with cross-thread notification. Established independent lifecycle, memory and runtime work packages. No end-to-end verification or performance claims.
+
+## 2026-12-26 — Local baseline
+
+Integrated the three lanes and exercised a remote sender waking a local task. The executor uses a mutex-protected FIFO, a condition variable and owner-local task storage. Cancellation of an idle task queues cleanup. Pending jobs and results stay on the owner. The async receiver registers its waker before inspecting the slot.
+
+| Check | Local result | Boundary |
+| --- | --- | --- |
+| Stable 1.101.0, nextest 0.9.154 | 22 passed, no skips. Formatting, Clippy with warnings denied and doctest command passed. Example printed 42. | Selected schedules only |
+| Ohm 1.100.0-18 | All-target check and the same 22 tests passed | Development only |
+| Verus 0.2026.12.20.7c69201 | Lifecycle 12, registration 2, publication 2 verified. Zero errors. | Verifier counts include generated items. No project admits or external bodies in these models. |
+
+The lifecycle specification shares the Rust transition table through a macro. The registration model separates publication, taking a registered waiter and delivering the wake. Its invariant allows a resolved waiting receiver only with an outstanding obligation, a wake in flight or a delivered notification. It abstracts waker identity and assumes a single poller. The publication model conserves committed payloads. Neither model proves the mutex implementation. Eventual delivery, scheduler fairness, execution refinement and weak memory remain open.
+
+## 2026-12-26 — Measurement baseline
+
+Ran the README benchmark on stable 1.101.0, optimized, Linux x86_64, AMD EPYC 9V74, shared environment without CPU pinning. One owner, immediately ready futures, 256 batches of 256 spawns and joins per sample, one warmup sample. Raw elapsed nanoseconds for 65,536 tasks per sample:
+
+```text
+22385754 22685556 21969427 21716044 22273005
+22414217 22707619 23124938 21560941 21689856
+```
+
+This includes allocation and result checks. It does not measure remote wake latency or support comparisons with other runtimes.
+
+Next parallel work: track a unique queue obligation through cancellation and cleanup, test a release/acquire handoff in isolation, and build a deterministic scheduler harness. Integrate verus-tla fairness arguments only after specifying the observable queue steps.
