@@ -63,6 +63,9 @@ pub(crate) struct Tickets {
 }
 
 impl Tickets {
+    pub(crate) fn len(&self) -> usize {
+        self.pending.len()
+    }
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()

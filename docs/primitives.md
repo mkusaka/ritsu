@@ -127,7 +127,7 @@ by address space. There is no rendezvous mode.
 | RwLock | Linear payload, final observer, safe delayed reports, cancellation | Arc implementation, gate progress and callback service |
 | Semaphore | Credit model and executable handoff, Loom cancellation versus grant | Queue and eventual service assumptions above |
 | SPSC, MPSC, MPMC | [Push, pop, seal and typed capacity-two history](../crates/ritsu/proofs/channel.rs), thread and cancellation tests | Topology wrappers, retry forwarding, endpoint destruction and arbitrary histories remain open |
-| Barrier | Reuse and withdrawal tests | Generation progress and refinement open |
+| Barrier | Live arrival count, detach, reuse and withdrawal | Eventual arrival and callback delivery assumed |
 
 Run `bash scripts/sync-control.sh` to reject over-capacity commits, a
 writer entering alongside a reader and failure to forward a selected grant.
@@ -515,7 +515,7 @@ races set-reset with registration and signal consumption with coalescing.
 [Public tests](../crates/ritsu/tests/reset.rs) also run under Miri,
 including a callback that resets and registers inside wake. Neither
 callback progress nor full future refinement follows from these cuts.
-No dedicated reset-event comparison is available yet.
+The comparisons below cover pulses and coalescing.
 
 ## Affinity and CPU control
 
@@ -655,3 +655,59 @@ the actual grant, cancellation and auto-reset behavior. Immediate
 acquire and drop measured a median 1.355 ms [before](../perf/mutex.csv)
 and 1.326 ms [after](../perf/credit.csv), versus 1.970 ms for async-lock,
 across seven post-warmup rounds of 100,000 operations.
+
+## Barrier, countdown and worker groups
+
+The reusable barrier now counts its pending tickets directly under a
+single mutex. A fresh last arrival detaches the round and becomes its
+only leader. A repoll keeps a live registration or observes selection
+from an earlier round. A dropped participant removes only its own ticket.
+Zero participants retain the previous single-participant behavior.
+
+`sync::CountdownLatch` accepts a fixed initial count and opens exactly
+once. Further decrements do nothing. `sync::WaitGroup::worker` returns
+a move-only completion guard. Dropping the guard or calling `done`
+reports that worker's departure. Register work before starting it.
+Both waits register at first poll. On transition to zero the whole batch
+is selected before releasing the count mutex. Refilling a WaitGroup
+cannot revoke completion of an older waiter. Dropping a wait unregisters
+only that observer. Forgetting a worker prevents the group from draining.
+
+The [group client](../crates/ritsu/proofs/groups.rs) verifies leadership,
+capacity, generation isolation, counter bounds and zero transitions
+with the production queue operations (31 items). Allowing registered
+repolls to become leaders fails its contract. [Loom](../crates/ritsu/loom/tests/groups.rs)
+races last arrival with cancellation and work completion with refill.
+The [public tests](../crates/ritsu/tests/groups.rs) include task abortion
+and also run under Miri. Progress assumes enough noncancelled participants,
+eventual guard destruction, callback delivery and polling. Dynamic groups
+use the existing ticket space and do not require a wrapping generation.
+
+## Group and signal costs
+
+Run `cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin groups`.
+The [harness](../perf/src/bin/groups.rs) uses direct polling on the
+same thread and checks wake counts, both barrier roles and the final
+revision. [Raw samples](../perf/groups.csv) cover ten alternating
+rounds after warm-up, with 16,384 iterations per case. Time includes
+allocation counters. Counts are allocator calls per round.
+
+| Case | Ritsu median ms / allocations | Tokio median ms / allocations | async-lock median ms / allocations |
+| --- | ---: | ---: | ---: |
+| Barrier with two participants | 1.060 / 16,384 | 0.920 / 0 | 1.807 / 16,386 |
+| Pulse to two registered waits | 2.355 / 16,384 | 1.067 / 0 | — |
+| Coalesce two signals before one wait | 0.290 / 0 | 0.387 / 0 | — |
+| Publish two revisions to one listener | 1.535 / 16,384 | 3.048 / 0 | — |
+| New latch with four decrements | 1.377 / 32,768 | — | — |
+| New group with four worker drops | 1.926 / 32,768 | — | — |
+
+The pulse compares manual set followed immediately by reset with Tokio
+notify_waiters. The outstanding waits receive the same edge. Between
+pulses their APIs have different persistence. The revision comparison
+uses Tokio watch with a u64 payload, while Ritsu advances an internal
+revision. Neither measures payload-copy workloads. The manual pulse
+remains substantially slower and allocates a map node per round. Small
+registration storage and removal of redundant lock acquisitions need
+profiling before changing the verified registration path. The latch and
+worker costs have no matched external baseline here. Only the isolated
+performance workspace enables Tokio synchronization.

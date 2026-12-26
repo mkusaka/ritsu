@@ -3,11 +3,14 @@ pub use crate::channel::{
     bounded, mpmc, mpsc, spsc, unbounded, Receiver, RecvError, SendError, Sender, TryRecvError,
     TrySendError,
 };
-pub use crate::primitives::{AtomicWaker, Event, Notify, OwnedPermit, Semaphore, WaitQueue};
-mod locks;
-pub use locks::{
-    Barrier, BarrierWaitResult, Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+pub use crate::primitives::{
+    AtomicWaker, AutoResetEvent, Event, ManualResetEvent, Notify, OwnedPermit, Semaphore,
+    VersionedEvent, WaitQueue,
 };
+mod groups;
+pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
+mod locks;
+pub use locks::{Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{

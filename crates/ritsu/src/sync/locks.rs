@@ -1,6 +1,6 @@
 //! A FIFO turnstile transfers exclusive ownership without keeping a
 //! blocking lock across user code. Readers share immutable Arc snapshots.
-use super::{Event, OwnedPermit, Semaphore};
+use super::{OwnedPermit, Semaphore};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex as Cell},
@@ -329,73 +329,5 @@ impl<T> Drop for RwLockWriteGuard<'_, T> {
             &mut self.lock.data.lock().unwrap().value,
             self.value.take().unwrap(),
         );
-    }
-}
-
-struct Round {
-    arrived: usize,
-    generation: u128,
-}
-/// Reusable barrier. Cancelling a wait before its round completes
-/// withdraws one arrival. Exactly one completing participant is leader.
-pub struct Barrier {
-    target: usize,
-    state: Cell<Round>,
-    completed: Event,
-}
-#[derive(Debug)]
-pub struct BarrierWaitResult(bool);
-impl BarrierWaitResult {
-    pub fn is_leader(&self) -> bool {
-        self.0
-    }
-}
-struct Arrival<'a>(&'a Barrier, u128);
-impl Drop for Arrival<'_> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
-        if state.generation == self.1 {
-            state.arrived -= 1;
-        }
-    }
-}
-impl Barrier {
-    pub fn new(target: usize) -> Self {
-        Self {
-            target: target.max(1),
-            state: Cell::new(Round {
-                arrived: 0,
-                generation: 0,
-            }),
-            completed: Event::new(),
-        }
-    }
-    pub async fn wait(&self) -> BarrierWaitResult {
-        let arrival = {
-            let mut state = self.state.lock().unwrap();
-            state.arrived += 1;
-            if state.arrived == self.target {
-                state.generation = state
-                    .generation
-                    .checked_add(1)
-                    .expect("barrier generations exhausted");
-                state.arrived = 0;
-                None
-            } else {
-                Some(Arrival(self, state.generation))
-            }
-        };
-        let Some(arrival) = arrival else {
-            self.completed.notify_all();
-            return BarrierWaitResult(true);
-        };
-        loop {
-            let wait = self.completed.listen();
-            if self.state.lock().unwrap().generation != arrival.1 {
-                return BarrierWaitResult(false);
-            }
-            wait.await;
-        }
     }
 }

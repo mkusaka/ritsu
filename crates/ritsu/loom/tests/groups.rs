@@ -1,0 +1,76 @@
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+use std::collections::BTreeMap;
+include!("../../src/primitives/wait_steps.rs");
+include!("../../src/primitives/grant_steps.rs");
+include!("../../src/primitives/subscription_steps.rs");
+include!("../../src/sync/group_steps.rs");
+macro_rules! run {
+    ($($i:item)*)=>{ $(#[allow(dead_code)] $i)* };
+}
+wait_steps!(run);
+ticket_map!(run);
+grant_steps!(run);
+subscription_steps!(run);
+group_steps!(run);
+
+#[test]
+fn refill_and_repoll_preserve_completed_generation() {
+    loom::model(|| {
+        let mut q = BTreeMap::new();
+        let mut next = 0;
+        let mut ticket = Some(book(&mut q, &mut next, 1));
+        let shared = Arc::new(Mutex::new((q, 1usize)));
+        let other = shared.clone();
+        let worker = thread::spawn(move || {
+            let mut state = other.lock().unwrap();
+            assert!(finish_work(&mut state.1));
+            let batch = detach(&mut state.0);
+            drop(state);
+            assert!(add_work(&mut other.lock().unwrap().1));
+            batch
+        });
+        let poll = {
+            let mut state = shared.lock().unwrap();
+            let ready = work_ready(state.1, ticket.is_some());
+            poll_retry(&mut state.0, &mut next, &mut ticket, 2, ready)
+        };
+        let batch = worker.join().unwrap();
+        assert_eq!(batch.get(&0), Some(if poll.0 { &1 } else { &2 }));
+        let mut state = shared.lock().unwrap();
+        if !poll.0 {
+            let ready = work_ready(state.1, ticket.is_some());
+            assert!(poll_retry(&mut state.0, &mut next, &mut ticket, 3, ready).0);
+        }
+        assert!(ticket.is_none());
+        assert_eq!(state.1, 1);
+        assert!(!work_ready(state.1, false));
+    });
+}
+
+#[test]
+fn cancellation_racing_last_arrival_removes_only_its_own_key() {
+    loom::model(|| {
+        let mut queue = BTreeMap::new();
+        let mut next = 0;
+        let early = book(&mut queue, &mut next, 1);
+        let shared = Arc::new(Mutex::new(queue));
+        let other = shared.clone();
+        let peer = thread::spawn(move || {
+            let mut q = other.lock().unwrap();
+            if arrives_last(q.len(), 2, false) {
+                assert_eq!(detach(&mut q).get(&early), Some(&1));
+                true
+            } else {
+                book(&mut q, &mut next, 2);
+                false
+            }
+        });
+        let cancelled = withdraw(&mut shared.lock().unwrap(), early);
+        let leader = peer.join().unwrap();
+        assert_eq!(leader, cancelled.is_none());
+        assert_eq!(shared.lock().unwrap().is_empty(), leader);
+    });
+}
