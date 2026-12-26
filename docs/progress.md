@@ -1244,3 +1244,18 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   Loom and 148 runtime Loom tests. The worker and queue weak clients
   passed 513 and 267 checks respectively. All-feature Clippy, TCB,
   rustdoc and strict Miri on reordered completion accounting passed.
+
+## Writer service, teardown and bounded transfers
+
+- A93–95 connect the shared parker operations and mutex service view
+  to their proof clients. B133–138 frame unrelated queue cells through
+  reclamation and exercise physical teardown over 128 survivor subsets.
+- D87 checks terminal loss through raw retirement and permit return in
+  iRC11 (100 checks). Head eligibility still comes from the SC ledger.
+  The bounded copy loop now reuses the write boundary across short writes.
+  Median sample p50 fell from 6,319.5 to 5,828 ns on the 251-byte case,
+  still above smol at 4,922.5 ns. See io.md for sampling limits.
+- bf320eb6 passed all eight checks including 76 Linux ring tests with
+  actual descriptor exhaustion. Local integration passed 410 stable,
+  364 Ohm, 46 memory and 148 runtime Loom tests, Clippy, TCB and docs.
+  Three bounded-copy tests passed strict-provenance Tree Borrows Miri.

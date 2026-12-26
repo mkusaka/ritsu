@@ -266,3 +266,13 @@ the stall rank even with a fresh deadline. The mutation that treats
 an invalid CQE as progress breaks the credit invariant.
 The projection assumes a faithfully enumerated CQ and returning
 completion callbacks. Recovery starts a separate progress argument.
+
+### Limited copy service
+
+[Frame service](../crates/verus-async/temporal/transfer.rs) counts
+unconfirmed bytes twice and subtracts the bytes already staged inside
+the current boundary. A successful read or short write reduces that
+rank. EOF, invalid counts and other terminal errors end the call.
+No progress is required for a retained suffix past the target. The
+argument assumes repeated service, honest endpoint counts and no
+unreported side effects across cancelled calls.

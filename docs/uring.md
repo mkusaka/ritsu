@@ -672,3 +672,18 @@ with the data CQE and first drain hidden. It checks the exact flight
 descriptor has closed and duplication succeeds before releasing the
 filler files. Restricted hosts may exercise only the child limit.
 Strict CI requires the kernel path.
+
+[Credit accounting](../crates/verus-memory/irc11/file_credit.rs)
+uses the same release decision as the FIFO semaphore. Given its
+eligible head, the owner either transfers exactly that ticket with
+the cleared entry or adds a free credit. A pending flight changes
+neither the inventory nor the ticket. The SC client still supplies
+the head selection and the timing of mutex exclusion remains trusted.
+
+[Strict Linux on bf320eb6](https://github.com/mkusaka/ritsu/actions/runs/51999603589/job/160776471831)
+passed all 76 selected tests, including the descriptor-exhaustion
+child in 213 ms. In the separate four-lane single-loss measurement,
+32 samples with a reaper had p50 105,817 µs and maximum 106,697 µs.
+With simulated reaper creation denial the 32 samples had p50 105,675 µs
+and maximum 106,154 µs. The process descriptor limit was real. The
+test does not reproduce system-wide memory pressure or thread exhaustion.

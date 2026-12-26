@@ -529,3 +529,27 @@ Ritsu registration fell from six allocations and 576 bytes to two and
 network exchanges retained a median zero allocations. The peer medians
 also varied substantially between runs. The registration allocation
 reduction is the basis for this change. Latency still needs replication.
+
+### Preserving short-write throughput with an absolute copy limit
+
+The [repeat](../perf/copy-bound.csv) used one shared Linux guest CPU
+(EPYC 9V74, CPU 7, stable 1.101.0 release). Six groups rotated the
+order of the three binaries. Each measured cell contains 48 rounds
+after exclusion of round zero, with 256 checked copies per round.
+The existing copy benchmark runs to EOF. The columns report the median
+of the round p50 values in ns. The smol column uses the final binary.
+
+| Bytes / maximum write | Original 73c0b756 | Bounded bf320eb6 | Cached boundary | smol |
+| --- | ---: | ---: | ---: | ---: |
+| 256 / 8192 | 160 | 160 | 160 | 150 |
+| 131079 / 8192 | 3610.5 | 3665 | 3530.5 | 2994 |
+| 131079 / 251 | 6029 | 6319.5 | 5828 | 4922.5 |
+
+The bounded implementation recalculated the limit at every short
+write. The new loop computes it once for a pending suffix and uses
+the validated length on refill. It polls the same cooperative charge
+directly. Short-write p50 fell by 7.8 percent against the bounded
+revision. The short-write p99 medians were 18,183, 18,968.5 and
+11,016.5 ns respectively. The colocated smol tails also varied,
+so these runs do not establish a tail guarantee. All Ritsu intervals
+reported zero allocations. The remaining gap to smol is open.

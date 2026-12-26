@@ -146,8 +146,10 @@ impl CopyState {
         target: u64,
     ) -> io::Result<u64> {
         let buffer: &mut [u8] = &mut self.buffer;
+        // Only the suffix from a previous call may cross this target.
+        let mut boundary = write_boundary(self.start, self.end, self.total, target);
         while !self.eof && self.total < target {
-            crate::coop::checkpoint().await;
+            std::future::poll_fn(crate::coop::poll_checkpoint).await;
             if self.start == self.end {
                 let size = room(buffer.len(), self.total, target);
                 let n = match source.read(&mut buffer[..size]).await {
@@ -155,10 +157,10 @@ impl CopyState {
                     result => result?,
                 };
                 self.end = advance(0, size, n).ok_or(io::ErrorKind::InvalidData)?;
+                boundary = self.end;
                 self.start = 0;
                 self.eof = n == 0;
             } else {
-                let boundary = write_boundary(self.start, self.end, self.total, target);
                 let n = match sink.write(&buffer[self.start..boundary]).await {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,

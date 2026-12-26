@@ -84,3 +84,41 @@ proof fn resume_copy(model:TempPred<nat>,unread:nat,buffered:nat)
     eventually_returns(model,2*unread+buffered);
 }
 }
+
+verus! {
+// A frame ending within a retained loan does not depend on service
+// for the suffix belonging to the following frame.
+spec fn frame_rank(target:u64,total:u64,start:usize,boundary:usize)->nat {
+    (2*(target-total)-(boundary-start)) as nat
+}
+fn frame_read(cap:usize,total:u64,target:u64,n:usize)->(out:Option<usize>)
+    requires cap>0,total<target,
+    ensures service()(frame_rank(target,total,0,0),
+        if out.is_none() || n==0 {0nat} else {frame_rank(target,total,0,n)}),
+        out.is_some() ==> within_frame(0,n,n,total,target),
+{
+    bounded_fill(cap,total,target,n)
+}
+fn frame_write(buf:&[u8],pos:&mut usize,end:usize,total:&mut u64,target:u64,boundary:usize,
+    n:usize,Ghost(src):Ghost<Seq<u8>>,Ghost(done):Ghost<Seq<u8>>)->(ok:bool)
+    requires exact(src,done,buf@,*old(pos),end,*old(total)),*old(total)<target,
+        within_frame(*old(pos),boundary,end,*old(total),target),*old(pos)<boundary,
+    ensures service()(frame_rank(target,*old(total),*old(pos),boundary),
+            if ok {frame_rank(target,*final(total),*final(pos),boundary)} else {0nat}),
+        within_frame(*final(pos),boundary,end,*final(total),target),
+        ok ==> exact(src,done+buf@.subrange(*old(pos) as int,*final(pos) as int),buf@,*final(pos),end,*final(total)),
+        ok && *final(pos)==boundary && boundary<end ==> *final(total)==target,
+        !ok ==> *final(total)==*old(total) && *final(pos)==*old(pos),
+{
+    bounded_drain(buf,pos,end,total,target,boundary,n,Ghost(src),Ghost(done))
+}
+proof fn finish_frame(model:TempPred<nat>,target:u64,total:u64,pos:usize,boundary:usize,end:usize)
+    requires within_frame(pos,boundary,end,total,target),total<target,
+        model.entails(always(lift_action(step()))),model.entails(weak_fairness(service())),
+    ensures model.entails(lift_state(bounded(frame_rank(target,total,pos,boundary))).leads_to(lift_state(bounded(0)))),
+{
+    let budget=(frame_rank(target,total,pos,boundary)-1) as nat;
+    assert(budget+1==frame_rank(target,total,pos,boundary));
+    eventually_returns(model,budget);
+}
+}

@@ -870,8 +870,8 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     # All positive clients on this include chain are checked by its root.
     # Fail closed if refactoring ever disconnects a previously covered file.
-    client=join
-    for child in owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
+    client=preserve
+    for child in settle balance bijection final join owned drain retire build destroy deliver rollback push reclaim physical retry vacant poll admit shutdown observe progress reject close cycle dispatch machine take fifo issue \
         reserve word hold split packed board initial ledger route raw; do
         if ! grep -Fxq "include!(\"box_${child}.rs\");" "crates/verus-memory/irc11/box_${client}.rs"; then
             echo "Missing BoxQueue proof include from $client to $child" >&2
@@ -879,7 +879,7 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         fi
         client=$child
     done
-    "$IRC11_VERUS" crates/verus-memory/irc11/box_join.rs
+    "$IRC11_VERUS" crates/verus-memory/irc11/box_preserve.rs
     sed -i '/^    claim(p,Tracked(stored),Ghost(take))/i\    let _duplicate=claim(p,Tracked(stored),Ghost(take));' "$tmp/irc11/box_raw.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_raw.rs" --verify-root --verify-function transfer >"$tmp/log" 2>&1 ||
        ! grep -Fq 'error[E0382]' "$tmp/log" ||
@@ -1471,4 +1471,64 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: retirement of published payloads needs visibility of the FIFO frontier.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/seen=mv.join(fv)/seen=mv/' "$tmp/irc11/box_final.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_final.rs" --verify-root --verify-function finish_owned >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(joined(&s,seen@))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: the owner must retain both into_inner views.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/^[ ]*balanced(s.bits,/d' "$tmp/irc11/box_balance.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_balance.rs" --verify-root --verify-function dispose_balanced >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(bit(i)(s.bits) || ticket(i)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an outstanding lease prevents disposal from the paired words.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/\.is_some()==ticket(i)(w)/.is_some()==>ticket(i)(w)/' "$tmp/irc11/box_bijection.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_bijection.rs" --verify-root --verify-function bijection >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(values[id as int].is_some())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: every live lane must have a destructor input.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/forall|i:nat| .*returned_eventually(r,i),/d' "$tmp/irc11/box_settle.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_settle.rs" --verify-root --verify-function settle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(returned_eventually(r,i))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: slot retirement requires progress by checked-out operations.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/s.b.cells==t.b.cells || match k/d' "$tmp/irc11/box_machine.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_preserve.rs" --verify-root --verify-function keep_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(stays(&a.b,&b.b,id))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a shutdown cut cannot replace an unrelated cell.'
 fi

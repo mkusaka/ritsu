@@ -356,3 +356,30 @@ fn bounded_copy_checks_short_frames_and_terminal_repolls() {
         3
     );
 }
+
+#[test]
+fn bounded_copy_charges_every_short_write_across_a_budget_yield() {
+    const LEN: usize = ritsu::coop::DEFAULT_BUDGET as usize + 3;
+    let pool = ritsu::io::BufferPool::new(1, LEN).unwrap();
+    let mut copy = ritsu::io::CopyState::new(pool.try_acquire().unwrap()).unwrap();
+    let mut source = Source(&[42; LEN], 1);
+    let mut sink = Sink(Vec::new(), true);
+    let ex = LocalExecutor::new();
+    ex.run_until(async {
+        let mut op = std::pin::pin!(copy.run_to(&mut source, &mut sink, LEN as u64));
+        assert!(op
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    });
+    // One read consumed the first unit. Each write accepted one byte.
+    assert_eq!(copy.written() + 1, u64::from(ritsu::coop::DEFAULT_BUDGET));
+    assert_eq!(copy.pending(), &[42; 4]);
+    assert_eq!(
+        ex.run_until(copy.run_to(&mut source, &mut sink, LEN as u64))
+            .unwrap(),
+        LEN as u64
+    );
+    assert_eq!(sink.0, [42; LEN]);
+    assert_eq!(source.1, 2);
+}

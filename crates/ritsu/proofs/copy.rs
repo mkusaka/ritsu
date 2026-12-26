@@ -70,18 +70,41 @@ fn drain(buf:&[u8],start:&mut usize,end:usize,total:&mut u64,n:usize,
 }
 
 verus! {
+// Only an existing suffix can be larger than the target remainder.
+spec fn within_frame(start:usize,boundary:usize,end:usize,total:u64,target:u64)->bool {
+    &&& start<=boundary<=end
+    &&& total as int+boundary-start<=target
+    &&& boundary==end || total as int+boundary-start==target
+}
+fn begin_copy(start:usize,end:usize,total:u64,target:u64)->(boundary:usize)
+    requires start<=end,total<=target,
+    ensures within_frame(start,boundary,end,total,target),
+{
+    write_boundary(start,end,total,target)
+}
+
+fn bounded_fill(capacity:usize,total:u64,target:u64,n:usize)->(end:Option<usize>)
+    requires total<target,capacity>0,
+    ensures end.is_some() <==> n<=capacity && total as int+n<=target,
+        end.is_some() ==> end.unwrap()==n && within_frame(0,n,n,total,target),
+{
+    let size=room(capacity,total,target);
+    advance(0,size,n)
+}
+
 // A caller may shorten the target after cancellation, even when the
 // loan already includes bytes beyond it. Never discard that suffix.
-fn bounded_drain(buf:&[u8],start:&mut usize,end:usize,total:&mut u64,target:u64,n:usize,
+fn bounded_drain(buf:&[u8],start:&mut usize,end:usize,total:&mut u64,target:u64,boundary:usize,n:usize,
     Ghost(src):Ghost<Seq<u8>>,Ghost(done):Ghost<Seq<u8>>)->(ok:bool)
-    requires exact(src,done,buf@,*old(start),end,*old(total)),*old(total)<=target,
-    ensures ok <==> n>0 && *old(start) as int+n<=end && *old(total) as int+n<=target,
+    requires exact(src,done,buf@,*old(start),end,*old(total)),
+        within_frame(*old(start),boundary,end,*old(total),target),
+    ensures within_frame(*final(start),boundary,end,*final(total),target),
+        ok <==> n>0 && *old(start) as int+n<=end && *old(total) as int+n<=target,
         ok ==> exact(src,done+buf@.subrange(*old(start) as int,*final(start) as int),buf@,*final(start),end,*final(total))
             && *old(total)<*final(total)<=target && *final(start)==*old(start)+n,
         !ok ==> *final(start)==*old(start) && *final(total)==*old(total),
 {
     let ghost i=*start as int;
-    let boundary=write_boundary(*start,end,*total,target);
     let ok=commit_write(start,boundary,total,n);
     if ok {
         let ghost mid=*start as int;

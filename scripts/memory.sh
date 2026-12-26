@@ -402,7 +402,7 @@ fi
 echo "iRC11 rejected missing a seal after a failed CAS."
 
 model=crates/verus-memory/irc11/file_cas.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/file_pool.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/file_credit.rs
 if "$IRC11_VERUS" --cfg unchanged_gate_control --verify-root --verify-function attempt "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Fq 'assert(frontier(*p,base,last+1,next))' "$log"; then
@@ -494,3 +494,10 @@ if "$IRC11_VERUS" --cfg pool_early_control --verify-root --verify-function disco
     exit 1
 fi
 echo "iRC11 rejected pooling a disconnected flight without observing retirement."
+if "$IRC11_VERUS" --cfg steal_credit_control --verify-root --verify-function return_credit crates/verus-memory/irc11/file_credit.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(wake==*old(first))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected converting a selected pool grant to a free credit."
