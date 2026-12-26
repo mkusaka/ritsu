@@ -5,7 +5,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 **Using Ritsu**
 
 - [Guide for Tokio users](docs/guide.md): tasks, blocking work, cancellation, channels, timeouts, files and current limits
-- [Runtime](docs/runtime.md), [I/O](docs/io.md), [file system](docs/fs.md), [owned file operations](docs/files.md) and [io_uring](docs/uring.md)
+- [Runtime](docs/runtime.md), [I/O](docs/io.md), [file system](docs/fs.md), [owned file operations](docs/files.md) and [io_uring](docs/uring.md). [Platform support](docs/platforms.md)
 
 **Changing Ritsu**
 
