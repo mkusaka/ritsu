@@ -28,7 +28,16 @@ before you announce that the service is ready.
   completes instead.
 - **Disposition.** The first listener replaces the default action until the
   process exits. After the last listener is dropped, the signal is ignored.
-  Keep a listener while Ctrl-C should have an effect.
+  Keep a listener while Ctrl-C should have an effect. Ritsu does not restore
+  the default. The registry is shared, so it cannot know whether other code
+  still listens or whether the signal was ignored at startup.
+- **Forked children.** Between fork and exec a child still runs the handler.
+  A signal sent to it is then reported to the parent and ignored by the child.
+  Launches through `posix_spawn` have no such window. The standard library
+  forks instead for `pre_exec`, a user, group or root directory change, and a
+  bare program name with a changed `PATH`. Closing the window needs a signal
+  mask around fork, which requires unsafe code. If such a child must
+  stop, send the signal again after `spawn` returns.
 - **Shutdown.** There is no global signal thread. `shutdown_idle_reactor`
   succeeds once all listeners and other descriptors are dropped.
 

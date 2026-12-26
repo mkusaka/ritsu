@@ -128,7 +128,10 @@ impl Command {
 
     /// Access settings without a wrapper here, such as those of
     /// [CommandExt](std::os::unix::process::CommandExt). Choose standard
-    /// streams through this type instead, or a launch overrides them.
+    /// streams through this type instead, or a launch overrides them. Some
+    /// of these settings, such as `pre_exec`, make the standard library
+    /// fork. A handled signal that hits the child before exec is then
+    /// ignored there. See [crate::signal].
     pub fn as_std_mut(&mut self) -> &mut std::process::Command {
         &mut self.inner
     }

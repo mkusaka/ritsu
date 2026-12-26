@@ -10,7 +10,19 @@
 //! The first listener for a signal replaces its default action for the rest
 //! of the process. Dropping listeners does not restore the default, so an
 //! interrupt without a listener is then ignored. A handler that was
-//! installed earlier by other code still runs.
+//! installed earlier by other code still runs. Restoring the default is not
+//! offered, because the signal registry is shared. Ritsu cannot know whether
+//! other code still listens or whether the signal was ignored before.
+//!
+//! # Forked children
+//!
+//! A child between fork and exec still has the handler and a copy of the
+//! socket. A signal sent to it then completes [Signal::recv] in the parent
+//! and is ignored by the child. Terminal signals reach a whole process
+//! group, so Ctrl-C can hit this window. Most launches avoid it, because
+//! `posix_spawn` leaves no such window. The standard library forks instead
+//! for `pre_exec`, a user, group or root directory change, and a bare
+//! program name combined with a changed `PATH`.
 use crate::{future::race, io::Async};
 use signal_hook::{consts, low_level, SigId};
 use std::{
