@@ -1,6 +1,9 @@
 //! A clock that tests can stop and move. It replaces the process-wide clock
 //! only for code that runs under it, so parallel tests do not affect each other.
-use super::{check_clock, clock, deadline_head, elapsed, new_stamp, remove_timer, update_timer};
+use super::{
+    check_clock, clock, deadline_head, elapsed, new_stamp, remove_timer, retire_wakers,
+    update_timer,
+};
 use super::{Key, Timer};
 use crate::{blocking::isolated, coop, LocalExecutor};
 use std::{
@@ -109,7 +112,7 @@ impl Shared {
                 self.expire();
             }
         }
-        drop((old, unused));
+        retire_wakers(old, unused);
         (!expired).then_some(key)
     }
 

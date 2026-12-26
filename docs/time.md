@@ -122,3 +122,31 @@ the time of a whole timer. The wheel cannot replace the map as it is:
 The storage therefore stays a map. A next-deadline query over the occupancy
 bits and a second level would make the comparison fair. Contention on the
 timer lock and wakeup latency were not measured.
+
+## Boundary cases
+
+- A relative deadline too large to represent never fires. This includes
+  `timeout(Duration::MAX, ..)`. The last representable `Instant` is accepted
+  and does not delay other timers.
+- A zero duration completes on the first poll, without a visit to the timer
+  thread.
+- Timers with the same deadline fire in registration order. The timer thread
+  releases its lock around each wakeup, so timers can be cancelled or added
+  while others expire. A timer cancelled before its turn does not wake.
+- A panic in a waker is contained and the remaining timers still fire. A waker
+  that blocks delays every other timer in the process, except those of a
+  stopped test clock.
+- If a displaced waker panics when dropped, the panic reaches the code that
+  polls the timer. It does not replace a panic that is already unwinding.
+
+### System sleep
+
+`Instant` does not advance while the machine is suspended on either supported
+system. The standard library reads `CLOCK_UPTIME_RAW` on macOS and
+`CLOCK_MONOTONIC` on Linux, and its timed waits use the same time base. After a
+resume, a timer still waits for the rest of its duration. A one-hour timer that
+sees thirty minutes of suspension fires ninety minutes later by the wall clock.
+The standard library does not promise this choice of clocks. For deadlines in
+wall-clock time, compare `SystemTime` after each wakeup and use short timers.
+This follows from the sources of Rust 1.100.1. It was not tested by suspending
+a machine.

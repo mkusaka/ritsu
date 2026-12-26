@@ -72,6 +72,12 @@ fn clock() -> &'static Clock {
     CLOCK.get_or_init(Clock::default)
 }
 
+// Both destructors are user code. A second panic must not abort the process,
+// and none may replace a panic that is already unwinding through this poll.
+fn retire_wakers(old: Option<Waker>, unused: Option<Waker>) {
+    crate::primitives::run_batch(old.into_iter().chain(unused), drop);
+}
+
 /// Join the shared timer worker when no deadlines are registered.
 /// Returns false if absent, busy or called from the worker. A concurrent
 /// registration can start a new worker before this function returns.
@@ -162,7 +168,7 @@ impl Clock {
         if signal {
             self.changed.notify_one()
         }
-        drop((old, unused));
+        retire_wakers(old, unused);
         (!expired).then_some(key)
     }
 
