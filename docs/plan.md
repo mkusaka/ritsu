@@ -1,42 +1,240 @@
-# Implementation plan
+# Ritsu roadmap
 
-## Parallel delivery
+Updated 2026-12-26. This plan expands the original five implementation passes
+into seven phases. Earlier results remain in the [engineering log](progress.md).
+Phase numbers describe dependencies and scope. Phases 2, 3 and 4 run together.
 
-One integrator owns main, the lockfile, CI and the progress log. Work on independent paths in parallel from the same head. Agree on event types before splitting work. Re-read main before integrating and stop on unexpected edits. Commit small coherent changes directly to main after checking each batch. Record actual evidence and remaining assumptions in [progress](progress.md). Keep all repository text in English.
+**First integration target:** a remote producer publishes one value, a sleeping
+local task consumes it and its parent joins it. Prove this path with the existing
+locked queue and safe storage first. A queue or allocation optimization must
+preserve the same observable contract. Do not make the proof depend on either
+optimization shipping.
 
-| Lane | Owned paths | First deliverable | Next dependency |
-| --- | --- | --- | --- |
-| Lifecycle | crates/verus-async | Total transition function shared with a Verus model | Map executable transitions and queue effects to linear rights |
-| Memory | crates/verus-memory | One-shot publication and conservation proof | Pin iRC11 and demonstrate release/acquire transfer |
-| Runtime | crates/ritsu | Local FIFO, cross-thread wakes, cancellation and join | Apply the two contracts to concrete task storage |
-| Integration | scripts, CI, docs, workspace | Stable validation, Ohm fast path, smoke test | Maintain comparative measurements and proof ledger |
+## Baseline and destination
 
-## Exit criteria
+Ritsu aims to provide independently usable async components built on Rust
+Future, Waker and Pin. Keep the current workspace while contracts evolve.
+Names below describe logical modules. Extract a crate when at least two
+clients need a stable interface and its dependency direction is clear.
 
-1. **Local baseline.** Run a non-Send future, wake during poll, wake from another thread, cancel pending and queued tasks, handle stale wakes, propagate panic and test shutdown. Verify lifecycle and publication models, report precisely which parts are connected to executable code. Exercise both crates together.
-2. **Protocol refinement.** Prove that each runnable or enqueue in flight has a single owner. Compose task, join and queue operations. Compare a deliberately broken wake rule against the correct proof. Run an iRC11 message-passing experiment separately, including a relaxed negative control. Pin the backend only after checking its trust assumptions. Use verus-tla to prove conditional FIFO progress and document the remaining execution-to-trace gap.
-3. **Parallel execution.** Start with a fixed owner per shard, bounded inboxes and lossless notification under saturation. Test park/wake races, shutdown and owner-thread destruction. Use Loom for bounded exploration and Miri for unsafe paths. Add stealing only for movable tasks when skew measurements justify it.
-4. **I/O and scopes.** Add a deterministic clock and simulated completions before a Linux driver. Exercise cancellation before submission, racing completion and stale completion IDs. Check buffer reclamation and child cleanup. Extend to other OS backends independently.
-5. **Performance.** Compare against async-task, smol and Tokio with matching semantics on the same pinned machine. Record compiler, CPU, concurrency, warmup, raw samples, allocation counts, throughput and p50/p99/p99.9 wake latency. Measure load imbalance and cancellation storms. Use official release builds. Require correctness checks after each optimization.
-
-Only extract abstractions reused by distinct clients. Do not claim end-to-end verification, starvation freedom or performance wins based on a model or smoke benchmark alone.
-
-## First implementation pass
-
-| Phase | Delivered evidence | Remaining boundary |
+| Phase | Scope and current state | Exit evidence |
 | --- | --- | --- |
-| 1 | Local executor, joins and cross-thread tests | External futures must cooperate |
-| 2 | [Rights, transition refinement and FIFO](temporal.md), [Loom and iRC11](memory.md) | Runtime-to-trace refinement |
-| 3 | [Fixed placement and optional stealing](runtime.md), [park races](../crates/ritsu/loom/README.md) | No unsafe paths in project code. No stealing of owner-bound work |
-| 4 | [Readiness I/O and simulator](io.md), [completion model](completion.md), owned groups | OS and actual driver behavior remain trusted |
-| 5 | [Comparison samples](performance.md), [worker stress](stress.md) | Repeat on isolated hardware |
+| 1 Foundation | Local FIFO, bounded workers, optional stealing, partial executable proofs and conditional progress exist | Maintain the [design](design.md), [worker checks](runtime.md) and [proof boundaries](temporal.md) as the reference |
+| 2 Concurrency primitives | Highest priority. One-shot and cancellation exist. Most locks and channels still use adapters | Independent wait, permit and message contracts, cancellation tests, and the first complete path below |
+| 3 Runtime performance | Parallel with phase 2. [Targeted wakes](fanout.md) and [metadata reuse](recycler.md) exist | Cold-path measurements, safe reclamation evidence and a documented keep or reject decision on each queue or storage candidate |
+| 4 Native I/O | Independent primary track. [Readiness](io.md), blocking pool, [simulation](completion.md) and optional [Linux ring](uring.md) exist | A common operation contract, native and fallback conformance, verified ownership through teardown |
+| 5 Runtime completeness | Owned task groups and basic timeouts exist | Cancellation-safe composition, timers, scopes, process and signal handling, diagnostics and clean shutdown under load |
+| 6 Protocols | Future work above stable byte I/O | Runtime-independent HTTP/1.1 client and server with framing and incremental parsing checks before multiplexed protocols |
+| 7 Production readiness | Collect evidence from phase 1 onward | Published support matrix, versioned APIs, reproducible application and soak results, explicit residual risks and proof coverage |
 
-See [follow-ups](follow-ups.md) for outstanding engineering and proof work.
+### Logical module boundaries
 
-## Extended checks
+| Layer | Proposed modules | Dependency rule |
+| --- | --- | --- |
+| Foundations | ritsu-alloc, ritsu-queue, ritsu-event | No scheduler dependency. Separate storage identity from wake policy |
+| Execution | ritsu-task, ritsu-executor, ritsu-scheduler | Depend on foundation contracts and standard futures |
+| Independent services | ritsu-sync, ritsu-channel, ritsu-futures, ritsu-time, ritsu-io | Accept a caller waker or explicit driver. No hidden global executor |
+| OS services | ritsu-net, ritsu-fs, ritsu-process, ritsu-signal | Isolate platform details behind driver contracts |
+| Protocols | ritsu-http, ritsu-quic | Depend on transport and time interfaces, independent of the chosen executor |
 
-The [join and owner cleanup proof](join.md) now covers the exclusive join
-operations. The [conditional progress theorem](temporal.md) extends from a
-surviving wake obligation through FIFO service. [Targeted notification](fanout.md)
-and [Linux file completions](uring.md) have dedicated checks. See the
-[engineering log](progress.md) for evidence and open trust boundaries.
+## Parallel work and integration order
+
+P0 is foundational work. P1 expands general-purpose coverage. P2 is advanced
+or conditional work. A P0 experiment can end with a decision to retain the
+reference implementation.
+
+| Track and primary paths | First independent change | Next integration and acceptance |
+| --- | --- | --- |
+| A. Async primitives, highest priority. Ritsu sync, oneshot and verus-async | A1. Specify single-waiter registration and replacement, Event, Notify, WaitQueue and Parker/Unparker. Bind a reusable waiter to the current one-shot | A2. Replace the cancellation listener, then implement owned permits and semaphore. Test cancellation before registration, after selection and before consumption. Return or transfer each entitlement exactly once |
+| B. Memory and data structures. verus-memory and queue internals | B1. Specify allocation identity, publication, visibility, retirement and last-reference release. Map one-shot locking to the [slot proof](memory.md). Establish a ring reference model | B2. Prototype a bounded multi-producer, single-consumer remote inbox against that model. Supply queue histories, progress argument and reclamation evidence before C integrates it |
+| C. Runtime. Executor, scheduler, task storage and perf | C1. Map queue insertion, pop, poll lease, result publication and retirement to the existing rights model. Separate first-spawn allocation costs from executor construction | C2. Compare task layouts using B1 identities. Trial B2 behind an opt-in switch only after the locked path meets the same safety obligations |
+| D. Native I/O. Drivers, simulation, net and fs | D1. Specify a common owned request and completion interface. Exercise the same cases through simulation, blocking file I/O and the Linux ring | D2. Share A1 notification and B1 lifetime rules. Test driver loss, short operations, saturation, cancellation, late completion and shutdown with outstanding requests |
+
+One integrator owns manifests, CI, shared proof imports, public exports and
+the [progress log](progress.md). Agree on event names, identity, ownership
+and cancellation outcomes before splitting files. Use disjoint commits and
+review changes to those contracts before merging. Work can proceed on B1,
+C1 measurements and D1 while A1 is in progress.
+
+1. **First checkpoint.** A1 and B1 provide the handoff contract. C1 connects
+   it to the locked executor. D1 publishes an independent conformance matrix.
+2. **Second checkpoint.** Repeat the proof with an owned permit and a bounded
+   channel. Run B2 and C2 separately against the reference to isolate effects.
+   Bring D2 completion into the same wake and cleanup contract.
+3. **Third checkpoint.** Extend to cross-worker admission, transfer before
+   first poll, group cancellation and shutdown. Combine optimizations only
+   after each independently passes. Re-run service workloads and proof controls.
+
+## Three P0 engineering decisions
+
+### E1. End-to-end verification of a named path
+
+Use [one-shot](../crates/ritsu/src/oneshot.rs), the
+[executor](../crates/ritsu/src/executor.rs) and [join](join.md) as the first
+client. Begin with one owner, one producer, one pending child and one parent.
+Record a trace for each case, including publication before registration,
+during a poll and after parking. Include a replaced waker, sender abandonment,
+receiver drop, abort, panic cleanup and owner shutdown as separate branches.
+
+- **Safety.** Account for a payload as held, committed, taken or discarded.
+  Track a required wake through registration, in-flight notification, enqueue,
+  claim and exclusive poll. Permit coalescing with an existing ticket. An
+  accepted wake must retain a poll or cleanup obligation until discharged. At most
+  one join result is consumed. A stale identity cannot affect a successor.
+- **Refinement.** For each concrete linearization point identify its abstract
+  step or stutter and the resource transferred. Include the physical deque,
+  synchronization, callbacks outside locks and unwind paths. Use shared Rust
+  bodies in Verus where possible. Use vstd resources for ownership and
+  verus-memory for visibility. Keep ghost state out of release binaries.
+  A trace test is evidence for a mapping, not a universal refinement proof.
+- **Progress.** Connect the mapping to [verus-tla](temporal.md). State the
+  assumptions on terminating polls, live owners, lock acquisition, delivery,
+  publication and queue service. Exclude infinite internal stuttering. Show
+  which assumptions the worker discharges and which remain external. A poll
+  opportunity does not guarantee that an arbitrary future completes.
+- **Acceptance.** Publish a table linking every transition to code, theorem,
+  assumptions and tests. Remove registration recheck, pending wake retention
+  and empty-slot restoration in separate negative controls. Require the
+  intended assertion to fail. Keep the claim partial while any internal edge
+  lacks a proof. Report normal completion, cancellation, panic and shutdown
+  separately. Extend to worker migration and kernel completions only afterward.
+
+The first review artifact is a transition ledger for the reference path.
+
+| Concrete edge | Existing evidence | Next obligation |
+| --- | --- | --- |
+| Send or close, register and recheck | [Slot transitions](memory.md) and [registration model](../crates/verus-async/proofs/registration.rs) | Connect both mutexes, current waker identity and release before callbacks |
+| Wake to runnable | [Dispatch decision](temporal.md) | Show every insertion obligation reaches the correct live queue or ends in cleanup |
+| Pop to poll or retirement | [Turn check](../crates/ritsu/proofs/turn.rs) and [task rights](../crates/verus-async/proofs/rights.rs) | Relate deque and registry identity, lease restoration, unwind and parked owner |
+| Result to join and reclamation | [Join](join.md) and [recycler](recycler.md) | Compose result transfer, last observer removal, stale references and destructor order |
+
+### B2. Lock-free adoption
+
+Keep the [locked queue](../crates/ritsu/src/executor.rs) as an oracle.
+Start with remote submissions to one owner. Keep arbitrary task wakes on
+their existing lossless path until saturation and parking are covered.
+A full admission queue may reject with ownership returned. A full queue
+must never silently consume an accepted wake.
+
+- Identify linearization points for success, full, empty and close. Prove
+  FIFO, slot ownership, publication visibility, wraparound handling, ABA
+  exclusion and reclamation. Use reduced-width counters to force reuse.
+  Check stalled producers between reservation and publication. If one paused
+  producer can prevent all others from advancing, do not label it lock-free.
+- Use Loom, differential histories and a negative ordering control. An SC
+  proof cannot justify weaker atomics. Record the iRC11 premises and isolate
+  experimental tooling. Check enqueue against park, abort and shutdown.
+- Compare the same capacity, workload and placement at one, two, four and
+  eight workers. Record throughput, CPU, memory, idle cost and p50/p99/p99.9
+  latency under balanced, skewed and saturated loads. Set regression budgets
+  from repeated reference runs before testing. Promote only with repeatable
+  benefit and no unexplained safety, tail or resource regression. Scope any
+  lock-free claim to the exact operations proved.
+
+### C2. Cold-start allocations
+
+The [storage probe](performance.md) measured 8,256 warm and 25,024 fresh
+allocations per 8,192 tasks. Fresh includes one new executor per batch of
+128 and the harness vector. It does not isolate the first spawn.
+
+1. Measure empty executor setup, first spawn, first poll through join, and
+   final drop separately. Add single-task and burst cases, mixed types,
+   large outputs, remote wakers retained after completion, detach and abort.
+   Count allocations, bytes, peak live memory and time to first poll.
+2. Compare safe pooling and generational storage with the current bounded
+   recycler. Target one task-owned allocation for an ordinary cold local
+   task, excluding executor setup and user allocations. Report exceptions
+   and retained memory. Verify address stability for pinned non-Send futures,
+   owner-thread destruction and last-waker release on another thread.
+3. Keep the unsafe-code ban for this iteration. A combined allocation that
+   needs unsafe code requires a separate design decision, ownership and
+   aliasing argument, Miri coverage and an explicit trusted boundary.
+   Never trade a stale-waker bug or unbounded retention for the target.
+
+## Component backlog
+
+| Domain | P0 | P1 | P2 |
+| --- | --- | --- | --- |
+| Notification | AtomicWaker semantics, Event/Listener, Notify, WaitQueue, Parker/Unparker | Manual, auto-reset and versioned events | Profile contention before specializing |
+| Synchronization | Mutex, Semaphore, OwnedPermit, RwLock | OnceCell/OnceLock, Barrier, Condvar, CountdownLatch, WaitGroup | Phaser |
+| Communication | One-shot, SPSC, MPSC, MPMC, bounded and unbounded channels | Rendezvous, broadcast, watch, async pipe | Priority channel, actor mailbox |
+| Task ownership | Task, Runnable, JoinHandle, AbortHandle, CancellationToken, TaskGroup and JoinSet | Scope, nursery, task-local storage | Supervisor |
+| Scheduling | Sleep, deadline, timeout, yield and cooperative budget | Interval, virtual clock, rate limiter | Workload-specific tuning |
+| Storage | Ring, generational arena, concurrent slab, lock-free queue evaluation, stealing deque and reference-count contracts | Timing wheel, sharded pools, hazard pointers, epoch reclamation as needed | RCU |
+| I/O | Linux io_uring, epoll readiness and bounded blocking pool | kqueue and IOCP | Specialized drivers after measurement |
+| Protocols | Stable byte and ownership contracts | HTTP/1.1, TLS via rustls | HTTP/2, QUIC, HTTP/3 |
+
+Treat these as capability targets. Existing adapters and partial proofs
+remain identified until replacement. For channels specify per-sender and
+global order, disconnect, close and whether cancelling a pending send
+returns ownership. For locks specify writer policy, permit conservation
+and fairness. For task groups specify parent drop, child cleanup and who
+waits for termination. Budget exhaustion must preserve a future poll.
+
+### Native I/O and runtime completeness
+
+Keep readiness and completion distinct. Borrow buffers only during readiness
+operations. Completion transfers ownership until the OS stops accessing
+the buffer. Track request generations, descriptors, submission, cancellation,
+completion and reclamation separately. A cancellation request does not imply
+quiescence. Never retry a possibly committed write on another backend.
+
+Start with positional file operations and explicit backend selection. Add
+an automatic policy that prefers io_uring on Linux and uses a bounded blocking
+pool only on known unsupported operations or unavailable setup before a
+side effect. Keep strict native tests independent from fallback tests.
+The current [ring driver](uring.md) does not silently fall back.
+
+Then cover streaming read/write, buffered reads, seek, pooled and vectored
+buffers, batching, file open/close, flush and sync, metadata, directories,
+copy, rename, removal and direct I/O. Extend TCP, UDP and Unix IPC with DNS,
+socket options and graceful close. Add child processes, standard streams,
+OS signals and shutdown notifications. Exercise timer, retry and I/O
+cancellation together with deterministic clocks and injected completions.
+
+For join/try-join, select/race, fuse, shared, ordered/unordered futures,
+bounded buffering, poll functions and retry, document winner selection,
+loser cleanup, error propagation and concurrency bounds. Test cancellation
+after a partial side effect. Add metrics and tracing before soak tests.
+
+## Dependency and verification policy
+
+- Core uses standard Rust futures without a Tokio or smol runtime dependency.
+  Audit normal, optional, development and benchmark graphs separately in CI,
+  including transitive dependencies. The optional Linux driver currently uses
+  tokio-uring and Tokio. Isolate that adapter before claiming independence
+  for all configurations. Preserve the strict native suite during replacement.
+- Replace event-listener, async-lock, async-channel and async-io incrementally
+  after contract, differential, cancellation and performance checks. Track
+  concurrent-queue transitively. Keep async-task, smol and Tokio as comparison
+  engines. Audit the graph before treating a reference as a production dependency.
+- Integrations for Hyper, rustls, futures-io, Tokio I/O traits and Tower may
+  depend on core. Core cannot import integrations. Delay physical splits until
+  APIs stabilize. Maintain a trusted computing base (TCB) ledger per feature,
+  including external bodies, axioms, synchronization, platform contracts and
+  changes to the unverified surface.
+- Reuse vstd and verus-tla. Evaluate Vest against incremental framing, input
+  consumption, bounds, ambiguity and round-trip requirements before adding
+  verus-codec. Extract verus-protocol only for shared state, stream, flow
+  control and ordering arguments. Start HTTP/1.1 client and server work after
+  byte-stream and cancellation contracts stabilize. Test malformed and partial
+  frames before multiplexing. Use established TLS and cryptographic libraries.
+
+## Definition of done
+
+For each component record the following in [progress](progress.md) or a linked
+evidence page. Mark unsupported claims open and explain any inapplicable checks.
+
+- Public contract, compatibility, capacity and cancellation semantics.
+- Executable implementation, normal, failure, race and cleanup tests, and
+  bounded Loom exploration where concurrent.
+- Separate status for abstract safety, executable verification, refinement
+  and conditional liveness. Include exact premises, trusted boundaries,
+  negative controls and the remaining proof gaps.
+- Stable formatting, Clippy with warnings denied, nextest and relevant CI
+  suites. Use Ohm for iteration and official Rust for the final measurements.
+- Matched comparison workloads with raw samples, host, compiler, warmup and
+  uncertainty. Include a rollback path for backend changes.
+- A real application workload, leak and shutdown checks, and long-running
+  stress evidence before production promotion. Update [follow-ups](follow-ups.md)
+  and the TCB ledger whenever an assumption changes.
