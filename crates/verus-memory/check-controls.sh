@@ -436,3 +436,26 @@ if "$verus" "$tmp/proofs/shard.rs" --verify-root --verify-function route >"$tmp/
     exit 1
 fi
 echo 'Negative control passed: shard lookup rejects the one-past-end index.'
+
+# Full-turn deadlines must use the last available slot.
+"$verus" crates/verus-memory/proofs/wheel.rs
+sed -i 's/deadline - now > width/deadline - now >= width/' "$tmp/src/wheel_steps.rs"
+if "$verus" "$tmp/proofs/wheel.rs" --verify-root --verify-function schedule >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'r.is_some()==admitted' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: wheel admits the last tick in the window.'
+
+# A middle cancellation must point its predecessor at the successor.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+"$verus" crates/verus-memory/proofs/wheel_links.rs
+sed -i 's/Some((k, next))/Some((k, prev))/' "$tmp/src/wheel_links.rs"
+if "$verus" "$tmp/proofs/wheel_links.rs" --verify-root --verify-function detach >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==(write($l,$r),write($r,$l))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: cancellation preserves the successor.'

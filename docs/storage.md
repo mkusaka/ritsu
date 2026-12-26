@@ -799,3 +799,38 @@ nanoseconds per aggregate operation were 39.02 versus 39.54 for one
 worker, 21.86 versus 185.42 for two, and 20.95 versus 165.91 for four.
 This is a balanced placement test. A single hot hint can concentrate
 contention, and creating extra shards increases cold allocations.
+
+### B46. Bounded timing wheel
+
+`TimingWheel<T>` accepts the next nonzero-width window of integer ticks.
+Callers retain rejected values and choose how to handle overflow. Each tick
+owns a doubly linked FIFO of arena keys. Cancellation unlinks in constant
+time. Sparse expiry uses one bit per bucket and scans at most one turn,
+even when jumping to the last representable tick. No unsafe code or new
+dependency. The existing arbitrary-precision timer driver retains its tree.
+
+`proofs/wheel.rs` checks the production admission, bucket, scan range and
+word masking arithmetic. Every accepted tick lies in the scanned ranges
+exactly when due. Every survivor routes to the same bucket after the
+advance. A negative control drops the last valid deadline. The list links,
+bitmap consistency and traversal loops still rely on Rust and tests.
+The differential test compares ordered drains and cancellation across five
+widths including partial words, with a reduced run under strict Miri.
+
+`perf/wheel.csv` records ten alternating samples of 128 batches each.
+Register within 1,024 ticks, cancel every fourth timer and drain the rest,
+checking the resulting order hash. Median nanoseconds per registration
+including cancellation and drain were 19.12 / 32.57 (wheel / BTreeMap) at
+8 timers, 15.94 / 54.37 at 1,024 and 19.09 / 97.16 at 4,096. These are
+single-owner measurements and exclude wakeup and OS latency.
+
+### B47. Timing wheel link updates
+
+`proofs/wheel_links.rs` checks the production append and detach functions.
+For a FIFO of distinct keys and a fresh key, registration preserves both
+directions of all links and appends at the tail. Arbitrary cancellation
+returns exactly the patches for neighbors of the removed entry, preserving
+the order and both links of each survivor. An empty head after cancellation
+is equivalent to removing the only item. A mutation that reconnects the
+predecessor to itself fails verification. Applying patches via arena lookups
+and traversing the occupancy bitmap remain separate obligations.
