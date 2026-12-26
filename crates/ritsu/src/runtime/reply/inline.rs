@@ -5,6 +5,7 @@ use crate::runtime::atomic_pool::Lease;
 enum Credit {
     Legacy(Reservation),
     Atomic(Lease),
+    Embedded(Lease),
 }
 use crate::ticket_executor::Signal;
 use std::sync::{OnceLock, TryLockError};
@@ -107,19 +108,14 @@ impl Inline {
     pub(in crate::runtime) fn atomic<F: Future + Send + 'static, O: Observer>(
         future: F,
         lease: Lease,
+        limit: usize,
     ) -> (Self, Handle<F::Output, O>)
     where
         F::Output: Send + 'static,
     {
-        Self::allocate(future, Credit::Atomic(lease))
-    }
-    pub(in crate::runtime) fn embedded<F: Future + Send + 'static, O: Observer>(
-        future: F,
-        lease: Lease,
-    ) -> (Self, Handle<F::Output, O>)
-    where
-        F::Output: Send + 'static,
-    {
+        if std::mem::size_of::<Embedded<F, O>>() > limit {
+            return Self::allocate(future, Credit::Atomic(lease));
+        }
         let storage = Arc::new(Embedded {
             task: Allocation {
                 body: Mutex::new(Some(future)),
@@ -130,10 +126,13 @@ impl Inline {
         (
             Self {
                 runner: storage.clone(),
-                reservation: Some(Credit::Atomic(lease)),
+                reservation: Some(Credit::Embedded(lease)),
             },
             Handle(Some(storage)),
         )
+    }
+    pub(in crate::runtime) fn embedded(&self) -> bool {
+        matches!(self.reservation, Some(Credit::Embedded(_)))
     }
     pub(crate) fn bind(&self, signal: Signal) {
         assert!(self.runner.route().set(signal).is_ok(), "one wake route");
@@ -170,7 +169,7 @@ impl Inline {
         reservation
     }
     pub(in crate::runtime) fn transfer(&mut self, replacement: Lease) {
-        let Some(Credit::Atomic(lease)) = &mut self.reservation else {
+        let Some(Credit::Atomic(lease) | Credit::Embedded(lease)) = &mut self.reservation else {
             unreachable!("atomic inbox")
         };
         *lease = replacement;

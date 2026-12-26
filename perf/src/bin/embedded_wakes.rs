@@ -13,19 +13,13 @@ use std::{
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 const N: usize = 256;
 
-fn sample<const SIZE: usize>(round: usize, embedded: bool) {
-    let (layout, start) = if embedded {
-        (
-            "embedded",
-            Runtime::with_embedded_wakes as fn(usize, usize) -> std::io::Result<Runtime>,
-        )
-    } else {
-        (
-            "separate",
-            Runtime::with_atomic_slots as fn(usize, usize) -> std::io::Result<Runtime>,
-        )
+fn sample<const SIZE: usize>(round: usize, limit: usize) {
+    let (layout, rt) = match limit {
+        0 => ("separate", Runtime::with_atomic_slots(1, N)),
+        usize::MAX => ("embedded", Runtime::with_embedded_wakes(1, N)),
+        _ => ("bounded", Runtime::with_bounded_wakes(1, N, limit)),
     };
-    let rt = start(1, N).unwrap();
+    let rt = rt.unwrap();
     let ex = LocalExecutor::new();
     ex.run_until(rt.spawn(async {}).unwrap()).unwrap();
     let mut jobs = Vec::with_capacity(N);
@@ -49,7 +43,7 @@ fn sample<const SIZE: usize>(round: usize, embedded: bool) {
     }
     let ns = start.elapsed().as_nanos();
     let sample = region.change();
-    if embedded {
+    if limit == usize::MAX || (limit == 512 && SIZE == 0) {
         assert_eq!(sample.allocations, N);
     } else {
         // At most one spare signal, from the startup barrier.
@@ -69,9 +63,11 @@ fn sample<const SIZE: usize>(round: usize, embedded: bool) {
 fn main() {
     println!("layout,capture,round,tasks,allocations,bytes,escaped_bytes,ns");
     for round in 0..=10 {
-        for embedded in [round % 2 == 0, round % 2 != 0] {
-            sample::<0>(round, embedded);
-            sample::<4096>(round, embedded);
+        let mut limits = [0, 512, usize::MAX];
+        limits.rotate_left(round % 3);
+        for limit in limits {
+            sample::<0>(round, limit);
+            sample::<4096>(round, limit);
         }
     }
 }

@@ -343,4 +343,68 @@ mod tests {
             assert!(storage.upgrade().is_none());
         }
     }
+    #[cfg(target_has_atomic = "64")]
+    #[test]
+    fn bounded_wakes_choose_per_payload_and_result_after_stealing() {
+        use std::{future::poll_fn, sync::mpsc, time::Duration};
+        for limit in [0, 512, usize::MAX] {
+            let rt = Runtime::with_bounded_wakes(2, 4, limit).unwrap();
+            let spawner = rt.spawner();
+            let ex = LocalExecutor::new();
+            let (send, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let held = spawner
+                .spawn_on(0, async move {
+                    send.send(thread::current().id()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                })
+                .unwrap();
+            let source = ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut stale = Vec::new();
+            let mut weak = Vec::new();
+            for _ in 0..2 {
+                let task = spawner
+                    .spawn_preferred(
+                        0,
+                        poll_fn(|cx| Poll::Ready((thread::current().id(), cx.waker().clone()))),
+                    )
+                    .unwrap();
+                weak.push(task.abort_handle());
+                let (owner, waker) = ex.run_until(task).unwrap();
+                assert_ne!(owner, source);
+                stale.push(waker);
+                let payload = [7u8; 4096];
+                let task = spawner
+                    .spawn_preferred(
+                        0,
+                        poll_fn(move |cx| {
+                            std::hint::black_box(&payload);
+                            Poll::Ready(cx.waker().clone())
+                        }),
+                    )
+                    .unwrap();
+                weak.push(task.abort_handle());
+                stale.push(ex.run_until(task).unwrap());
+                let task = spawner
+                    .spawn_preferred(
+                        0,
+                        poll_fn(|cx| Poll::Ready(([8u8; 4096], cx.waker().clone()))),
+                    )
+                    .unwrap();
+                weak.push(task.abort_handle());
+                stale.push(ex.run_until(task).unwrap().1);
+            }
+            release.send(()).unwrap();
+            ex.run_until(held).unwrap();
+            rt.shutdown();
+            for (i, (waker, abort)) in stale.into_iter().zip(weak).enumerate() {
+                let storage = abort.0.as_ref().unwrap();
+                let retained = limit == usize::MAX || (limit == 512 && i % 3 == 0);
+                assert_eq!(storage.strong_count(), usize::from(retained));
+                abort.abort();
+                waker.wake();
+                assert!(storage.upgrade().is_none());
+            }
+        }
+    }
 }

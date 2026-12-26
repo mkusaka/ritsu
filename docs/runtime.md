@@ -540,6 +540,14 @@ its route, even after the worker has stopped. Large futures or outputs
 with long-lived wakers should use separate signals. Compact abort
 handles do not reduce storage retained by wakers.
 
+For mixed workloads, `Runtime::with_bounded_wakes(workers, capacity,
+max_task_bytes)` compares the size of the embedded task against a
+per-task limit. This includes space for both the future and result plus
+inline control and signal fields. Arc metadata, indirect heap allocations
+and weak-handle retention are outside the limit. Larger jobs use separate
+signals. The chosen layout stays with the job across steals. Zero selects
+separate signals and `usize::MAX` permits all sizes.
+
 The [benchmark](../perf/src/bin/embedded_wakes.rs) submits 256 jobs
 after one warm-up job. Each returns a cloned waker. Allocation counts
 cover submission, installation, polling and join. The controller keeps
@@ -550,10 +558,15 @@ escaped wakers the separate layout can recycle a signal.
 
 | Capture | Layout | Allocations | Allocated bytes | Escaped bytes | Batch µs |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 0 | Separate | 511 | 36,824 | 10,328 | 87.5 |
-| 0 | Embedded | 256 | 34,816 | 34,904 | 79.1 |
-| 4096 | Separate | 511 | 1,085,400 | 10,328 | 506.2 |
-| 4096 | Embedded | 256 | 1,083,392 | 1,083,480 | 452.2 |
+| 0 | Separate | 511 | 36,824 | 10,328 | 83.7 |
+| 0 | Embedded | 256 | 34,816 | 34,904 | 80.6 |
+| 0 | Bounded at 512 | 256 | 34,816 | 34,904 | 79.9 |
+| 4096 | Separate | 511 | 1,085,400 | 10,328 | 700.5 |
+| 4096 | Embedded | 256 | 1,083,392 | 1,083,480 | 602.5 |
+| 4096 | Bounded at 512 | 512 | 1,085,440 | 10,328 | 680.3 |
+
+The small warm-up task uses an embedded route with the bounded layout.
+It leaves no reusable signal for the first large job.
 
 [Raw data](../perf/embedded-wakes.csv) comes from one release process
 on CPUs 1 and 2. Times are medians of ten warm rounds and vary on this

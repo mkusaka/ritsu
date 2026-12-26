@@ -539,7 +539,7 @@ enum Backend {
     #[cfg(target_has_atomic = "64")]
     AtomicSlots,
     #[cfg(target_has_atomic = "64")]
-    Embedded,
+    Embedded(usize),
 }
 
 /// A fixed set of worker threads. Started tasks stay on their owner.
@@ -596,7 +596,24 @@ impl Runtime {
     /// wakers may outlive their joins.
     #[cfg(target_has_atomic = "64")]
     pub fn with_embedded_wakes(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
-        Self::start(workers, capacity_per_worker, Backend::Embedded)
+        Self::with_bounded_wakes(workers, capacity_per_worker, usize::MAX)
+    }
+
+    /// Use embedded wakes when the combined task storage (including
+    /// result, control and signal, excluding Arc header and heap data)
+    /// fits the given size. Larger tasks use a separate wake signal.
+    /// Zero disables embedding. The limit applies to each task individually.
+    #[cfg(target_has_atomic = "64")]
+    pub fn with_bounded_wakes(
+        workers: usize,
+        capacity_per_worker: usize,
+        max_task_bytes: usize,
+    ) -> io::Result<Self> {
+        Self::start(
+            workers,
+            capacity_per_worker,
+            Backend::Embedded(max_task_bytes),
+        )
     }
 
     fn start(workers: usize, capacity_per_worker: usize, backend: Backend) -> io::Result<Self> {
@@ -611,7 +628,7 @@ impl Runtime {
         // allocate a legacy mutex inbox and discovery bitmap per worker.
         let legacy = match backend {
             #[cfg(target_has_atomic = "64")]
-            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => 0,
+            Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_) => 0,
             _ => workers,
         };
         let mut runtime = Self {
@@ -623,7 +640,7 @@ impl Runtime {
                 #[cfg(target_has_atomic = "64")]
                 atomic: matches!(
                     backend,
-                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded
+                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_)
                 )
                 .then(|| {
                     (0..workers)
@@ -631,7 +648,10 @@ impl Runtime {
                             atomic_pool::Inbox::new(
                                 capacity_per_worker,
                                 !matches!(backend, Backend::Atomic),
-                                matches!(backend, Backend::Embedded),
+                                match backend {
+                                    Backend::Embedded(limit) => limit,
+                                    _ => 0,
+                                },
                             )
                         })
                         .collect()
@@ -658,7 +678,7 @@ impl Runtime {
                 .spawn(move || match backend {
                     Backend::Fixed | Backend::Stealing => drive(owner.unwrap(), id, pool),
                     #[cfg(target_has_atomic = "64")]
-                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded => {
+                    Backend::Atomic | Backend::AtomicSlots | Backend::Embedded(_) => {
                         let pool = pool.unwrap();
                         atomic_pool::drive(pool.atomic.as_ref().unwrap(), id, pool.capacity);
                     }
