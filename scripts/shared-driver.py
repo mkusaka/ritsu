@@ -111,6 +111,13 @@ def proof_cuts(source, proof):
                                 "match first {Some(k)=>k,None=>return None}")
     checked("select", cached + selector)
     lock = "letmutobservers=self.0.lock().unwrap();"
+    subscribe = rust("subscribe").split(lock)[1]
+    subscribe = subscribe.replace("observers.next", "*next")
+    subscribe = subscribe.replace('.expect("observeridentityexhausted")', '.unwrap()')
+    temporal = (ROOT / "crates/verus-async/temporal/shared_driver.rs").read_text()
+    prefix, returned = subscribe.rsplit(";", 1)
+    ordered(compact(temporal).split("fnsubscribe(", 1)[1],
+            prefix + ";", "(" + returned + ",Ghost(t))")
     checked("register", rust("register").replace("self.0.lock().unwrap().", "self."))
     drive = rust("drive").split(lock)[1].replace("observers.", "self.")
     drive = drive.replace("old", "old_waker").replace("std::mem::take(&mutself.notified)",

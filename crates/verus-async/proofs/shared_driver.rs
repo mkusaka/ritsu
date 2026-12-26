@@ -128,6 +128,7 @@ impl<W> Observers<W> {
         ensures final(self).valid(),final(self).notified==old(self).notified,
             !final(self).waiting@.contains_key(id),final(self).selected!=Some(id),
             out.0==if old(self).waiting@.contains_key(id) {Some(old(self).waiting@[id])} else {None},
+            old(self).selected==Some(id) ==> out.1.is_some()==final(self).selected.is_some(),
             out.1.is_some()==(old(self).selected==Some(id) && !empty(old(self).waiting@.remove(id))),
             forall|k:u64| k!=id && #[trigger] old(self).active(k) ==> final(self).active(k),
     {

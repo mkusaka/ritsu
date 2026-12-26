@@ -112,3 +112,27 @@ registration has a corresponding invocation record, including the
 driver whose registration is destroyed. The retained failure is the
 first eligible failure and later failures are disposed. Catching an
 unwind, callback behavior and the map iterator contract are trusted.
+
+## Conditional service of a selected turn
+
+Each subscription consumes a fresh u64 ID. The number of unused IDs
+plus the live count therefore cannot increase. A selected observer
+that drops instead of polling decreases this sum. The verified
+BTreeMap operations supply the selected turn after an inner wake and
+transfer it on withdrawal. A pending driver return also decreases a
+separate phase component. The verus-tla client in
+`temporal/shared_driver.rs` uses this rank to reach a claim, terminal
+publication, or the absence of any remaining registration. A control
+permits forwarding without charging the departed ID.
+
+This claim applies to a selected wake. It requires well-accounted IDs,
+service of a busy driver, eventual poll or withdrawal of a selected
+observer and an execution refining these relay transitions. It does
+not require FIFO selection. It does not guarantee progress for a clone
+that indefinitely retains a turn or never registers.
+
+The `subscribe` client also checks the concrete successful ID update.
+The source guard maps the locked counter to an exclusive reference and
+the successful expect to unwrap. Increasing the issued and live counts
+together preserves the score. The proof excludes exhausted ID space
+and mutex poisoning.

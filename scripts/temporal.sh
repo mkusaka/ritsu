@@ -404,6 +404,16 @@ if "$verus" "${tla_args[@]}" --cfg stuck_cursor_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected a sparse worker scan that never advances.'
+shared_driver="$root/temporal/shared_driver.rs"
+"$verus" "${tla_args[@]}" "$shared_driver"
+if "$verus" "${tla_args[@]}" --cfg replenish_selected_control --verify-root --verify-function service_reduces "$shared_driver" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'score(t)<score(s)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected forwarding a selected turn without retiring its observer.'
+
 future_service="$root/temporal/future_service.rs"
 "$verus" "${tla_args[@]}" "$future_service"
 if "$verus" "${tla_args[@]}" --cfg defer_tail_control --verify-root --verify-function '*defer' "$future_service" >"$tmp/log" 2>&1 ||
