@@ -448,3 +448,28 @@ FDs 6 to 6. Threads 2 to 2.
 ### Descriptor exhaustion during the six-lane workload
 
 8,694 pairs of delayed and double-loss writes. 17,388 recoveries in 1,800,124 ms, maximum 212 ms. Idle FDs 6 to 6, peak 6. Threads 2 to 2.
+
+## Paired recovery with interrupted backup submission
+
+[Linux job 160838842677](https://github.com/mkusaka/ritsu/actions/runs/52019055408/job/160838842677)
+tested `1bc057b5` with real rings and injected loss. Three preflights
+passed, covering unentered writes, drain-backed reclamation and a mixed
+batch after observer disconnect. Interrupting entry of the backup marker
+adds scans, so comparisons with the previous fixture do not measure
+normal I/O performance.
+
+7,946 six-lane waves took 1,800,071 ms. P50 / p95 / p99 / max in ms were
+226 / 226 / 227 / 228. No wave reached the ten-second bin.
+
+| Path | Requests | Reaper max (ms) | Spawn denied max (ms) |
+| --- | ---: | ---: | ---: |
+| Data and first drain missing | 31,784 | 228 | 227 |
+| Data delayed until first scan | 15,892 | 107 | 106 |
+
+Concurrent descriptor pressure completed 7,946 pairs in 1,800,067 ms,
+maximum 227 ms. Both workloads started and ended with six FDs and two
+threads. Peak sampled idle FDs under pressure were six. Endpoint counts
+cannot bound transient peaks or guarantee recovery without a witness.
+
+Replay the [records](../perf/uring-recovery-1bc057b5.txt) with
+`python3 scripts/fault-report.py perf/uring-recovery-1bc057b5.txt 1800 perf/uring-recovery-1bc057b5.txt --paired`.

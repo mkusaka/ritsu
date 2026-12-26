@@ -2034,3 +2034,14 @@ cross-platform checks are separate gates.
 - Linux worker TCP at `c0197d29` passed all three harnesses. See
   [the 36 loaded epoll samples](io.md#loaded-epoll-placement). CPU idle
   missed the noise threshold. No default driver change.
+
+### Native endurance and parallel verification
+
+- [Interrupted backup submission](soak.md#paired-recovery-with-interrupted-backup-submission)
+  passed three native preflights and both concurrent 30-minute workloads.
+  The 47,676 lane requests and 15,892 descriptor-pressure recoveries
+  ended with unchanged FD and thread counts.
+- All twelve CI jobs started concurrently. The local proofs and temporal
+  commands still run their full suites. Fixed a stream test pinning lint
+  and replaced an executable branch on ghost membership with the real
+  refresh result. The corrected revision is under verification.

@@ -1,0 +1,5 @@
+wave_ms p50=226 p95=226 p99=227 overflow=0
+fault_max_ms lost=228 lost_denied=227 delayed=107 delayed_denied=106 delayed_requests=15892
+double_loss waves=7946 requests=31784 worst_ms=228 elapsed_ms=1800071 before=(6, 2) after=(6, 2)
+paired waves=7946 lost=7946 delayed=7946
+descriptor pressure checked requests=15892 elapsed_ms=1800067 worst_ms=227 peak_idle_fd=6 before=(6, 2) after=(6, 2)
