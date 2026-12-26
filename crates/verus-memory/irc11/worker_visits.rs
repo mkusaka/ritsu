@@ -364,3 +364,6 @@ proof fn local_service(q:Seq<Rmw<u64>>,ops:Seq<Mutation>,fs:Seq<BusyFrame>,r:Rin
 }
 include!("worker_first.rs");
 include!("worker_record.rs");
+include!("worker_record_exit.rs");
+include!("worker_record_disposal.rs");
+include!("worker_record_reuse.rs");

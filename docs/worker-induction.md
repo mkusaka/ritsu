@@ -296,3 +296,56 @@ publication index. The no-new-wake guard case permits direct return of
 the typed owning handle. Concurrent reposts still require the distinct
 reclamation path. The ticket signal abort flag is separate from the
 remote reply control word.
+
+`worker_record_exit.rs` connects a merged ticket abort at any initial
+posting to the gate swap, suppression of the user poll and return of
+the same typed owning handle. The negative control forces the owner
+to read the flag as clear. The complementary path enters the inline
+job. The owner may still skip its user poll if the remote receipt was
+disarmed before registration.
+
+The typed `record_offer` client moves the occupied payload permission
+through the source cell, replaces its lease and installs it in a slot.
+The returned handle carries the slot, destination credit and an erased
+history identity. `record_complete` consumes that handle after a finite
+prefix. Its initial posting need not be at the head. The client checks
+that the receipt selects the target, updates the free vector and region
+count, and preserves the capacity partition. It invokes the same inline
+exit sequence for body cleanup, destination lease return, publication
+and disposal. Both reuse witnesses retain the initialization view and
+the destination also sees cleanup. The returned permission identifies
+the same allocation with an empty body.
+
+The intervening worker iterations must preserve the slot and provide
+the recorded history. The outcome and cleanup status are inputs, with
+errors erased to a unit in this client. The empty permission is still
+owned. The next proof can discharge it with the existing concrete
+strong/weak counter client under that client's history assumptions.
+
+`worker_record_disposal.rs` pairs the ordinary future allocation and
+the explicit strong and weak handle registry with the erased initial
+visit. The disposal client starts at the same initial visit, consumes
+that owning handle, and returns only terminal histories of the two
+counters and the observer result. The selected slot has rejoined the
+capacity partition. For this client a withdrawal before publication
+must have prevented registration. A captured wake can instead outlive
+the owning job. Existing counter clients verify bookkeeping and
+acquire/release operations for these representatives. The concrete
+standard-library Arc implementation remains trusted.
+
+An arbitrary-length delayed withdrawal is feasible to check by tracking
+a spent generation through the suffix of its last gate gap and all
+subsequent commits. A later append of that same local byte must use a
+strictly newer generation. Keep the previous empty allocation live
+through that append and use distinct gate histories for the stale
+callback and the new registration.
+
+`worker_record_reuse.rs` carries a captured wake and the old empty
+payload through a withdrawal. Starting from a recorded retirement in
+a particular gate gap, the argument tracks the spent generation across
+the remaining gap and arbitrary intervening frames. A later push at
+the same numeric slot has a strictly larger generation. The delayed
+callback cannot mint a ticket. Final disposal returns both terminal
+counter histories for the old payload without consuming the live new
+job. The caller supplies the matching retirement and the two distinct
+gate histories. The address argument requires nonzero payload storage.

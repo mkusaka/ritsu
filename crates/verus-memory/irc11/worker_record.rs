@@ -44,6 +44,7 @@ fn record_install(free:&mut Vec<usize>,regions:&mut Vec<usize>,extent:&mut usize
         old(free)@.last() as int%7==id,current==f.q[i].previous,put==Ok(current),
         prior==f.wakes[i].gate[f.wakes[i].claim].previous,
     ensures out==old(free)@.last(),out<cap,cursor<*final(extent)<=words,
+        final(free)@==old(free)@.drop_last(),final(free)@.no_duplicates(),*final(live)==*old(live)+1,
         partition(used.insert(out),cap,final(free)@,final(regions)@),
         routes::covers(used.insert(out),*final(extent)),
         routes::occupied_regions(used.insert(out),final(regions)@),

@@ -616,6 +616,22 @@ if "$IRC11_VERUS" --cfg discard_installed_control --verify-root --verify-functio
 fi
 echo 'Rejected discarding the newly installed slot on a live pop.'
 
+if "$IRC11_VERUS" --cfg skip_merged_flag_control --verify-root --verify-function record_abort "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures !out.1,out.0==old(job).unwrap()' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected polling despite a merged abort on the installed slot.'
+
+if "$IRC11_VERUS" --cfg deliver_expired_control --verify-root --verify-function record_late "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'out.1.is_none(),out.2 ==> upgrade' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'Rejected delivering the replacement ticket through a retired callback.'
+
 model=crates/verus-memory/irc11/worker_reclaimed.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg release_before_move_control --verify-root --verify-function refused_offer "$model" >"$log" 2>&1 ||

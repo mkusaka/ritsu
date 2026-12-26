@@ -16,9 +16,8 @@ struct Cancel {
     msg:ThreadView,
 }
 
-spec fn merged_cancel(r:Round,c:Cancel,value:bool)->bool {
+spec fn merged_on(w:Kick,c:Cancel,value:bool)->bool {
     let stores=c.stores;
-    let w=r.f.wakes[0];
     &&& 0<=c.index<stores.len()
     &&& stores[0].before.hist().is_singleton(c.init,(false,c.view))
     &&& forall|i:int|0<=i<stores.len() ==> posted(#[trigger] stores[i]) && c.init<stores[i].ts
@@ -27,6 +26,10 @@ spec fn merged_cancel(r:Round,c:Cancel,value:bool)->bool {
     &&& w.gate[c.wake].start.contains(stores[c.index].end)
     &&& c.before.contains(w.gate[w.begin].end)
     &&& load_acquire(stores.last().after,c.before,c.after,value,c.time,c.msg)
+}
+
+spec fn merged_cancel(r:Round,c:Cancel,value:bool)->bool {
+    &&& merged_on(r.f.wakes[0],c,value)
     &&& r.finish.start.contains(c.after)
 }
 
