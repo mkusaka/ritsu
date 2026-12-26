@@ -355,3 +355,49 @@ The event-listener rows use owned listeners and measure matching
 registered handoffs only. Empty-queue behavior and cancellation contracts
 differ. Mutex-backed registrations remain slower in these samples.
 Sleeping, contention and executor scheduling need separate measurements.
+
+## Listener completion and callback failure
+
+A ready poll marks its ticket with the reserved maximum key. Drop can
+then skip the lock. Registration rejects that key before insertion.
+[Verus](../crates/ritsu/proofs/listener.rs) checks the shared refresh
+and retirement bodies, conditional withdrawal and a three-observer
+client with linear pointer permissions. Each observer is reclaimed once
+on replacement, cancellation, broadcast or an unused wake. The client
+also checks that dropping after selection cannot withdraw a new arrival.
+It models owned observer payloads and leaves the Rust Waker vtable and
+callback execution trusted. Replacing the sentinel assignment with zero
+fails the poll postcondition. The [Loom test](../crates/ritsu/loom/tests/wait_map.rs)
+races replacement and cancellation with batch extraction.
+
+Broadcast previously stopped at a panicking observer and left other
+selected tasks asleep. It now visits the rest before resuming the first
+panic on unwind builds, assuming ordinary panic payload destruction.
+The public regression runs under Miri. The [follow-up sample](../perf/listener.csv)
+with the same harness and inlining changes measured 3.275 ms for grouped
+broadcasts versus 3.012 for event-listener. Single handoffs measured
+4.313 versus 3.388 ms and Notify 4.060 versus 3.394 ms.
+
+## Subscription rights across competing operations
+
+The channel now executes [poll_retry](../crates/ritsu/src/primitives/subscription_steps.rs)
+under the queue mutex and takes the ticket on cancellation. The
+[subscription proof](../crates/ritsu/proofs/subscription.rs) tracks
+live ticket keys, including selected retries absent from the map.
+Dispatch adds exactly its chosen key to the retry set, decreasing the
+target's rank on selection of a predecessor. Poll and cancellation remove
+exactly the old ticket from the retry set. Replacing a queued observer
+keeps its rank. After losing a capacity race a selected waiter takes a
+fresh key behind existing peers. Reporting a spurious pending poll as
+ready fails its contract.
+
+These local steps require correct registration of live future keys and
+eventual repoll or cancellation. A successful poll consumes the ticket
+before the caller reattempts the payload operation. The interval between
+those locks, including execution of any observer destructor, must be
+accounted for separately as an in-flight retry. The ticket count alone
+cannot establish global progress. The [Loom schedules](../crates/ritsu/loom/tests/retry.rs)
+and [public tests](../crates/ritsu/tests/native_sync.rs) cover refill,
+requeue and cancellation. Channel close and paired wakes drain the
+remaining callbacks before propagating an unwind, and blocking consumers
+are notified first.

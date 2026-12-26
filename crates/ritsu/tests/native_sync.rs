@@ -338,3 +338,50 @@ fn replaced_observer_can_reenter_selection_from_its_destructor() {
     assert!(once(wait.as_mut()).is_ready());
     assert!(queue.is_empty());
 }
+
+#[test]
+fn channel_close_finishes_notifying_peers_after_callback_panic() {
+    struct Probe(AtomicUsize);
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("first callback");
+            }
+        }
+    }
+    let (tx, rx) = channel::bounded::<u8>(1);
+    let counter = Arc::new(Probe(AtomicUsize::new(0)));
+    let waker = Waker::from(counter.clone());
+    let mut waiting = std::array::from_fn::<_, 3, _>(|_| Box::pin(rx.recv()));
+    for listener in &mut waiting {
+        assert!(listener
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+    }
+    assert!(std::panic::catch_unwind(|| tx.close()).is_err());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 3);
+    for listener in &mut waiting {
+        assert!(matches!(once(listener.as_mut()), Poll::Ready(Err(_))));
+    }
+    assert!(!tx.close());
+}
+
+#[test]
+fn selected_writer_losing_a_race_rejoins_behind_the_surviving_peer() {
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(0).unwrap();
+    let mut first = std::pin::pin!(tx.send(1));
+    let mut second = std::pin::pin!(tx.send(2));
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert_eq!(rx.try_recv(), Ok(0));
+    tx.try_send(3).unwrap();
+    assert!(once(first.as_mut()).is_pending());
+    assert_eq!(rx.try_recv(), Ok(3));
+    assert!(once(first.as_mut()).is_pending());
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(2));
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(1));
+}

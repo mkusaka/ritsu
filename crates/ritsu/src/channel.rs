@@ -1,6 +1,6 @@
 //! FIFO handoff with explicit closure and cancellation-safe waits.
 //! Single-side endpoints require exclusive access and cannot be cloned.
-use crate::primitives::{Ticket, Tickets};
+use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::task::{Poll, Waker};
 use std::{
     collections::VecDeque,
@@ -87,9 +87,7 @@ impl<T> Shared<T> {
         drop(state);
         if changed {
             self.available.notify_all();
-            for wake in readers.into_values().chain(writers.into_values()).flatten() {
-                wake.wake();
-            }
+            wake_batch(readers.into_values().chain(writers.into_values()).flatten());
         }
         drop(discarded);
         changed
@@ -203,28 +201,17 @@ impl<T> Subscription<'_, T> {
         std::future::poll_fn(|cx| {
             let wake = cx.waker().clone();
             let mut state = self.shared.state.lock().unwrap();
-            // A spurious poll must preserve the original queue position.
-            let wake = if let Some(id) = self.ticket {
-                match self.queue(&mut state).update(id, wake) {
-                    Ok(old) => {
-                        drop(state);
-                        drop(old);
-                        return Poll::Pending;
-                    }
-                    Err(unused) => unused.unwrap(),
-                }
-            } else {
-                wake
-            };
-            self.ticket = None;
-            let result = if self.ready(&state) {
+            let ready = self.ready(&state);
+            let (retry, old) = self
+                .queue(&mut state)
+                .poll_retry(&mut self.ticket, wake, ready);
+            drop(state);
+            drop(old);
+            if retry {
                 Poll::Ready(())
             } else {
-                self.ticket = Some(self.queue(&mut state).insert(Some(wake)));
                 Poll::Pending
-            };
-            drop(state);
-            result
+            }
         })
         .await
     }
@@ -234,9 +221,11 @@ fn select(queue: &mut Tickets) -> Option<Waker> {
 }
 impl<T> Drop for Subscription<'_, T> {
     fn drop(&mut self) {
-        let Some(id) = self.ticket else { return };
+        if self.ticket.is_none() {
+            return;
+        }
         let mut state = self.shared.state.lock().unwrap();
-        let old = self.queue(&mut state).remove(id);
+        let (old, _) = self.queue(&mut state).abandon(&mut self.ticket);
         let forward = if transfer_retry(old.is_some(), self.ready(&state)) {
             select(self.queue(&mut state))
         } else {
@@ -267,14 +256,13 @@ impl<T> Sender<T> {
             None
         };
         drop(state);
-        if let Some(wake) = writer {
-            wake.wake();
-        }
         if sleeping {
             shared.available.notify_one();
         }
-        if let Some(wake) = reader {
-            wake.wake();
+        match (writer, reader) {
+            (Some(first), Some(second)) => wake_batch([first, second]),
+            (Some(wake), None) | (None, Some(wake)) => wake.wake(),
+            (None, None) => {}
         }
         Ok(())
     }

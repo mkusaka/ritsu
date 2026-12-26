@@ -240,3 +240,30 @@ fn permit_service_cannot_be_overtaken_under_cancellation_and_refill() {
     drop(held);
     assert_eq!(sem.available_permits(), 1);
 }
+
+#[test]
+fn broadcast_completes_other_callbacks_before_propagating_panic() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("listener panicked");
+        }
+    }
+    let event = Event::new();
+    let mut first = event.listen();
+    let mut second = event.listen();
+    let observer = Arc::new(Count::default());
+    let normal = Waker::from(observer.clone());
+    assert!(poll(&mut first, &Waker::from(Arc::new(Fail))).is_pending());
+    assert!(poll(&mut second, &normal).is_pending());
+    let error = std::panic::catch_unwind(|| event.notify_all()).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"listener panicked"));
+    assert_eq!(observer.0.load(Ordering::SeqCst), 1);
+    assert!(poll(&mut first, &normal).is_ready());
+    assert!(poll(&mut second, &normal).is_ready());
+    let mut later = event.listen();
+    drop((first, second));
+    assert!(poll(&mut later, &normal).is_pending());
+    assert_eq!(event.notify_all(), 1);
+    assert!(poll(&mut later, &normal).is_ready());
+}

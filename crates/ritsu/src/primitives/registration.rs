@@ -38,6 +38,7 @@ impl WaitQueue {
     pub fn register(&self) -> Listener {
         self.0.listen()
     }
+    #[inline]
     pub fn wake_one(&self) -> bool {
         let queue = &self.0;
         let next = queue.0.lock().unwrap().select();

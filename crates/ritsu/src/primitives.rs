@@ -32,6 +32,10 @@ wait_steps!(wait_items);
 ticket_map!(rust_items);
 include!("primitives/grant_steps.rs");
 grant_steps!(rust_items);
+include!("primitives/listener_steps.rs");
+listener_steps!(rust_items);
+include!("primitives/subscription_steps.rs");
+subscription_steps!(rust_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -59,6 +63,15 @@ impl Tickets {
 
     pub(crate) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Option<Waker>>, bool) {
         abandon(&mut self.pending, ticket)
+    }
+
+    pub(crate) fn poll_retry(
+        &mut self,
+        ticket: &mut Option<Ticket>,
+        next: Waker,
+        ready: bool,
+    ) -> (bool, Option<Option<Waker>>) {
+        poll_retry(&mut self.pending, &mut self.next, ticket, Some(next), ready)
     }
 
     pub(crate) fn update(
@@ -115,13 +128,27 @@ impl Event {
     }
 
     /// Mark every current listener ready and return their count.
+    /// If a wake panics, finish the batch and resume the first panic.
     pub fn notify_all(&self) -> usize {
         let batch = self.0.lock().unwrap().batch();
         let count = batch.len();
-        for waker in batch.into_values().flatten() {
-            waker.wake();
-        }
+        wake_batch(batch.into_values().flatten());
         count
+    }
+}
+
+// Drain a detached batch even if one callback unwinds.
+pub(crate) fn wake_batch(observers: impl IntoIterator<Item = Waker>) {
+    let mut failure = None;
+    for waker in observers {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
+        {
+            failure.get_or_insert(payload);
+        }
+    }
+    if let Some(payload) = failure {
+        std::panic::resume_unwind(payload);
     }
 }
 
@@ -135,10 +162,15 @@ pub struct Listener {
 impl Future for Listener {
     type Output = ();
 
+    #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        if !listening(this.ticket) {
+            return Poll::Ready(());
+        }
         let next = cx.waker().clone();
-        let mut queue = self.queue.lock().unwrap();
-        let replacement = queue.update(self.ticket, next);
+        let mut queue = this.queue.lock().unwrap();
+        let replacement = poll_listener(&mut queue.pending, &mut this.ticket, Some(next));
         drop(queue);
         if replacement.is_ok() {
             Poll::Pending
@@ -150,8 +182,10 @@ impl Future for Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let old = self.queue.lock().unwrap().remove(self.ticket);
-        drop(old);
+        if listening(self.ticket) {
+            let old = self.queue.lock().unwrap().remove(self.ticket);
+            drop(old);
+        }
     }
 }
 
@@ -244,6 +278,7 @@ impl Future for Acquire {
 }
 
 impl Acquire {
+    #[inline]
     fn poll_grant(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shared> {
         let this = self.get_mut();
         if this.ticket.is_none() {

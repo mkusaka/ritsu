@@ -154,3 +154,41 @@ fn selected_grant_forwarding_preserves_rank_under_later_arrival() {
         assert!(live.is_empty());
     });
 }
+
+include!("../../src/primitives/listener_steps.rs");
+listener_steps!(run);
+
+#[test]
+fn cancellation_and_batch_own_disjoint_observers() {
+    loom::model(|| {
+        let mut map = BTreeMap::new();
+        let mut next = 0;
+        let mut ticket = book(&mut map, &mut next, 10);
+        let q = Arc::new(Mutex::new(map));
+        let remote = q.clone();
+        let broadcaster = thread::spawn(move || {
+            let mut detached = detach(&mut remote.lock().unwrap());
+            extract(&mut detached).map(|(_, value)| value)
+        });
+        let poll = poll_listener(&mut q.lock().unwrap(), &mut ticket, 11);
+        let removed = if listening(ticket) {
+            withdraw(&mut q.lock().unwrap(), ticket)
+        } else {
+            None
+        };
+        let woken = broadcaster.join().unwrap();
+        match poll {
+            Ok(10) => {
+                assert_eq!(removed.or(woken), Some(11));
+                assert_ne!(removed.is_some(), woken.is_some());
+            }
+            Err(11) => {
+                assert!(!listening(ticket));
+                assert_eq!(woken, Some(10));
+                assert!(removed.is_none());
+            }
+            _ => panic!("observer identity changed"),
+        }
+        assert!(q.lock().unwrap().is_empty());
+    });
+}
