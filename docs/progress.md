@@ -1035,3 +1035,15 @@ Loom cases and the real worker race under strict Miri passed.
 - Reconciled the existing cancellation progress theorem with the P0 table.
   Sixteen iRC11 checks now cover flag history and conditional observation.
   Weakening the swap breaks the publisher visibility assertion.
+
+## 2026-12-26 — Transfer and recovery composition
+
+- A connects admitted messages to linear FIFO payload permissions.
+- B checks fair head service for the ring and both deque variants and
+  composes indexed dispatch with worker accounting.
+- C connects accepted and rejected steals to destination credits, typed
+  cells and remote outcomes. The two cases have separate iRC11 controls.
+- D checks aligned subrange ownership and conditional recovery progress.
+  An unwinding buffer waiter now isolates secondary callback failures.
+  Strict Miri passed the unwind scenario and all three alignment tests.
+  The 30-minute repeated loss run is tracked separately from normal traffic.

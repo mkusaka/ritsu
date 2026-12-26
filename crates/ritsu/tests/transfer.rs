@@ -199,3 +199,80 @@ fn copy_rejects_oversized_and_zero_writes_before_next_read() {
         assert_eq!(source.1, 2);
     }
 }
+
+#[test]
+fn buffer_cleanup_preserves_primary_panic_and_fifo_credit() {
+    use std::{
+        future::Future,
+        panic::{catch_unwind, AssertUnwindSafe},
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct BadWake;
+    impl Wake for BadWake {
+        fn wake(self: Arc<Self>) {
+            panic!("secondary wake");
+        }
+    }
+    struct BadDrop;
+    impl Wake for BadDrop {
+        fn wake(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+    impl Drop for BadDrop {
+        fn drop(&mut self) {
+            panic!("secondary drop");
+        }
+    }
+    fn primary(f: impl FnOnce()) {
+        let error = catch_unwind(AssertUnwindSafe(f)).unwrap_err();
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"primary"));
+    }
+    let pool = ritsu::io::BufferPool::new(1, 8).unwrap();
+    let mut held = pool.try_acquire().unwrap();
+    held.fill(42);
+    let address = held.as_ptr();
+    primary(|| {
+        let mut cancelled = std::pin::pin!(pool.acquire());
+        let waker = Waker::from(Arc::new(BadDrop));
+        assert!(cancelled
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        panic!("primary");
+    });
+    let mut next = std::pin::pin!(pool.acquire());
+    primary(|| {
+        let mut selected = std::pin::pin!(pool.acquire());
+        assert!(selected
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        let waker = Waker::from(Arc::new(BadWake));
+        assert!(next
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(held);
+        panic!("primary");
+    });
+    let returned = ritsu::LocalExecutor::new().run_until(next);
+    assert_eq!(returned.as_ptr(), address);
+    assert_eq!(&*returned, &[0; 8]);
+    let mut pending = std::pin::pin!(pool.acquire());
+    let waker = Waker::from(Arc::new(BadWake));
+    assert!(pending
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    primary(move || {
+        let _held = returned;
+        panic!("primary");
+    });
+    let final_loan = ritsu::LocalExecutor::new().run_until(pending);
+    assert_eq!(final_loan.as_ptr(), address);
+    drop(final_loan);
+    assert_eq!(pool.available(), 1);
+}

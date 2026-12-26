@@ -1,5 +1,5 @@
 //! Fixed-size initialized buffers. One lock covers the free list and FIFO grants.
-use crate::primitives::{Ticket, Tickets};
+use crate::primitives::{retire_observer, wake_selected, Ticket, Tickets};
 use std::{
     future::poll_fn,
     io,
@@ -14,6 +14,8 @@ pool_steps!(rust_items);
 clear_steps!(rust_items);
 include!("alignment_steps.rs");
 alignment_steps!(rust_items);
+include!("window_steps.rs");
+window_steps!(rust_items);
 struct Inventory {
     entries: Vec<Vec<u8>>,
     free: usize,
@@ -98,7 +100,7 @@ impl BufferPool {
             };
             drop(state);
             // If observer destruction unwinds, result owns any popped allocation.
-            drop(old);
+            retire_observer(old);
             result
         })
         .await
@@ -117,9 +119,9 @@ impl Drop for Waiter<'_> {
         let Inventory { free, queue, .. } = &mut *state;
         let (old, wake) = queue.abandon_credit(&mut self.ticket, free);
         drop(state);
-        drop(old);
+        retire_observer(old);
         if let Some(w) = wake {
-            w.wake();
+            wake_selected(w);
         }
     }
 }
@@ -132,12 +134,12 @@ pub struct OwnedBuffer {
 impl Deref for OwnedBuffer {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.bytes[self.bytes.len() - self.cache.size..]
+        &self.bytes[window_start(self.bytes.len(), self.cache.size)..]
     }
 }
 impl DerefMut for OwnedBuffer {
     fn deref_mut(&mut self) -> &mut [u8] {
-        let start = self.bytes.len() - self.cache.size;
+        let start = window_start(self.bytes.len(), self.cache.size);
         &mut self.bytes[start..]
     }
 }
@@ -154,7 +156,7 @@ impl Drop for OwnedBuffer {
         let wake = queue.return_credit(free);
         drop(state);
         if let Some(w) = wake {
-            w.wake();
+            wake_selected(w);
         }
     }
 }

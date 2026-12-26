@@ -478,3 +478,21 @@ after idle timer shutdown. An outer timeout covers a blocked owner.
 The suppression switch exists only in test builds. This exercises a lost
 notification after actual completion, not a kernel that cannot make
 progress. The workflow runs on manual dispatch and changes to its definition.
+
+### Aligned storage and repeated scans
+
+[Aligned ownership](../crates/ritsu/proofs/padded.rs) splits a raw
+allocation into a typed initialized byte array and a disjoint remainder.
+The runtime shares the exposed-window calculation with this client.
+The SQ plan contains only the aligned range. A lost observation preserves
+the original base, provenance and both permissions. A terminal witness
+permits joining them again before deallocating the original capacity.
+The typed model does not prove Vec internals or replace the separate
+[pool return proof](../crates/ritsu/proofs/pooled_recovery.rs).
+
+[Recovery progress](../crates/verus-async/temporal/recovery.rs) checks
+the actual countdown after consumption of the first marker. Under fair
+scanning the owner leaves the five-scan interval. This can happen early
+for a terminal observation. Releasing a payload also needs a terminal
+arrival and service of its finite CQ prefix. If both drains and the data
+CQE disappear there is no unconditional termination guarantee.

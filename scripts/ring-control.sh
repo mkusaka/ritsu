@@ -147,3 +147,16 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" --verify-root
     exit 1
 fi
 echo 'Rejected skipping the drain retry countdown'
+
+cp crates/ritsu/src/ring_steps.rs "$tmp/src/"
+mkdir -p "$tmp/src/io"
+cp crates/ritsu/proofs/{alignment,padded}.rs "$tmp/proofs/"
+cp crates/ritsu/src/io/alignment_steps.rs "$tmp/src/io/"
+sed 's/initialized-size/0/' crates/ritsu/src/io/window_steps.rs >"$tmp/src/io/window_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/padded.rs" --verify-only-module window --verify-function window_start >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'ensures out+$n==$l' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected passing alignment padding to the kernel'
