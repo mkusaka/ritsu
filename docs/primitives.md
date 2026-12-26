@@ -491,3 +491,27 @@ thread samples vary sharply with scheduling. These shared-host timings
 do not establish a speedup on other machines, CPU efficiency or a bound
 on end-to-end delay. Measure CPU and pinned-core distributions before
 extending the optimization to other capacities.
+
+## Reset events
+
+`primitives::ManualResetEvent` registers at the call to `wait`.
+Setting detaches all registrations under one lock, then invokes the
+callbacks after unlock. Calls while open return an already selected
+future. Reset affects later registrations only. A set-reset pair is
+therefore observable by an unpolled wait created before the pair.
+
+`primitives::AutoResetEvent` uses Notify's existing one-credit pool.
+It queues on first poll. Setting selects one queued waiter or stores a
+single credit. An idle signal may be consumed synchronously with
+`try_wait`. It cannot steal a reservation. Dropping a selected wait
+forwards or coalesces its credit.
+
+[Verus](../crates/ritsu/proofs/reset.rs) checks manual registration,
+batch extraction, reset, later-arrival isolation, shared free-credit
+consumption and auto-reset coalescing (24 including imports). Inverting
+the merge condition fails the postcondition. [Loom](../crates/ritsu/loom/tests/reset.rs)
+races set-reset with registration and signal consumption with coalescing.
+[Public tests](../crates/ritsu/tests/reset.rs) also run under Miri,
+including a callback that resets and registers inside wake. Neither
+callback progress nor full future refinement follows from these cuts.
+No dedicated reset-event comparison is available yet.

@@ -10,10 +10,12 @@ use std::{
 };
 
 mod registration;
+mod reset;
 mod signals;
 mod versioned;
 pub use registration::{AtomicWaker, WaitQueue};
-pub use signals::{Notified, Notify, Parker, Unparker};
+pub use reset::{ManualResetEvent, ManualWait};
+pub use signals::{AutoResetEvent, Notified, Notify, Parker, Unparker};
 pub use versioned::{VersionListener, VersionedEvent};
 
 include!("permit_steps.rs");
@@ -36,6 +38,8 @@ include!("primitives/listener_steps.rs");
 listener_steps!(rust_items);
 include!("primitives/subscription_steps.rs");
 subscription_steps!(rust_items);
+include!("primitives/reset_steps.rs");
+reset_steps!(rust_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
@@ -201,7 +205,7 @@ type Shared = Arc<Mutex<Pool>>;
 fn release(pool: &Shared) {
     let mut state = pool.lock().unwrap();
     // Notify retains at most one unused signal. Semaphores never coalesce.
-    if state.coalesce && state.free != 0 {
+    if merge_signal(state.coalesce, state.free) {
         return;
     }
     let (free, handoff) = release_credit(state.free, !state.queue.pending.is_empty());
@@ -288,8 +292,7 @@ impl Acquire {
                 .expect("completed acquisition")
                 .lock()
                 .unwrap();
-            if state.free > 0 {
-                state.free -= 1;
+            if take_signal(&mut state.free) {
                 drop(state);
                 return Poll::Ready(this.pool.take().unwrap());
             }
@@ -311,9 +314,7 @@ impl Acquire {
             }
             drop(replaced);
             return Poll::Ready(this.pool.take().unwrap());
-        } else if state.free > 0 {
-            state.free -= 1;
-        } else {
+        } else if !take_signal(&mut state.free) {
             state.queue.subscribe(&mut this.ticket, next);
             return Poll::Pending;
         }

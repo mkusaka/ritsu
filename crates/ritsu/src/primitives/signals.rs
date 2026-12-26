@@ -1,5 +1,5 @@
 //! Coalescing asynchronous notifications and single-consumer thread parking.
-use super::{release, Acquire, Pool, Shared, Tickets};
+use super::{release, take_signal, Acquire, Pool, Shared, Tickets};
 use std::{
     future::Future,
     pin::Pin,
@@ -18,15 +18,19 @@ pub struct Notify(Shared);
 
 impl Default for Notify {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Pool {
-            coalesce: true,
-            free: 0,
-            queue: Tickets::default(),
-        })))
+        Self::with_signal(false)
     }
 }
 
 impl Notify {
+    fn with_signal(raised: bool) -> Self {
+        Self(Arc::new(Mutex::new(Pool {
+            coalesce: true,
+            free: usize::from(raised),
+            queue: Tickets::default(),
+        })))
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -56,6 +60,38 @@ impl Future for Notified {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // Observe and consume the signal without constructing an RAII permit.
         Pin::new(&mut self.0).poll_grant(cx).map(drop)
+    }
+}
+
+/// One stored signal, consumed by one successful wait. Setting an already
+/// signaled event coalesces. A queued waiter receives a reserved signal.
+#[derive(Clone, Default)]
+pub struct AutoResetEvent(Notify);
+
+impl AutoResetEvent {
+    pub fn new(raised: bool) -> Self {
+        Self(Notify::with_signal(raised))
+    }
+
+    pub fn set(&self) {
+        self.0.notify_one();
+    }
+
+    /// Register on first poll. Cancellation forwards a reserved signal.
+    pub fn wait(&self) -> Notified {
+        self.0.notified()
+    }
+
+    /// Consume a buffered signal without bypassing an earlier waiter.
+    pub fn try_wait(&self) -> bool {
+        let notify = &self.0;
+        take_signal(&mut notify.0.lock().unwrap().free)
+    }
+
+    /// Reserved signals are excluded.
+    pub fn is_set(&self) -> bool {
+        let notify = &self.0;
+        notify.0.lock().unwrap().free != 0
     }
 }
 

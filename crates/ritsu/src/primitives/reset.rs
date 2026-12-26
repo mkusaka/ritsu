@@ -1,0 +1,99 @@
+//! Level-triggered broadcast and single-credit auto-reset notifications.
+use super::{enter, listening, poll_listener, raise, reset_flag, wake_batch, Tickets};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+};
+
+#[derive(Default)]
+struct Gate {
+    raised: bool,
+    waiters: Tickets,
+}
+
+/// Calling set releases every registered wait and leaves the gate open.
+/// Reset affects only future calls to wait. It cannot revoke a release.
+#[derive(Clone, Default)]
+pub struct ManualResetEvent(Arc<Mutex<Gate>>);
+
+impl ManualResetEvent {
+    pub fn new(raised: bool) -> Self {
+        Self(Arc::new(Mutex::new(Gate {
+            raised,
+            waiters: Tickets::default(),
+        })))
+    }
+
+    /// Register synchronously, including before the first poll.
+    pub fn wait(&self) -> ManualWait {
+        let mut state = self.0.lock().unwrap();
+        let Gate { raised, waiters } = &mut *state;
+        let ticket = enter(&mut waiters.pending, &mut waiters.next, *raised);
+        ManualWait {
+            gate: self.clone(),
+            ticket,
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.lock().unwrap().raised
+    }
+
+    /// Return true on a closed-to-open transition. Callbacks run unlocked.
+    pub fn set(&self) -> bool {
+        let batch = {
+            let mut state = self.0.lock().unwrap();
+            let Gate { raised, waiters } = &mut *state;
+            raise(&mut waiters.pending, raised)
+        };
+        if let Some(batch) = batch {
+            wake_batch(batch.into_values().flatten());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Return true if the gate was open.
+    pub fn reset(&self) -> bool {
+        reset_flag(&mut self.0.lock().unwrap().raised)
+    }
+}
+
+/// Drop unregisters this wait without disturbing other observers.
+#[must_use]
+pub struct ManualWait {
+    gate: ManualResetEvent,
+    ticket: u128,
+}
+
+impl Future for ManualWait {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        if !listening(this.ticket) {
+            return Poll::Ready(());
+        }
+        let next = cx.waker().clone();
+        let mut state = this.gate.0.lock().unwrap();
+        let old = poll_listener(&mut state.waiters.pending, &mut this.ticket, Some(next));
+        drop(state);
+        if old.is_ok() {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }
+}
+
+impl Drop for ManualWait {
+    fn drop(&mut self) {
+        if listening(self.ticket) {
+            let old = self.gate.0.lock().unwrap().waiters.remove(self.ticket);
+            drop(old);
+        }
+    }
+}
