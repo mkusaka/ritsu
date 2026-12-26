@@ -14,7 +14,46 @@ include!("clock_owner.rs");
 clock_owner!(rust_items);
 include!("deadline_steps.rs");
 deadline_steps!(rust_items);
+#[cfg(feature = "test-clock")]
+#[path = "test_clock.rs"]
+mod test_clock;
+#[cfg(feature = "test-clock")]
+pub(super) use test_clock::Source;
+#[cfg(feature = "test-clock")]
+pub use test_clock::{AutoAdvanceHold, TestClock};
+
 type Key = (Instant, u64);
+
+/// The clock a timer belongs to. Without `test-clock` there is only the
+/// process-wide one, so this has no size and every call is direct.
+#[cfg(not(feature = "test-clock"))]
+#[derive(Clone)]
+pub(super) struct Source;
+#[cfg(not(feature = "test-clock"))]
+impl Source {
+    pub(super) fn current() -> Self {
+        Self
+    }
+    pub(super) fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn enroll(&self, key: Option<Key>, due: Instant, waker: &Waker) -> Option<Key> {
+        clock().enroll(key, due, waker)
+    }
+    fn withdraw(&self, key: Key) -> Option<Waker> {
+        clock().withdraw(key)
+    }
+}
+
+/// The current time for [Timer], [super::timeout] and [super::Interval].
+///
+/// This is `Instant::now()` unless the `test-clock` feature is enabled and the
+/// caller runs under a test clock. Use it to compute the absolute deadlines
+/// passed to this module, so that the same code works with both.
+pub fn now() -> Instant {
+    Source::current().now()
+}
+
 #[derive(Default)]
 struct Deadlines {
     worker: Option<std::thread::JoinHandle<()>>,
@@ -79,48 +118,108 @@ impl Clock {
             }
         }
     }
+
+    /// Register or refresh a deadline. None means that it has expired.
+    fn enroll(&'static self, key: Option<Key>, due: Instant, waker: &Waker) -> Option<Key> {
+        if let Some(key) = key {
+            let state = self.state.lock().unwrap();
+            if state.queue.get(&key).is_some_and(|w| w.will_wake(waker)) {
+                return Some(key);
+            }
+        }
+        let next = waker.clone();
+        let mut state = self.state.lock().unwrap();
+        if state.worker.is_none() {
+            // The worker must acquire this lock before taking its first
+            // deadline. Publish its identity and the entry together.
+            match std::thread::Builder::new()
+                .name("ritsu-timers".into())
+                .spawn(move || self.run())
+            {
+                Ok(worker) => state.worker = Some(worker),
+                Err(error) => {
+                    drop(state);
+                    panic!("cannot start timer thread: {error}");
+                }
+            }
+        }
+        let key = if let Some(key) = key {
+            key
+        } else {
+            let Some(stamp) = new_stamp(state.high) else {
+                drop(state);
+                panic!("timer identity exhausted");
+            };
+            state.high = stamp;
+            (due, stamp)
+        };
+        // A delayed registration cannot enter the prefix that the driver
+        // has already begun draining. Only the driver advances this time.
+        let expired = state.examined.is_some_and(|now| elapsed(due, now));
+        let (old, unused) = update_timer(&mut state.queue, key, next, expired);
+        let signal = !expired && advance_sleep(&mut state.waiting, due);
+        drop(state);
+        if signal {
+            self.changed.notify_one()
+        }
+        drop((old, unused));
+        (!expired).then_some(key)
+    }
+
+    // Cancellation can only postpone the next deadline. A driver still
+    // sleeping until this deadline will recheck early.
+    fn withdraw(&self, key: Key) -> Option<Waker> {
+        remove_timer(&mut self.state.lock().unwrap().queue, key)
+    }
 }
 
 /// A one-shot timer. Out-of-range relative durations never fire.
+///
+/// A timer belongs to the clock that was current when it was created, even if
+/// it is polled or reset elsewhere. After completion it stays pending until it
+/// is reset. Dropping or resetting it removes its registration, but a wakeup
+/// that has already been selected can still arrive.
 pub struct Timer {
+    source: Source,
     deadline: Option<Instant>,
     key: Option<Key>,
 }
 impl Timer {
+    /// Fire once this much time has passed from now, not from the first poll.
     pub fn after(d: Duration) -> Self {
-        Self {
-            deadline: Instant::now().checked_add(d),
-            key: None,
-        }
+        let source = Source::current();
+        let deadline = source.now().checked_add(d);
+        Self::with_source(source, deadline)
     }
+    /// Fire at an absolute time. Completes on the first poll if it has passed.
     pub fn at(d: Instant) -> Self {
-        Self {
-            deadline: Some(d),
-            key: None,
-        }
+        Self::with_source(Source::current(), Some(d))
     }
+    /// Stay pending until the timer is reset.
     pub fn never() -> Self {
+        Self::with_source(Source::current(), None)
+    }
+    pub(super) fn with_source(source: Source, deadline: Option<Instant>) -> Self {
         Self {
-            deadline: None,
+            source,
+            deadline,
             key: None,
         }
     }
     fn remove(&mut self) {
         if let Some(key) = unregister(&mut self.key) {
-            let driver = clock();
-            // Cancellation can only postpone the next deadline. A driver
-            // still sleeping until this deadline will recheck early.
-            let old = remove_timer(&mut driver.state.lock().unwrap().queue, key);
-            crate::primitives::retire_observer(old);
+            crate::primitives::retire_observer(self.source.withdraw(key));
         }
     }
+    /// Replace the deadline. Poll again to register it.
     pub fn set_at(&mut self, d: Instant) {
         self.remove();
         self.deadline = Some(d)
     }
+    /// Replace the deadline with one relative to now. Poll again to register it.
     pub fn set_after(&mut self, d: Duration) {
         self.remove();
-        self.deadline = Instant::now().checked_add(d)
+        self.deadline = self.source.now().checked_add(d)
     }
 }
 impl Drop for Timer {
@@ -134,69 +233,18 @@ impl Future for Timer {
         let Some(due) = self.deadline else {
             return Poll::Pending;
         };
-        if elapsed(due, Instant::now()) {
+        if elapsed(due, self.source.now()) {
             self.remove();
             self.deadline = None;
             return Poll::Ready(due);
         }
-        let driver = clock();
-        if let Some(key) = self.key {
-            if driver
-                .state
-                .lock()
-                .unwrap()
-                .queue
-                .get(&key)
-                .is_some_and(|old| old.will_wake(cx.waker()))
-            {
-                return Poll::Pending;
-            }
-        }
-        let next = cx.waker().clone();
-        let mut state = driver.state.lock().unwrap();
-        if state.worker.is_none() {
-            // The worker must acquire this lock before taking its first
-            // deadline. Publish its identity and the entry together.
-            match std::thread::Builder::new()
-                .name("ritsu-timers".into())
-                .spawn(move || driver.run())
-            {
-                Ok(worker) => state.worker = Some(worker),
-                Err(error) => {
-                    drop(state);
-                    panic!("cannot start timer thread: {error}");
-                }
-            }
-        }
-        let key = if let Some(key) = self.key {
-            key
+        self.key = self.source.enroll(self.key, due, cx.waker());
+        if self.key.is_some() {
+            Poll::Pending
         } else {
-            let Some(stamp) = new_stamp(state.high) else {
-                drop(state);
-                panic!("timer identity exhausted");
-            };
-            state.high = stamp;
-            (due, stamp)
-        };
-        // A delayed registration cannot enter the prefix that the driver
-        // has already begun draining. Only the driver advances this time.
-        let elapsed = state.examined.is_some_and(|now| elapsed(due, now));
-        let (old, unused) = update_timer(&mut state.queue, key, next, elapsed);
-        if unused.is_some() {
-            self.key = None;
             self.deadline = None;
-            drop(state);
-            drop((old, unused));
-            return Poll::Ready(due);
+            Poll::Ready(due)
         }
-        self.key = Some(key);
-        let signal = advance_sleep(&mut state.waiting, due);
-        drop(state);
-        if signal {
-            driver.changed.notify_one()
-        }
-        drop(old);
-        Poll::Pending
     }
 }
 

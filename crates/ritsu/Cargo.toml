@@ -25,6 +25,8 @@ diagnostics = []
 inline-readiness = []
 signal = ["dep:signal-hook"]
 process = ["signal", "rustix/process"]
+# A pausable clock for timers in tests. See docs/time.md.
+test-clock = []
 uring = ["dep:io-uring"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

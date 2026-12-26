@@ -22,7 +22,9 @@ use std::{
     task::Poll,
     time::Duration,
 };
-pub use time::{shutdown_idle_timer, Timer};
+pub use time::{now, shutdown_idle_timer, Timer};
+#[cfg(feature = "test-clock")]
+pub use time::{AutoAdvanceHold, TestClock};
 
 pub async fn sleep(duration: Duration) {
     Timer::after(duration).await;
@@ -80,7 +82,7 @@ fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
     if duration.is_zero() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    std::time::Instant::now()
+    now()
         .checked_add(duration)
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
@@ -273,7 +275,7 @@ async fn discard_tail(
     loop {
         crate::coop::checkpoint().await;
         // Continuously ready data must not starve expiration.
-        if std::time::Instant::now() >= end {
+        if now() >= end {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let n = stream.read(&mut scratch[..close_window(left)]).await?;
