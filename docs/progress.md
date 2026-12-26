@@ -1680,3 +1680,16 @@ cross-platform checks are separate gates.
 - The native event dispatch path is shared by the benchmark and the
   production driver. Workspace gates passed 575 stable, 512 Ohm, 49
   memory Loom and 159 runtime Loom cases, Clippy and rustdoc.
+
+## 2026-12-27 — Low-noise repeat and executable framing
+
+- [Parked epoll](io.md#parked-endpoint-experiment) reduced the median
+  from 56.32 to 33.73 µs with private reactors on both sides. These
+  measurements exclude the experimental external-wake extension.
+- The shared [HTTP framing decisions](http-framing.md) passed 21 checks
+  and rejected four mutations. Host parsing and I/O remain external.
+- Reviewed and refreshed the [coverage inventory](proof-coverage.md).
+  The portable poll fixture and optional readiness optimizations are now
+  distinguished from default runtime behavior in the ledger.
+- The pre-Windows-update snapshot passed 576 stable, 513 Ohm, 49 memory
+  Loom and 159 runtime Loom tests, plus Clippy and rustdoc.

@@ -23,7 +23,7 @@ puts shipped behavior ahead of further abstract clients.
 | --- | --- | --- |
 | 1 | Separate panic from cancellation. RemoteTask, JoinSet and TaskGroup report both as Cancelled and discard the payload | A JoinError distinguishes them and gives access to the panic payload. Hostile payload destructors stay isolated |
 | 2 | Return the rejected future. A Full or Closed spawn drops it | The error returns ownership, and an async spawn waits for capacity with tested cancellation |
-| 3 | Reduce cross-worker TCP cost. The [worker_tcp controls](io.md#cross-worker-tcp-controls) put fixed Ritsu owners near 31 µs, Tokio with a dedicated I/O thread at 32 µs and freely migrating Tokio at 5 µs on a loaded guest. Placement and the separate readiness thread are the leading explanation, not the wake layout | A quiet-host repeat, then a decision on polling readiness from parked workers and on where woken tasks run |
+| 3 | Reduce cross-worker TCP cost. The [worker_tcp controls](io.md#cross-worker-tcp-controls) put fixed Ritsu owners near 31 µs, Tokio with a dedicated I/O thread at 32 µs and freely migrating Tokio at 5 µs on a loaded guest. Placement and the separate readiness thread are the leading explanation, not the wake layout | [Low-noise controls](io.md#parked-endpoint-experiment) favor worker polling. Test external wakeups, fairness and fallback before adoption. Keep FIFO and started-task affinity for now |
 | 4 | Choose one default worker backend. Eight Runtime constructors are public. Bounded embedded wakes are the candidate, since Tokio also colocates small tasks and boxes large futures | One default, a measured size limit and item 3 resolved. Other backends become private or experimental |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -92,7 +92,7 @@ abstract client that does not close a row has low priority.
 
 | Order | Gap | Claim to establish |
 | --- | --- | --- |
-| 1 | Readiness registration in the epoll and kqueue drivers. kqueue has no proof | Descriptor and token maps stay injective, filters go before the descriptor is released, a stale token wakes nobody, and subscribe then recheck loses no edge. Kernel delivery stays assumed |
+| 1 | [Registry operations](io.md#registration-proof-boundary) are checked. Connect filter teardown and the complete subscription loop | Descriptor and token maps stay injective, filters go before the descriptor is released, a stale token wakes nobody, and subscribe then recheck loses no edge. Kernel delivery stays assumed |
 | 2 | Join errors, rejected futures and waiting spawns, once merged | Each payload and future has exactly one owner. A cancelled waiter forwards its capacity. Closing wakes every waiter |
 | 3 | HTTP/1.1 parser and encoder, once merged | Incremental and one-shot parsing agree, no byte is consumed past a message, lengths cannot overflow and ambiguous framing is rejected |
 | 4 | Channel, rendezvous and budget fixes from the usability backlog | Queue position survives a lost race, accepted values are never lost, and every loop yields within its budget |

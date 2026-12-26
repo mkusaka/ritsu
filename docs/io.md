@@ -729,3 +729,24 @@ number of epoll instances constant. Parked checks the local queue with
 tick before sleeping and performs a bounded epoll wait. The other two
 use the executor's condition-variable wait. The private loop does not
 run arbitrary application futures.
+
+For an externally woken root, a parked thread must own a second source of
+readiness. The pending bit is authoritative and eventfd interrupts a wait.
+The owner clears the bit only immediately before a poll. A first remote
+wake after that clear must signal eventfd even if the owner has not yet
+entered the kernel. A wake on the owner only sets the bit because that
+thread cannot be sleeping. An old interrupt can cause a spurious return,
+but reading it cannot consume the pending bit. Wake handles borrow the
+interrupt through Weak so retaining a handle cannot hold a descriptor
+open after the driver exits.
+
+The [four-CPU repeat](https://github.com/mkusaka/ritsu/actions/runs/52012176208/job/160816864676)
+passed the noise screen in both stages. Minimum idle around the parked
+experiment was 99.5%, with no reported steal. The [placement repeat](../perf/worker-tcp-repeat.csv)
+put fixed Ritsu at 55.84 µs and split Tokio at 33.41 µs. In the
+[endpoint experiment](../perf/parked-epoll.csv), shared, dedicated and
+parked medians were 55.90, 56.32 and 33.73 µs. The corresponding p99s
+were 81.08, 82.41 and 57.38 µs. Moving socket polling onto the waiting
+owner cut median latency by 40% relative to a dedicated thread. Private
+reactors alone had little effect. These are loopback results. Evaluate
+fallback, cross-thread interruption and idle CPU before changing defaults.

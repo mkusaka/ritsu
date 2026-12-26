@@ -1,10 +1,24 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu-http/src/pool.rs update
+direct  crates/ritsu-http/src/serve.rs drop
+direct  crates/ritsu-http/src/serve.rs spawn_connection
+direct  crates/ritsu-http/src/server.rs collect
+direct  crates/ritsu-http/src/server.rs drop
 direct  crates/ritsu/src/channel.rs try_recv
 direct  crates/ritsu/src/channel.rs try_send
 direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
-direct  crates/ritsu/src/io/kqueue.rs drop
-direct  crates/ritsu/src/io/linux.rs drop
+direct  crates/ritsu/src/coop.rs scoped
+direct  crates/ritsu/src/future/set.rs poll_next_with_key
+direct  crates/ritsu/src/future/set.rs pop
+direct  crates/ritsu/src/future/set.rs push
+direct  crates/ritsu/src/future/set.rs register
+direct  crates/ritsu/src/future/set.rs unpop
+direct  crates/ritsu/src/future/set.rs wake_by_ref
+direct  crates/ritsu/src/future/shared.rs poll
+direct  crates/ritsu/src/future/shared.rs publish
+direct  crates/ritsu/src/future/shared.rs register
+direct  crates/ritsu/src/future/shared.rs unregister
 direct  crates/ritsu/src/runtime.rs clear
 direct  crates/ritsu/src/runtime.rs close
 direct  crates/ritsu/src/runtime.rs dispatch
@@ -27,11 +41,13 @@ direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/groups.rs drop
 direct  crates/ritsu/src/sync/initialization.rs publish
 direct  crates/ritsu/src/sync/initialization.rs wait
+direct  crates/ritsu/src/ticket_executor.rs publish_claim
+direct  crates/ritsu/src/time/rate.rs acquire
+direct  crates/ritsu/src/time/rate.rs try_acquire
 direct  crates/verus-memory/src/arena_claim.rs claim_identifier
 direct  crates/verus-memory/src/slab.rs claim
 direct  crates/verus-memory/src/slab.rs drop
 direct  crates/verus-memory/src/slab.rs insert
-direct  crates/verus-memory/src/weak.rs drop
 model-only  crates/verus-async/proofs/group.rs
 model-only  crates/verus-async/proofs/registration.rs
 model-only  crates/verus-async/proofs/stealing.rs
