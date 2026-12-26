@@ -250,7 +250,7 @@ fn the_reactor_thread_relieves_a_stuck_owner() {
     drive(&own, async {
         for round in 0..3u8 {
             let (a, mut b) = pair();
-            let mut read = Box::pin(byte(&a));
+            let mut read = std::pin::pin!(byte(&a));
             let (send, woken) = mpsc::channel::<()>();
             struct Signal(mpsc::Sender<()>);
             impl Wake for Signal {
