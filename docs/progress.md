@@ -1024,3 +1024,14 @@ Loom cases and the real worker race under strict Miri passed.
 - The two-hour atomic scheduler run on 5306d0bd passed full-series replay
   with 52,514,136 native operations, seven descriptors at each endpoint
   and 0.00 KiB/hour estimated post-warmup growth. See [soak](soak.md).
+
+## 2026-12-26 — Repeated recovery and sticky cancellation
+
+- A isolates callbacks after committed transfers. B connects reservation
+  masks to shutdown and initial box ownership. C connects receipt delivery
+  to the worker lease and cleanup visibility.
+- D adds a dedicated 30-minute double-loss workflow with ordinary and
+  denied thread creation. Real recovery timings require native execution.
+- Reconciled the existing cancellation progress theorem with the P0 table.
+  Sixteen iRC11 checks now cover flag history and conditional observation.
+  Weakening the swap breaks the publisher visibility assertion.

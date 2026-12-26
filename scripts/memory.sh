@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_lease.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_cell.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -248,3 +248,22 @@ if "$IRC11_VERUS" --cfg weak_lease_control --verify-root --verify-function lease
     exit 1
 fi
 echo "iRC11 rejected a lease missing the prior cleanup."
+
+model=crates/verus-memory/irc11/token.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg weak_token_control --verify-root --verify-function winner "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'q[k].end.contains(q[0].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a relaxed cancellation swap."
+
+model=crates/verus-memory/irc11/worker_cell.rs
+if "$IRC11_VERUS" --cfg cell_loss_control --verify-only-module projected --verify-function replace_owned "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq '*final(token).value()==$next' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing a slot during worker transfer."

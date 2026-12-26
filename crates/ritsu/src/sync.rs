@@ -27,6 +27,9 @@ use std::{
     task::{Context, Poll},
 };
 use verus_async::sticky_broadcast;
+include!("sync/token_steps.rs");
+macro_rules! token_items { ($($item:item)*) => { $($item)* }; }
+token_steps!(token_items);
 
 #[derive(Default)]
 struct Flag {
@@ -44,7 +47,7 @@ impl CancellationToken {
 
     /// Returns true only to the caller that performed the transition.
     pub fn cancel(&self) -> bool {
-        let batch = sticky_broadcast!(publish self.0.cancelled.swap(true, Ordering::AcqRel),
+        let batch = sticky_broadcast!(publish set_token(&self.0.cancelled),
             self.0.waiting.lock().unwrap().batch());
         let Some(batch) = batch else {
             return false;
@@ -54,7 +57,7 @@ impl CancellationToken {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
+        read_token(&self.0.cancelled)
     }
 
     /// Existing and future callers all observe cancellation. Dropping the
@@ -84,7 +87,7 @@ impl Future for WaitCancelled<'_> {
         let observer = cx.waker().clone();
         let (ready, retired) = {
             let mut queue = this.flag.waiting.lock().unwrap();
-            sticky_broadcast!(listen this.flag.cancelled.load(Ordering::Acquire),
+            sticky_broadcast!(listen read_token(&this.flag.cancelled),
                 Some(observer), queue.poll_retry(&mut this.ticket,observer,false))
         };
         drop(retired);

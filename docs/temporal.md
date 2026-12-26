@@ -145,3 +145,21 @@ the owner runs, kernel calls return and the clock advances on retries.
 The terminal self-loop makes zero absorbing. This proves exit to
 completion or recovery under those assumptions. The separate retirement
 theorem needs an actual witness for each outstanding slot.
+
+### Sticky cancellation
+
+The [listener proof](../crates/verus-async/temporal/cancellation.rs)
+covers a continuously interested subscriber, including an installation
+holding the waiter lock when the flag changes. Weak fairness applies to
+completion of that installation, detachment and ordered callback delivery
+by the winner, and another poll. It does not require a cancelled listener
+to keep receiving callbacks.
+
+The [iRC11 companion](../crates/verus-memory/irc11/token.rs) uses the
+swap and read orderings compiled into the token. Only the first swap
+receives false. Later publishers acquire the winner's earlier writes.
+A subscriber with the winner's end view cannot read the initial false,
+even through later swaps. A reader without that view can still see false.
+The mutex or wake handoff establishing the view and the mapping to one
+contiguous per-token RMW history are premises. Reading true alone does
+not certify that callbacks have run.

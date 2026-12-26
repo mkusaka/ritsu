@@ -41,6 +41,7 @@ class Summary(unittest.TestCase):
             SAMPLE.replace("samples=2", "samples=3"),
             SAMPLE.replace("fd_after=Some(5)", "fd_after=Some(6)"),
             SAMPLE.replace("Some(1.5)", "Some(nan)"),
+            SAMPLE.replace("Some(1.5)", "Some(0.5)"),
             SAMPLE + "scheduler=atomic-stealing\n",
         ):
             with self.subTest(log=broken), self.assertRaises(ValueError):

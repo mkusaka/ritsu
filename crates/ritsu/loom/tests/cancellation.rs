@@ -14,6 +14,8 @@ include!("../../src/primitives/wait_steps.rs");
 include!("../../src/primitives/grant_steps.rs");
 include!("../../src/primitives/subscription_steps.rs");
 macro_rules! items { ($($i:item)*) => { $(#[allow(dead_code)] $i)* }; }
+include!("../../src/sync/token_steps.rs");
+token_steps!(items);
 wait_steps!(items);
 ticket_map!(items);
 grant_steps!(items);
@@ -26,13 +28,13 @@ struct Flag {
 }
 impl Flag {
     fn cancel(&self) -> Option<BTreeMap<u128, u8>> {
-        sticky_broadcast!(publish self.cancelled.swap(true,Ordering::AcqRel),
+        sticky_broadcast!(publish set_token(&self.cancelled),
             detach(&mut self.listeners.lock().unwrap().0))
     }
     fn poll(&self, ticket: &mut Option<u128>, observer: u8, recheck: bool) -> (bool, Option<u8>) {
         let mut listeners = self.listeners.lock().unwrap();
         let (q, next) = &mut *listeners;
-        sticky_broadcast!(listen recheck && self.cancelled.load(Ordering::Acquire),observer,
+        sticky_broadcast!(listen recheck && read_token(&self.cancelled),observer,
             poll_retry(q,next,ticket,observer,false))
     }
 }
@@ -42,8 +44,7 @@ fn check_registration(recheck: bool) {
         let writer = flag.clone();
         let notifier = thread::spawn(move || writer.cancel().unwrap());
         let mut ticket = None;
-        let waiting =
-            !flag.cancelled.load(Ordering::Acquire) && !flag.poll(&mut ticket, 1, recheck).0;
+        let waiting = !read_token(&flag.cancelled) && !flag.poll(&mut ticket, 1, recheck).0;
         let mut batch = notifier.join().unwrap();
         if waiting {
             assert_eq!(
@@ -53,7 +54,7 @@ fn check_registration(recheck: bool) {
             );
         }
         assert!(flag.cancel().is_none());
-        assert!(flag.cancelled.load(Ordering::Acquire));
+        assert!(read_token(&flag.cancelled));
         assert!(flag.listeners.lock().unwrap().0.is_empty());
     });
 }
