@@ -204,3 +204,28 @@ fn drain_swap_and_concurrent_admission_preserve_fifo() {
         assert_eq!(drained, [1, 2]);
     });
 }
+
+marker_steps!(items);
+#[test]
+fn retrying_the_same_marker_cannot_retire_before_consumption() {
+    loom::model(|| {
+        let owner = Arc::new(loom::sync::Mutex::new(Some(41)));
+        let late = owner.clone();
+        let cqe = thread::spawn(move || claim_completion(&mut late.lock().unwrap(), 7, 7));
+        let mut state = Marker::Queued;
+        for pending in [1, 1, 0] {
+            state = marker_state(state, pending);
+            let confirmed = witnessed(matches!(state, Marker::Armed), u64::MAX, 0);
+            let lease = after_drain(&mut owner.lock().unwrap(), confirmed);
+            if pending == 1 {
+                assert!(lease.is_none());
+            } else {
+                assert_eq!(
+                    usize::from(lease.is_some()) + usize::from(cqe.join().unwrap().is_some()),
+                    1
+                );
+                return;
+            }
+        }
+    });
+}

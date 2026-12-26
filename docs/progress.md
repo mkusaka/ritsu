@@ -746,3 +746,18 @@ proving eventual reaper service remain open.
   modifications precludes another retry. The [weak-memory checks](uring.md)
   reject relaxed observation. [Allocation measurements](files.md)
   include checkout and retirement per read.
+
+### Physical slot access and drain retries
+
+- A. Physical mutex, semaphore and notification transitions now project
+  to conditional FIFO service. Membership and caller repoll assumptions
+  are explicit in the [ownership proof](../crates/verus-async/temporal/ownership.rs).
+- B. Scoped slab access borrows the arena. Identifier issue and final
+  release have separate iRC11 obligations. Logical removal can precede
+  physical destruction.
+- C. [Atomic slots](atomic-slot.md) remain opt-in. Measured worker
+  performance varies by CPU placement. Review the new UnsafeCell contract
+  in the [TCB ledger](tcb.md).
+- D. A queued drain marker survives interrupted submission. The strict
+  test injects errors before and after entry. [Same-run comparisons](files.md)
+  now include pooled native reads at depths eight and 32.

@@ -7,6 +7,7 @@ case "${1:-all}" in
     cargo +ohm nextest run --workspace --locked
     ;;
   stable)
+    python3 scripts/tcb.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
@@ -16,7 +17,7 @@ case "${1:-all}" in
     cargo +stable run --locked --example counter -p ritsu
     ;;
   miri)
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage --test weak
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test storage --test weak --test atomic_slot
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test inline --test atomic_pool --test ticket_pool --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test blocking --test fanout --test rendezvous --test pipe --test phaser --test priority --test actor
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib close_between_steal_and_install
     # Only the synthetic descriptor fixture needs access to /dev/null.

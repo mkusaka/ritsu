@@ -235,3 +235,22 @@ Reusing the pool removed one allocation and 4,096 requested bytes per
 read. Total time increased at depth 32 on this host. Keep both ownership
 paths available. Compare only within this benchmark, since other depth
 runs reuse vectors across waves without an instrumented allocator.
+
+[Strict Linux comparison](https://github.com/mkusaka/ritsu/actions/runs/51976270258/job/160702230357)
+at aa9fae14 ran the same instrumented workload on a GitHub Ubuntu 24.04
+runner. [All 84 samples](../perf/depth-loans-native.csv) use the units
+and warmup above. The native driver was required. The runner is shared.
+
+| Route | Depth 8 | Depth 32 |
+| --- | ---: | ---: |
+| Native fresh | 14.63 / 42 | 7.29 / 77 |
+| Native pooled | 14.69 / 41 | 7.86 / 82 |
+| Blocking fresh | 14.19 / 51 | 11.29 / 127 |
+| Blocking pooled | 14.12 / 48 | 7.64 / 100 |
+| Smol unblock | 20.12 / 67 | 12.49 / 167 |
+| Tokio spawn_blocking | 22.64 / 75 | 19.94 / 201 |
+
+Pooling saved 16 MiB of requested bytes per 4,096 reads on the native
+path. At depth 32 it increased median total time by about 8 percent.
+Keep pooling explicit. These cached reads provide no evidence of durable
+write throughput or cold device performance.

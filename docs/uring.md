@@ -259,3 +259,17 @@ with `IRC11_VERUS` configured. The pinned wrapper passes the expected
 operand to update_fail on Err. The proof therefore requires an explicit
 relation on the observed value. Binding that relation to a compiler
 intrinsic, and mapping the kernel ABI, remain trust assumptions.
+
+### Interrupted drain submission
+
+Once the frozen SQ has no unconsumed data, the owner can queue exactly
+one drain NOP. A failed enter can leave that marker pending or consume it
+without a successful return. Recheck the SQ after each attempt. Retry
+only a sole queued marker on the next reaper pass. An inconsistent depth
+disables the drain. An empty SQ permits recognizing the eventual matching
+marker CQE. It cannot independently authorize reclamation.
+
+The strict missing-CQE fixture injects interruption both before entering
+and after real submission. It checks that the original write is never
+replayed and the allocation stays unavailable until the successful
+marker CQE. Repeated permanent failures can still retain the owner.

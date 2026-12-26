@@ -427,3 +427,53 @@ fn two_losses(ours:Action,first:Action,second:Action)
     }
 }
 }
+
+macro_rules! checked_marker {
+    ($enum:item fn marker_state($m:ident:Marker,$n:ident:usize)->Marker $body:block) => {
+        verus! {
+            $enum
+            fn marker_state($m:Marker,$n:usize)->(out:Marker)
+                ensures (out==Marker::Armed) == ($m==Marker::Armed || ($m==Marker::Queued && $n==0)),
+                    (out==Marker::Queued) == ($m==Marker::Queued && $n==1),
+                    $m==Marker::Absent ==> out==Marker::Absent,
+            $body
+        }
+    }
+}
+marker_steps!(checked_marker);
+
+verus! {
+// All retries refer to the sole existing marker. A malformed SQ depth
+// or unsubmitted data suffix can never become authority for a drain.
+fn interrupted_marker<T>(total:usize,consumed:usize,pending:usize,observations:Vec<usize>,
+    rc:i32,owner:&mut Option<T>)->(out:Option<T>)
+    ensures out.is_some() ==> total==consumed && pending==0 && rc==0 &&
+        (exists|j:int|0<=j<observations.len() && #[trigger] observations@[j]==0),
+        out.is_some() ==> out==*old(owner) && final(owner).is_none(),
+        out.is_none() ==> *old(owner)==*final(owner),
+{
+    let mut m=if can_fence(total,consumed,pending){Marker::Queued}else{Marker::Absent};
+    let mut i=0usize;
+    while i<observations.len()
+        invariant i<=observations.len(),
+            m!=Marker::Absent ==> total==consumed && pending==0,
+            m==Marker::Armed ==> exists|j:int|0<=j<i && #[trigger] observations@[j]==0,
+        decreases observations.len()-i,
+    {
+        let n=observations[i];
+        m=marker_state(m,n);
+        if n==0 {assert(observations@[i as int]==0);}
+        i+=1;
+    }
+    let confirmation=witnessed(matches!(m,Marker::Armed),u64::MAX,rc);
+    if confirmation { proof {
+        assert(m==Marker::Armed);
+        assert(m!=Marker::Absent);
+        assert(rc==0);
+        assert(total==consumed && pending==0 && rc==0);
+        let j=choose|j:int|0<=j<i && #[trigger] observations@[j]==0;
+        assert(0<=j<observations.len() && observations@[j]==0);
+    }}
+    after_drain(owner,confirmation)
+}
+}

@@ -8,6 +8,7 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
 recovery_steps!(rust_items);
 fence_steps!(rust_items);
+marker_steps!(rust_items);
 generation_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
@@ -213,10 +214,10 @@ fn recover(mut ring: IoUring, mut batch: Vec<Option<Flight>>, entered: bool, rec
 // An empty frozen SQ is essential. A marker behind an unentered suffix
 // would execute writes that recovery already returned to the caller.
 #[allow(unsafe_code)]
-fn arm_drain(ring: &mut IoUring, total: usize, consumed: usize) -> bool {
+fn queue_marker(ring: &mut IoUring, total: usize, consumed: usize) -> Marker {
     let mut sq = ring.submission();
     if !can_fence(total, consumed, sq.len()) {
-        return false;
+        return Marker::Absent;
     }
     let marker = opcode::Nop::new()
         .build()
@@ -225,10 +226,24 @@ fn arm_drain(ring: &mut IoUring, total: usize, consumed: usize) -> bool {
     // SAFETY: NOP references no descriptor or user memory. The exclusive
     // ring owner has stopped all data submission and observed an empty SQ.
     if unsafe { sq.push(&marker) }.is_err() {
-        return false;
+        return Marker::Absent;
     }
-    drop(sq);
-    matches!(ring.submit(), Ok(1)) || ring.submission().is_empty()
+    Marker::Queued
+}
+
+// Retry only the marker already present. A failed enter can still
+// consume it. Observe the SQ head before interpreting any marker CQE.
+fn submit_marker(
+    ring: &mut IoUring,
+    marker: Marker,
+    enter: impl FnOnce(&mut IoUring) -> io::Result<usize>,
+) -> Marker {
+    let state = marker_state(marker, ring.submission().len());
+    if !matches!(state, Marker::Queued) {
+        return state;
+    }
+    let _ = enter(ring);
+    marker_state(state, ring.submission().len())
 }
 
 fn reap_visible(ring: &mut IoUring, batch: &mut [Option<Flight>], consumed: usize, armed: bool) {
@@ -278,12 +293,21 @@ fn defer(
                 recovery.record(&batch, consumed, true, false);
                 return;
             }
-            let armed = arm_drain(&mut ring, batch.len(), consumed);
-            recovery.record(&batch, consumed, true, armed);
+            let mut marker = queue_marker(&mut ring, batch.len(), consumed);
+            marker = submit_marker(&mut ring, marker, |r| r.submit());
+            recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed));
             while pending_prefix(&batch, consumed) {
                 thread::sleep(std::time::Duration::from_millis(20));
-                reap_visible(&mut ring, &mut batch, consumed, armed);
-                recovery.record(&batch, consumed, true, armed);
+                if matches!(marker, Marker::Queued) {
+                    marker = submit_marker(&mut ring, marker, |r| r.submit());
+                }
+                reap_visible(
+                    &mut ring,
+                    &mut batch,
+                    consumed,
+                    matches!(marker, Marker::Armed),
+                );
+                recovery.record(&batch, consumed, true, matches!(marker, Marker::Armed));
             }
         },
         |work| {
@@ -717,7 +741,7 @@ mod tests {
         let op = handle.write_pooled(fd, lease, 0).map_err(|e| e.error)?;
         let mut job = rx.try_recv().unwrap().prepare(0).unwrap();
         job.publish(&mut ring)?;
-        assert!(!arm_drain(&mut ring, 1, 1));
+        assert_eq!(queue_marker(&mut ring, 1, 1), Marker::Absent);
         assert_eq!(ring.submission().len(), 1);
         assert_eq!(ring.submit_and_wait(1)?, 1);
         // Simulate losing the only CQE before dispatching it.
@@ -729,8 +753,21 @@ mod tests {
         drop(batch[0].as_mut().unwrap().reply.take());
         assert!(LocalExecutor::new().run_until(op).is_err());
         assert!(pool.try_acquire().is_none());
-        let armed = arm_drain(&mut ring, 1, 1);
-        assert!(armed);
+        let marker = queue_marker(&mut ring, 1, 1);
+        let marker = submit_marker(
+            &mut ring,
+            marker,
+            |_| Err(io::ErrorKind::Interrupted.into()),
+        );
+        assert_eq!(marker, Marker::Queued);
+        assert_eq!(ring.submission().len(), 1);
+        assert!(pool.try_acquire().is_none());
+        let marker = submit_marker(&mut ring, marker, |r| {
+            assert_eq!(r.submit()?, 1);
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(marker, Marker::Armed);
+        let armed = matches!(marker, Marker::Armed);
         let start = std::time::Instant::now();
         while pending_prefix(&batch, 1) && start.elapsed() < std::time::Duration::from_secs(3) {
             reap_visible(&mut ring, &mut batch, 1, armed);

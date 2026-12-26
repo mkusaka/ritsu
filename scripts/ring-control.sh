@@ -74,3 +74,13 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2
     exit 1
 fi
 echo "Rejected ignoring the competing file phase on CAS failure"
+
+cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
+sed 's/Marker::Queued if pending==0/Marker::Queued if pending<=1/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==Marker::Armed' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected arming an unconsumed drain marker"

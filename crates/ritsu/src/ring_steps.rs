@@ -58,3 +58,22 @@ macro_rules! generation_steps {
         }
     };
 }
+
+// Only the exclusive owner can create Queued, after publishing a NOP on
+// an empty frozen SQ. Zero pending entries means the marker was consumed.
+#[allow(unused_macros)]
+macro_rules! marker_steps {
+    ($emit:ident) => {
+        $emit! {
+            #[derive(Clone,Copy,PartialEq,Eq,Debug)]
+            enum Marker { Absent, Queued, Armed }
+            fn marker_state(prior:Marker,pending:usize)->Marker {
+                match prior {
+                    Marker::Queued if pending==0 => Marker::Armed,
+                    Marker::Queued if pending!=1 => Marker::Absent,
+                    _ => prior,
+                }
+            }
+        }
+    };
+}
