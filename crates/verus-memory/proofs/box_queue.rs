@@ -65,3 +65,15 @@ fn single_transfer<T>(bits:u8, value:T) -> (out:T)
     result
 }
 }
+
+macro_rules! check_mask {
+    (fn reserve_mask($b:ident:u8) -> Option<(u8,u8)> $body:block) => {
+        verus! {
+            fn reserve_mask($b:u8) -> (out:Option<(u8,u8)>)
+                ensures out.is_some() == (0 < $b < 128),
+                    out.is_some() ==> out.unwrap() == choose_slot($b),
+            $body
+        }
+    };
+}
+mask_steps!(check_mask);

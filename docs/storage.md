@@ -282,8 +282,14 @@ Rust bodies. The [ownership proof](../crates/verus-memory/proofs/index_owner.rs)
 erases affinity and closure to recover the six-phase slot partition.
 It checks successful claims at arbitrary positions and rejected publication.
 The negative control permits stealing a pinned first ticket and must fail.
-These checks cover transition effects. They leave the actual CAS retry loop,
-byte conversion and memory ordering as separate obligations.
+[CAS refinement](../crates/verus-memory/proofs/index_atomic.rs) checks one publisher, owner,
+thief or closer iteration with arbitrary interference. Closure is assumed monotone,
+and an unpublished slot stays reserved by the publisher. The proof shares the commit branch
+with Rust and uses vstd's SC atomic and byte conversion contracts. A stale
+CAS must return the competing word with no ticket. An equal-word ABA claims
+the current occupant at the CAS. A mutation that leaks a ticket on failed
+CAS must be rejected. Repeated loop progress, AcqRel refinement and Rust's
+byte conversions still need a complete connection to this proof.
 
 [Raw data](../perf/affinity.csv) from the [arbitration benchmark](../perf/src/bin/affinity.rs)
 measure one thread filling seven slots, stealing odd IDs in reverse,
@@ -295,3 +301,20 @@ IndexQueue and 9.75 (9.45–17.21) for Mutex-wrapped AdmissionDeque.
 This workload favors the uncontended lock. Keep the bounded path optional
 pending contention and runtime latency comparisons. Timing includes order
 checks and excludes construction, payload transfer and worker parking.
+
+The [contended comparison](../perf/src/bin/affinity_contended.rs) uses one
+publisher, one owner and one thief. Both structures are capped at seven
+tickets. The publisher alternates pinned and movable IDs for 65,536 jobs.
+Each consumer spins when idle until the publisher finishes. The test checks
+per-ID counts and rejects any stolen pinned ticket. Run the same command
+with `--bin affinity_contended`. The [samples](../perf/affinity_contended.csv)
+use the same warmup and alternating order as the single-thread comparison.
+
+| Implementation | Median ns/job | Min–max ns/job | Stolen tickets per round |
+| --- | ---: | ---: | ---: |
+| IndexQueue | 155.58 | 77.69–297.61 | 1,396–21,686 |
+| Locked AdmissionDeque | 973.87 | 607.42–1,896.19 | 6,144–21,175 |
+
+Scheduler placement and the fraction stolen varied significantly. This
+measures active contention with retries and thread joins. It gives no
+bound on individual starvation or end-to-end task latency.

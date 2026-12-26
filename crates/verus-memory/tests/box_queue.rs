@@ -133,6 +133,7 @@ fn arbitrary_affinity_histories_match_a_reference_deque() {
                 }
             }
             assert_eq!(raw.len(), reference.len());
+            assert_eq!(raw.has_movable(), reference.iter().any(|entry| !entry.1));
             assert_eq!(boxed.len(), reference.len());
             assert_eq!(raw.try_push(128), Err(128));
             assert_eq!(raw.try_push_local(255), Err(255));
@@ -140,6 +141,7 @@ fn arbitrary_affinity_histories_match_a_reference_deque() {
         assert!(raw.close() && boxed.close());
         assert!(!raw.close() && !boxed.close());
         assert!(raw.is_closed() && boxed.is_closed());
+        assert!(!raw.has_movable());
         assert!(raw.try_steal().is_none() && boxed.try_steal().is_none());
         assert!(raw.try_push(1).is_err());
         let rejected = Box::new(2u8);
@@ -151,5 +153,28 @@ fn arbitrary_affinity_histories_match_a_reference_deque() {
             assert_eq!(boxed.try_pop(), Some(Box::new(item)));
         }
         assert!(boxed.is_empty() && raw.is_empty());
+    }
+}
+
+#[test]
+fn masks_select_each_free_id_once() {
+    use verus_memory::IndexQueue;
+    for initial in 0u8..=255 {
+        let mut bits = initial;
+        if bits >= 128 {
+            assert!(IndexQueue::reserve_mask(bits).is_none());
+            continue;
+        }
+        let mut returned = 0;
+        while let Some((id, next)) = IndexQueue::reserve_mask(bits) {
+            assert_eq!(id as u32, bits.trailing_zeros());
+            let bit = IndexQueue::release_mask(id);
+            assert_eq!(returned & bit, 0);
+            assert_eq!(next, bits ^ bit);
+            returned |= bit;
+            bits = next;
+        }
+        assert_eq!(bits, 0);
+        assert_eq!(returned, initial);
     }
 }

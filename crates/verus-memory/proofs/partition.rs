@@ -58,6 +58,7 @@ fn reserve_cut(bits:u8, Ghost(fifo):Ghost<[u8;8]>, Ghost(slots):Ghost<Map<u8,Pha
     -> (out:(u8,u8))
     requires partition(bits,fifo,slots), bits != 0,
     ensures out.0 < 7, slots[out.0] == Phase::Free,
+        out == choose_slot(bits),
         partition(out.1,fifo,slots.insert(out.0,Phase::Reserved)),
 {
     let (id, remaining) = select(bits);
@@ -143,6 +144,7 @@ fn claim_cut(fifo:[u8;8], Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase
 fn return_cut(bits:u8, id:u8, Ghost(fifo):Ghost<[u8;8]>, Ghost(slots):Ghost<Map<u8,Phase>>) -> (out:u8)
     requires partition(bits,fifo,slots), id < 7, slots[id] == Phase::Returned,
     ensures partition(out,fifo,slots.insert(id,Phase::Free)),
+        out == bits | (1u8 << id),
 {
     let remaining = bits | released(id);
     proof {

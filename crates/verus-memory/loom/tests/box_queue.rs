@@ -87,6 +87,7 @@ fn opposing_claims_on_the_last_movable_ticket() {
         let q = Arc::new(IndexQueue::new());
         assert_eq!(IndexQueue::CAPACITY, 7);
         q.try_push(127).unwrap();
+        assert!(q.has_movable());
         let thief = q.clone();
         let task = thread::spawn(move || thief.try_steal());
         let mine = q.try_pop();
@@ -94,7 +95,30 @@ fn opposing_claims_on_the_last_movable_ticket() {
         assert_ne!(mine.is_some(), theirs.is_some());
         assert_eq!(mine.or(theirs), Some(127));
         q.try_push_local(127).unwrap();
+        assert!(!q.has_movable());
         assert!(q.try_steal().is_none());
         assert_eq!(q.try_pop(), Some(127));
+    });
+}
+
+#[test]
+fn stale_candidate_after_same_word_slot_reuse() {
+    loom::model(|| {
+        let q = Arc::new(BoxQueue::new());
+        q.try_push(Box::new(1)).unwrap();
+        let thief = q.clone();
+        let task = thread::spawn(move || thief.try_steal());
+        let first = q.try_pop();
+        // The lowest free ID can be reused, restoring the ticket word
+        // while the thief still holds its snapshot of the old publication.
+        q.try_push(Box::new(2)).unwrap();
+        let mut values: Vec<_> = [first, task.join().unwrap(), q.try_pop()]
+            .into_iter()
+            .flatten()
+            .map(|b| *b)
+            .collect();
+        values.sort_unstable();
+        assert_eq!(values, [1, 2]);
+        assert!(q.is_empty());
     });
 }

@@ -72,3 +72,15 @@ if "$verus" "$tmp/proofs/index.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Negative control passed: a thief cannot claim a pinned ticket.'
+
+# A losing CAS must discard its ticket and recompute from the winner's word.
+cp crates/verus-memory/src/index_steps.rs "$tmp/src/"
+sed -i 's/Err(actual) => Err(actual)/Err(_actual) => Ok($response)/' "$tmp/src/index_steps.rs"
+"$verus" crates/verus-memory/proofs/index_atomic.rs
+if "$verus" "$tmp/proofs/index_atomic.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'encoded(after)==perm.value()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a failed CAS cannot expose its candidate.'

@@ -9,6 +9,7 @@ include!("index_steps.rs");
 index_steps!(rust_items);
 include!("box_steps.rs");
 box_steps!(rust_items);
+mask_steps!(rust_items);
 
 /// Unique ownership of zero or one allocation. Keep AtomicPtr private.
 /// The marker requires T: Send to send or share this cell, including
@@ -67,6 +68,18 @@ impl IndexQueue {
     pub fn new() -> Self {
         Self(AtomicU64::new(0))
     }
+    /// Select the lowest free slot and return (ID, remaining free bits).
+    /// An empty mask or a bit outside the seven slots returns None.
+    /// This pure decision grants no rights until a successful reservation CAS.
+    pub fn reserve_mask(bits: u8) -> Option<(u8, u8)> {
+        reserve_mask(bits)
+    }
+    /// Bit to OR into the free mask after retiring the exclusive slot.
+    /// Panics when the ID is outside the seven-slot pool.
+    pub fn release_mask(index: u8) -> u8 {
+        assert!(index < 7);
+        released(index)
+    }
     fn snapshot(&self) -> u8 {
         self.0.load(Ordering::Acquire).to_le_bytes()[7]
     }
@@ -79,6 +92,10 @@ impl IndexQueue {
     pub fn is_closed(&self) -> bool {
         self.snapshot() >= 8
     }
+    /// Snapshot only. A concurrent claim or close may revoke this opportunity.
+    pub fn has_movable(&self) -> bool {
+        victim(self.0.load(Ordering::Acquire).to_le_bytes()).is_some()
+    }
     // No pointers or payload reads before a successful claim. ABA of
     // the complete word merely selects the current occupant at that CAS.
     fn apply<R>(&self, step: impl Fn([u8; 8]) -> ([u8; 8], R)) -> R {
@@ -86,14 +103,14 @@ impl IndexQueue {
         loop {
             let (after, result) = step(current.to_le_bytes());
             let next = u64::from_le_bytes(after);
-            if next == current {
-                return result;
-            }
-            match self
-                .0
-                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return result,
+            match index_attempt!(
+                current,
+                next,
+                result,
+                self.0
+                    .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+            ) {
+                Ok(response) => return response,
                 Err(actual) => current = actual,
             }
         }
@@ -152,8 +169,7 @@ impl<T> BoxQueue<T> {
     }
     fn reserve(&self) -> Option<usize> {
         let mut bits = self.free.load(Ordering::Relaxed);
-        while bits != 0 {
-            let (index, remaining) = select(bits);
+        while let Some((index, remaining)) = IndexQueue::reserve_mask(bits) {
             match self
                 .free
                 .compare_exchange(bits, remaining, Ordering::Acquire, Ordering::Relaxed)
@@ -180,7 +196,8 @@ impl<T> BoxQueue<T> {
         let value = self.cells[index]
             .take()
             .expect("ticket requires initialized value");
-        self.free.fetch_or(released(index as u8), Ordering::Release);
+        self.free
+            .fetch_or(IndexQueue::release_mask(index as u8), Ordering::Release);
         value
     }
     /// Rejection returns the original allocation, including a racing close.

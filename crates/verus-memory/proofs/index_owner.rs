@@ -30,6 +30,7 @@ proof fn same(bits:u8, b:[u8;8], out:[u8;8], slots:Map<u8,Phase>)
 fn closed_cut(b:[u8;8], Ghost(bits):Ghost<u8>, Ghost(slots):Ghost<Map<u8,Phase>>)->(out:[u8;8])
     requires live_word(bits,b,slots),
     ensures live_word(bits,out,slots), closed(out), ids(out)==ids(b),
+        closed(b) ==> out == b,
 {
     let out = seal(b);
     proof {
@@ -47,6 +48,7 @@ fn publish_index(b:[u8;8],id:u8,local:bool,Ghost(bits):Ghost<u8>,Ghost(slots):Gh
     ->(out:([u8;8],bool))
     requires live_word(bits,b,slots), id<7, slots[id] == Phase::Initialized,
     ensures out.1 == !closed(b),
+        out.1 ==> len(out.0)==len(b)+1,
         out.1 ==> live_word(bits,out.0,slots.insert(id,Phase::Published)),
         !out.1 ==> out.0 == b && live_word(bits,b,slots.insert(id,Phase::Returned)),
 {

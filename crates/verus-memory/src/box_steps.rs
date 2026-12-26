@@ -19,3 +19,13 @@ macro_rules! box_steps {
         }
     };
 }
+
+macro_rules! mask_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn reserve_mask(bits: u8) -> Option<(u8, u8)> {
+                if bits == 0 || bits >= 128 { None } else { Some(select(bits)) }
+            }
+        }
+    };
+}
