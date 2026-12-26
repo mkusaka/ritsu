@@ -55,3 +55,27 @@ join! returns a flat tuple. select! polls branches from top to bottom, drops
 every future, then runs the handler of the winner. Both are plain
 macro_rules over join and either. Patterns must be irrefutable and there are
 no branch guards. Use Fuse for a branch that is finished or disabled.
+
+## Streams
+
+The [stream module](../crates/ritsu/src/stream.rs) defines its own trait
+with the signature used by futures-core. This keeps the core crate and its
+four lock files free of another dependency. stream::poll_fn adapts a foreign
+stream in one line. Combinators are methods of the trait: map, filter, then,
+take, chunks, buffered, buffer_unordered, for_each_concurrent, timeout and
+collect.
+
+All partial progress lives in the stream. Dropping a pending next loses no
+element, group or running future. Dropping the stream drops running futures
+in admission order. iter, filter, chunks, collect and the buffers spend the
+cooperative budget, so a source that is always ready still yields to peers.
+
+timeout limits the wait for one element. The wait starts at the first poll
+for it. Expiry yields an error, keeps the source and starts a new wait at the
+next poll. timeout_with takes a [clock](../crates/ritsu/src/time.rs), which
+is either the system clock or the simulated one at one tick per nanosecond.
+
+Adapters exist for MPMC, SPSC, MPSC, priority, rendezvous, broadcast and
+watch receivers and for real and virtual intervals. An adapter with a pending
+receive stays registered while idle. It may hold a wake that another MPMC
+receiver could use, so poll it or drop it.

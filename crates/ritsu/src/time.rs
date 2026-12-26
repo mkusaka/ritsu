@@ -1,0 +1,80 @@
+//! Clocks and time-based policies.
+//!
+//! The timers in [crate::io] use the operating system clock. Policies here
+//! and in [crate::stream] take a [Clock], so tests can drive the same code
+//! with virtual time from [crate::sim].
+pub use crate::io::{
+    shutdown_idle_timer, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, Timer,
+};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
+
+/// A monotonic source of time and timers.
+///
+/// Instants are durations since an origin chosen by the clock. Only compare
+/// values from the same clock and its clones.
+pub trait Clock {
+    /// A timer. Dropping it cancels the registration.
+    type Sleep: Future;
+    /// Time since the origin. Never decreases.
+    fn now(&self) -> Duration;
+    /// Complete once [now](Self::now) has reached the deadline. A deadline
+    /// that the clock cannot represent never completes.
+    fn sleep_until(&self, deadline: Duration) -> Self::Sleep;
+}
+
+impl<C: Clock + ?Sized> Clock for &C {
+    type Sleep = C::Sleep;
+    fn now(&self) -> Duration {
+        (**self).now()
+    }
+    fn sleep_until(&self, deadline: Duration) -> C::Sleep {
+        (**self).sleep_until(deadline)
+    }
+}
+
+/// The operating system clock. The origin is the creation of the value.
+#[derive(Clone, Copy, Debug)]
+pub struct Monotonic {
+    origin: Instant,
+}
+impl Monotonic {
+    /// Start a clock at zero.
+    pub fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+        }
+    }
+}
+impl Default for Monotonic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Clock for Monotonic {
+    type Sleep = Timer;
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+    fn sleep_until(&self, deadline: Duration) -> Timer {
+        match self.origin.checked_add(deadline) {
+            Some(due) => Timer::at(due),
+            None => Timer::never(),
+        }
+    }
+}
+
+/// Virtual time with one tick per nanosecond.
+impl Clock for crate::sim::Clock {
+    type Sleep = crate::sim::Sleep;
+    fn now(&self) -> Duration {
+        // An explicit path avoids recursion into this trait method.
+        Duration::from_nanos(crate::sim::Clock::now(self))
+    }
+    fn sleep_until(&self, deadline: Duration) -> crate::sim::Sleep {
+        let tick = u64::try_from(deadline.as_nanos()).unwrap_or(u64::MAX);
+        crate::sim::Clock::sleep_until(self, tick)
+    }
+}

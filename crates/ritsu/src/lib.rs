@@ -35,5 +35,7 @@ pub mod future;
 #[cfg(target_has_atomic = "64")]
 pub mod mailbox;
 pub mod primitives;
+pub mod stream;
 #[cfg(target_has_atomic = "64")]
 pub mod ticket_executor;
+pub mod time;
