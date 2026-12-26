@@ -10,7 +10,7 @@ fn takeover<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize
     Tracked(g):Tracked<&mut Gate<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(root):Tracked<Share<Slot<T>>>,Tracked(payload):Tracked<Pool<T>>,
     Tracked(active):Tracked<Share<T>>,Tracked(caller):Tracked<ViewSeen>,
-    Tracked(weak):Tracked<&Share<Slot<T>>>,Tracked(observer):Tracked<&mut ViewSeen>,rounds:usize)
+    Tracked(weak):Tracked<&Share<Slot<T>>>,Tracked(observer):Tracked<&mut ViewSeen>,rounds:usize,budgets:(usize,usize))
     ->(out:Pending<T>)
     requires linked(a,&roots),owns(&roots,&root),owns(&roots,weak),ready(lock,old(g),&roots),
         anchor_link(&payload,&old(g).snapshot),old(g).snapshot.value().unwrap().0==p,
@@ -27,7 +27,7 @@ fn takeover<T>(a:*mut Allocation<Slot<T>>,p:*mut Allocation<T>,lock:&AtomicUsize
     let pending=last_probe(p,Tracked(&mut owners),Tracked(active),Tracked(&mut original));
     let ghost attempted=original@;
     let (Tracked(current),replacement)=locked_upgrade(a,lock,Tracked(&mut *g),Tracked(roots),
-        Tracked(weak),Tracked(&mut owners),Tracked(&mut *observer),0);
+        Tracked(weak),Tracked(&mut owners),Tracked(&mut *observer),0,budgets);
     let Some((new_root,ptr,new_share))=replacement else {
         // The original caller still owns the only active share and
         // resumes directly at the locked final decrement.

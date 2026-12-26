@@ -2847,3 +2847,27 @@ publication remains current under those cuts. The queue projection
 still supplies zero rivals because a valid lease is exclusive. All
 258 inline obligations passed. Dropping contiguity, restoring the
 wrong tag or changing the stale swap value breaks verification.
+
+### B223. Physical clone prefix without a failure trace
+
+[The weak executable client](../crates/verus-memory/irc11/strong_resume.rs)
+can now run the initial Relaxed load and each CAS through a finite
+attempt budget. It retries with the returned word without assuming the
+word identifies any previous count. Only success mints a share. Even an
+invalid word or a stopped prefix preserves the original owner's loan.
+The close client discharges any new share before physical deallocation.
+The resume root passed 70 obligations and five controls. This proves
+prefix ownership under the wrapper's unchanged-state and view guarantees.
+The pinned failure contract still cannot justify progress or rule out
+a spurious checked-count rejection. The production clone has no budget.
+
+### B224. Two-counter upgrade retries
+
+The [shared prefix](../crates/verus-memory/proofs/support/clone_prefix.rs)
+now runs with independent finite attempt limits for the anchor and
+payload throughout locked upgrade, observer churn and takeover. If the
+second credit is absent, cleanup returns the provisional first credit
+and propagates the observer's view through release and unlock. Stopping
+a prefix tests ownership cleanup. It does not predict a runtime failure
+on a transient miss. The 96-obligation cycle and 70-obligation resume
+roots passed with three upgrade mutations.

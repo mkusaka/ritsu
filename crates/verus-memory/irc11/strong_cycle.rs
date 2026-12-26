@@ -2,7 +2,7 @@
 // supplies the reentrant denial check and survives until final service.
 include!("strong_takeover.rs");
 verus! {
-fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,Ghost(delay):Ghost<nat>,Ghost(wait):Ghost<nat>)->(out:T)
+fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,budgets:(usize,usize),Ghost(delay):Ghost<nat>,Ghost(wait):Ghost<nat>)->(out:T)
     requires size_of::<Allocation<T>>()>0,size_of::<Allocation<Slot<T>>>()>0,
     ensures out==value,
 {
@@ -21,7 +21,7 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,Gho
     let Tracked(observer)=weak;
     let Tracked(mut gate)=gate;
     let (Tracked(mut current),payload,_)=churn(anchor,&lock,Tracked(&mut gate),Tracked(current),
-        Tracked(&observer),payload,Tracked(&mut caller),attempts,contenders);
+        Tracked(&observer),payload,Tracked(&mut caller),attempts,contenders,budgets);
     let (Tracked(mut current),payload)=fork(anchor,owner,&lock,Tracked(&mut gate),Tracked(current),
         Tracked(root.borrow()),payload,Tracked(active.borrow()),Tracked(&mut caller));
     let (rights,Tracked(mut views),count)=fanout(anchor,Tracked(&mut current),Tracked(root.borrow()),
@@ -34,7 +34,7 @@ fn cycle<T>(value:T,attempts:usize,contenders:usize,extra:usize,rounds:usize,Gho
     let tracked mut observer_view=views.tracked_remove(0nat);
     let (Tracked(current),root,payload,active,Tracked(caller))=takeover(anchor,owner,&lock,
         Tracked(&mut gate),Tracked(current),root,payload,active,Tracked(caller),
-        Tracked(rights.borrow().tracked_borrow(0nat)),Tracked(&mut observer_view),rounds);
+        Tracked(rights.borrow().tracked_borrow(0nat)),Tracked(&mut observer_view),rounds,budgets);
     proof {views.tracked_insert(0nat,observer_view);assert(views.dom() =~= rights@.dom());}
     let (result,Tracked(last),_)=retire(owner,anchor,lock,Tracked(gate),Tracked(current),root,payload,active,
         Tracked(caller),rights,Tracked(views),count,Ghost(observer_order(count as nat,delay,wait)),Ghost(0nat));

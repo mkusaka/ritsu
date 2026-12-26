@@ -1,11 +1,32 @@
-// Reconstruct the CAS loop at a failed-observation boundary. The
-// executable wrapper currently supplies the expected value to
-// update_fail, so the history through the final miss remains an input.
+// Ownership for all executable prefixes without a supplied failure trace.
+// Retry progress separately consumes the actual observations because
+// the pinned wrapper passes expected to update_fail.
 
 mod physical {
 include!("strong_create.rs");
 
+include!("../proofs/support/clone_prefix.rs");
 verus! {
+// Drop the fresh credit if present and consume the original after the
+// outstanding loan ends. Abandonment requires no synthetic cleanup.
+fn close_prefix<T>(value:T,budget:usize)->(out:T)
+    requires size_of::<Allocation<T>>()>0,
+    ensures out==value,
+{
+    let (p,Tracked(mut s),Tracked(root),Tracked(mut view))=create(value);
+    proof {root.agree(&s.credit);}
+    let loan=&ptr_ref(p as *const Allocation<T>,Tracked(root.borrow())).value;
+    let trial=clone_prefix(p,Tracked(&mut s),Tracked(&root),Tracked(&mut view),budget);
+    if let Ok(Some(extra))=trial {
+        let Tracked(after)=release(p,Tracked(s),extra,Tracked(&mut view),|_ignored:T| ()).unwrap_err();
+        proof {s=after;}
+    }
+    assert(s.n==1);
+    let still_live=use_ref(loan);
+    assert(*still_live==value);
+    release(p,Tracked(s),Tracked(root),Tracked(&mut view),|v:T|->(x:T) ensures x==v, {v}).unwrap()
+}
+
 // Replay the failed decisions in order, passing the final observed
 // value into the actual checked retain on the same allocation.
 fn resume<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,

@@ -2,6 +2,7 @@
 // retaining the payload. A lost payload attempt releases that exact
 // reservation, leaving the weak observer's credit intact.
 include!("strong_collect.rs");
+include!("../proofs/support/clone_prefix.rs");
 include!("../src/upgrade_steps.rs");
 verus! {
 fn try_clone<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
@@ -39,7 +40,7 @@ spec fn anchor_link<T>(payload:&Pool<T>,guard:&Permit<T>)->bool {
 
 fn clone_saved<T>(stored:&(*mut Allocation<T>,Tracked<Share<T>>),
     Tracked(current):Tracked<&Pool<Slot<T>>>,Ghost(before):Ghost<usize>,
-    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(origin):Ghost<ThreadView>)
+    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(origin):Ghost<ThreadView>,budget:usize)
     ->(out:(*mut Allocation<T>,Option<Tracked<Share<T>>>))
     requires current.n==before+1,linked(stored.0,old(payload)),owns(old(payload),&stored.1@),
         old(vs)@.contains(origin),
@@ -52,7 +53,9 @@ fn clone_saved<T>(stored:&(*mut Allocation<T>,Tracked<Share<T>>),
             Some(t)=>final(payload).n==old(payload).n+1 && owns(final(payload),&t@),
         },
 {
-    let result=try_clone(stored.0,Tracked(payload),Tracked(stored.1.borrow()),Tracked(&mut *vs));
+    let result=match clone_prefix(stored.0,Tracked(payload),Tracked(stored.1.borrow()),Tracked(&mut *vs),budget) {
+        Ok(copy)=>copy,Err(_)=>None,
+    };
     proof {ThreadView::contains_trans(vs@,old(vs)@,origin);}
     (stored.0,result)
 }
@@ -66,7 +69,7 @@ spec fn rollback_recorded<T>(before:&Pool<T>,after:&Pool<T>,origin:ThreadView)->
 
 fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(weak):Tracked<&Share<Slot<T>>>,Tracked(guard):Tracked<&Permit<T>>,
-    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,budgets:(usize,usize))
     ->(out:(Tracked<Pool<Slot<T>>>,Option<Pair<T>>))
     requires linked(a,&roots),owns(&roots,weak),protects(&roots,guard),anchor_link(old(payload),guard),
     ensures linked(a,&out.0@),owns(&out.0@,weak),protects(&out.0@,guard),
@@ -88,10 +91,10 @@ fn upgrade<T>(a:*mut Allocation<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     let ghost before=roots.n;
     let ghost origin=vs@;
     let (root,(p,claimed))=upgrade_pair!(verus_exec_expr!(slot.borrow(Tracked(guard))),stored,verus_exec_expr!({
-        let Some(root)=try_clone(a,Tracked(&mut current),Tracked(weak),Tracked(&mut *vs))
+        let Ok(Some(root))=clone_prefix(a,Tracked(&mut current),Tracked(weak),Tracked(&mut *vs),budgets.0)
             else {return (Tracked(current),None);};
         root
-    }),verus_exec_expr!(clone_saved(stored,Tracked(&current),Ghost(before),Tracked(payload),Tracked(&mut *vs),Ghost(origin)))).unwrap();
+    }),verus_exec_expr!(clone_saved(stored,Tracked(&current),Ghost(before),Tracked(payload),Tracked(&mut *vs),Ghost(origin),budgets.1))).unwrap();
     if let Some(owner)=claimed {
         return (Tracked(current),Some((root,p,owner)));
     }

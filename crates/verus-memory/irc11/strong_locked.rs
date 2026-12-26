@@ -28,7 +28,7 @@ proof fn rollback_view<T>(before:&Pool<T>,after:&Pool<T>,acquired:ThreadView,ori
 }
 fn locked_upgrade<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tracked<&mut Gate<T>>,
     Tracked(roots):Tracked<Pool<Slot<T>>>,Tracked(weak):Tracked<&Share<Slot<T>>>,
-    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,contenders:usize)
+    Tracked(payload):Tracked<&mut Pool<T>>,Tracked(vs):Tracked<&mut ViewSeen>,contenders:usize,budgets:(usize,usize))
     ->(out:(Tracked<Pool<Slot<T>>>,Option<Pair<T>>))
     requires linked(a,&roots),owns(&roots,weak),ready(lock,old(g),&roots),
         anchor_link(old(payload),&old(g).snapshot),
@@ -49,7 +49,7 @@ fn locked_upgrade<T>(a:*mut Allocation<Slot<T>>,lock:&AtomicUsize,Tracked(g):Tra
 {
     let entry=acquire::<T>(lock,Tracked(&mut *g),Tracked(&mut *vs)).unwrap();
     let ghost acquired=vs@;
-    let result=upgrade(a,Tracked(roots),Tracked(weak),Tracked(entry.borrow()),Tracked(payload),Tracked(&mut *vs));
+    let result=upgrade(a,Tracked(roots),Tracked(weak),Tracked(entry.borrow()),Tracked(payload),Tracked(&mut *vs),budgets);
     proof {
         if result.1.is_none() {
             rollback_view(&roots,&result.0@,acquired,old(vs)@);

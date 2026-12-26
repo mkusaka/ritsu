@@ -2402,7 +2402,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     sed -i 's/\$previous, next, RETAIN/\$previous, \$previous, RETAIN/' "$tmp/src/strong_layout.rs"
-    if "$IRC11_VERUS" "$tmp/irc11/strong_create.rs" --verify-root --verify-function retain >"$tmp/log" 2>&1 ||
+    if "$IRC11_VERUS" "$tmp/irc11/strong_create.rs" --verify-root --verify-function retain_observed >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'contiguous(c,s.base,s.last,s.n,retain_order())' "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -2502,4 +2502,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: overlapping BUSY swaps cannot leave timestamp holes.'
+fi
+
+if [[ -n "${IRC11_VERUS:-}" ]]; then
+    cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i 's/if let Ok(Some(extra))=trial {/if let Ok(Some(extra))=trial { if false {/;s/^    assert(s.n==1);/    } assert(s.n==1);/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function close_prefix >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s.n==1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: closing a clone prefix retires its minted credit.'
 fi

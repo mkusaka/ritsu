@@ -62,18 +62,23 @@ fn snapshot<T>(header:&Allocation<T>,Tracked(s):Tracked<&Pool<T>>,Tracked(vs):Tr
     seen
 }
 
-fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
+// Return the actual retry word without assuming it describes the
+// counter history. Even a zero or saturated word mints no new share.
+fn retain_observed<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     Tracked(h):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,seen:usize)
-    ->(out:Option<Tracked<Share<T>>>)
-    requires linked(p,old(s)),owns(old(s),h),seen>0,
+    ->(out:Result<Option<Tracked<Share<T>>>,usize>)
+    requires linked(p,old(s)),owns(old(s),h),
     ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
         final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
         final(vs)@.contains(old(vs)@),
-        final(s).last==old(s).last+if out.is_some() {1nat} else {0nat},
+        final(s).last==old(s).last+if out.is_ok() && out.unwrap().is_some() {1nat} else {0nat},
         forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
         match out {
-            None=>final(s).n==old(s).n && final(s).count==old(s).count,
-            Some(new)=>seen==old(s).n && final(s).n==old(s).n+1 && owns(final(s),&new@),
+            Ok(None)=>final(s).n==old(s).n && final(s).count==old(s).count &&
+                (seen==usize::MAX || seen==0),
+            Err(actual)=>final(s).n==old(s).n && final(s).count==old(s).count &&
+                actual!=seen && 0<seen<usize::MAX,
+            Ok(Some(new))=>seen==old(s).n && final(s).n==old(s).n+1 && owns(final(s),&new@),
         },
 {
     proof {h.agree(&s.credit); ThreadView::contains_refl(vs@);}
@@ -84,11 +89,11 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
     let permission=Tracked(&mut s.count);
     let operation=owner_cas!(retain header.owners,seen,[view,fence,permission]);
     let (result,Tracked(acq),Ghost(op))=match operation {
-        None=>{assert(seen==usize::MAX); return None;},
+        None=>{return Ok(None);},
         Some(result)=>result,
     };
     let mut previous=seen;
-    if refresh_word!(previous,result).is_none() {return None;}
+    if refresh_word!(previous,result).is_none() {return Err(previous);}
     assert(previous==seen);
     proof {
         let c=Cut{before:old(s).count,after:s.count,start:old(vs)@,end:vs@,release:rel@,
@@ -116,7 +121,27 @@ fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         s.n=c.next;
     }
     let tracked fresh=s.credit.split_to(unit());
-    Some(Tracked(fresh))
+    Ok(Some(Tracked(fresh)))
+}
+
+fn retain<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
+    Tracked(h):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>,seen:usize)
+    ->(out:Option<Tracked<Share<T>>>)
+    requires linked(p,old(s)),owns(old(s),h),seen>0,
+    ensures linked(p,final(s)),owns(final(s),h),final(s).free==old(s).free,
+        final(s).credit.resource()==old(s).credit.resource(),final(s).seen==old(s).seen,
+        final(vs)@.contains(old(vs)@),
+        final(s).last==old(s).last+if out.is_some() {1nat} else {0nat},
+        forall|t:nat| t<=old(s).last ==> #[trigger] final(s).count.hist().get(t)==old(s).count.hist().get(t),
+        match out {
+            None=>final(s).n==old(s).n && final(s).count==old(s).count,
+            Some(new)=>seen==old(s).n && final(s).n==old(s).n+1 && owns(final(s),&new@),
+        },
+{
+    match retain_observed(p,Tracked(s),Tracked(h),Tracked(vs),seen) {
+        Ok(out)=>out,
+        Err(_)=>None,
+    }
 }
 }
 
