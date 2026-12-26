@@ -144,3 +144,8 @@ cargo run --release -p ritsu-http --example http_load -- 10000 16 127.0.0.1:8080
 ```
 
 `http_load` sends a fixed number of requests and checks every response byte.
+
+`kv_server` is a small key-value service with routing, size limits, bounds on
+slow clients and graceful shutdown on Ctrl-C or SIGTERM. The test
+`tests/soak.rs` runs it with misbehaving clients and checks that descriptors
+and tasks return to their initial number. `RITSU_HTTP_SOAK_ROUNDS` extends it.
