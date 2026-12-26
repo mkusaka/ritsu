@@ -1312,3 +1312,37 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
 - Local checks passed 415 stable, 368 Ohm, 46 memory and 148 runtime
   Loom tests, TCB, rustdoc and Clippy. The pre-change native comparison
   on 76710a39 measured 45,951 bytes at idle with capacity 256.
+
+## Exact slot ownership at completion
+
+- A102 covers the reentrant retirement of a refreshed observer. B146–148
+  use production slot operations for an iRC11 create, write, read and
+  destruction path. C99–100 check observer release with an escaped wake
+  and the partition of worker capacity.
+- D93–94 connect receipt, raw release and duplicate rejection to the last
+  staged write, with 57 Verus checks. Twelve owner tests passed Miri
+  with strict provenance and Tree Borrows. Miri uses synthetic events
+  with file access enabled. Linux CI supplies real kernel completions.
+- The d99b3e26 parallel weak run passed both suites including 513 worker,
+  280 boxed queue and 100 credit checks. All eight regular checks passed
+  on 76710a39. Integrated local checks passed 416 stable, 369 Ohm, 46
+  memory and 148 runtime Loom tests, Clippy, temporal, TCB and docs.
+
+## Conditional lock admission and recovery accounting
+
+- A103–105 avoid taking a permit on a blocked try_write and check
+  cancellation and rollback against the selected FIFO prefix. B149–155
+  share the packed transport projection and carry acquired cell views
+  through all three removal policies. C101–106 share sparse selection
+  with the worker and preserve a paused publication across two bursts.
+- D95–96 check all 256 slots of the last usable generation, including
+  reversed and duplicate receipts. Exhausting the tag space returns
+  every unstarted loan. The narrowed callback precondition passed 58
+  Verus checks. A smaller fixture passed strict Miri.
+- The 6a322907 Linux job passed 78 tests. One real EMFILE recovery
+  took 206 ms with six idle descriptors before and after. Startup
+  allocation fell at high capacity but timing is unresolved across
+  runners. See uring.md and perf/ring-start.csv. The paired benchmark
+  builds its eager control in a temporary source tree.
+- Local integration passed 419 stable, 371 Ohm, 46 memory and 150
+  runtime Loom tests, Clippy, rustdoc, TCB, E2E and sync controls.

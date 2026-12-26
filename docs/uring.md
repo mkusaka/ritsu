@@ -708,3 +708,47 @@ to the assigned tag. The proof assumes this contract and successful
 reservation. It does not verify allocation failure or the kernel.
 The [six-lane run](soak.md#delayed-dispatch-alongside-notification-loss)
 predates this staging change.
+
+### Active receipt and replay
+
+The [batch client](../crates/ritsu/proofs/drain_batch.rs) couples a
+successful claim to raw payload read and deallocation. An arbitrary
+receipt spends one unit of debt only on a matching live slot. Repeating
+it leaves both debt and the array unchanged. A separate composition
+prepares the last write into an arbitrary compacted prefix, derives
+initial debt from that prefix, then delivers the last write first.
+Every earlier slot keeps its initialized bytes and deallocation right.
+The ring control substitutes a different token on replay. The client
+assumes the preparation callback establishes the tag and storage
+relation and that the actual kernel stopped accessing completed bytes.
+It models an allocated owner, not the system allocator or the kernel.
+
+### Ring startup comparison
+
+[Initial samples](../perf/ring-start.csv) cover driver creation,
+optional 4 KiB reads with byte validation, and shutdown through join.
+The region counts Rust allocator traffic, excluding kernel mappings.
+Each Linux CI run rotates case order, discards round zero for the
+medians below and retains 16 rounds. The requests are submitted as a
+burst, but the owner may split it across multiple batches.
+
+| Capacity | Reads | Eager bytes | Demand bytes | Eager ns | Demand ns |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 1,071 | 895 | 61,224 | 115,481.5 |
+| 1 | 1 | 5,615 | 5,823 | 77,076 | 132,039.5 |
+| 32 | 0 | 6,527 | 895 | 53,717.5 | 106,535 |
+| 32 | 1 | 11,071 | 5,823 | 79,766 | 137,083.5 |
+| 32 | 32 | 142,335 | 140,911 | 161,821.5 | 215,259.5 |
+| 256 | 0 | 45,951 | 895 | 61,136 | 113,638.5 |
+| 256 | 1 | 50,495 | 5,823 | 81,252 | 150,296 |
+
+[The eager run](https://github.com/mkusaka/ritsu/actions/runs/52001038669/job/160781094362)
+and [the demand run](https://github.com/mkusaka/ritsu/actions/runs/52001757337/job/160783415141)
+used separate runner allocations. Idle allocations fell from 16 to 14.
+At capacity one a single read cost 208 extra bytes. The burst had six
+median reallocations instead of two. The second run took longer even
+at idle. Treat the timing difference as unresolved until compared
+on the same host. The follow-up reserves exactly one flight on the
+first singleton and runs both variants in reversed pairs using
+`bash scripts/ring-start.sh`. The control changes only initial vector
+and deque capacity in a disposable source copy.
