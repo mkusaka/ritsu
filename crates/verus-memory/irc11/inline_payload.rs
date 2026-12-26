@@ -5,15 +5,15 @@ verus! {
 proof fn retain_pooled<T>(a:&State<T>,b:&State<T>,id:u8)
     requires unchanged(&a.table,&b.table,id),!pooled(b.table.ledger.auth@[id]),
         a.mask==b.mask,a.fifo==b.fifo,
-        shared(&a.table,message(&a.mask),Phase::Free),
-        shared(&a.table,message(&a.fifo),Phase::Published),
-    ensures shared(&b.table,message(&b.mask),Phase::Free),
-        shared(&b.table,message(&b.fifo),Phase::Published),
+        shared(&a.table,msg(&a.mask),Phase::Free),
+        shared(&a.table,msg(&a.fifo),Phase::Published),
+    ensures shared(&b.table,msg(&b.mask),Phase::Free),
+        shared(&b.table,msg(&b.fifo),Phase::Published),
 {
-    ThreadView::contains_refl(message(&a.mask));
-    ThreadView::contains_refl(message(&a.fifo));
-    retain_views(&a.table,&b.table,id,Phase::Free,message(&a.mask),message(&b.mask));
-    retain_views(&a.table,&b.table,id,Phase::Published,message(&a.fifo),message(&b.fifo));
+    ThreadView::contains_refl(msg(&a.mask));
+    ThreadView::contains_refl(msg(&a.fifo));
+    retain_views(&a.table,&b.table,id,Phase::Free,msg(&a.mask),msg(&b.mask));
+    retain_views(&a.table,&b.table,id,Phase::Published,msg(&a.fifo),msg(&b.fifo));
 }
 fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>>,
     Tracked(t):Tracked<&mut Lease>,Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<Option<T>,Option<T>>)
@@ -50,7 +50,7 @@ fn payload<T>(q:&Inline<T>,id:u8,next:Option<T>,Tracked(s):Tracked<&mut State<T>
 }
 
 proof fn abort_private<T>(q:&Inline<T>,id:u8,tracked s:&mut State<T>,tracked t:&mut Lease)
-    requires coherent(q,old(s)),old(s).bytes[7]>=8,held(&old(s).table.ledger,old(t),id,Phase::Initialized),
+    requires coherent(q,old(s)),held(&old(s).table.ledger,old(t),id,Phase::Initialized),
     ensures coherent(q,final(s)),held(&final(s).table.ledger,final(t),id,Phase::Claimed),
         final(s).table.seats==old(s).table.seats,!ticket(id)(spec_u64_from_le_bytes(final(s).bytes@)),
         final(s).mask==old(s).mask,final(s).fifo==old(s).fifo,

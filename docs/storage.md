@@ -2057,3 +2057,63 @@ owner, newest thief and oldest thief on the same packed decision.
 Every winning CAS removes a published position and acquires the view
 for the selected typed cell. Idle and lost attempts leave both words
 and all rights intact. Substituting a producer lease fails.
+
+### B156. Returning a slot after physical extraction
+
+[Recycling](../crates/verus-memory/irc11/inline_release.rs)
+checks the Returned lease and executes the shared release OR.
+The mask carries the new empty view. The FIFO, all payloads and
+the mask seal are unchanged. Removing the handoff view fails.
+
+### B157. Consumer completion
+
+[Consumption](../crates/verus-memory/irc11/inline_consume.rs)
+executes the physical exchange and release in order. Success returns
+the prior payload, exposes an empty slot and reduces debt by two.
+A failed exchange retains the claim and leaves storage untouched.
+Skipping release fails.
+
+### B158. Shared history invariants and inline observations
+
+[Inline observation](../crates/verus-memory/irc11/inline_observe.rs)
+executes the Acquire ticket load and Relaxed mask load. All inline
+operations preserve the same [history invariants](../crates/verus-memory/proofs/support/word_archive.rs)
+as BoxQueue. Every historical ticket word is a valid packed image.
+A historical seal implies a sealed frontier for that word. Assuming
+that a load must see the current FIFO fails.
+
+### B159. Inline closure under competing closers
+
+[Closure](../crates/verus-memory/irc11/inline_close.rs)
+executes the observed FIFO seal and the mask OR using the same
+close macro. A closer observing a sealed ticket word still seals
+admission. Views and payloads are preserved. Returning immediately
+on the second close fails.
+
+### B160. Inline owner and thief dispatch
+
+[Dispatch](../crates/verus-memory/irc11/inline_dispatch.rs) joins
+the historical observation, selector, ticket CAS, typed transfer and
+mask return. A completed claim returns the selected payload and a
+free cell. An idle observation does not prove current emptiness.
+The conservative CAS branch retains a lease rather than granting a
+free bit. Treating a lost comparison as an idle result fails.
+
+### B161. Inline admission and typed placement
+
+[Producer staging](../crates/verus-memory/irc11/inline_stage.rs)
+connects the Relaxed observation to a successful reservation and
+the typed slot write. The initialized lease carries both the exact
+payload and its view. Failed attempts retain either the input or
+an explicit reservation with the input. A CAS loss cannot be
+classified as a full or sealed observation.
+
+### B162. Inline publication and rollback
+
+[The offer client](../crates/verus-memory/irc11/inline_offer.rs)
+executes the producer's packed decision on a historical observation.
+A successful CAS publishes the original payload. Losing the CAS
+retains the initialized lease and its view. A rejected decision
+converts that private lease into a claim before extracting the value
+and returning the slot. This covers a conservative full observation
+as well as closure. Omitting the private transition fails.

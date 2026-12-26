@@ -13,19 +13,19 @@ proof fn same_fifo(a:[u8;8],b:[u8;8])
 }
 proof fn ticket_views<T>(a:&State<T>,b:&State<T>,id:u8,c:Rmw<u64>)
     requires unchanged(&a.table,&b.table,id),id<7,valid(c),c.order==commit(),
-        c.op.load_message_view==message(&a.fifo),c.op.store_message_view==message(&b.fifo),
-        shared(&a.table,message(&a.fifo),Phase::Published),
-        shared(&a.table,message(&a.mask),Phase::Free),a.mask==b.mask,
+        c.op.load_message_view==msg(&a.fifo),c.op.store_message_view==msg(&b.fifo),
+        shared(&a.table,msg(&a.fifo),Phase::Published),
+        shared(&a.table,msg(&a.mask),Phase::Free),a.mask==b.mask,
         b.table.ledger.auth@[id]!=Phase::Free,
         b.table.ledger.auth@[id]==Phase::Published ==> c.start.contains(b.table.seats[id].view),
-    ensures shared(&b.table,message(&b.fifo),Phase::Published),
-        shared(&b.table,message(&b.mask),Phase::Free),
+    ensures shared(&b.table,msg(&b.fifo),Phase::Published),
+        shared(&b.table,msg(&b.mask),Phase::Free),
         a.table.ledger.auth@[id]==Phase::Published ==> c.end.contains(a.table.seats[id].view),
 {
-    ThreadView::contains_refl(message(&a.mask));
-    retain_views(&a.table,&b.table,id,Phase::Free,message(&a.mask),message(&b.mask));
-    let v=message(&a.fifo);
-    let w=message(&b.fifo);
+    ThreadView::contains_refl(msg(&a.mask));
+    retain_views(&a.table,&b.table,id,Phase::Free,msg(&a.mask),msg(&b.mask));
+    let v=msg(&a.fifo);
+    let w=msg(&b.fifo);
     ThreadView::contains_strict_contains(w,v);
     ThreadView::contains_trans(c.end,w,v);
     if a.table.ledger.auth@[id]==Phase::Published {
@@ -53,13 +53,13 @@ fn publish_slot<T>(q:&Inline<T>,before:[u8;8],id:u8,local:bool,Tracked(s):Tracke
             Ok(after)=>old(s).bytes==before && final(s).bytes==after
                 && ticket(id)(spec_u64_from_le_bytes(after@)) && final(s).table.ledger.auth@[id]==Phase::Published
                 && unchanged(&old(s).table,&final(s).table,id),
-            Err((actual,r))=>actual!=spec_u64_from_le_bytes(before@) && r@==t && *final(s)==*old(s),
+            Err((actual,r))=>actual!=spec_u64_from_le_bytes(before@) && r@==t && *final(s)==*old(s) && final(vs)@.contains(old(vs)@),
         },
 {
     proof {t.agree(&s.table.ledger.auth);}
     let current=vstd::bytes::u64_from_le_bytes(&before);
     let next=packed::propose(before,id,local);
-    let result=attempt(&q.fifo,current,next,Tracked(&mut s.fifo.auth),Tracked(vs),
+    let result=attempt(&q.fifo,current,next,Tracked(&mut s.fifo.p),Tracked(vs),
         Ghost(s.fifo.base),Ghost(s.fifo.last),Ghost(spec_u64_from_le_bytes(s.bytes@)));
     let Ghost(c)=match result {
         Ok(event)=>event,
@@ -74,6 +74,9 @@ fn publish_slot<T>(q:&Inline<T>,before:[u8;8],id:u8,local:bool,Tracked(s):Tracke
         checkin(&mut s.table.ledger,t,Phase::Published);
         same_seats(q.slots@,&old(s).table,&s.table,id);
         ticket_views(old(s),s,id,c);
+        packed::shape(s.bits&127,s.bytes,s.table.ledger.auth@);
+        prior_cuts(c);
+        remember(&old(s).fifo,&s.fifo,old(s).bytes,s.bytes);
     }
     Ok(after)
 }

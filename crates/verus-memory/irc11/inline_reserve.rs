@@ -35,6 +35,7 @@ fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
     Tracked(vs):Tracked<&mut ViewSeen>)->(out:Result<(u8,Tracked<Lease>),u8>)
     requires coherent(q,old(s)),0<bits<128,
     ensures coherent(q,final(s)),final(s).table.seats==old(s).table.seats,
+        final(s).fifo==old(s).fifo,final(s).bytes==old(s).bytes,
         match out {
             Ok((id,l))=> {
                 &&& old(s).bits==bits && final(s).bits==packed::choice(bits).1
@@ -48,9 +49,9 @@ fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
     let (id,left)=packed::candidate(bits).unwrap();
     let tracked rel=ReleaseViewSeen::new();
     let (cas,Tracked(acq),Ghost(op))=q.mask.compare_exchange(bits,left,RESERVE,READ,
-        Tracked(&mut *vs),Tracked(rel),Tracked(&mut s.mask.auth));
+        Tracked(&mut *vs),Tracked(rel),Tracked(&mut s.mask.p));
     if refresh_word!(bits,cas).is_none() {return Err(bits);}
-    let ghost c=Rmw{before:old(s).mask.auth,after:s.mask.auth,start:old(vs)@,end:vs@,release:rel@,
+    let ghost c=Rmw{before:old(s).mask.p,after:s.mask.p,start:old(vs)@,end:vs@,release:rel@,
         acquire:acq@,previous:bits,next:left,op,order:RESERVE};
     proof {
         extend(c,s.mask.base,s.mask.last,s.bits);
@@ -62,16 +63,18 @@ fn reserve<T>(q:&Inline<T>,mut bits:u8,Tracked(s):Tracked<&mut State<T>>,
         s.bits=left;
         s.mask.last=s.mask.last+1;
         assert(left&127u8==left) by(bit_vector) requires left<128u8;
+        prior_cuts(c);
+        extend_open(&old(s).mask,&s.mask,left);
         same_seats(q.slots@,&old(s).table,&s.table,id);
-        let start=message(&old(s).mask);
-        let end=message(&s.mask);
+        let start=msg(&old(s).mask);
+        let end=msg(&s.mask);
         ThreadView::contains_strict_contains(end,start);
         assert(old(s).table.ledger.auth@[id]==Phase::Free);
         ThreadView::contains_trans(vs@,end,start);
         ThreadView::contains_trans(vs@,start,s.table.seats[id].view);
         retain_views(&old(s).table,&s.table,id,Phase::Free,start,end);
-        ThreadView::contains_refl(message(&s.fifo));
-        retain_views(&old(s).table,&s.table,id,Phase::Published,message(&s.fifo),message(&s.fifo));
+        ThreadView::contains_refl(msg(&s.fifo));
+        retain_views(&old(s).table,&s.table,id,Phase::Published,msg(&s.fifo),msg(&s.fifo));
     }
     Ok((id,Tracked(token)))
 }

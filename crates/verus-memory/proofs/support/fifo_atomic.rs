@@ -20,7 +20,7 @@ fn attempt(a:&PAtomicWeakU64,current:u64,next:u64,Tracked(p):Tracked<&mut Atomic
             c@.order==commit() && c@.start==old(vs)@ && c@.end==final(vs)@ &&
             c@.before==*old(p) && c@.after==*final(p) && c@.op.load_timestamp==last &&
             frontier(*final(p),base,last+1,next),
-        Err(lost)=>lost!=current && *final(p)==*old(p),
+        Err(lost)=>lost!=current && *final(p)==*old(p) && final(vs)@.contains(old(vs)@),
     },
 {
     let tracked rel=ReleaseViewSeen::new();

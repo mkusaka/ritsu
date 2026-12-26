@@ -1,0 +1,55 @@
+// A losing FIFO CAS keeps the private lease. A rejected packed offer
+// rolls the private cell back and returns its original typed input.
+include!("inline_stage.rs");
+verus! {
+enum Offer<T> {
+    Posted,
+    Retry(u64,Tracked<Lease>),
+    Returned(T),
+    Retained(Tracked<Lease>),
+}
+fn offer<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
+    Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>,Ghost(value):Ghost<T>)
+    ->(out:([u8;8],Ghost<nat>,Offer<T>))
+    requires coherent(q,old(s)),staged(old(s),id,&t,old(vs)@,value),
+    ensures coherent(q,final(s)),old(s).fifo.base<=out.1@<=old(s).fifo.last,
+        old(s).fifo.p.hist().get(out.1@).unwrap().0==spec_u64_from_le_bytes(out.0@),
+        match out.2 {
+            Offer::Posted=>out.0==old(s).bytes && ticket(id)(spec_u64_from_le_bytes(final(s).bytes@))
+                && final(s).table.ledger.auth@[id]==Phase::Published
+                && *final(s).table.seats[id].data.value()==Some(value),
+            Offer::Retry(actual,r)=>*final(s)==*old(s) && actual!=spec_u64_from_le_bytes(out.0@)
+                && r@==t && staged(final(s),id,&r@,final(vs)@,value),
+            Offer::Returned(x)=>out.0[7]>=7 && x==value && final(s).fifo==old(s).fifo
+                && final(s).table.ledger.auth@[id]==Phase::Free && final(s).bits==old(s).bits|(1u8<<id)
+                && final(s).table.seats[id].data.value().is_none(),
+            Offer::Retained(r)=>out.0[7]>=7 && held(&final(s).table.ledger,&r@,id,Phase::Claimed)
+                && *final(s).table.seats[id].data.value()==Some(value)
+                && final(vs)@.contains(final(s).table.seats[id].view),
+        },
+{
+    let (before,time)=observe(q,Tracked(&*s),Tracked(&mut *vs));
+    proof {ThreadView::contains_trans(vs@,old(vs)@,s.table.seats[id].view);}
+    let ghost view=vs@;
+    let decision=if packed::offerable(before,id,local) {
+        match publish_slot(q,before,id,local,Tracked(&mut *s),Tracked(t),Tracked(&mut *vs)) {
+            Ok(_)=>Offer::Posted,
+            Err((actual,r))=>{
+                proof {ThreadView::contains_trans(vs@,view,s.table.seats[id].view);}
+                Offer::Retry(actual,r)
+            },
+        }
+    } else {
+        let tracked mut token=t;
+        proof {abort_private(q,id,s,&mut token);}
+        match consume_slot(q,id,Tracked(&mut *s),Tracked(token),Tracked(&mut *vs)) {
+            Ok(x)=>Offer::Returned(x),
+            Err(r)=>{
+                proof {ThreadView::contains_trans(vs@,view,s.table.seats[id].view);}
+                Offer::Retained(r)
+            },
+        }
+    };
+    (before,time,decision)
+}
+}

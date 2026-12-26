@@ -5,46 +5,41 @@ include!("../proofs/support/slot_route.rs");
 include!("../proofs/support/packed_transport.rs");
 include!("../proofs/support/history_dense.rs");
 use vstd::bytes::spec_u64_from_le_bytes;
+include!("../proofs/support/word_archive.rs");
 verus! {
 struct Inline<T> {
     mask:PAtomicWeakU8,
     fifo:PAtomicWeakU64,
     slots:Vec<Slot<T>>,
 }
-tracked struct Word<V> {
-    tracked auth:AtomicPointsTo<V>,
-    ghost base:nat,
-    ghost last:nat,
-}
 tracked struct State<T> {
-    tracked mask:Word<u8>,
-    tracked fifo:Word<u64>,
+    tracked mask:History<u8>,
+    tracked fifo:History<u64>,
     tracked table:Table<T>,
     ghost bits:u8,
     ghost bytes:[u8;8],
-}
-spec fn message<V>(w:&Word<V>)->ThreadView {
-    w.auth.hist().get(w.last).unwrap().1
 }
 spec fn shared<T>(t:&Table<T>,v:ThreadView,p:Phase)->bool {
     forall|i:u8|i<7 && #[trigger] t.ledger.auth@[i]==p ==> v.contains(t.seats[i].view)
 }
 spec fn coherent<T>(q:&Inline<T>,s:&State<T>)->bool {
     &&& complete(q.slots@,&s.table)
-    &&& q.mask.loc()==s.mask.auth.loc() && q.fifo.loc()==s.fifo.auth.loc()
-    &&& frontier(s.mask.auth,s.mask.base,s.mask.last,s.bits)
-    &&& frontier(s.fifo.auth,s.fifo.base,s.fifo.last,spec_u64_from_le_bytes(s.bytes@))
+    &&& archive(&s.fifo,s.bytes[7]>=8)
+    &&& s.bits<128 ==> open_mask(&s.mask)
+    &&& q.mask.loc()==s.mask.p.loc() && q.fifo.loc()==s.fifo.p.loc()
+    &&& frontier(s.mask.p,s.mask.base,s.mask.last,s.bits)
+    &&& frontier(s.fifo.p,s.fifo.base,s.fifo.last,spec_u64_from_le_bytes(s.bytes@))
     &&& packed::repr(s.bits&127,s.bytes,s.table.ledger.auth@)
-    &&& shared(&s.table,message(&s.mask),Phase::Free)
-    &&& shared(&s.table,message(&s.fifo),Phase::Published)
+    &&& shared(&s.table,msg(&s.mask),Phase::Free)
+    &&& shared(&s.table,msg(&s.fifo),Phase::Published)
 }
 
-proof fn fresh<V>(tracked auth:AtomicPointsTo<V>,t:nat,v:ThreadView,x:V)->(tracked out:Word<V>)
+proof fn fresh<V>(tracked auth:AtomicPointsTo<V>,t:nat,v:ThreadView,x:V)->(tracked out:History<V>)
     requires auth.hist().is_singleton(t,(x,v)),
-    ensures out.auth==auth,out.base==t,out.last==t,frontier(out.auth,t,t,x),message(&out)==v,
+    ensures out.p==auth,out.base==t,out.last==t,frontier(out.p,t,t,x),msg(&out)==v,
 {
     assert forall|k:nat| #[trigger] auth.hist().contains_timestamp(k)==(t<=k<=t) by {}
-    Word{auth,base:t,last:t}
+    History{p:auth,base:t,last:t}
 }
 
 fn create<T>()->(out:(Inline<T>,Tracked<State<T>>,Tracked<ViewSeen>))
@@ -68,9 +63,13 @@ fn create<T>()->(out:(Inline<T>,Tracked<State<T>>,Tracked<ViewSeen>))
         assert(table.ledger.auth@==free);
         packed::initial_board(table.ledger.auth@);
         assert(127u8&127u8==127u8) by(bit_vector);
-        assert(shared(&table,message(&a),Phase::Free));
-        assert(shared(&table,message(&b),Phase::Published));
+        assert(shared(&table,msg(&a),Phase::Free));
+        assert(shared(&table,msg(&b),Phase::Published));
         assert(packed::repr(s.bits&127,s.bytes,s.table.ledger.auth@));
+        packed::shape(s.bits&127,s.bytes,s.table.ledger.auth@);
+        assert(image(0,false));
+        assert(archive(&s.fifo,false));
+        assert(open_mask(&s.mask));
     }
     (Inline{mask,fifo,slots},Tracked(s),Tracked(fv))
 }

@@ -79,6 +79,13 @@ pub(super) closed spec fn target(b:[u8;8],id:u8,local:bool)->u64 {
     stamp(encoded(b),if local {(id+128) as u8} else {id})
 }
 pub(super) closed spec fn writable(b:[u8;8])->bool {valid(b) && b[7]<7}
+pub(super) fn offerable(b:[u8;8],id:u8,local:bool)->(ok:bool)
+    requires snapshot(b),id<7,
+    ensures ok==writable(b),ok==(b[7]<7),
+{
+    let (_,ok,_)=offer_equivalent(b,id,local);
+    ok
+}
 pub(super) fn propose(b:[u8;8],id:u8,local:bool)->(out:u64)
     requires writable(b),id<7,
     ensures out==target(b,id,local),out!=spec_u64_from_le_bytes(b@),

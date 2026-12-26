@@ -24,7 +24,7 @@ fn claim_slot<T>(q:&Inline<T>,before:[u8;8],peer:bool,oldest:bool,
     let current=vstd::bytes::u64_from_le_bytes(&before);
     let (after,selected,next)=packed::preview(before,peer,oldest);
     let Some(id)=selected else {return Ok(None);};
-    let trial=attempt(&q.fifo,current,next,Tracked(&mut s.fifo.auth),Tracked(vs),
+    let trial=attempt(&q.fifo,current,next,Tracked(&mut s.fifo.p),Tracked(vs),
         Ghost(s.fifo.base),Ghost(s.fifo.last),Ghost(spec_u64_from_le_bytes(s.bytes@)));
     let Ghost(c)=match trial {
         Ok(event)=>event,
@@ -41,6 +41,9 @@ fn claim_slot<T>(q:&Inline<T>,before:[u8;8],peer:bool,oldest:bool,
     proof {
         same_seats(q.slots@,&old(s).table,&s.table,id);
         ticket_views(old(s),s,id,c);
+        packed::shape(s.bits&127,s.bytes,s.table.ledger.auth@);
+        prior_cuts(c);
+        remember(&old(s).fifo,&s.fifo,old(s).bytes,s.bytes);
     }
     Ok(Some((id,Tracked(t))))
 }
