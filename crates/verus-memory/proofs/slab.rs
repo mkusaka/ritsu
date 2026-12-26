@@ -161,12 +161,12 @@ proof fn zero_excludes_group(counter:&PAtomicUsize,tracked g:&Groups,tracked t:&
 // Reuse the checked physical retain/release loop for the actual group
 // right. It stays in the allocation through every nonfinal release.
 mod physical {
-    include!("strong.rs");
+    include!("strong_linear.rs");
     verus! {
     pub(super) fn hold<T>(right:T,trace:Vec<bool>)->(out:T)
         ensures out==right,
     {
-        lifetime(right,trace)
+        grouped(right,trace)
     }
     }
 }

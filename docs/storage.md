@@ -45,6 +45,21 @@ order from the zero transition to the entry release. A control dropping
 acquire from the logical zero transition loses this path. Other physical
 synchronization paths can exist independently.
 
+### Linear handle permissions
+
+[The handle proof](../crates/verus-memory/proofs/strong_linear.rs) pairs
+an authoritative map of live handles with the atomic count and a typed
+allocation permission. Retain borrows an existing handle and issues a
+fresh token only on successful CAS. A stale failure leaves the map intact.
+Release consumes one token and only the final release returns the payload.
+The transfer witness retries across an equal-count ABA and drops the
+original owner before a later clone. The slab group witness stores a
+linear token per clone through arbitrary finite stack histories, then
+drains all remaining tokens. The shared decision functions match the Rust
+counter guards. These are SC cuts under the allocation invariant. The
+proof assumes that Rust borrows preserve handle rights and that the raw
+allocation implements the typed pointer contract.
+
 ### Physical release and unsafe contract
 
 [Strong](../crates/verus-memory/src/strong.rs) coallocates one atomic
@@ -640,3 +655,12 @@ and admits no successor on that allocation. The mutex exclusion, legal
 borrow sources and correspondence of Rust atomics to the history remain
 assumptions. Lowering the fast release threshold to two invalidates the
 history induction.
+
+The physical weak-handle witness additionally allocates separate typed
+payload and anchor headers. A cell inside the anchor stores a linear
+payload right. Upgrade borrows this right after reserving the anchor.
+The original owner drops through the fast CAS. A stale release attempt
+by the upgraded owner must return its exact handle for the serialized
+path. Detachment empties the cell before returning the payload. A weak
+observer checks that empty cell before the final anchor deallocation.
+The mutex supplies the cell permission and remains trusted.

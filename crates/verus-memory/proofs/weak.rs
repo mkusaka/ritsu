@@ -1,9 +1,8 @@
 // The anchor lock serializes final drop and upgrade. Active owners each
 // carry one anchor and payload credit. The slot holds the extra payload
 // credit which keeps user destruction outside the lock.
-include!("strong.rs");
+include!("strong_linear.rs");
 include!("../src/weak_steps.rs");
-use vstd::atomic::PermissionUsize;
 
 macro_rules! weak_checked {
     (fn detach_last<T>($s:ident:&mut Option<T>,$n:ident:usize)->Option<T> $body:block) => {
@@ -195,5 +194,97 @@ fn fast_drop<T>(p:&Pair<T>,Tracked(r):Tracked<&mut Rights>,seen:usize)->(done:bo
         }
     }
     false
+}
+}
+
+use vstd::cell::pcell::PCell;
+verus! {
+fn nonfinal<T>(p:PPtr<Header<T>>,s:Tracked<Owners<T>>,h:Tracked<Handle<T>>)
+    ->(out:Tracked<Owners<T>>)
+    requires allocated(&s@,p),owns(&s@,&h@),s@.count.value()>1,
+    ensures allocated(&out@,p),out@.body==s@.body,out@.auth.id()==s@.auth.id(),
+        out@.count.value()+1==s@.count.value(),out@.auth@==s@.auth@.remove(h@.key()),
+{
+    match release(p,s,h) {
+        Err(rest)=>rest,
+        Ok(_)=>{assert(false);unreached()}
+    }
+}
+
+// The mutex provides exclusive access to the anchor's PCell permission.
+// Its stored handle is the only remaining right after the final active
+// debit. The weak observer retains the anchor but not the payload.
+fn physical_weak<T>(value:T)->(out:T)
+    ensures out==value,
+{
+    let (p,Tracked(mut owners),active)=allocate(value);
+    let saved=try_clone(p,Tracked(&mut owners),Tracked(active.borrow()),1).unwrap().unwrap();
+    let (slot,Tracked(mut permission))=PCell::new(Some((p,saved)));
+    let (anchor,Tracked(mut roots),root)=allocate(slot);
+    let weak=try_clone(anchor,Tracked(&mut roots),Tracked(root.borrow()),1).unwrap().unwrap();
+    // Reserve the anchor first, then borrow the stored payload handle
+    // under the lock to upgrade. The new owner may outlive the original.
+    let upgraded=try_clone(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2).unwrap().unwrap();
+    let access=read(anchor,Tracked(&roots),Tracked(weak.borrow()));
+    let stored=access.borrow(Tracked(&permission)).as_ref().unwrap();
+    let upgraded_owner=try_clone(stored.0,Tracked(&mut owners),Tracked(stored.1.borrow()),2)
+        .unwrap().unwrap();
+    let dropped=fast_linear(p,Tracked(&mut owners),active,3);
+    assert(dropped.is_none());
+    let Tracked(roots)=nonfinal(anchor,Tracked(roots),root);
+    let root=upgraded;
+    let held=fast_linear(p,Tracked(&mut owners),upgraded_owner,3).unwrap();
+    let Tracked(owners)=nonfinal(p,Tracked(owners),held);
+    let cell=read(anchor,Tracked(&roots),Tracked(root.borrow()));
+    let current=cell.borrow(Tracked(&permission)).as_ref().unwrap();
+    let count=current.0.borrow(Tracked(&owners.body)).0.load(Tracked(&owners.count));
+    let last=detach_last(cell.borrow_mut(Tracked(&mut permission)),count);
+    let closed=cell.borrow(Tracked(&permission));
+    assert(closed.is_none());
+    let (payload,credit)=last.unwrap();
+    let result=release(payload,Tracked(owners),credit).unwrap();
+    let Tracked(roots)=nonfinal(anchor,Tracked(roots),root);
+    let expired=read(anchor,Tracked(&roots),Tracked(weak.borrow()));
+    let denied=expired.borrow(Tracked(&permission));
+    assert(denied.is_none());
+    let empty=release(anchor,Tracked(roots),weak).unwrap();
+    let remaining=empty.into_inner(Tracked(permission));
+    assert(remaining.is_none());
+    result
+}
+}
+
+verus! {
+// A successful fast release consumes the token at the CAS. A failed
+// one returns precisely the same handle for a serialized release.
+fn fast_linear<T>(p:PPtr<Header<T>>,Tracked(s):Tracked<&mut Owners<T>>,
+    h:Tracked<Handle<T>>,seen:usize)->(out:Option<Tracked<Handle<T>>>)
+    requires allocated(old(s),p),owns(old(s),&h@),
+    ensures allocated(final(s),p),final(s).body==old(s).body,
+        final(s).auth.id()==old(s).auth.id(),
+        out.is_none()==(seen==old(s).count.value() && seen>2),
+        match out {
+            None=>final(s).auth@==old(s).auth@.remove(h@.key()) &&
+                final(s).count.value()+1==old(s).count.value() && final(s).count.value()>=2,
+            Some(original)=>original==h && final(s).auth@==old(s).auth@,
+        },
+{
+    let body=p.borrow(Tracked(&s.body));
+    if let Some(next)=shared_release(seen) {
+        if body.0.compare_exchange(Tracked(&mut s.count),seen,next).is_ok() {
+            let Tracked(right)=h;
+            proof {
+                right.agree(&s.auth);
+                s.auth.delete_points_to(right);
+                assert(s.auth@.dom() =~= old(s).auth@.dom().remove(h@.key()));
+                assert forall|i:nat| #[trigger] s.auth@.dom().contains(i) implies
+                    i<s.fresh && s.auth@[i]==p by {
+                    assert(old(s).auth@.dom().contains(i));
+                }
+            }
+            return None;
+        }
+    }
+    Some(h)
 }
 }

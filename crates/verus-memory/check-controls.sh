@@ -345,3 +345,25 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
     fi
     echo 'Negative control passed: group retirement transfers the claim view.'
 fi
+
+# Consuming a handle must also debit its associated physical allocation.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/let previous=cell.0.fetch_sub(Tracked(\&mut s.count),1);/let previous=cell.0.load(Tracked(\&s.count));/' "$tmp/proofs/strong_linear.rs"
+if "$verus" "$tmp/proofs/strong_linear.rs" --verify-root --verify-function release >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'rest@.count.value()+1==s.count.value()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a released handle must debit the physical count.'
+
+# A stale fast CAS must return the original right for slow-path release.
+cp crates/verus-memory/proofs/strong_linear.rs "$tmp/proofs/"
+sed -i 's/^    Some(h)$/    None/' "$tmp/proofs/weak.rs"
+if "$verus" "$tmp/proofs/weak.rs" --verify-root --verify-function fast_linear >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.is_none()==(seen==old(s).count.value()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a stale release must retain its handle.'
