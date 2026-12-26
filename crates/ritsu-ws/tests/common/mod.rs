@@ -134,6 +134,13 @@ impl End {
     }
 }
 
+impl WriteEnd {
+    /// The other side sees EOF.
+    pub fn finish(&self) {
+        close(&self.channel);
+    }
+}
+
 fn close(channel: &Mutex<Channel>) {
     let wakers = {
         let mut channel = channel.lock().unwrap();

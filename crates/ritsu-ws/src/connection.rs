@@ -1,7 +1,7 @@
 use crate::{
     frame::Role,
     handshake::{ClientRequest, RequestReader, ServerOptions},
-    session::{bounded, receive, Chunk, Config, Inbound, Link, Outbound},
+    session::{bounded, receive, Chunk, Config, Inbound, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
@@ -11,21 +11,35 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long blocked output and input take turns on an undivided stream.
+/// How long a blocked send stays with one direction.
 const SLICE: Duration = Duration::from_millis(20);
+/// Longest pause between looks for input while a send stays blocked.
+const MAX_SLICE: Duration = Duration::from_millis(320);
 
 /// A WebSocket connection over the byte stream `S`.
 ///
 /// # Progress
 ///
 /// Pings are answered, close frames are returned and keepalive runs only while
-/// [`recv`](Self::recv) is pending, so keep calling it. A peer that sends
-/// without reading can block [`send`](Self::send). Messages that both sides
-/// send at the same time can then block each other. Use
-/// [`into_split`](Self::into_split) to send and receive concurrently.
+/// [`recv`](Self::recv) is pending, so keep calling it.
 ///
-/// `recv` does not depend on the peer reading. If a reply cannot be written, it
-/// alternates between the two directions every 20 milliseconds.
+/// [`send`](Self::send) waits until the peer has room. A peer that is itself
+/// blocked in a send makes none until someone reads its message. A blocked send
+/// therefore also receives, and stores messages for the next `recv` within
+/// [`Config::read_ahead`]. Two peers that each send one message of any size at
+/// the same time both finish.
+///
+/// **Limit:** once the stored messages reach that bound, a send only waits for
+/// the peer. Two peers that both keep sending without calling `recv` block each
+/// other forever. No bounded buffer can prevent that. Call `recv` between
+/// sends, use [`into_split`](Self::into_split) to do both at once, or set
+/// [`Config::send_timeout`] to turn the standstill into an error.
+///
+/// Conversely, `recv` does not wait for the peer to read. If a reply cannot be
+/// written, it waits for input and tries again after 1 to 20 milliseconds.
+///
+/// Both need a stream whose read works while its output is blocked, and whose
+/// operations go on when they are dropped and repeated. Sockets do.
 ///
 /// # Cancellation
 ///
@@ -52,8 +66,21 @@ struct Whole<S> {
     stream: S,
     chunk: Chunk,
     out: Outbound,
-    /// Output is blocked. Do not try again before this time.
-    retry: Option<Instant>,
+    /// A receive found output blocked. When it tries again, and the pause
+    /// before that.
+    retry: Option<(Instant, Duration)>,
+    turn: Option<Turn>,
+}
+
+/// What a blocked send waits for. The stream allows one operation at a time. The
+/// state is kept here so that a send that is dropped and repeated still
+/// alternates.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// Wait for the write. After a pause without success look for input.
+    Output { end: Instant, pause: Duration },
+    /// The peer is sending. Wait for its input and try the write in between.
+    Input { end: Instant },
 }
 
 impl<S> fmt::Debug for WebSocket<S> {
@@ -76,6 +103,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite>(
     options: &ServerOptions,
     config: Config,
 ) -> Result<WebSocket<S>, Error> {
+    config.check()?;
     let end = deadline(&config);
     bounded(end, open_server(stream, options, config))
         .await
@@ -106,7 +134,7 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
         Ok(upgrade) => {
             let answer = upgrade.to_bytes();
             Transfer::new(&answer[..]).write_all(&mut stream).await?;
-            let mut socket = WebSocket::new(stream, Role::Server, config, rest);
+            let mut socket = WebSocket::new(stream, Role::Server, config, rest)?;
             socket.protocol = upgrade.protocol;
             Ok(socket)
         }
@@ -127,6 +155,7 @@ pub async fn connect<S: AsyncRead + AsyncWrite>(
     request: &ClientRequest,
     config: Config,
 ) -> Result<WebSocket<S>, Error> {
+    config.check()?;
     let end = deadline(&config);
     bounded(end, open_client(stream, request, config))
         .await
@@ -147,7 +176,7 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
         let count = fill(&mut stream, &mut buffer).await?;
         if let Some((used, protocol)) = handshake.feed(&buffer[..count])? {
             let rest = buffer[used..count].to_vec();
-            let mut socket = WebSocket::new(stream, Role::Client, config, rest);
+            let mut socket = WebSocket::new(stream, Role::Client, config, rest)?;
             socket.protocol = protocol;
             return Ok(socket);
         }
@@ -175,17 +204,20 @@ async fn fill<S: AsyncRead>(stream: &mut S, buffer: &mut [u8]) -> Result<usize, 
 impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// Use a stream after its handshake. `buffered` holds bytes that were read
     /// beyond the request or response head. They are the first frames.
-    pub fn new(stream: S, role: Role, config: Config, buffered: Vec<u8>) -> Self {
-        Self {
+    /// Fails with [`Error::Config`] if a value of the configuration is unusable.
+    pub fn new(stream: S, role: Role, config: Config, buffered: Vec<u8>) -> Result<Self, Error> {
+        config.check()?;
+        Ok(Self {
             link: Whole {
                 stream,
                 chunk: Chunk::default(),
                 out: Outbound::new(role, &config),
                 retry: None,
+                turn: None,
             },
             inbound: Inbound::new(role, &config, buffered),
             protocol: None,
-        }
+        })
     }
 
     /// Receive the next message. `None` means that both sides have closed. A
@@ -213,8 +245,8 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// Wait until less than [`Config::write_buffer`] bytes are unsent. Dropping
     /// the future has no effect on queued messages.
     pub async fn ready(&mut self) -> Result<(), Error> {
-        if !self.link.out.has_room(self.link.chunk.rest().len())? {
-            self.link.flush().await?;
+        if !self.link.out.has_room()? {
+            self.flush().await?;
         }
         Ok(())
     }
@@ -225,11 +257,70 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         self.link.out.queue(message.into())
     }
 
-    /// Hand all queued frames to the stream. Dropping the future keeps the rest
-    /// queued. A stream with an own buffer, such as TLS, may need a flush of
-    /// its own through [`get_mut`](Self::get_mut).
+    /// Hand all queued frames to the stream and flush it. If it is blocked, received messages
+    /// are stored as described for [`WebSocket`]. Dropping the future keeps the
+    /// rest queued.
+    ///
+    /// An error means that at least one accepted message was not handed over
+    /// completely. If the connection ended after the last one was, this succeeds.
     pub async fn flush(&mut self) -> Result<(), Error> {
-        self.link.flush().await
+        let mut probed = false;
+        while self.link.load()? {
+            ritsu::coop::checkpoint().await;
+            let now = Instant::now();
+            let deadline = self.link.out.output_deadline();
+            if deadline.is_some_and(|end| end <= now) {
+                if probed {
+                    self.link.out.halt(Stop::CloseTimeout);
+                    continue;
+                }
+                probed = true;
+                ritsu::coop::yield_now().await;
+            }
+            let first = Turn::Output {
+                end: now + SLICE,
+                pause: SLICE,
+            };
+            match *self.link.turn.get_or_insert(first) {
+                Turn::Output { end, pause } => {
+                    let end = deadline.map_or(end, |deadline| deadline.min(end));
+                    if let Ok(result) = bounded(Some(end), self.link.step()).await {
+                        result?;
+                        self.link.turn = None;
+                    } else {
+                        let now = Instant::now();
+                        let pause = (pause * 2).min(MAX_SLICE);
+                        self.link.turn = Some(if self.read_ahead(now).await {
+                            Turn::Input { end: now + SLICE }
+                        } else {
+                            Turn::Output {
+                                end: now + pause,
+                                pause,
+                            }
+                        });
+                    }
+                }
+                Turn::Input { end } => {
+                    // The deadline has passed, so this is a single attempt.
+                    if let Ok(result) = bounded(Some(now), self.link.step()).await {
+                        result?;
+                        if !self.link.load()? {
+                            break;
+                        }
+                    }
+                    self.link.turn = self.read_ahead(end).await.then(|| Turn::Input {
+                        end: Instant::now() + SLICE,
+                    });
+                }
+            }
+        }
+        self.link.turn = None;
+        Ok(())
+    }
+
+    async fn read_ahead(&mut self, end: Instant) -> bool {
+        let Whole { stream, out, .. } = &mut self.link;
+        self.inbound.read_ahead(stream, out, end).await
     }
 
     /// The number of messages accepted by `send` and `queue` so far.
@@ -295,42 +386,73 @@ impl<S> WebSocket<S> {
     }
 }
 
+impl<S: AsyncRead + AsyncWrite> Whole<S> {
+    fn load(&mut self) -> Result<bool, Error> {
+        self.out.load(&mut self.chunk)
+    }
+
+    async fn step(&mut self) -> Result<(), Error> {
+        let limit = self.out.send_timeout;
+        let result = self.chunk.send(&mut self.stream, limit).await;
+        self.out.sent(&mut self.chunk, result)
+    }
+
+    async fn pump(&mut self) -> Result<(), Error> {
+        while self.load()? {
+            ritsu::coop::checkpoint().await;
+            self.step().await?;
+        }
+        Ok(())
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
     fn with_out<T>(&mut self, run: impl FnOnce(&mut Outbound) -> T) -> T {
         run(&mut self.out)
     }
 
-    async fn flush(&mut self) -> Result<(), Error> {
-        loop {
-            ritsu::coop::checkpoint().await;
-            if self.chunk.rest().is_empty() && !self.out.refill(&mut self.chunk)? {
-                self.retry = None;
-                return Ok(());
+    async fn finish(&mut self) {
+        // The second attempt has a fresh budget, in case the first came late.
+        for _ in 0..2 {
+            let end = self.out.output_deadline();
+            if bounded(end, self.pump()).await.is_ok() {
+                return;
             }
-            let limit = self.out.send_timeout;
-            let result = self.chunk.write(&mut self.stream, limit).await;
-            self.out.wrote(&mut self.chunk, result)?;
+            ritsu::coop::yield_now().await;
         }
+        self.out.halt(Stop::CloseTimeout);
     }
 
-    async fn wait(
-        &mut self,
-        buffer: &mut [u8],
-        mut wake: Option<Instant>,
-    ) -> Option<io::Result<usize>> {
-        if self.out.pending() || !self.chunk.rest().is_empty() {
+    async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
+        const SHORT: Duration = Duration::from_millis(1);
+        let work = self.out.pending() || !self.chunk.is_done();
+        if self.out.stopped() || !work {
+            self.retry = None;
+        } else {
             let now = Instant::now();
-            // The stream allows only one operation at a time. Waiting for the
-            // write alone would block forever if the peer waits for us to read.
-            if self.retry.is_none_or(|at| at <= now) {
-                let slice = now + SLICE;
-                let end = wake.map_or(slice, |wake| wake.min(slice));
-                if bounded(Some(end), self.flush()).await.is_err() {
-                    self.retry = Some(Instant::now() + SLICE);
-                }
+            let pause = self.retry.map(|(_, pause)| pause);
+            if self.retry.is_none_or(|(at, _)| at <= now) {
+                // Attempt what is possible now. Waiting for the write would keep
+                // input from being read.
+                let before = self.out.written;
+                let done = bounded(Some(now), self.pump()).await.is_ok();
+                self.retry = (!done).then(|| {
+                    let pause = match pause {
+                        Some(pause) if self.out.written == before => (pause * 2).min(SLICE),
+                        _ => SHORT,
+                    };
+                    (Instant::now() + pause, pause)
+                });
             }
-            wake = wake.into_iter().chain(self.retry).min();
         }
-        bounded(wake, self.stream.read(buffer)).await.ok()
+        let retry = self.retry.map(|(at, _)| at);
+        let end = wake.into_iter().chain(retry).min();
+        match bounded(end, self.stream.read(buffer)).await {
+            Ok(result) => Waited::Read(result),
+            Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {
+                Waited::Expired
+            }
+            Err(_) => Waited::Changed,
+        }
     }
 }

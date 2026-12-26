@@ -1,6 +1,6 @@
 //! Independent receive and send handles over a divided stream.
 use crate::{
-    session::{bounded, receive, Chunk, Inbound, Link, Outbound},
+    session::{bounded, receive, Chunk, Inbound, Link, Outbound, Stop, Waited},
     CloseFrame, Error, Message, Payload,
 };
 use ritsu::{
@@ -9,8 +9,11 @@ use ritsu::{
     primitives::Event,
 };
 use std::{
-    fmt, io,
+    fmt,
+    future::{poll_fn, Future},
+    pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::Poll,
     time::Instant,
 };
 
@@ -25,6 +28,13 @@ struct Port<W> {
     chunk: Chunk,
 }
 
+type Limits = (Option<Instant>, bool);
+
+/// What a waiting side takes into account.
+fn limits(out: &Outbound) -> Limits {
+    (out.output_deadline(), out.stopped())
+}
+
 struct State<W> {
     /// Absent while one side writes.
     port: Option<Port<W>>,
@@ -37,6 +47,8 @@ struct Shared<W> {
     released: Event,
     /// Output is pending and nobody is writing it.
     residue: Event,
+    /// A close started or output stopped, so limits on waiting changed.
+    changed: Event,
 }
 
 impl<W> Shared<W> {
@@ -45,11 +57,25 @@ impl<W> Shared<W> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Change the state and tell everyone who waits under other assumptions.
+    fn with<T>(&self, run: impl FnOnce(&mut Outbound) -> T) -> T {
+        let mut state = self.lock();
+        let before = limits(&state.out);
+        let result = run(&mut state.out);
+        let changed = before != limits(&state.out);
+        drop(state);
+        if changed {
+            self.changed.notify_all();
+        }
+        result
+    }
+
     fn has_residue(&self) -> bool {
         let state = self.lock();
         // While the port is away, its holder is responsible for the rest.
         let port = state.port.as_ref();
-        port.is_some_and(|port| state.out.pending() || !port.chunk.rest().is_empty())
+        !state.out.stopped()
+            && port.is_some_and(|port| state.out.pending() || !port.chunk.is_done())
     }
 
     async fn lease(&self) -> Lease<'_, W> {
@@ -67,19 +93,46 @@ impl<W> Shared<W> {
 }
 
 impl<W: AsyncWrite> Shared<W> {
-    async fn flush(&self) -> Result<(), Error> {
+    async fn pump(&self) -> Result<(), Error> {
         let mut lease = self.lease().await;
         let Some(port) = &mut lease.port else {
             return Ok(());
         };
         let limit = self.lock().out.send_timeout;
-        loop {
+        while self.with(|out| out.load(&mut port.chunk))? {
             ritsu::coop::checkpoint().await;
-            if port.chunk.rest().is_empty() && !self.lock().out.refill(&mut port.chunk)? {
-                return Ok(());
+            let result = port.chunk.send(&mut port.writer, limit).await;
+            self.with(|out| out.sent(&mut port.chunk, result))?;
+        }
+        Ok(())
+    }
+
+    /// Send everything pending. The end of the connection and the deadline of
+    /// a close interrupt a blocked write and the wait for the port.
+    async fn flush(&self) -> Result<(), Error> {
+        let mut probed = false;
+        loop {
+            let changed = self.changed.listen();
+            let (end, stopped) = limits(&self.lock().out);
+            if stopped {
+                // Report whether the messages got out before the end.
+                return self.with(|out| out.load(&mut Chunk::default())).map(|_| ());
             }
-            let result = port.chunk.write(&mut port.writer, limit).await;
-            self.lock().out.wrote(&mut port.chunk, result)?;
+            let pump = async { Some(self.pump().await) };
+            let interrupt = async {
+                changed.await;
+                None
+            };
+            match bounded(end, race(pump, interrupt)).await {
+                Ok(Some(result)) => return result,
+                Ok(None) => {}
+                Err(_) if probed => self.with(|out| out.halt(Stop::CloseTimeout)),
+                Err(_) => {
+                    // This may have started late. Try with a fresh budget.
+                    probed = true;
+                    ritsu::coop::yield_now().await;
+                }
+            }
         }
     }
 }
@@ -113,11 +166,13 @@ pub(crate) fn pair<R, W>(
         state: Mutex::new(State { port, out }),
         released: Event::new(),
         residue: Event::new(),
+        changed: Event::new(),
     });
     let receiver = Receiver {
         link: Half {
             reader,
             shared: shared.clone(),
+            seen: (None, false),
         },
         inbound,
     };
@@ -127,6 +182,15 @@ pub(crate) fn pair<R, W>(
 struct Half<R, W> {
     reader: R,
     shared: Arc<Shared<W>>,
+    /// The limits at the last look at the state.
+    seen: Limits,
+}
+
+impl<R, W> Drop for Half<R, W> {
+    fn drop(&mut self) {
+        // Nobody would notice the end of the connection any more.
+        self.shared.with(|out| out.halt(Stop::Ended));
+    }
 }
 
 /// The receiving side of a divided connection.
@@ -134,6 +198,10 @@ struct Half<R, W> {
 /// It also answers pings, completes the closing handshake, runs the keepalive
 /// and sends what a cancelled send left behind. It does so while
 /// [`recv`](Self::recv) is pending, even after the [`Sender`] is dropped.
+///
+/// Dropping the receiver ends the connection. The sender then fails with
+/// [`Error::Closed`]. So does a blocked send when [`recv`](Self::recv) reports
+/// the end of the connection for any reason.
 pub struct Receiver<R, W> {
     link: Half<R, W>,
     inbound: Inbound,
@@ -141,8 +209,8 @@ pub struct Receiver<R, W> {
 
 /// The sending side of a divided connection.
 ///
-/// If the [`Receiver`] is dropped, sending still works, but pings are no longer
-/// answered and a close by the peer goes unnoticed.
+/// A send that waits for the peer or for the writer ends with the connection.
+/// The [`Receiver`] detects that end, so keep it receiving.
 pub struct Sender<W>(Arc<Shared<W>>);
 
 impl<R, W> fmt::Debug for Receiver<R, W> {
@@ -167,7 +235,7 @@ impl<R: AsyncRead, W: AsyncWrite> Receiver<R, W> {
     /// Queue a close frame after all accepted messages. See
     /// [`WebSocket::start_close`](crate::WebSocket::start_close).
     pub fn start_close(&mut self, frame: impl Into<Option<CloseFrame>>) {
-        self.link.shared.lock().out.start_close(frame.into());
+        self.link.shared.with(|out| out.start_close(frame.into()));
     }
 
     /// Close and wait for the peer, discarding remaining messages. See
@@ -200,13 +268,7 @@ impl<W: AsyncWrite> Sender<W> {
     /// [`Config::write_buffer`](crate::Config::write_buffer). Dropping the
     /// future has no effect on queued messages.
     pub async fn ready(&mut self) -> Result<(), Error> {
-        let room = {
-            let state = self.0.lock();
-            let port = state.port.as_ref();
-            state
-                .out
-                .has_room(port.map_or(0, |port| port.chunk.rest().len()))?
-        };
+        let room = self.0.lock().out.has_room()?;
         if !room {
             self.0.flush().await?;
         }
@@ -222,8 +284,11 @@ impl<W: AsyncWrite> Sender<W> {
         Ok(())
     }
 
-    /// Hand all queued frames to the stream. Dropping the future keeps the rest
-    /// queued.
+    /// Hand all queued frames to the stream and flush it. Dropping the future
+    /// keeps the rest queued.
+    ///
+    /// An error means that at least one accepted message was not handed over
+    /// completely. If the connection ended after the last one was, this succeeds.
     pub async fn flush(&mut self) -> Result<(), Error> {
         self.0.flush().await
     }
@@ -233,44 +298,62 @@ impl<W: AsyncWrite> Sender<W> {
         self.0.lock().out.accepted
     }
 
-    /// Send a close frame after all accepted messages. The [`Receiver`]
+    /// Send a close frame after all accepted messages, within
+    /// [`Config::close_timeout`](crate::Config::close_timeout). The [`Receiver`]
     /// observes the end of the closing handshake. Dropping the future does not
     /// revoke the close.
     pub async fn close(&mut self, frame: impl Into<Option<CloseFrame>>) -> Result<(), Error> {
-        self.0.lock().out.start_close(frame.into());
-        // A pending receive must learn about the deadline.
+        self.0.with(|out| out.start_close(frame.into()));
         self.0.residue.notify_all();
-        self.0.flush().await
+        let _ = self.0.flush().await;
+        self.0.lock().out.close_result()
     }
 }
 
 impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
     fn with_out<T>(&mut self, run: impl FnOnce(&mut Outbound) -> T) -> T {
-        run(&mut self.shared.lock().out)
+        let (result, seen) = self.shared.with(|out| {
+            let result = run(out);
+            (result, limits(out))
+        });
+        self.seen = seen;
+        result
     }
 
-    async fn flush(&mut self) -> Result<(), Error> {
-        self.shared.flush().await
+    async fn finish(&mut self) {
+        // An error stays recorded.
+        let _ = self.shared.flush().await;
     }
 
-    async fn wait(
-        &mut self,
-        buffer: &mut [u8],
-        wake: Option<Instant>,
-    ) -> Option<io::Result<usize>> {
+    async fn wait(&mut self, buffer: &mut [u8], wake: Option<Instant>) -> Waited {
         let shared = &self.shared;
-        let residue = shared.residue.listen();
-        let output = async {
-            if shared.has_residue() {
-                // An error stays recorded. Input may still be readable.
-                let _ = shared.flush().await;
-            } else {
-                residue.await;
+        let mut changed = pin!(shared.changed.listen());
+        // The sender may have changed something since `wake` was computed.
+        if limits(&shared.lock().out) != self.seen {
+            return Waited::Changed;
+        }
+        let mut output = pin!(async {
+            loop {
+                let residue = shared.residue.listen();
+                if shared.has_residue() {
+                    let _ = shared.flush().await;
+                } else {
+                    residue.await;
+                }
+                ritsu::coop::checkpoint().await;
             }
-            None
-        };
-        let input = async { Some(self.reader.read(buffer).await) };
-        // Output first, so that a flood of input cannot starve replies.
-        bounded(wake, race(output, input)).await.ok().flatten()
+        });
+        let mut input = pin!(self.reader.read(buffer));
+        let both = poll_fn(|cx| {
+            // Input gets the budget first, and output still gets a turn when
+            // there is always input. Neither can starve the other.
+            let input = input.as_mut().poll(cx);
+            let _ = output.as_mut().poll(cx);
+            match input {
+                Poll::Ready(result) => Poll::Ready(Waited::Read(result)),
+                Poll::Pending => changed.as_mut().poll(cx).map(|()| Waited::Changed),
+            }
+        });
+        bounded(wake, both).await.unwrap_or(Waited::Expired)
     }
 }

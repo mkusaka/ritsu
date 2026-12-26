@@ -1,0 +1,340 @@
+//! Every wait ends when the connection does, and no direction starves.
+mod common;
+use common::{pipe, run, End, ReadEnd, Shape, WriteEnd, WIDE};
+use ritsu::{
+    future::{join, race},
+    io::{sleep, timeout, AsyncRead, Transfer},
+};
+use ritsu_ws::{
+    frame::{Decoder, Event, Limits, Role},
+    Config, Error, Message, Receiver, Sender, WebSocket,
+};
+use std::{cell::Cell, time::Duration};
+
+const SMALL: Shape = Shape {
+    capacity: 16,
+    step: 16,
+    stutter: false,
+};
+const SHORT: Duration = Duration::from_millis(50);
+const BIG: [u8; 1000] = [0; 1000];
+
+fn quiet() -> Config {
+    Config {
+        close_timeout: SHORT,
+        ping_interval: None,
+        idle_timeout: None,
+        send_timeout: None,
+        ..Default::default()
+    }
+}
+fn server(shape: Shape, config: Config) -> (End, WebSocket<End>) {
+    let (peer, end) = pipe(shape);
+    let socket = WebSocket::new(end, Role::Server, config, vec![]).unwrap();
+    (peer, socket)
+}
+type Halves = (Receiver<ReadEnd, WriteEnd>, Sender<WriteEnd>);
+fn divided(shape: Shape, config: Config) -> (End, Halves) {
+    let (peer, socket) = server(shape, config);
+    (peer, socket.into_split(End::split))
+}
+async fn feed(peer: &mut End, bytes: &[u8]) {
+    Transfer::new(bytes).write_all(peer).await.unwrap();
+}
+/// An unmasked key keeps the literal frames readable.
+const TEXT: &[u8] = b"\x81\x82\0\0\0\0hi";
+const CLOSE: &[u8] = b"\x88\x80\0\0\0\0";
+
+fn is_text(message: Option<Message>) -> bool {
+    message == Some(Message::Text("hi".into()))
+}
+
+#[test]
+fn close_timeout_holds_while_output_is_blocked() {
+    // H1. The receiver already waits with the writer when the close starts.
+    for by_sender in [true, false] {
+        let (_peer, (mut rx, mut tx)) = divided(SMALL, quiet());
+        run(async {
+            tx.queue(&BIG[..]).unwrap();
+            if by_sender {
+                let close = async {
+                    sleep(Duration::from_millis(5)).await;
+                    tx.close(None).await
+                };
+                let (received, closed) = join(rx.recv(), close).await;
+                assert!(matches!(received, Err(Error::CloseTimeout)), "{received:?}");
+                let ended = matches!(closed, Err(Error::CloseTimeout | Error::Closed));
+                assert!(ended, "{closed:?}");
+            } else {
+                let (closed, sent) = join(rx.close(None), tx.flush()).await;
+                assert!(matches!(closed, Err(Error::CloseTimeout)), "{closed:?}");
+                assert!(sent.is_err());
+            }
+        });
+    }
+    // Without a receive, the sender alone observes the limit.
+    let (_peer, (_rx, mut tx)) = divided(SMALL, quiet());
+    run(async {
+        tx.queue(&BIG[..]).unwrap();
+        assert!(matches!(tx.close(None).await, Err(Error::CloseTimeout)));
+    });
+    // The same for an undivided connection.
+    let (_peer, mut socket) = server(SMALL, quiet());
+    run(async {
+        socket.queue(&BIG[..]).unwrap();
+        socket.start_close(None);
+        assert!(matches!(socket.flush().await, Err(Error::CloseTimeout)));
+    });
+}
+
+#[test]
+fn a_blocked_sender_learns_how_the_connection_ended() {
+    // H2. The peer never reads, so only the receiver can notice the end.
+    enum How {
+        PeerClose,
+        Violation,
+        Eof,
+        Idle,
+        Drop,
+    }
+    for lease in [false, true] {
+        for end in [
+            How::PeerClose,
+            How::Violation,
+            How::Eof,
+            How::Idle,
+            How::Drop,
+        ] {
+            let config = Config {
+                idle_timeout: matches!(end, How::Idle).then_some(SHORT),
+                ..quiet()
+            };
+            let (mut peer, (mut rx, mut tx)) = divided(SMALL, config);
+            run(async {
+                let send = async {
+                    if lease {
+                        // The receiver takes the writer first.
+                        tx.queue(&BIG[..]).unwrap();
+                        sleep(Duration::from_millis(5)).await;
+                        tx.flush().await
+                    } else {
+                        tx.send(&BIG[..]).await
+                    }
+                };
+                let receive = async {
+                    let stop = async {
+                        sleep(Duration::from_millis(10)).await;
+                        match end {
+                            How::PeerClose => feed(&mut peer, CLOSE).await,
+                            How::Violation => feed(&mut peer, b"\xff").await,
+                            How::Eof => peer.writer.finish(),
+                            How::Idle | How::Drop => {}
+                        }
+                    };
+                    if matches!(end, How::Drop) {
+                        assert!(timeout(SHORT, rx.recv()).await.is_err());
+                    } else {
+                        let _ = join(rx.recv(), stop).await;
+                    }
+                    drop(rx);
+                };
+                let (sent, ()) = join(send, receive).await;
+                let ended = matches!(sent, Err(Error::Closed | Error::CloseTimeout));
+                assert!(ended, "{sent:?}");
+            });
+        }
+    }
+}
+
+#[test]
+fn constant_output_neither_hides_nor_starves_input() {
+    // L1. Input arrived in time, but the limit passed before the receive.
+    for idle in [Some(Duration::from_millis(2)), None] {
+        let config = Config {
+            idle_timeout: idle,
+            ..quiet()
+        };
+        let (mut peer, (mut rx, mut tx)) = divided(WIDE, config);
+        let mut drain = std::mem::replace(&mut peer.reader, pipe(WIDE).0.split().0);
+        run(async {
+            feed(&mut peer, TEXT).await;
+            sleep(Duration::from_millis(5)).await;
+            let sent = Cell::new(0);
+            let busy = async {
+                loop {
+                    if idle.is_some() {
+                        // Leave the frames to the receiver.
+                        tx.queue(&[0; 10][..]).unwrap();
+                        ritsu::coop::yield_now().await;
+                        continue;
+                    }
+                    for _ in 0..100 {
+                        tx.queue(&[0; 10][..]).unwrap();
+                        tx.flush().await.unwrap();
+                        sent.set(sent.get() + 1);
+                    }
+                    ritsu::coop::yield_now().await;
+                }
+            };
+            let discard = async {
+                let mut buffer = [0; 4096];
+                loop {
+                    drain.read(&mut buffer).await.unwrap();
+                }
+            };
+            let receive = async { assert!(is_text(rx.recv().await.unwrap())) };
+            race(race(busy, discard), receive).await;
+            assert!(sent.get() < 1_000, "input waited for {} sends", sent.get());
+        });
+    }
+}
+
+#[test]
+fn a_late_close_still_reads_and_writes_once() {
+    // L2. The application was busy for longer than the close timeout.
+    for split in [false, true] {
+        for reply in [false, true] {
+            let config = Config {
+                close_timeout: Duration::from_millis(5),
+                ..quiet()
+            };
+            let (mut peer, mut socket) = server(WIDE, config);
+            run(async {
+                feed(&mut peer, TEXT).await;
+                if reply {
+                    feed(&mut peer, CLOSE).await;
+                }
+                socket.start_close(None);
+                sleep(Duration::from_millis(15)).await;
+                let (first, last) = if split {
+                    let (mut rx, _tx) = socket.into_split(End::split);
+                    (rx.recv().await, rx.recv().await)
+                } else {
+                    (socket.recv().await, socket.recv().await)
+                };
+                assert!(is_text(first.unwrap()));
+                if reply {
+                    assert_eq!(last.unwrap(), None);
+                } else {
+                    assert!(matches!(last, Err(Error::CloseTimeout)));
+                }
+                let mut bytes = [0; 2];
+                Transfer::new(&mut bytes[..])
+                    .read_exact(&mut peer)
+                    .await
+                    .unwrap();
+                assert_eq!(&bytes, b"\x88\x00");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_delivered_message_is_not_reported_as_failed() {
+    // L3. A caller that sees an error here would send a duplicate.
+    let (mut peer, (mut rx, mut tx)) = divided(WIDE, quiet());
+    run(async {
+        feed(&mut peer, CLOSE).await;
+        tx.queue("once").unwrap();
+        assert_eq!(rx.recv().await.unwrap(), None);
+        tx.flush().await.unwrap();
+        tx.close(None).await.unwrap();
+        assert!(matches!(tx.send("more").await, Err(Error::Closed)));
+        let mut decoder = Decoder::new(Role::Client, Limits::default());
+        let mut bytes = [0; 64];
+        let count = peer.read(&mut bytes).await.unwrap();
+        let (_, event) = decoder.decode(&mut bytes[..count]).unwrap();
+        assert_eq!(event, Some(Event::Message(Message::Text("once".into()))));
+    });
+    // An undelivered one is.
+    let (peer, (mut rx, mut tx)) = divided(SMALL, quiet());
+    run(async {
+        tx.queue(&BIG[..]).unwrap();
+        let End { reader, writer } = peer;
+        drop(writer);
+        assert!(matches!(rx.recv().await, Err(Error::Eof)));
+        assert!(matches!(tx.flush().await, Err(Error::Closed)));
+        drop(reader);
+    });
+}
+
+#[test]
+fn admission_counts_the_chunk_that_the_receiver_writes() {
+    // L4. Two messages of 94 encoded bytes pass a mark of 100, not three.
+    let config = Config {
+        write_buffer: 100,
+        ..quiet()
+    };
+    let shape = Shape {
+        capacity: 1,
+        ..SMALL
+    };
+    let (_peer, (mut rx, mut tx)) = divided(shape, config);
+    run(async {
+        let fill = async {
+            while timeout(Duration::from_millis(5), tx.ready()).await.is_ok() {
+                tx.queue(&[0; 92][..]).unwrap();
+                // Let the receiver take the frames.
+                sleep(Duration::from_millis(2)).await;
+            }
+        };
+        race(fill, async {
+            rx.recv().await.unwrap();
+        })
+        .await;
+        assert_eq!(tx.accepted(), 2);
+    });
+}
+
+#[test]
+fn unusable_configurations_are_refused() {
+    // L6. A zero interval would send pings without a pause.
+    let base = Config::default;
+    let zero = Some(Duration::ZERO);
+    for (config, field) in [
+        (
+            Config {
+                ping_interval: zero,
+                ..base()
+            },
+            "ping_interval",
+        ),
+        (
+            Config {
+                idle_timeout: zero,
+                ..base()
+            },
+            "idle_timeout",
+        ),
+        (
+            Config {
+                read_buffer: 0,
+                ..base()
+            },
+            "read_buffer",
+        ),
+        (
+            Config {
+                write_buffer: 0,
+                ..base()
+            },
+            "write_buffer",
+        ),
+    ] {
+        let result = WebSocket::new(pipe(WIDE).0, Role::Server, config, vec![]);
+        assert!(matches!(result, Err(Error::Config(name)) if name == field));
+    }
+}
+
+#[test]
+fn a_blocked_reply_does_not_delay_input() {
+    // The peer takes nothing, and sends only after each message was received.
+    let (mut peer, mut socket) = server(SMALL, quiet());
+    run(async {
+        socket.queue(&BIG[..]).unwrap();
+        for _ in 0..100 {
+            let (received, ()) = join(socket.recv(), feed(&mut peer, TEXT)).await;
+            assert!(is_text(received.unwrap()));
+        }
+    });
+}

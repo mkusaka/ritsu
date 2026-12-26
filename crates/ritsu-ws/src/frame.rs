@@ -64,7 +64,7 @@ impl Opcode {
 pub struct Limits {
     /// The largest payload of one data frame. 16 MiB by default.
     pub max_frame: usize,
-    /// The largest payload of one message, over all fragments. 64 MiB by default.
+    /// The largest payload of one message, over all fragments. 16 MiB by default.
     pub max_message: usize,
 }
 
@@ -72,7 +72,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_frame: 16 << 20,
-            max_message: 64 << 20,
+            max_message: 16 << 20,
         }
     }
 }

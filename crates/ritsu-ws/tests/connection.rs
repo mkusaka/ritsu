@@ -17,8 +17,8 @@ const LONG: Duration = Duration::from_secs(50);
 fn sockets(shape: Shape, config: &Config) -> (WebSocket<End>, WebSocket<End>) {
     let (a, b) = pipe(shape);
     (
-        WebSocket::new(a, Role::Client, config.clone(), vec![]),
-        WebSocket::new(b, Role::Server, config.clone(), vec![]),
+        WebSocket::new(a, Role::Client, config.clone(), vec![]).unwrap(),
+        WebSocket::new(b, Role::Server, config.clone(), vec![]).unwrap(),
     )
 }
 
@@ -78,7 +78,7 @@ fn raw_peer(shape: Shape, config: &Config) -> (Peer<End>, WebSocket<End>) {
     let (a, b) = pipe(shape);
     (
         Peer::new(a, Role::Client),
-        WebSocket::new(b, Role::Server, config.clone(), vec![]),
+        WebSocket::new(b, Role::Server, config.clone(), vec![]).unwrap(),
     )
 }
 
@@ -426,6 +426,114 @@ fn blocked_output_does_not_stop_input() {
     });
 }
 
+const NARROW: Shape = Shape {
+    capacity: 64,
+    step: 64,
+    stutter: false,
+};
+
+#[test]
+fn undivided_peers_can_send_large_messages_at_the_same_time() {
+    let big = |byte| Message::Binary(vec![byte; 200_000]);
+    for polls in [usize::MAX, 2] {
+        let (mut client, mut server) = sockets(NARROW, &Config::default());
+        run(async {
+            client.queue(&big(1)).unwrap();
+            server.queue(&big(2)).unwrap();
+            let first = async {
+                dropping!(polls, client.flush()).unwrap();
+                assert!(client.recv().await.unwrap() == Some(big(2)));
+            };
+            let second = async {
+                dropping!(polls, server.flush()).unwrap();
+                // Stored messages survive a division.
+                let (mut rx, tx) = server.into_split(End::split);
+                assert!(rx.recv().await.unwrap() == Some(big(1)));
+                (rx, tx)
+            };
+            join(first, second).await;
+        });
+    }
+}
+
+#[test]
+fn a_blocked_send_stores_a_bounded_number_of_messages() {
+    let config = Config {
+        read_ahead: 1_000,
+        send_timeout: Some(Duration::from_millis(200)),
+        ..Default::default()
+    };
+    let (peer, mut server) = raw_peer(NARROW, &config);
+    let End {
+        reader: _reader,
+        mut writer,
+    } = peer.stream;
+    let mut encoder = peer.encoder;
+    let written = std::cell::Cell::new(0);
+    run(async {
+        let flood = async {
+            for index in 0..100_u8 {
+                let mut frame = Vec::new();
+                encoder
+                    .encode(true, Opcode::Binary, &[index; 94], Some([0; 4]), &mut frame)
+                    .unwrap();
+                Transfer::new(&frame[..])
+                    .write_all(&mut writer)
+                    .await
+                    .unwrap();
+                written.set(index + 1);
+            }
+        };
+        let serve = async {
+            // Nobody reads this, so the limit is certain to be reached.
+            let sent = server.send(&[0; 1_000][..]).await;
+            assert!(matches!(sent, Err(Error::SendTimeout)));
+            // At most 1000 / 94 messages are stored, and one is under way.
+            assert!((1..=12).contains(&written.get()), "{}", written.get());
+            for index in 0..100 {
+                let expected = Message::Binary(vec![index; 94]);
+                assert_eq!(server.recv().await.unwrap(), Some(expected));
+            }
+        };
+        join(flood, serve).await;
+    });
+}
+
+#[test]
+fn a_blocked_send_defers_the_end_of_input() {
+    // A close, a violation and EOF, each after a message.
+    let endings: [&[u8]; 3] = [b"\x88\x80\0\0\0\0", b"\xff", b""];
+    for (index, ending) in endings.into_iter().enumerate() {
+        let config = Config {
+            send_timeout: Some(Duration::from_millis(100)),
+            ..Default::default()
+        };
+        let (a, b) = pipe(NARROW);
+        let mut server = WebSocket::new(b, Role::Server, config, vec![]).unwrap();
+        let End {
+            reader: _reader,
+            mut writer,
+        } = a;
+        run(async {
+            let input = [&b"\x81\x81\0\0\0\0m"[..], ending].concat();
+            Transfer::new(&input[..])
+                .write_all(&mut writer)
+                .await
+                .unwrap();
+            drop(writer);
+            let sent = server.send(&[0; 1_000][..]).await;
+            assert!(matches!(sent, Err(Error::SendTimeout)));
+            assert_eq!(server.recv().await.unwrap(), Some(text("m")));
+            let last = server.recv().await;
+            match index {
+                0 => assert_eq!(last.unwrap(), None),
+                1 => assert!(matches!(last, Err(Error::Protocol(_)))),
+                _ => assert!(matches!(last, Err(Error::Eof))),
+            }
+        });
+    }
+}
+
 #[test]
 fn admission_is_bounded_while_the_peer_does_not_read() {
     let shape = Shape {
@@ -573,8 +681,10 @@ fn close_is_bounded_and_eof_is_not_a_close() {
             .await
             .is_none());
         peer.send(Opcode::Close, b"").await;
-        assert!(matches!(server.recv().await, Err(Error::CloseTimeout)));
-        assert_eq!(server.recv().await.unwrap(), None);
+        // The outcome stays the same.
+        for _ in 0..2 {
+            assert!(matches!(server.recv().await, Err(Error::CloseTimeout)));
+        }
     });
     // EOF between and inside messages.
     for prefix in [&b""[..], b"\x81", b"\x01\x81\0\0\0\0a"] {

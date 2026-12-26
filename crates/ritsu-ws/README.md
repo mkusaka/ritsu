@@ -53,11 +53,17 @@ After an HTTP server has done the upgrade, use `WebSocket::new` with the stream
 and the bytes it read beyond the request head.
 
 **Progress.** Pings are answered, close frames returned and keepalive pings sent
-only while a receive is pending. `send` waits for the peer to read. To send and
+only while a receive is pending. `send` waits for the peer to read. While it is
+blocked, it stores received messages for the next `recv`, up to `read_ahead` plus
+one message. So two peers may each send one large message at the same time. If
+both keep sending without ever calling `recv`, they block each other. To send and
 receive at the same time, divide the connection with
 `socket.into_split(|stream| ...)`, where the closure returns a reader and a
-writer. TLS streams cannot be divided. For them `recv` alternates between
-blocked output and input, so it never waits for the peer to read.
+writer.
+
+TLS streams cannot be divided, and their reads wait for unsent output. Over TLS,
+large messages in both directions at the same time can block each other. Set
+`send_timeout`, or let one side send at a time.
 
 **Cancellation.** Dropping `recv`, `send`, `flush` or `close` at any await point
 loses, repeats and tears no frame. A dropped `send` has accepted its message
@@ -65,16 +71,23 @@ either as a whole or not at all. `accepted` tells which. `ready`, `queue` and
 `flush` are the same steps with an explicit point of acceptance. The stream must
 guarantee that a dropped pending read or write had no effect. Ritsu's sockets do.
 
-**Bounds.** `Config` limits received frames and messages, unsent output and the
-time of the closing handshake. At most 16 replies to pings
-are stored. Newer ones replace the oldest. The
-opening handshake may take 10 seconds. `send_timeout` is off by default. It fails
-a send when the peer takes no byte for that long, however slow it is otherwise.
+**Bounds.** `Config` limits received frames and messages, 16 MiB each by
+default, and unsent output. At most 16 replies to pings are stored. Newer ones
+replace the oldest.
+
+| Time limit | Default | Applies to |
+| --- | --- | --- |
+| `handshake_timeout` | 10 s | The whole opening handshake |
+| `send_timeout` | 60 s | Output of which the peer takes no byte. Slow progress is fine |
+| `idle_timeout` | 60 s | Silence of the peer. A ping goes out every 20 s |
+| `close_timeout` | 5 s | The closing handshake, including blocked output |
+| `server_close_timeout` | 1 s | A client that waits for the server to close the stream |
+
+The end of the connection for any reason also ends a blocked `Sender`. An error
+of `flush` means that a queued message was not handed over completely.
 
 **Closing.** `close` sends a status, discards remaining messages and waits for
-the peer. `recv` returns `None` once both sides have closed. A client then
-waits up to `server_close_timeout`, 1 second by default, for the server to close
-the stream. A stream that ends
+the peer. `recv` returns `None` once both sides have closed. A stream that ends
 earlier is reported as `Error::Eof`, since data may be missing.
 
 ## Examples

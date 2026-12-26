@@ -8,6 +8,8 @@ use std::{fmt, io};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// This field of [`Config`](crate::Config) has an unusable value.
+    Config(&'static str),
     /// The stream failed.
     Io(io::Error),
     /// The peer violated the protocol or a limit. It was told so with a close
@@ -37,6 +39,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Config(field) => return write!(f, "invalid WebSocket {field}"),
             Self::Io(_) => "WebSocket stream failed",
             Self::Protocol(_) => "peer violated the WebSocket protocol",
             Self::Eof => "stream ended without a close frame",
