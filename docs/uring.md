@@ -100,7 +100,7 @@ race winner for each attempted cancellation.
 The data SQ push in owner.rs publishes one initialized Vec range per
 file operation. No SQPOLL, linked operations, multishot or skipped completions
 are enabled. The thread retains each descriptor and allocation in ManuallyDrop
-until a matching final CQE or an acknowledged recovery drain. It reuses indices only after draining the batch.
+until a matching final CQE or an acknowledged recovery drain. Indices are reused only after batch drain. The low byte addresses the slot. The upper 56 bits identify the batch, with the last epoch reserved. On exhaustion the driver closes without entering another SQE.
 An interrupted enter keeps the outstanding set. Ordinary shutdown still
 drains accepted work. One slow operation can delay the next batch.
 
@@ -127,7 +127,7 @@ all pushes preceding the first enter and no previous batch outstanding.
    drains visible CQEs, then may push one pointer-free NOP marked
    IOSQE_IO_DRAIN **only if the entire data batch was consumed and the
    SQ is empty**. It never submits a marker behind queued writes. The
-   marker token is u64::MAX, outside the normal range of 0 to 255.
+   marker token is u64::MAX, outside the accepted generation range.
    A successful marker CQE proves previous operations finished even if
    the application missed an individual CQE. Release their allocations
    without inferring byte counts or retrying any operation. The result
@@ -143,7 +143,7 @@ all pushes preceding the first enter and no previous batch outstanding.
 The [Verus client](../crates/ritsu/proofs/uring.rs) covers token matching,
 a frozen prefix, rejection of premature withdrawal and a late take after
 observer loss. A finite history client checks arbitrary tokens and failed
-drain results. Four mutations target token identity, prefix ownership,
+drain results. Five mutations target token identity, prefix ownership,
 submission behind a queued tail and accepting a failed marker.
 Loom exercises real gate transitions with loss and cancellation. Miri
 exercises reordered synthetic completions, permit return and late reclaim.

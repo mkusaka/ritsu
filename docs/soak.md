@@ -116,3 +116,8 @@ The pooled workload uses eight preallocated buffers and checks zeroing
 before each reuse. Every round must return all eight permits before the
 next group starts. Native loss tests run before and after endurance in
 separate processes. Earlier vector-based runs remain separate baselines.
+
+Set `RITSU_ATOMIC_STEALING=1` instead of `RITSU_TICKET_STEALING` to
+use inline tasks with atomic admission and stealing. The two flags are
+mutually exclusive. The strict suite runs an additional 30-second native
+pass in this mode. The historical two-hour job still selects ticket workers.

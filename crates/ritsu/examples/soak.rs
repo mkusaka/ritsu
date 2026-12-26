@@ -170,11 +170,21 @@ fn main() -> io::Result<()> {
     };
     let driver = Driver::new(policy, WIDTH)?;
     let pool = ritsu::io::BufferPool::new(WIDTH, SIZE)?;
-    let rt = if std::env::var_os("RITSU_TICKET_STEALING").is_some() {
+    let atomic = std::env::var_os("RITSU_ATOMIC_STEALING").is_some();
+    let ticket = std::env::var_os("RITSU_TICKET_STEALING").is_some();
+    if atomic && ticket {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let rt = if atomic || ticket {
         #[cfg(target_has_atomic = "64")]
         {
-            println!("scheduler=ticket-stealing");
-            Runtime::with_ticket_stealing(4, WIDTH)?
+            if atomic {
+                println!("scheduler=atomic-stealing");
+                Runtime::with_atomic_stealing(4, WIDTH)?
+            } else {
+                println!("scheduler=ticket-stealing");
+                Runtime::with_ticket_stealing(4, WIDTH)?
+            }
         }
         #[cfg(not(target_has_atomic = "64"))]
         return Err(io::ErrorKind::Unsupported.into());

@@ -538,3 +538,18 @@ checks cover its arithmetic. Stable and Ohm each passed 19 timer, I/O
 and descriptor tests. The first [native comparison](files.md) measured
 20.53 microseconds at p50 for a cached page, versus 20.59 for Ritsu's
 blocking path. Queue depth one did not demonstrate a speedup.
+
+## 2026-12-27 — Failure isolation, leases and cancellation
+
+[CI at b5cecb92](https://github.com/mkusaka/ritsu/actions/runs/51968905919)
+passed all eight suites including the bounded one-slot channel probe and
+the iRC11 stolen lease control. The next changes add reset events, a
+single-allocation cancellation source with [embedded listeners](cancellation.md),
+and split SC queue transitions with linear rights across suspended steps.
+The atomic invariant still requires a caller to supply the open resources.
+
+Each ring now consumes a distinct generation for each batch. Stale tokens
+cannot retire a newer owner at the same index. Nineteen Verus obligations,
+five mutants, nine Loom and six synthetic Miri cases passed locally.
+A separate atomic-stealing soak started with the local blocking backend.
+The strict Linux suite also exercises atomic admission with native files.

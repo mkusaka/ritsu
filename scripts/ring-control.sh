@@ -34,3 +34,11 @@ for mutant in tail failed; do
     fi
     echo "Rejected drain control $mutant"
 done
+sed 's/Some(epoch \* 256 + index as u64)/Some(index as u64)/' crates/ritsu/src/ring_steps.rs >"$tmp/src/ring_steps.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/uring.rs" >"$tmp/log" 2>&1 ||
+   ! grep -q 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'fn data_tag' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo "Rejected stale completion aliasing across generations"

@@ -189,7 +189,7 @@ verus! {
 // Kernel assumption: an acknowledged IO_DRAIN orders the consumed prefix.
 fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
                     events:Vec<(u64,i32)>) -> (out:Option<T>)
-    requires id < n <= 256,
+    requires id < u64::MAX, id % 256 < n <= 256,
     ensures
         out.is_some() ==> out == Some(v),
         out.is_some() ==> exists|j:int| 0 <= j < events@.len() &&
@@ -202,7 +202,7 @@ fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
     let mut i = 0usize;
     while i < events.len()
         invariant
-            slot == Some(v), i <= events@.len(), id < n <= 256,
+            slot == Some(v), i <= events@.len(), id < u64::MAX, id % 256 < n <= 256,
             armed ==> pending == 0 && submitted,
         decreases events.len() - i,
     {
@@ -223,5 +223,43 @@ fn drain_history<T>(v:T, n:usize, pending:usize, id:u64, submitted:bool,
         i += 1;
     }
     None
+}
+}
+
+macro_rules! generation {
+    (fn data_tag($e:ident:u64,$i:ident:usize)->Option<u64> $tag:block
+     fn data_index($t:ident:u64)->usize $index:block) => {
+        verus! {
+            fn data_tag($e:u64,$i:usize)->(out:Option<u64>)
+                ensures out.is_some() <==> $e < u64::MAX / 256 && $i < 256,
+                    out.is_some() ==> out.unwrap() == $e * 256 + $i && out.unwrap() < u64::MAX,
+            $tag
+            fn data_index($t:u64)->(out:usize)
+                ensures out == $t % 256, out<256,
+            $index
+        }
+    }
+}
+generation_steps!(generation);
+
+verus! {
+fn stale_completion<T>(owner:T,earlier:u64,current:u64,i:usize,j:usize)
+    ->(out:Option<T>)
+    requires earlier < current, current < u64::MAX / 256, i<256, j<256,
+    ensures out == Some(owner),
+{
+    let stale=data_tag(earlier,i).unwrap();
+    let live=data_tag(current,j).unwrap();
+    assert(stale < live);
+    assert(live % 256 == j) by(nonlinear_arith)
+        requires live == current * 256 + j, j < 256;
+    let slot=data_index(live);
+    assert(slot==j);
+    let mut data=Some(owner);
+    let old=claim_completion(&mut data,live,stale);
+    assert(old.is_none());
+    let marker=claim_completion(&mut data,live,u64::MAX);
+    assert(marker.is_none());
+    claim_completion(&mut data,live,live)
 }
 }

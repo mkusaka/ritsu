@@ -165,3 +165,21 @@ fn reply_retirement_does_not_return_the_storage_permit() {
         });
     }
 }
+
+generation_steps!(items);
+#[test]
+fn slot_reuse_requires_the_current_generation() {
+    loom::model(|| {
+        let gate = Arc::new(Gate::new());
+        assert!(gate.start());
+        let peer = gate.clone();
+        let loss = thread::spawn(move || peer.lose());
+        let current = data_tag(2, 15).unwrap();
+        let stale = data_tag(1, 15).unwrap();
+        assert_eq!(data_index(current), data_index(stale));
+        let mut slot = Some(9);
+        assert_eq!(claim_completion(&mut slot, current, stale), None);
+        assert_ne!(gate.finish(), loss.join().unwrap());
+        assert_eq!(claim_completion(&mut slot, current, current), Some(9));
+    });
+}

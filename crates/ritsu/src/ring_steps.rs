@@ -1,4 +1,4 @@
-// A token is unique within one fully drained batch.
+// A token is unique across the lifetime of one ring.
 macro_rules! ring_steps {
     ($wrapper:ident) => {
         $wrapper! {
@@ -39,6 +39,22 @@ macro_rules! fence_steps {
             fn after_drain<T>(slot: &mut Option<T>, confirmed: bool) -> Option<T> {
                 if confirmed { slot.take() } else { None }
             }
+        }
+    };
+}
+
+// Never alias an earlier batch or the reserved IO_DRAIN user_data.
+macro_rules! generation_steps {
+    ($wrapper:ident) => {
+        $wrapper! {
+            fn data_tag(epoch:u64, index:usize) -> Option<u64> {
+                if epoch >= u64::MAX / 256 || index >= 256 {
+                    None
+                } else {
+                    Some(epoch * 256 + index as u64)
+                }
+            }
+            fn data_index(tag:u64) -> usize { (tag % 256) as usize }
         }
     };
 }

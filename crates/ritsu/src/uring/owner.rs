@@ -7,6 +7,7 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
 recovery_steps!(rust_items);
 fence_steps!(rust_items);
+generation_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
@@ -91,7 +92,7 @@ impl Flight {
 }
 fn complete(batch: &mut [Option<Flight>], token: u64, rc: i32) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
-    let id = usize::try_from(token).map_err(|_| invalid())?;
+    let id = data_index(token);
     let slot = batch.get_mut(id).ok_or_else(invalid)?;
     let expected = slot.as_ref().ok_or_else(invalid)?.token;
     let flight = claim_completion(slot, expected, token).ok_or_else(invalid)?;
@@ -301,6 +302,7 @@ pub(super) fn drive(
     capacity: usize,
 ) -> io::Result<()> {
     let mut batch = Vec::with_capacity(capacity);
+    let mut epoch = 0u64;
     while let Ok(first) = inbox.recv_blocking() {
         batch.clear();
         let mut entered = false;
@@ -309,7 +311,9 @@ pub(super) fn drive(
                 .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
                 .take(capacity)
             {
-                if let Some(flight) = request.prepare(batch.len() as u64) {
+                let tag = data_tag(epoch, batch.len())
+                    .ok_or_else(|| io::Error::other("ring token space exhausted"))?;
+                if let Some(flight) = request.prepare(tag) {
                     batch.push(Some(flight));
                 }
             }
@@ -321,6 +325,8 @@ pub(super) fn drive(
             recover(ring, batch, entered);
             return Err(err);
         }
+        // Every successful batch used an epoch below u64::MAX / 256.
+        epoch += 1;
     }
     Ok(())
 }
@@ -360,6 +366,34 @@ mod tests {
             }
         }
         assert_eq!(handle.permits.available_permits(), 2);
+    }
+
+    #[test]
+    fn stale_batch_cannot_retire_a_reused_slot() {
+        let (handle, rx) = Handle::pair(1);
+        let pool = crate::io::BufferPool::new(1, 8).unwrap();
+        let op = handle
+            .read_pooled(
+                File::open("/dev/null").unwrap(),
+                pool.try_acquire().unwrap(),
+                0,
+            )
+            .unwrap();
+        let last = u64::MAX / 256 - 1;
+        let tag = data_tag(last, 0).unwrap();
+        let mut batch = [rx.try_recv().unwrap().prepare(tag)];
+        for stale in [0, data_tag(last - 1, 0).unwrap(), u64::MAX] {
+            assert!(complete(&mut batch, stale, 8).is_err());
+            assert!(batch[0].is_some());
+            assert!(pool.try_acquire().is_none());
+        }
+        complete(&mut batch, tag, 0).unwrap();
+        let result = LocalExecutor::new().run_until(op).unwrap();
+        assert_eq!(result.result.unwrap(), 0);
+        drop(result.buffer);
+        assert_eq!(pool.available(), 1);
+        assert!(data_tag(last + 1, 0).is_none());
+        assert!(data_tag(last, 256).is_none());
     }
 
     #[test]
