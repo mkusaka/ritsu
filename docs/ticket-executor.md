@@ -199,3 +199,41 @@ samples are separate runs and exclude admission and burst drain.
 | 64 | 35.67 | 23.46 | 35.83 | 23.46 |
 | 1,024 | 267.40 | 23.36 | 262.28 | 23.58 |
 | 4,096 | 1,006.21 | 23.20 | 1,002.22 | 23.24 |
+
+### Rejected poll context caching
+
+Keep the worker registration across pending polls, but construct the
+owner's separate poll context on demand. An experiment retained the last
+context waker in the executor after a single live task returned Pending.
+The next selection removed it, reusing it only for the same slot. It
+saved about one nanosecond for repeated [singleton polling](../perf/poll-rotating-pairs.csv)
+on CPU 6 but the [ready task check](../perf/poll-cold-pairs.csv) regressed
+from 51.68 to 55.04 ns per task. The [worker benchmark](../perf/poll-cache-pairs.csv)
+also varied by reservation. The candidate was removed. A separate
+per-slot version regressed ready-task latency further.
+
+The paired CSVs compare the retained implementation (pre) with the
+experimental candidate (post). Each record is one release process
+median excluding round zero. `sparse_ticks` and `rotating_ticks` use
+eight alternating pairs. `ticket_reuse` uses sixteen. The rotating
+benchmark exercises permanently runnable widths from one to 512.
+The control lifetime proof counts the separate context reference held
+by an embedded task until poll return.
+
+### Cancellation visibility
+
+The [iRC11 abort proof](../crates/verus-memory/irc11/worker_abort.rs)
+links the actual abort store and poll check signatures and orders to
+the gate and packed FIFO histories. For one signal generation, it
+starts from a false flag, allows any finite sequence of true stores
+with timestamps newer than initialization, and follows a selected
+store through its notification. Its wake can publish the ticket or
+merge with another producer. If this wake precedes the owner swap,
+the following flag load must suppress the poll. A later wake may race
+an in-flight poll and claim a new ticket.
+
+The proof relies on Rust's unique reference check before recycling a
+signal and on the owner receiving the matching FIFO entry. It does not
+model Arc internals or OS scheduling. Loom exercises both sides of
+the swap and multiple writers. Ignoring the flag in the proof
+(`--cfg abort_ignore_control`) violates the skip postcondition.

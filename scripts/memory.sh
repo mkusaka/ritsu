@@ -73,3 +73,23 @@ if "$IRC11_VERUS" --cfg gate_relaxed_control "$model" >"$log" 2>&1 ||
     exit 1
 fi
 echo "iRC11 rejected a relaxed failed file gate CAS."
+
+model=crates/verus-memory/irc11/ticket_gate.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg ticket_relaxed_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'g[begin].end.contains(g[publisher].start)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing a merged ticket wake."
+
+model=crates/verus-memory/irc11/worker_abort.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg abort_ignore_control "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq '!allowed(value)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected ignoring a published abort."

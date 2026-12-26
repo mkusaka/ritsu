@@ -44,3 +44,11 @@ macro_rules! owner_steps {
         }
     };
 }
+
+// Wake, begin, retire. The weak-memory client imports this table.
+#[allow(unused_macros)]
+macro_rules! worker_gate_orders {
+    ($emit:ident) => {
+        $emit!(AcqRel, AcqRel, AcqRel);
+    };
+}

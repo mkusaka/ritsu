@@ -434,3 +434,22 @@ and 90.67 to 77.62 ns at 4,096. Each process discarded one warmup and
 took the median of eight rounds. The local control ranged from 24.05
 to 25.24 ns. This workload reuses a worker registration repeatedly.
 It does not measure isolated ready jobs or contention.
+
+## Weak-memory visibility of merged ticket wakes
+
+The [ticket gate client](../crates/verus-memory/irc11/ticket_gate.rs)
+imports both production ordering tables, the gate publication predicate
+and the retirement debt predicate. It connects two iRC11 modification
+orders. The FIFO carries the first notification's view through intervening
+queue updates. The gate swap observes every coalesced notification, even
+one that rewrites the same byte and appends nothing. Retirement records
+the pending byte and the sticky retired gate rejects later publications.
+
+The witness assumes successful RMW histories and a matching FIFO
+publication and removal. FIFO identity and physical slot reuse are
+checked separately in the SC worker proof. It does not model OS wakeups
+or prove that an owner returns from parking. The negative control
+`--cfg ticket_relaxed_control` weakens the owner swap and fails the
+merged visibility postcondition. The Loom check reads a relaxed marker
+before joining the competing notifier and requires a second ticket
+or visibility of its store.

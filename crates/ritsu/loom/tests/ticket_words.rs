@@ -167,3 +167,38 @@ fn embedded_registration_is_cleared_before_last_escaped_wake() {
         assert_eq!(disposed.load(Ordering::SeqCst), 1);
     });
 }
+
+#[test]
+fn coalesced_wake_releases_writes_even_without_a_second_ticket() {
+    loom::model(|| {
+        let gate = Arc::new(Gate::new());
+        let fifo = Arc::new(tickets::Word::new());
+        let marker = Arc::new(AtomicU8::new(0));
+        assert!(gate.claim());
+        fifo.try_send(5).unwrap();
+        let sender = gate.clone();
+        let target = fifo.clone();
+        let written = marker.clone();
+        let peer = thread::spawn(move || {
+            written.store(1, Ordering::Relaxed);
+            let fresh = sender.claim();
+            if fresh {
+                target.try_send(5).unwrap();
+            }
+            fresh
+        });
+        assert_eq!(fifo.try_recv(), Ok(5));
+        gate.begin();
+        // Read before join so that only the gate can acquire a merged
+        // notification. The first FIFO write preceded the peer store.
+        let seen = marker.load(Ordering::Relaxed);
+        if peer.join().unwrap() {
+            assert_eq!(fifo.try_recv(), Ok(5));
+            gate.begin();
+        } else {
+            assert_eq!(seen, 1);
+        }
+        assert_eq!(fifo.try_recv(), Err(tickets::RecvError::Empty));
+        assert!(!gate.retire());
+    });
+}

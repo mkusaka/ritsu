@@ -80,13 +80,17 @@ impl Control {
         if embedded {
             let old=header.owners.fetch_add(Tracked(&mut strong),1);
             assert(old==2);
+            // One context waker remains on the owner stack separately
+            // from the stored worker registration until the poll returns.
+            let context=header.owners.fetch_add(Tracked(&mut strong),1);
+            assert(context==3);
             let installed=arm(&mut worker,id);
             assert(installed==(true,None::<u64>));
         }
-        let base=if embedded {3usize}else{2usize};
+        let base=if embedded {4usize}else{2usize};
         let mut n=0usize;
         while n<escaped
-            invariant n<=escaped, escaped<=usize::MAX-5,2<=base<=3,
+            invariant n<=escaped, escaped<=usize::MAX-5,2<=base<=4,
                 strong.value()==base+n,header.owners.id()==strong.id(),
             decreases escaped-n,
         {
@@ -101,6 +105,10 @@ impl Control {
             assert(old>2);
         }
         let duplicate=disarm(&mut worker);
+        if embedded {
+            let context=header.owners.fetch_sub(Tracked(&mut strong),1);
+            assert(context==escaped+3);
+        }
         assert(duplicate.is_none() && strong.value()==escaped+2);
         let seen=header.owners.load(Tracked(&strong));
         let next=retained(seen).unwrap();

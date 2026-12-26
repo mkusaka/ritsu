@@ -15,6 +15,7 @@ pub use tickets::CAPACITY;
 use verus_memory::tickets::{self, SendError};
 
 include!("ticket_gate.rs");
+include!("ticket_abort.rs");
 include!("ticket_words.rs");
 include!("ticket_route.rs");
 include!("extent_steps.rs");
@@ -23,6 +24,7 @@ macro_rules! rust_items {
 }
 ticket_route!(rust_items);
 owner_steps!(rust_items);
+abort_steps!(rust_items);
 extent_steps!(rust_items);
 const _: () = assert!(CAPACITY == 7);
 
@@ -72,7 +74,7 @@ pub struct AbortHandle(Arc<Signal>);
 impl AbortHandle {
     /// Request owner-side cancellation. An in-flight poll may complete.
     pub fn abort(&self) {
-        self.0.aborted.store(true, Ordering::Release);
+        request_abort(&self.0.aborted);
         self.0.wake_by_ref();
     }
 }
@@ -343,7 +345,7 @@ impl TicketExecutor {
         };
         let job = guard.slot.job.as_mut().expect("ticket must have an owner");
         job.signal().gate.begin();
-        if !job.signal().aborted.load(Ordering::Acquire) {
+        if can_poll(&job.signal().aborted) {
             let waker = job.waker();
             if crate::coop::scoped(|| job.poll(&mut Context::from_waker(&waker))).is_pending() {
                 // The job stays in its slot until a later wake or cancellation.
