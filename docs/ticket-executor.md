@@ -418,3 +418,17 @@ disjoint global identifiers. The projection allows repeated witnesses
 and does not require foreign operations to be globally ordered.
 Loom lets a neighboring seat finish and be immediately admitted again
 while the delayed sender races that second admission on the same word.
+
+The narrower `worker_batch::drain_word` slice derives the exact
+ordered release list by decoding every winning pop between publication
+and the target receipt. The interval contains no new admissions or
+changes to live count. Every stale predecessor must be a distinct
+occupied slot in that starting snapshot with a matching available
+debt. The final free stack appends all these identifiers in FIFO order
+and then the target. Skipping any stale receipt fails
+`omit_drain_control`. Across arbitrary intervals with reuse,
+`worker_generation` proves each repeated stale byte has a strictly
+larger generation, so two committed stale receipts never have the
+same byte and generation. The runtime test exercises all six possible
+predecessors for three successive generations and checks the full
+free stack after every drain.

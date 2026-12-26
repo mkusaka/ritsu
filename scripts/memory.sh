@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_interference.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_batch.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -517,3 +517,11 @@ if "$IRC11_VERUS" --cfg drain_protected_control --verify-root --verify-function 
     exit 1
 fi
 echo 'iRC11 rejected retiring the protected ticket during foreign activity.'
+
+if "$IRC11_VERUS" --cfg omit_drain_control --verify-root --verify-function decode_move crates/verus-memory/irc11/worker_ordered.rs >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures final(foreign)@==moves(l.f,shard,l.put+1,k+1)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo 'iRC11 rejected skipping an ordered foreign drain.'

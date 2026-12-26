@@ -39,6 +39,12 @@ fn activity(cap:usize,shards:usize,target:usize,extent:&mut usize,live:&mut usiz
         cfg!(drain_protected_control) || foreign(action,target),
     ensures protected(cap,shards,target,*final(extent),*final(live),final(free)@,final(regions)@,out@),
         *old(extent)<=*final(extent),
+        match action {
+            Activity::Drain(id)=>used.contains(id) && *old(live)+old(free)@.len()+1<cap ==>
+                *final(live)==*old(live) && *final(extent)==*old(extent)
+                && final(free)@==old(free)@.push(id) && out@==used.remove(id),
+            _=>true,
+        },
 {
     let id=match action {
         Activity::Admit=>{

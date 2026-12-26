@@ -494,6 +494,54 @@ mod tests {
     }
 
     #[test]
+    fn late_tail_returns_after_six_stale_predecessors_in_each_generation() {
+        use std::{future::poll_fn, task::Poll};
+
+        let mut owner = TicketExecutor::new();
+        let mut previous = Vec::<AbortHandle>::new();
+        for _ in 0..3 {
+            let order: Vec<_> = owner.free.iter().rev().copied().collect();
+            let mut current = Vec::new();
+            for _ in 1..CAPACITY {
+                current.push(
+                    owner
+                        .try_spawn(poll_fn(|cx| {
+                            cx.waker().wake_by_ref();
+                            Poll::Ready(())
+                        }))
+                        .ok()
+                        .unwrap(),
+                );
+            }
+            let claim = Rc::new(Cell::new(None::<AbortHandle>));
+            let route = claim.clone();
+            let last = owner
+                .try_spawn(async move {
+                    assert!(route.take().unwrap().0.gate.claim());
+                })
+                .ok()
+                .unwrap();
+            claim.set(Some(last.clone()));
+            for _ in 0..CAPACITY {
+                assert!(owner.try_tick());
+            }
+            assert_eq!(owner.live, 0);
+            assert!(owner.free.is_empty());
+            last.0.publish_claim();
+            current.push(last);
+            for n in 1..=CAPACITY {
+                for old in &previous {
+                    old.abort();
+                }
+                assert!(owner.try_tick());
+                assert_eq!(owner.free, order[..n]);
+            }
+            assert!(!owner.try_tick());
+            previous = current;
+        }
+    }
+
+    #[test]
     fn only_public_install_exports_an_abort_handle() {
         let mut executor = TicketExecutor::with_capacity(1);
         let id = 0;
