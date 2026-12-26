@@ -2103,3 +2103,35 @@ finish after another detached callback without changing the latest
 registration. Forgetting to retire the acknowledgement failed the
 temporal finish relation. Registration order is ghost state, with no
 counter or allocation in the implementation.
+
+### One-shot endpoint and callback ownership
+
+[The session invariant](../crates/verus-async/temporal/oneshot_session.rs)
+combines the publication log in verus-memory with the registration
+handshake. It checks the production slot bodies on arbitrary payloads
+and observers. A pending poll retains its endpoint right. A terminal
+poll, a drop and a send each spend the corresponding right. Publication
+can detach a separate observer right that survives receiver retirement.
+After both endpoints and that right retire, every commit has exactly
+one take or discard and neither runtime field holds a resource.
+Removing receiver retirement from cancellation failed the invariant.
+
+Callback failure consumes the right without proving a notification.
+The liveness argument still requires service of outstanding wakes.
+The mapping of the Rust endpoint Options to ghost rights, locking,
+Arc lifetime and external callback execution remain trusted.
+
+The reentrant delivery proof and public API test replace a registration,
+publish or abandon, then synchronously poll or drop the receiver inside
+the callback. The callback may return or panic after receiver retirement.
+All eight cases preserve payload ownership and retire the last observer.
+The runtime test also checks reference counts under strict-provenance Miri.
+
+The one-shot temporal client projects each operation to its observable
+unlock or callback completion. After resolution, fair callback completion
+and fair receiver service lead to either complete retirement or a failed
+wake with a live receiver. A receiver may also retire before the callback
+returns. In that case terminal cleanup still waits for the callback.
+An extra assumption that a failed wake receives independent polling or
+cancellation suffices to prove retirement after resolution
+under these service assumptions.

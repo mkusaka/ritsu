@@ -189,6 +189,7 @@ macro_rules! checked_once {
 }
 oneshot_steps!(checked_once);
 include!("../temporal/poll_failure.rs");
+include!("../temporal/oneshot_session.rs");
 
 verus! {
 // One lock interval implements two abstract cuts. Its intermediate
@@ -225,6 +226,7 @@ fn check<T,W>(slot:&mut Slot<T>,waiting:&mut Option<W>,wake:W,Ghost(s):Ghost<Han
     ensures taken(*old(slot),*final(slot),out.0),
         (out.0==Err::<T,_>(TryTakeError::Empty))==!s.resolved,
         out.1==*old(waiting),out.2==if s.resolved {Some(wake)} else {None},
+        *final(waiting)==if s.resolved {None} else {Some(wake)},
         ({
             let mid=Handshake{phase:Phase::Checking,registered:true,notified:false,..s};
             let t=Handshake{phase:if s.resolved {Phase::Done} else {Phase::Waiting},

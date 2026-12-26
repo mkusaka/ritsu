@@ -74,6 +74,27 @@ if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-modul
 fi
 echo 'Rejected a completed observer with a live acknowledgement.'
 
+# Check the actual cancellation and callback completion cuts. A failed
+# callback cannot establish readiness without independent recovery.
+sed '/temporal\/oneshot_session.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    "$registration" >"$tmp/temporal/registration.rs"
+session_control() {
+    local function_name=$1 change=$2 expected=$3
+    sed "$change" "$root/temporal/oneshot_session.rs" >"$tmp/temporal/oneshot_session.rs"
+    if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module publication \
+        --verify-function "*$function_name*" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected a broken one-shot $function_name transition."
+}
+session_control cancel 's/rx.agree(self.ends.borrow());self.ends.borrow_mut().delete_points_to(rx);/rx.agree(self.ends.borrow());/' \
+    'ensures final(self).inv()'
+session_control interpretation 's/else if self.failed@ {Cut::Suppressed}/else if self.failed@ {Cut::Ready}/' \
+    'self.cut()==Cut::Ready ==>'
+
 "$verus" crates/ritsu/proofs/visits.rs
 mkdir -p "$tmp/visits/proofs/shared" "$tmp/visits/proofs/support" "$tmp/visits/src/primitives"
 cp crates/ritsu/proofs/visits.rs "$tmp/visits/proofs/"

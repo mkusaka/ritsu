@@ -814,3 +814,66 @@ fn ordinary_and_unwinding_atomic_waker_retirement_have_distinct_panic_behavior()
         assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn oneshot_callback_can_finish_the_receiver_before_returning_or_panicking() {
+    use ritsu::oneshot::{self, Closed, Receiver};
+    use std::sync::Mutex;
+
+    type Completion = Poll<Result<Arc<()>, Closed>>;
+    struct Reenter {
+        receiver: Mutex<Option<Receiver<Arc<()>>>>,
+        result: Mutex<Option<Completion>>,
+        cancel: bool,
+        fail: bool,
+    }
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            let mut receiver = self.receiver.lock().unwrap().take().unwrap();
+            if !self.cancel {
+                *self.result.lock().unwrap() = Some(once(Pin::new(&mut receiver)));
+            }
+            drop(receiver);
+            if self.fail {
+                panic!("callback failed after receiver retirement");
+            }
+        }
+    }
+
+    for cancel in [false, true] {
+        for fail in [false, true] {
+            for publish in [false, true] {
+                let (sender, mut rx) = oneshot::channel();
+                let callback = Arc::new(Reenter {
+                    receiver: Mutex::new(None),
+                    result: Mutex::new(None),
+                    cancel,
+                    fail,
+                });
+                assert!(once(Pin::new(&mut rx)).is_pending());
+                let wake = Waker::from(callback.clone());
+                let mut cx = Context::from_waker(&wake);
+                assert!(Pin::new(&mut rx).poll(&mut cx).is_pending());
+                drop(wake);
+                *callback.receiver.lock().unwrap() = Some(rx);
+                let value = Arc::new(());
+                if publish {
+                    sender.send(value.clone()).unwrap();
+                } else {
+                    drop(sender);
+                }
+                assert!(callback.receiver.lock().unwrap().is_none());
+                let result = callback.result.lock().unwrap().take();
+                match (cancel, publish, result) {
+                    (true, _, None) | (false, false, Some(Poll::Ready(Err(Closed)))) => {}
+                    (false, true, Some(Poll::Ready(Ok(received)))) => {
+                        assert!(Arc::ptr_eq(&received, &value));
+                    }
+                    _ => panic!("wrong receiver retirement"),
+                }
+                assert_eq!(Arc::strong_count(&value), 1);
+                assert_eq!(Arc::strong_count(&callback), 1);
+            }
+        }
+    }
+}
