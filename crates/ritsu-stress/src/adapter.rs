@@ -4,27 +4,57 @@
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::oneshot;
 use ritsu::runtime::{ExperimentalBackend as Backend, RemoteTask, SpawnErrorKind, Spawner};
-use ritsu::Runtime;
+use ritsu::{io::IoDriver, LocalExecutor, Runtime};
 use std::{future::Future, io};
 
 /// A constructor of [`Runtime`] with a name for reports.
 pub type Constructor = (&'static str, fn(usize, usize) -> io::Result<Runtime>);
 
-fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
+/// The driver for every runtime and local executor of the suites. Set
+/// RITSU_STRESS_IO to "worker" to let them wait for their own sockets.
+fn driver() -> IoDriver {
+    match std::env::var("RITSU_STRESS_IO").as_deref() {
+        Err(_) | Ok("thread") => IoDriver::ReactorThread,
+        Ok("worker") => IoDriver::Worker,
+        Ok(other) => panic!("RITSU_STRESS_IO={other} is not valid"),
+    }
+}
+
+/// A [`LocalExecutor`] with the selected driver.
+pub fn local_executor() -> LocalExecutor {
+    let executor = LocalExecutor::with_io_driver(driver());
+    assert_eq!(executor.polls_io(), driver() == IoDriver::Worker);
+    executor
+}
+
+fn mutex(workers: usize, capacity: usize, stealing: bool) -> io::Result<Runtime> {
     Runtime::builder()
+        .workers(workers)
+        .capacity(capacity)
+        .work_stealing(stealing)
+        .io_driver(driver())
+        .build()
+}
+
+fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
+    let runtime = Runtime::builder()
         .workers(workers)
         .capacity(capacity)
         .work_stealing(true)
         .experimental_backend(backend)
         .max_embedded_size(limit)
-        .build()
+        .io_driver(driver())
+        .build()?;
+    let polling = driver() == IoDriver::Worker;
+    assert_eq!(runtime.polling_workers() == workers, polling);
+    Ok(runtime)
 }
 
 /// Every worker backend. The embedded one appears with a limit that embeds
 /// nothing, some and all of the tasks in these suites.
 pub const CONSTRUCTORS: &[Constructor] = &[
-    ("new", Runtime::new),
-    ("work_stealing", Runtime::with_work_stealing),
+    ("new", |w, c| mutex(w, c, false)),
+    ("work_stealing", |w, c| mutex(w, c, true)),
     ("ticket", |w, c| start(w, c, Backend::Ticket, 0)),
     ("inline", |w, c| start(w, c, Backend::Inline, 0)),
     ("atomic", |w, c| start(w, c, Backend::Atomic, 0)),

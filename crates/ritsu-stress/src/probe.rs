@@ -1,6 +1,7 @@
 //! Poll futures by hand with wakers that record what happened to them.
 
-use ritsu::{coop::checkpoint, LocalExecutor};
+use crate::adapter::local_executor;
+use ritsu::coop::checkpoint;
 use std::{
     future::{poll_fn, Future},
     pin::{pin, Pin},
@@ -72,7 +73,7 @@ impl<'a, T> Probe<'a, T> {
     /// operation may then wake itself and return pending without progress.
     pub fn poll_starved(&mut self, fresh: bool) -> Poll<T> {
         let mut result = Poll::Pending;
-        LocalExecutor::new().run_until(poll_fn(|cx| {
+        local_executor().run_until(poll_fn(|cx| {
             let mut spent = false;
             for _ in 0..10_000 {
                 spent = pin!(checkpoint()).poll(cx).is_pending();

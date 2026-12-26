@@ -20,6 +20,7 @@ the seed and a command that replays it.
 | `RITSU_STRESS_REPEAT` | How often to run that case | 1 |
 | `RITSU_STRESS_STEPS` | Steps of a model case, to replay a shortened one | set by the test |
 | `RITSU_STRESS_HANG_SECS` | Time limit of one case. A hang ends the process with an error | 120 |
+| `RITSU_STRESS_IO` | `worker` lets every runtime and local executor wait for its own sockets, see [driver](../../docs/driver.md) | thread |
 | `RITSU_STRESS_SHOW_INJECTED` | Also print the panics that tests cause on purpose | |
 
 ```sh

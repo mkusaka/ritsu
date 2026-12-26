@@ -1,0 +1,316 @@
+//! Parking in a readiness queue. The token and the watchdog handshake are the
+//! production code. The kernel queue and the moves of a socket are modeled.
+#![forbid(unsafe_code)]
+use loom::{
+    sync::{
+        atomic::{self, AtomicBool, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+};
+#[path = "../../src/io/parker.rs"]
+#[allow(dead_code)]
+mod parker;
+use parker::{Rest, Token};
+
+/// Events stay queued until one waiter takes them, as in epoll and kqueue.
+#[derive(Default)]
+struct Kernel {
+    pending: Mutex<Pending>,
+    changed: Condvar,
+}
+#[derive(Default, Clone, Copy)]
+struct Pending {
+    interrupt: bool,
+    socket: bool,
+}
+impl Kernel {
+    fn interrupt(&self) {
+        self.pending.lock().unwrap().interrupt = true;
+        self.changed.notify_all();
+    }
+    fn arrive(&self) {
+        self.pending.lock().unwrap().socket = true;
+        self.changed.notify_all();
+    }
+    fn poll(&self) -> Pending {
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+    fn wait(&self) -> Pending {
+        let mut pending = self.pending.lock().unwrap();
+        while !pending.interrupt && !pending.socket {
+            pending = self.changed.wait(pending).unwrap();
+        }
+        std::mem::take(&mut *pending)
+    }
+}
+
+/// Three threads need a bound. Two run without one.
+fn bounded(test: impl Fn() + Send + Sync + 'static) {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(3);
+    model.check(test);
+}
+
+struct Owner {
+    token: Token,
+    kernel: Kernel,
+    // A task published by a waker, and one made ready by a socket event.
+    // Relaxed, so that only the token can make them visible.
+    published: [AtomicBool; 2],
+    delivered: AtomicBool,
+}
+impl Owner {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            token: Token::new(),
+            kernel: Kernel::default(),
+            published: [AtomicBool::new(false), AtomicBool::new(false)],
+            delivered: AtomicBool::new(false),
+        })
+    }
+    fn wake(&self, id: usize) {
+        self.published[id].store(true, Ordering::Relaxed);
+        self.unpark();
+    }
+    fn unpark(&self) {
+        if self.token.notify() {
+            self.kernel.interrupt();
+        }
+    }
+    fn deliver(&self, events: Pending) {
+        if events.socket {
+            self.delivered.store(true, Ordering::Relaxed);
+            self.unpark();
+        }
+    }
+    fn park(&self) {
+        if self.token.prepare() {
+            let events = self.kernel.wait();
+            self.token.resume();
+            self.deliver(events);
+        }
+    }
+    fn until(&self, done: impl Fn(&Self) -> bool) {
+        while !done(self) {
+            self.park();
+        }
+    }
+    fn has(&self, id: usize) -> bool {
+        self.published[id].load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn one_waker_races_with_parking() {
+    loom::model(|| {
+        let owner = Owner::new();
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        owner.until(|o| o.has(0));
+        waker.join().unwrap();
+    });
+}
+
+#[test]
+fn two_wakers_race_with_two_parks() {
+    bounded(|| {
+        let owner = Owner::new();
+        let wakers: Vec<_> = (0..2)
+            .map(|id| {
+                let owner = owner.clone();
+                thread::spawn(move || owner.wake(id))
+            })
+            .collect();
+        owner.until(|o| o.has(0));
+        owner.until(|o| o.has(1));
+        for waker in wakers {
+            waker.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_waker_and_an_event_race_with_parking() {
+    bounded(|| {
+        let owner = Owner::new();
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        let socket = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.kernel.arrive())
+        };
+        owner.until(|o| o.has(0) && o.delivered.load(Ordering::Relaxed));
+        waker.join().unwrap();
+        socket.join().unwrap();
+    });
+}
+
+// The reactor thread decided to relieve the owner just before it parked. It
+// can take a socket event and the interrupt of a waker.
+#[test]
+fn relief_races_with_parking_and_a_waker() {
+    bounded(|| {
+        let owner = Owner::new();
+        owner.kernel.arrive();
+        let relief = {
+            let owner = owner.clone();
+            thread::spawn(move || {
+                let events = owner.kernel.poll();
+                owner.deliver(events);
+                if events.interrupt {
+                    owner.kernel.interrupt();
+                }
+            })
+        };
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        owner.until(|o| o.has(0));
+        owner.until(|o| o.delivered.load(Ordering::Relaxed));
+        relief.join().unwrap();
+        waker.join().unwrap();
+    });
+}
+
+// The owner wakes up and stays in one task. The watchdog must not rest.
+#[test]
+fn an_owner_leaving_park_ends_the_rest() {
+    loom::model(|| {
+        let token = Arc::new(Token::new());
+        let rest = Arc::new(Rest::new());
+        let watchdog = Arc::new(Kernel::default());
+        assert!(token.prepare());
+        let owner = {
+            let (token, rest, watchdog) = (token.clone(), rest.clone(), watchdog.clone());
+            thread::spawn(move || {
+                token.resume();
+                if rest.disturb() {
+                    watchdog.interrupt();
+                }
+            })
+        };
+        // Two rests, because an early interrupt can end the first one.
+        while rest.begin(|| token.parked()) {
+            watchdog.wait();
+            rest.end();
+        }
+        assert!(!token.parked());
+        owner.join().unwrap();
+    });
+}
+
+// Where the descriptor is registered. THREAD is always served, OWNER only
+// while attended. An event for an unattended queue reaches nobody.
+const HERE: usize = 0;
+const OWNER: usize = 1;
+const THREAD: usize = 2;
+struct Socket {
+    place: AtomicUsize,
+    data: AtomicBool,
+    attended: AtomicBool,
+    // Registrations, and whether the queue still holds an event.
+    queues: Mutex<[Option<bool>; 3]>,
+    // A subscription and its notification.
+    waiter: Mutex<(bool, bool)>,
+    notified: Condvar,
+}
+impl Socket {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            place: AtomicUsize::new(HERE),
+            data: AtomicBool::new(false),
+            attended: AtomicBool::new(true),
+            queues: Mutex::new([Some(false), None, None]),
+            waiter: Mutex::new((false, false)),
+            notified: Condvar::new(),
+        })
+    }
+    fn notify(&self) {
+        let mut waiter = self.waiter.lock().unwrap();
+        if waiter.0 {
+            waiter.1 = true;
+            self.notified.notify_all();
+        }
+    }
+    /// Adding reports readiness that already exists.
+    fn insert(&self, queue: usize) {
+        let mut queues = self.queues.lock().unwrap();
+        queues[queue] = Some(self.data.load(Ordering::SeqCst));
+    }
+    fn remove(&self, queue: usize) {
+        self.queues.lock().unwrap()[queue] = None;
+    }
+    fn arrive(&self) {
+        let mut queues = self.queues.lock().unwrap();
+        self.data.store(true, Ordering::SeqCst);
+        for queue in queues.iter_mut().flatten() {
+            *queue = true;
+        }
+        drop(queues);
+        self.serve(HERE);
+        self.serve(THREAD);
+    }
+    /// Take an event as the thread that polls this queue.
+    fn serve(&self, queue: usize) {
+        let taken = {
+            let mut queues = self.queues.lock().unwrap();
+            queues[queue].as_mut().is_some_and(std::mem::take)
+        };
+        if taken {
+            self.notify();
+        }
+    }
+    fn relocate(&self, to: usize) {
+        self.insert(to);
+        let from = self.place.swap(to, Ordering::SeqCst);
+        self.remove(from);
+    }
+}
+
+// The owner moves the socket to itself and stops at once, while another
+// thread subscribes and data arrives.
+#[test]
+fn a_waiter_survives_a_move_to_an_owner_that_leaves() {
+    bounded(|| {
+        let socket = Socket::new();
+        let owner = {
+            let socket = socket.clone();
+            thread::spawn(move || {
+                socket.relocate(OWNER);
+                socket.attended.store(false, Ordering::SeqCst);
+                socket.notify();
+            })
+        };
+        let peer = {
+            let socket = socket.clone();
+            thread::spawn(move || socket.arrive())
+        };
+        let mut subscribed = false;
+        while !socket.data.load(Ordering::SeqCst) {
+            if !subscribed {
+                *socket.waiter.lock().unwrap() = (true, false);
+                subscribed = true;
+                // The production order: subscribe, check, try again.
+                if socket.place.load(Ordering::SeqCst) == OWNER {
+                    socket.relocate(THREAD);
+                    socket.serve(THREAD);
+                }
+                continue;
+            }
+            let mut waiter = socket.waiter.lock().unwrap();
+            while !waiter.1 {
+                waiter = socket.notified.wait(waiter).unwrap();
+            }
+            *waiter = (false, false);
+            subscribed = false;
+        }
+        owner.join().unwrap();
+        peer.join().unwrap();
+    });
+}

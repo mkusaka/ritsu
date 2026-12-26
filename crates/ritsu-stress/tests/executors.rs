@@ -1,7 +1,8 @@
 //! The single-threaded executors under random spawns, wakes, aborts and
 //! panics. A seed reproduces these cases exactly.
 
-use ritsu::{coop::yield_now, LocalExecutor, Task};
+use ritsu::{coop::yield_now, Task};
+use ritsu_stress::adapter::local_executor;
 use ritsu_stress::harness::{inject, Injected};
 use ritsu_stress::{model, note, Ledger, Rng, Token};
 use std::{
@@ -77,7 +78,7 @@ fn local_executor_model() {
     model("local_executor_model", 80, |rng, steps| {
         let ledger = Ledger::new();
         let flags = Rc::new(Flags::default());
-        let executor = Rc::new(LocalExecutor::new());
+        let executor = Rc::new(local_executor());
         let mut tasks: Vec<Entry> = Vec::new();
         for _ in 0..steps {
             let index = rng.below(tasks.len().max(1));
