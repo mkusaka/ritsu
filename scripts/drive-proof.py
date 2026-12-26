@@ -2,6 +2,7 @@
 """Read the live atomic admission branches into the worker service proof."""
 import os
 import re
+import runpy
 import subprocess
 import tempfile
 from pathlib import Path
@@ -22,6 +23,125 @@ def substitute(text, old, new):
     return new.join(split(text, old))
 
 
+def check_tickets():
+    """Fail closed when the production dispatch cuts leave the checked protocol."""
+    helpers = runpy.run_path(str(ROOT / "scripts/observer-cuts.py"))
+    exact = helpers["exact"]
+    compact = helpers["compact"]
+    source = compact((ROOT / "crates/ritsu/src/ticket_executor.rs").read_text())
+
+    def check(ticket):
+        exact(ticket, "impl Wake for Signal", """
+            fn wake(self: Arc<Self>) { self.wake_by_ref() }
+            fn wake_by_ref(self: &Arc<Self>) { self.notify(); }
+        """)
+        exact(ticket, "fn notify(", """
+            if !self.gate.claim() {
+                return;
+            }
+            self.publish_claim();
+        """)
+        exact(ticket, "fn publish_claim(", """
+            match self.block[self.offset as usize].try_send(self.slot) {
+                Ok(()) => {
+                    #[cfg(feature = "diagnostics")]
+                    crate::diagnostics::TICKET_POSTS.fetch_add(1, Ordering::Relaxed);
+                    self.owner.unpark();
+                }
+                Err(SendError::Closed(_)) => {}
+                Err(SendError::Full(_)) => unreachable!("one ticket per occupied slot"),
+            }
+        """)
+        exact(ticket, "fn abort(", """
+            request_abort(&self.0.aborted);
+            self.0.wake_by_ref();
+        """)
+        exact(ticket, "fn begin(", """
+            if let Some(signal) = selected_route(routed, embedded) {
+                signal.gate.begin();
+                return can_poll(&signal.aborted).then(|| Waker::from(signal.clone()));
+            }
+            let Self::Inline(job) = self else {
+                unreachable!("pinned job requires a route")
+            };
+            let signal = job.signal();
+            signal.gate.begin();
+            can_poll(&signal.aborted).then(|| job.waker())
+        """)
+        exact(ticket, "impl Drop for PollGuard", """
+            fn drop(&mut self) {
+                let slot = &mut self.owner.slots[self.id];
+                if let Some(job) = take_job(&mut slot.job, self.pending) {
+                    #[cfg(feature = "diagnostics")]
+                    crate::diagnostics::TICKET_RETIREMENTS.fetch_add(1, Ordering::Relaxed);
+                    slot.draining = job.signal(&slot.routed, slot.embedded).gate.retire();
+                    finish_slot(
+                        self.id,
+                        slot.draining,
+                        &mut self.owner.live,
+                        &mut self.owner.free,
+                    );
+                    if !slot.draining {
+                        release_region(self.owner.shards.occupied(self.id));
+                    }
+                    if thread::panicking() {
+                        drop(unwind_route(&mut slot.routed, slot.embedded));
+                        let _ = crate::blocking::isolated(|| drop(job));
+                    }
+                }
+            }
+        """)
+        exact(ticket, "fn try_tick(", """
+            let Some(id) = self.next_ticket() else {
+                return false;
+            };
+            let slot = &mut self.slots[id];
+            if discard_stale(id, &mut slot.draining, &mut self.free) {
+                release_region(self.shards.occupied(id));
+                return true;
+            }
+            let mut guard = PollGuard {
+                owner: self,
+                id,
+                pending: false,
+            };
+            let slot = &mut guard.owner.slots[id];
+            let job = slot.job.as_mut().expect("ticket must have an owner");
+            if let Some(waker) = job.begin(&slot.routed, slot.embedded) {
+                if crate::coop::scoped(|| job.poll(&mut Context::from_waker(&waker))).is_pending() {
+                    guard.pending = true;
+                }
+            }
+            true
+        """)
+        exact(ticket, "impl Drop for TicketExecutor", """
+            fn drop(&mut self) {
+                self.shards.close();
+                for slot in &self.slots {
+                    if let Some(job) = &slot.job {
+                        job.signal(&slot.routed, slot.embedded).gate.retire();
+                    }
+                }
+                crate::primitives::run_batch(self.slots.iter_mut().filter_map(|s| s.job.take()), drop);
+            }
+        """)
+
+    check(source)
+    for before, after in [
+        ("request_abort(&self.0.aborted);", ""),
+        ("if !self.gate.claim()", "if self.gate.claim()"),
+        ("slot.draining = job.signal(&slot.routed, slot.embedded).gate.retire()", "slot.draining = false"),
+        ("guard.pending = true;", "guard.pending = false;"),
+        ("if !slot.draining {", "if slot.draining {"),
+    ]:
+        altered = substitute(source, compact(before), compact(after))
+        try:
+            check(altered)
+        except ValueError:
+            continue
+        raise ValueError(f"ticket drift escaped detection at {before}")
+
+
 def check_visits(source):
     compact = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', source))
     for fragment in [
@@ -39,6 +159,7 @@ def check_visits(source):
 
 
 def project():
+    check_tickets()
     check_visits(SOURCE)
     body = split(SOURCE, 'while !owner.0.closed() {')[1]
     before, admission = split(body, 'if executor.available() > 0 {')

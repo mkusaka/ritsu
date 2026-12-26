@@ -398,6 +398,65 @@ mod storage {
             assert!(!active.0.retire());
         });
     }
+
+    #[test]
+    fn withdrawn_signal_can_outlive_same_byte_admission_and_route_selection() {
+        use super::receipt::{resolve_pair, withdraw_pair, Slot};
+        loom::model(|| {
+            let word = Arc::new(tickets::Word::new());
+            let mut signal = Arc::new((Gate::new(), true));
+            let mut worker = Some(Some(signal.clone()));
+            let mut slot = Slot::<u8, u8>::Waiting(Some(4));
+            let (due, parent) = withdraw_pair(&mut worker, &mut slot);
+            assert!(matches!(parent, Slot::Waiting(Some(4))));
+            let captured = due.unwrap();
+            let target = word.clone();
+            let callback = thread::spawn(move || {
+                let claimed = captured.0.claim();
+                if claimed {
+                    target.try_send(5).unwrap();
+                }
+                claimed
+            });
+
+            let (previous, rejected) = resolve_pair(&mut worker, &mut slot, 37);
+            assert!(previous.is_none());
+            assert_eq!(rejected, Err(37));
+            let mut waiting = signal.0.retire();
+            let mut free = Vec::new();
+            let mut live = 1;
+            finish_slot(5, waiting, &mut live, &mut free);
+            let pending = if waiting {
+                assert!(free.is_empty());
+                assert!(callback.join().unwrap());
+                assert_eq!(word.try_recv(), Ok(5));
+                assert!(discard_stale(5, &mut waiting, &mut free));
+                None
+            } else {
+                Some(callback)
+            };
+            assert_eq!(live, 0);
+            assert_eq!(admit(&mut free), Some(5));
+            if let Some(unique) = Arc::get_mut(&mut signal) {
+                reset_route(&mut unique.0, &mut unique.1, Gate::new());
+            } else {
+                signal = Arc::new((Gate::new(), false));
+            }
+            let mut route = None;
+            let embedded = install_route(&mut route, Some(signal));
+            let fresh = selected_route(&route, embedded).unwrap();
+            assert!(!fresh.1);
+            assert!(fresh.0.claim());
+            word.try_send(5).unwrap();
+            assert_eq!(word.try_recv(), Ok(5));
+            fresh.0.begin();
+            if let Some(late) = pending {
+                assert!(!late.join().unwrap());
+            }
+            assert!(!fresh.0.retire());
+            assert_eq!(word.try_recv(), Err(tickets::RecvError::Empty));
+        });
+    }
 }
 
 #[test]

@@ -349,3 +349,20 @@ callback cannot mint a ticket. Final disposal returns both terminal
 counter histories for the old payload without consuming the live new
 job. The caller supplies the matching retirement and the two distinct
 gate histories. The address argument requires nonzero payload storage.
+
+The existing worker drive check also compares the normalized Rust
+method bodies for signal delivery, abort, both poll-entry routes,
+ticket dispatch, guard cleanup and executor shutdown with the reviewed
+order. Five local mutations exercise those comparisons. This is a
+source drift check. It does not prove the Rust parser, unwind behavior,
+or that all executions construct the required iRC11 histories.
+
+The Loom case `withdrawn_signal_can_outlive_same_byte_admission_and_route_selection`
+in `crates/ritsu/loom/tests/ticket_words.rs` registers the old Arc
+as the worker callback. It joins withdrawal, rejected delivery, ticket
+quarantine, conditional Arc reset and publication on the same word.
+A successful old claim has to drain before reuse. Otherwise the old
+thread may finish after the replacement begins. This complements
+`delayed_result_callbacks_cannot_poll_a_reused_tail_slot` in the
+ticket executor tests, where real one-shot callbacks are forwarded
+across several generations of one slot.
