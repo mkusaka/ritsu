@@ -2,6 +2,8 @@
 
 A Rust async runtime built alongside machine-checked specifications. Experimental, unpublished, and not yet verified end to end.
 
+- [P0 acceptance ledger and trusted boundaries](docs/p0.md)
+- [Storage and reclamation](docs/storage.md), [file system](docs/fs.md) and [bounded streams](docs/buffered.md)
 - [Architecture and verification boundaries](docs/design.md)
 - [Implementation plan and parallel work packages](docs/plan.md)
 - [Engineering log and evidence](docs/progress.md)
@@ -52,3 +54,12 @@ and vector and returns a future. Cancellation is effective before dispatch.
 After dispatch the driver drains the operation even when the caller leaves.
 See the [example and limits](docs/uring.md). Run `bash scripts/check.sh uring`
 to require native I/O on a compatible host.
+
+### Additional acceptance checks
+
+On Linux, run `bash scripts/dependencies.sh` for the four Cargo graphs.
+Use `bash scripts/check.sh extended` for stable, executable proofs, Loom,
+temporal checks, controls and comparison builds. Install nightly with Miri
+before `bash scripts/check.sh miri`. A host permitting ring setup is
+required for `bash scripts/check.sh uring`. The strict job forbids fallback.
+See the ledger for the distinction between these tests and verification.

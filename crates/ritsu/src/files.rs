@@ -91,9 +91,8 @@ impl Future for Operation {
     }
 }
 
-// async-channel closes on last receiver drop, but surviving producers can
-// still keep the queue alive. Close and discard its contents while a
-// receiver exists, including on unwinding and external task cancellation.
+// Seal admission before discarding queued requests. Surviving handles
+// must observe closure even on worker unwind or cancellation.
 pub(crate) struct Inbox<T>(pub(crate) crate::channel::Receiver<T>);
 
 impl<T> std::ops::Deref for Inbox<T> {

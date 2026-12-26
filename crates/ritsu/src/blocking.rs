@@ -1,17 +1,11 @@
 //! Fixed worker count and bounded admission for blocking operations.
+use crate::channel::{bounded, Sender, TrySendError};
 use crate::oneshot::{channel, Receiver};
-use std::{
-    io,
-    sync::{
-        mpsc::{sync_channel, SyncSender, TrySendError},
-        Arc, Mutex,
-    },
-    thread,
-};
+use std::{io, thread};
 
 type Job = Box<dyn FnOnce() + Send>;
 pub struct Pool {
-    tx: Option<SyncSender<Job>>,
+    tx: Option<Sender<Job>>,
     workers: Vec<thread::JoinHandle<()>>,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -25,8 +19,7 @@ impl Pool {
         if workers == 0 || capacity == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let (tx, rx) = sync_channel::<Job>(capacity);
-        let rx = Arc::new(Mutex::new(rx));
+        let (tx, rx) = bounded::<Job>(capacity);
         let mut pool = Self {
             tx: Some(tx),
             workers: Vec::new(),
@@ -37,7 +30,7 @@ impl Pool {
                 thread::Builder::new()
                     .name(format!("ritsu-blocking-{i}"))
                     .spawn(move || loop {
-                        let next = rx.lock().unwrap().recv();
+                        let next = rx.recv_blocking();
                         let Ok(job) = next else { break };
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     })?,
@@ -59,7 +52,7 @@ impl Pool {
             }))
             .map_err(|err| match err {
                 TrySendError::Full(_) => Rejected::Full,
-                TrySendError::Disconnected(_) => Rejected::Closed,
+                TrySendError::Closed(_) => Rejected::Closed,
             })?;
         Ok(rx)
     }

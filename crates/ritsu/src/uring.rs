@@ -7,7 +7,7 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{mpsc, Arc},
+    sync::Arc,
     task::{Context, Poll},
     thread,
 };
@@ -175,18 +175,18 @@ impl Driver {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (handle, rx) = Handle::pair(capacity);
-        let (started, ready) = mpsc::sync_channel(1);
+        let (started, ready) = crate::channel::bounded(1);
         let worker = thread::Builder::new()
             .name("ritsu-uring".into())
             .spawn(move || {
                 let depth = capacity.max(8).next_power_of_two() as u32;
                 let ring = io_uring::IoUring::new(depth)?;
-                if started.send(()).is_err() {
+                if started.try_send(()).is_err() {
                     return Ok(());
                 }
                 owner::drive(ring, rx, capacity)
             })?;
-        if ready.recv().is_err() {
+        if ready.recv_blocking().is_err() {
             worker
                 .join()
                 .map_err(|_| io::Error::other("io_uring setup panicked"))??;

@@ -161,7 +161,7 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
    task, excluding executor setup and user allocations. Report exceptions
    and retained memory. Verify address stability for pinned non-Send futures,
    owner-thread destruction and last-waker release on another thread.
-3. Keep the unsafe-code ban for this iteration. A combined allocation that
+3. Keep task storage safe. Only the documented BoxQueue and Linux SQ boundaries permit unsafe code. A combined allocation that
    needs unsafe code requires a separate design decision, ownership and
    aliasing argument, Miri coverage and an explicit trusted boundary.
    Never trade a stale-waker bug or unbounded retention for the target.
@@ -216,13 +216,13 @@ after a partial side effect. Add metrics and tracing before soak tests.
 
 - Core uses standard Rust futures without a Tokio or smol runtime dependency.
   Audit normal, optional, development and benchmark graphs separately in CI,
-  including transitive dependencies. The optional Linux driver currently uses
-  tokio-uring and Tokio. Isolate that adapter before claiming independence
-  for all configurations. Preserve the strict native suite during replacement.
-- Replace event-listener, async-lock, async-channel and async-io incrementally
-  after contract, differential, cancellation and performance checks. Track
-  concurrent-queue transitively. Keep smol and Tokio as comparison engines. The [compact feature](compact.md)
-  owns its pinned storage. Keep async-task in perf only. Audit the graph before treating a reference as a production dependency.
+  including transitive dependencies. The Linux driver uses the
+  low-level io-uring crate. Preserve strict native and Miri jobs.
+- The Linux workspace has retired event-listener, async-lock, async-channel,
+  concurrent-queue, async-task, async-io, Tokio and tokio-uring. Other
+  targets retain async-io for readiness. The performance workspace keeps
+  reference engines. Audit all four graphs with scripts/dependencies.sh.
+  See the [component ledger](p0.md) for remaining trust assumptions.
 - Integrations for Hyper, rustls, futures-io, Tokio I/O traits and Tower may
   depend on core. Core cannot import integrations. Delay physical splits until
   APIs stabilize. Maintain a trusted computing base (TCB) ledger per feature,

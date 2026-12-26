@@ -29,3 +29,16 @@
   tickets to payloads. Keep synchronization and destructor assumptions visible.
 - Repeat the paced workload for hours on native Linux. Track allocator
   retention after the observed RSS increase and exercise driver loss.
+
+## Post-integration backlog
+
+- Separate compatibility aliases for old lock guards and channel errors
+  from the native API. Document cancellation when adapting third-party traits.
+- Evaluate a ready-key index for JoinSet after measuring scans with thousands
+  of dormant jobs. Compare explicit yields and automatic charging on I/O.
+- Measure timer registration churn, pool checkout and Unix tail latency
+  on isolated cores. Compare queue high-water bytes as well as throughput.
+- Expose counters for ambiguous ring loss, delayed publication, stalled
+  writers and quarantined slots. Never resubmit an ambiguous write by default.
+- Keep protocol work gated on bounded cancellation-safe stream contracts.
+  Preserve over-read bytes through parser handoff and test partial writes.

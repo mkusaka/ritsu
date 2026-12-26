@@ -325,3 +325,38 @@ if more space remains. See [contracts and three runs](primitives.md).
 Run the contended perf target, scripts/sync-control.sh and the models suite.
 The serial fill witness assumes no interference. Cancellation forwarding,
 the actual queue lock and fairness under barging need stronger refinement.
+
+## 2026-12-26 — Composition and native worker queues
+
+At 77dca017 the finite checkpoint client verified 105 items including
+imports, and the inductive queue partition verified 29 including imports.
+The former assumes repeated service of the sole outstanding turn. The
+latter assumes phase permissions and atomic cuts. See [E2E](e2e.md),
+[compact measurements](compact.md), [bounded streams](buffered.md) and
+the [remaining gates by component](p0.md).
+
+The blocking pool and setup handshake now use native bounded channels.
+The four-worker test requires concurrent receipt, a panic closing the
+affected reply and subsequent shutdown draining a final result. Each
+worker can receive without a shared outer receiver lock.
+
+Local integrated checks on Linux x86_64 with stable 1.101.0 passed.
+Use bash scripts/check.sh with extended, fast and miri separately.
+The extended suite also used the locally built iRC11 verifier through
+IRC11_VERUS. The positive publication proof passed and the relaxed
+control failed as expected. This experiment does not verify the whole
+queue. Check the separate Linux CI job for actual kernel completion.
+
+| Evidence | Result |
+| --- | --- |
+| Stable default and Ohm default | 145 tests each |
+| Stable workspace all features | 166 tests, kernel paths may return early on setup denial |
+| Verus | 30 standalone proof files, plus temporal proofs and mutation checks |
+| Loom | 18 memory and 25 runtime tests |
+| Nightly Miri | 8 memory tests and one synthetic ring owner test |
+| Format, Clippy, rustdoc with warnings denied | passed |
+| Default, all features, development and comparison graph audit | passed on Linux |
+
+Open work includes independent replication of the writer workload, verifying
+an interfering generation during slot reuse, and proving bounded release
+or recovery after fatal submission loss. No production qualification.

@@ -146,3 +146,41 @@ fn unix_stream_delivers_data_then_eof() {
         }))
         .unwrap();
 }
+
+#[test]
+fn blocking_workers_receive_independently_and_drain_after_panic() {
+    let pool = Pool::new(4, 8).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut releases = Vec::new();
+    let mut jobs = Vec::new();
+    for id in 0..4 {
+        let started = tx.clone();
+        let (release, wait) = std::sync::mpsc::channel();
+        releases.push(release);
+        jobs.push(
+            pool.submit(move || {
+                started.send(std::thread::current().id()).unwrap();
+                wait.recv().unwrap();
+                id
+            })
+            .unwrap(),
+        );
+    }
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..4 {
+        ids.insert(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+    }
+    assert_eq!(ids.len(), 4);
+    let failed = pool.submit(|| -> usize { panic!("worker panic") }).unwrap();
+    let last = pool.submit(|| 42).unwrap();
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    pool.shutdown();
+    let owner = ritsu::LocalExecutor::new();
+    for (id, job) in jobs.into_iter().enumerate() {
+        assert_eq!(owner.run_until(job).unwrap(), id);
+    }
+    assert!(owner.run_until(failed).is_err());
+    assert_eq!(owner.run_until(last).unwrap(), 42);
+}
