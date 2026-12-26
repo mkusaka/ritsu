@@ -293,10 +293,9 @@ dependencies = [
 name = "ritsu"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "async-io",
- "async-lock",
  "pin-project-lite",
+ "rustix",
  "verus-async",
  "verus-memory",
 ]
@@ -305,11 +304,16 @@ dependencies = [
 name = "ritsu-perf"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-io",
+ "async-lock",
  "async-task",
+ "concurrent-queue",
  "ritsu",
  "smol",
  "stats_alloc",
  "tokio",
+ "verus-memory",
 ]
 
 [[package]]

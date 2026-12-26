@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+verus=${VERUS:-.tools/verus-x86-linux/verus}
+mkdir -p .tools
+tmp=$(mktemp -d .tools/storage.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/bits \& !(1u8 << index)/bits/' "$tmp/src/box_steps.rs"
+sed -i 's/Some(generation + 1)/Some(generation)/' "$tmp/src/storage_steps.rs"
+for model in box_queue storage; do
+    "$verus" "crates/verus-memory/proofs/$model.rs"
+    if "$verus" "$tmp/proofs/$model.rs" >"$tmp/log" 2>&1; then
+        echo "Mutation survived: $model" >&2
+        exit 1
+    fi
+    case "$model" in
+        box_queue) expected='choose_slot(bits).1 < bits' ;;
+        storage) expected='out.unwrap() == $g + 1' ;;
+    esac
+    if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Negative control passed for $model: $expected"
+done

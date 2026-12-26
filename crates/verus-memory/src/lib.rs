@@ -2,7 +2,8 @@
 //!
 //! Verus checks the generic slot transitions in `proofs/publication.rs`.
 //! The surrounding standard synchronization and endpoint wrappers are trusted.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use std::sync;
 
@@ -21,3 +22,8 @@ pub use deque::{Ring, StealDeque};
 pub use storage::{Arena, Key};
 mod slab;
 pub use slab::{ConcurrentSlab, Lease};
+
+#[cfg(target_has_atomic = "64")]
+mod box_queue;
+#[cfg(target_has_atomic = "64")]
+pub use box_queue::BoxQueue;

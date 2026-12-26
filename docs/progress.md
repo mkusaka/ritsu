@@ -280,3 +280,11 @@ The shared budget decisions feed the E2E dispatch, abort and cleanup trace.
 The cost argument assumes eventual queue service and finite work. It
 does not guarantee progress for arbitrary user futures. The four mutation
 checks passed, as did 21 targeted runtime and cooperative tests.
+
+## 2026-12-26 — Typed lock-free handoff
+
+[BoxQueue](storage.md) transfers owned boxes through seven exclusive
+slots. One destructive pointer exchange guards the sole Box::from_raw
+site. Miri ran six cases, memory Loom ran eighteen, and the Verus client
+checked 17 items including imports. The comparison favors concurrent-queue
+under two producer/consumer pairs, so this candidate remains opt-in.
