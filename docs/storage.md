@@ -3135,3 +3135,35 @@ bits. Equal payloads force the check to distinguish allocation addresses.
 Repeated close, both thief policies, owner delivery and post-drain
 rejection are exercised together. Miri uses all-pinned, all-movable and
 alternating patterns at each length to limit interpreter cost.
+
+### B250. Moving equal-address strong handles through a recycled slot
+
+The SC queue stores generic payloads and the strong-owner proof already
+separates the address from its linear release right. Composing those
+clients needs no model of a new allocator. The combined client creates
+one allocation, retains it, then sends its two equal-address owners
+through successive publications in one physical cell. Both stale claim
+outcomes are covered. After releasing the earlier right, the successor
+must still authorize a borrow of the original payload. Only its release
+can invoke the supplied finalizer. This is a finite SC composition with
+an explicit size premise and a returning callback. It does not establish
+concurrent weak-memory pointer provenance.
+
+### B251. Native sibling release after slot reuse
+
+The production regression publishes two owners of the same allocation
+successively. A remote thread drops the first returned box only after
+the second publication. Both a thief and a pinned owner path check
+the same payload address, one remaining credit and exactly one terminal
+destructor. The test is in the native and Miri box queue suite.
+
+### B252. Rejected weak-capable owner and anchor reclamation
+
+The SC rollback proof is generic over payloads, including paired
+fractional receipts. A client can therefore give a producer its actual
+payload and anchor shares and keep a weak observer outside the queue.
+After physical rollback it must get both shares back, dispose of an
+empty queue and take the slow release path. The payload callback checks
+that the observer already sees a detached anchor. The final weak
+release consumes the anchor allocation. This models exclusive access to
+the slot using a PCell. Native mutex exclusion remains a premise.

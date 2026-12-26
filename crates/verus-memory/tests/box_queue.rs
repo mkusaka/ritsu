@@ -372,3 +372,36 @@ fn sealed_fifo_recovers_each_allocation_in_publication_order() {
         }
     }
 }
+
+#[test]
+fn recycled_cell_transfers_distinct_credits_for_one_strong_allocation() {
+    use verus_memory::Strong;
+
+    for pinned in [false, true] {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let first = Strong::new(Probe(drops.clone()));
+        let address = std::ptr::from_ref(&*first);
+        let second = first.clone();
+        let q = BoxQueue::new();
+        assert!(q.try_push(Box::new(first)).is_ok());
+        let prior = q.try_pop().unwrap();
+        assert_eq!(prior.strong_count(), 2);
+        if pinned {
+            assert!(q.try_push_local(Box::new(second)).is_ok());
+        } else {
+            assert!(q.try_push(Box::new(second)).is_ok());
+        }
+        thread::spawn(move || drop(prior)).join().unwrap();
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        let next = if pinned {
+            assert!(q.try_steal().is_none());
+            q.try_pop().unwrap()
+        } else {
+            q.try_steal().unwrap()
+        };
+        assert_eq!(next.strong_count(), 1);
+        assert_eq!(address, std::ptr::from_ref(&**next));
+        drop(next);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+}
