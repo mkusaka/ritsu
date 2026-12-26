@@ -34,6 +34,7 @@ fn offer<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
             Offer::Retained(r)=>cost(final(s))+1==cost(old(s))
                 && out.0[7]>=7 && held(&final(s).table.ledger,&r@,id,Phase::Claimed)
                 && *final(s).table.seats[id].data.value()==Some(value)
+                && final(vs)@.contains(floor(final(s),id))
                 && final(vs)@.contains(final(s).table.seats[id].view),
         },
 {

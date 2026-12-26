@@ -2194,3 +2194,22 @@ the storage. A successful run returns the same generic value, with all
 seven destructor inputs empty. Verus checks that the successful path
 pays the full recycling cost. Interrupted paths preserve the queue and
 the corresponding result, including conservative CAS failure branches.
+
+### B171. Interrupted ownership and retry
+
+[Interruption accounting](../crates/verus-memory/irc11/inline_cycle.rs)
+locates the exact input on every error path, either in a returned
+result, a private cell or a published ticket. Private results retain
+their slot leases. A [retry](../crates/verus-memory/irc11/inline_recover.rs)
+after a claim or rollback keeps the removal frontier as well as the
+tag view, so it can extract the same value and recycle the slot or
+return both views intact after another miss.
+
+### B172. Recovery of the single published value
+
+[Per-result debt](../crates/verus-memory/irc11/inline_cycle.rs) now
+counts every interrupted operation. A failed dispatch comparison leaves
+exactly three units on the published ticket. [Exclusive extraction](../crates/verus-memory/irc11/inline_reclaim.rs)
+uses that equality to rule out any hidden leases, consumes both words
+and the seven cells, and returns the original input without another CAS.
+The proof rejects dropping the total debt requirement.

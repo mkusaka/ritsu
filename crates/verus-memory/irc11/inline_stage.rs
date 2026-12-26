@@ -38,6 +38,7 @@ fn stage<T>(q:&Inline<T>,value:T,Tracked(s):Tracked<&mut State<T>>,Tracked(vs):T
                 && (out.0>=128 ==> old(s).bits>=128),
             Admission::Lost(x,actual)=>x==value && actual!=out.0 && *final(s)==*old(s),
             Admission::Retained(x,id,t)=>x==value && final(s).table.seats==old(s).table.seats
+                && cost(final(s))==cost(old(s))+4
                 && held(&final(s).table.ledger,&t@,id,Phase::Reserved)
                 && final(vs)@.contains(final(s).table.seats[id].view),
             Admission::Staged(id,t)=>staged(final(s),id,&t@,final(vs)@,value)

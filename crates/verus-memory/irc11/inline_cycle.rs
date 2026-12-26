@@ -26,15 +26,39 @@ enum Miss<T> {
     Send(u8,Offer<T>),
     Receive(Dispatch<T>),
 }
+spec fn retained<T>(s:&State<T>,k:u8,r:&Lease,v:ThreadView,value:T)->bool {
+    held(&s.table.ledger,r,k,Phase::Claimed) && v.contains(s.table.seats[k].view)
+        && v.contains(floor(s,k)) && *s.table.seats[k].data.value()==Some(value)
+}
+spec fn outstanding<T>(m:Miss<T>)->nat {
+    match m {
+        Miss::Admit(Admission::Retained(..))=>4,
+        Miss::Send(_,Offer::Retry(..)) | Miss::Receive(Dispatch::Lost(_))=>3,
+        Miss::Send(_,Offer::Retained(_)) | Miss::Receive(Dispatch::Retained(..))=>2,
+        _=>0,
+    }
+}
+spec fn accounted<T>(s:&State<T>,v:ThreadView,m:Miss<T>,value:T)->bool {
+    cost(s)==outstanding(m) && match m {
+        Miss::Admit(Admission::Unavailable(x)) | Miss::Admit(Admission::Lost(x,_))=>x==value,
+        Miss::Admit(Admission::Retained(x,k,r))=>x==value && held(&s.table.ledger,&r@,k,Phase::Reserved)
+            && v.contains(s.table.seats[k].view),
+        Miss::Send(k,Offer::Retry(_,r))=>staged(s,k,&r@,v,value),
+        Miss::Send(_,Offer::Returned(x))=>x==value,
+        Miss::Send(k,Offer::Retained(r))=>retained(s,k,&r@,v,value),
+        Miss::Receive(Dispatch::Lost(_))=>exists|k:u8|k<7 && #[trigger] s.table.ledger.auth@[k]==Phase::Published
+            && *s.table.seats[k].data.value()==Some(value),
+        Miss::Receive(Dispatch::Retained(k,r))=>retained(s,k,&r@,v,value),
+        _=>false,
+    }
+}
 fn cycle<T>(q:&Inline<T>,value:T,local:bool,Tracked(s):Tracked<&mut State<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
     ->(out:Result<T,Miss<T>>)
     requires coherent(q,old(s)),clear(old(s)),
     ensures coherent(q,final(s)),
         match out {
             Ok(x)=>x==value && cost(final(s))==0,
-            Err(Miss::Admit(a))=>!(a is Staged),
-            Err(Miss::Send(_,o))=>!(o is Posted),
-            Err(Miss::Receive(d))=>d is Retained || d is Lost,
+            Err(m)=>accounted(final(s),final(vs)@,m,value),
         },
 {
     proof {

@@ -20,6 +20,7 @@ fn dispatch<T>(q:&Inline<T>,peer:bool,oldest:bool,
             Dispatch::Idle=>packed::idle(out.0,peer) && *final(s)==*old(s),
             Dispatch::Lost(x)=>x!=spec_u64_from_le_bytes(out.0@) && *final(s)==*old(s),
             Dispatch::Retained(id,r)=>cost(final(s))+1==cost(old(s))
+                && final(vs)@.contains(floor(final(s),id))
                 && old(s).table.ledger.auth@[id]==Phase::Published
                 && held(&final(s).table.ledger,&r@,id,Phase::Claimed)
                 && final(s).table.seats==old(s).table.seats && final(s).bits==old(s).bits
@@ -48,7 +49,10 @@ fn dispatch<T>(q:&Inline<T>,peer:bool,oldest:bool,
             match result {
                 Ok(x)=>Dispatch::Taken(id,x),
                 Err(r)=>{
-                    proof {ThreadView::contains_trans(vs@,previous,s.table.seats[id].view);}
+                    proof {
+                        ThreadView::contains_trans(vs@,previous,s.table.seats[id].view);
+                        ThreadView::contains_trans(vs@,previous,floor(s,id));
+                    }
                     Dispatch::Retained(id,r)
                 },
             }

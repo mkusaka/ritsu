@@ -8,7 +8,7 @@ fn queue_roundtrip<T>(value:T,local:bool)->(out:Result<(T,Vec<Option<T>>),Pendin
     ensures match out {
         Ok((x,cells))=>x==value && cells.len()==7 &&
             forall|k:int|0<=k<7 ==> #[trigger] cells@[k].is_none(),
-        Err((q,s,_,_))=>coherent(&q,&s@),
+        Err((q,s,v,m))=>coherent(&q,&s@) && accounted(&s@,v@@,m,value),
     },
 {
     let (q,Tracked(mut s),Tracked(mut vs))=create::<T>();

@@ -13,16 +13,21 @@ fn echo<T>(q:&Inline<T>,id:u8,local:bool,Tracked(s):Tracked<&mut State<T>>,
         match out {
             Ok(Dispatch::Idle)=>false,
             Ok(Dispatch::Lost(_))=>*final(s).table.seats[id].data.value()==Some(value)
+                && cost(final(s))==cost(old(s))
                 && final(s).table.ledger.auth@[id]==Phase::Published,
             Ok(Dispatch::Retained(k,r))=>held(&final(s).table.ledger,&r@,k,Phase::Claimed)
-                && (vacant(old(s)) ==> k==id),
+                && cost(final(s))+1==cost(old(s))
+                && final(vs)@.contains(floor(final(s),k)) && final(vs)@.contains(final(s).table.seats[k].view)
+                && (vacant(old(s)) ==> k==id && *final(s).table.seats[k].data.value()==Some(value)),
             Ok(Dispatch::Taken(k,x))=>(vacant(old(s)) ==> k==id)
                 && cost(final(s))+3==cost(old(s))
                 && (k==id ==> x==value) && final(s).table.ledger.auth@[k]==Phase::Free,
             Err(Offer::Posted)=>false,
-            Err(Offer::Retry(_,r))=>staged(final(s),id,&r@,final(vs)@,value),
-            Err(Offer::Returned(x))=>x==value && final(s).table.ledger.auth@[id]==Phase::Free,
-            Err(Offer::Retained(r))=>held(&final(s).table.ledger,&r@,id,Phase::Claimed),
+            Err(Offer::Retry(_,r))=>cost(final(s))==cost(old(s)) && staged(final(s),id,&r@,final(vs)@,value),
+            Err(Offer::Returned(x))=>cost(final(s))+3==cost(old(s)) && x==value && final(s).table.ledger.auth@[id]==Phase::Free,
+            Err(Offer::Retained(r))=>cost(final(s))+1==cost(old(s)) && held(&final(s).table.ledger,&r@,id,Phase::Claimed)
+                && final(vs)@.contains(floor(final(s),id)) && final(vs)@.contains(final(s).table.seats[id].view)
+                && *final(s).table.seats[id].data.value()==Some(value),
         },
 {
     let (_,_,offer_result)=offer(q,id,local,Tracked(&mut *s),Tracked(t),Tracked(&mut *vs),Ghost(value));
