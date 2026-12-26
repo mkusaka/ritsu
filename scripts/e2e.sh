@@ -53,3 +53,13 @@ if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn finish_s
     exit 1
 fi
 echo 'Negative control passed: an outstanding ticket prevents immediate slot reuse.'
+
+# A broken quota must fail the executable step, not a parser check.
+sed 's/if remaining == 0/if remaining == 1/' crates/verus-async/src/budget.rs >"$tmp/quota.rs"
+sed 's|../src/budget.rs|quota.rs|' crates/verus-async/proofs/budget.rs >"$tmp/budget.rs"
+if "$verus" "$tmp/budget.rs" >"$tmp/log" 2>&1; then
+    echo "Exhaustion was ignored" >&2
+    exit 1
+fi
+grep -Eq 'postcondition not satisfied|underflow' "$tmp/log" || { cat "$tmp/log"; exit 1; }
+echo 'Negative control passed: exhausted budget requires another turn.'

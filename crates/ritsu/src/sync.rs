@@ -1,11 +1,14 @@
 //! Asynchronous synchronization independent of the calling executor.
-//! Locks and channels use async-lock and async-channel respectively.
-pub use async_channel::{
-    bounded, Receiver, RecvError, SendError, Sender, TryRecvError, TrySendError,
+pub use crate::channel::{
+    bounded, mpmc, mpsc, spsc, unbounded, Receiver, RecvError, SendError, Sender, TryRecvError,
+    TrySendError,
 };
-pub use async_lock::{Barrier, Mutex, RwLock, Semaphore};
+pub use crate::primitives::{AtomicWaker, Event, Notify, OwnedPermit, Semaphore, WaitQueue};
+mod locks;
+pub use locks::{
+    Barrier, BarrierWaitResult, Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
-use crate::primitives::Event;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,

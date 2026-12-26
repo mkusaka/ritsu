@@ -233,10 +233,7 @@ impl TicketExecutor {
         job.signal.gate.begin();
         if !job.signal.aborted.load(Ordering::Acquire) {
             let waker = Waker::from(job.signal.clone());
-            if job
-                .future
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
+            if crate::coop::scoped(|| job.future.as_mut().poll(&mut Context::from_waker(&waker)))
                 .is_pending()
             {
                 // The job stays in its slot until a later wake or cancellation.

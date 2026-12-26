@@ -433,3 +433,37 @@ fn admitted_delivery(id: u8, timing: Timing, cancel_first: bool) -> (out: Result
 }
 }
 fn main() {}
+
+mod quota {
+    include!("../../verus-async/proofs/budget.rs");
+}
+verus! {
+// The exhausted checkpoint wakes before returning Pending. A cancellation
+// may arrive between those actions. Otherwise service the sole queued turn.
+fn checkpoint_cleanup(cancel: bool, quota: u32)
+    requires quota > 0,
+{
+    let mut queue = VecDeque::<usize>::new();
+    let mut slot = Some(0usize);
+    let mut free = Vec::<usize>::new();
+    enqueue_task(&mut queue, 0);
+    assert(queue@ =~= seq![0usize]);
+    let (state, job) = lease(State::Queued, &mut queue, &mut slot);
+    let (_, wake) = quota::charge(0);
+    assert(wake);
+    let (notified, _, extra) = apply(state, Event::Wake);
+    assert(notified == State::Notified && !extra);
+    let before = if cancel { apply(notified, Event::Cancel).0 } else { notified };
+    let next = return_pending(before, job, &mut queue, &mut slot, &mut free);
+    if !cancel {
+        let (running, _) = lease(next, &mut queue, &mut slot);
+        let (_, defer) = quota::charge(quota);
+        assert(!defer);
+        let (done, effect, again) = apply(running, Event::Ready);
+        assert(done == State::Terminal && effect == Effect::Complete && !again);
+        release_index(&slot, &mut free, job);
+    }
+    assert(free@ =~= seq![0usize]);
+    assert(queue@.len() == 0 && slot.is_none());
+}
+}

@@ -265,3 +265,18 @@ The storage harness checks nine items including actual generation and count
 decisions. Three native cases and the Loom crate's storage cases passed.
 Underlying Arc, mutex serialization and the mapping to concurrent histories
 remain trusted. Integration and benchmark status are tracked separately.
+
+## 2026-12-26 — Integrated Linux core
+
+The runtime uses native locks, channels and waiter registrations. The file
+drivers consume native queues and permits. Linux readiness uses rustix and
+the timer service owns its clock. Non-Linux readiness still uses async-io.
+The worker inbox now consumes verus-memory's StealDeque. The submitted
+future is pinned in the job allocation and no longer needs a nested Box.
+JoinSet uses arena keys. A split abort handle is weak and allocated on
+demand. All executor families establish a 64-operation cooperative budget.
+
+The shared budget decisions feed the E2E dispatch, abort and cleanup trace.
+The cost argument assumes eventual queue service and finite work. It
+does not guarantee progress for arbitrary user futures. The four mutation
+checks passed, as did 21 targeted runtime and cooperative tests.

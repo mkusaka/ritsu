@@ -1,6 +1,11 @@
-//! OS readiness and timers backed by async-io. On Linux the reactor uses epoll.
-//! Do not wrap regular files in Async. Use the bounded blocking pool instead.
-pub use async_io::{Async, Timer};
+//! Nonblocking readiness, monotonic deadlines and owned buffers.
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(not(target_os = "linux"))]
+pub use async_io::Async;
+#[cfg(target_os = "linux")]
+pub use linux::Async;
+mod time;
 use std::{
     future::{poll_fn, Future},
     io::{self, Read, Write},
@@ -8,6 +13,7 @@ use std::{
     task::Poll,
     time::Duration,
 };
+pub use time::Timer;
 
 pub async fn sleep(duration: Duration) {
     Timer::after(duration).await;
@@ -116,5 +122,115 @@ impl UnixListener {
     }
     pub async fn accept(&self) -> io::Result<UnixStream> {
         self.0.accept().await.map(|(stream, _)| UnixStream(stream))
+    }
+}
+
+mod buffers;
+pub use buffers::{BufferPool, OwnedBuffer};
+
+/// Deadline with operation-first tie breaking.
+pub async fn deadline<F: Future>(at: std::time::Instant, future: F) -> Result<F::Output, Elapsed> {
+    let mut f = std::pin::pin!(future);
+    let mut timer = Timer::at(at);
+    poll_fn(|cx| {
+        if let Poll::Ready(v) = f.as_mut().poll(cx) {
+            return Poll::Ready(Ok(v));
+        }
+        std::pin::Pin::new(&mut timer)
+            .poll(cx)
+            .map(|_| Err(Elapsed))
+    })
+    .await
+}
+
+/// Borrowed byte streams. A successful read of zero on a nonempty buffer
+/// indicates EOF. Cancellation releases the borrow.
+pub trait AsyncRead: Send {
+    fn read<'a>(
+        &'a mut self,
+        dst: &'a mut [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    fn read_owned(
+        &mut self,
+        mut buffer: OwnedBuffer,
+    ) -> impl Future<Output = (io::Result<usize>, OwnedBuffer)> + Send + '_ {
+        async move {
+            let n = self.read(&mut buffer).await;
+            (n, buffer)
+        }
+    }
+}
+/// Write a possibly partial prefix. Retrying a cancelled write requires
+/// application-level knowledge of any side effect.
+pub trait AsyncWrite: Send {
+    fn write<'a>(
+        &'a mut self,
+        src: &'a [u8],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    fn write_owned(
+        &mut self,
+        buffer: OwnedBuffer,
+        count: usize,
+    ) -> impl Future<Output = (io::Result<usize>, OwnedBuffer)> + Send + '_ {
+        async move {
+            let result = match buffer.get(..count) {
+                Some(data) => self.write(data).await,
+                None => Err(io::ErrorKind::InvalidInput.into()),
+            };
+            (result, buffer)
+        }
+    }
+}
+
+macro_rules! byte_stream {
+    ($kind:ty) => {
+        impl AsyncRead for $kind {
+            async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+                Self::read(self, dst).await
+            }
+        }
+        impl AsyncWrite for $kind {
+            async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+                Self::write(self, src).await
+            }
+        }
+        impl $kind {
+            pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
+                self.0.get_ref().shutdown(how)
+            }
+            pub async fn write_vectored(&mut self, src: &[io::IoSlice<'_>]) -> io::Result<usize> {
+                self.0
+                    .write_with(|mut socket| socket.write_vectored(src))
+                    .await
+            }
+        }
+    };
+}
+byte_stream!(Stream);
+#[cfg(unix)]
+byte_stream!(UnixStream);
+impl Stream {
+    pub fn set_nodelay(&self, value: bool) -> io::Result<()> {
+        self.0.get_ref().set_nodelay(value)
+    }
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().local_addr()
+    }
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.0.get_ref().peer_addr()
+    }
+    pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write_with(|mut socket| socket.write(buf)).await
+    }
+}
+impl Datagram {
+    pub fn connect(&self, remote: SocketAddr) -> io::Result<()> {
+        self.0.get_ref().connect(remote)
+    }
+    pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
+        self.0.write_with(|s| s.send(data)).await
+    }
+    pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
+        self.0.read_with(|s| s.recv(data)).await
     }
 }

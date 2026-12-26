@@ -373,7 +373,7 @@ impl LocalExecutor {
         if signal.apply(Event::Begin) == Effect::Poll {
             let waker = Waker::from(signal);
             let mut cx = Context::from_waker(&waker);
-            match job.future.as_mut().poll(&mut cx) {
+            match crate::coop::scoped(|| job.future.as_mut().poll(&mut cx)) {
                 Poll::Ready(()) => {
                     job.signal.apply(Event::Ready);
                 }
@@ -409,7 +409,9 @@ impl LocalExecutor {
             match self.queue.wait() {
                 Dispatch::Task(signal) => self.dispatch(signal),
                 Dispatch::Root => {
-                    if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                    if let Poll::Ready(value) =
+                        crate::coop::scoped(|| future.as_mut().poll(&mut cx))
+                    {
                         return value;
                     }
                     // Give a runnable peer a turn even if the root woke itself.

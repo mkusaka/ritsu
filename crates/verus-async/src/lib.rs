@@ -24,3 +24,10 @@ pub mod waiter {
     include!("waiter.rs");
     waiter_transitions!(rust_items);
 }
+
+/// Cooperative work accounting. The boolean means that the caller must
+/// arrange a future poll and return Pending without starting the operation.
+pub mod budget {
+    include!("budget.rs");
+    budget_steps!(rust_items);
+}

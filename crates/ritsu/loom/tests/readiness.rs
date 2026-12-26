@@ -1,0 +1,53 @@
+//! One descriptor and edge, with no competing reader. Publication
+//! precedes notification and subscription serializes with delivery.
+#![forbid(unsafe_code)]
+use loom::{
+    sync::{Arc, Mutex},
+    thread,
+};
+include!("../../src/io/readiness_steps.rs");
+macro_rules! items { ($($i:item)*)=>{$($i)*}; }
+readiness_steps!(items);
+
+fn race(recheck: bool) {
+    loom::model(move || {
+        let token = next_token(0).unwrap();
+        let ready = Arc::new(Mutex::new(false));
+        let wait = Arc::new(Mutex::new(None));
+        let remote = ready.clone();
+        let list = wait.clone();
+        let notify = thread::spawn(move || {
+            *remote.lock().unwrap() = true;
+            if directions(true, false, false).0 {
+                let mut entry = list.lock().unwrap();
+                if *entry == Some((token, false)) {
+                    *entry = Some((token, true));
+                }
+            }
+        });
+        let first = *ready.lock().unwrap();
+        let sleeping = if first {
+            false
+        } else {
+            let mut current = None;
+            assert_eq!(wait_if_registered(&mut current), None);
+            *wait.lock().unwrap() = Some((token, false));
+            current = Some(token);
+            let second = recheck && *ready.lock().unwrap();
+            !second && wait_if_registered(&mut current).is_some()
+        };
+        notify.join().unwrap();
+        if sleeping {
+            assert_eq!(*wait.lock().unwrap(), Some((token, true)), "missed edge")
+        }
+    })
+}
+#[test]
+fn subscription_and_recheck_cannot_lose_a_persistent_edge() {
+    race(true)
+}
+#[test]
+#[should_panic(expected = "missed edge")]
+fn missing_recheck_can_strand_reader() {
+    race(false)
+}

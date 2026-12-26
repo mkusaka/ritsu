@@ -9,7 +9,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+mod registration;
 mod signals;
+pub use registration::{AtomicWaker, WaitQueue};
 pub use signals::{Notified, Notify, Parker, Unparker};
 
 include!("permit_steps.rs");
@@ -20,16 +22,16 @@ permit_steps!(rust_items);
 
 // An outstanding ticket absent from the map has already been granted.
 // Monotonic tickets avoid ABA between a grant and its eventual observation.
-type Ticket = u128;
+pub(crate) type Ticket = u128;
 
 #[derive(Default)]
-struct WaitQueue {
+pub(crate) struct Tickets {
     next: Ticket,
-    pending: BTreeMap<Ticket, Option<Waker>>,
+    pub(crate) pending: BTreeMap<Ticket, Option<Waker>>,
 }
 
-impl WaitQueue {
-    fn insert(&mut self, waker: Option<Waker>) -> Ticket {
+impl Tickets {
+    pub(crate) fn insert(&mut self, waker: Option<Waker>) -> Ticket {
         let ticket = self.next;
         self.next = ticket.checked_add(1).expect("waiter identity exhausted");
         self.pending.insert(ticket, waker);
@@ -39,7 +41,7 @@ impl WaitQueue {
 
 /// A broadcast reaches all existing listeners. It stores no credit for later listeners.
 #[derive(Clone, Default)]
-pub struct Event(Arc<Mutex<WaitQueue>>);
+pub struct Event(Arc<Mutex<Tickets>>);
 
 impl Event {
     pub fn new() -> Self {
@@ -53,6 +55,17 @@ impl Event {
             queue: self.0.clone(),
             ticket,
         }
+    }
+
+    // Shared driver threads must still visit other listeners if a callback unwinds.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn notify_guarded(&self) -> usize {
+        let batch = std::mem::take(&mut self.0.lock().unwrap().pending);
+        let count = batch.len();
+        for waker in batch.into_values().flatten() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
+        }
+        count
     }
 
     /// Mark every current listener ready and return their count.
@@ -69,7 +82,7 @@ impl Event {
 /// Dropping a pending listener unregisters it.
 #[must_use]
 pub struct Listener {
-    queue: Arc<Mutex<WaitQueue>>,
+    queue: Arc<Mutex<Tickets>>,
     ticket: Ticket,
 }
 
@@ -100,11 +113,12 @@ impl Drop for Listener {
 struct Pool {
     coalesce: bool,
     free: usize,
-    queue: WaitQueue,
+    queue: Tickets,
 }
 
 type Shared = Arc<Mutex<Pool>>;
 
+#[inline]
 fn release(pool: &Shared) {
     let mut state = pool.lock().unwrap();
     // Notify retains at most one unused signal. Semaphores never coalesce.
@@ -129,13 +143,20 @@ impl Semaphore {
         Self(Arc::new(Mutex::new(Pool {
             coalesce: false,
             free: permits,
-            queue: WaitQueue::default(),
+            queue: Tickets::default(),
         })))
     }
 
     /// Excludes grants whose recipients have yet to poll again.
     pub fn available_permits(&self) -> usize {
         self.0.lock().unwrap().free
+    }
+
+    pub fn try_acquire_arc(&self) -> Option<OwnedPermit> {
+        self.try_acquire()
+    }
+    pub fn acquire_arc(&self) -> Acquire {
+        self.acquire()
     }
 
     pub fn try_acquire(&self) -> Option<OwnedPermit> {
@@ -180,6 +201,19 @@ impl Future for Acquire {
 impl Acquire {
     fn poll_grant(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Shared> {
         let this = self.get_mut();
+        if this.ticket.is_none() {
+            let mut state = this
+                .pool
+                .as_ref()
+                .expect("completed acquisition")
+                .lock()
+                .unwrap();
+            if state.free > 0 {
+                state.free -= 1;
+                drop(state);
+                return Poll::Ready(this.pool.take().unwrap());
+            }
+        }
         let next = cx.waker().clone();
         let mut state = this
             .pool

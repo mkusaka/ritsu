@@ -1,6 +1,6 @@
 # I/O and cancellation
 
-Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. The async-io reactor drives readiness and timers on Linux and supported host platforms. Ritsu owns scheduling. The OS and async-io are outside the proof boundary. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
+Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. Other targets still use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.
 
@@ -24,13 +24,79 @@ The coordinator checks all acknowledgements, the final total and termination
 under one deadline. This is a controlled integration workload without retries,
 persistence or authentication. It makes no delivery guarantee after failures.
 
-`ritsu::sync` exposes async-channel bounded MPMC and async-lock mutex, RwLock,
-barrier and semaphore types. These dependencies are outside the proofs.
+`ritsu::sync` provides synchronization and channel types.
 `CancellationToken` is cooperative and sticky across clones. The waiter
-registers with event-listener, then checks the atomic flag again. The
+registers with the native Event, then checks the atomic flag again. The
 [registration model](../crates/ritsu/loom/tests/cancellation.rs) assumes
 serialized registration and notification. Removing the second check exposes
 a lost notification. Cancellation does not preempt blocking code.
 
 Run `cargo +stable run --release --locked -p ritsu --example counter` to
 exercise the complete loopback service locally.
+
+## Linux driver and monotonic timers
+
+The [Linux reactor](../crates/ritsu/src/io/linux.rs) registers nonblocking
+descriptors through rustix with edge-triggered read and write interests.
+Every registration has a unique token. Dropping Async deletes the token
+before removing the descriptor. Late events target the old interest object
+or miss the table, even after descriptor reuse. Error and hangup wake both
+directions. A half-close wakes readers. The queue lock is released before
+notification. Each operation spends a cooperative checkpoint, retries
+interrupted syscalls and subscribes before retrying a WouldBlock result.
+Only a second WouldBlock with a listener can suspend. Multiple readers may
+race for a byte. A wake does not reserve it.
+
+The Linux Async wrapper supports new, get_ref, read_with, write_with,
+readable and writable. It implements the operations used by Ritsu, not
+the entire async-io API. Do not use it with regular files or modify the
+shared descriptor's nonblocking flag. Stream supports TCP peer and local
+addresses, NODELAY, half-close and vectored writes. Datagram supports
+connected send and receive. Unix streams support half-close and vectored writes.
+
+The [timer worker](../crates/ritsu/src/io/time.rs) orders by absolute Instant
+and then registration number. Timer::after, at and never are one-shot.
+Dropping or resetting a timer removes its pending entry. Poll again after
+a reset. A callback already claimed can wake its previous owner. Timeout
+and deadline prefer a ready operation. Intervals are a separate policy.
+The reactor and timer thread are lazy process-wide services. Both isolate
+individual wake panics. They assume callbacks return, thread creation
+succeeds for timers and the OS wait service remains live. Explicit restart,
+fork handling and per-runtime service shutdown are open.
+
+## Shared byte interfaces and resource ownership
+
+AsyncRead and AsyncWrite accept borrowed slices or transfer an OwnedBuffer
+through read_owned and write_owned. A completed operation returns its
+result and the same allocation, including on errors. BufferPool preallocates
+a fixed number of initialized fixed-size arrays. A checkout takes one
+semaphore permit. Drop clears and returns the array before releasing the
+permit. Cancelling a readiness operation releases the buffer, because no
+syscall retains a borrow across a wait. Do not extend this rule to submitted
+kernel completions. The [file path](files.md) retains its separate owned Vec
+contract.
+
+| Evidence | Scope and gap |
+| --- | --- |
+| [Verus](../crates/ritsu/proofs/readiness.rs) | Checks production token, direction and listener decisions, free-list transfer and one round trip. Assumes serialized access, permit accounting and capacity. |
+| [Loom](../crates/ritsu/loom/tests/readiness.rs) | One persistent edge racing subscription. Removing the recheck strands the reader. The model assumes a single consumer and serialized notification. |
+| [Tests](../crates/ritsu/tests/readiness.rs) | Cancellation after permit selection, initialized allocation reuse, timer replacement, TCP shutdown, connected UDP and the subscribe gap. |
+| Refinement and liveness | No full proof of descriptor lifetime, timer delivery, syscall visibility or lock fairness. Rustix, the kernel, standard-library primitives and thread scheduling remain trusted. |
+
+## Adapter comparison
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin readiness`
+on Linux. The [raw samples](../perf/readiness.csv) use Rust 1.101.0 on shared
+x86_64 AMD EPYC 9V74. The same LocalExecutor exchanges eight-byte messages
+with a blocking Unix socket echo peer. Eight alternating-order rounds
+per adapter each discard 128 warmups and measure 4,096 round trips.
+Medians of the per-round order statistics in microseconds follow.
+
+| Adapter | p50 | p99 | p99.9 |
+| --- | ---: | ---: | ---: |
+| Native Linux | 25.46 | 62.42 | 176.53 |
+| async-io | 23.74 | 56.24 | 167.11 |
+
+The native median was 7.3% higher in this run. Shared-host variance is
+substantial. Repeat on isolated hardware before making performance claims.
+This comparison does not benchmark timers, pooled buffers or kernel completion.

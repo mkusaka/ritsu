@@ -1,5 +1,5 @@
 //! Coalescing asynchronous notifications and single-consumer thread parking.
-use super::{release, Acquire, Pool, Shared, WaitQueue};
+use super::{release, Acquire, Pool, Shared, Tickets};
 use std::{
     future::Future,
     pin::Pin,
@@ -18,7 +18,7 @@ impl Default for Notify {
         Self(Arc::new(Mutex::new(Pool {
             coalesce: true,
             free: 0,
-            queue: WaitQueue::default(),
+            queue: Tickets::default(),
         })))
     }
 }

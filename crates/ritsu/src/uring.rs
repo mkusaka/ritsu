@@ -1,7 +1,7 @@
 //! Optional Linux completion I/O for owned, positional file operations.
 //! A dedicated thread drives one ring. No caller-side Tokio runtime is needed.
 use crate::oneshot;
-use async_lock::Semaphore;
+use crate::primitives::Semaphore;
 use std::{
     fs::File,
     future::Future,
@@ -115,13 +115,13 @@ impl Request {
 /// Cloneable submission endpoint. Closing the driver invalidates all handles.
 #[derive(Clone)]
 pub struct Handle {
-    tx: async_channel::Sender<Request>,
+    tx: crate::channel::Sender<Request>,
     permits: Arc<Semaphore>,
 }
 
 impl Handle {
     fn pair(capacity: usize) -> (Self, Arc<Inbox<Request>>) {
-        let (tx, rx) = async_channel::bounded(capacity);
+        let (tx, rx) = crate::channel::bounded(capacity);
         (
             Self {
                 tx,
@@ -160,7 +160,7 @@ impl Handle {
                 buffer,
             });
         }
-        let Some(permit) = self.permits.try_acquire_arc() else {
+        let Some(permit) = self.permits.try_acquire() else {
             let reason = if self.tx.is_closed() {
                 io::ErrorKind::BrokenPipe
             } else {

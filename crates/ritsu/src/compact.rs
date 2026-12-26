@@ -365,14 +365,14 @@ impl Executor {
         };
         if let Some(signal) = &lease.signal {
             let waker = Waker::from(signal.clone());
-            lease.outcome = Some(
+            lease.outcome = Some(crate::coop::scoped(|| {
                 lease
                     .body
                     .as_mut()
                     .unwrap()
                     .as_mut()
-                    .run(&mut Context::from_waker(&waker)),
-            );
+                    .run(&mut Context::from_waker(&waker))
+            }));
         }
         true
     }
@@ -388,7 +388,7 @@ impl Executor {
         let waker = Waker::from(self.schedule.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
-        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+        if let Poll::Ready(result) = crate::coop::scoped(|| future.as_mut().poll(&mut cx)) {
             return result;
         }
         loop {
@@ -401,7 +401,7 @@ impl Executor {
             let root = std::mem::take(&mut ready.root);
             drop(ready);
             if root {
-                if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+                if let Poll::Ready(result) = crate::coop::scoped(|| future.as_mut().poll(&mut cx)) {
                     return result;
                 }
             }

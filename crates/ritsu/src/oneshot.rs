@@ -1,14 +1,14 @@
 //! Single-use asynchronous handoff between threads or local tasks.
+use crate::primitives::AtomicWaker;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
-    task::{Context, Poll, Waker},
+    sync::Arc,
+    task::{Context, Poll},
 };
-use verus_async::waiter::{claim, register};
 use verus_memory::{Publisher, TryTakeError};
 
-type Waiter = Arc<Mutex<Option<Waker>>>;
+type Waiter = Arc<AtomicWaker>;
 
 pub struct Sender<T> {
     slot: Option<Publisher<T>>,
@@ -26,7 +26,7 @@ pub struct Closed;
 
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let (tx, rx) = verus_memory::oneshot();
-    let waiter = Arc::new(Mutex::new(None));
+    let waiter = Arc::new(AtomicWaker::new());
     (
         Sender {
             slot: Some(tx),
@@ -47,10 +47,7 @@ impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         // Publish or close before taking the waiter. Wake outside the lock.
         drop(self.slot.take());
-        let waiter = claim(&mut *self.waiter.lock().unwrap());
-        if let Some(w) = waiter {
-            w.wake();
-        }
+        self.waiter.wake();
     }
 }
 
@@ -58,9 +55,7 @@ impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Register before checking so a racing send is observed or wakes us.
-        let next = cx.waker().clone();
-        let old = register(&mut *self.waiter.lock().unwrap(), next);
-        drop(old);
+        self.waiter.register(cx.waker());
         let result = match self.slot.try_take() {
             Err(TryTakeError::Empty) => return Poll::Pending,
             Err(TryTakeError::Closed) => Err(Closed),
@@ -73,8 +68,7 @@ impl<T> Future for Receiver<T> {
 
 impl<T> Receiver<T> {
     fn unregister(&self) {
-        let old = claim(&mut *self.waiter.lock().unwrap());
-        drop(old);
+        drop(self.waiter.take());
     }
 }
 

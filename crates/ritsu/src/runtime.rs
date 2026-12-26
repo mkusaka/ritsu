@@ -1,7 +1,6 @@
 //! Fixed-owner workers with bounded admission and cooperative shutdown.
 
 use crate::{oneshot, Cancelled, LocalExecutor};
-use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -10,8 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
+use verus_memory::StealDeque;
 
-trait Job: Future<Output = ()> + Send + Unpin {
+trait Job: Future<Output = ()> + Send {
     fn reservation(&mut self) -> &mut Reservation;
 }
 
@@ -22,7 +22,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Inbox {
-    queue: VecDeque<Entry>,
+    queue: StealDeque<Entry>,
     movable: usize,
     waiter: Option<Waker>,
     live: usize,
@@ -54,13 +54,16 @@ impl Drop for Reservation {
 
 // Keep this order: even when the executor shuts down before the first poll,
 // destroy the payload and release capacity before closing the result channel.
+pin_project_lite::pin_project! {
 struct Submitted<F: Future> {
-    payload: Option<Pin<Box<F>>>,
+    #[pin]
+    payload: Option<F>,
     cancel: oneshot::Receiver<()>,
     reservation: Option<Reservation>,
     result: Option<oneshot::Sender<F::Output>>,
 }
 
+}
 impl<F: Future + Send> Job for Submitted<F>
 where
     F::Output: Send,
@@ -74,16 +77,16 @@ impl<F: Future> Future for Submitted<F> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        if Pin::new(&mut this.cancel).poll(cx).is_ready() {
+        let mut this = self.project();
+        if Pin::new(this.cancel).poll(cx).is_ready() {
             return Poll::Ready(());
         }
-        let future = this.payload.as_mut().unwrap().as_mut();
+        let future = this.payload.as_mut().as_pin_mut().unwrap();
         match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
             Ok(Poll::Pending) => Poll::Pending,
             Err(_) => Poll::Ready(()),
             Ok(Poll::Ready(value)) => {
-                drop(this.payload.take());
+                this.payload.set(None);
                 drop(this.reservation.take());
                 let _ = this.result.take().unwrap().send(value);
                 Poll::Ready(())
@@ -95,14 +98,49 @@ impl<F: Future> Future for Submitted<F> {
 /// A cross-thread join handle. Dropping it requests cancellation.
 #[must_use = "keep the handle until completion or the task will be cancelled"]
 pub struct RemoteTask<T> {
-    cancel: Mutex<Option<oneshot::Sender<()>>>,
+    cancel: Mutex<Cancel>,
     result: oneshot::Receiver<T>,
 }
 
+type Signal = Mutex<Option<oneshot::Sender<()>>>;
+enum Cancel {
+    Direct(Option<oneshot::Sender<()>>),
+    Shared(Arc<Signal>),
+}
+
+/// Does not keep a task alive. The join handle still owns cancellation on drop.
+#[derive(Clone)]
+pub struct AbortHandle(Weak<Signal>);
+impl AbortHandle {
+    pub fn abort(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            let sender = shared.lock().unwrap().take();
+            drop(sender);
+        }
+    }
+}
+
 impl<T> RemoteTask<T> {
+    /// Split cancellation from observation only on demand.
+    pub fn abort_handle(&self) -> AbortHandle {
+        let mut cancel = self.cancel.lock().unwrap();
+        if let Cancel::Direct(sender) = &mut *cancel {
+            *cancel = Cancel::Shared(Arc::new(Mutex::new(sender.take())));
+        }
+        let Cancel::Shared(shared) = &*cancel else {
+            unreachable!()
+        };
+        AbortHandle(Arc::downgrade(shared))
+    }
+
     /// Request cancellation on the owner. A running poll may still complete.
     pub fn abort(&self) {
-        let sender = self.cancel.lock().unwrap().take();
+        let mut cancel = self.cancel.lock().unwrap();
+        let sender = match &mut *cancel {
+            Cancel::Direct(sender) => sender.take(),
+            Cancel::Shared(shared) => shared.lock().unwrap().take(),
+        };
+        drop(cancel);
         drop(sender);
     }
 }
@@ -266,7 +304,7 @@ impl Spawner {
             inbox.queue.push_back(Entry {
                 movable,
                 job: Box::new(Submitted {
-                    payload: Some(Box::pin(future)),
+                    payload: Some(future),
                     cancel,
                     reservation: Some(Reservation(
                         Arc::downgrade(shard),
@@ -304,7 +342,7 @@ impl Spawner {
                 }
             }
             return Ok(RemoteTask {
-                cancel: Mutex::new(Some(abort)),
+                cancel: Mutex::new(Cancel::Direct(Some(abort))),
                 result: join,
             });
         }
@@ -355,8 +393,7 @@ impl Spawner {
                 break;
             }
             if !src.closed && src.movable > 0 {
-                if let Some(index) = src.queue.iter().rposition(|entry| entry.movable) {
-                    let mut entry = src.queue.remove(index).unwrap();
+                if let Some(mut entry) = src.queue.steal_matching(|entry| entry.movable) {
                     entry.job.reservation().0 = Arc::downgrade(local);
                     src.movable -= 1;
                     if src.movable == 0 {
@@ -526,6 +563,14 @@ impl Runtime {
         self.spawner.spawn(future)
     }
 
+    pub fn join_set<T>(&self) -> JoinSet<T> {
+        JoinSet {
+            spawner: self.spawner(),
+            tasks: Default::default(),
+            order: Vec::new(),
+        }
+    }
+
     /// Create a cancellation group of owned children with a common output type.
     pub fn group<T>(&self) -> TaskGroup<T> {
         TaskGroup {
@@ -587,6 +632,54 @@ impl<T: Send + 'static> TaskGroup<T> {
     }
 }
 
+/// A cancellation-safe collection. Results are returned in observed
+/// readiness order. Simultaneously ready children have no ordering guarantee.
+pub struct JoinSet<T> {
+    spawner: Spawner,
+    tasks: verus_memory::Arena<RemoteTask<T>>,
+    order: Vec<verus_memory::Key>,
+}
+impl<T: Send + 'static> JoinSet<T> {
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+    pub fn spawn(
+        &mut self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Result<verus_memory::Key, SpawnError> {
+        let key = self.tasks.insert(self.spawner.spawn(future)?);
+        self.order.push(key);
+        Ok(key)
+    }
+    pub fn abort_handle(&self, key: verus_memory::Key) -> Option<AbortHandle> {
+        self.tasks.get(key).map(RemoteTask::abort_handle)
+    }
+    pub fn abort_all(&self) {
+        for key in &self.order {
+            self.tasks.get(*key).unwrap().abort();
+        }
+    }
+    pub async fn join_next(&mut self) -> Option<(verus_memory::Key, Result<T, Cancelled>)> {
+        if self.order.is_empty() {
+            return None;
+        }
+        crate::coop::checkpoint().await;
+        poll_fn(|cx| {
+            for (i, key) in self.order.iter().copied().enumerate() {
+                if let Poll::Ready(result) = Pin::new(self.tasks.get_mut(key).unwrap()).poll(cx) {
+                    self.order.swap_remove(i);
+                    self.tasks.remove(key);
+                    return Poll::Ready(Some((key, result)));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{Bits, WORD};

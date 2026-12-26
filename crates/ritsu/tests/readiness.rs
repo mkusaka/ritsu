@@ -1,0 +1,166 @@
+use ritsu::{
+    io::{self, BufferPool, Timer},
+    LocalExecutor,
+};
+use std::{
+    future::{pending, Future},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::{Context, Wake, Waker},
+    time::{Duration, Instant},
+};
+const LIMIT: Duration = Duration::from_secs(3);
+
+#[test]
+fn timer_reset_listener_replacement_and_elapsed_deadline() {
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let ex = LocalExecutor::new();
+    let counter = Arc::new(Count::default());
+    let first = Waker::from(counter.clone());
+    let mut timer = Timer::after(LIMIT);
+    assert!(Pin::new(&mut timer)
+        .poll(&mut Context::from_waker(&first))
+        .is_pending());
+    assert_eq!(Arc::strong_count(&counter), 3);
+    assert!(Pin::new(&mut timer)
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    assert_eq!(Arc::strong_count(&counter), 2);
+    timer.set_after(Duration::from_millis(1));
+    let fired = ex.run_until(io::timeout(LIMIT, timer)).unwrap();
+    assert!(fired <= Instant::now());
+    assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        ex.run_until(io::deadline(Instant::now(), pending::<()>())),
+        Err(io::Elapsed)
+    );
+    assert_eq!(
+        ex.run_until(io::deadline(Instant::now(), async { 7 })),
+        Ok(7)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_read_recycles_cleared_allocation_and_preserves_data() {
+    use io::{AsyncRead, AsyncWrite};
+    let ex = LocalExecutor::new();
+    let pool = BufferPool::new(1, 32).unwrap();
+    let (mut tx, mut rx) = io::UnixStream::pair().unwrap();
+    ex.run_until(io::timeout(LIMIT, async {
+        let mut b = pool.acquire().await;
+        b.fill(5);
+        let address = b.as_ptr();
+        assert!(pool.try_acquire().is_none());
+        assert!(io::timeout(Duration::from_millis(1), rx.read_owned(b))
+            .await
+            .is_err());
+        assert_eq!(pool.available(), 1);
+        let mut b = pool.acquire().await;
+        assert_eq!(b.as_ptr(), address);
+        assert_eq!(&*b, &[0; 32]);
+        b[..3].copy_from_slice(b"msg");
+        let (result, b) = tx.write_owned(b, 33).await;
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        let (result, mut b) = tx.write_owned(b, 3).await;
+        assert_eq!(result.unwrap(), 3);
+        b.fill(0);
+        let (result, b) = rx.read_owned(b).await;
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(&b[..3], b"msg");
+        assert_eq!(address, b.as_ptr());
+    }))
+    .unwrap();
+    assert_eq!(pool.available(), 1);
+}
+
+#[test]
+fn pool_cancel_after_selection_restores_capacity() {
+    let pool = BufferPool::new(1, 8).unwrap();
+    let held = pool.try_acquire().unwrap();
+    let mut pending = Box::pin(pool.acquire());
+    assert!(pending
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    drop(held);
+    assert_eq!(pool.available(), 0);
+    drop(pending);
+    assert_eq!(pool.available(), 1);
+    assert!(BufferPool::new(0, 2).is_err());
+    assert!(BufferPool::new(2, usize::MAX).is_err());
+}
+
+#[test]
+fn connected_udp_and_partial_stream_shutdown() {
+    use std::net::Shutdown;
+    let ex = LocalExecutor::new();
+    ex.run_until(io::timeout(LIMIT, async {
+        let a = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let b = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        a.connect(b.local_addr().unwrap()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        let mut bytes = [0; 4];
+        a.send(b"one").await.unwrap();
+        assert_eq!(b.recv(&mut bytes).await.unwrap(), 3);
+        let server = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut client = io::Stream::connect(addr).await.unwrap();
+        client.set_nodelay(true).unwrap();
+        let (mut peer, source) = server.accept().await.unwrap();
+        assert_eq!(client.peer_addr().unwrap(), addr);
+        assert_eq!(client.local_addr().unwrap(), source);
+        let slices = [std::io::IoSlice::new(b"te"), std::io::IoSlice::new(b"st")];
+        let n = client.write_vectored(&slices).await.unwrap();
+        client.write_all(&b"test"[n..]).await.unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut total = 0;
+        while total < bytes.len() {
+            let count = peer.read(&mut bytes[total..]).await.unwrap();
+            assert!(count > 0);
+            total += count;
+        }
+        assert_eq!(&bytes, b"test");
+        assert_eq!(peer.read(&mut bytes).await.unwrap(), 0);
+    }))
+    .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn readiness_recheck_consumes_edge_before_subscription() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let a = io::Async::new(a).unwrap();
+    let mut attempts = 0;
+    let result = LocalExecutor::new()
+        .run_until(io::timeout(
+            LIMIT,
+            a.read_with(|mut fd| {
+                attempts += 1;
+                if attempts == 1 {
+                    b.write_all(b"e")?;
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                let mut buf = [0; 1];
+                fd.read_exact(&mut buf)?;
+                Ok(buf[0])
+            }),
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, b'e');
+    assert_eq!(attempts, 2);
+}

@@ -1,7 +1,7 @@
 //! Owned positional file operations with explicit backend selection.
 //! Backend selection happens before admission. A failed write is never replayed.
 use crate::oneshot;
-use async_lock::{Semaphore, SemaphoreGuardArc};
+use crate::primitives::{OwnedPermit, Semaphore};
 use std::{
     fs::File,
     future::Future,
@@ -94,10 +94,10 @@ impl Future for Operation {
 // async-channel closes on last receiver drop, but surviving producers can
 // still keep the queue alive. Close and discard its contents while a
 // receiver exists, including on unwinding and external task cancellation.
-pub(crate) struct Inbox<T>(pub(crate) async_channel::Receiver<T>);
+pub(crate) struct Inbox<T>(pub(crate) crate::channel::Receiver<T>);
 
 impl<T> std::ops::Deref for Inbox<T> {
-    type Target = async_channel::Receiver<T>;
+    type Target = crate::channel::Receiver<T>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -125,15 +125,11 @@ impl Drop for Retirement {
 // before sender destruction wakes the observer. On success, publish last.
 pub(crate) struct Reply<T> {
     retirement: Retirement,
-    permit: SemaphoreGuardArc,
+    permit: OwnedPermit,
     response: oneshot::Sender<T>,
 }
 impl<T> Reply<T> {
-    pub(crate) fn new(
-        gate: Arc<Gate>,
-        permit: SemaphoreGuardArc,
-        response: oneshot::Sender<T>,
-    ) -> Self {
+    pub(crate) fn new(gate: Arc<Gate>, permit: OwnedPermit, response: oneshot::Sender<T>) -> Self {
         Self {
             retirement: Retirement(Some(gate)),
             permit,
@@ -210,7 +206,7 @@ fn positional(_: &File, _: &mut [u8], _: u64, _: bool) -> io::Result<usize> {
 
 #[derive(Clone)]
 enum Route {
-    Queue(async_channel::Sender<Request>, Arc<Semaphore>),
+    Queue(crate::channel::Sender<Request>, Arc<Semaphore>),
     #[cfg(all(target_os = "linux", feature = "uring"))]
     Native(crate::uring::Handle),
 }
@@ -263,7 +259,7 @@ impl Handle {
                 buffer,
             });
         }
-        let Some(permit) = permits.try_acquire_arc() else {
+        let Some(permit) = permits.try_acquire() else {
             let kind = if tx.is_closed() {
                 io::ErrorKind::BrokenPipe
             } else {
@@ -335,7 +331,7 @@ impl Driver {
                 }
             }
         }
-        let (tx, rx) = async_channel::bounded::<Request>(capacity);
+        let (tx, rx) = crate::channel::bounded::<Request>(capacity);
         let handle = Handle(Route::Queue(tx, Arc::new(Semaphore::new(capacity))));
         let rx = Arc::new(Inbox(rx));
         let owner = if policy == Policy::Manual {

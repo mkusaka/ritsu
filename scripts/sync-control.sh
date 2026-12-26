@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Reject capacity overwrite and writer entry alongside a live reader.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+verus=${VERUS:-.tools/verus-x86-linux/verus}
+mkdir -p .tools
+tmp=$(mktemp -d .tools/sync.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/src/sync" "$tmp/proofs"
+cp crates/ritsu/proofs/{channel,locks}.rs "$tmp/proofs/"
+sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
+sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
+for name in channel locks; do
+    case "$name" in
+      channel) condition='final($q)@.len() <= $n' ;;
+      locks) condition='out <==> $r == 1' ;;
+    esac
+    if "$verus" "$tmp/proofs/$name.rs" >"$tmp/log" 2>&1; then
+        echo "Mutation in $name unexpectedly verified" >&2
+        exit 1
+    fi
+    if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq "$condition" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Negative control passed for $name."
+done

@@ -1,0 +1,82 @@
+use ritsu::{
+    coop::{checkpoint, yield_now, DEFAULT_BUDGET},
+    Cancelled, LocalExecutor, Runtime,
+};
+use std::{cell::Cell, future::pending, rc::Rc};
+
+#[test]
+fn cooperative_root_allows_peer_and_restores_quota() {
+    let ex = LocalExecutor::new();
+    let flag = Rc::new(Cell::new(false));
+    let peer = flag.clone();
+    ex.spawn_local(async move {
+        peer.set(true);
+    })
+    .detach();
+    ex.run_until(async {
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        assert!(!flag.get());
+        checkpoint().await;
+        assert!(flag.get());
+    });
+}
+
+#[test]
+fn abort_after_exhaustion_returns_slot_once() {
+    let ex = LocalExecutor::new();
+    let job = ex.spawn_local(async {
+        for _ in 0..=DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        panic!("aborted task resumed");
+    });
+    assert!(ex.tick());
+    job.abort();
+    assert_eq!(ex.run_until(job), Err(Cancelled));
+    assert!(!ex.tick());
+}
+
+#[test]
+fn independent_abort_and_ready_order_survive_reuse() {
+    let rt = Runtime::new(1, 4).unwrap();
+    let mut group = rt.join_set();
+    let ex = LocalExecutor::new();
+    let a = group.spawn(pending::<usize>()).unwrap();
+    let cancel = group.abort_handle(a).unwrap();
+    let b = group
+        .spawn(async {
+            yield_now().await;
+            7
+        })
+        .unwrap();
+    assert_eq!(ex.run_until(group.join_next()), Some((b, Ok(7))));
+    assert!(group.abort_handle(b).is_none());
+    std::thread::spawn(move || cancel.abort()).join().unwrap();
+    assert_eq!(ex.run_until(group.join_next()), Some((a, Err(Cancelled))));
+    let next = group.spawn(async { 11 }).unwrap();
+    assert_ne!(next, a);
+    assert!(group.abort_handle(a).is_none());
+    assert_eq!(ex.run_until(group.join_next()), Some((next, Ok(11))));
+    assert!(ex.run_until(group.join_next()).is_none());
+}
+
+#[test]
+fn a_split_abort_handle_does_not_keep_an_abandoned_job_alive() {
+    let rt = Runtime::new(1, 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let job = rt
+        .spawn(async move {
+            let _tx = tx;
+            pending::<()>().await;
+        })
+        .unwrap();
+    let cancel = job.abort_handle();
+    drop(job);
+    assert!(matches!(
+        rx.recv_timeout(std::time::Duration::from_secs(2)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    ));
+    cancel.abort();
+}
