@@ -7,7 +7,29 @@ use std::collections::VecDeque;
 
 mod payload_transfer {
 include!("channel.rs");
+include!("../src/retire_fifo.rs");
+macro_rules! checked_close {
+    (fn close_fifo<T>($q:ident:&mut VecDeque<T>,$c:ident:&mut bool,$d:ident:bool)->(bool,Option<VecDeque<T>>) $body:block) => {
+        verus! {
+            pub fn close_fifo<T>($q:&mut VecDeque<T>,$c:&mut bool,$d:bool)->(out:(bool,Option<VecDeque<T>>))
+                ensures *final($c),out.0==!*old($c),
+                    if $d {out.1.is_some() && out.1.unwrap()@==old($q)@ && final($q)@.len()==0}
+                    else {out.1.is_none() && final($q)@==old($q)@},
+            $body
+        }
+    }
+}
+retire_fifo!(checked_close);
 verus! {
+    pub fn batch<T>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>)->(ok:bool)
+        requires old(out)@.len()==0,
+        ensures ok==(old(fifo)@.len()>0),final(out)@==old(fifo)@,final(fifo)@.len()==0,
+    {
+        let ok=detach_batch(fifo,out);
+        if !ok {assert(out@ =~= old(fifo)@);}
+        ok
+    }
+
     pub fn send<T>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,value:T)->(out:Result<(),T>)
         requires old(fifo)@.len()<=limit, closed || old(fifo)@.len()<limit,
         ensures if closed {
@@ -42,8 +64,11 @@ verus! {
 
 macro_rules! shared_retry {
     (fn retry_ready($s:ident:bool, $c:ident:bool, $n:ident:usize, $l:ident:usize)->bool $body:block
-     $transfer:item) => {
+     fn transfer_retry($r:ident:bool,$a:ident:bool)->bool $transfer:block) => {
         verus! {
+            fn transfer_retry($r:bool,$a:bool)->(out:bool)
+                ensures out==(!$r && $a),
+            $transfer
             fn retry_ready($s:bool,$c:bool,$n:usize,$l:usize)->(out:bool)
                 ensures out==($c || if $s {$n<$l} else {$n>0}),
             $body
@@ -67,6 +92,11 @@ fn send_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMap<u
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
         !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),
         out.0.is_some() ==> final(q)@==old(q)@,
+        if !queued(old(q)@,*old(ticket)) && out.0.is_none() {
+            final(q)@==old(q)@.insert(*old(next),wake) && *final(next)==*old(next)+1
+        } else {
+            final(q)@.dom()==old(q)@.dom() && *final(next)==*old(next)
+        },
         out.0.is_some()==(!queued(old(q)@,*old(ticket)) && (closed || old(fifo)@.len()<limit)),
         out.0.is_some()==final(value).is_none(),
         match out.0 {
@@ -91,6 +121,11 @@ fn receive_cut<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,q:&mut BTreeMa
         queued(old(q)@,*old(ticket)) ==> *final(ticket)==*old(ticket) && final(q)@.dom()==old(q)@.dom(),
         !queued(old(q)@,*old(ticket)) && out.0.is_none() ==> *final(ticket)==Some(*old(next)),
         out.0.is_some() ==> final(q)@==old(q)@,
+        if !queued(old(q)@,*old(ticket)) && out.0.is_none() {
+            final(q)@==old(q)@.insert(*old(next),wake) && *final(next)==*old(next)+1
+        } else {
+            final(q)@.dom()==old(q)@.dom() && *final(next)==*old(next)
+        },
         out.0.is_some()==(!queued(old(q)@,*old(ticket)) && (closed || old(fifo)@.len()>0)),
         match out.0 {
             None=>final(fifo)@==old(fifo)@ && queued(final(q)@,*final(ticket)),

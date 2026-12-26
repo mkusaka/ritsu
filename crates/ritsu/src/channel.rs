@@ -23,6 +23,8 @@ macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
 channel_steps!(rust_items);
+include!("retire_fifo.rs");
+retire_fifo!(rust_items);
 include!("writer_steps.rs");
 writer_steps!(rust_items);
 include!("retry_steps.rs");
@@ -91,9 +93,8 @@ struct Shared<T> {
 impl<T> Shared<T> {
     fn close(&self, discard: bool) -> bool {
         let mut state = self.state.lock().unwrap();
-        let changed = seal(&mut state.closed);
-        // A previously sealed channel still owns the buffered payloads.
-        let discarded = discard.then(|| std::mem::take(&mut state.queue));
+        let State { queue, closed, .. } = &mut *state;
+        let (changed, discarded) = close_fifo(queue, closed, discard);
         let readers = state.readers.batch();
         let writers = state.writers.batch();
         drop(state);

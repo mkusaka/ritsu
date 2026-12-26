@@ -246,3 +246,40 @@ fn selected_receiver_cannot_double_consume_a_stolen_payload() {
         assert!(state.0.is_empty());
     });
 }
+
+include!("../../src/retire_fifo.rs");
+retire_fifo!(run);
+
+#[test]
+fn close_and_last_receiver_drop_collect_an_accepted_payload_once() {
+    loom::model(|| {
+        let queue = Arc::new(Mutex::new((VecDeque::new(), false)));
+        let writer = queue.clone();
+        let send = thread::spawn(move || {
+            let mut state = writer.lock().unwrap();
+            let (fifo, closed) = &mut *state;
+            commit(fifo, *closed, 1, 11)
+        });
+        let peer = queue.clone();
+        let graceful = thread::spawn(move || {
+            let mut state = peer.lock().unwrap();
+            let (fifo, closed) = &mut *state;
+            close_fifo(fifo, closed, false)
+        });
+        let (sealed, retired) = {
+            let mut state = queue.lock().unwrap();
+            let (fifo, closed) = &mut *state;
+            close_fifo(fifo, closed, true)
+        };
+        let (first, empty) = graceful.join().unwrap();
+        assert_ne!(first, sealed);
+        assert!(empty.is_none());
+        let retired = retired.unwrap();
+        match send.join().unwrap() {
+            Ok(()) => assert_eq!(retired, VecDeque::from([11])),
+            Err(TrySendError::Closed(11)) => assert!(retired.is_empty()),
+            _ => unreachable!(),
+        }
+        assert!(queue.lock().unwrap().0.is_empty());
+    });
+}

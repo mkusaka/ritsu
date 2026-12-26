@@ -755,7 +755,7 @@ still take the slot before the recheck.
 
 [Verus](../crates/ritsu/proofs/composed.rs) checks the concrete map,
 payload and closure transitions and the shared conditional operation
-(44 items including imports). A mutation running the operation only on
+(47 items including imports). A mutation running the operation only on
 an ineligible poll fails. Selected retries now project directly to
 requeue or completion in the temporal theorem. The client assumes the
 channel mutex covers the transaction, dispatches the correct side and
@@ -1119,3 +1119,36 @@ and finishing a runnable check. The proof does not assume an unpark
 will happen or establish a real-time bound. The atomic cuts use SC
 permissions. The separate iRC11 lemma covers release-sequence visibility.
 The standard condvar, mutex behavior, clocks and scheduler remain trusted.
+
+## Physical retry coverage and endpoint cleanup
+
+The [delivery proof](../crates/ritsu/proofs/delivery.rs) establishes
+retry coverage from the actual FIFO length, pending maps and live future
+rights. It does not take the number of retries as input. An outstanding
+retry is a live identity absent from its side's map. Initially both sets
+are empty. Send and receive preserve coverage on both sides, including
+spurious polls, re-registration after interference and selection of the
+next writer on an eligible commit. Cancellation removes its own right
+and can transfer an eligible retry only to the oldest peer. A full
+io_uring inbox exchanged for an empty batch starts the same writer chain.
+
+The [runtime close transition](../crates/ritsu/src/retire_fifo.rs)
+distinguishes graceful sealing from final consumer drop. Both detach
+the registration maps. The first seal selects every waiter. Later
+destruction still transfers the entire undrained suffix for disposal
+outside the lock. The proof checks the exact sequence and follows a
+linear payload through graceful close, optional draining and final
+destruction. Requiring a fresh seal before disposal breaks its contract.
+[Loom](../crates/ritsu/loom/tests/retry.rs) races both closure paths with
+a sender. [Miri](../crates/ritsu/tests/native_sync.rs) checks reentry from
+destructors after only a prefix was consumed.
+
+The [temporal client](../crates/verus-async/temporal/permit.rs) now
+projects selected sends and receives, physical cancellation forwarding
+and dual-map closure directly from these cuts. The delivery and temporal
+clients verify 59 and 70 items respectively, with overlapping imports.
+The Rust wrappers must still supply accurate live identities, choose
+the correct side and serialize the operation under one mutex. Conditional
+progress assumes finite interference, eventual service while queued and
+repoll after selection. It does not cover a forgotten future or a caller
+that never yields.

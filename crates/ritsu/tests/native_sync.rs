@@ -385,3 +385,28 @@ fn selected_writer_losing_a_race_rejoins_behind_the_surviving_peer() {
     assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(rx.try_recv(), Ok(1));
 }
+
+#[test]
+fn last_consumer_discards_only_the_undrained_suffix_after_graceful_close() {
+    struct Item(channel::Sender<Item>, Arc<AtomicUsize>);
+    impl Drop for Item {
+        fn drop(&mut self) {
+            // Reentry would deadlock if retirement ran under the queue mutex.
+            assert!(self.0.is_closed());
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let count = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = channel::bounded(4);
+    let last = rx.clone();
+    for _ in 0..4 {
+        assert!(tx.try_send(Item(tx.clone(), count.clone())).is_ok());
+    }
+    assert!(tx.close());
+    drop(rx.try_recv().unwrap());
+    drop(rx);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    drop(last);
+    assert_eq!(count.load(Ordering::Relaxed), 4);
+    assert!(tx.is_empty());
+}
