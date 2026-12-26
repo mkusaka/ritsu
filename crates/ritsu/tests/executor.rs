@@ -235,3 +235,48 @@ fn cancelled_join_cannot_poison_a_later_task() {
         assert!(!ex.tick());
     }
 }
+
+#[test]
+fn abandoning_a_join_releases_the_observer_before_the_next_tick() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Observer {
+        _sender: ritsu::oneshot::Sender<()>,
+    }
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            panic!("abandoned observer was woken");
+        }
+    }
+    for detach in [true, false] {
+        let ex = LocalExecutor::new();
+        let (tx, rx) = ritsu::oneshot::channel();
+        let observer = Arc::new(Observer { _sender: tx });
+        let weak = Arc::downgrade(&observer);
+        let waker = Waker::from(observer);
+        let completed = Rc::new(Cell::new(false));
+        let flag = completed.clone();
+        let mut task = ex.spawn_local(async move {
+            assert!(rx.await.is_err());
+            flag.set(true);
+        });
+        assert!(ex.tick());
+        assert!(Pin::new(&mut task)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        if detach {
+            task.detach();
+        } else {
+            drop(task);
+        }
+        assert!(weak.upgrade().is_none());
+        assert!(ex.tick());
+        assert_eq!(completed.get(), detach);
+        assert!(!ex.tick());
+    }
+}

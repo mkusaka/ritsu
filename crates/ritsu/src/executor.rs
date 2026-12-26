@@ -205,13 +205,26 @@ impl<T> Task<T> {
 
     /// Keep the task running without observing its result.
     pub fn detach(mut self) {
-        self.parts.take();
+        self.unregister();
+    }
+
+    fn unregister(&mut self) {
+        if let Some(parts) = self.parts.take() {
+            // An observer's waker may own a resource the child needs. Release
+            // it immediately, after ending the borrow and outside all locks.
+            let waiter = match &mut *parts.join.borrow_mut() {
+                Join::Waiting(w) => w.take(),
+                _ => None,
+            };
+            drop(waiter);
+        }
     }
 }
 
 impl<T> Drop for Task<T> {
     fn drop(&mut self) {
         self.abort();
+        self.unregister();
     }
 }
 
