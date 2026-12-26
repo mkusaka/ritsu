@@ -15,6 +15,10 @@ case "${1:-all}" in
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
     ;;
+  uring)
+    cargo +stable clippy --locked -p ritsu --features uring --all-targets -- -D warnings
+    RITSU_REQUIRE_URING=1 cargo +stable nextest run --locked -p ritsu --features uring --lib --test uring
+    ;;
   models)
     bash scripts/memory.sh
     manifest=crates/ritsu/loom/Cargo.toml
@@ -44,5 +48,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [fast|stable|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh [fast|stable|uring|proofs|models|temporal|comparison|all|extended]" >&2; exit 2 ;;
 esac

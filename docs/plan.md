@@ -27,7 +27,7 @@ Only extract abstractions reused by distinct clients. Do not claim end-to-end ve
 | --- | --- | --- |
 | 1 | Local executor, joins and cross-thread tests | External futures must cooperate |
 | 2 | [Rights, transition refinement and FIFO](temporal.md), [Loom and iRC11](memory.md) | Runtime-to-trace refinement |
-| 3 | [Fixed placement and optional stealing](runtime.md), [park races](../crates/ritsu/loom/README.md) | No unsafe paths in project code. No stealing of owner-bound work |
+| 3 | [Fixed owners](runtime.md), [park races](../crates/ritsu/loom/README.md) | No unsafe paths in project code. No stealing of owner-bound work |
 | 4 | [Readiness I/O and simulator](io.md), [completion model](completion.md), owned groups | OS and actual driver behavior remain trusted |
 | 5 | [Comparison samples](performance.md), [worker stress](stress.md) | Repeat on isolated hardware |
 

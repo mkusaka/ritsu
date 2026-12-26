@@ -54,20 +54,4 @@ or fairness for a work-stealing scheduler.
 
 ## Executable transition check
 
-[The executable harness](../crates/verus-async/proofs/executable.rs) checks
-the shared bodies of the Rust const functions `step` and `apply` in Verus
-executable mode. For every state and event, `apply` preserves the modeled
-transition and requests publication exactly for an idle wake, idle cancellation
-or a pending return after notification.
-
-The rights proof checks the same decision in specification mode. In
-`apply_refines_dispatch`, each requested insertion discharges one new enqueue
-obligation and increments the modeled queue count once. Starting a poll consumes
-one claim. In `cancel_after_claim`, cancellation after a pop leaves the claim
-with the worker. A stale begin cannot start a poll and the claim can move to
-cleanup without a second insertion.
-
-This assumes equivalent macro expansions, a live queue and execution of each
-requested insertion once. The proof covers the decision and modeled accounting.
-It does not check the weak reference upgrade, mutex, physical queue mutation
-or compiled binary.
+[The executable harness](../crates/verus-async/proofs/executable.rs) matches the signature of the Rust const function. It emits both a Verus executable function and an open specification from the shared body and checks equality for every state and event. This checks the decision logic used by the scheduler. It assumes the Rust and Verus expansions agree and does not verify the caller's queue updates or the compiled binary.

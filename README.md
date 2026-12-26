@@ -5,13 +5,12 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 - [Architecture and verification boundaries](docs/design.md)
 - [Implementation plan and parallel work packages](docs/plan.md)
 - [Engineering log and evidence](docs/progress.md)
-- [Workers, work stealing and cancellation groups](docs/runtime.md)
-- [TCP, UDP, Unix IPC, synchronization and simulation](docs/io.md)
+- [Workers and cancellation groups](docs/runtime.md)
+- [TCP, deadlines, blocking operations and simulation](docs/io.md)
 - [Task rights and verus-tla](docs/temporal.md), [memory experiments](docs/memory.md) and [completion ownership](docs/completion.md)
-- [Recycler identity](docs/recycler.md) and [worker reservations](docs/stealing.md)
 - [Performance comparisons](docs/performance.md), [stress probes](docs/stress.md) and [follow-up notes](docs/follow-ups.md)
 
-Ritsu runs standard Rust futures on a local executor or a bounded worker pool. Fixed placement is the default. Opt-in stealing moves only unclaimed jobs. The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
+Ritsu runs standard Rust futures on a local executor or a bounded pool of fixed-owner workers. The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
 
 ## Try it
 
@@ -20,11 +19,10 @@ With stable Rust from rustup, run the local task and remote sender example. It p
 ```sh
 cargo +stable run --locked -p ritsu --example hello
 cargo +stable run --locked -p ritsu --example roundtrip
-cargo +stable run --locked -p ritsu --example counter
 cargo +stable bench --locked -p ritsu --bench spawn_join
 ```
 
-Use `LocalExecutor::spawn_local` for a local future, including a non-Send future. Drive it with `run_until` or `tick`. Dropping an attached task requests cancellation. Call `detach` to let it continue while the executor runs. A blocking poll stalls the owner. Use `Runtime::new(workers, capacity_per_worker)` to submit Send futures across worker threads. The roundtrip example combines a task group, a deadline and TCP over loopback. The counter example uses `Runtime::with_work_stealing` and a bounded queue to process 128 requests.
+Use `LocalExecutor::spawn_local` for a local future, including a non-Send future. Drive it with `run_until` or `tick`. Dropping an attached task requests cancellation. Call `detach` to let it continue while the executor runs. A blocking poll stalls the owner. Use `Runtime::new(workers, capacity_per_worker)` to submit Send futures across worker threads. The roundtrip example combines a task group, a deadline and TCP over loopback.
 
 ## Development and cloud setup
 
@@ -38,4 +36,4 @@ bash scripts/check.sh extended
 
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local iteration only. Set `WITH_OHM=0` to skip its installation and omit the fast command. The default check runs official stable formatting, Clippy, nextest, doctests, the example and standalone Verus checks. Use `stable` or `proofs` to run one suite. Override `VERUS` with an absolute executable path for a separate installation. Cargo alone does not run proofs.
 
-The extended command adds the two standalone Loom suites, verus-tla, wake and slot mutation controls and comparison harness linting. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses five independent suites on Linux. Ohm, iRC11 and timing measurements run separately.
+The extended command adds the two standalone Loom suites, verus-tla, the wake mutation control and comparison harness linting. It needs network access for uncached dependencies. To include the separate iRC11 experiment, set `IRC11_VERUS` as described in [memory experiments](docs/memory.md). CI uses five independent suites on Linux. Ohm, iRC11 and timing measurements run separately.

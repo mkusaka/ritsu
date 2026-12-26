@@ -5,34 +5,13 @@ and [conservation proof](../crates/verus-memory/proofs/publication.rs) concern
 single-use publication. The two-location experiment below investigates one
 possible future implementation technique. It does not change the runtime.
 
-## Executable refinement
-
-Run `bash scripts/check.sh proofs`. The stock verifier checks the same
-[generic functions](../crates/verus-memory/src/transitions.rs) as the stable
-build, including the mutable slot and the returned payload. The harness
-matches their signatures and adds postconditions. Closing swaps the slot
-with Closed using vstd's specification of `std::mem::swap`. Taking reuses
-close, restoring Empty only if no payload was available.
-
-The representation relation links an empty, full or closed slot to a valid
-history. Refinement lemmas produce a successor history for each operation.
-Failure returns the rejected value unchanged. A successful take returns the
-committed value, while a close of a full slot transfers it to the caller
-for disposal. Conservation excludes any second successful take or discard.
-The history holds a logical value and allocates no runtime storage.
-
-The proof begins at an exclusive mutable reference. The endpoint wrappers
-must lock the correct slot, consume the unique publication right, invoke the
-appropriate operation, and release the guard before dropping a retired
-payload. These obligations remain outside the proof.
-
 ## Loom
 
 Run `bash scripts/memory.sh` with stable Rust, rustfmt, Clippy and nextest.
 The isolated [Loom workspace](../crates/verus-memory/loom) pins dependencies
 in its own lockfile and compiles the actual slot source against Loom's Arc
-and Mutex. It checks publish versus take, two concurrent takes, abandonment versus
-take, and close versus publish with a counted destructor. This covers small executions
+and Mutex. It checks publish versus take, two concurrent takes, and close
+versus publish with a counted destructor. This covers small executions
 under Loom's model and leaves the behavior of std synchronization trusted.
 
 Two additional tests share a message-passing scenario. The writer stores 42
@@ -60,10 +39,8 @@ IRC11_VERUS="$IRC11_DIR/source/target-verus/debug/verus" bash scripts/memory.sh
 ```
 
 The [lemma](../crates/verus-memory/irc11/message_passing.rs) takes vstd's
-store and load relations as premises. It assumes singleton initial histories for
-zero and false, and a writer view that sees the initial data timestamp.
-It derives that observing true reads the release message and that no data
-read can see a timestamp greater than the single writer's store.
+store and load relations as premises. It assumes the data store has the
+maximum timestamp and the flag load reads the specified release message.
 Release carries the writer's view. Acquire includes that view in the reader's
 current view, so timestamp monotonicity rules out every earlier data write.
 The control switches the flag read to Relaxed and requires verification to
@@ -75,10 +52,3 @@ atomic specifications. It does not construct permissions for Rust threads,
 establish the premises from runtime code, verify the compiler mapping to
 hardware, or justify replacing the mutex. A future optimization needs a
 refinement proof for ownership, abandonment and destruction as well.
-
-## Mutation check
-
-Run `bash scripts/slot-control.sh`. In a temporary copy the script removes
-the assignment that restores Empty after an unsuccessful take. It requires
-the unmodified proof to pass and the modified proof to fail at the take
-postcondition. The temporal CI suite runs this check alongside the wake control.

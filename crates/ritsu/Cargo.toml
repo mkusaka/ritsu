@@ -15,3 +15,9 @@ verus-memory = { path = "../verus-memory" }
 [[bench]]
 name = "spawn_join"
 harness = false
+
+[features]
+uring = ["dep:tokio-uring"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio-uring = { version = "0.5", optional = true }

@@ -22,32 +22,3 @@ Medians across ten samples in [park.csv](../perf/park.csv). Throughput is millio
 Ritsu's [hash registry](../perf/baseline.csv) measured 3.05 M/s ready and 1.93 M/s yield. [Recycled slots](../perf/slots.csv) measured 3.12 and 2.01 M/s. Testing the parked flag before signalling produced the final row for Ritsu above. The p99.9 yield result worsened from 41.00 to 77.42 microseconds across these runs. The shared host and varying tails across engines preclude causal claims about tail regressions. Retain the raw samples and repeat on dedicated hardware before choosing thresholds.
 
 The [post-change worker samples](../perf/stress.csv) use the same procedure as the earlier worker probes. Deliberately pinning all work to one owner increases completion time. These tasks require that owner, so this does not establish the benefit of stealing movable work.
-
-## Owner-local reuse and direct worker admission
-
-The [recycler run](../perf/recycler.csv) uses the same harness and CPU mask.
-It follows the parked-flag run above. Each number is a median over ten samples.
-Throughput is in millions of tasks per second. Yield percentiles are in microseconds.
-
-| Engine | Ready M/s | Ready allocs | Yield M/s | Yield allocs | p50 | p99 | p99.9 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ritsu | 7.73 | 16,512 | 4.47 | 16,512 | 10.59 | 28.25 | 47.52 |
-| smol | 8.95 | 17,296 | 4.91 | 17,825 | 8.26 | 24.00 | 33.45 |
-| Tokio | 6.51 | 16,512 | 4.28 | 16,512 | 9.79 | 26.97 | 61.04 |
-| async-task | 14.43 | 16,512 | 6.80 | 16,512 | 5.96 | 20.58 | 30.39 |
-
-The owner retains up to 256 empty signal and join pairs. The local hot path
-can reuse both after a successful join with unique ownership. This workload
-has 128 same-type tasks per batch and no retained wakers. After warmup there
-is one box per future and one vector per batch. Cold starts, detached tasks,
-stale wakers, oversized outputs and different result types may allocate more.
-The timings include a completed-join fast path and are not a controlled
-isolation of cache cost. The yield tail still exceeds smol in this run.
-
-Remote submissions now enter the local executor in the worker's existing
-allocation without an extra local join. The [worker run](../perf/admit.csv)
-includes a median per-round remote p99 of 26.71 microseconds. In the
-[placement probe](../perf/steal.csv), 256 CPU jobs prefer one of two workers.
-Median batch time was 5.00 ms fixed and 2.20 ms with stealing enabled.
-This synthetic skew deliberately favors redistribution. See the
-[scheduling policy](runtime.md) for bounds and submission costs.

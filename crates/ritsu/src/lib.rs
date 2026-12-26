@@ -12,3 +12,6 @@ pub mod blocking;
 pub mod io;
 pub mod sim;
 pub mod sync;
+
+#[cfg(all(target_os = "linux", feature = "uring"))]
+pub mod uring;

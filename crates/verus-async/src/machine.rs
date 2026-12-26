@@ -59,18 +59,6 @@ macro_rules! define_machine {
                     _ => (state, Effect::None),
                 }
             }
-
-            /// Return the transition and whether to publish one queue entry.
-            /// Idle cancellation needs a cleanup entry. Queued cancellation reuses
-            /// the pending entry, even when a worker has already popped it.
-            pub $($mode)* fn apply(state: State, event: Event) -> (State, Effect, bool) {
-                let (next, effect) = step(state, event);
-                let enqueue = matches!(
-                    (state, effect),
-                    (_, Effect::Enqueue) | (State::Idle, Effect::Drop)
-                );
-                (next, effect, enqueue)
-            }
         }
     };
 }

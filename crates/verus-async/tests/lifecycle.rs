@@ -1,4 +1,4 @@
-use verus_async::{apply, step, Effect, Event, State};
+use verus_async::{step, Effect, Event, State};
 
 #[test]
 fn transition_matrix() {
@@ -9,13 +9,7 @@ fn transition_matrix() {
     let states = [Idle, Queued, Running, Notified, Cancelling, Terminal];
     for state in states {
         for event in [Wake, Begin, Pending, Ready, Cancel] {
-            let (next, effect, publish) = apply(state, event);
-            assert_eq!((next, effect), step(state, event));
-            assert_eq!(
-                publish,
-                (state == Idle && matches!(event, Wake | Cancel))
-                    || (state == Notified && event == Pending)
-            );
+            let (next, effect) = step(state, event);
             assert_eq!(effect == Poll, state == Queued && event == Begin);
             assert_eq!(
                 effect == Enqueue,

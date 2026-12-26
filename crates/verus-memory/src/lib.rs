@@ -1,7 +1,7 @@
 //! Synchronous reference protocols for Ritsu's memory layer.
 //!
-//! Verus checks the generic slot transitions in `proofs/publication.rs`.
-//! The surrounding standard synchronization and endpoint wrappers are trusted.
+//! This module uses standard synchronization. The abstract proof in
+//! `proofs/publication.rs` does not verify this Rust implementation.
 #![forbid(unsafe_code)]
 
 use std::sync;

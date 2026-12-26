@@ -1,0 +1,64 @@
+//! The CAS decision is shared with the Linux file driver. A successful CAS
+//! linearizes one change. A failed CAS retries from the observed phase.
+use vstd::prelude::*;
+include!("../src/uring_transition.rs");
+
+macro_rules! checked {
+    ($action:item fn transition($b:ident: u8, $a:ident: Action) -> Option<u8> $body:block) => {
+        verus! {
+            $action
+            spec fn decide($b:u8, $a:Action) -> Option<u8> $body
+            fn transition($b:u8, $a:Action) -> (out:Option<u8>)
+                ensures out == decide($b,$a),
+                    out == Some(1u8) <==> ($b == 0 && $a == Action::Start),
+                    out == Some(2u8) <==> ($b == 0 && $a == Action::Cancel),
+                    out == Some(3u8) <==> (($b == 1 || $b == 2) && $a == Action::Finish),
+                    out.is_some() ==> out.unwrap() > $b && out.unwrap() <= 3,
+            $body
+        }
+    }
+}
+gate_transition!(checked);
+
+verus! {
+struct History {
+    phase: u8,
+    starts: nat,
+    cancellations: nat,
+    finishes: nat,
+}
+
+spec fn valid(h: History) -> bool {
+    &&& h.phase <= 3
+    &&& h.starts + h.cancellations == (if h.phase == 0 { 0nat } else { 1nat })
+    &&& (h.phase == 1 ==> h.starts == 1)
+    &&& (h.phase == 2 ==> h.cancellations == 1)
+    &&& h.finishes == (if h.phase == 3 { 1nat } else { 0nat })
+}
+
+spec fn advance(h: History, a: Action) -> History {
+    match decide(h.phase, a) {
+        None => h,
+        Some(p) => History {
+            phase: p,
+            starts: h.starts + if a == Action::Start {1nat} else {0nat},
+            cancellations: h.cancellations + if a == Action::Cancel {1nat} else {0nat},
+            finishes: h.finishes + if a == Action::Finish {1nat} else {0nat},
+        }
+    }
+}
+
+proof fn initial()
+    ensures valid(History{phase:0, starts:0, cancellations:0, finishes:0}),
+{}
+
+proof fn preserve(h: History, a: Action)
+    requires valid(h),
+    ensures valid(advance(h,a)),
+        h.starts == 1 ==> advance(h,a).cancellations == 0,
+        h.cancellations == 1 ==> advance(h,a).starts == 0,
+        h.finishes == 1 ==> advance(h,a) == h,
+        advance(h,a).finishes > h.finishes ==> h.starts + h.cancellations == 1,
+{}
+}
+fn main() {}
