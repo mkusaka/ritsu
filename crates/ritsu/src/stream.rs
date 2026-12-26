@@ -124,6 +124,7 @@ pub trait Stream {
             active: FutureSet::new(),
             limit,
             ended: false,
+            source_first: true,
         }
     }
 
@@ -139,6 +140,7 @@ pub trait Stream {
             stream: self,
             active: OrderedSet::new(limit),
             ended: false,
+            source_first: true,
         }
     }
 
@@ -434,6 +436,7 @@ pin_project! {
         stream: S,
         limit: NonZeroUsize,
         ended: bool,
+        source_first: bool,
     }
 }
 impl<S: Stream<Item: Future>> Stream for BufferUnordered<S> {
@@ -443,6 +446,14 @@ impl<S: Stream<Item: Future>> Stream for BufferUnordered<S> {
     }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
+        // Either side can spend the whole budget of a poll. Let them take
+        // turns to go first, so neither starves the other.
+        let source_first = std::mem::replace(this.source_first, !*this.source_first);
+        if !source_first {
+            if let Poll::Ready(Some(output)) = this.active.poll_next(cx) {
+                return Poll::Ready(Some(output));
+            }
+        }
         while !*this.ended && this.active.len() < this.limit.get() {
             match this.stream.as_mut().poll_next(cx) {
                 Poll::Ready(Some(future)) => drop(this.active.push(future)),
@@ -468,6 +479,7 @@ pin_project! {
         #[pin]
         stream: S,
         ended: bool,
+        source_first: bool,
     }
 }
 impl<S: Stream<Item: Future>> Stream for Buffered<S> {
@@ -477,6 +489,14 @@ impl<S: Stream<Item: Future>> Stream for Buffered<S> {
     }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
+        // Either side can spend the whole budget of a poll. Let them take
+        // turns to go first, so neither starves the other.
+        let source_first = std::mem::replace(this.source_first, !*this.source_first);
+        if !source_first {
+            if let Poll::Ready(Some(output)) = this.active.poll_next(cx) {
+                return Poll::Ready(Some(output));
+            }
+        }
         while !*this.ended && !this.active.is_full() {
             match this.stream.as_mut().poll_next(cx) {
                 Poll::Ready(Some(future)) => assert!(this.active.try_push(future).is_ok()),

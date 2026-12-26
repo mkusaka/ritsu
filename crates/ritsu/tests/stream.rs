@@ -366,3 +366,65 @@ fn adapters_of_sendable_sources_are_sendable() {
     let mut pinned = Box::pin(stream::from_receiver(rx).map(ready).buffered(size(1)));
     check(pinned.next());
 }
+
+/// Run local tasks for a bounded number of polls. A starved task shows up as
+/// None instead of a hang.
+fn within_budget<T: 'static>(future: impl Future<Output = T> + 'static) -> Option<T> {
+    let ex = LocalExecutor::new();
+    let mut task = Box::pin(ex.spawn_local(future));
+    for _ in 0..200 {
+        ex.tick();
+        let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        if let Poll::Ready(output) = polled {
+            return Some(output.unwrap());
+        }
+    }
+    None
+}
+
+#[test]
+fn a_busy_source_does_not_starve_admitted_work() {
+    // The source spends the whole budget of every poll after one element.
+    let jobs = || {
+        stream::iter(0u64..)
+            .filter(|i| *i == 0)
+            .map(|i| async move {
+                ritsu::coop::yield_now().await;
+                i
+            })
+    };
+    let next = within_budget(async move { pin!(jobs().buffer_unordered(size(4))).next().await });
+    assert_eq!(next, Some(Some(0)), "buffer_unordered");
+    let next = within_budget(async move { pin!(jobs().buffered(size(4))).next().await });
+    assert_eq!(next, Some(Some(0)), "buffered");
+    let ran = Rc::new(Cell::new(false));
+    let flag = ran.clone();
+    within_budget(jobs().for_each_concurrent(size(4), move |job| {
+        let flag = flag.clone();
+        async move {
+            job.await;
+            flag.set(true);
+        }
+    }));
+    assert!(ran.get(), "for_each_concurrent");
+}
+
+#[test]
+fn busy_work_does_not_starve_the_source() {
+    // One admitted future spends every budget. A second must still start.
+    let started = Rc::new(Cell::new(0));
+    let flag = started.clone();
+    within_budget(
+        stream::iter(0..2)
+            .filter(|_| true)
+            .for_each_concurrent(size(2), move |_| {
+                flag.set(flag.get() + 1);
+                async {
+                    loop {
+                        ritsu::coop::checkpoint().await;
+                    }
+                }
+            }),
+    );
+    assert_eq!(started.get(), 2);
+}
