@@ -394,3 +394,17 @@ children dropping from 38.93 µs to 34.44 µs. Raw handles moved from
 warm samples. The comparison uses the same task_group binary source
 and excludes producer and first-registration latency. Separate unpinned
 measurements above are not directly comparable.
+
+### Storage retained by abort handles
+
+The release [weak_release experiment](../perf/weak-release.csv) consumes
+256 results, shuts down the worker, then releases stale abort handles
+in two batches. With sixteen handles per child, dropping the first
+fifteen freed no cells. The last one per child freed exactly 256 cells
+with no further allocations. The same count held with one handle.
+A 4,096-byte captured array kept 4,200 bytes per child reserved on each
+inline backend, versus 72 bytes in the separate layout. No future or
+output remained live. For large captures and long-lived cancellation
+handles, storing the capture separately can reduce retained bytes.
+The [lifetime witness](e2e.md#allocation-retirement-after-a-steal) models
+the strong and weak rights at serialized release boundaries.

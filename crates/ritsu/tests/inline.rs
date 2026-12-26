@@ -199,3 +199,46 @@ fn abort_during_poll_can_lose_to_ready_and_weak_does_not_retain_result() {
     weak.abort();
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn cancellation_upgrades_race_strong_release_then_stay_stale_across_reuse() {
+    use std::sync::Barrier;
+    for start in [Runtime::with_inline_tasks, Runtime::with_atomic_stealing] {
+        let rt = start(1, 1).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let result = Probe(count.clone());
+        let sync = Arc::new(Barrier::new(4));
+        let gate = sync.clone();
+        let (send, ready) = mpsc::channel();
+        let task = rt
+            .spawn(async move {
+                send.send(()).unwrap();
+                gate.wait();
+                result
+            })
+            .unwrap();
+        ready.recv_timeout(LIMIT).unwrap();
+        let right = task.abort_handle();
+        let ex = LocalExecutor::new();
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                let gate = sync.clone();
+                let ticket = right.clone();
+                scope.spawn(move || {
+                    gate.wait();
+                    for _ in 0..16 {
+                        ticket.abort();
+                    }
+                });
+            }
+            sync.wait();
+            drop(ex.run_until(task).unwrap());
+            let replacement = rt.spawn(async { 42 }).unwrap();
+            right.abort();
+            assert_eq!(ex.run_until(replacement), Ok(42));
+        });
+        rt.shutdown();
+        right.abort();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+}

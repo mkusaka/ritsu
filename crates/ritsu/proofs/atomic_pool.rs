@@ -1,5 +1,6 @@
 // A complete successful steal from one lane. Includes the queue CAS,
 // source and destination masks, exclusive slot handoff and reply.
+mod control { include!("control.rs"); }
 mod worker {
     include!("inline.rs");
 }
@@ -27,9 +28,9 @@ macro_rules! checked_handoff {
 handoff_steps!(checked_handoff);
 verus! {
 fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool, abandoned:bool, debt:bool, closed_worker:bool, clean:bool,
-    lane:usize, byte:u8, shards:usize, cursor:usize)
+    lane:usize, byte:u8, shards:usize, cursor:usize, external:usize, upgrade:bool)
     -> (out:(u8,u8,Option<T>,Option<T>))
-    requires 0 < destination < 128,
+    requires 0 < destination < 128, external<usize::MAX,
         lane<shards, cursor<shards, byte<7, lane as int*7+byte<=usize::MAX,
     ensures
         out.0 == 127, out.1 == destination,
@@ -48,7 +49,8 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
     let id=granted.unwrap().unwrap();
     let ghost reserved = initial.insert(id,Phase::Reserved);
     let mut slot = None;
-    stage_slot(&mut slot, (name,value));
+    let control=control::Control::allocate(name,external);
+    stage_slot(&mut slot, (control,value));
     proof {pointer_cut(free.value(),plain(empty),reserved,id,Phase::Initialized);}
     let ghost staged = reserved.insert(id,Phase::Initialized);
     let (queue,Tracked(mut tickets))=PAtomicU64::new(u64_from_le_bytes(&empty));
@@ -93,7 +95,9 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             requires b < 128u8, b & (1u8 << 0u8) != 0u8, b & (1u8 << 1u8) != 0u8, b & (1u8 << 2u8) != 0u8,
                      b & (1u8 << 3u8) != 0u8, b & (1u8 << 4u8) != 0u8, b & (1u8 << 5u8) != 0u8, b & (1u8 << 6u8) != 0u8;
     }
-    let (retired,observed,discarded)=match accept_claim(Some(task),closed_worker) {
+    let (control,payload)=task;
+    let identity=control.identity(Ghost(name),external);
+    let (retired,observed,discarded)=match accept_claim(Some((identity,payload)),closed_worker) {
         Ok(job) => {
             let (identity,payload)=job.unwrap();
             worker::settle_after_pending(identity,polls,payload,cancelled,abandoned,debt,clean,lane,byte,shards,cursor,
@@ -104,7 +108,8 @@ fn stolen_task<T>(name:u64, value:T, destination:u8, polls:usize, cancelled:bool
             worker::discard_unstarted(identity,payload,&target,Tracked(&mut available),index)
         }
     };
-    assert(retired==name);
+    let reclaimed=control.retire(retired,external,upgrade);
+    assert(reclaimed==name);
     (source.load(Tracked(&free)),target.load(Tracked(&available)),observed,discarded)
 }
 }

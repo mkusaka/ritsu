@@ -1,6 +1,7 @@
 // The linear PPtr tracks payload identity until retirement. It represents
 // the worker permission, not the Arc allocation held by other handles.
 include!("../../verus-async/proofs/remote.rs");
+include!("../../verus-async/proofs/shared/receipt.rs");
 use vstd::simple_pptr::PPtr;
 use vstd::atomic::{PAtomicU8,PermissionU8};
 #[allow(unused_macros)]
@@ -65,7 +66,11 @@ pub fn discard_unstarted<T>(id:u64, value:T, target:&PAtomicU8, Tracked(lease):T
     let _=disarm(&mut worker);
     let done=finish(&mut slot,result);
     assert(done.is_ok() && slot==Slot::<Option<T>,u8>::Finished(None));
-    (retired,None,None)
+    let mut receipt=Some(id);
+    let (previous,_)=observe(&mut slot,None);
+    let released=release_receipt(&mut receipt,&previous).unwrap();
+    assert(released==retired && receipt.is_none() && slot==Slot::<Option<T>,u8>::Taken);
+    (released,None,None)
 }
 
 pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, abandoned:bool, debt:bool, clean:bool,
@@ -114,7 +119,10 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     }
     q=dispatch::service(&gate,Tracked(&mut signal),q,lane,byte,shards,&mut cursor);
     let (run, _) = arm(&mut worker, 2);
+    let mut receipt=Some(id);
+    let mut returned=None;
     if abandoned {
+        returned=receipt.take();
         let _ = disarm(&mut worker);
         let _ = withdraw(&mut slot);
     }
@@ -133,11 +141,16 @@ pub fn settle_after_pending<T>(id:u64, polls:usize, value:T, cancelled:bool, aba
     let discarded=if clean {None} else {rejected.unwrap()};
     if abandoned {
         assert(slot == Slot::<Option<T>,u8>::Taken);
-        (retired,None,if clean {published.unwrap_err()} else {discarded})
+        let released=returned.unwrap();
+        assert(released==retired && receipt.is_none());
+        (released,None,if clean {published.unwrap_err()} else {discarded})
     } else {
         assert(published.is_ok());
-        match withdraw(&mut slot) {
-            Slot::Finished(v) => (retired,v,discarded),
+        let (previous,_)=observe(&mut slot,None);
+        let released=release_receipt(&mut receipt,&previous).unwrap();
+        assert(released==retired && receipt.is_none() && slot==Slot::<Option<T>,u8>::Taken);
+        match previous {
+            Slot::Finished(v) => (released,v,discarded),
             _ => {assert(false); (retired,None,None)}
         }
     }

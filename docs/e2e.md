@@ -265,3 +265,26 @@ atomic_pool test retains real wakers across alternating cancellation and
 completion behind six self-waking peers. The rank argument assumes a
 successful publication, completed queue operations and continued owner
 ticks. It gives no bound on time to win a CAS, user polling or OS scheduling.
+
+## Allocation retirement after a steal
+
+The [atomic worker witness](../crates/ritsu/proofs/atomic_pool.rs)
+places a [tracked control allocation](../crates/ritsu/proofs/control.rs)
+in the admitted slot. The pointer permission travels through the physical
+handoff. Both the early-close and terminal paths return the same identity,
+using the shared receipt-release step on observation and explicit transfer
+on abandonment. The worker marker tracks the payload lifetime independently
+from the control allocation.
+
+The allocation starts with worker and observer strong rights and one
+implicit weak right plus any finite number of external cancellation
+rights below counter overflow. A representative upgrade either obtains
+a temporary strong right or loses a stale CAS after the two releases.
+Payload retirement precedes destruction of the control header. External
+rights can keep storage alive but cannot upgrade from zero. The final weak
+release consumes the linear vstd pointer permission and frees the cell.
+The proof serializes the count effects of the worker and observer after
+both rights have been accounted for. It reuses verus-memory's checked
+reference-count decisions with SC vstd atomics. Standard Arc internals,
+its weaker orderings, arbitrary overlapping upgrades, actual destructor
+code and OS scheduling remain trusted or unmodeled.
