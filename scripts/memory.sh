@@ -95,7 +95,7 @@ fi
 echo "iRC11 rejected ignoring a published abort."
 
 model=crates/verus-memory/irc11/worker_route.rs
-"$IRC11_VERUS" crates/verus-memory/irc11/worker_horizon.rs
+"$IRC11_VERUS" crates/verus-memory/irc11/worker_seal.rs
 if "$IRC11_VERUS" --cfg ticket_duplicate_control --verify-root --verify-function preserve "$model" >"$log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$log" ||
    ! grep -Eq 'assert\(a\[[ij]\]!=byte\)' "$log"; then
@@ -355,3 +355,48 @@ if "$IRC11_VERUS" --cfg one_short_control --verify-root --verify-function pendin
     exit 1
 fi
 echo "iRC11 rejected underestimating outstanding worker services."
+
+model=crates/verus-memory/irc11/worker_rollback.rs
+if "$IRC11_VERUS" --cfg skip_rollback_control --verify-root --verify-function reclaim "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'final(token).value().is_none(),out==Some(value)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected losing an unpublished worker cell during rollback."
+
+model=crates/verus-memory/irc11/worker_owner.rs
+if "$IRC11_VERUS" --cfg drop_pinned_control --verify-root --verify-function closed_pop "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'Ok(Some(id))=>out.0==pick::shifted' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected skipping a pinned head during owner shutdown."
+
+model=crates/verus-memory/irc11/worker_sweep.rs
+if "$IRC11_VERUS" --cfg restart_sweep_control --verify-root --verify-function sweep_probe "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures visited(s,view_after' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected restarting a closed-lane sweep."
+
+model=crates/verus-memory/irc11/worker_snapshot.rs
+if "$IRC11_VERUS" --cfg stale_compare_control --verify-root --verify-function no_drain_retry "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures !retry::missed(a)' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a stale owner snapshot during exclusive drain."
+
+model=crates/verus-memory/irc11/worker_seal.rs
+if "$IRC11_VERUS" --cfg missed_seal_control --verify-root --verify-function refresh_seal "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Fq 'ensures out==actual,out!=old' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected missing a seal after a failed CAS."

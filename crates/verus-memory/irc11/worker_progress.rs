@@ -123,23 +123,30 @@ proof fn first_receipt(f:Flow,id:u8,i:int,j:int)->(k:int)
     }
 }
 
+proof fn uninterrupted(f:Flow,id:u8,i:int,k:int)
+    requires physical(f,k),pending_byte(f,id,i,k-1),
+    ensures source(f.q,carries_byte(id),i,k),
+{
+    reveal(linked);
+    derive(f,k);
+    assert(transition(f.q[i],f.ops[i],f.wakes[i]));
+    still_present(f,id,i,i);
+    assert forall|h:int|i<h<k implies carries_byte(id)(#[trigger] f.q[h].previous)
+            && carries_byte(id)(f.q[h].next) by {
+        still_present(f,id,i,h-1);
+        still_present(f,id,i,h);
+        link(f.q[h-1],f.q[h]);
+    }
+}
+
 proof fn matched_origin(f:Flow,id:u8,i:int,k:int)
     requires physical(f,k),pending_byte(f,id,i,k-1),id<7,f.ops[k]==Change::Pop(id),
     ensures source(f.q,carries_byte(id),i,k),
         f.frames[i].post[id as int].generation==f.frames[k].pre[id as int].generation,
         f.q[k].end.contains(f.wakes[i].gate[f.wakes[i].claim].end),
 {
-    reveal(linked);
+    uninterrupted(f,id,i,k);
     let h=selection(f,id,k);
-    derive(f,k);
-    assert(transition(f.q[i],f.ops[i],f.wakes[i]));
-    if h<i {
-        assert(rows(f.q[i].previous).contains(id));
-    } else if h>i {
-        still_present(f,id,i,h-1);
-        link(f.q[h-1],f.q[h]);
-        assert(rows(f.q[h].previous).contains(id));
-    }
     assert(h==i);
 }
 

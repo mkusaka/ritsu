@@ -33,36 +33,55 @@ mod pick {
         ensures super::rows(encoded(b))==contents(b),
     {word_roundtrip(encoded(b),b);}
 
-    pub fn owner_edit(b:[u8;8],close:bool,Ghost(p):Ghost<Board>)->(out:u64)
+    pub closed spec fn shifted(w:u64)->u64 {shift(w)}
+    pub fn owner_edit(b:[u8;8],close:bool,Ghost(p):Ghost<Board>)->(out:(u64,Option<u8>))
         requires live(b,p),
-        ensures super::edit(spec_u64_from_le_bytes(b@),out),
-            row_step(spec_u64_from_le_bytes(b@),out,Mutation::Keep) ||
-                row_step(spec_u64_from_le_bytes(b@),out,Mutation::Remove(0,false)),
+        ensures super::edit(spec_u64_from_le_bytes(b@),out.0),
+            close && sealed(b) ==> out.0==spec_u64_from_le_bytes(b@),
+            row_step(spec_u64_from_le_bytes(b@),out.0,Mutation::Keep) ||
+                row_step(spec_u64_from_le_bytes(b@),out.0,Mutation::Remove(0,false)),
+        !close ==> out.1.is_none()==(super::rows(spec_u64_from_le_bytes(b@)).len()==0),
+        out.1.is_some() ==> {
+            let id=out.1.unwrap();
+            &&& !close && id<7 && out.0==shifted(spec_u64_from_le_bytes(b@))
+            &&& super::present(spec_u64_from_le_bytes(b@),id) && !super::present(out.0,id)
+            &&& row_step(spec_u64_from_le_bytes(b@),out.0,Mutation::Remove(0,false))
+            &&& (b[0]==id || b[0]==id+128)
+        },
     {
         proof {as_rows(b);}
         if close {
             let after=seal(b);
             proof {as_rows(after);assert(super::edit(encoded(b),encoded(after)));}
-            u64_from_le_bytes(&after)
+            (u64_from_le_bytes(&after),None)
         } else {
             let (after,r,next)=owner_equivalent(b);
             proof {
                 as_rows(after);
-                if r.is_some() {
+                if let Some(id)=r {
                     contents(b).remove_ensures(0);
                     assert(contents(after) =~= contents(b).remove(0));
                     assert(super::rows(encoded(after))==super::rows(encoded(b)).remove(0));
                     assert(exists|n:int|0<=n<super::rows(encoded(b)).len() && super::rows(encoded(after))==#[trigger] super::rows(encoded(b)).remove(n));
                     assert(super::edit(encoded(b),encoded(after)));
+                    remove_index(p.bits,b,p.slots,after,0);
+                    assert(raw_id(b[0])==id);
+                    route(p.bits,b,p.slots,id);
+                    route(p.bits,after,p.slots.insert(id,Phase::Claimed),id);
                 }
             }
-            next
+            (next,r)
         }
     }
 
+    pub closed spec fn sealed(b:[u8;8])->bool {closed(b)}
+    pub proof fn seen_sealed(b:[u8;8],p:Board)
+        requires live(b,p),spec_u64_to_le_bytes(spec_u64_from_le_bytes(b@))[7]>=8,
+        ensures sealed(b),b[7]>=8,super::rows(spec_u64_from_le_bytes(b@)).len()<=7,
+    {word_roundtrip(encoded(b),b);as_rows(b);}
     pub fn submit(b:[u8;8],id:u8,local:bool,Ghost(p):Ghost<Board>)->(out:(u64,bool))
         requires initialized(b,p,id),
-        ensures !super::present(spec_u64_from_le_bytes(b@),id),
+        ensures out.1==!sealed(b),!super::present(spec_u64_from_le_bytes(b@),id),
             super::present(out.0,id)==out.1,
             super::edit(spec_u64_from_le_bytes(b@),out.0),
             local ==> !super::rows(out.0).contains(id),

@@ -58,15 +58,17 @@ struct Stage {
     old:Publish,
     write:Probe,
 }
-spec fn staged(stage:Stage,x:Theft)->bool {
-    let t=x.origin;
+spec fn initialized_cell(stage:Stage,t:LeaseTrace,full:Publish)->bool {
     let view=t.mask[t.claim].end;
     &&& probe(stage.write,stage.old,true,view) && view.contains(stage.old.end)
-    &&& committed(x.full) && x.full.value==orders::state(true).1
+    &&& committed(full) && full.value==orders::state(true).1
     &&& match stage.write {
         Probe::Failure(_)=>true,
-        Probe::Success(c)=>x.full.before==c.after && x.full.start.contains(c.end),
+        Probe::Success(c)=>full.before==c.after && full.start.contains(c.end),
     }
+}
+spec fn staged(stage:Stage,x:Theft)->bool {
+    initialized_cell(stage,x.origin,x.full)
 }
 proof fn linked_cell(stage:Stage,x:Theft,d:LeaseTrace)
     requires shipped(x,d),staged(stage,x),

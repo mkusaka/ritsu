@@ -86,6 +86,44 @@ mod protocol {
     }
 
     #[test]
+    fn redundant_close_then_owner_drain_preserves_pins_and_credits() {
+        loom::model(|| {
+            let queue = Arc::new(IndexQueue::new());
+            let source = Arc::new(vec![Lane::new(2)]);
+            let slots = Arc::new([AtomicSlot::new(), AtomicSlot::new()]);
+            for slot in slots.iter() {
+                stage_slot(slot, Lease::claim(&source, 0).unwrap());
+            }
+            queue.try_push_local(0).unwrap();
+            queue.try_push(1).unwrap();
+            let peer = queue.clone();
+            let tasks = slots.clone();
+            let closer = thread::spawn(move || {
+                let stolen = peer.try_steal_oldest();
+                if let Some(id) = stolen {
+                    assert_eq!(id, 1);
+                    drop(take_slot(&tasks[1]));
+                }
+                (peer.close(), stolen)
+            });
+            let first = queue.close();
+            assert_eq!(queue.try_pop(), Some(0));
+            drop(take_slot(&slots[0]));
+            let owned = queue.try_pop();
+            if let Some(id) = owned {
+                assert_eq!(id, 1);
+                drop(take_slot(&slots[1]));
+            }
+            assert_eq!(queue.try_pop(), None);
+            let (remote, stolen) = closer.join().unwrap();
+            assert_ne!(first, remote);
+            assert_ne!(owned, stolen);
+            assert_eq!(source[0].free.load(Ordering::Acquire), 3);
+            assert!(slots.iter().all(|slot| slot.try_pop().is_none()));
+        });
+    }
+
+    #[test]
     fn close_vs_publisher_returns_one_lease() {
         loom::model(|| {
             let queue = Arc::new(IndexQueue::new());

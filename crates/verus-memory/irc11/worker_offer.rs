@@ -40,6 +40,7 @@ fn offer_attempt(b:[u8;8],id:u8,local:bool,cas:Result<u64,u64>,Ghost(p):Ghost<pi
         Ok(false)=>out.0==vstd::bytes::spec_u64_from_le_bytes(b@) && !ticket(id)(out.0),
         Err(actual)=>cas==Err::<u64,u64>(actual),
     }, local ==> !rows(out.0).contains(id),
+        pick::sealed(b) ==> out.1==Ok::<bool,u64>(false),
 {
     let current=vstd::bytes::u64_from_le_bytes(&b);
     let (next,sent)=pick::submit(b,id,local && !cfg!(unpin_offer_control),Ghost(p));

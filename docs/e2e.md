@@ -905,3 +905,63 @@ the actual stale receipt, its acquired wake view, and permission to
 reuse at the next generation. The threshold is at most seven removals
 on this word. Counting the predecessors alone omits the stale pop and
 fails `one_short_control`.
+
+### Producer rollback after closure
+
+A source inbox can close after a producer takes a lease. In
+`worker_rollback.rs` the producer stages a typed task, observes a
+sealed word and runs the packed offer. The unchanged branch issues
+no ticket. The second strong cell claim sees the producer's own
+publication. It removes the exact body, settles without polling,
+returns the original bit and accounts for the unpublished handle.
+The release view covers both initialization and cell clearing. The
+`skip_rollback_control` mutation leaves the payload behind and fails
+the cell and return contracts.
+
+The runtime test closes a partial last lane after reservation. It
+checks fixed and movable offers with embedded and separate signals,
+including the live mask seen by the body destructor and the final
+empty queue. Strict Miri covers these paths. Loom also races a
+publisher against closure.
+
+### Owner drain after admission
+
+`worker_owner.rs` covers the complementary close ordering. An entry
+was published before closure. The owner uses the head and the shifted
+word, with either a local marker or a movable byte. The successful
+pop acquires the source cell, removes the exact unstarted body and
+returns the sole lease. The proof checks parent withdrawal on either
+side of cancellation publication. It needs no thief or destination
+lease. `drop_pinned_control` incorrectly treats a local head as empty.
+The close-overlap test mixes signal storage strategies, checks both
+thief policies after closure, and requires cancellation of every
+unstarted join, including entries in a partial last lane.
+
+### Closed inbox sweep bound
+
+For an inbox with N lanes, `worker_sweep.rs` bounds the number of
+completed lane probes until every published entry has been removed by
+7N. One final empty scan costs at most N additional probes. The proof
+combines the production cursor advance with sealed owner pop. For
+each lane it counts the distance to the next visit plus the full
+rotations needed by the remaining entries. A partial final lane and
+empty peers require no special case. Restarting the cursor after each
+removal fails `restart_sweep_control`. This bound excludes time spent
+in destructors and waiting to run.
+
+`worker_snapshot.rs` validates the sealed probe at the iRC11 load
+and failed-CAS boundary. Given an owner view covering the last close
+or pop, the load returns the precise committed word. If the modification
+history stays unchanged until the matching strong compare-exchange,
+the owner cannot enter the retry path. The proof uses the production
+snapshot and refresh orders. `stale_compare_control` substitutes an
+unrelated expected word and admits a failure.
+
+`worker_seal.rs` covers a concurrent close won by another thread.
+Starting from the empty lane and open prehistory it identifies the
+first sealed update. Either a direct acquire or the refresh returned
+by a failed close CAS carries that update's view to the next owner
+probe. Retrying a sealed word leaves it unchanged. The
+`missed_seal_control` mutation retries the old candidate rather than
+the failure's actual word. Loom races priority theft and two close
+calls before the final owner drain, including a pinned head.

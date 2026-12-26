@@ -16,7 +16,7 @@ macro_rules! checked {
                 ensures out == $i as int * 7 + $b,
             $join
 
-            fn advance($s: usize, $n: usize) -> (out: usize)
+            pub fn advance($s: usize, $n: usize) -> (out: usize)
                 requires $s < $n,
                 ensures out < $n, out == (if $s + 1 == $n { 0int } else { $s as int + 1 }),
             $inc

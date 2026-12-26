@@ -27,7 +27,7 @@ const _: () = assert!(IndexQueue::CAPACITY == 7);
 impl Inbox {
     // The writing producer owns the slot until publication. Successful
     // pop, steal or failed publication transfers it to exactly one taker.
-    // The cell checks each ownership transfer with one SC claim.
+    // The atomic cell acquires its claim before a release publication.
     fn take(&self, position: usize) -> Inline {
         match &self.slots {
             Slots::Atomic(cells) => take_slot(&cells[position]),
@@ -390,12 +390,9 @@ mod tests {
                         assert_eq!(lease.position, position);
                         let token = marker.clone();
                         staged.push(Inline::atomic::<_, std::task::Waker>(
-                            async move {
-                                drop(token);
-                                panic!("closed task polled")
-                            },
+                            async move { drop(token) },
                             lease,
-                            0,
+                            if position % 2 == 0 { 0 } else { usize::MAX },
                         ));
                     }
                     if early {
@@ -416,6 +413,7 @@ mod tests {
                     inbox.close();
                     for lane in inbox.lanes.iter() {
                         assert!(lane.ready.try_steal().is_none());
+                        assert!(lane.ready.try_steal_oldest().is_none());
                     }
                     drop(owner);
                     assert_eq!(Arc::strong_count(&marker), 1);
@@ -450,6 +448,53 @@ mod tests {
                 let replacement = inbox.claim().unwrap();
                 assert_eq!(replacement.position, expected);
                 held.push(replacement);
+            }
+        }
+    }
+
+    #[test]
+    fn closed_offer_returns_unstarted_body_and_partial_lane_credit() {
+        struct Body {
+            lanes: Arc<Vec<Lane>>,
+            observed: Arc<AtomicU8>,
+        }
+        impl Drop for Body {
+            fn drop(&mut self) {
+                // The producer still owns this bit while destroying the body.
+                let free = self.lanes[1].free.load(Ordering::Acquire);
+                self.observed.store(free, Ordering::Release);
+            }
+        }
+        for movable in [true, false] {
+            for limit in [0, usize::MAX] {
+                let inbox = Inbox::new(8, true, limit);
+                let held: Vec<_> = (0..7).map(|_| inbox.claim().unwrap()).collect();
+                let lease = inbox.claim().unwrap();
+                let position = lease.position;
+                assert_eq!(position, 7);
+                let observed = Arc::new(AtomicU8::new(u8::MAX));
+                let body = Body {
+                    lanes: inbox.lanes.clone(),
+                    observed: observed.clone(),
+                };
+                let (job, join) = Inline::atomic::<_, std::task::Waker>(
+                    async move {
+                        drop(body);
+                    },
+                    lease,
+                    limit,
+                );
+                inbox.close();
+                assert_eq!(
+                    inbox.publish(position, job, movable),
+                    Err(SpawnError::Closed)
+                );
+                assert_eq!(observed.load(Ordering::Acquire), 0);
+                assert_eq!(inbox.lanes[1].free.load(Ordering::Acquire), 1);
+                assert_eq!(inbox.lanes[0].free.load(Ordering::Acquire), 0);
+                assert!(inbox.pop(&mut 0).is_none());
+                assert_eq!(LocalExecutor::new().run_until(join), Err(Cancelled));
+                drop(held);
             }
         }
     }
