@@ -1,0 +1,133 @@
+//! Real sockets on several workers.
+mod common;
+use common::{run, Rng};
+use ritsu::{
+    io::{Listener, Stream},
+    Runtime,
+};
+use ritsu_ws::{
+    accept, connect, handshake::ClientRequest, handshake::ServerOptions, CloseCode, CloseFrame,
+    Config, Error, Message, WebSocket,
+};
+use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
+
+const CONNECTIONS: usize = 48;
+const MESSAGES: usize = 30;
+
+/// Return the number of echoed messages and how the connection ended.
+async fn echo(stream: Stream) -> (usize, Result<(), Error>) {
+    let mut count = 0;
+    let result = async {
+        let mut socket = accept(stream, &ServerOptions::default(), Config::default()).await?;
+        while let Some(message) = socket.recv().await? {
+            socket.send(&message).await?;
+            count += 1;
+        }
+        Ok(())
+    }
+    .await;
+    (count, result)
+}
+
+async fn open(address: SocketAddr, config: Config) -> WebSocket<Stream> {
+    let stream = Stream::connect(address).await.unwrap();
+    let request = ClientRequest::new(address.to_string(), "/echo");
+    connect(stream, &request, config).await.unwrap()
+}
+
+fn message(rng: &mut Rng) -> Message {
+    let size = if rng.chance(10) {
+        rng.below(100_000)
+    } else {
+        rng.below(300)
+    };
+    if rng.chance(2) {
+        Message::Text(rng.text(size))
+    } else {
+        Message::Binary(rng.bytes(size))
+    }
+}
+
+#[test]
+fn many_concurrent_connections() {
+    let rt = Runtime::new(3, 4 * CONNECTIONS).unwrap();
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut servers = rt.group();
+    let mut clients = rt.group();
+    for id in 0..CONNECTIONS {
+        clients
+            .spawn(async move {
+                let mut rng = Rng::new(id as u64);
+                let config = Config {
+                    fragment_size: NonZeroUsize::new(rng.below(3) * 1_000),
+                    ping_interval: rng.chance(2).then_some(Duration::from_millis(1)),
+                    ..Default::default()
+                };
+                let mut socket = open(address, config).await;
+                for _ in 0..MESSAGES {
+                    let message = message(&mut rng);
+                    socket.send(&message).await.unwrap();
+                    assert!(socket.recv().await.unwrap() == Some(message));
+                }
+                // Every fourth client vanishes without a close frame.
+                if !id.is_multiple_of(4) {
+                    let status = CloseFrame::new(CloseCode::NORMAL, id.to_string()).unwrap();
+                    socket.close(status).await.unwrap();
+                }
+            })
+            .unwrap();
+    }
+    let mut clean = 0;
+    run(async {
+        for _ in 0..CONNECTIONS {
+            let (stream, _) = listener.accept().await.unwrap();
+            servers.spawn(echo(stream)).unwrap();
+        }
+        for client in clients.join_all().await {
+            client.unwrap();
+        }
+        for server in servers.join_all().await {
+            let (count, result) = server.unwrap();
+            assert_eq!(count, MESSAGES);
+            match result {
+                Ok(()) => clean += 1,
+                // A reset instead of EOF depends on unread pings or pongs.
+                Err(error) => assert!(matches!(error, Error::Eof | Error::Io(_)), "{error:?}"),
+            }
+        }
+    });
+    assert_eq!(clean, CONNECTIONS - CONNECTIONS.div_ceil(4));
+    rt.shutdown();
+}
+
+#[test]
+fn stopping_the_server_ends_waiting_clients() {
+    let rt = Runtime::new(2, 32).unwrap();
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut servers = rt.group();
+    run(async {
+        let mut clients = Vec::new();
+        for _ in 0..8 {
+            let accepting = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                servers.spawn(echo(stream)).unwrap();
+            };
+            let (client, ()) =
+                ritsu::future::join(open(address, Config::default()), accepting).await;
+            clients.push(client);
+        }
+        servers.abort_all();
+        for result in servers.join_all().await {
+            assert!(result.is_err());
+        }
+        for mut client in clients {
+            assert!(matches!(
+                client.recv().await,
+                Err(Error::Eof | Error::Io(_))
+            ));
+        }
+    });
+    rt.shutdown();
+}

@@ -76,3 +76,21 @@ opening handshake has no time limit of its own.
 **Closing.** `close` sends a status, discards remaining messages and waits for
 the peer. `recv` returns `None` once both sides have closed. A stream that ends
 earlier is reported as `Error::Eof`, since data may be missing.
+
+## Examples
+
+```sh
+cargo run -p ritsu-ws --example echo_server -- 127.0.0.1:9001
+cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
+```
+
+## Test coverage
+
+- Frames: every split point of the corpus, malformed input and seeded random
+  streams compared with a separate one-shot decoder.
+- Connections: futures dropped after each small number of polls over one-byte
+  streams, seeded random cancellation of divided connections, blocked peers,
+  timeouts and 48 concurrent TCP connections.
+
+Not covered: the Autobahn test suite, TLS streams, divided TCP streams, sustained
+load, and performance. Compression is not implemented.
