@@ -218,3 +218,43 @@ fn expiration_drops_pending_once_and_ties_return_the_owned_value() {
     assert!(matches!(result, Err(io::Elapsed)));
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
+    let local = LocalExecutor::new();
+    let first = io::Listener::bind(([127, 0, 0, 1], 0).into())?;
+    let second = io::Listener::bind(([127, 0, 0, 1], 0).into())?;
+    let a = first.local_addr()?;
+    let b = second.local_addr()?;
+    let pool = ritsu::fs::FileSystem::new(1, 4)?;
+    local.run_until(async {
+        assert_eq!(io::timeout_at(Instant::now(), async { 7 }).await, Ok(7));
+        assert!(io::timeout_at(Instant::now(), pending::<()>())
+            .await
+            .is_err());
+        for (list, limit) in [
+            (&[a][..], Duration::ZERO),
+            (&[a][..], Duration::MAX),
+            (&[][..], LIMIT),
+        ] {
+            assert_eq!(
+                io::Stream::connect_any(list, limit)
+                    .await
+                    .err()
+                    .unwrap()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+        let unavailable = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        let peer = io::Stream::connect_any(&[unavailable, a, b], LIMIT).await?;
+        assert_eq!(peer.peer_addr()?, a);
+        let _ = first.accept().await?;
+        let peer = io::Stream::connect_host(&pool, "127.0.0.1", b.port(), LIMIT).await?;
+        assert_eq!(peer.peer_addr()?, b);
+        let _ = second.accept().await?;
+        Ok::<_, std::io::Error>(())
+    })?;
+    pool.shutdown();
+    Ok(())
+}

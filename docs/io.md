@@ -553,3 +553,25 @@ revision. The short-write p99 medians were 18,183, 18,968.5 and
 11,016.5 ns respectively. The colocated smol tails also varied,
 so these runs do not establish a tail guarantee. All Ritsu intervals
 reported zero allocations. The remaining gap to smol is open.
+
+### Sequential TCP attempts
+
+Stream::connect_any takes a nonempty address slice and a positive,
+representable duration per attempt. It tries addresses in order and
+returns the first connected stream or the final error. Each occurrence
+is tried once, including duplicates. Stream::connect_host resolves on
+the supplied FileSystem blocking pool first. It reports AddrNotAvailable
+for an empty resolver answer. Resolver errors propagate directly.
+
+Use timeout_at for an absolute overall deadline. It polls the operation
+first, as timeout does. Cancelling an attempt closes the socket but a
+server may already have observed a connection. A resolver job that
+entered the pool can finish after its caller stops waiting.
+
+The [ordered attempt client](../crates/ritsu/proofs/connect.rs)
+combines the actual timeout decision and retry index. Its input is a
+finite sequence of terminal observations. It proves no earlier success
+was skipped and an error can be returned only at the last index.
+DNS, descriptor lifetime, connect readiness and clock progress remain
+external. The loopback test checks a refused attempt, first-success
+selection, pool resolution, invalid limits and deadline ties.

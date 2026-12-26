@@ -60,6 +60,28 @@ fn poll_race<F: Future>(
     }
 }
 
+/// Use an absolute deadline with the same operation-first tie rule as [timeout].
+pub async fn timeout_at<F: Future>(
+    deadline: std::time::Instant,
+    future: F,
+) -> Result<F::Output, Elapsed> {
+    let mut operation = std::pin::pin!(future);
+    let mut timer = Timer::at(deadline);
+    poll_fn(|cx| poll_race(operation.as_mut(), &mut timer, cx)).await
+}
+
+include!("io/connect_steps.rs");
+connect_steps!(race_item);
+
+fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
+    if duration.is_zero() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    std::time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
 pub struct Listener(Async<TcpListener>);
 pub struct Stream(Async<TcpStream>);
 impl Listener {
@@ -75,6 +97,44 @@ impl Listener {
     }
 }
 impl Stream {
+    /// Try addresses in order with a fresh timeout for each connection.
+    /// Return the first success or the final error. The list must not be
+    /// empty. Dropping this future closes the current socket and prevents
+    /// later attempts, but a peer may already have observed a connection.
+    pub async fn connect_any(addresses: &[SocketAddr], per_attempt: Duration) -> io::Result<Self> {
+        if addresses.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut index = 0;
+        loop {
+            let address = addresses[index];
+            crate::coop::checkpoint().await;
+            let limit = attempt_deadline(per_attempt)?;
+            let attempt = timeout_at(limit, Self::connect(address))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+            if let Some(result) = finish_attempt(&mut index, addresses.len(), attempt) {
+                return result;
+            }
+        }
+    }
+
+    /// Resolve on the supplied blocking pool and try the returned addresses
+    /// in order. The per-attempt duration excludes name resolution. Wrap
+    /// the whole call in [timeout] to also bound the wait for DNS.
+    pub async fn connect_host(
+        resolver: &crate::fs::FileSystem,
+        host: impl Into<String>,
+        port: u16,
+        per_attempt: Duration,
+    ) -> io::Result<Self> {
+        attempt_deadline(per_attempt)?;
+        let addresses = resolver.resolve(host, port).await?;
+        if addresses.is_empty() {
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+        Self::connect_any(&addresses, per_attempt).await
+    }
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         Async::<TcpStream>::connect(addr).await.map(Self)
     }

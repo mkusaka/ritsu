@@ -1403,3 +1403,32 @@ on 84cce13b completed in 12m14s including the narrowed checkout control.
   runtime Loom tests, E2E, synchronization controls, rustdoc, TCB
   and Clippy. The alternating native startup results are recorded
   in perf/ring-alternating.csv and uring.md.
+
+## Ordered recovery observation and checked buffer inventory
+
+- A110 links aligned, cleared storage, live permits and registered
+  callbacks. B166–168 account for failed admissions after closure,
+  stable queue state and exclusive destructor inputs. C115–117 derive
+  predecessor identities and the six-entry bound from a fixed roster.
+- D102–103 test expiry with another live drain observer under Miri.
+  The two-phase progress client passed 85 checks and rejects reopening
+  owner service. Its second phase permits any finite callback prefix.
+- Local integration passed 427 stable, 377 Ohm, 46 memory and 153
+  runtime Loom tests, temporal, ring and buffer controls, Clippy, TCB
+  and rustdoc. The a86e2ec0 weak clients passed 541 worker, 293 boxed
+  queue and 186 inline checks.
+
+## Timed candidates and typed slot return
+
+- A111 relates oldest-live ticket selection to held capacity. B169–170
+  trace a typed inline input through publication, immediate dispatch
+  and empty teardown. C118–119 connect an installed worker to the
+  synchronized queue observation and its initial receive attempt.
+- D104 adds ordered TCP candidates, host resolution on the caller's
+  file pool and absolute deadlines. The shared attempt and timeout
+  client passed 17 checks, and a loopback test exercised refusal,
+  fallback, first success, DNS pool dispatch and deadline ties.
+- Integrated checks passed 429 stable, 379 Ohm, 46 memory and 153
+  runtime Loom tests, TCB, Clippy and rustdoc. Strict Linux on
+  6c429aff passed 86 tests, including delayed prefix retirement
+  with an unentered suffix. The a86e2ec0 weak run passed both suites.

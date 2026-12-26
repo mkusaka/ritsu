@@ -275,3 +275,21 @@ if "$verus" "${tla_args[@]}" --cfg erase_frozen_control --verify-root --verify-f
     exit 1
 fi
 echo 'Rejected discarding outstanding ownership at timeout.'
+
+if "$verus" "${tla_args[@]}" --cfg reopen_exit_control --verify-root --verify-function drain_phase "$root/temporal/retirement.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'wf1(model,drain_next(),drain_turn()' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected reopening owner service after handoff to retirement.'
+
+cp crates/ritsu/proofs/connect.rs "$tmp/clock/proofs/"
+sed 's/result.is_err()/result.is_ok()/' crates/ritsu/src/io/connect_steps.rs >"$tmp/clock/src/io/connect_steps.rs"
+if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==Some($r) && *final($i)==*old($i)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected retrying a successful connection.'
