@@ -19,8 +19,11 @@ struct State {
 
 /// Dynamic, reusable barrier. Each Party participates in the current
 /// phase and all following phases until it is dropped. Registration and
-/// phase completion are serialized. A phase with no participants does
-/// not advance again until a new party joins.
+/// phase completion are serialized.
+///
+/// Dropping a party can complete the phase for the others. When the last party
+/// leaves, the phase completes once more. After that the number stays the same
+/// until a new party joins and arrives or leaves.
 #[derive(Clone, Default)]
 pub struct Phaser(Arc<State>);
 
