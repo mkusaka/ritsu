@@ -436,3 +436,32 @@ larger generation, so two committed stale receipts never have the
 same byte and generation. The runtime test exercises all six possible
 predecessors for three successive generations and checks the full
 free stack after every drain.
+
+### Finite service under racing publishers
+
+After an owner installs a new task into an active word, the worker
+checks its own publication or completes an earlier probe. A synchronized
+attempt on a word containing the byte cannot answer Empty. The refresh
+branch follows the observation from a losing strong CAS. Since this
+worker is the sole receiver and closer, only appends can race the
+attempt. Between publication and the first pop of this word, the
+observed timestamp strictly increases on each failure. At most six
+appends can fit after publication.
+
+The shared [probe relation](../crates/verus-async/proofs/shared/probe_progress.rs)
+uses the number of predecessors and the observed FIFO depth. Its
+remaining rank is twice the predecessor count plus eight minus depth.
+A losing CAS observes greater depth. A winning pop either selects the
+target or removes one predecessor. Each step lowers the rank, initially
+at most 13. A fresh observation between visits cannot increase it.
+The [tour theorem](../crates/verus-async/temporal/tour.rs) also counts
+the cyclic distance in allocated words. A non-target advance or
+empty-region skip shortens that distance even as admission grows the
+active extent. This gives at most 13 times the allocated word count
+in rank-decreasing steps.
+
+These are bounds on the projection. They require an open word, one
+receiver, strong CAS with acquire refresh, synchronized observations,
+a valid owner roster and weakly fair service of the scan. The OS
+scheduler, completion of user polls, callback execution and wall-clock
+latency remain outside the bound.

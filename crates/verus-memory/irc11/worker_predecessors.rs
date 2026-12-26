@@ -11,6 +11,7 @@ spec fn populated(actions:Seq<Activity>,ids:Seq<usize>,used:Set<usize>)->bool {
 }
 
 
+#[verifier::spinoff_prover]
 proof fn survivor_prefix(f:Flow,id:u8,i:int,j:int)
     requires physical(f,j),pending_byte(f,id,i,j),
     ensures ({

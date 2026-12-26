@@ -35,7 +35,7 @@ fn round_trip(id: usize, capacity: usize, shards: usize) -> (out: usize)
     restore(shard, byte)
 }
 
-spec fn distance(cursor: int, target: int, count: int) -> int {
+pub open spec fn distance(cursor: int, target: int, count: int) -> int {
     if cursor <= target { target - cursor } else { count - cursor + target }
 }
 
@@ -384,5 +384,36 @@ pub fn reach_pending(extent:usize,free:usize,capacity:usize,last:usize,
     }
     assert(false);
     0
+}
+}
+
+verus! {
+// A successful earlier probe can end this tick, and admission may
+// grow the active extent before the next call. Measure the remaining
+// distance in allocated words, including any unused tail.
+pub fn foreign_visit(cursor:usize,count:usize,words:usize,budget:usize,id:usize,
+        free:usize,capacity:usize,regions:&Vec<usize>,Ghost(used):Ghost<Set<usize>>)
+        ->(out:(usize,usize))
+    requires cursor<count<=words,0<budget<=count,count<=regions@.len()*8,
+        free<=capacity,covers(used,count),used.contains(id),occupied_regions(used,regions@),
+        cursor!=id as int/7,
+    ensures out.0<count,out.1<budget,
+        0<=distance(out.0 as int,id as int/7,words as int)<
+            distance(cursor as int,id as int/7,words as int)<words,
+{
+    let block=word_location(cursor).0;
+    assert(block==cursor as int/8);
+    if sparse_scan(count,capacity,free) && regions[block]==0 {
+        assert forall|x:usize| #[trigger] used.contains(x) implies x as int/56!=cursor as int/8 by {
+            assert(regions@[x as int/56]>0);
+        }
+        let next=skip_region(cursor,count,budget);
+        assert(id as int/56!=cursor as int/8);
+        assert(!(cursor<=id as int/7<cursor+budget-next.1));
+        next
+    } else {
+        let target=locate(id).0;
+        (visit_with_growth(cursor,target,count,words),budget-1)
+    }
 }
 }
