@@ -154,3 +154,28 @@ proof fn acquisition_fallback(p: Parts, compatible: bool, slot: nat)
 }
 
 fn main() {}
+
+verus! {
+// Deferred storage is invisible to acquire. Rc uniqueness was checked
+// before deferral. Only alias retirement can make the old signal usable.
+spec fn delayed(p:Parts,size:nat,len:nat)->bool {
+    owned(p) && p.state==Join::Empty && p.join_refs==1 && size<=256 && len<256
+}
+
+proof fn retry_return(p:Parts,size:nat,len:nat,refs:nat,current:Parts)
+    requires delayed(p,size,len),refs>=1,owned(current),current.state==Join::Taken,
+        current.join_refs==1,
+    ensures ({
+        let prior=Parts{signal_refs:refs,..p};
+        let hit=release(prior,size,len);
+        let after=len+if hit.is_some(){1nat}else{0nat};
+        let keep=after<256;
+        &&& hit.is_some() <==> refs==1
+        &&& hit.is_some() ==> cached(hit.unwrap())
+        &&& after+if keep {1nat}else{0nat}<=256
+        &&& keep && current.signal_refs>1 ==>
+            delayed(Parts{state:Join::Empty,..current},size,after)
+        &&& refs>1 ==> acquire(prior,hit,true,p.slot).signal!=p.signal
+    }),
+{}
+}

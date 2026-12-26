@@ -544,3 +544,9 @@ projects one occupied slot in an arbitrary batch onto the visible event
 rank. A matching data CQE or confirmed drain clears it. Other completions
 leave that slot intact. A mutation withholding confirmed drain cleanup
 fails the zero-rank postcondition.
+
+[Fault endurance](soak.md#repeated-fault-timing) completed 34,788 forced
+double losses on f673b544, including 17,394 simulated thread creation
+failures with synchronous recovery. The test checks the original buffer
+address and a later overwrite to detect replay. The measured maximum
+is not a recovery deadline.

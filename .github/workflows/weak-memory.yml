@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/weak-memory.yml'
       - 'scripts/memory.sh'
+      - 'scripts/weak-parallel.sh'
       - 'scripts/bootstrap.sh'
       - 'crates/verus-memory/**'
       - 'crates/ritsu/src/**'
@@ -51,6 +52,4 @@ jobs:
           vargo build --vstd-weak-memory
       - name: Verify visibility and negative controls
         run: |
-          test -x "$IRC11_VERUS"
-          bash scripts/memory.sh
-          bash crates/verus-memory/check-controls.sh
+          bash scripts/weak-parallel.sh

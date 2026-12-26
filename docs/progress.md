@@ -1101,3 +1101,19 @@ Loom cases and the real worker race under strict Miri passed.
   The projection of a live slot through the actual batch operations
   passed 54 temporal-client checks and a skipped-drain control. This
   still requires a terminal arrival and fair local service.
+
+## 2026-12-26 — Remote notification and recovery evidence
+
+- A checks live observer and guard rights through dispatch and reader
+  retirement. B connects mask and FIFO ownership to weak atomics.
+  C checks shutdown sweeps, stale observations and producer rollback.
+- Local and compact tasks release signal locks before notification.
+  [Matched remote handoffs](recycler.md#remote-publication-through-join)
+  identified and addressed the borrowed wake allocation regression.
+  Four park Loom checks and seven strict Miri cases passed. This does
+  not close migration, allocator or general fairness obligations.
+- D completed [8,697 fault waves](soak.md#repeated-fault-timing)
+  on f673b544. The newer recovery loop is being tested separately.
+- Independent visibility and storage controls now run concurrently.
+  Both passed locally on the a2e04df8 proof inputs in 481 seconds.
+  The previous weak-memory CI job on c2e1969b also passed.

@@ -229,3 +229,11 @@ nearest ranks with integer millisecond bins. Values of at least ten
 seconds occupy the last bin and increment the reported overflow count.
 The maximum is independent of binning. These numbers do not measure
 ordinary I/O service or individual request latency.
+
+The [30-minute fault run](https://github.com/mkusaka/ritsu/actions/runs/51990228291)
+on f673b544 completed 8,697 four-lane waves in 1,800,092 ms. All 34,788
+operations exercised lost data and first-drain notifications. The
+slowest wave took 233 ms. Open descriptors returned from 6 to 6 and
+threads from 2 to 2. These are endpoint counts, not peak usage or a
+proof of leak freedom. This run predates the one-pass retirement loop
+and the percentile measurements.

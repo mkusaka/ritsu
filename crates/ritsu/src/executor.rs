@@ -231,11 +231,14 @@ struct Parts<T> {
 // Restrict retained memory even if a burst of tasks returns very large values.
 type Spare = (Arc<Signal>, Rc<dyn Any>);
 #[derive(Default)]
-struct Recycler(RefCell<Vec<Spare>>);
+struct Recycler {
+    available: RefCell<Vec<Spare>>,
+    deferred: Cell<Option<Spare>>,
+}
 
 impl Recycler {
     fn acquire<T: 'static>(&self, id: usize, queue: &Arc<Queue>) -> Parts<T> {
-        if let Some((mut signal, erased)) = self.0.borrow_mut().pop() {
+        if let Some((mut signal, erased)) = self.available.borrow_mut().pop() {
             // Exclusive access is mandatory. A waker retained on another thread
             // must never gain access to a new task through the old signal.
             if let Some(inner) = Arc::get_mut(&mut signal) {
@@ -258,18 +261,29 @@ impl Recycler {
     }
 
     fn release<T: 'static>(&self, mut parts: Parts<T>) {
-        if std::mem::size_of::<Join<T>>() > 256 || self.0.borrow().len() >= 256 {
+        if std::mem::size_of::<Join<T>>() > 256 || self.available.borrow().len() >= 256 {
             return;
         }
         let Some(join) = Rc::get_mut(&mut parts.join) else {
             return;
         };
-        if Arc::get_mut(&mut parts.signal).is_none() {
-            return;
-        }
         debug_assert!(matches!(join.get_mut(), Join::Taken));
         *join.get_mut() = Join::Waiting(None);
-        self.0.borrow_mut().push((parts.signal, parts.join));
+        let mut cache = self.available.borrow_mut();
+        // A producer using wake_by_ref may still hold the last alias.
+        // Retry once on a later return. Never expose a shared signal.
+        if let Some((mut old, empty)) = self.deferred.take() {
+            if Arc::get_mut(&mut old).is_some() {
+                cache.push((old, empty));
+            }
+        }
+        if cache.len() < 256 {
+            if Arc::get_mut(&mut parts.signal).is_some() {
+                cache.push((parts.signal, parts.join));
+            } else {
+                self.deferred.set(Some((parts.signal, parts.join)));
+            }
+        }
     }
 }
 
@@ -519,6 +533,35 @@ impl LocalExecutor {
                     // Give a runnable peer a turn even if the root woke itself.
                     self.tick();
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_waker_requires_unique_ownership_at_later_return() {
+        for escaped in [false, true] {
+            let owner = LocalExecutor::new();
+            let task = owner.spawn_local(async { 1usize });
+            let alias = task.parts.as_ref().unwrap().signal.clone();
+            let id = Arc::as_ptr(&alias);
+            assert_eq!(owner.run_until(task), Ok(1));
+            assert!(owner.recycler.available.borrow().is_empty());
+            let next = owner.spawn_local(async { 2usize });
+            assert_ne!(Arc::as_ptr(&next.parts.as_ref().unwrap().signal), id);
+            let retained = escaped.then(|| alias.clone());
+            drop(alias);
+            assert_eq!(owner.run_until(next), Ok(2));
+            let cache = owner.recycler.available.borrow();
+            assert_eq!(cache.iter().any(|(s, _)| Arc::as_ptr(s) == id), !escaped);
+            drop(cache);
+            if let Some(signal) = retained {
+                signal.wake();
+                assert!(!owner.tick());
             }
         }
     }
