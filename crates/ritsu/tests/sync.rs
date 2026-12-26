@@ -61,3 +61,83 @@ fn aborted_holder_releases_permit() {
     assert!(ex.tick());
     assert!(sem.try_acquire().is_some());
 }
+
+mod lock_misuse {
+    use ritsu::sync::{Mutex, RwLock};
+    use std::{
+        future::Future,
+        panic::{catch_unwind, AssertUnwindSafe},
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    fn message<R>(f: impl FnOnce() -> R) -> String {
+        let payload = match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(_) => return "no panic".into(),
+            Err(payload) => payload,
+        };
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_forgotten_guard_is_reported_by_every_unlocked_accessor() {
+        let expected = "a guard of this lock was forgotten";
+        let mut lock = Mutex::new(1);
+        std::mem::forget(lock.try_lock().unwrap());
+        assert_eq!(message(|| *lock.get_mut()), expected);
+        assert_eq!(message(|| lock.into_inner()), expected);
+        for write in [false, true] {
+            let mut lock = RwLock::new(1);
+            if write {
+                std::mem::forget(lock.try_write().unwrap());
+            } else {
+                std::mem::forget(lock.try_read().unwrap());
+            }
+            assert_eq!(message(|| *lock.get_mut()), expected);
+            assert_eq!(message(|| lock.into_inner()), expected);
+        }
+    }
+
+    #[test]
+    fn a_finished_lock_future_cannot_lock_again() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let lock = Mutex::new(1);
+        for contended in [false, true] {
+            let held = contended.then(|| lock.try_lock().unwrap());
+            let mut wait = pin!(lock.lock());
+            if contended {
+                assert!(wait.as_mut().poll(&mut cx).is_pending());
+                drop(held);
+            }
+            let Poll::Ready(guard) = wait.as_mut().poll(&mut cx) else {
+                panic!("the lock was free")
+            };
+            drop(guard);
+            assert_eq!(
+                message(|| wait.as_mut().poll(&mut cx).is_ready()),
+                "lock future polled after completion"
+            );
+            assert!(lock.try_lock().is_some());
+        }
+    }
+
+    #[test]
+    fn a_recursive_read_waits_behind_a_queued_writer() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let lock = RwLock::new(1);
+        let first = lock.try_read().unwrap();
+        let mut writer = Box::pin(lock.write());
+        assert!(writer.as_mut().poll(&mut cx).is_pending());
+        assert!(lock.try_read().is_none());
+        let mut second = pin!(lock.read());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        // Only cancelling the writer lets the second read proceed.
+        drop(writer);
+        assert!(second.as_mut().poll(&mut cx).is_ready());
+        drop(first);
+    }
+}

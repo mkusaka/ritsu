@@ -160,6 +160,8 @@ runtime.shutdown();
 - Dropping a pending `recv` loses nothing. Dropping a pending `send` drops its value.
 - `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
   moves the value into its guard, so box large values.
+- Do not await a second `RwLock` read while holding a read guard. A writer queued in
+  between deadlocks both.
 
 ## Timeouts
 

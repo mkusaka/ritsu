@@ -25,6 +25,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+// Leaking a guard keeps the value from the lock for good. The accessors that
+// bypass locking have nothing to return then.
+const FORGOTTEN: &str = "a guard of this lock was forgotten";
+
 struct State<T> {
     data: Option<T>,
     queue: RegisteredTickets,
@@ -72,6 +76,7 @@ impl<T> Mutex<T> {
         Lock {
             lock: self,
             ticket: None,
+            done: false,
         }
     }
     /// Take the lock if it is free and not reserved for a waiter.
@@ -89,14 +94,18 @@ impl<T> Mutex<T> {
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn into_inner(self) -> T {
-        take_slot(self.0.into_inner().unwrap().data)
+        let data = self.0.into_inner().unwrap().data;
+        assert!(data.is_some(), "{FORGOTTEN}");
+        take_slot(data)
     }
     /// Access the value without locking, using the exclusive borrow.
     ///
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn get_mut(&mut self) -> &mut T {
-        edit_slot(&mut self.0.get_mut().unwrap().data)
+        let data = &mut self.0.get_mut().unwrap().data;
+        assert!(data.is_some(), "{FORGOTTEN}");
+        edit_slot(data)
     }
 }
 impl<T: Default> Default for Mutex<T> {
@@ -106,26 +115,33 @@ impl<T: Default> Default for Mutex<T> {
 }
 /// The future returned by [`Mutex::lock`]. Dropping it leaves the queue. If the
 /// lock was already reserved for it, the reservation passes to the next waiter.
+///
+/// # Panics
+/// Panics if polled again after completing.
 #[must_use]
 pub struct Lock<'a, T> {
     lock: &'a Mutex<T>,
     ticket: Option<Ticket>,
+    done: bool,
 }
 impl<'a, T> Future for Lock<'a, T> {
     type Output = MutexGuard<'a, T>;
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        assert!(!this.done, "lock future polled after completion");
         if this.ticket.is_none() {
             // A queued waiter may already own the lock. Never delay that one.
             std::task::ready!(crate::coop::poll_available(cx));
             if let Some(guard) = this.lock.try_lock() {
+                this.done = true;
                 crate::coop::spend();
                 return Poll::Ready(guard);
             }
         }
         let result = this.contended(cx);
         if result.is_ready() {
+            this.done = true;
             crate::coop::spend();
         }
         result
@@ -245,10 +261,15 @@ struct Shared<T> {
 /// A lock allowing many readers or one writer, held across awaits.
 ///
 /// Readers and writers queue in one FIFO order. Once a writer waits, later
-/// readers wait behind it. Therefore a task that holds a read guard and awaits
-/// another read of the same lock can deadlock with a writer between them.
-/// There is no poisoning, as with [`Mutex`]. Forgetting a guard blocks later
-/// writers forever, and a forgotten write guard also blocks readers.
+/// readers wait behind it, so writers are not starved. There is no poisoning,
+/// as with [`Mutex`]. Forgetting a guard blocks later writers forever, and a
+/// forgotten write guard also blocks readers.
+///
+/// # Deadlock on recursive reads
+/// A task must not await a second read while it holds a read guard of the same
+/// lock. If a writer queued in between, the writer waits for the first guard and
+/// the second read waits for the writer. [`RwLock::try_read`] returns None in
+/// that case. Pass the guard or a reference down instead of locking again.
 ///
 /// ```
 /// use ritsu::{sync::RwLock, LocalExecutor};
@@ -316,7 +337,8 @@ impl<T> RwLock<T> {
             }),
         }
     }
-    /// Wait for shared access. Dropping a pending call leaves the queue.
+    /// Wait for shared access. Dropping a pending call leaves the queue. See
+    /// [the deadlock on recursive reads](RwLock#deadlock-on-recursive-reads).
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
         std::future::poll_fn(crate::coop::poll_available).await;
         if let Some(reader) = self.try_read() {
@@ -386,14 +408,18 @@ impl<T> RwLock<T> {
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn get_mut(&mut self) -> &mut T {
-        Arc::get_mut(edit_slot(&mut self.data.get_mut().unwrap().value)).unwrap()
+        let value = &mut self.data.get_mut().unwrap().value;
+        assert!(value.is_some(), "{FORGOTTEN}");
+        Arc::get_mut(edit_slot(value)).expect(FORGOTTEN)
     }
     /// Consume the lock and return the value.
     ///
     /// # Panics
     /// Panics if a guard was forgotten.
     pub fn into_inner(self) -> T {
-        Arc::into_inner(take_slot(self.data.into_inner().unwrap().value)).unwrap()
+        let value = self.data.into_inner().unwrap().value;
+        assert!(value.is_some(), "{FORGOTTEN}");
+        Arc::into_inner(take_slot(value)).expect(FORGOTTEN)
     }
 }
 impl<T: Default> Default for RwLock<T> {
