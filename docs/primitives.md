@@ -307,8 +307,8 @@ Conditional service assumes the tracked future remains live, no ticket
 wrap, serialized queue mutations, normal callbacks, eventual service
 while waiting and repoll after selection. A held permit can delay service
 forever. The queue argument applies to FIFO grants. A channel retry is
-not an exclusive grant and can lose to a new producer. The Verus client
-and temporal model are checked separately. Establishing that each lock,
+not an exclusive grant and can lose to a new producer. The temporal client now checks
+executable queue projections as well. Establishing that each lock,
 destructor and callback execution refines these transitions is still open.
 [Loom](../crates/ritsu/loom/tests/wait_map.rs) exercises cancellation,
 selection and a late arrival with the shared registration bodies.
@@ -401,3 +401,54 @@ and [public tests](../crates/ritsu/tests/native_sync.rs) cover refill,
 requeue and cancellation. Channel close and paired wakes drain the
 remaining callbacks before propagating an unwind, and blocking consumers
 are notified first.
+
+## Progress with finite interference
+
+The [temporal client](../crates/verus-async/temporal/permit.rs)
+imports the executable queue, subscription and payload proofs in one
+verification run. Extraction and competitor cancellation project to
+both the permit and retry progress relations. It checks the selected
+repoll, closure, payload commit and rejoin cuts against the retry
+relation. Physical rank is bounded by BTreeMap length.
+
+For a live noncancelling operation, assume repeated service or removal
+of predecessors, eventual repoll after selection, and continued execution
+of an attempt. If the operation loses finitely many races, it eventually
+commits or observes closure. Every lost race spends one unit of a finite
+ghost budget. This includes immediate retries that never actually park.
+The ranking function gives each remaining loss enough weight to cover
+any new queue rank. A mutant rejoining without spending that unit fails
+the proof. Run `bash scripts/temporal.sh` for the positive client, which
+verified 51 items including imports.
+
+The theorem cannot guarantee a finite number of losses against endless
+barging. It checks the projections of individual steps, assuming a
+history assembled according to the transition relation. It leaves
+scheduler fairness, callback delivery, mutex progress and complete
+trace assembly as obligations.
+
+## Endpoint and backpressure comparison
+
+Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin channels`.
+The [raw sample](../perf/channels.csv) uses each native endpoint type
+with an independent LocalExecutor per OS thread on both implementations.
+Each run delivers 16,384 messages. SPSC uses 1 sender and 1 receiver,
+MPSC uses 4 and 1, and MPMC uses 4 and 4. Each receiver has a fixed
+quota. The harness checks all identities exactly once and validates
+per-sender order within each consumer's observations. Latency begins
+before the send attempt and includes queueing and backpressure. Elapsed
+time runs from the start barrier through the last receive. Results use
+the median across eight alternating rounds after warm-up.
+
+| Endpoint | Capacity | Elapsed ms, Ritsu / async-channel | p50 µs | p99 µs | p99.9 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SPSC | 1 | 313.53 / 201.25 | 23.21 / 18.54 | 108.69 / 66.47 | 567.65 / 232.14 |
+| MPSC | 1 | 345.59 / 217.59 | 72.06 / 38.09 | 597.01 / 319.76 | 2183.66 / 1254.88 |
+| MPMC | 1 | 337.48 / 141.45 | 72.40 / 16.43 | 630.42 / 212.08 | 2511.34 / 413.75 |
+| SPSC | 64 | 2.66 / 3.38 | 4.66 / 2.88 | 25.86 / 35.36 | 89.61 / 77.78 |
+| MPSC | 64 | 15.03 / 18.36 | 19.31 / 4.43 | 273.98 / 858.59 | 470.89 / 1204.23 |
+| MPMC | 64 | 6.49 / 9.71 | 8.90 / 4.01 | 38.98 / 131.17 | 94.01 / 247.98 |
+
+All capacity-one cases favor async-channel on this shared host. Capacity
+64 reduces elapsed time for Ritsu with higher median message latency.
+The samples do not isolate executor parking from queue contention.
