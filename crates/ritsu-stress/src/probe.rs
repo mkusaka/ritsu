@@ -1,8 +1,9 @@
 //! Poll futures by hand with wakers that record what happened to them.
 
+use ritsu::{coop::checkpoint, LocalExecutor};
 use std::{
-    future::Future,
-    pin::Pin,
+    future::{poll_fn, Future},
+    pin::{pin, Pin},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -23,6 +24,7 @@ pub struct Probe<'a, T> {
     future: Option<Pin<Box<dyn Future<Output = T> + 'a>>>,
     latest: Option<Arc<Beat>>,
     replaced: Vec<Arc<Beat>>,
+    starved: bool,
 }
 
 impl<'a, T> Probe<'a, T> {
@@ -31,6 +33,7 @@ impl<'a, T> Probe<'a, T> {
             future: Some(Box::pin(future)),
             latest: None,
             replaced: Vec::new(),
+            starved: false,
         }
     }
     pub fn polled(&self) -> bool {
@@ -56,6 +59,7 @@ impl<'a, T> Probe<'a, T> {
         }
         let beat = self.latest.clone().unwrap();
         beat.0.store(0, Ordering::SeqCst);
+        self.starved = false;
         let waker = Waker::from(beat);
         let future = self.future.as_mut().expect("polled after completion");
         let result = future.as_mut().poll(&mut Context::from_waker(&waker));
@@ -63,6 +67,29 @@ impl<'a, T> Probe<'a, T> {
             self.future = None;
         }
         result
+    }
+    /// Poll inside a ritsu executor whose cooperative budget is used up. An
+    /// operation may then wake itself and return pending without progress.
+    pub fn poll_starved(&mut self, fresh: bool) -> Poll<T> {
+        let mut result = Poll::Pending;
+        LocalExecutor::new().run_until(poll_fn(|cx| {
+            let mut spent = false;
+            for _ in 0..10_000 {
+                spent = pin!(checkpoint()).poll(cx).is_pending();
+                if spent {
+                    break;
+                }
+            }
+            assert!(spent, "the budget has no end");
+            result = self.poll(fresh);
+            Poll::Ready(())
+        }));
+        self.starved = result.is_pending() && self.woken();
+        result
+    }
+    /// Whether the latest poll only yielded for lack of budget.
+    pub fn starved(&self) -> bool {
+        self.starved
     }
     /// Wakes delivered to a waker after another one replaced it.
     pub fn stale_wakes(&self) -> usize {

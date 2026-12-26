@@ -196,7 +196,7 @@ impl<'a, G: Grants<'a>> World<'a> for Fifo<'a, G> {
         if let Some(free) = self.object.free() {
             assert_eq!(free, self.free, "free rights");
         }
-        for (id, probe) in probes.iter() {
+        for (id, probe) in probes.iter().filter(|(_, probe)| !probe.starved()) {
             if let Some((_, assigned)) = self.queue.iter().find(|(other, _)| other == id) {
                 assert_eq!(probe.woken(), *assigned, "wake of {id}");
             }
@@ -394,7 +394,10 @@ impl<'a> World<'a> for Rounds<'a> {
         self.released.remove(&id);
     }
     fn check(&mut self, probes: &Probes<'a, usize, bool>) {
-        for (id, probe) in probes.iter().filter(|(_, probe)| probe.polled()) {
+        for (id, probe) in probes
+            .iter()
+            .filter(|(_, probe)| probe.polled() && !probe.starved())
+        {
             assert_eq!(probe.woken(), self.released.contains(id), "wake of {id}");
         }
     }
@@ -804,7 +807,10 @@ impl World<'static> for Broadcasts {
         self.waits.remove(&id);
     }
     fn check(&mut self, probes: &Probes<'static, Self::Tag, ()>) {
-        for ((id, kind), probe) in probes.iter().filter(|(_, probe)| probe.polled()) {
+        for ((id, kind), probe) in probes
+            .iter()
+            .filter(|(_, probe)| probe.polled() && !probe.starved())
+        {
             assert_eq!(probe.woken(), self.waits[id].1, "wake of {kind:?} {id}");
         }
         assert_eq!(self.token.is_cancelled(), self.raised);

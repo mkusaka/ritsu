@@ -13,7 +13,7 @@ pub trait World<'a> {
     fn step(&mut self, rng: &mut Rng, probes: &mut Probes<'a, Self::Tag, Self::Out>);
     /// An operation completed.
     fn ready(&mut self, tag: Self::Tag, out: Self::Out);
-    /// A poll returned pending.
+    /// A poll returned pending. Not called if it only ran out of budget.
     fn pending(&mut self, _tag: &Self::Tag) {}
     /// The future was dropped before it completed.
     fn cancelled(&mut self, _tag: Self::Tag, _polled: bool, _woken: bool) {}
@@ -51,14 +51,19 @@ fn poll<'a, W: World<'a>>(
     probes: &mut Probes<'a, W::Tag, W::Out>,
     index: usize,
     fresh: bool,
+    starve: bool,
 ) -> bool {
     let (tag, probe) = &mut probes.0[index];
-    let result = probe.poll(fresh);
+    let result = if starve {
+        probe.poll_starved(fresh)
+    } else {
+        probe.poll(fresh)
+    };
     note(|| {
-        let state = if result.is_ready() {
-            "ready"
-        } else {
-            "pending"
+        let state = match result {
+            Poll::Ready(_) => "ready",
+            Poll::Pending if probe.starved() => "out of budget",
+            Poll::Pending => "pending",
         };
         format!("poll {tag:?}, {state}")
     });
@@ -70,6 +75,7 @@ fn poll<'a, W: World<'a>>(
             world.ready(tag, out);
             true
         }
+        Poll::Pending if probe.starved() => false,
         Poll::Pending => {
             let tag = tag.clone();
             world.pending(&tag);
@@ -107,13 +113,13 @@ fn settle<'a, W: World<'a>>(world: &mut W, rng: &mut Rng, probes: &mut Probes<'a
         assert!(rounds < 100_000, "wakes never end");
         let index = woken[rng.below(woken.len())];
         let fresh = rng.chance(50);
-        poll(world, probes, index, fresh);
+        poll(world, probes, index, fresh, false);
         world.check(probes);
     }
     for index in (0..probes.len()).rev() {
         let tag = probes.0[index].0.clone();
         assert!(
-            !poll(world, probes, index, true),
+            !poll(world, probes, index, true, false),
             "missed wake: {tag:?} was ready but its latest waker was not woken"
         );
         assert!(
@@ -131,6 +137,7 @@ pub fn explore<'a, W: World<'a>>(world: &mut W, rng: &mut Rng, steps: usize) {
     // A mix that differs by case reaches both crowded and quiet states.
     let polls = rng.range(20, 60);
     let cancels = rng.range(0, 20);
+    let starved = if rng.chance(50) { 25 } else { 0 };
     for _ in 0..steps {
         let choice = rng.below(100);
         if choice < polls && !probes.is_empty() {
@@ -143,7 +150,8 @@ pub fn explore<'a, W: World<'a>>(world: &mut W, rng: &mut Rng, steps: usize) {
                 rng.below(probes.len())
             };
             let fresh = rng.chance(50);
-            poll(world, &mut probes, index, fresh);
+            let starve = rng.chance(starved);
+            poll(world, &mut probes, index, fresh, starve);
         } else if choice < polls + cancels && !probes.is_empty() {
             let index = rng.below(probes.len());
             cancel(world, &mut probes, index);
