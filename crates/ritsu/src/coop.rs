@@ -8,7 +8,8 @@
 //! those needs its own [`checkpoint`]. Computation is never interrupted.
 use std::{
     cell::Cell,
-    future::poll_fn,
+    future::{poll_fn, Future},
+    pin::pin,
     task::{Context, Poll},
 };
 /// Units of work available to one poll of a task or root future.
@@ -19,6 +20,10 @@ thread_local! {
 
 /// Restore the enclosing poll even after unwinding or a nested executor.
 pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
+    with_budget(Some(DEFAULT_BUDGET), poll)
+}
+
+fn with_budget<T>(budget: Option<u32>, poll: impl FnOnce() -> T) -> T {
     struct Reset(Option<u32>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -27,7 +32,7 @@ pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
     }
     #[cfg(feature = "diagnostics")]
     crate::diagnostics::POLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _guard = Reset(LEFT.replace(Some(DEFAULT_BUDGET)));
+    let _guard = Reset(LEFT.replace(budget));
     poll()
 }
 
@@ -73,4 +78,15 @@ pub async fn yield_now() {
         }
     })
     .await
+}
+
+/// Run a future without a budget, so its checkpoints never yield.
+///
+/// Use this for a single nonblocking probe, whose pending result must mean
+/// that nothing is ready rather than that the budget is spent. A long loop
+/// inside would starve other tasks. The budget of the enclosing task is
+/// neither used nor refilled. Dropping this drops the inner future.
+pub async fn unconstrained<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    poll_fn(|cx| with_budget(None, || future.as_mut().poll(cx))).await
 }

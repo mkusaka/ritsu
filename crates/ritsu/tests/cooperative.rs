@@ -131,3 +131,35 @@ fn abandoning_join_next_keeps_task_and_cancellation_right() {
     assert!(group.is_empty());
     rt.shutdown();
 }
+
+#[test]
+fn an_unconstrained_probe_ignores_and_preserves_the_budget() {
+    use ritsu::coop::{checkpoint, unconstrained, DEFAULT_BUDGET};
+    use std::{
+        future::{poll_fn, Future},
+        pin::pin,
+    };
+    let run = async {
+        let mut spent = pin!(async {
+            for _ in 0..DEFAULT_BUDGET {
+                checkpoint().await;
+            }
+            // Every unit is gone. The probe still completes in this poll.
+            unconstrained(async {
+                for _ in 0..3 * DEFAULT_BUDGET {
+                    checkpoint().await;
+                }
+            })
+            .await;
+            checkpoint().await;
+        });
+        let mut polls = 0;
+        poll_fn(|cx| {
+            polls += 1;
+            spent.as_mut().poll(cx)
+        })
+        .await;
+        polls
+    };
+    assert_eq!(ritsu::LocalExecutor::new().run_until(run), 2);
+}
