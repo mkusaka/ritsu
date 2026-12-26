@@ -2231,3 +2231,30 @@ that the corresponding operation violates its precondition. Another
 control rejects using an old receipt to clear the current debt.
 These checks detect ordering drift without asserting that every
 weaker instruction admits a counterexample on hardware.
+
+[The weak-memory client](../crates/verus-memory/irc11/park.rs) now
+extracts the same operands and orders into PAtomicWeakU8 operations.
+Each successful RMW extends a dense modification history. The physical
+release appends the publishing view, and both the fast claim and the
+final swap acquire every view in a coalesced release sequence.
+The load proof allows a stale WAITING read until the consumer's view
+passes registration. The sleeping mutex and Condvar must supply the
+eventual recheck. Weakening the acquisition still fails visibility.
+
+[The weak round](../crates/verus-memory/irc11/park_round.rs) starts
+with the physical claim from IDLE and maintains the registration
+timestamp across repeated release swaps. Given the sleeping mutex
+transfer of the first notifier's view, the subsequent Acquire load
+cannot read the older WAITING state. Removing that transfer failed
+the no-resleep postcondition. A racing timeout consumes all releases
+already present or restores IDLE for a later publisher. The standard
+mutex's transfer of the view remains a premise.
+
+The [lock history client](../crates/verus-memory/irc11/park_lock.rs)
+derives that view transfer from a chain of ordinary unlock-to-lock
+edges on one mutex. After a terminal swap and a second claim, a
+notification from the first registration may contribute its view
+without creating a new token. The executable recheck then observes
+WAITING in the absence of a second publication. The shared
+[transfer lemma](../crates/verus-memory/proofs/support/mutex_transfer.rs)
+does not verify the implementation of the standard mutex or Condvar.
