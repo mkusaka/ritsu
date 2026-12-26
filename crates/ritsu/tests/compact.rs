@@ -1,0 +1,103 @@
+#![cfg(feature = "compact")]
+use ritsu::{compact::Executor, oneshot, Cancelled};
+use std::{
+    cell::Cell,
+    future::{pending, poll_fn},
+    rc::Rc,
+    task::Poll,
+};
+
+#[test]
+fn non_send_can_resume_from_remote_thread() {
+    let ex = Executor::with_capacity(1);
+    let marker = Rc::new(Cell::new(0));
+    let local = marker.clone();
+    let (tx, rx) = oneshot::channel();
+    let parent = ex.spawn_local(async move {
+        local.set(rx.await.unwrap());
+        local
+    });
+    assert!(ex.tick());
+    std::thread::spawn(move || tx.send(42).unwrap())
+        .join()
+        .unwrap();
+    assert!(Rc::ptr_eq(&ex.run_until(parent).unwrap(), &marker));
+    assert_eq!(marker.get(), 42);
+}
+
+#[test]
+fn completed_handle_cannot_cancel_reused_slot() {
+    let ex = Executor::with_capacity(1);
+    let old = ex.spawn_local(async { 1 });
+    assert!(ex.tick());
+    let current = ex.spawn_local(async { 2 });
+    old.abort();
+    assert_eq!(ex.run_until(current), Ok(2));
+    assert_eq!(ex.run_until(old), Ok(1));
+}
+
+#[test]
+fn stale_remote_wake_does_not_revive_a_cancelled_generation() {
+    let ex = Executor::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = ex.spawn_local(poll_fn(move |cx| {
+        tx.send(cx.waker().clone()).unwrap();
+        Poll::<()>::Pending
+    }));
+    assert!(ex.tick());
+    let stale = rx.recv().unwrap();
+    task.abort();
+    assert_eq!(ex.run_until(task), Err(Cancelled));
+    let second = ex.spawn_local(pending::<()>());
+    assert!(ex.tick());
+    std::thread::spawn(move || stale.wake()).join().unwrap();
+    assert!(!ex.tick());
+    drop(second);
+    assert!(ex.tick());
+}
+
+#[test]
+fn shutdown_cleans_pending_detached_and_never_started() {
+    let ex = Executor::default();
+    let marker = Rc::new(());
+    let held = marker.clone();
+    ex.spawn_local(async move {
+        pending::<()>().await;
+        drop(held);
+    })
+    .detach();
+    ex.tick();
+    let task = ex.spawn_local(pending::<()>());
+    drop(ex);
+    assert_eq!(Rc::strong_count(&marker), 1);
+    assert_eq!(Executor::default().run_until(task), Err(Cancelled));
+}
+
+#[test]
+fn remote_wake_racing_shutdown_preserves_owner_drop() {
+    struct Check(std::thread::ThreadId);
+    impl Drop for Check {
+        fn drop(&mut self) {
+            assert_eq!(self.0, std::thread::current().id());
+        }
+    }
+    for _ in 0..64 {
+        let ex = Executor::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = Check(std::thread::current().id());
+        ex.spawn_local(async move {
+            let _guard = guard;
+            poll_fn(move |cx| {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::<()>::Pending
+            })
+            .await;
+        })
+        .detach();
+        ex.tick();
+        let waker = rx.recv().unwrap();
+        let join = std::thread::spawn(move || waker.wake());
+        drop(ex);
+        join.join().unwrap();
+    }
+}

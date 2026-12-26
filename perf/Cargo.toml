@@ -2,12 +2,13 @@
 
 [package]
 name = "ritsu-perf"
+default-run = "ritsu-perf"
 version = "0.1.0"
 publish = false
 edition = "2021"
 
 [dependencies]
-ritsu = { path = "../crates/ritsu" }
+ritsu = { path = "../crates/ritsu", features = ["compact"] }
 tokio = { version = "1", features = ["rt"] }
 smol = "2"
 async-task = "4"

@@ -15,3 +15,6 @@ pub mod sync;
 
 #[cfg(all(target_os = "linux", feature = "uring"))]
 pub mod uring;
+
+#[cfg(feature = "compact")]
+pub mod compact;

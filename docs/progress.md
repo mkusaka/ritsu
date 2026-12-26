@@ -124,3 +124,11 @@ and join functions for four serialized timing classes plus withdrawal cases.
 The registration mutation fails the expected proof precondition. Four runtime
 tests exercise the handoff. This does not establish refinement for arbitrary
 thread executions, scheduling fairness or the lock implementation.
+
+## 2026-12-26 — M1 measurements and M3 compact experiment
+
+[Cold phase counts](compact.md) separate setup from first spawn. Ten matched
+samples gave 9 total allocations on the reference and 6 on either compact
+configuration. Only the reserved small task used one spawn allocation.
+Five compact tests cover local state, remote wake, reuse and shutdown.
+The optional async-task backend extends the TCB. Keep the reference default.
