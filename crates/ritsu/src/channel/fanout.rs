@@ -150,7 +150,10 @@ impl<T> Cursor<T> {
 
 macro_rules! endpoints {
     () => {
+        /// A cloneable publishing endpoint. Dropping the last clone closes the
+        /// channel. Receivers can still observe what they have not seen.
         pub struct Sender<T>(Arc<Publisher<T>>);
+        /// A receiving endpoint with its own position.
         pub struct Receiver<T>(Cursor<T>);
         impl<T> Clone for Sender<T> {
             fn clone(&self) -> Self {
@@ -164,8 +167,11 @@ macro_rules! endpoints {
             }
         }
         impl<T> Sender<T> {
-            /// Return the receiver count at commit or return the unsent
-            /// payload when closed or currently without any receivers.
+            /// Publish without waiting and return the receiver count at that moment. The
+            /// count does not mean those receivers will read the value.
+            ///
+            /// Fails with the value, leaving the channel unchanged, when it is closed or
+            /// currently has no receivers.
             pub fn send(&self, value: T) -> Result<usize, SendError<T>> {
                 self.0.send(value)
             }
@@ -173,10 +179,12 @@ macro_rules! endpoints {
             pub fn subscribe(&self) -> Receiver<T> {
                 Receiver(self.0.subscribe())
             }
-            /// Seal the channel. Current receivers may drain unseen values.
+            /// Reject further sends from every clone. Current receivers may drain unseen
+            /// values. Returns true only for the call that closed the channel.
             pub fn close(&self) -> bool {
                 self.0.close()
             }
+            /// Number of receivers at the time of the call.
             pub fn receiver_count(&self) -> usize {
                 let publisher = self.0.as_ref();
                 publisher.0.state.lock().unwrap().receivers
@@ -185,15 +193,44 @@ macro_rules! endpoints {
     };
 }
 
-/// A bounded, ordered history shared by receivers. Slow receivers report
-/// the precise lag before resuming at the oldest still retained payload.
+/// A bounded, ordered history where every receiver sees every value.
+///
+/// Sending never waits. When the history is full the oldest value is dropped,
+/// and a receiver that had not read it gets [`RecvError::Lagged`] with the
+/// number of missed values before it resumes at the oldest retained one.
+/// Values stay allocated until later sends displace them or all receivers are
+/// gone.
+///
+/// [`RecvError::Lagged`]: broadcast::RecvError::Lagged
+///
+/// ```
+/// use ritsu::{channel::broadcast, LocalExecutor};
+///
+/// let (tx, mut fast) = broadcast::channel(2);
+/// let mut slow = fast.clone();
+/// LocalExecutor::new().run_until(async {
+///     tx.send(1).unwrap();
+///     assert_eq!(*fast.recv().await.unwrap(), 1);
+///     tx.send(2).unwrap();
+///     tx.send(3).unwrap();
+///     assert_eq!(*fast.recv().await.unwrap(), 2);
+///
+///     // The history only holds 2 and 3 by now.
+///     assert_eq!(slow.recv().await, Err(broadcast::RecvError::Lagged(1)));
+///     assert_eq!(*slow.recv().await.unwrap(), 2);
+/// });
+/// ```
 pub mod broadcast {
     use super::*;
     endpoints!();
 
+    /// Why a receive returned no value.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum RecvError {
+        /// This many values were dropped before this receiver read them. The next
+        /// receive continues at the oldest retained value.
         Lagged(u64),
+        /// The channel is closed and this receiver has seen everything retained.
         Closed,
     }
     impl std::fmt::Display for RecvError {
@@ -205,32 +242,57 @@ pub mod broadcast {
         }
     }
     impl std::error::Error for RecvError {}
+    /// Create a channel retaining at most `capacity` values.
+    ///
+    /// # Panics
+    /// Panics if the capacity is zero.
     pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = pair(capacity, None);
         (Sender(tx), Receiver(rx))
     }
     impl<T> Receiver<T> {
-        /// None means open and caught up.
+        /// Take the next value without waiting. None means open and caught up.
         pub fn try_recv(&mut self) -> Option<Result<Arc<T>, RecvError>> {
             Cursor::check(&self.0.shared, &mut self.0.seen)
         }
-        /// Dropping a pending receive leaves its cursor unchanged.
+        /// Wait for the next unseen value. Dropping a pending receive leaves the
+        /// position unchanged.
         pub async fn recv(&mut self) -> Result<Arc<T>, RecvError> {
             self.0.recv().await
         }
     }
 }
 
-/// Latest-value subscriptions. Updates between observations coalesce.
+/// A single current value. Updates between two observations coalesce, so a
+/// receiver sees the newest value but not necessarily every value.
+///
+/// ```
+/// use ritsu::{channel::watch, LocalExecutor};
+///
+/// let (tx, mut rx) = watch::channel("starting");
+/// LocalExecutor::new().run_until(async {
+///     assert_eq!(*rx.latest(), "starting");
+///     tx.send("running").unwrap();
+///     tx.send("stopping").unwrap();
+///     assert_eq!(*rx.changed().await.unwrap(), "stopping");
+///     drop(tx);
+///     assert!(rx.changed().await.is_none());
+/// });
+/// ```
+///
+/// [`Sender::send`](watch::Sender::send) rejects the value when there are no
+/// receivers, so a later subscriber still sees the previous one.
 pub mod watch {
     use super::*;
     endpoints!();
+    /// Create a channel with a current value. The first receiver counts the
+    /// initial value as already seen.
     pub fn channel<T>(initial: T) -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = pair(1, Some(initial));
         (Sender(tx), Receiver(rx))
     }
     impl<T> Receiver<T> {
-        /// Read without advancing the change cursor.
+        /// Read the current value without marking it as seen.
         pub fn latest(&self) -> Arc<T> {
             self.0
                 .shared
@@ -242,7 +304,9 @@ pub mod watch {
                 .unwrap()
                 .clone()
         }
-        /// Return the newest unseen snapshot or None after the final revision.
+        /// Wait for a value this receiver has not seen and return the newest one.
+        /// Returns None once the channel is closed and the last value was seen.
+        /// Dropping a pending wait leaves the position unchanged.
         pub async fn changed(&mut self) -> Option<Arc<T>> {
             match self.0.recv().await {
                 Ok(value) => Some(value),

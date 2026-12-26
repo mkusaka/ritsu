@@ -54,7 +54,11 @@ impl<T, const READING: bool> Drop for Side<T, READING> {
         self.0.close(READING);
     }
 }
+/// A cloneable sending endpoint. Dropping the last clone closes the channel
+/// and leaves accepted values readable.
 pub struct Sender<T>(Arc<Side<T, false>>);
+/// A cloneable receiving endpoint. Clones compete for values. Dropping the
+/// last clone closes the channel and drops the values still queued.
 pub struct Receiver<T>(Arc<Side<T, true>>);
 macro_rules! endpoint {
     ($endpoint:ident) => {
@@ -67,18 +71,24 @@ macro_rules! endpoint {
             fn shared(&self) -> &Shared<T> {
                 &self.0.as_ref().0
             }
+            /// Reject further sends for every endpoint and leave accepted values
+            /// readable. Returns true only for the call that closed the channel.
             pub fn close(&self) -> bool {
                 self.shared().close(false)
             }
+            /// Whether sends are rejected. Accepted values may still be queued.
             pub fn is_closed(&self) -> bool {
                 self.shared().state.lock().unwrap().closed
             }
+            /// Number of queued values at the time of the call.
             pub fn len(&self) -> usize {
                 self.shared().state.lock().unwrap().queue.len()
             }
+            /// Whether no value was queued at the time of the call.
             pub fn is_empty(&self) -> bool {
                 self.len() == 0
             }
+            /// Maximum number of queued values.
             pub fn capacity(&self) -> usize {
                 self.shared().limit
             }
@@ -88,8 +98,25 @@ macro_rules! endpoint {
 endpoint!(Sender);
 endpoint!(Receiver);
 
-/// Panics for zero capacity. After the last representable arrival in a
-/// nonempty run, publication closes and all accepted values can drain.
+/// Create a channel holding at most `capacity` values across all priorities.
+///
+/// ```
+/// use ritsu::{channel::priority, LocalExecutor};
+///
+/// let (tx, rx) = priority::bounded(4);
+/// LocalExecutor::new().run_until(async {
+///     tx.send(1, "background").await.unwrap();
+///     tx.send(9, "urgent").await.unwrap();
+///     assert_eq!(rx.recv().await, Ok((9, "urgent")));
+///     assert_eq!(rx.recv().await, Ok((1, "background")));
+/// });
+/// ```
+///
+/// After 2^64 sends without the queue becoming empty the channel closes. All
+/// accepted values can still be received.
+///
+/// # Panics
+/// Panics if the capacity is zero.
 pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "priority capacity must be positive");
     let shared = Arc::new(Shared {
@@ -108,6 +135,8 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     )
 }
 impl<T> Sender<T> {
+    /// Send without waiting. The error returns the value when the channel is full
+    /// or closed.
     pub fn try_send(&self, priority: u8, value: T) -> Result<(), TrySendError<T>> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
@@ -133,6 +162,11 @@ impl<T> Sender<T> {
         }
         Ok(())
     }
+    /// Wait for capacity and send. Fails with the value if the channel closes
+    /// first.
+    ///
+    /// Waiting senders race for freed capacity regardless of their priority or
+    /// arrival. Dropping the future before it completes discards the value.
     pub async fn send(&self, priority: u8, mut value: T) -> Result<(), SendError<T>> {
         loop {
             crate::coop::checkpoint().await;
@@ -152,6 +186,7 @@ impl<T> Sender<T> {
     }
 }
 impl<T> Receiver<T> {
+    /// Take the oldest value of the highest priority without waiting.
     pub fn try_recv(&self) -> Result<(u8, T), TryRecvError> {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
@@ -172,6 +207,8 @@ impl<T> Receiver<T> {
         }
         Ok(payload)
     }
+    /// Wait for a value and return it with its priority. Fails once the channel
+    /// is closed and drained. Dropping a pending receive consumes nothing.
     pub async fn recv(&self) -> Result<(u8, T), RecvError> {
         loop {
             crate::coop::checkpoint().await;

@@ -27,7 +27,11 @@ struct Ring {
 }
 
 struct Half<const WRITE: bool>(Arc<Mutex<Ring>>);
+/// The reading half. Reads wait for data and return zero at EOF, after the
+/// writer is dropped and the buffer drained. Dropping it discards unread bytes.
 pub struct Reader(Half<false>);
+/// The writing half. Writes wait for space and may accept only a prefix. They
+/// fail with `BrokenPipe` after the reader is dropped.
 pub struct Writer(Half<true>);
 
 /// Create a pipe with exactly the specified byte capacity.

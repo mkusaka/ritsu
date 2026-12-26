@@ -13,9 +13,13 @@ mailbox_steps!(execute);
 include!("mailbox_retry.rs");
 mailbox_retry!(execute);
 
+/// Why [`Sender::try_send`] rejected a value. Both cases return it. This is a
+/// different type from [`crate::channel::TrySendError`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum TrySendError<T> {
+    /// All seven slots are occupied.
     Full(T),
+    /// The receiver closed the channel or was dropped.
     Closed(T),
 }
 
@@ -55,12 +59,16 @@ impl<T> Drop for Producers<T> {
     }
 }
 
+/// A cloneable sending endpoint. Dropping the last clone closes the channel
+/// and leaves accepted values readable.
 pub struct Sender<T>(Arc<Producers<T>>);
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
+/// The only receiver. Dropping it closes the channel and drops the values
+/// still queued.
 pub struct Receiver<T> {
     inner: Arc<Inner<T>>,
 }
@@ -83,6 +91,7 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
+    /// Send without waiting. The error returns the value.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         let inner = &self.0.as_ref().0;
         {
@@ -105,7 +114,11 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Returns the original value on closure. A pending send owns its value.
+    /// Wait for a free slot and send. Returns the original value on closure.
+    ///
+    /// Every freed slot wakes all waiting senders and they race for it, so there
+    /// is no FIFO order between them. Dropping the future before it completes
+    /// discards the value. This does not consume the budget in [`crate::coop`].
     pub async fn send(&self, mut value: T) -> Result<(), T> {
         let mut listener = None;
         loop {
@@ -123,16 +136,20 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
-    /// Stop new sends. Existing values remain readable.
+    /// Stop new sends. Existing values remain readable. Returns true only for the
+    /// call that closed the channel.
     pub fn close(&self) -> bool {
         self.inner.close()
     }
 
+    /// Take the oldest value without waiting.
     pub fn try_recv(&mut self) -> Result<T, RecvError> {
         self.inner.try_recv()
     }
 
-    /// Returns None only after closure and draining.
+    /// Wait for the oldest value. Returns None only after closure and draining.
+    /// Dropping a pending receive consumes nothing. This does not consume the
+    /// budget in [`crate::coop`].
     pub async fn recv(&mut self) -> Option<T> {
         let mut listener = None;
         loop {

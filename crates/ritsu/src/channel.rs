@@ -1,5 +1,22 @@
-//! FIFO handoff with explicit closure and cancellation-safe waits.
-//! Single-side endpoints require exclusive access and cannot be cloned.
+//! Channels between tasks and threads.
+//!
+//! | Module | Use it for |
+//! | --- | --- |
+//! | [`mpsc`], [`spsc`], [`mpmc`] | FIFO queues, bounded or unbounded |
+//! | [`rendezvous`] | Handoff without a buffer |
+//! | [`priority`] | A bounded queue ordered by a priority byte |
+//! | [`broadcast`] | Every receiver sees every value, within a bounded history |
+//! | [`watch`] | The latest value of some state |
+//! | [`actor`] | Requests with typed replies |
+//! | [`pipe`] | A bounded byte stream |
+//!
+//! [`crate::oneshot`] carries a single value. All channels work with any
+//! executor and across threads when the values are Send.
+//!
+//! Closing a queue rejects new values and keeps accepted ones readable.
+//! Cancelling a pending receive on the queues, broadcast or watch consumes
+//! nothing. Cancelling a pending send drops the value it holds. The
+//! [`rendezvous`] and [`pipe`] modules describe their own rules.
 pub mod actor;
 mod fanout;
 pub mod pipe;
@@ -26,7 +43,20 @@ include!("channel_steps.rs");
 macro_rules! rust_items {
     ($($i:item)*) => { $($i)* };
 }
-channel_steps!(rust_items);
+// The shared body has no documentation because its clients match exact shapes.
+macro_rules! documented_errors {
+    ($send:item $recv:item $($i:item)*) => {
+        /// Why a nonblocking send failed. `Full` means there was no capacity,
+        /// or no waiting receiver on a rendezvous channel. `Closed` means no
+        /// send can succeed again. Both return the value.
+        $send
+        /// Why a nonblocking receive returned nothing. `Empty` means a value
+        /// may still arrive. `Closed` means the channel is closed and drained.
+        $recv
+        $($i)*
+    };
+}
+channel_steps!(documented_errors);
 include!("retire_fifo.rs");
 include!("close_channel.rs");
 include!("sleeper_steps.rs");
@@ -45,34 +75,43 @@ retry_role!(rust_items);
 include!("channel/suspension.rs");
 suspension!(rust_items);
 
+/// The channel is closed and every accepted value has been received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
 
+/// The channel is closed. Carries the value that was not sent.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendError<T>(pub T);
 
 impl<T> TrySendError<T> {
+    /// Recover the value that was not sent.
     pub fn into_inner(self) -> T {
         match self {
             Self::Closed(v) | Self::Full(v) => v,
         }
     }
+    /// Whether the send failed because the channel is closed. Retrying cannot
+    /// succeed.
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Closed(_))
     }
+    /// Whether the send failed only for lack of capacity.
     pub fn is_full(&self) -> bool {
         matches!(self, Self::Full(_))
     }
 }
 impl TryRecvError {
+    /// Whether the channel is closed and drained.
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Closed)
     }
+    /// Whether the channel was empty but still open.
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
     }
 }
 impl<T> SendError<T> {
+    /// Recover the value that was not sent.
     pub fn into_inner(self) -> T {
         self.0
     }
@@ -167,7 +206,15 @@ impl<T, const SEND: bool> Drop for EndpointGroup<T, SEND> {
     }
 }
 
+/// A cloneable sending endpoint of [`bounded`], [`unbounded`] or [`mpsc`].
+///
+/// Dropping the last clone closes the channel. Values already accepted stay
+/// available to receivers.
 pub struct Sender<T>(Arc<Producers<T>>);
+/// A cloneable receiving endpoint of [`bounded`] or [`unbounded`].
+///
+/// Clones compete for values, so each value reaches one receiver. Dropping
+/// the last clone closes the channel and drops the values still queued.
 pub struct Receiver<T>(Arc<Consumers<T>>);
 macro_rules! common {
     ($endpoint:ident) => {
@@ -181,21 +228,31 @@ macro_rules! common {
                 &self.0.shared
             }
             /// Stop admission and preserve all accepted values for draining.
+            ///
+            /// This closes the channel for every endpoint and wakes all pending
+            /// operations. Pending sends that have not committed fail with their value.
+            /// Returns true only for the call that closed the channel.
             pub fn close(&self) -> bool {
                 self.shared().close(CloseKind::Explicit)
             }
+            /// Whether sends are rejected. Accepted values may still be queued.
             pub fn is_closed(&self) -> bool {
                 self.shared().state.lock().unwrap().closed
             }
+            /// Number of queued values. A snapshot that other endpoints can change
+            /// immediately. Values held by pending sends are not counted.
             pub fn len(&self) -> usize {
                 self.shared().state.lock().unwrap().queue.len()
             }
+            /// Whether no value was queued at the time of the call.
             pub fn is_empty(&self) -> bool {
                 self.len() == 0
             }
+            /// Whether the queue was at capacity at the time of the call.
             pub fn is_full(&self) -> bool {
                 self.len() == self.shared().limit
             }
+            /// The capacity, or None for an unbounded channel.
             pub fn capacity(&self) -> Option<usize> {
                 (self.shared().limit != usize::MAX).then_some(self.shared().limit)
             }
@@ -237,10 +294,38 @@ fn bounded_sides<T>(capacity: usize) -> (Producers<T>, Consumers<T>) {
 fn multiple<T>((tx, rx): (Producers<T>, Consumers<T>)) -> (Sender<T>, Receiver<T>) {
     (Sender(Arc::new(tx)), Receiver(Arc::new(rx)))
 }
-/// Multi-producer, multi-consumer. Zero capacity is reserved for rendezvous.
+/// Create a multi-producer, multi-consumer channel holding at most
+/// `capacity` values. Use [`rendezvous`] for a channel without a buffer.
+///
+/// Values are received in the order they were committed. Waiting operations
+/// are woken in FIFO order but do not reserve the capacity or value they were
+/// woken for. Another caller can take it first, and the woken operation then
+/// rejoins at the back of its queue.
+///
+/// ```
+/// use ritsu::{channel, LocalExecutor};
+///
+/// let (tx, rx) = channel::bounded(1);
+/// LocalExecutor::new().run_until(async {
+///     tx.send("first").await.unwrap();
+///     // The buffer is full, so a second send would wait.
+///     assert!(tx.try_send("second").unwrap_err().is_full());
+///
+///     drop(tx);
+///     assert_eq!(rx.recv().await, Ok("first"));
+///     assert!(rx.recv().await.is_err());
+/// });
+/// ```
+///
+/// # Panics
+/// Panics if the capacity is zero or `usize::MAX`.
 pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     multiple(bounded_sides(capacity))
 }
+/// Create a multi-producer, multi-consumer channel without a capacity limit.
+///
+/// Sends never wait for capacity, so a slow receiver lets the queue grow
+/// without bound. Ordering and closure match [`bounded`].
 pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
     multiple(sides(usize::MAX))
 }
@@ -523,10 +608,19 @@ impl<T> Sender<T> {
         self.shared().close(CloseKind::ProducersGone);
     }
 
+    /// Send without waiting. The error returns the value when the channel is full
+    /// or closed. This can overtake a pending [`Sender::send`].
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }
-    /// Cancelling a pending send discards its uncommitted value.
+    /// Wait for capacity and send. Fails with the value if the channel closes
+    /// first. Success means the value was queued, not that it was received.
+    ///
+    /// Dropping the future before it completes discards the unsent value. To
+    /// keep the value, use [`Sender::try_send`].
+    ///
+    /// # Panics
+    /// The future panics if polled again after completing.
     pub fn send(
         &self,
         value: T,
@@ -536,14 +630,22 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// Take the oldest value without waiting.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         self.0.try_recv()
     }
-    /// Cancelling a receive before Ready consumes nothing.
+    /// Wait for the oldest value. Fails once the channel is closed and drained.
+    ///
+    /// Dropping the future before it completes consumes nothing.
+    ///
+    /// # Panics
+    /// The future panics if polled again after completing.
     pub fn recv(&self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
         self.0.recv()
     }
-    /// For dedicated blocking workers. Never call from a cooperative poll.
+    /// Block the thread until a value arrives or the channel is closed and
+    /// drained. For dedicated blocking threads. Never call this from a future,
+    /// because it stalls the executor.
     pub fn recv_blocking(&self) -> Result<T, RecvError> {
         self.0.recv_blocking()
     }
@@ -559,7 +661,11 @@ impl<T> Receiver<T> {
     }
 }
 
-/// The sole producer owns the close right directly.
+/// The only sender of an [`spsc`] channel. It cannot be cloned.
+///
+/// Sending borrows it mutably, so at most one send is in progress. Dropping
+/// it closes the channel and leaves accepted values readable.
+///
 /// ```compile_fail
 /// let (mut tx, _rx) = ritsu::channel::spsc::bounded(1);
 /// let pending = tx.send(1);
@@ -568,36 +674,57 @@ impl<T> Receiver<T> {
 /// ```
 pub struct SingleSender<T>(Producers<T>);
 
-/// A single consumer cannot clone the final discard right.
+/// The only receiver of an [`mpsc`] or [`spsc`] channel. It cannot be cloned.
+///
+/// Dropping it closes the channel and drops the values still queued.
+///
 /// ```compile_fail
 /// let (_tx, rx) = ritsu::channel::mpsc::bounded::<u8>(1);
 /// let duplicate = rx.clone();
 /// ```
 pub struct SingleReceiver<T>(Consumers<T>);
 impl<T> SingleSender<T> {
+    /// Send without waiting. The error returns the value when the channel is full
+    /// or closed.
     pub fn try_send(&mut self, value: T) -> Result<(), TrySendError<T>> {
         self.0.try_send(value)
     }
+    /// Wait for capacity and send. Fails with the value if the channel closes
+    /// first. Dropping the future before it completes discards the unsent value.
+    ///
+    /// # Panics
+    /// The future panics if polled again after completing.
     pub fn send(
         &mut self,
         value: T,
     ) -> impl std::future::Future<Output = Result<(), SendError<T>>> + '_ {
         self.0.send(value)
     }
+    /// Stop admission and leave accepted values readable. Returns true only for
+    /// the call that closed the channel.
     pub fn close(&self) -> bool {
         self.0.shared.close(CloseKind::Explicit)
     }
+    /// Whether sends are rejected.
     pub fn is_closed(&self) -> bool {
         self.0.shared.state.lock().unwrap().closed
     }
 }
 impl<T> SingleReceiver<T> {
+    /// Take the oldest value without waiting.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         self.0.try_recv()
     }
+    /// Wait for the oldest value. Fails once the channel is closed and drained.
+    /// Dropping the future before it completes consumes nothing.
+    ///
+    /// # Panics
+    /// The future panics if polled again after completing.
     pub fn recv(&mut self) -> impl std::future::Future<Output = Result<T, RecvError>> + '_ {
         self.0.recv()
     }
+    /// Block the thread until a value arrives or the channel is closed and
+    /// drained. Never call this from a future, because it stalls the executor.
     pub fn recv_blocking(&mut self) -> Result<T, RecvError> {
         self.0.recv_blocking()
     }
@@ -611,35 +738,75 @@ impl<T> SingleReceiver<T> {
     pub fn recv_batch_blocking(&mut self, out: &mut VecDeque<T>) -> Result<(), RecvError> {
         self.0.recv_batch_blocking(out)
     }
+    /// Reject further sends. Values already accepted can still be received.
+    /// Returns true only for the call that closed the channel.
     pub fn close(&self) -> bool {
         self.0.shared.close(CloseKind::Explicit)
     }
+    /// Whether sends are rejected. Accepted values may still be queued.
     pub fn is_closed(&self) -> bool {
         self.0.shared.state.lock().unwrap().closed
     }
 }
+/// Single-producer, single-consumer channels. Neither endpoint can be cloned.
 pub mod spsc {
     pub use super::{SingleReceiver as Receiver, SingleSender as Sender};
+    /// Create a channel holding at most `n` values.
+    ///
+    /// # Panics
+    /// Panics if `n` is zero or `usize::MAX`.
     pub fn bounded<T>(n: usize) -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = super::bounded_sides(n);
         (Sender(tx), Receiver(rx))
     }
+    /// Create a channel without a capacity limit. Sends never wait for capacity.
     pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = super::sides(usize::MAX);
         (Sender(tx), Receiver(rx))
     }
 }
+/// Multi-producer, single-consumer channels.
+///
+/// ```
+/// use ritsu::{channel::mpsc, LocalExecutor};
+///
+/// let (tx, mut rx) = mpsc::bounded(4);
+/// let worker = std::thread::spawn({
+///     let tx = tx.clone();
+///     move || tx.try_send(1).unwrap()
+/// });
+/// tx.try_send(2).unwrap();
+/// drop(tx);
+///
+/// let sum = LocalExecutor::new().run_until(async move {
+///     let mut sum = 0;
+///     // The loop ends after both senders are gone and the queue is empty.
+///     while let Ok(value) = rx.recv().await {
+///         sum += value;
+///     }
+///     sum
+/// });
+/// worker.join().unwrap();
+/// assert_eq!(sum, 3);
+/// ```
 pub mod mpsc {
     pub use super::{Sender, SingleReceiver as Receiver};
+    /// Create a channel holding at most `n` values.
+    ///
+    /// # Panics
+    /// Panics if `n` is zero or `usize::MAX`.
     pub fn bounded<T>(n: usize) -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = super::bounded_sides(n);
         (Sender(super::Arc::new(tx)), Receiver(rx))
     }
+    /// Create a channel without a capacity limit. Sends never wait for capacity.
     pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = super::sides(usize::MAX);
         (Sender(super::Arc::new(tx)), Receiver(rx))
     }
 }
+/// Multi-producer, multi-consumer channels. The same items as the parent
+/// module.
 pub mod mpmc {
     pub use super::{bounded, unbounded, Receiver, Sender};
 }

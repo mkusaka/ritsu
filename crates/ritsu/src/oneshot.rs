@@ -24,13 +24,34 @@ verus_memory::slot_transitions!(internal_slot);
 oneshot_steps!(run);
 
 type Shared<T> = Arc<Mutex<(Slot<T>, Option<Waker>)>>;
+/// The sending side. Dropping it without sending resolves the receiver with
+/// [`Closed`].
 pub struct Sender<T>(Option<Shared<T>>);
+/// A future for the value. It resolves with [`Closed`] if the sender is
+/// dropped without sending.
+///
+/// Dropping the receiver makes a later [`Sender::send`] return its value, and
+/// drops a value that was already sent. Polling again after completion returns
+/// [`Closed`].
 pub struct Receiver<T>(Option<Shared<T>>);
 
 /// The sender dropped without sending a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
+/// Create a channel for a single value.
+///
+/// ```
+/// use ritsu::{oneshot, LocalExecutor};
+///
+/// let (tx, rx) = oneshot::channel();
+/// std::thread::spawn(move || tx.send(42).unwrap());
+/// assert_eq!(LocalExecutor::new().run_until(rx), Ok(42));
+///
+/// let (tx, rx) = oneshot::channel::<u8>();
+/// drop(tx);
+/// assert_eq!(LocalExecutor::new().run_until(rx), Err(oneshot::Closed));
+/// ```
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let shared = Arc::new(Mutex::new((Slot::Empty, None)));
     (Sender(Some(shared.clone())), Receiver(Some(shared)))
@@ -45,7 +66,8 @@ fn deliver(observer: Option<Waker>) {
 }
 
 impl<T> Sender<T> {
-    /// Returns the value if the receiver has already closed.
+    /// Send without waiting. Returns the value if the receiver was dropped.
+    /// Success does not guarantee that the receiver will observe the value.
     pub fn send(mut self, value: T) -> Result<(), T> {
         let shared = self.0.take().unwrap();
         let mut state = shared.lock().unwrap();

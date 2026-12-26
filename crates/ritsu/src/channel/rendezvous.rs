@@ -56,7 +56,9 @@ impl<T> Drop for Endpoint<T> {
         self.close(true);
     }
 }
+/// A cloneable sending endpoint. Dropping the last clone closes the channel.
 pub struct Sender<T>(Arc<Endpoint<T>>);
+/// A cloneable receiving endpoint. Dropping the last clone closes the channel.
 pub struct Receiver<T>(Arc<Endpoint<T>>);
 macro_rules! endpoint {
     ($name:ident) => {
@@ -66,9 +68,13 @@ macro_rules! endpoint {
             }
         }
         impl<T> $name<T> {
+            /// Reject further operations and fail those still unmatched. Pairs already
+            /// matched complete normally. Returns true only for the call that closed the
+            /// channel.
             pub fn close(&self) -> bool {
                 self.0.close(false)
             }
+            /// Whether new operations are rejected.
             pub fn is_closed(&self) -> bool {
                 self.0 .0.lock().unwrap().closed
             }
@@ -78,7 +84,20 @@ macro_rules! endpoint {
 endpoint!(Sender);
 endpoint!(Receiver);
 
-/// Either last endpoint closes the channel. Both sides may be cloned.
+/// Create a channel without a buffer. Both sides may be cloned, and dropping
+/// the last endpoint of either side closes it.
+///
+/// ```
+/// use ritsu::{channel::rendezvous, future, LocalExecutor};
+///
+/// let (tx, rx) = rendezvous::channel();
+/// // Nobody is waiting yet.
+/// assert!(tx.try_send(0).unwrap_err().is_full());
+/// LocalExecutor::new().run_until(async {
+///     let (sent, received) = future::join(tx.send(7), rx.recv()).await;
+///     assert_eq!((sent, received), (Ok(()), Ok(7)));
+/// });
+/// ```
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let state = Arc::new(Mutex::new(State {
         closed: false,
@@ -121,7 +140,11 @@ impl<T> Drop for Registration<'_, T> {
 }
 
 impl<T> Sender<T> {
-    /// Succeeds only if a receiver is already waiting.
+    /// Hand the value to a receiver that is already waiting. Otherwise return it
+    /// as [`TrySendError::Full`].
+    ///
+    /// Success means a waiting receiver was matched. The value is dropped if that
+    /// receive is cancelled before its next poll.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         let mut state = self.0 .0.lock().unwrap();
         if state.closed {
@@ -135,6 +158,12 @@ impl<T> Sender<T> {
         wake_committed(observer);
         Ok(())
     }
+    /// Wait for a receiver and hand over the value. Fails with the value if the
+    /// channel closes before a match.
+    ///
+    /// Dropping an unmatched send discards the value. Dropping a send after a
+    /// receiver took the value does not retract it. Success does not guarantee
+    /// that the receive was observed, because it can still be cancelled.
     pub async fn send(&self, value: T) -> Result<(), SendError<T>> {
         crate::coop::checkpoint().await;
         let mut wait = Registration {
@@ -199,7 +228,7 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
-    /// Succeeds only if a sender is already waiting.
+    /// Take a value from a sender that is already waiting.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let mut state = self.0 .0.lock().unwrap();
         if state.closed {
@@ -213,6 +242,13 @@ impl<T> Receiver<T> {
         wake_committed(observer);
         Ok(value)
     }
+    /// Wait for a sender and take its value. Fails if the channel closes before a
+    /// match.
+    ///
+    /// **Not cancellation safe.** Once matched, the value belongs to this future
+    /// and the sender has succeeded. Dropping the future before its next poll
+    /// drops the value. Avoid racing it against a timeout unless losing a value
+    /// is acceptable.
     pub async fn recv(&self) -> Result<T, RecvError> {
         crate::coop::checkpoint().await;
         let mut wait = Registration {
