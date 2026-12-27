@@ -94,13 +94,12 @@ impl Occupancy {
     pub(crate) fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
-
-    /// Call with the table locked, after every change.
-    pub(crate) fn set(&self, registered: usize) {
-        self.0.store(registered, Ordering::Relaxed);
-    }
-
-    pub(crate) fn vacant(&self) -> bool {
-        self.0.load(Ordering::Relaxed) == 0
-    }
 }
+
+include!("occupancy_access.rs");
+macro_rules! native_count {
+    ($implementation:item) => {
+        $implementation
+    };
+}
+occupancy_access!(native_count);

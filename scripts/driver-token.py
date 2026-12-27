@@ -158,6 +158,9 @@ def occupancy_edges(name, driver, text, worker):
 
 
 def check_occupancy(text, worker):
+    if text.count("occupancy_access!(native_count);") != 1:
+        raise ValueError("review occupancy implementation")
+    text += compact((IO / "occupancy_access.rs").read_text())
     count = 0
     for name in ("linux", "kqueue"):
         driver = compact((IO / (name + ".rs")).read_text())

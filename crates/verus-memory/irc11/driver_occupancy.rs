@@ -4,6 +4,16 @@ use vstd::atomic_weak::*;
 use vstd::prelude::*;
 use vstd::thread_view::ThreadView;
 
+include!("../../ritsu/src/io/occupancy_access.rs");
+macro_rules! check_count_access {
+    (impl Occupancy {
+        pub(crate) fn set(&self,$arg:ident:usize) {
+            self.0.store($value:ident,Ordering::Relaxed);
+        }
+        pub(crate) fn vacant(&self)->bool {
+            self.0.load(Ordering::Relaxed)==$zero:literal
+        }
+    }) => {
 verus! {
 // The latest owner insertion starts a new interval. Subsequent removals
 // can only lower the current number of registrations.
@@ -14,17 +24,17 @@ spec fn lower_bound(p:AtomicPointsTo<usize>,start:nat,live:usize)->bool {
 
 proof fn owner_publish(before:AtomicPointsTo<usize>,after:AtomicPointsTo<usize>,
     writer:ThreadView,published:ThreadView,release:ThreadView,message:ThreadView,
-    live:usize,stamp:nat)
-    requires store_relaxed(before,after,writer,published,release,live,stamp,message),
+    $arg:usize,stamp:nat)
+    requires store_relaxed(before,after,writer,published,release,$value,stamp,message),
         forall|t:nat| #[trigger] before.hist().contains_timestamp(t) ==> t<stamp,
-    ensures lower_bound(after,stamp,live),
+    ensures lower_bound(after,stamp,$arg),
 {
     assert forall|t:nat| stamp<=t && (#[trigger] after.hist().get(t)).is_some()
-        implies live<=after.hist().get(t).unwrap().0 by {
+        implies $arg<=after.hist().get(t).unwrap().0 by {
         assert(after.hist().contains_timestamp(t));
-        history_insert_contains_timestamp_cases(before.hist(),stamp,live,message,t);
+        history_insert_contains_timestamp_cases(before.hist(),stamp,$value,message,t);
         assert(t==stamp);
-        assert(after.hist().get(t)==Some((live,message)));
+        assert(after.hist().get(t)==Some(($arg,message)));
     }
 }
 
@@ -51,7 +61,7 @@ proof fn owner_read(flag:AtomicPointsTo<usize>,owner:ThreadView,reader:ThreadVie
         flag.get_timestamp(owner)==Some(start),
         reader.contains(owner) || cfg!(forget_owner_cut),
         load_relaxed(flag,reader,observed,acquire,sample,load,seen),
-    ensures sample>=live, sample==0 ==> live==0,
+    ensures sample>=live, sample==$zero ==> live==0,
 {
     if reader.contains(owner) {
         flag.get_timestamp_monotonic(reader,owner);
@@ -60,4 +70,7 @@ proof fn owner_read(flag:AtomicPointsTo<usize>,owner:ThreadView,reader:ThreadVie
     assert(flag.hist().get(load)==Some((sample,seen)));
 }
 }
+    };
+}
+occupancy_access!(check_count_access);
 fn main() {}
