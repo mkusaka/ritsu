@@ -73,7 +73,7 @@ fi
 echo 'Rejected retaining a consumed cancellation ticket'
 
 cp crates/ritsu/proofs/parker.rs "$tmp/proofs/"
-sed 's/WAITING:u8=u8::MAX/WAITING:u8=2/' crates/ritsu/src/primitives/park_steps.rs > "$tmp/src/primitives/park_steps.rs"
+sed 's/WAITING: u8 = u8::MAX/WAITING: u8 = 2/' crates/ritsu/src/primitives/park_steps.rs > "$tmp/src/primitives/park_steps.rs"
 if "$verus" "$tmp/proofs/parker.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'invariant not satisfied at end of loop body' "$tmp/log"; then
     cat "$tmp/log"

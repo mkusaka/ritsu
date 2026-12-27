@@ -1,23 +1,9 @@
 // The Parker signal is a single RMW modification order. Other publishers
 // can replace SIGNAL with SIGNAL before either consumer operation runs.
 include!("queue.rs");
-include!("../../ritsu/src/primitives/park_steps.rs");
-macro_rules! checked_parking {
-    ($i:item $s:item $w:item
-     fn consumed($p:ident:u8)->bool $claim:block
-     fn must_notify($q:ident:u8)->bool $notify:block) => {
-        verus! {
-            $i $s $w
-            fn consumed($p:u8)->(out:bool)
-                ensures out==($p==SIGNAL),
-            $claim
-            fn must_notify($q:u8)->(out:bool)
-                ensures out==($q==WAITING),
-            $notify
-        }
-    }
-}
-park_steps!(checked_parking);
+#[path = "../../ritsu/src/primitives/park_steps.rs"]
+mod park_steps;
+use park_steps::{consumed, must_notify, IDLE, SIGNAL, WAITING};
 
 verus! {
 spec fn consuming_order()->Ordering {

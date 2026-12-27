@@ -1,14 +1,25 @@
-// Only the single parking owner may consume. An initial fetch_sub(1)
-// maps SIGNAL to IDLE and wraps IDLE to WAITING in one atomic cut.
-macro_rules! park_steps {
-    ($emit:ident) => {
-        $emit! {
-            const IDLE:u8=0;
-            const SIGNAL:u8=1;
-            const WAITING:u8=u8::MAX;
+//! Only the parking owner consumes a token. Its initial wrapping
+//! subtraction maps SIGNAL to IDLE and IDLE to WAITING.
+#[cfg(verus_only)]
+use vstd::prelude::*;
 
-            fn consumed(previous:u8)->bool { previous == SIGNAL }
-            fn must_notify(previous:u8)->bool { previous == WAITING }
-        }
-    };
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const IDLE: u8 = 0;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const SIGNAL: u8 = 1;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const WAITING: u8 = u8::MAX;
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out == (previous == SIGNAL),
+))]
+pub(super) fn consumed(previous: u8) -> bool {
+    previous == SIGNAL
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out == (previous == WAITING),
+))]
+pub(super) fn must_notify(previous: u8) -> bool {
+    previous == WAITING
 }

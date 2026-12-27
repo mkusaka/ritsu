@@ -1,9 +1,7 @@
 // This file also runs under Loom with the same atomic orderings.
-include!("park_steps.rs");
-macro_rules! park_items {
-    ($($i:item)*) => { $($i)* };
-}
-park_steps!(park_items);
+#[path = "park_steps.rs"]
+mod park_steps;
+use park_steps::{consumed, must_notify, IDLE, SIGNAL, WAITING};
 
 #[derive(Default)]
 struct ParkState {

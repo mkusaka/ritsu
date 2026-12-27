@@ -2,25 +2,9 @@
 // The condvar protocol and Acquire/Release publication run under Loom.
 use vstd::prelude::*;
 use vstd::atomic::PAtomicU8;
-include!("../src/primitives/park_steps.rs");
-
-macro_rules! checked {
-    ($i:item $s:item $w:item
-        fn consumed($p:ident:u8)->bool $body:block
-        fn must_notify($q:ident:u8)->bool $notify:block
-    ) => {
-        verus! {
-            $i $s $w
-            fn consumed($p:u8)->(out:bool)
-                ensures out == ($p == SIGNAL),
-            $body
-            fn must_notify($q:u8)->(out:bool)
-                ensures out == ($q == WAITING),
-            $notify
-        }
-    };
-}
-park_steps!(checked);
+#[path = "../src/primitives/park_steps.rs"]
+mod park_steps;
+use park_steps::{consumed, must_notify, IDLE, SIGNAL, WAITING};
 
 verus! {
 enum Action { Publish, Claim, Finish, Timeout }
