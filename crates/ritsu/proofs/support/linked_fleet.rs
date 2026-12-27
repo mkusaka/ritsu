@@ -355,7 +355,9 @@ fn immediate_join<T,B,O>(packet:(bool,T,u64),steal:bool,wake:B,observer:O,reques
         just_installed(packet,w,d);
         assert(super::follows(seq![active],Seq::empty(),cap));
     }
-    let started=begin_after_callback(&mut worker,wake,Ghost(seq![active]),Ghost(Seq::empty()),
+    let ghost cuts=seq![active];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
         Ghost(cap),Ghost(j),Ghost(d));
     assert(started.0);
     let ghost run=began(active,j);
@@ -521,7 +523,9 @@ fn boxed_result<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observe
         just_installed(packet,w,d);
         assert(super::follows(seq![active],Seq::empty(),cap));
     }
-    let started=begin_after_callback(&mut worker,wake,Ghost(seq![active]),Ghost(Seq::empty()),
+    let ghost cuts=seq![active];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
         Ghost(cap),Ghost(j),Ghost(d));
     assert(started.0);
     let ghost run=began(active,j);
@@ -590,5 +594,64 @@ fn boxed_cancel<T,O>(value:T,serial:u64,movable:bool,steal:bool,observer:O,withd
     cleared.reclaim();
     credit.drain(&mut live);
     (token,join,retired,selected,live)
+}
+}
+
+use super::{delivered,request_across_pending};
+
+verus! {
+fn read_active<'a,T>(ptr:*mut PCell<Option<T>>,
+        Tracked(block):Tracked<&'a RawBox<PCell<Option<T>>>>,
+        Tracked(contents):Tracked<&'a CellPermit<Option<T>>>)->(out:&'a T)
+    requires allocated(ptr,block),block.body.value().id()==contents.id(),contents.value().is_some(),
+    ensures *out==contents.value().unwrap(),
+{
+    let cell=ptr_ref(ptr as *const PCell<Option<T>>,Tracked(&block.body));
+    cell.borrow(Tracked(contents)).as_ref().unwrap()
+}
+
+// The first poll borrows the typed value and returns Pending. A request
+// may already own its wake or may claim it afterwards. In either case
+// the cancellation turn cannot borrow the body a second time.
+#[verifier::spinoff_prover]
+fn boxed_pending<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
+        early:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(T,Option<B>,Option<O>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+    ensures out==(value,Some(wake),Some(observer),0usize),
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let ghost j=identity(w,packet);
+    let ghost active=installed(w,d,packet);
+    let (entry,join,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    let mut worker=Some(None::<B>);
+    proof {
+        just_installed(packet,w,d);
+        assert(super::follows(seq![active],Seq::empty(),cap));
+    }
+    let ghost cuts=seq![active];
+    let ghost events=Seq::<(Job,Action)>::empty();
+    let started=begin_after_callback(&mut worker,wake,Ghost(cuts),Ghost(events),
+        Ghost(cap),Ghost(j),Ghost(d));
+    assert(started.0);
+    let seen=read_active(entry.1.ptr,entry.1.block.borrow(),entry.1.contents.borrow());
+    assert(*seen==value);
+    let ghost run=began(active,j);
+    let signal=request_across_pending(&mut worker,early,Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
+    let next=worker_plan(&worker,false);
+    assert(next==Some(false));
+    proof {cancel_install(delivered(run,j,early),j,d,cap,false);}
+    let (token,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    let mut live=if steal {thief} else {owner};
+    let (credit,asked)=crate::live::post(false);
+    let mut slot=Slot::<Result<(),u64>,O>::Waiting(Some(observer));
+    let (stale,result)=resolve_pair(&mut worker,&mut slot,Err(join));
+    assert(stale.is_none() && slot==Slot::Finished(Err(serial)));
+    let parent=match result {Ok(w)=>w,Err(_)=>{assert(false);None}};
+    cleared.reclaim();
+    credit.drain(&mut live);
+    (token,signal,parent,live)
 }
 }

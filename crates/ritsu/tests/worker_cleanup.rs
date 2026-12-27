@@ -659,3 +659,126 @@ mod isolation {
         });
     }
 }
+
+#[test]
+fn stolen_pinned_storage_keeps_its_address_until_drop() {
+    use std::{
+        cell::Cell,
+        future::Future,
+        marker::PhantomPinned,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    struct Visit {
+        worker: ThreadId,
+        address: usize,
+        count: u8,
+        wake: Option<Waker>,
+    }
+
+    #[repr(align(256))]
+    struct Probe {
+        events: mpsc::Sender<Visit>,
+        polls: Cell<u8>,
+        ready: bool,
+        _pin: PhantomPinned,
+    }
+
+    impl Probe {
+        fn report(&self, wake: Option<Waker>) {
+            let _ = self.events.send(Visit {
+                worker: thread::current().id(),
+                address: std::ptr::from_ref(self).addr(),
+                count: self.polls.get(),
+                wake,
+            });
+        }
+    }
+    impl Future for Probe {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.polls.set(self.polls.get() + 1);
+            self.report(Some(cx.waker().clone()));
+            if self.ready && self.polls.get() == 2 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.report(None);
+        }
+    }
+
+    for ready in [false, true] {
+        let rt = Runtime::with_work_stealing(2, 2).unwrap();
+        let spawner = rt.spawner();
+        let block = |id| {
+            let (entered, started) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let task = spawner
+                .spawn_on(id, async move {
+                    entered.send(thread::current().id()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                })
+                .unwrap();
+            (task, release, started.recv_timeout(LIMIT).unwrap())
+        };
+        let (home, resume_home, source) = block(0);
+        let (away, resume_away, owner) = block(1);
+        let (events, visits) = mpsc::channel();
+        let probe = Probe {
+            events,
+            polls: Cell::new(0),
+            ready,
+            _pin: PhantomPinned,
+        };
+        let task = spawner.spawn_preferred(0, probe).unwrap();
+        let abort = task.abort_handle();
+        let full = spawner.spawn_on(0, async {}).unwrap_err();
+        assert_eq!(full.kind(), SpawnErrorKind::Full);
+        resume_away.send(()).unwrap();
+        rt.block_on(away).unwrap();
+
+        let first = visits.recv_timeout(LIMIT).unwrap();
+        assert_ne!(first.worker, source);
+        assert_eq!(first.worker, owner);
+        assert_eq!(first.address & 255, 0);
+        assert_eq!(first.count, 1);
+        let stale = first.wake.unwrap();
+        stale.wake_by_ref();
+        let second = visits.recv_timeout(LIMIT).unwrap();
+        assert_eq!(second.worker, owner);
+        assert_eq!(second.address, first.address);
+        assert_eq!(second.count, 2);
+        if ready {
+            rt.block_on(task).unwrap();
+        } else {
+            abort.abort();
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+        }
+
+        let last = visits.recv_timeout(LIMIT).unwrap();
+        assert!(last.wake.is_none());
+        assert_eq!(last.worker, owner);
+        assert_eq!(last.address, first.address);
+        assert_eq!(last.count, 2);
+        let next = spawner.spawn_on(1, pending::<()>()).unwrap();
+        let other = spawner.spawn_on(1, pending::<()>()).unwrap();
+        stale.wake();
+        second.wake.unwrap().wake();
+        abort.abort();
+        let status = visits.try_recv().err();
+        assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
+        for replacement in [next, other] {
+            replacement.abort();
+            assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
+        }
+        resume_home.send(()).unwrap();
+        rt.block_on(home).unwrap();
+    }
+}
