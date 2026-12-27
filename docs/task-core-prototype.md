@@ -261,6 +261,10 @@ Everything else reads until the kernel would block.
   Above all, neither can be shortened while a thread waits.
 - **On macOS** a kqueue has timers that any thread could move. On a busy Mac they ended about 4 ms
   late for waits from 100 ms to 1 s, and the timeout 1 ms.
+- **The bell of a worker** is a kqueue without sources on macOS, so it costs one descriptor for each
+  worker. A condition variable with a limit ended up to 160 ms late on
+  [macos-15](driver.md#timed-waits-outside-of-the-driver), and the watcher has a limit of 1 ms. Linux
+  keeps the condition variable.
 - **An alarm that is set earlier stays.** A server cancels nearly all of its timeouts, so it makes
   one call for each length of a timeout and not one for each request.
 - The limit of the watcher stays a timeout of epoll_wait, which is precise enough for it.

@@ -47,19 +47,19 @@ struct Seat {
 }
 
 /// The sleep of a worker that does not wait in the event queue.
-#[cfg(not(ritsu_model = "shuttle"))]
+#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
 #[derive(Default)]
 struct Bell {
     lock: Mutex<()>,
     rung: sys::sync::Condvar,
 }
-#[cfg(not(ritsu_model = "shuttle"))]
+#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
 impl Bell {
     fn new() -> io::Result<Self> {
         Ok(Self::default())
     }
 
-    fn wait(&self, token: &AtomicU8, deadline: Option<Instant>) {
+    fn wait(&self, token: &AtomicU8, deadline: Option<Instant>, _: &mut Scratch) {
         let limit = deadline.map(|due| due.saturating_duration_since(sys::time::now()));
         let mut guard = self.lock.lock().unwrap();
         while token.load(SeqCst) == PARKED {
@@ -80,24 +80,29 @@ impl Bell {
     }
 }
 
-/// The condition variable of Shuttle never times out, and then a watcher never looks. A
-/// queue without sources sleeps by the clock of the simulated world.
-#[cfg(ritsu_model = "shuttle")]
+/// An event queue without sources, one descriptor for each worker.
+///
+/// On macOS a condition variable with a limit ended up to 160 ms late, and the watcher has a
+/// limit of a millisecond. In Shuttle it never times out, while a queue sleeps by the clock of
+/// the simulated world.
+#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
 struct Bell(Queue);
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
 impl Bell {
     fn new() -> io::Result<Self> {
         Queue::new().map(Self)
     }
 
-    fn wait(&self, _: &AtomicU8, deadline: Option<Instant>) {
-        self.0.wait(
-            &mut Queue::buffer(1),
-            &mut Vec::new(),
-            false,
-            || None,
-            deadline,
-        );
+    /// A ring stays in the queue until a wait takes it. One that comes after the limit ends
+    /// a later wait early, so this looks at the token again.
+    fn wait(&self, token: &AtomicU8, deadline: Option<Instant>, scratch: &mut Scratch) {
+        while token.load(SeqCst) == PARKED {
+            let (raw, events) = (&mut scratch.raw, &mut scratch.events);
+            self.0.wait(raw, events, false, || None, deadline);
+            if deadline.is_some_and(|due| due <= sys::time::now()) {
+                break;
+            }
+        }
     }
 
     fn ring(&self) {
@@ -272,7 +277,7 @@ impl Driver {
             self.queue
                 .wait(raw, events, false, || self.next_deadline(), limit);
         } else {
-            seat.bell.wait(&seat.token, limit);
+            seat.bell.wait(&seat.token, limit, scratch);
         }
         let woken = seat.token.swap(EMPTY, SeqCst) == NOTIFIED;
         if in_queue {
