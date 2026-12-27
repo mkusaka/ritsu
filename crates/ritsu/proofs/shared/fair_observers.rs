@@ -382,3 +382,52 @@ fn recover_exclusive<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,
     (prior.unwrap(),delivered.unwrap(),remaining)
 }
 }
+
+verus! {
+// Keep the exact detached FIFO permissions live across the writer
+// callback. A failure receipt belongs to the writer alone. The callback
+// only sees its observer, not the caller's detached storage.
+fn dispatch_batch<T,W,R,A:Fn(W)->R>(
+    fifo:&mut VecDeque<PPtr<T>>,limit:usize,writers:&mut BTreeMap<u128,PPtr<W>>,
+    Tracked(rights):Tracked<&mut Seq<PointsTo<T>>>,Tracked(book):Tracked<&mut WakeRights<W>>,
+    reserved:usize,action:A,Ghost(readers):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,
+    Ghost(w):Ghost<Set<u128>>)
+    ->(out:(Vec<T>,Ghost<Option<(u128,PPtr<W>)>>,Option<R>))
+    requires btree_map_wf(old(writers)),matches_fifo(old(fifo)@,*old(rights)),
+        witnesses(old(writers)@,*old(book)),
+        forall|observer:W| #[trigger] action.requires((observer,)),
+        old(fifo)@.len()<=limit,state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+        covers(readers,r,old(fifo)@.len()),
+    ensures btree_map_wf(final(writers)),matches_fifo(final(fifo)@,*final(rights)),
+        witnesses(final(writers)@,*final(book)),
+        *final(book)==remaining_rights(*old(book),out.1@),
+        super::claim_if(old(writers)@,final(writers)@,out.1@,
+            old(fifo)@.len()>reserved && old(fifo)@.len()==limit),
+        dispatched(*old(book),out.1@,out.2,action),
+        if old(fifo)@.len()>reserved {
+            final(rights).len()==0 && out.0@==view_values(*old(rights))
+        } else {
+            *final(rights)==*old(rights) && final(fifo)@==old(fifo)@
+                && out.0@.len()==0 && out.2.is_none()
+        },
+{
+    let mut batch=VecDeque::new();
+    let ghost before=writers@;
+    let (swapped,writer)=drain(fifo,&mut batch,limit,writers,reserved,
+        Ghost(readers),Ghost(r),Ghost(w));
+    let ghost chosen=writer;
+    assert(removal(before,writers@,writer));
+    let callback=take_callback(Ghost(before),Ghost(writers@),Tracked(&mut *book),writer);
+    let receipt=match callback {Some(observer)=>Some(action(observer)),None=>None};
+    proof {
+        if let Some((k,_))=chosen {assert(old(book).contains_key(k));}
+        assert(dispatched(*old(book),chosen,receipt,action));
+    }
+    if swapped {
+        let values=release_values(batch,Tracked(&mut *rights));
+        (values,Ghost(chosen),receipt)
+    } else {
+        (Vec::new(),Ghost(chosen),receipt)
+    }
+}
+}

@@ -2883,3 +2883,44 @@ fn blocking_unpolled_capture() {
     pool.shutdown();
     assert_eq!(LocalExecutor::new().run_until(next), Ok(42));
 }
+
+#[test]
+fn detached_batch_survives_a_writer_that_closes_the_queue_and_panics() {
+    struct Close(channel::Sender<Arc<()>>, AtomicUsize);
+    impl Wake for Close {
+        fn wake(self: Arc<Self>) {
+            if self.0.close() {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+            panic!("writer failed after closing");
+        }
+    }
+
+    let (tx, rx) = channel::bounded(2);
+    let observer = Arc::new(Close(tx.clone(), AtomicUsize::new(0)));
+    let waker = Waker::from(observer.clone());
+    let values = [Arc::new(()), Arc::new(()), Arc::new(())];
+    tx.try_send(values[0].clone()).unwrap();
+    tx.try_send(values[1].clone()).unwrap();
+    let mut send = std::pin::pin!(tx.send(values[2].clone()));
+    assert!(send
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+
+    let mut batch = std::collections::VecDeque::new();
+    rx.recv_batch_blocking(&mut batch).unwrap();
+    assert_eq!(observer.1.load(Ordering::Relaxed), 1);
+    assert_eq!(batch.len(), 2);
+    assert!(Arc::ptr_eq(&batch[0], &values[0]));
+    assert!(Arc::ptr_eq(&batch[1], &values[1]));
+    let Poll::Ready(Err(error)) = once(send.as_mut()) else {
+        panic!("closed writer lost the pending value")
+    };
+    assert!(Arc::ptr_eq(&error.0, &values[2]));
+    drop(error);
+    drop(batch);
+    for value in &values {
+        assert_eq!(Arc::strong_count(value), 1);
+    }
+}

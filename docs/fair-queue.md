@@ -767,3 +767,16 @@ runtime tests forget real inline operations. The argument assumes
 Rust's exclusive borrowing and covers observer transfer only. It cannot
 recover values intentionally leaked by forgetting a future or promise
 service for outstanding forgotten calls on shared endpoints.
+
+### Batch ownership through a writer callback
+
+The [batch dispatch cut](../crates/ritsu/proofs/shared/fair_observers.rs)
+keeps the detached payload permissions until the selected writer's
+callback returns. It removes only that writer's observer permission,
+relates the receipt to the exact observer and then recovers all input
+values in order. The rejected case keeps both books and runs no callback.
+The writer book describes the locked selection, before possible reentry.
+The runtime test closes the queue and panics from the callback. It checks
+that both detached values retain their identity and that the rejected
+sender recovers its original input. Catching the unwind and callback
+termination remain assumptions.
