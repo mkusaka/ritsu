@@ -12,6 +12,7 @@
 //! replaces PARKED ends the sleep. The sleeper decides where it sleeps before it sets
 //! PARKED.
 use crate::{
+    runtime::{lock_counted, Count},
     slab::Slab,
     sys::{
         self,
@@ -21,7 +22,7 @@ use crate::{
                 AtomicBool, AtomicU8, AtomicUsize,
                 Ordering::{Relaxed, SeqCst},
             },
-            Mutex,
+            Mutex, MutexGuard,
         },
         Event,
     },
@@ -173,6 +174,10 @@ impl Driver {
         })
     }
 
+    fn sources(&self) -> MutexGuard<'_, Sources> {
+        lock_counted(&self.sources, Count::SourceLocks, Count::SourcesContended)
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         if self.timed.load(SeqCst) == 0 {
             return None;
@@ -185,7 +190,7 @@ impl Driver {
     /// a lock.
     fn deliver(&self, scratch: &mut Scratch) {
         if !scratch.events.is_empty() {
-            let sources = self.sources.lock().unwrap();
+            let sources = self.sources();
             for event in scratch.events.drain(..) {
                 let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
                 match sources.live.get(slot) {
@@ -323,7 +328,7 @@ impl Driver {
         readiness: Arc<Readiness>,
         register: impl FnOnce(&Queue, u64) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let mut sources = self.sources.lock().unwrap();
+        let mut sources = self.sources();
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
         }
@@ -344,7 +349,7 @@ impl Driver {
 
     pub(crate) fn remove(&self, key: u64) {
         let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
-        let removed = self.sources.lock().unwrap().live.remove(slot);
+        let removed = self.sources().live.remove(slot);
         if removed.is_some() {
             self.used.fetch_sub(1, SeqCst);
         }
@@ -407,7 +412,7 @@ impl Driver {
     pub(crate) fn close(&self) {
         self.closed.store(true, SeqCst);
         let sources: Vec<_> = {
-            let sources = self.sources.lock().unwrap();
+            let sources = self.sources();
             sources
                 .live
                 .iter()

@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import shutil
 import socket
 import statistics
 import subprocess
@@ -432,6 +433,9 @@ def measure(options):
         cases, take = SOCKETS[group], socket_sample
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     cpus = defaults.cpu_sets()
+    if WORKERS > len(cpus[0] or range(WORKERS)):
+        # Only an indication: the client and the server share all processors.
+        cpus = [sorted(cpus[0] + cpus[1])] * 2
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
@@ -589,6 +593,42 @@ def dissect(options):
                                     if "[" in line), file=sys.stderr)
 
 
+SCALE = (4, 8, 16, 64)
+
+
+def prototype_scaling(options):
+    """How the counts of one operation grow with the number of workers. No times."""
+    global WORKERS
+    before = WORKERS
+    names = [name for name in options.runtimes if is_prototype(name)]
+    print("\n| Work | Runtime | Workers | Per operation |\n| --- | --- | ---: | --- |")
+    for name in names:
+        features = "counters" + (",lazy-role" if name.startswith("proto-lazy") else "")
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "-p", "ritsu-core-proto", "--features", features,
+            "--example", "scaling", cwd=ROOT)
+        for work, times in (("spawn", 20_000), ("spawn-everywhere", 64_000), ("message", 20_000), ("wake", 500)):
+            for workers in SCALE:
+                command = [ROOT / "target/release/examples/scaling", workers, work]
+                once, twice = ({key: int(value) for key, value in csv.reader(run(*command, n).splitlines())}
+                               for n in (times, 2 * times))
+                parts = {key: (twice[key] - once[key]) / times for key in once}
+                if LINUX:
+                    calls = []
+                    for n in (times, 2 * times):
+                        with tempfile.TemporaryDirectory() as directory:
+                            run("strace", "-f", "-qq", "-c", "-o", Path(directory) / "counts", *command, n)
+                            found = strace_counts(Path(directory) / "counts")
+                            # The pause of the thread that wakes is not a cost of the runtime.
+                            calls.append(sum(count for call, (count, _) in found.items() if "nanosleep" not in call))
+                    parts["system calls"] = (calls[1] - calls[0]) / times
+                print(f"| {work} | {name} | {workers} | " + ", ".join(f"{key} {value:.3f}" for key, value in parts.items())
+                      + " |", flush=True)
+    for WORKERS in SCALE:
+        print(f"\n{WORKERS} workers on two processors")
+        prototype_work(options)
+    WORKERS = before
+
+
 def prototype_work(options):
     """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
@@ -607,6 +647,12 @@ def prototype_work(options):
                                         conns, payload, load, WARM, WINDOW)
                 client.expect("connected")
                 server.send("noise")
+                trace = LINUX and shutil.which("bpftrace") and subprocess.Popen(
+                    ["sudo", "bpftrace", "-e", "tracepoint:raw_syscalls:sys_enter /pid == %d/ { @calls = count(); } "
+                     "interval:ms:%d { exit(); }" % (server.process.pid, WINDOW)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if trace:
+                    time.sleep(1.5)
                 client.send("go")
                 seen = []
                 for word in ("begin", "end"):
@@ -620,6 +666,9 @@ def prototype_work(options):
                         child.close()
             replies = next(int(line[1]) for line in lines if line[0] == "replies")
             text = ", ".join(f"{what} {(seen[1][what] - seen[0][what]) / replies:.4f}" for what in seen[0])
+            if trace:
+                calls = re.search(r"@calls: (\d+)", trace.communicate(timeout=30)[0])
+                text += f", system calls {int(calls[1]) / replies:.4f}" if calls else ""
             print(f"| {name} | {runtime} | {replies:,} | {text} |", flush=True)
 
 
@@ -711,13 +760,15 @@ def report(options):
 
 
 def main():
+    global WORKERS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--host", type=int, default=0, help="number of this host, for the order")
+    parser.add_argument("--workers", type=int, default=WORKERS, help="more than two only as an indication")
     parser.add_argument("--csv", type=Path, help="file for the summary of a report")
     parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
@@ -726,6 +777,9 @@ def main():
     unknown = {name for name in options.runtimes if name not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
+    WORKERS = options.workers
+    if options.group == "prototype-scaling":
+        return prototype_scaling(options)
     if options.group == "prototype-counts":
         return prototype_counts(options)
     if options.group == "dissect":

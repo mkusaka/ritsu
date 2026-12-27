@@ -80,11 +80,19 @@ pub enum Count {
     Reads,
     /// A sleep ended because of its limit.
     Limits,
+    /// The lock of a task queue was taken.
+    Locks,
+    /// Somebody else had it at that moment.
+    Contended,
+    /// The lock of the table of sources, which all workers share.
+    SourceLocks,
+    /// Somebody else had it at that moment.
+    SourcesContended,
 }
 
 #[cfg(feature = "counters")]
-static COUNTS: [std::sync::atomic::AtomicU64; 8] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static COUNTS: [std::sync::atomic::AtomicU64; 12] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 #[inline(always)]
 fn count(_what: Count, _by: usize) {
@@ -92,9 +100,28 @@ fn count(_what: Count, _by: usize) {
     COUNTS[_what as usize].fetch_add(_by as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Lock, and count it and whether somebody else had the lock.
+#[inline(always)]
+pub(crate) fn lock_counted<T>(
+    mutex: &Mutex<T>,
+    _taken: Count,
+    _contended: Count,
+) -> MutexGuard<'_, T> {
+    #[cfg(feature = "counters")]
+    {
+        count(_taken, 1);
+        if let Ok(guard) = mutex.try_lock() {
+            return guard;
+        }
+        count(_contended, 1);
+    }
+    // No code of a user runs under these locks, so they are never poisoned.
+    mutex.lock().unwrap()
+}
+
 /// Everything counted so far in this process.
 #[cfg(feature = "counters")]
-pub fn counts() -> [(&'static str, u64); 8] {
+pub fn counts() -> [(&'static str, u64); 12] {
     let names = [
         "calls",
         "moves",
@@ -104,6 +131,10 @@ pub fn counts() -> [(&'static str, u64); 8] {
         "relieved",
         "reads",
         "limits",
+        "locks",
+        "contended",
+        "source_locks",
+        "sources_contended",
     ];
     std::array::from_fn(|at| {
         let value = COUNTS[at].load(std::sync::atomic::Ordering::Relaxed);
@@ -371,8 +402,7 @@ impl Worker {
 
     fn lock(&self) -> Locked<'_> {
         Locked {
-            // No code of a user runs under the lock, so it is never poisoned.
-            queue: self.queue.lock().unwrap(),
+            queue: lock_counted(&self.queue, Count::Locks, Count::Contended),
             worker: self,
         }
     }

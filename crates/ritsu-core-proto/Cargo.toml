@@ -24,6 +24,10 @@ lazy-role = []
 counters = []
 
 [[example]]
+name = "scaling"
+required-features = ["counters"]
+
+[[example]]
 name = "watching"
 required-features = ["counters"]
 

@@ -8,6 +8,9 @@ on:
       only:
         description: Regular expression for the scenarios
         default: closed-1000-64
+      group:
+        description: dissect, or prototype-scaling for counts with 4 to 64 workers
+        default: dissect
       rounds:
         description: Rounds of all runtimes
         default: '6'
@@ -35,14 +38,15 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace
+      - run: sudo apt-get update -q && sudo apt-get install -qy bpftrace strace
       - env:
           RUNTIMES: ${{ inputs.runtimes }}
           ONLY: ${{ inputs.only }}
+          GROUP: ${{ inputs.group }}
           ROUNDS: ${{ inputs.rounds }}
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|Thread|L3' | tee -a "$GITHUB_STEP_SUMMARY"
           sudo prlimit --pid $$ --nofile=65536:65536
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
-          python3 perf/baseline.py dissect --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 perf/baseline.py "$GROUP" --runtimes "$RUNTIMES" --only "$ONLY" --rounds "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
