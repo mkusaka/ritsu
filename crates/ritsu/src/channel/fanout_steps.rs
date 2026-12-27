@@ -49,9 +49,11 @@ macro_rules! fanout_steps {
                 }
             }
 
+            // vstd specifies VecDeque::len but not VecDeque::is_empty.
+            #[allow(clippy::len_zero)]
             fn release_prefix<T>(history:&mut VecDeque<(T,usize)>,waiting:&mut usize)->Vec<T> {
                 let mut retired=Vec::new();
-                while *waiting==0 && !history.is_empty() {
+                while *waiting==0 && history.len()>0 {
                     retired.push(release_front(history,waiting).unwrap());
                 }
                 retired

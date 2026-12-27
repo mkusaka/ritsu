@@ -10,9 +10,10 @@ macro_rules! client {
      fn add_readers($dst:ident:&mut usize,$nread:ident:usize) $add:block
      fn leave($src:ident:&mut usize) $leave:block
      fn release_front<T>($hist:ident:&mut VecDeque<(T,usize)>,$waiting:ident:&mut usize)->Option<T> $release:block
+     #[allow(clippy::len_zero)]
      fn release_prefix<T>($h:ident:&mut VecDeque<(T,usize)>,$w:ident:&mut usize)->Vec<T> {
          let mut $vout:ident=Vec::new();
-         while *$head:ident==0 && !$list:ident.is_empty() $step:block
+         while *$head:ident==0 && $list:ident.len()>0 $step:block
          $result:ident
      }
      fn append<T>($q:ident:&mut VecDeque<T>,$l:ident:usize,$v:ident:T)->Option<T> $append:block) => {
@@ -67,7 +68,7 @@ macro_rules! client {
             {
                 let mut $vout=Vec::<T>::new();
                 assert($h@ =~= old($h)@.skip(0));
-                while *$head==0 && !$list.is_empty()
+                while *$head==0 && $list.len()>0
                     invariant
                         $vout@.len()+$h@.len()==old($h)@.len(),
                         $h@==old($h)@.skip($vout@.len() as int),
