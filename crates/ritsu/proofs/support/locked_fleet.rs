@@ -5013,3 +5013,55 @@ proof fn preserve_arrivals<F>(before:Seq<Option<(u64,F)>>,after:Seq<Option<(u64,
     }
 }
 }
+
+
+verus! {
+// A nested child is selected by its receipt in the old FIFO. The
+// owner keeps its reservation until the lease resolves, not just
+// until the Vec entry becomes empty.
+#[verifier::spinoff_prover]
+fn select_arrival<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,
+        slots:&mut Vec<Option<(u64,F)>>,free:&Vec<usize>,
+        control:&mut Option<Option<H>>,wake:H,state:&mut State,
+        Ghost(start):Ghost<int>,Ghost(offers):Ghost<Seq<(u64,F)>>,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
+        ->(out:((u64,F),Ghost<CounterTrace>))
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        registry_free(old(slots)@,free@),
+        delivered_prefix(old(slots)@,free@,old(tasks)@,start,offers,offers.len() as int),
+        start<=due<start+offers.len(),old(tasks)@[due as int].0==index,
+        old(tasks)@[due as int].1==j.serial,*old(control)==Some(None),*old(state)==State::Queued,
+        t.legal(old(ready).worker as nat,cap),queued_local(t.end(),j,old(ready).worker as nat),
+    ensures *final(state)==State::Running,*final(control)==Some(Some(wake)),
+        registry_free(final(slots)@,free@),!free@.contains(index),
+        index < final(slots)@.len(),final(slots)@[index as int].is_none(),
+        out.0==offers[due-start],out.1@==begin_due(t,j),out.1@.legal(old(ready).worker as nat,cap),
+        running_owner(out.1@.end(),j,old(ready).worker as nat),out.1@.count()==t.count(),
+        out.1@.end().jobs[j].rights.polling==1,
+        forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+        forall|i:int| #![trigger old(tasks)@[start+i]] 0<=i<offers.len() && start+i!=due ==>
+            final(slots)@[old(tasks)@[start+i].0 as int]==Some(offers[i]),
+{
+    let ghost q=tasks@;
+    let ghost pos=due-start;
+    assert(q[start+pos]==q[due as int]);
+    assert(index < slots@.len() && !free@.contains(index));
+    assert(slots@[index as int]==Some(offers[pos]));
+    assert(offers[pos].0==j.serial);
+    let chosen=selected_body(ready,tasks,misses,arrivals,due,index,&mut slots[index],
+        control,wake,state,Ghost(t),Ghost(j),Ghost(cap));
+    proof {
+        edit_reserved(old(slots)@,slots@,free@,index);
+        assert forall|i:int| #![trigger q[start+i]] 0<=i<offers.len() && start+i!=due implies
+            slots@[q[start+i].0 as int]==Some(offers[i]) by {
+            let tag=q[start+i];
+            assert(old(slots)@[tag.0 as int]==Some(offers[i]));
+            if i<pos {assert(q[start+i].0!=q[start+pos].0);}
+            else {assert(q[start+pos].0!=q[start+i].0);}
+            assert(slots@[tag.0 as int]==old(slots)@[tag.0 as int]);
+        }
+    }
+    chosen
+}
+}

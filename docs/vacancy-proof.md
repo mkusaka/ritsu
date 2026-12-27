@@ -1682,3 +1682,12 @@ an index even when two submissions contain equal payloads. The
 parent's Pending or cancellation transition preserves every nested
 resident. A second control substitutes a different serial for the
 installed job while leaving its queued signal unchanged.
+
+`select_arrival` uses a receipt to recover the exact nested body,
+arms its control, and derives the single polling right from the
+queue ticket. The empty leased slot stays unavailable and the
+remaining receipts still name their own bodies. This cut assumes
+the selected receipt is still queued at the start of service.
+Earlier FIFO entries contribute to the service bound, without
+modeling their callbacks as part of this cut. A control clears the
+newly armed observer before handing out the poll right.
