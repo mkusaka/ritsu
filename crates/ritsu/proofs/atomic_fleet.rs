@@ -425,7 +425,9 @@ fn seal_lane(queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,
 
 // No publication before returning the lease in the current row. A
 // Pending poll preserves the body's permission and the entire row.
+mod lifetime {include!("control.rs");}
 mod finish {
+use super::lifetime::{Control,Tail,request_after_reuse};
 include!("../../verus-async/proofs/remote.rs");
 include!("../../verus-async/proofs/shared/receipt.rs");
 include!("shared/inline_steps.rs");
@@ -636,8 +638,9 @@ proof fn singleton_credit(bits:u8,k:u8)
 #[verifier::spinoff_prover]
 fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         clean:bool,same:bool,mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
-        cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<G>)>>,
+        cells:&mut Vec<super::AtomicSlot<(Seat,Ghost<nat>,super::Submission<(Control,G)>)>>,
         queue:&PAtomicU64,Tracked(word):Tracked<&mut PermissionU64>,future:G,local:bool,
+        old_owner:Control,replacement:Control,
         Ghost(p):Ghost<Pool>,Ghost(name):Ghost<nat>,Ghost(fresh):Ghost<nat>,
         Ghost(parent):Ghost<Option<W>>)
         ->(out:(Exit<F,T,B,W>,H,Result<T,()>,Option<G>,usize,Ghost<Pool>))
@@ -647,11 +650,12 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         exit.slot==Slot::<Result<T,()>,W>::Waiting(parent),
         old(bits).id()==mask.id(),old(bits).value()==p.rows[seat.row].free,old(bits).value()==0,
         old(word).id()==queue.id(),old(word).value()==encoded(p.rows[seat.row].word),
-        !p.issued.contains(fresh),
+        !p.issued.contains(fresh),name<=u64::MAX,fresh<=u64::MAX,
+        old_owner.live(name as u64,1),replacement.live(fresh as u64,0),
         seat.row.lane as int*7+p.rows[seat.row].capacity<=old(cells)@.len(),
         ({
             let i=seat.row.lane as int*7+seat.index;
-            old(cells)@[i].wf() && old(cells)@[i].value().is_none()
+            i<old(cells)@.len() ==> old(cells)@[i].wf() && old(cells)@[i].value().is_none()
         }),
     ensures out.0.owns(),out.0.perm@.value().is_none(),out.0.worker.is_none(),
         out.0.slot==Slot::<Result<T,()>,W>::Taken,out.1==handle,out.2==Err(()),
@@ -670,11 +674,12 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         } else {
             &&& out.3.is_none() && final(bits).value()==0
             &&& final(cells)@[out.4 as int].value()==Some((seat,Ghost(fresh),
-                super::Submission{body:Some(future),worker:Some(None)}))
+                super::Submission{body:Some((replacement,future)),worker:Some(None)}))
         },
 {
     let (done,owner,answer)=cancel_turn(exit,Some(seat),handle,clean,same,
         mask,Tracked(&mut *bits),Ghost(p),Ghost(name),Ghost(seat),Ghost(parent));
+    let tail=Tail::drain(old_owner,Ghost(name as u64));
     let ghost q=reclaimed(p,seat,bits.value());
     proof {
         assert(linked_job(p,seat));
@@ -684,11 +689,23 @@ fn cancel_reuse<F,T,B,W,H,G>(exit:Exit<F,T,B,W>,seat:Seat,handle:H,
         assert(q.rows[seat.row].free==bits.value());
         assert(q.rows[seat.row].word==p.rows[seat.row].word);
     }
-    let (next,rejected,position,Ghost(after))=super::reserve_replacement(cells,seat.row,future,queue,Tracked(word),
+    let (next,rejected,position,Ghost(after))=super::reserve_replacement(cells,seat.row,
+        (replacement,future),queue,Tracked(word),
         mask,Tracked(bits),local,Ghost(q),Ghost(fresh),Ghost(name));
     assert(next==seat);
     proof {super::exclude_retired(after,name);}
-    (done,owner,answer,rejected,position,Ghost(after))
+    let (spent,callback)=request_after_reuse(tail,Ghost(name as u64));
+    assert(spent!=fresh && callback.is_none());
+    let recovered=match rejected {
+        Some((control,body))=>{
+            let marker=control.identity(Ghost(fresh as u64),0);
+            let freed=control.retire(marker,0,false,false,0);
+            assert(freed==fresh);
+            Some(body)
+        },
+        None=>None,
+    };
+    (done,owner,answer,recovered,position,Ghost(after))
 }
 
 #[verifier::spinoff_prover]
@@ -1569,7 +1586,7 @@ fn reserve_replacement<F>(cells:&mut Vec<AtomicSlot<(Seat,Ghost<nat>,Submission<
         row.lane as int*7+p.rows[row].capacity<=old(cells)@.len(),
         ({
             let i=row.lane as int*7+choose_slot(p.rows[row].free).0;
-            old(cells)@[i].wf() && old(cells)@[i].value().is_none()
+            i<old(cells)@.len() ==> old(cells)@[i].wf() && old(cells)@[i].value().is_none()
         }),
     ensures final(cells)@.len()==old(cells)@.len(),
         out.2==row.lane as int*7+out.0.index,out.2<final(cells)@.len(),

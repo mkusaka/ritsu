@@ -237,3 +237,77 @@ pub fn retire_observer(control:Control, id:u64, direct:usize, compact:usize, upg
     identity
 }
 }
+
+verus! {
+// Split final task cleanup from the last escaped wake and direct abort
+// handle. This linear value can cross a physical seat reuse.
+pub struct Tail {
+    control:Control,
+    worker:Option<Option<u64>>,
+    marker:u64,
+}
+
+impl Tail {
+    pub closed spec fn drained(&self,name:u64)->bool {
+        let c=&self.control;
+        &&& c.owned@.pptr()==c.p && c.owned@.is_init()
+        &&& c.owned@.value().marker.is_none()
+        &&& self.worker.is_none() && self.marker==name
+        &&& c.strong@.id()==c.owned@.value().owners.id()
+        &&& c.weak@.id()==c.owned@.value().refs.id()
+        &&& c.strong@.value()==1 && c.weak@.value()==2
+    }
+
+    pub fn drain(control:Control,Ghost(name):Ghost<u64>)->(out:Self)
+        requires control.live(name,1),
+        ensures out.drained(name),
+    {
+        let Control{p,owned:Tracked(mut owned),strong:Tracked(mut strong),weak}=control;
+        let header=p.borrow_mut(Tracked(&mut owned));
+        let tag=header.marker.unwrap();
+        let mut worker=Some(None::<u64>);
+        let armed=arm(&mut worker,tag);
+        let installed=header.owners.fetch_add(Tracked(&mut strong),1);
+        let escaped=header.owners.fetch_add(Tracked(&mut strong),1);
+        assert(armed.0 && installed==2 && escaped==3);
+        let marker=header.marker.take().unwrap();
+        let callback=disarm(&mut worker);
+        assert(callback==Some(marker));
+        let registered=header.owners.fetch_sub(Tracked(&mut strong),1);
+        let executor=header.owners.fetch_sub(Tracked(&mut strong),1);
+        let observer=header.owners.fetch_sub(Tracked(&mut strong),1);
+        assert(registered==4 && executor==3 && observer==2);
+        Tail{control:Control{p,owned:Tracked(owned),strong:Tracked(strong),weak},worker,marker}
+    }
+}
+
+// A stale abort can still acquire a strong reference until the
+// escaped wake is dropped. Neither path can obtain the old callback.
+pub fn request_after_reuse(tail:Tail,Ghost(name):Ghost<u64>)->(out:(u64,Option<u64>))
+    requires tail.drained(name),
+    ensures out==(name,None::<u64>),
+{
+    let Tail{control,mut worker,marker}=tail;
+    let Control{p,owned:Tracked(owned),strong:Tracked(mut strong),weak:Tracked(mut weak)}=control;
+    let header=p.borrow(Tracked(&owned));
+    let seen=header.owners.load(Tracked(&strong));
+    let next=retained(seen).unwrap();
+    let claim=header.owners.compare_exchange(Tracked(&mut strong),seen,next);
+    assert(claim.is_ok());
+    if cfg!(stale_rearm_control) {worker=Some(Some(marker));}
+    let callback=disarm(&mut worker);
+    assert(callback.is_none());
+    let temporary=header.owners.fetch_sub(Tracked(&mut strong),1);
+    let escaped=header.owners.fetch_sub(Tracked(&mut strong),1);
+    assert(temporary==2 && escaped==1 && strong.value()==0);
+    let implicit=header.refs.fetch_sub(Tracked(&mut weak),1);
+    assert(implicit==2 && weak.value()==1);
+    let late=header.owners.compare_exchange(Tracked(&mut strong),seen,next);
+    assert(late==Err::<usize,usize>(0));
+    let retained_handle=header.refs.fetch_sub(Tracked(&mut weak),1);
+    assert(retained_handle==1 && weak.value()==0 && strong.value()==0);
+    let freed=p.into_inner(Tracked(owned));
+    assert(freed.marker.is_none());
+    (marker,callback)
+}
+}

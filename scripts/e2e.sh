@@ -264,6 +264,14 @@ if "$verus" --cfg wrong_flat_slot_control --verify-root \
     exit 1
 fi
 echo 'Rejected staging all replacements in cell zero.'
+if "$verus" --cfg stale_rearm_control --verify-root \
+    --verify-function request_after_reuse crates/ritsu/proofs/control.rs >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(callback.is_none())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected reviving a drained worker from an escaped wake.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

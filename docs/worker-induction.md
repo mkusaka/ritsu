@@ -759,3 +759,20 @@ the finite-history induction to that witness. No modeled later worker
 operation, including abort, is authorized for the previous serial,
 even after further transfers or reuse. Matching Rust wake capabilities
 to those abstract serials remains a separate obligation.
+
+## A direct weak observer across same-seat reuse
+
+For two serials representable by the control marker, `cancel_reuse`
+now carries the previous embedded wake and one direct weak handle past
+the replacement attempt. A linear `Tail` retains the drained allocation.
+An upgrade is still possible while the wake is alive, but the shared
+`disarm` operation must yield no callback. A second attempt after the
+last wake release observes zero. The final weak release consumes the
+pointer permission. On an open lane the new packet still owns its
+distinct live control and complete future. After rejection only its
+future returns, and its unstarted control is retired.
+
+The physical SC witness represents the Arc contract. The caller supplies
+the association between the old receipt and control, and between the
+new serial and its control. This does not verify the Rust allocator,
+trait-object dispatch or all permutations of the two decrements.
