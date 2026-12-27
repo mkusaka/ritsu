@@ -1611,3 +1611,17 @@ independent of that free index. The typed retirement value still
 stands for the destructor boundary. A control suppresses lease release.
 The replay assumes matching live signal identity, a returning user poll
 and callbacks, no intervening shutdown, and continued owner turns.
+
+### Reusing the local index during retirement
+
+`boxed_abort_reuse` reads the active payload, runs both possible
+abort orderings through the common `claim_cleanup` path and checks
+that its allocation address is unchanged. A nested install pops the
+released index while the old reservation still exists. A late signal
+from the old occupant leaves its replacement in place. Disposal of
+the old allocation consumes its own empty-cell permission. The new
+resident retains both its payload and its allocation permission.
+Controls force a mismatched claim and an extraction using the
+replacement value. This models movable storage and a distinct signal tag,
+with a callback that does not alter the remote lane. Pin-preserving
+destruction and Arc identity remain adapter obligations.

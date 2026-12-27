@@ -4520,6 +4520,49 @@ fn interrupt_requeue<F>(slot:&mut Option<(u64,F)>,body:(u64,F),state:&mut State,
 
 verus! {
 #[verifier::spinoff_prover]
+fn claim_cleanup<F>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,slot:&mut Option<(u64,F)>,
+        free:&mut Vec<usize>,control:&Option<Option<(usize,u64)>>,state:&mut State)
+        ->(out:(u64,F))
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(slot).is_some(),old(tasks)@[due as int]==(index,old(slot).unwrap().0),
+        !old(free)@.contains(index),old(free).len() < usize::MAX,
+        control.is_none(),*old(state)==State::Queued,
+    ensures final(slot).is_none(),*final(state)==State::Terminal,Some(out)==*old(slot),
+        final(free)@==old(free)@.push(index),
+{
+    let (tag,body)=take_due(ready,tasks,misses,arrivals,due,index,slot).unwrap();
+    let action=signal_commit(state,tasks,(index,tag),Event::Begin);
+    assert(action==Effect::Poll);
+    assert(control.is_none());
+    let terminal=signal_commit(state,tasks,(index,tag),Event::Ready);
+    assert(terminal==Effect::Complete);
+    dispatch_steps::release_index(slot,free,index);
+    *state=lifecycle::retire(*state);
+    (tag,body)
+}
+}
+
+verus! {
+// A destructor may reenter spawn after Lease::drop. A late ready token
+// for the previous signal must leave the new resident untouched.
+#[verifier::spinoff_prover]
+fn replace_after_release<F>(slot:&mut Option<(u64,F)>,free:&mut Vec<usize>,index:usize,
+        previous:u64,replacement:(u64,F))
+    requires old(slot).is_none(),old(free)@.len()>0,old(free)@.last()==index,previous!=replacement.0,
+    ensures *final(slot)==Some(replacement),final(free)@==old(free)@.drop_last(),
+{
+    let reserved=free.pop().unwrap();
+    assert(reserved==index);
+    *slot=Some(replacement);
+    let same=match slot.as_ref() {Some(job)=>job.0==previous,None=>false};
+    let stale=dispatch_steps::take_job(slot,same);
+    assert(stale.is_none());
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
 fn cleanup_turn<F,H,O>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
         arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,slot:&mut Option<(u64,F)>,
         free:&mut Vec<usize>,control:&mut Option<Option<(usize,u64)>>,state:&mut State,dst:&mut Locked<F,H>,movable:bool,
@@ -4545,14 +4588,7 @@ fn cleanup_turn<F,H,O>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,miss
             out.1.is_none() && out.2==Ok(Some(observer)) && out.3==Slot::<u64,O>::Finished(old(slot).unwrap().0)
         },
 {
-    let (tag,body)=take_due(ready,tasks,misses,arrivals,due,index,slot).unwrap();
-    let action=signal_commit(state,tasks,(index,tag),Event::Begin);
-    assert(action==Effect::Poll);
-    assert(control.is_none());
-    let terminal=signal_commit(state,tasks,(index,tag),Event::Ready);
-    assert(terminal==Effect::Complete);
-    dispatch_steps::release_index(slot,free,index);
-    *state=lifecycle::retire(*state);
+    let (tag,body)=claim_cleanup(ready,tasks,misses,arrivals,due,index,slot,free,control,state);
     let job=(movable,body,tag);
     assert(j==identity(j.home,job));
     let (_,retired,prior,result,receipt,rest,signal,_)=settle_interrupted(dst,control,job,observer,

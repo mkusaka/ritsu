@@ -146,6 +146,7 @@ def root_publish():
           'drop(discarded);',
           'release_index(&slots[self.index], free, self.index);',
           'Poll::Ready(()) => { job.signal.apply(Event::Ready); }',
+          'self.free.pop().unwrap_or_else(|| { self.slots.push(None); self.slots.len() - 1 })',
           'let mut state = self.signal.state.lock().unwrap(); *state = retire(*state);')
     check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
@@ -551,6 +552,10 @@ if __name__ == '__main__':
             (linked, 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));', links, 'boxed_result', [],
              'precondition not satisfied', 'Rejected extracting a linked payload twice'),
         ]
+        cases.append((linked, 'let (body,cleared)=retiring.clear(Ghost(value));',
+                      'let (body,cleared)=retiring.clear(Ghost(replacement));',
+                      links, 'boxed_abort_reuse', [], 'precondition not satisfied',
+                      'Rejected assigning the replacement payload to the old allocation'))
         handshake = RUNTIME / 'return_handshake.rs'
         handshake_code = change(code, include(handshake), handshake.read_text())
         cases.append((handshake_code, 'parked_full.swap(true, Ordering::AcqRel)',
@@ -639,7 +644,10 @@ if __name__ == '__main__':
              'interrupt_requeue', 'postcondition not satisfied'),
             ('dispatch_steps::release_index(slot,free,index);\n    *state=lifecycle::retire(*state);',
              '*state=lifecycle::retire(*state);',
-             'cleanup_turn', 'postcondition not satisfied'),
+             'claim_cleanup', 'postcondition not satisfied'),
+            ('let stale=dispatch_steps::take_job(slot,same);',
+             'let stale=dispatch_steps::take_job(slot,true);',
+             'replace_after_release', 'assertion failed'),
             ('(notify,signal,body,removed,result,slot,cleared,ask)',
              '(notify,None,body,removed,result,slot,cleared,ask)',
              'refill_cancel', 'postcondition not satisfied'),
@@ -702,7 +710,7 @@ if __name__ == '__main__':
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding',
                            'advance_poll', 'refill_cancel', 'counter_action', 'steal_then_close',
                            'replay_turn', 'run_lanes', 'dispatch_empty', 'wake_owner', 'choose_waiter',
-                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'cleanup_turn'}:
+                           'root_publish', 'pending_step', 'take_due', 'signal_commit', 'interrupt_requeue', 'claim_cleanup', 'replace_after_release'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
