@@ -2467,7 +2467,10 @@ cross-platform checks are separate gates.
 - [Stable](https://github.com/mkusaka/ritsu/actions/runs/52059252120/job/160968198362)
   passed 1,107 checks with three skipped and separate sets of six and
   nine. [Library proofs](https://github.com/mkusaka/ritsu/actions/runs/52059517046/job/160969056093)
-  passed 69 roots after adding the retained peer to ring settlement.
+  passed 69 library roots. The separate [runtime proof run](https://github.com/mkusaka/ritsu/actions/runs/52059517046/job/160969056239)
+  passed 113 of 117. Four roots include the same settlement loop.
+  Preserve the exact singleton map inside the loop for freshness and
+  retained membership. Recheck all four roots.
 - The callback reentry regression reads terminal retirement from each
   observer. The first then panics. Forty local source mutations cover
   settlement and guarded delivery, including head and tail dispatch.

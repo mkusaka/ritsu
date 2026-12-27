@@ -40,6 +40,7 @@ pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize,terminal:bool)->(n:usi
     let mut i=0usize;
     while i<calls
         invariant i<=calls,next==i+1,first==0,pending>0,btree_map_wf(&q),fifo(head,q@),
+            kept==Map::<u128,Option<PPtr<usize>>>::empty().insert(first,Some(peer)),
             members(head,q@)==kept,
         decreases calls-i,
     {
