@@ -98,15 +98,7 @@ impl<T> ConcurrentSlab<T> {
     ) -> Option<Claim<T, A>> {
         let arena = self.0.lock().unwrap();
         let entry = arena.get(key)?;
-        if entry.retired {
-            return None;
-        }
-        // Acquire physical handles first. No fallible clone remains
-        // after recording the logical group.
-        let arena = hold(&self.0);
-        let node = entry.node.clone();
-        node.retain();
-        Some(Claim { key, node, arena })
+        group_claim!(entry, hold(&self.0), key)
     }
     /// Reject new lookups of this key. The value is dropped once its last lease
     /// ends. Returns false for an unknown or already retired key.
@@ -118,8 +110,7 @@ impl<T> ConcurrentSlab<T> {
         if !retire_once(&mut entry.retired) {
             return false;
         }
-        if let Some(key) = entry.node.release(key) {
-            let removed = arena.remove(key);
+        if let Some(removed) = group_remove!(entry.node.release(key), arena) {
             drop(arena);
             drop(removed);
         }
@@ -152,8 +143,9 @@ impl<T> std::ops::Deref for Lease<T> {
 }
 impl<T, A: Borrow<Shared<T>>> Drop for Claim<T, A> {
     fn drop(&mut self) {
-        if let Some(key) = self.node.release(self.key) {
-            let removed = self.arena.borrow().lock().unwrap().remove(key);
+        let right = self.node.release(self.key);
+        let retired = group_remove!(right, self.arena.borrow().lock().unwrap());
+        if let Some(removed) = retired {
             debug_assert!(removed.is_some());
             drop(removed);
         }

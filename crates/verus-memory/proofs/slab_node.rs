@@ -52,8 +52,9 @@ fn final_drop<T>(slots:Arena<T>,free:Option<usize>,groups:Tracked<Groups>,
     let body=independent(p,Tracked(share.borrow()));
     let seen=body.0.load(Tracked(&g.count));
     let right=release_group(&body.0,Tracked(&mut g),seen,Tracked(ticket),key).unwrap();
-    let (address,slot)=reclaim(&body.0,Tracked(g),&mut slots,&mut free,key.0,right.unwrap(),
-        chain,active).unwrap();
+    let removed=group_remove!(@steps right,current,
+        verus_exec_expr!(reclaim(&body.0,Tracked(g),&mut slots,&mut free,key.0,current,chain,active)));
+    let (address,slot)=removed.unwrap().unwrap();
     reject_stale(&slots,key.0,key.0,key.1,key.2,Ghost(recycle(chain@,key.1,key.2)));
     assert(address==p);
     let Tracked(rest)=release_share(address,Tracked(s),slot,|_:Node<T>| ()).unwrap_err();
@@ -98,11 +99,17 @@ fn retire<T>(arena:usize,v:T,trace:Vec<(bool,usize,usize)>,slots:Arena<T>,free:O
     assert(key==planned);
     let entry=slots[id].value.as_ref().unwrap();
     proof {entry.1.borrow().agree(&node.credit);}
-    let share=clone_share(p,Tracked(&mut node),Tracked(entry.1.borrow()),1).unwrap().unwrap();
-    let body=independent(p,Tracked(entry.1.borrow()));
-    let observed=body.0.load(Tracked(&groups.count));
-    let ticket=claim_group(&body.0,Tracked(&mut groups),observed).unwrap().unwrap();
     let mut closed=false;
+    let (body,share,ticket)=group_claim!(
+        @steps closed,
+        held_body=verus_exec_expr!(independent(p,Tracked(entry.1.borrow()))),
+        fresh=verus_exec_expr!(clone_share(p,Tracked(&mut node),Tracked(entry.1.borrow()),1).unwrap().unwrap()),
+        group=verus_exec_expr!({
+            let observed=held_body.0.load(Tracked(&groups.count));
+            claim_group(&held_body.0,Tracked(&mut groups),observed).unwrap().unwrap()
+        }),
+        (held_body,fresh,group),
+    ).unwrap();
     let once=retire_once(&mut closed);
     assert(once);
     let n=body.0.load(Tracked(&groups.count));

@@ -977,7 +977,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/slab_claim.rs
-    sed -i '/Some((fresh,result))/i\    if result.is_none() {return None;}' "$tmp/irc11/slab_claim.rs"
+    sed -i '/^            attempt$/i\            if attempt.is_none() {return None;}' "$tmp/irc11/slab_claim.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_claim.rs" --verify-root --verify-function acquire >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'final(s).n==old(s).n' "$tmp/log"; then

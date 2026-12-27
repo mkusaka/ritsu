@@ -1,3 +1,4 @@
+include!("slab_node.rs");
 mod arena {
 include!("../proofs/arena.rs");
 use super::{retire_once,Group,held,debit,Key,Node,Pool,Share,Groups,Allocation,owns,linked,live,ViewSeen,release,drain,Suffix,service,ThreadView};
@@ -118,9 +119,11 @@ fn final_claim<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,
                 }
                 assert(updated.dom() =~= views.dom());
             }
-            let (v,Tracked(last))=remove_and_drain(slots,free,arena,right.unwrap(),p,
-                Tracked(s),Tracked(groups),Tracked(view),Tracked(rights),Tracked(updated),
-                count,Ghost(chain),Ghost(active),Ghost(r));
+            let removed=group_remove!(@steps right,chosen,
+                verus_exec_expr!(remove_and_drain(slots,free,arena,chosen,p,
+                    Tracked(s),Tracked(groups),Tracked(view),Tracked(rights),Tracked(updated),
+                    count,Ghost(chain),Ghost(active),Ghost(r))));
+            let (v,Tracked(last))=removed.unwrap();
             proof {
                 assert forall|u:ThreadView| #[trigger] g.seen.contains(u) implies last@.contains(u) by {
                     assert(groups.seen.contains(u));
@@ -180,15 +183,16 @@ fn unclaimed<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,retired:&mu
         },
         Ok(right)=>{
             assert(groups.auth@.dom().is_empty());
-            let chosen=right.unwrap();
             proof {
                 assert forall|u:ThreadView| #[trigger] groups.seen.contains(u) implies view@.contains(u) by {
                     if u!=caller@ {assert(g.seen.contains(u));}
                 }
             }
-            let (value,Tracked(last))=remove_and_drain(slots,free,arena,chosen,p,
-                Tracked(s),Tracked(groups),Tracked(view),Tracked(rights),Tracked(views),count,
-                Ghost(chain),Ghost(active),Ghost(r));
+            let removed=group_remove!(@steps right,chosen,
+                verus_exec_expr!(remove_and_drain(slots,free,arena,chosen,p,
+                    Tracked(s),Tracked(groups),Tracked(view),Tracked(rights),Tracked(views),count,
+                    Ghost(chain),Ghost(active),Ghost(r))));
+            let (value,Tracked(last))=removed.unwrap();
             proof {
                 assert(groups.seen.contains(caller@));
                 assert forall|u:ThreadView| #[trigger] g.seen.contains(u) implies last@.contains(u) by {
@@ -201,4 +205,3 @@ fn unclaimed<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,retired:&mu
 }
 }
 }
-include!("slab_node.rs");

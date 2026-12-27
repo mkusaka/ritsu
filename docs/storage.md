@@ -3647,3 +3647,24 @@ permissions, alongside the previous result checks. The same two
 operations serve both the quiescent and overlapping clients. The
 public method projection itself still runs in inline_progress.
 The private wrapper field and Rust trait resolution remain trusted.
+
+### B303. Slab admission after physical holds
+
+Under the lookup lock the production claim can share its retirement
+gate and acquisition order with both physical clients. The SC path
+runs the node clone before acquiring a group credit. The weak path
+rejects retired admissions and retains the physical owner on logical
+contention. A mutation drops that owner on failed admission. The key
+lookup, mutex exclusion and the lifetime of the scoped or owned
+arena hold remain premises. No user callback runs under the lock.
+
+### B304. Last-release removal outside the slab lock
+
+Both retirement paths now share the decision to remove only on
+a final release, with a statement boundary for ending a temporary
+mutex guard before payload destruction. SC and weak clients use
+the key from that decision for arena removal. Mutex guard destruction
+and unwind behavior remain native assumptions. A regression test
+uses a destructor that reenters the same slab, inserts and retires a
+new entry, then panics. The table must still serve another insertion
+and reject the old key after both direct and lease-driven retirement.

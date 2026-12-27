@@ -94,8 +94,6 @@ direct  crates/ritsu/src/sync/initialization.rs wait
 direct  crates/ritsu/src/ticket_executor.rs publish_claim
 direct  crates/ritsu/src/time/rate.rs acquire
 direct  crates/ritsu/src/time/rate.rs try_acquire
-direct  crates/verus-memory/src/slab.rs claim
-direct  crates/verus-memory/src/slab.rs drop
 direct  crates/verus-memory/src/slab.rs insert
 model-only  crates/verus-async/proofs/group.rs
 model-only  crates/verus-async/proofs/registration.rs

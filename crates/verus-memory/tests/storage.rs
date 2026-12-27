@@ -408,3 +408,39 @@ fn unwinding_final_owner_releases_its_nested_credit() {
     drop(inner);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn final_slab_destructor_can_reenter_then_unwind_without_poisoning() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::rc::Rc;
+
+    struct Reenter(Option<Rc<ConcurrentSlab<Reenter>>>);
+
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            if let Some(table) = self.0.take() {
+                assert_eq!(table.occupied(), 0);
+                let inner = table.insert(Reenter(None));
+                assert!(table.retire(inner));
+                panic!("after reentry");
+            }
+        }
+    }
+
+    for leased in [false, true] {
+        let table = Rc::new(ConcurrentSlab::new());
+        let key = table.insert(Reenter(Some(table.clone())));
+        let error = catch_unwind(AssertUnwindSafe(|| {
+            let lease = leased.then(|| table.acquire(key).unwrap());
+            assert!(table.retire(key));
+            assert!(table.acquire(key).is_none());
+            drop(lease);
+        }))
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"after reentry"));
+        assert_eq!(table.occupied(), 0);
+        let current = table.insert(Reenter(None));
+        assert!(!table.retire(key));
+        assert!(table.retire(current));
+    }
+}

@@ -76,28 +76,35 @@ fn acquire<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<&mut Po
                 },
         },
 {
-    if retired {proof {ThreadView::contains_refl(vs@);} return None;}
-    proof {entry.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<Node<T>>,Tracked(entry.borrow()));
-    let seen=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
-    let ghost observed=vs@;
-    let copy=retain(p,Tracked(&mut *s),Tracked(entry),Tracked(&mut *vs),seen);
-    proof {ThreadView::contains_trans(vs@,observed,old(vs)@);}
-    let fresh=match copy {None=>return None,Some(v)=>v};
-    let ghost retained_view=vs@;
-    let (logical,_,Ghost(ld))=header.value.count.load(READ,Tracked(&mut *vs),Tracked(&g.count));
-    proof {
-        assert(g.count.hist().contains_timestamp(ld.timestamp));
-        assert(g.auth@.dom().len()>0);
-        assert(logical>0);
-        ThreadView::contains_trans(vs@,retained_view,old(vs)@);
-    }
-    let ghost loaded=vs@;
-    let result=claim(p,Tracked(&*s),Tracked(fresh.borrow()),Tracked(&mut *g),Tracked(&mut *vs),logical,Ghost(id));
-    proof {
-        ThreadView::contains_trans(vs@,loaded,old(vs)@);
-        assert(g.n<=s.n);
-    }
-    Some((fresh,result))
+    proof {ThreadView::contains_refl(vs@);entry.agree(&s.credit);}
+    group_claim!(
+        @steps retired,
+        header=verus_exec_expr!(ptr_ref(p as *const Allocation<Node<T>>,Tracked(entry.borrow()))),
+        fresh=verus_exec_expr!({
+            let seen=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
+            let ghost observed=vs@;
+            let copy=retain(p,Tracked(&mut *s),Tracked(entry),Tracked(&mut *vs),seen);
+            proof {ThreadView::contains_trans(vs@,observed,old(vs)@);}
+            match copy {None=>return None,Some(v)=>v}
+        }),
+        result=verus_exec_expr!({
+            let ghost retained_view=vs@;
+            let (logical,_,Ghost(ld))=header.value.count.load(READ,Tracked(&mut *vs),Tracked(&g.count));
+            proof {
+                assert(g.count.hist().contains_timestamp(ld.timestamp));
+                assert(g.auth@.dom().len()>0);
+                assert(logical>0);
+                ThreadView::contains_trans(vs@,retained_view,old(vs)@);
+            }
+            let ghost loaded=vs@;
+            let attempt=claim(p,Tracked(&*s),Tracked(fresh.borrow()),Tracked(&mut *g),Tracked(&mut *vs),logical,Ghost(id));
+            proof {
+                ThreadView::contains_trans(vs@,loaded,old(vs)@);
+                assert(g.n<=s.n);
+            }
+            attempt
+        }),
+        (fresh,result),
+    )
 }
 }
