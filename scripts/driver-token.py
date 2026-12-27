@@ -74,7 +74,7 @@ def owner_edges(worker):
     resumed = "iflimit.is_none(){self.driver.parker.token.resume();self.driver.awake();}"
     if "ifletSome(poller)=poller{" + announcement + "}" not in attend:
         raise ValueError("review owner attendance ordering")
-    wait = "queue.wait(&mutself.events,limit)};"
+    wait = "queue.wait(&mutself.events,limit)};self.seen=Instant::now();"
     dispatch = "matchresult{Ok(())=>{queue.dispatch(&mutself.events);}"
     if wait + resumed + "else{self.driver.look();}" + dispatch not in serve:
         raise ValueError("review owner resume before dispatch")
