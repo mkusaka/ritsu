@@ -1195,12 +1195,16 @@ receiver discards any remaining values after releasing the lock.
 The [proof](../crates/ritsu/proofs/priority.rs) checks the runtime key,
 insertion and minimum-key extraction. It establishes preservation of
 the serial bound and highest-priority delivery. Reversing priority
-order fails the key contract (17 items before mutation).
+order fails the key contract.
 [Loom](../crates/ritsu/loom/tests/priority.rs) exercises competing
 inserts and exhaustion. [Miri tests](../crates/ritsu/tests/priority.rs)
-cover cancellation, closure and reentrant disposal. Starvation is
-possible under continuous higher priority traffic. The wake protocol
-and sequence reset across arbitrary histories remain to be composed.
+cover cancellation, closure and reentrant disposal. An accepted
+message can be overtaken only by a strictly higher priority at a fresh
+serial. The [service proof](../crates/verus-async/temporal/priority_service.rs)
+uses the production reset on extraction. It tracks the final serial
+through one last overtake and both receives. Delivery requires continued
+receiver service and no purge. Pending senders can still starve before
+admission. The wake protocol and Rust locking remain separate.
 Contention costs of broadcasting to competing waiters remain unmeasured.
 
 ## Actor mailbox

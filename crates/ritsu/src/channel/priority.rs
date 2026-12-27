@@ -11,11 +11,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-include!("priority_steps.rs");
-macro_rules! run {
-    ($($i:item)*)=>{$(#[allow(dead_code)] $i)*};
-}
-priority_steps!(run);
+#[path = "priority_steps.rs"]
+mod priority_steps;
+use priority_steps::{enqueue, reset_after_extract};
 
 struct State<T> {
     queue: BTreeMap<u128, (u8, T)>,
@@ -220,9 +218,8 @@ impl<T> Receiver<T> {
                 TryRecvError::Empty
             });
         };
-        if state.queue.is_empty() {
-            state.next = 0;
-        }
+        let empty = state.queue.is_empty();
+        reset_after_extract(&mut state.next, empty);
         drop(state);
         if metered {
             crate::coop::spend();

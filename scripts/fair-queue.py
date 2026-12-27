@@ -633,7 +633,8 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
                 TryRecvError::Closed
             }else{TryRecvError::Empty});
         };
-        if state.queue.is_empty(){state.next=0;}
+        let empty=state.queue.is_empty();
+        reset_after_extract(&mut state.next,empty);
         drop(state);
         if metered{crate::coop::spend();}
         if full{shared.writable.notify_guarded();}
@@ -765,7 +766,7 @@ if __name__ == "__main__":
         (2, "wake_batch(observers);", "drop(observers);"),
         (3, ".chain(writers.into_values())", ""),
         (1, "isolated(||waker.wake())", "isolated(||drop(waker))"),
-        (7, "ifstate.queue.is_empty(){state.next=0;}", "state.next=0;"),
+        (7, "reset_after_extract(&mutstate.next,empty);", "reset_after_extract(&mutstate.next,true);"),
         (7, "*closed=exhausted;", "*closed=false;"),
         (7, "discard.then(||detach(&mutstate.queue))", "Some(detach(&mutstate.queue))"),
         (11, "super::wait_for_retry(wait).await", "wait.await"),

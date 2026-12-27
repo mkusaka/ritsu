@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 #[path = "../../src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../src/channel/priority_steps.rs");
-macro_rules! run {($($i:item)*)=>{$(#[allow(dead_code)] $i)*};}
-priority_steps!(run);
+#[path = "../../src/channel/priority_steps.rs"]
+mod priority_steps;
+use priority_steps::{enqueue, reset_after_extract};
 #[test]
 fn raced_priorities_and_equal_arrivals_use_commit_order() {
     loom::model(|| {
@@ -45,4 +45,10 @@ fn exhaustion_never_wraps_or_replaces_a_message() {
     assert!(enqueue(&mut q, &mut n, 0, 2));
     assert_eq!(n, u64::MAX);
     assert_eq!(q.len(), 2);
+    assert_eq!(extract(&mut q).unwrap().1, (0, 1));
+    reset_after_extract(&mut n, q.is_empty());
+    assert_eq!(n, u64::MAX);
+    assert_eq!(extract(&mut q).unwrap().1, (0, 2));
+    reset_after_extract(&mut n, q.is_empty());
+    assert_eq!(n, 0);
 }

@@ -1,5 +1,7 @@
 include!("wait_queue.rs");
-include!("../src/channel/priority_steps.rs");
+#[path = "../src/channel/priority_steps.rs"]
+mod priority_steps;
+use priority_steps::{enqueue, reset_after_extract};
 
 verus! {
 spec fn key(priority:u8,serial:u64)->int {
@@ -37,30 +39,6 @@ proof fn ordered(p:u8,s:u64,q:u8,t:u64)
         (key(p,s)==key(q,t))==(p==q && s==t),
 {}
 }
-
-macro_rules! checked_priority {
-    (fn order($p:ident:u8,$s:ident:u64)->u128 $order:block
-     fn enqueue<T>($q:ident:&mut BTreeMap<u128,(u8,T)>,$n:ident:&mut u64,$pr:ident:u8,$v:ident:T)->bool $enqueue:block) => {
-        verus! {
-            fn order($p:u8,$s:u64)->(out:u128)
-                ensures out==key($p,$s),
-            $order
-
-            fn enqueue<T>($q:&mut BTreeMap<u128,(u8,T)>,$n:&mut u64,$pr:u8,$v:T)->(seal:bool)
-                requires btree_map_wf(old($q)),history(old($q)@,*old($n) as int),
-                ensures btree_map_wf(final($q)),seal==(*old($n)==u64::MAX),
-                    *final($n)==if seal {*old($n) as int} else {*old($n)+1},
-                    final($q)@==old($q)@.insert(key($pr,*old($n)) as u128,($pr,$v)),
-                    history(final($q)@,*old($n)+1),
-                    !old($q)@.contains_key(key($pr,*old($n)) as u128),
-            {
-                proof {extend($q@,*$n,$pr,$v);}
-                $enqueue
-            }
-        }
-    }
-}
-priority_steps!(checked_priority);
 
 verus! {
 fn receive<T>(q:&mut BTreeMap<u128,(u8,T)>,Ghost(bound):Ghost<int>)->(out:Option<(u128,(u8,T))>)
