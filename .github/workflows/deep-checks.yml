@@ -1,0 +1,89 @@
+# Checks that take too long for a push. See docs/checking.md.
+name: Deep checks
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: Times as many seeds as on a push
+        default: '20'
+  schedule:
+    - cron: '17 3 * * *'
+concurrency:
+  group: deep-checks
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  seeds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      # A failure prints its seed and the command that repeats it.
+      - run: cargo +stable test --locked -p ritsu-check
+  thread-sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Shuttle and Loom switch stacks, which the sanitizer cannot follow. So
+      # only the checks on threads of the system run here.
+      RUSTFLAGS: -Zsanitizer=thread
+      RITSU_CHECK_SCALE: '20'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
+      - run: cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p ritsu-check --test channel --test locks --test oneshot -- threads
+  # About 1,700 changed lines, one seventh of them each night. A mutation that no
+  # test notices fails the job and is listed in its log.
+  mutations:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - area: channel
+            sources: crates/ritsu/src/channel
+            tests: ritsu,ritsu-check
+          - area: sync
+            sources: crates/ritsu/src/sync
+            tests: ritsu,ritsu-check
+          - area: primitives
+            sources: crates/ritsu/src/primitives
+            tests: ritsu,ritsu-check
+          - area: http
+            sources: crates/ritsu-http/src/proto
+            tests: ritsu-http
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VERSION: 27.1.0
+      SOURCES: ${{ matrix.sources }}
+      TESTS: ${{ matrix.tests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ env.VERSION }}-${{ runner.os }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install cargo-mutants --version "$VERSION" --locked
+      - run: |
+          cargo mutants --no-shuffle --shard "$(($(date +%s) / 86400 % 7))/7" \
+            -f "$SOURCES.rs" -f "$SOURCES/**/*.rs" --test-package "$TESTS" --timeout 180
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutations-${{ matrix.area }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 30

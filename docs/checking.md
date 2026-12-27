@@ -43,7 +43,7 @@ and with those for Loom and Shuttle. It makes the tests `bounded::sequences`,
 | Shuttle, large | Do many random orders of many tasks hold? It treats atomics as sequentially consistent | Every push, longer at night |
 | Deterministic simulation | Does the whole runtime hold with chosen order, time, delays and failures? | Every push, longer at night |
 | Miri and ThreadSanitizer | Is memory sound on the paths that ran? | Miri on push, the other at night |
-| Mutations | Do these tests notice a broken line? | At night, for changed files on push |
+| Mutations | Do these tests notice a broken line? | At night, a seventh of them |
 
 A failure prints a seed and one command that repeats it.
 
@@ -240,6 +240,13 @@ printed since then. No client has found a fault in the code on main.
 All four checks of the channel need about 12 seconds of processor time together. Miri runs
 `sequences` and `threads` with fewer seeds.
 
+### Mutations on a push
+
+Not worth it now. One mutation of `ritsu` takes about a minute, because three builds of
+the crate and the tests follow each. A small change of the channel has dozens. The
+night job takes 1,700 mutations of the channels, sync, primitives and the HTTP parser in
+seven parts.
+
 ### The fault that is none
 
 `turn.forward` in [fair.rs](../crates/ritsu/src/channel/fair.rs) passes a retry to an
@@ -268,7 +275,9 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Semaphore, Mutex, RwLock, oneshot | Done |
 | Gate | Done, with 5 rows checked and 44 with a reason |
 | Notify | Needs the number of waiting calls in a step, because a signal is stored only if nobody waits |
-| watch, broadcast, nightly jobs, compile-fail tests | Open |
+| Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | Written, see [deep-checks.yml](../.github/workflows/deep-checks.yml). Not run in CI yet |
+| Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
+| watch, broadcast | Open |
 
 Gaps of the channel: `recv_blocking` and `recv_batch_blocking`, the close by the last
 endpoint, unbounded and single endpoints, budgets, wakers that panic. The present tests

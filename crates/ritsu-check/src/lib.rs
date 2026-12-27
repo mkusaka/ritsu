@@ -25,3 +25,6 @@ pub use history::{End, History, Interval, OpId, Poll, Record};
 pub use rng::Rng;
 pub use spec::{Dropped, Line, Rule, Spec};
 pub use subject::{Call, Generate, Ledger, Payload, Subject};
+
+#[doc = include_str!("misuse.md")]
+mod misuse {}
