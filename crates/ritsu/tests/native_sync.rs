@@ -644,18 +644,27 @@ fn detached_observer_can_install_a_successor_from_wake_or_drop() {
         slot: std::sync::Weak<AtomicWaker>,
         successor: Waker,
         on_drop: bool,
+        fail: bool,
+    }
+    impl Reenter {
+        fn replace(&self) {
+            self.slot.upgrade().unwrap().register(&self.successor);
+            if self.fail {
+                panic!("after replacement");
+            }
+        }
     }
     impl Drop for Reenter {
         fn drop(&mut self) {
             if self.on_drop {
-                self.slot.upgrade().unwrap().register(&self.successor);
+                self.replace();
             }
         }
     }
     impl Wake for Reenter {
         fn wake(self: Arc<Self>) {
             assert!(!self.on_drop);
-            self.slot.upgrade().unwrap().register(&self.successor);
+            self.replace();
         }
     }
     struct Count(AtomicUsize);
@@ -664,18 +673,27 @@ fn detached_observer_can_install_a_successor_from_wake_or_drop() {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-    for on_drop in [true, false] {
+    for (on_drop, fail) in [(true, false), (false, false), (true, true), (false, true)] {
         let slot = Arc::new(AtomicWaker::new());
         let target = Arc::new(Count(AtomicUsize::new(0)));
         slot.register(&Waker::from(Arc::new(Reenter {
             slot: Arc::downgrade(&slot),
             successor: Waker::from(target.clone()),
             on_drop,
+            fail,
         })));
-        if on_drop {
-            slot.register(Waker::noop());
+        let result = std::panic::catch_unwind(|| {
+            if on_drop {
+                slot.register(Waker::noop());
+            } else {
+                slot.wake();
+            }
+        });
+        if fail {
+            let payload = result.unwrap_err();
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"after replacement"));
         } else {
-            slot.wake();
+            result.unwrap();
         }
         slot.wake();
         assert_eq!(target.0.load(Ordering::Relaxed), 1);

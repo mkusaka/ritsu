@@ -2996,6 +2996,16 @@ generation can only be displaced by a wake, its settled mode must
 be wake. Otherwise retirement is also possible. A negative control
 rejects counting an unrelated callback as service.
 
+The register and wake client checks a pair of cuts around the actual
+adapter selector when there is no intervening slot change. A separate
+reentrant client retains the linear receipt while the callback owns
+the slot history. Whatever valid history it returns under the same
+authority, acknowledgement preserves its latest slot and removes only
+the caller's receipt. This framing result alone does not show that
+arbitrary reentrant code follows the history transitions. The executable
+test installs a successor inside wake or destruction and checks that a
+subsequent panic cannot discard it.
+
 ### Parker progress across generations
 
 **Proof scope.** A single execution can retain the atomic permission,

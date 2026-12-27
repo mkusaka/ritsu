@@ -380,7 +380,7 @@ verus! {
 // Exclusive destruction cannot race a borrowed slot operation. If an
 // observer is still stored, retirement uses a non-waking receipt and
 // the same guarded/ordinary destructor selector as a replacement.
-fn final_retirement<W,F,A:Fn((W,bool))->Option<F>,B:Fn((W,bool))->Option<F>>(
+fn final_retirement<W,F,A:FnOnce((W,bool))->Option<F>,B:FnOnce((W,bool))->Option<F>>(
     h:&mut History<W>,unwinding:bool,guarded:A,ordinary:B)
     ->(out:Option<F>)
     requires old(h).valid(),old(h).pending@@.is_empty(),
@@ -444,5 +444,85 @@ fn adopted<W,F,A:Fn(W)->Option<F>,D:Fn(F)>(
         if let Some(f)=failure {dispose(f);}
         Ghost(captured)
     } else {Ghost(None)}
+}
+}
+
+verus! {
+// Complete a register or wake with no intervening operation in this
+// history. Earlier detached callbacks may still be in flight. The
+// returned middle cut witnesses exactly when the slot lock is released.
+fn service_slot<W,F,A:FnOnce((W,bool))->Option<F>,B:FnOnce((W,bool))->Option<F>>(
+    h:&mut History<W>,next:Option<W>,unwinding:bool,guarded:A,ordinary:B)
+    ->(out:(Option<F>,Ghost<History<W>>))
+    requires old(h).valid(),
+        forall|v:(W,bool)| #[trigger] guarded.requires((v,)),
+        forall|v:(W,bool)| #[trigger] ordinary.requires((v,)),
+        forall|v:(W,bool),f:Option<F>| #[trigger] guarded.ensures((v,),f) ==> f.is_none(),
+    ensures final(h).valid(),final(h).pending@@==old(h).pending@@,
+        final(h).slot.is_some()==next.is_some(),
+        if let Some(w)=next {
+            &&& final(h).owner@.unwrap().value()==w
+            &&& final(h).phase(old(h).values@.len())==Observer::Stored
+        } else {final(h).owner@.is_none()},
+        ({
+            let event=if next.is_some() {Input::Register} else {Input::Wake};
+            let mid=out.1@;
+            &&& recording()(old(h).label(Input::Idle),mid.label(event))
+            &&& if old(h).slot.is_some() {
+                let k=(old(h).values@.len()-1) as nat;
+                let v=(old(h).values@.last(),next.is_none());
+                &&& recording()(mid.label(event),final(h).label(Input::Acknowledge(k)))
+                &&& final(h).phase(k)==Observer::Finished(next.is_none())
+                &&& if unwinding {out.0.is_none() && guarded.ensures((v,),out.0)}
+                    else {ordinary.ensures((v,),out.0)}
+            } else {*final(h)==mid && out.0.is_none()}
+        }),
+{
+    let wake=next.is_none();
+    let detached=h.update(next,wake);
+    let ghost mid=*h;
+    if let Some(d)=detached {
+        let ghost k=d.receipt@.key();
+        assert(!old(h).modes@.contains_key(k));
+        assert(!old(h).pending@@.contains_key(k));
+        let result=finish_detached(h,d,unwinding,guarded,ordinary);
+        assert(h.pending@@ =~= old(h).pending@@);
+        (result,Ghost(mid))
+    } else {(None,Ghost(mid))}
+}
+}
+
+verus! {
+// A callback can reenter the same slot, including replacing a successor
+// and then failing. Hand it the entire authoritative history, but keep
+// the linear receipt outside the adapter. A valid return from the same
+// authority suffices, with no assumption that the slot stayed unchanged.
+type Reentry<W>=(History<W>,(W,bool));
+type Outcome<W,F>=(History<W>,Option<F>);
+
+fn reentrant_finish<W,F,A:FnOnce(Reentry<W>)->Outcome<W,F>,B:FnOnce(Reentry<W>)->Outcome<W,F>>(
+    h:History<W>,d:Detached<W>,unwinding:bool,guarded:A,ordinary:B)
+    ->(out:(History<W>,Option<F>,Ghost<History<W>>))
+    requires h.valid(),h.owns(&d),
+        if unwinding {guarded.requires(((h,d.receipt@.value()),))}
+        else {ordinary.requires(((h,d.receipt@.value()),))},
+        forall|o:Outcome<W,F>| #[trigger] guarded.ensures(((h,d.receipt@.value()),),o) ==>
+            o.0.valid() && o.0.pending@.id()==h.pending@.id() && o.1.is_none(),
+        forall|o:Outcome<W,F>| #[trigger] ordinary.ensures(((h,d.receipt@.value()),),o) ==>
+            o.0.valid() && o.0.pending@.id()==h.pending@.id(),
+    ensures out.0.valid(),out.2@.valid(),
+        out.0.owner==out.2@.owner,out.0.slot==out.2@.slot,
+        out.0.pending@@==out.2@.pending@@.remove(d.receipt@.key()),
+        out.0.phase(d.receipt@.key())==Observer::Finished(d.wake),
+        out.0.values@[d.receipt@.key() as int]==d.owner@.value(),
+        recording()(out.2@.label(Input::Idle),out.0.label(Input::Acknowledge(d.receipt@.key()))),
+        if unwinding {out.1.is_none() && guarded.ensures(((h,d.receipt@.value()),),(out.2@,out.1))}
+            else {ordinary.ensures(((h,d.receipt@.value()),),(out.2@,out.1))},
+{
+    let (observer,wake,token)=h.begin(d);
+    let (mut current,failure)=finish_one((h,(observer,wake)),unwinding,guarded,ordinary);
+    let ghost returned=current;
+    current.acknowledge(token);
+    (current,failure,Ghost(returned))
 }
 }

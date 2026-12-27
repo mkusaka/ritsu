@@ -48,11 +48,8 @@ use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 include!("primitives/turn_steps.rs");
 include!("primitives/lease_steps.rs");
 lease_steps!(rust_items);
-include!("primitives/mutex_steps.rs");
-macro_rules! mutex_items {
-    ($($i:item)*) => { $(#[inline] $i)* };
-}
-mutex_steps!(mutex_items);
+mod mutex_steps;
+use mutex_steps::{cancel_lock, claim_mutex, poll_lock, select_lock, take_unreserved};
 
 pub(crate) fn try_lock_slot<T>(slot: &mut Option<T>, reserved: bool) -> Option<T> {
     take_unreserved(slot, reserved)

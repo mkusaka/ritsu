@@ -1,6 +1,8 @@
 // Check the exact acquisition, cancellation and direct handoff bodies.
 include!("grant.rs");
-include!("../src/primitives/mutex_steps.rs");
+#[path = "../src/primitives/mutex_steps.rs"]
+mod mutex_steps;
+use mutex_steps::{cancel_lock,claim_mutex,poll_lock,select_lock,take_unreserved};
 use vstd::simple_pptr::PPtr;
 
 verus! {
@@ -16,86 +18,6 @@ spec fn pending<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
     ticket.is_some() && q.contains_key(ticket.unwrap())
 }
 }
-
-macro_rules! checked_mutex {
-    (fn take_unreserved<T>($v:ident:&mut Option<T>, $busy:ident:bool)->Option<T> $try:block
-     fn select_lock<W>($m:ident:&mut BTreeMap<u128,W>, $b:ident:&mut bool)->Option<(u128,W)> $select:block
-     fn claim_mutex<'a,T,W>($d:ident:&mut Option<T>, $f:ident:&mut bool, $c:ident:&'a BTreeMap<u128,W>,
-         $z:ident:&mut Option<u128>)->(Option<T>,Option<&'a W>) $claim:block
-     fn poll_lock<T,W>($s:ident:&mut Option<T>, $r:ident:&mut bool, $q:ident:&mut BTreeMap<u128,W>,
-        $n:ident:&mut u128, $t:ident:&mut Option<u128>, $w:ident:W)->(Option<T>,Option<W>) $poll:block
-     fn cancel_lock<W>($a:ident:&mut BTreeMap<u128,W>, $h:ident:&mut bool,
-        $x:ident:&mut Option<u128>)->(Option<W>,Option<(u128,W)>) $cancel:block) => {
-        verus! {
-            fn take_unreserved<T>($v:&mut Option<T>, $busy:bool)->(out:Option<T>)
-                ensures if $busy {out.is_none() && *final($v)==*old($v)}
-                    else {out==*old($v) && final($v).is_none()},
-            $try
-            fn select_lock<W>($m:&mut BTreeMap<u128,W>, $b:&mut bool)->(out:Option<(u128,W)>)
-                requires btree_map_wf(old($m)),
-                ensures btree_map_wf(final($m)), selected(old($m)@,final($m)@,out),
-                    *final($b)==out.is_some(),
-            $select
-
-            fn claim_mutex<'a,T,W>($d:&mut Option<T>, $f:&mut bool, $c:&'a BTreeMap<u128,W>,
-                 $z:&mut Option<u128>)->(out:(Option<T>,Option<&'a W>))
-                requires btree_map_wf($c), *old($f) ==> old($d).is_some(),
-                ensures if pending($c@,*old($z)) {
-                    out.1.is_some() && *out.1.unwrap()==$c@[old($z).unwrap()]
-                } else {out.1.is_none()},
-                if *old($f) && old($z).is_some() && !pending($c@,*old($z)) {
-                    out.0==*old($d) && out.0.is_some() && final($d).is_none() && !*final($f) && final($z).is_none()
-                } else {
-                    out.0.is_none() && *final($d)==*old($d) && *final($f)==*old($f) && *final($z)==*old($z)
-                },
-            $claim
-
-            fn poll_lock<T,W>($s:&mut Option<T>, $r:&mut bool, $q:&mut BTreeMap<u128,W>,
-                $n:&mut u128, $t:&mut Option<u128>, $w:W)->(out:(Option<T>,Option<W>))
-                requires btree_map_wf(old($q)), fresh(old($q)@,*old($n)), *old($n)<u128::MAX || old($t).is_some() || (old($s).is_some() && !*old($r)),
-                    *old($r) ==> old($s).is_some(),
-                    old($t).is_some() && !pending(old($q)@,*old($t)) ==> *old($r),
-                ensures btree_map_wf(final($q)), fresh(final($q)@,*final($n)),
-                    out.0.is_some() == final($t).is_none(),
-                    if pending(old($q)@,*old($t)) {
-                        let id=old($t).unwrap();
-                        out==(None::<T>,Some(old($q)@[id]))
-                        && final($q)@==old($q)@.insert(id,$w)
-                        && *final($n)==*old($n) && *final($t)==*old($t)
-                        && *final($s)==*old($s) && *final($r)==*old($r)
-                    } else if old($t).is_none() && (*old($r) || old($s).is_none()) {
-                        out==(None::<T>,None::<W>)
-                        && *final($t)==Some(*old($n)) && *final($n)==*old($n)+1
-                        && final($q)@==old($q)@.insert(*old($n),$w)
-                        && *final($s)==*old($s) && *final($r)==*old($r)
-                    } else {
-                        out==(*old($s),Some($w)) && out.0.is_some()
-                        && *final($n)==*old($n) && final($q)@==old($q)@
-                        && final($s).is_none() && !*final($r)
-                    },
-            $poll
-
-            fn cancel_lock<W>($a:&mut BTreeMap<u128,W>, $h:&mut bool, $x:&mut Option<u128>)
-                -> (out:(Option<W>,Option<(u128,W)>))
-                requires btree_map_wf(old($a)),
-                    old($x).is_some() && !pending(old($a)@,*old($x)) ==> *old($h),
-                ensures btree_map_wf(final($a)), final($x).is_none(),
-                    if old($x).is_none() {
-                        out==(None::<W>,None::<(u128,W)>) && final($a)@==old($a)@
-                        && *final($h)==*old($h)
-                    } else if pending(old($a)@,*old($x)) {
-                        let id=old($x).unwrap();
-                        out==(Some(old($a)@[id]),None::<(u128,W)>)
-                        && final($a)@==old($a)@.remove(id) && *final($h)==*old($h)
-                    } else {
-                        out.0.is_none() && selected(old($a)@.remove(old($x).unwrap()),final($a)@,out.1)
-                        && *final($h)==out.1.is_some()
-                    },
-            $cancel
-        }
-    }
-}
-mutex_steps!(checked_mutex);
 
 verus! {
 // Live keys are the outstanding future rights. At most one such key is

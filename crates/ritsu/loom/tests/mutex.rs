@@ -11,11 +11,10 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
-include!("../../src/primitives/mutex_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $(#[allow(dead_code)] $i)* };
-}
-mutex_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/mutex_steps.rs"]
+mod mutex_steps;
+use mutex_steps::*;
 #[allow(dead_code)]
 #[path = "../../src/sync/lock_steps.rs"]
 mod lock_steps;
