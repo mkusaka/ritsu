@@ -233,7 +233,7 @@ fn tokio_sample(
 
 // Competitors and the measured socket share one endpoint executor.
 fn loaded_local(
-    native: bool,
+    name: &'static str,
     peers: usize,
     job: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
@@ -241,6 +241,7 @@ fn loaded_local(
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+    let native = name != "tokio";
     let stop = Arc::new(AtomicBool::new(false));
     let competitor = || {
         let stop = stop.clone();
@@ -258,7 +259,13 @@ fn loaded_local(
         }
     };
     if native {
-        let ex = ritsu::LocalExecutor::new();
+        let ex = if name == "worker" {
+            let ex = ritsu::LocalExecutor::with_io_driver(IoDriver::Worker);
+            assert!(ex.polls_io());
+            ex
+        } else {
+            ritsu::LocalExecutor::new()
+        };
         let mut others = Vec::new();
         for _ in 0..peers {
             others.push(ex.spawn_local(competitor()));
@@ -289,35 +296,38 @@ fn loaded_local(
 
 fn loaded_samples() {
     let mut cases = [
-        (true, 1, 1),
-        (false, 1, 1),
-        (true, 8, 0),
-        (false, 8, 0),
-        (true, 0, 8),
-        (false, 0, 8),
+        ("ritsu", 1, 1),
+        ("worker", 1, 1),
+        ("tokio", 1, 1),
+        ("ritsu", 8, 0),
+        ("worker", 8, 0),
+        ("tokio", 8, 0),
+        ("ritsu", 0, 8),
+        ("worker", 0, 8),
+        ("tokio", 0, 8),
     ];
     for round in 0..cases.len() {
-        for (native, tx, rx) in cases {
-            let name = if native { "ritsu" } else { "tokio" };
+        for (name, tx, rx) in cases {
+            let native = name != "tokio";
             let label = format!("{name}-{tx}-{rx}");
             let addr = SocketAddr::from(([127, 0, 0, 1], 0));
             let (addr, peer) = if native {
                 let l = Listener::bind(addr).unwrap();
                 let addr = l.local_addr().unwrap();
-                let peer = thread::spawn(move || loaded_local(true, rx, echo(Server::Native(l))));
+                let peer = thread::spawn(move || loaded_local(name, rx, echo(Server::Native(l))));
                 (addr, peer)
             } else {
                 let l = std::net::TcpListener::bind(addr).unwrap();
                 l.set_nonblocking(true).unwrap();
                 let addr = l.local_addr().unwrap();
                 let peer = thread::spawn(move || {
-                    loaded_local(false, rx, async move {
+                    loaded_local(name, rx, async move {
                         echo(Server::Tokio(TcpListener::from_std(l).unwrap())).await;
                     })
                 });
                 (addr, peer)
             };
-            loaded_local(native, tx, async move {
+            loaded_local(name, tx, async move {
                 client(addr, native, round, &label).await;
             });
             peer.join().unwrap();

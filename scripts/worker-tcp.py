@@ -124,7 +124,7 @@ def main(binary):
     print("low_noise_sample", min(idle, after) >= 0.95 and steal <= 0.01)
     print(result.stdout, end="")
     if competing:
-        labels = {f"{name}-{tx}-{rx}" for name in ("ritsu", "tokio")
+        labels = {f"{name}-{tx}-{rx}" for name in ("ritsu", "worker", "tokio")
                   for tx, rx in ((1, 1), (8, 0), (0, 8))}
         report(result.stdout, labels)
     else:
