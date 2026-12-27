@@ -2453,3 +2453,22 @@ cross-platform checks are separate gates.
   passed the corrected delimiter diagnostic and the [second prefix
   comparison](http-framing.md). Neither test measures full HTTP service.
   Driver withdrawal and weak early-wake visibility are separate obligations.
+
+## 2026-12-27 — Peer cancellation and storage replay
+
+- The [queue replay](https://github.com/mkusaka/ritsu/actions/runs/52059068047/job/160967612150)
+  passed 50 owner, 48 slab and 54 queue checks. A subsequent change
+  needed a positive unsaturated count invariant in claim_quiet.
+  Track that revision separately.
+- [Weak visibility](https://github.com/mkusaka/ritsu/actions/runs/52058362211/job/160965834976)
+  rejected both dropping a required interrupt and forgetting a watchdog
+  claim. The job failed in the older storage projection. It predates
+  the early wake history.
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52059252120/job/160968198362)
+  passed 1,107 checks with three skipped and separate sets of six and
+  nine. [Library proofs](https://github.com/mkusaka/ritsu/actions/runs/52059517046/job/160969056093)
+  passed 69 roots after adding the retained peer to ring settlement.
+- The callback reentry regression reads terminal retirement from each
+  observer. The first then panics. Forty local source mutations cover
+  settlement and guarded delivery, including head and tail dispatch.
+  Kernel tests, interpreter checks and mutation rejection are independent.

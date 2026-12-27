@@ -12,7 +12,33 @@ def exact(text, signature, statements):
         raise ValueError(f"review ring prefix projection in {signature}")
 
 
-def check(driver, budget, owner, io):
+def check(driver, budget, owner, io, primitives):
+    exact(primitives, "fn notify_guarded(&self) -> usize", """
+        EventQueue::notify_guarded(&self.0)
+    """)
+    exact(primitives, "fn batch(&mut self) -> (Head<Option<Waker>>", """
+        detach_event(&mut self.head, &mut self.tail)
+    """)
+    exact(primitives, "fn notify_guarded(state:", """
+        let (head, tail) = {
+            let mut queue = state.lock().unwrap();
+            if empty_event(&queue.head, &queue.tail) {
+                return 0;
+            }
+            queue.batch()
+        };
+        let count = usize::from(head.is_some()) + tail.len();
+        if let Some((_, Some(waker))) = head {
+            wake_committed(waker);
+        }
+        for waker in tail.into_values().flatten() {
+            wake_committed(waker);
+        }
+        count
+    """)
+    exact(primitives, "fn wake_committed(", """
+        let _ = crate::blocking::isolated(|| waker.wake());
+    """)
     exact(driver, "fn drain_inner(", """
         self.handle.tx.close();
         let exit = &self.recovery.0.exit;
@@ -359,9 +385,14 @@ def check(driver, budget, owner, io):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs", "primitives.rs")]
     check(*files)
     for index, old, new in [
+        (4, "EventQueue::notify_guarded(&self.0)", "0"),
+        (4, "detach_event(&mutself.head,&mutself.tail)", "unreachable!()"),
+        (4, "wake_committed(waker);", "waker.wake();"),
+        (4, "tail.into_values().flatten()", "tail.into_values().flatten().take(1)"),
+        (4, "let_=crate::blocking::isolated(||waker.wake());", "waker.wake();"),
         (0, "self.recovery.wait_for_retirement().await;", ""),
         (0, "letlistener=event.listen();letchecked=self.snapshot()?;", "letchecked=self.snapshot()?;letlistener=event.listen();"),
         (0, "pending_report(checked.unresolved,listener)", "pending_report(current.unresolved,listener)"),
@@ -409,7 +440,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected thirty-five source mutations.")
+    print("Checked ring settlement order and rejected forty source mutations.")
 
 
 if __name__ == "__main__":

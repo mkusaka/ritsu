@@ -804,6 +804,55 @@ mod monitor_tests {
     use super::*;
     use std::task::Waker;
     #[test]
+    fn retirement_reentry_sees_final_status_even_after_a_panicking_peer() {
+        use std::sync::mpsc;
+        type Observation = (bool, Poll<Option<RecoveryStatus>>);
+        struct Reenter(Recovery, mpsc::Sender<Observation>, bool);
+        impl std::task::Wake for Reenter {
+            fn wake(self: Arc<Self>) {
+                let mut cx = Context::from_waker(Waker::noop());
+                let observed = std::pin::pin!(self.0.wait_for_retirement()).poll(&mut cx);
+                self.1.send((self.2, observed)).unwrap();
+                if self.2 {
+                    panic!("first observer failed");
+                }
+            }
+        }
+
+        let monitor = Recovery::default();
+        let initial = RecoveryStatus {
+            batch: 1,
+            consumed: 1,
+            unresolved: 1,
+            deferred: true,
+            drain_armed: true,
+            retired_by_drain: 0,
+        };
+        monitor.report(initial);
+        let (tx, rx) = mpsc::channel();
+        let mut first = std::pin::pin!(monitor.wait_for_retirement());
+        let mut second = std::pin::pin!(monitor.wait_for_retirement());
+        for (wait, fault) in [(first.as_mut(), true), (second.as_mut(), false)] {
+            let probe = Reenter(monitor.clone(), tx.clone(), fault);
+            let waker = Waker::from(Arc::new(probe));
+            assert!(wait.poll(&mut Context::from_waker(&waker)).is_pending());
+        }
+        let done = RecoveryStatus {
+            unresolved: 0,
+            retired_by_drain: 1,
+            ..initial
+        };
+        monitor.report(done);
+        for fail in [true, false] {
+            assert_eq!(rx.try_recv().unwrap(), (fail, Poll::Ready(Some(done))));
+        }
+        assert!(rx.try_recv().is_err());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(first.as_mut().poll(&mut cx), Poll::Ready(Some(done)));
+        assert_eq!(second.as_mut().poll(&mut cx), Poll::Ready(Some(done)));
+    }
+
+    #[test]
     fn retirement_waits_do_not_keep_abandoned_listeners() {
         let monitor = Recovery::default();
         let mut cx = Context::from_waker(Waker::noop());
