@@ -637,3 +637,86 @@ fn reused_abort<T,E>(
     (stale,key,answer,Ghost(after))
 }
 }
+
+use vstd::cell::pcell::{PCell,PointsTo};
+
+verus! {
+type Signal<B>=Option<Option<B>>;
+type SharedMember<B,T>=Member<PCell<Signal<B>>,T>;
+
+// The exclusive permission is held for one serialized request. It
+// authorizes only the worker field, never the observed result.
+fn abort_member<B,T>(member:&SharedMember<B,T>,
+    Tracked(permission):Tracked<&mut PointsTo<Signal<B>>>)->(out:Option<B>)
+    requires member.0.is_some(),old(permission).id()==member.0.unwrap().id(),
+    ensures final(permission).id()==old(permission).id(),final(permission).value().is_none(),
+        out==match *old(permission).value() {Some(signal)=>signal,None=>None},
+{
+    NATIVE_ABORT_MEMBER
+    None
+}
+}
+
+verus! {
+type Signals<B>=Map<int,PointsTo<Signal<B>>>;
+
+spec fn supports_member<B,T>(perms:Signals<B>,i:int,member:SharedMember<B,T>)->bool {
+    &&& perms.dom().contains(i)
+    &&& member.0.is_some() && perms[i].id()==member.0.unwrap().id()
+}
+
+spec fn delivered<B>(initial:Signals<B>,current:Signals<B>,wakes:Seq<Option<B>>,i:int)->bool {
+    &&& current.dom().contains(i)
+    &&& current[i].id()==initial[i].id() && current[i].value().is_none()
+    &&& wakes[i]==match *initial[i].value() {Some(signal)=>signal,None=>None}
+}
+
+#[verifier::spinoff_prover]
+fn abort_snapshot<B,T>(members:Vec<&SharedMember<B,T>>,
+    Tracked(perms):Tracked<&mut Signals<B>>)->(out:Vec<Option<B>>)
+    requires forall|i:int| #![trigger members@[i]] 0<=i<members.len() ==>
+        supports_member(*old(perms),i,*members@[i]),
+    ensures out.len()==members.len(),final(perms).dom()==old(perms).dom(),
+        forall|i:int| 0<=i<out.len() ==>
+            #[trigger] delivered(*old(perms),*final(perms),out@,i),
+        forall|i:int| old(perms).dom().contains(i) && !(0<=i<out.len()) ==>
+            #[trigger] final(perms)[i]==old(perms)[i],
+{
+    let mut wakes=Vec::new();
+    let mut i=0usize;
+    while i<members.len()
+        invariant i<=members.len(),wakes.len()==i,perms.dom()==old(perms).dom(),
+            forall|k:int| #![trigger members@[k]] 0<=k<members.len() ==>
+                supports_member(*old(perms),k,*members@[k]),
+            forall|k:int| 0<=k<i ==> #[trigger] delivered(*old(perms),*perms,wakes@,k),
+            forall|k:int| old(perms).dom().contains(k) && !(0<=k<i) ==>
+                #[trigger] perms[k]==old(perms)[k],
+        decreases members.len()-i,
+    {
+        let ghost before=*perms;
+        let ghost prior=wakes@;
+        let task=members[i];
+        assert(supports_member(*old(perms),i as int,*task));
+        assert(perms[i as int]==old(perms)[i as int]);
+        let tracked mut permission=perms.tracked_remove(i as int);
+        let signal=abort_member(task,Tracked(&mut permission));
+        proof {perms.tracked_insert(i as int,permission);}
+        wakes.push(signal);
+        assert(perms.dom() =~= old(perms).dom());
+        assert(delivered(*old(perms),*perms,wakes@,i as int));
+        assert forall|k:int| 0<=k<i+1 implies
+            #[trigger] delivered(*old(perms),*perms,wakes@,k) by {
+            if k<i {
+                assert(delivered(*old(perms),before,prior,k));
+                assert(perms[k]==before[k] && wakes@[k]==prior[k]);
+            }
+        }
+        assert forall|k:int| old(perms).dom().contains(k) && !(0<=k<i+1) implies
+            #[trigger] perms[k]==old(perms)[k] by {
+            assert(before[k]==old(perms)[k]);
+        }
+        i+=1;
+    }
+    wakes
+}
+}

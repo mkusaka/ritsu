@@ -6092,3 +6092,35 @@ a late abort-handle upgrade succeeds against the old allocation.
 The verifier must reject this extra request at the successor's
 worker-field assertion. A failed lookup or unrelated type error
 does not count as a successful check.
+
+### B540. Feasibility of bulk cancellation on borrowed Arena members
+
+The current tools can project the public abort_all loop through
+Arena's verified occupied-cell iterator and the actual Handle::abort
+branch. A shared borrow of a member cannot yield an exclusive result
+slot. The worker field can instead be represented by a PCell and a
+linear permission for the duration of the Mutex critical section.
+The intended claim is per-member disarm and return of its previous
+worker signal, preserving every join receipt and queued key.
+The projected iterator materializes references for verification.
+Acquiring the mutex, arbitrary wake code, simultaneous worker
+publication and loop scheduling are separate obligations.
+
+### B541. Disarm a borrowed JoinSet member
+
+The generator checks the bulk loop and projects Handle::abort into a
+borrowed receipt. The worker cell's permission must match the handle.
+Replacing that field by None and applying the native disarm to the
+displaced value returns the old worker signal exactly once. The
+postcondition retains the permission for the same now-empty field,
+without taking the child receipt, observer or result.
+
+### B542. Cancel a whole ordered snapshot
+
+The bulk projection now iterates a vector of borrowed members with
+one linear worker-field permission per position. Its loop invariant
+records exactly which signals have been returned and which permissions
+have not changed. The caller recovers the same permission domain.
+Each processed worker is disarmed, and entries outside the visited
+range remain untouched. The ordering link to occupied Arena slots
+is the next obligation.

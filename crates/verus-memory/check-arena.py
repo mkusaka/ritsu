@@ -733,6 +733,26 @@ def join_client(exact):
         (decomposition, "let waiter=&mut *observer;"),
         ("waiter.wake();", "return Some(waiter);"),
     ))
+    exact(join_set, "abort_all", """
+        for task in self.tasks.values() {
+            task.abort();
+        }
+    """)
+    member_impl = reply.split("impl<T, O> Handle<T, O> {", 1)[1]
+    abort = exact(member_impl, "abort", """
+        if let Some(handle)=self.0.as_ref() {
+            handle.request();
+        }
+    """)
+    client = project_next("NATIVE_ABORT_MEMBER", abort, (
+        ("self.0.as_ref()", "member.0.as_ref()"),
+        ("handle.request();", """
+            let mut field=handle.replace(Tracked(permission),None);
+            let result=request_worker(&mut field);
+            assert(field.is_none());
+            return result;
+        """),
+    ))
     native = reply.split("impl<T, O> Cancel for Mutex<Pair<T, O>> {", 1)[1]
     request = exact(native, "request", """
         let waiter=disarm(&mut self.lock().unwrap().worker);
