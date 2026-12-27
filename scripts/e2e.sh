@@ -200,6 +200,22 @@ if "$verus" --cfg lose_callback_close_control --verify-root \
     exit 1
 fi
 echo 'Rejected losing a lane closure during a transferred lease callback.'
+if "$verus" --cfg fail_clean_cancel_control --verify-only-module finish \
+   --verify-function reject_callback crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(exit.rejected.is_none()==clean)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected treating clean cancellation as failed cleanup after transfer.'
+if "$verus" --cfg restage_retired_control --verify-root \
+   --verify-function preserve_retired crates/ritsu/proofs/atomic_fleet.rs >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(id!=name)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected reissuing the identity of a retired task on a reusable seat.'
 
 VERUS="$verus" python3 scripts/process-proof.py
 VERUS="$verus" python3 scripts/drive-proof.py

@@ -780,6 +780,13 @@ fn selected_during_register<W,F>(queue:&mut Queue<W>,id:u64,replacement:W,
     let ghost old_map=queue.parked@;
     let mut ticket=Some(id);
     let displaced=register(queue,&mut ticket,replacement).unwrap();
+    proof {
+        assert(queue.parked@.contains_key(id));
+        assert forall|k:u64| #[trigger] queue.parked@.contains_key(k) implies id<=k by {
+            if k!=id {assert(old_map.contains_key(k));}
+        }
+        assert(first(queue.parked@,Some(id)));
+    }
     let key=minimum(&queue.parked);
     assert(key==Some(id));
     let (_,selected)=forward(queue,true,key).unwrap();
@@ -791,7 +798,19 @@ fn selected_during_register<W,F>(queue:&mut Queue<W>,id:u64,replacement:W,
     assert(removed.is_none() && due);
     assert(queue.parked@ =~= old_map.remove(id));
     let head=minimum(&queue.parked);
-    assert(head==next);
+    proof {
+        assert(first(queue.parked@,next));
+        if let Some(a)=head {
+            assert(queue.parked@.contains_key(a));
+            assert(next.is_some());
+            let b=next.unwrap();
+            assert(queue.parked@.contains_key(b));
+            assert(a<=b && b<=a);
+        } else if let Some(b)=next {
+            assert(queue.parked@.contains_key(b));
+        }
+        assert(head==next);
+    }
     let relay=forward(queue,due,head);
     (displaced,selected,done,relay)
 }

@@ -428,7 +428,8 @@ include!("shared/inline_steps.rs");
 include!("shared/inline_exit.rs");
 use super::{Pool,Seat,Operation,Mode,Phase,return_lane,owner_operation,
     lifecycle,runnable,consistent,linked_job,phase,cut,updated};
-use vstd::atomic::{PAtomicU8, PermissionU8};
+use vstd::atomic::{PAtomicU8, PermissionU8, PAtomicU64, PermissionU64};
+use super::{Cut,steps,transferred,touches,control_row,closed,encoded,callback_prefix,after_transfer};
 
 verus! {
 spec fn reclaimed(p:Pool,s:Seat,bits:u8)->Pool {
@@ -481,6 +482,56 @@ fn poll_exit<F,T,B,W>(state:&mut Exit<F,T,B,W>,credit:&mut Option<Seat>,
     )
 }
 }
+
+verus! {
+#[verifier::spinoff_prover]
+fn reject_callback<F,T,B,W>(job:(Seat,Ghost<nat>,Exit<F,T,B,W>),clean:bool,
+        control:&PAtomicU64,Tracked(word):Tracked<&PermissionU64>,
+        mask:&PAtomicU8,Tracked(bits):Tracked<&mut PermissionU8>,
+        Ghost(states):Ghost<Seq<Pool>>,Ghost(events):Ghost<Seq<Cut>>,Ghost(i):Ghost<int>)
+        ->(out:Exit<F,T,B,W>)
+    requires job.2.owns(),job.2.locked,job.2.perm@.value().is_some(),
+        job.2.returned.is_none(),job.2.sent.is_none(),job.2.rejected.is_none(),
+        states.len()==events.len()+1,steps(states,events),
+        consistent(states[0]),transferred(states[0],job.0,job.1@),
+        forall|k:int|0<=k<events.len() ==> !touches(#[trigger] events[k],job.0),
+        0<=i<states.len(),closed(states[i].rows[control_row(job.0)].word),
+        word.id()==control.id(),
+        word.value()==encoded(states[events.len() as int].rows[control_row(job.0)].word),
+        old(bits).id()==mask.id(),old(bits).value()==states[events.len() as int].rows[job.0.row].free,
+    ensures out.owns(),out.body==job.2.body,out.perm@.value().is_none(),
+        !out.locked,out.returned==Some(job.0.index as usize),out.worker.is_none(),
+        out.sent.is_some(),finished(job.2.slot,Err(()),out.slot,out.sent.unwrap().1),
+        out.rejected.is_none()==clean,final(bits).id()==mask.id(),
+        ({
+            let p=lifecycle(states[events.len() as int],job.0,Operation::Reject);
+            let q=reclaimed(p,job.0,final(bits).value());
+            &&& consistent(q) && phase(q,job.0)==Phase::Free && !q.jobs.contains_key(job.0)
+            &&& q.issued.contains(job.1@)
+            &&& forall|a:Seat| #[trigger] q.jobs.contains_key(a) ==> q.jobs[a].serial!=job.1@
+        }),
+{
+    let ghost last=states[events.len() as int];
+    let ghost seat=job.0;
+    let ghost name=job.1@;
+    let ghost rejected=lifecycle(last,seat,Operation::Reject);
+    proof {
+        callback_prefix(states,events,seat,name,events.len());
+        assert(closed(last.rows[control_row(seat)].word));
+        assert(linked_job(last,seat));
+        owner_operation(last,seat,name,Operation::Reject);
+        owner_operation(rejected,seat,name,Operation::Destroy);
+    }
+    let rejected_job=after_transfer(job,control,Tracked(word),Ghost(true),Ghost(states),Ghost(events));
+    let (held,_,mut exit)=rejected_job.err().unwrap().unwrap();
+    let mut credit=Some(held);
+    let done=poll_exit(&mut exit,&mut credit,None,clean && !cfg!(fail_clean_cancel_control),
+        mask,Tracked(bits),Ghost(rejected),Ghost(seat),Ghost(name));
+    assert(done==Poll::Ready(()) && credit.is_none());
+    assert(exit.rejected.is_none()==clean);
+    exit
+}
+}
 }
 
 verus! {
@@ -502,7 +553,7 @@ spec fn follows(p:Pool,q:Pool,action:Cut)->bool {
             && (phase(p,s)==Phase::Returned ==> !p.jobs.contains_key(s))
             && q==cut(p,s,l),
         Cut::Stage(s,id)=> configured(p,s) && phase(p,s)==Phase::Reserved
-            && !p.issued.contains(id) && q==stage(p,s,id),
+            && (cfg!(restage_retired_control) || !p.issued.contains(id)) && q==stage(p,s,id),
         Cut::Transfer(s,t,rejected)=>can_install(p,s,t,rejected) && q==install(p,s,t,rejected),
         Cut::Worker(s,id,a)=>runnable(p,s,id,a) && q==lifecycle(p,s,a),
         Cut::Seal(row,w)=>{
@@ -1004,5 +1055,62 @@ fn after_transfer<T>(job:(Seat,Ghost<nat>,T),control:&PAtomicU64,
         assert(observed==stopped);
     }
     accept_claim(Some(job),observed && !cfg!(lose_callback_close_control))
+}
+}
+
+verus! {
+spec fn retired_serial(p:Pool,name:nat)->bool {
+    &&& p.issued.contains(name)
+    &&& forall|s:Seat| #[trigger] p.jobs.contains_key(s) ==> p.jobs[s].serial!=name
+}
+
+// Seat reuse is unrestricted once Destroy or Recover has removed the
+// identity. No future step can give an old observer a fresh poll right.
+#[verifier::spinoff_prover]
+proof fn preserve_retired(p:Pool,q:Pool,action:Cut,name:nat)
+    requires consistent(p),retired_serial(p,name),follows(p,q,action),
+    ensures consistent(q),retired_serial(q,name),
+{
+    inductive(p,q,action);
+    match action {
+        Cut::Stage(_,id)=>{assert(id!=name);},
+        Cut::Transfer(from,_,_)=>{
+            assert(linked_job(p,from));
+            assert(p.jobs.contains_key(from));
+            assert(p.jobs[from].serial!=name);
+        },
+        Cut::Worker(s,_,_)=>{assert(p.jobs[s].serial!=name);},
+        _=>{},
+    }
+    assert forall|s:Seat| #[trigger] q.jobs.contains_key(s) implies q.jobs[s].serial!=name by {
+        if p.jobs.contains_key(s) {assert(p.jobs[s].serial!=name);}
+        match action {
+            Cut::Transfer(from,_,_)=>{assert(p.jobs[from].serial!=name);},
+            Cut::Worker(a,_,op)=>{
+                assert(p.jobs[a].serial!=name);
+                match op {
+                    Operation::Abort=>{},
+                    Operation::Begin=>{},
+                    Operation::Reject=>{},
+                    Operation::Suspend=>{},
+                    Operation::Destroy | Operation::Recover=>{},
+                }
+            },
+            _=>{},
+        }
+    }
+}
+
+proof fn never_restaged(states:Seq<Pool>,events:Seq<Cut>,name:nat,n:nat)
+    requires states.len()==events.len()+1,n<=events.len(),steps(states,events),
+        consistent(states[0]),retired_serial(states[0],name),
+    ensures consistent(states[n as int]),retired_serial(states[n as int],name),
+        forall|s:Seat,op:Operation| !(#[trigger] runnable(states[n as int],s,name,op)),
+    decreases n,
+{
+    if n>0 {
+        never_restaged(states,events,name,(n-1) as nat);
+        preserve_retired(states[n-1],states[n as int],events[n-1],name);
+    }
 }
 }

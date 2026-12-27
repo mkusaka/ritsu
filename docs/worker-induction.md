@@ -538,3 +538,28 @@ source clearing and destination close. This composition assumes that
 the caller links the observed lane, both count histories, the worker
 release and the implicit weak release to this task. It models successful
 in-place clearing and does not verify the Arc layout or user destructor.
+
+## Terminal closure under fleet interference
+
+The atomic fleet's callback cut can be composed with `finish::poll_exit`
+using the actual transferred body permission. A closure at any prior
+prefix must entail disarming the worker, consuming its returned seat and
+settling cancellation on the same identity. A fresh queue load and
+mask update need separate permissions. Supplying both at the final
+callback cut is feasible with the SC atomic client. Tracing their
+provenance to the weak histories remains a separate obligation.
+
+`reject_callback` passes an exit record with an initialized body through
+the post-transfer check and consumes its exact seat on rejection. The
+mask update frees it, the issued identity stays retired, and every other
+live worker entry has a different serial. The control misclassifies
+successful cleanup as failed. The caller supplies the locked exit record
+and destructor outcome. The proof does not require that a mutex was held
+across user callbacks.
+
+`never_restaged` starts at the returned fleet state or any consistent
+state with the same retirement fact. At each prefix of a later enabled
+trace no seat supports any worker operation for that identity, even after
+reuse and migration. The control allows staging an issued serial. This
+is an identity theorem, conditional on the production generation scheme
+satisfying the staging freshness premise.
