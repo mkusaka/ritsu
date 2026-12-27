@@ -296,3 +296,38 @@ fn stale_thief_cannot_claim_a_pinned_replacement() {
         assert!(q.try_pop().is_none());
     });
 }
+
+#[test]
+fn equal_addresses_do_not_merge_racing_claims() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // The counter observes drops after join. It never orders a queue operation.
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    #[repr(align(128))]
+    struct Marker;
+    impl Drop for Marker {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    loom::model(|| {
+        DROPS.store(0, Ordering::Relaxed);
+        let q = Arc::new(BoxQueue::new());
+        assert!(q.try_push_local(Box::new(Marker)).is_ok());
+        assert!(q.try_push(Box::new(Marker)).is_ok());
+        let remote = q.clone();
+        let thief = thread::spawn(move || remote.try_steal().unwrap());
+        let local = q.try_pop().unwrap();
+        let other = thief.join().unwrap();
+        assert!(std::ptr::eq(local.as_ref(), other.as_ref()));
+        assert_eq!(queue::mask(&q), 127);
+
+        // Reuse the first slot before spending the outstanding local receipt.
+        assert!(q.try_push(other).is_ok());
+        drop(q);
+        assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+        drop(local);
+        assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+    });
+}

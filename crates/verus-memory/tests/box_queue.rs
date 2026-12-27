@@ -198,12 +198,15 @@ fn equal_zst_addresses_keep_independent_drop_rights() {
             DROPS.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let queue = BoxQueue::new();
-    for _ in 0..7 {
+    let queue = Arc::new(BoxQueue::new());
+    assert!(queue.try_push_local(Box::new(Marker)).is_ok());
+    for _ in 1..7 {
         assert!(queue.try_push(Box::new(Marker)).is_ok());
     }
+    let remote = queue.clone();
+    let thief = thread::spawn(move || remote.try_steal().unwrap());
     let oldest = queue.try_pop().unwrap();
-    let stolen = queue.try_steal().unwrap();
+    let stolen = thief.join().unwrap();
     assert_eq!(std::mem::size_of_val(&*oldest), 0);
     assert_eq!(std::ptr::from_ref(&*oldest), std::ptr::from_ref(&*stolen));
     assert!(queue.try_push(stolen).is_ok());

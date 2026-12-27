@@ -4490,3 +4490,23 @@ the matching publisher view. A claim must preserve the neighboring
 history even if the two pointers have equal numerical addresses.
 The selected indices and the scheduler decisions are inputs. This
 trace tests slot isolation and does not establish a FIFO policy.
+
+### B374. Race a pinned zero-sized owner against a thief
+
+Both the Loom and native fixtures keep the oldest aligned zero-sized
+payload local while another thread steals a separate movable payload.
+The addresses coincide. The stolen value is reinserted before the
+older box drops. The native fixture fills all seven slots. The Loom
+fixture checks that both mask bits return before inserting again. Its
+standard-library drop counter is observational and never participates
+in synchronization. The queue and threads use Loom instrumentation.
+
+### B375. Return the actual mask bit after the address exchange
+
+The executable address projection can use the native release_transport
+sequence and set_bits weak OR. The destructive take clears the pointer
+and moves its typed receipt to the caller before release. The mask
+history must advance by exactly one event. The final releaser carries
+the take view. The bit and the payload slot are selected by the same
+index. Initial mask ownership and the validity of the original claim
+are premises. Physical Box reconstruction is still a boundary.

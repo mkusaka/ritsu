@@ -352,3 +352,46 @@ fn reverse_claims<T>(i:u8,j:u8,a:T,b:T,initial:Tracked<ViewSeen>,
     (out_y,out_x,Tracked(first),Tracked(last))
 }
 }
+
+include!("../proofs/support/box_mask.rs");
+include!("../proofs/support/mask_atomic.rs");
+include!("../src/transport_close.rs");
+
+verus! {
+#[verifier::spinoff_prover]
+fn retire_at<T>(cells:&Vec<AddressCell<T>>,id:u8,
+    Tracked(states):Tracked<&mut States<T>>,Tracked(view):Tracked<&mut ViewSeen>,
+    mask:&PAtomicWeakU8,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
+    Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(before):Ghost<u8>)
+    ->(out:(*mut T,Tracked<RawBox<T>>,Ghost<Rmw<usize>>))
+    requires coherent(cells@,*old(states)),id<7,old(states)[id].receipt.is_some(),
+        mask.loc()==old(bits).loc(),frontier(*old(bits),base,last,before),
+        before&(1u8<<id)==0,
+    ensures coherent(cells@,*final(states)),final(states)[id].receipt.is_none(),
+        *final(states)==old(states).insert(id,final(states)[id]),
+        out.0==*old(states)[id].ptr.value(),Some(out.1@)==old(states)[id].receipt,allocated(out.0,&out.1@),
+        valid(out.2@),out.2@.order==exchange(),out.2@.op.load_timestamp==old(states)[id].last,
+        out.2@.before==old(states)[id].word,out.2@.after==final(states)[id].word,
+        out.2@.start==old(view)@,final(view)@.contains(out.2@.end),
+        mask.loc()==final(bits).loc(),frontier(*final(bits),base,last+1,before|(1u8<<id)),
+{
+    release_transport!(verus_exec_expr!({
+        let empty=core::ptr::null_mut::<T>();
+        let (p,Tracked(raw),cut)=move_at(cells,id,empty,Tracked(None),
+            Tracked(&mut *states),Tracked(&mut *view));
+        let receipt:Tracked<RawBox<T>>=Tracked(raw.tracked_unwrap());
+        assert(allocated(p,&receipt@));
+        (p,receipt,cut)
+    }),verus_exec_expr!({
+        assert(states[id].receipt.is_none());
+        let bit=released(id);
+        let (_,Ghost(give))=set_bits(mask,bit,Tracked(&mut *bits),
+            Tracked(&mut *view),Ghost(base),Ghost(last),Ghost(before));
+        proof {
+            let mid=give.op.intermediate_thread_view;
+            ThreadView::contains_strict_contains(give.end,mid);
+            ThreadView::contains_trans(give.end,mid,give.start);
+        }
+    }))
+}
+}
