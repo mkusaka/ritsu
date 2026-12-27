@@ -743,6 +743,30 @@ if "$IRC11_VERUS" --cfg forget_owner_cut --verify-root --verify-function owner_r
 fi
 echo 'Rejected skipping the owner visibility cut for a private reactor.'
 
+model=crates/verus-memory/irc11/vacancy_hint.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg only_two_counts_control "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'only_two_counts_control' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected restricting a Relaxed waiter observation to the two newest stores."
+if "$IRC11_VERUS" --cfg always_stale_zero_control "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'always_stale_zero_control' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected treating every zero as stale after a ticket removal."
+if "$IRC11_VERUS" --cfg skip_scan_fence_control --verify-root --verify-function scan_after_registration "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'ordered(waiter,publisher,load' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected omitting the ordering edge from the worker's pending scan."
+
 model=crates/verus-memory/irc11/channel_hint.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg fresh_hint_control "$model" >"$log" 2>&1 ||

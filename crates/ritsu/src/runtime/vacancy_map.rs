@@ -1,3 +1,6 @@
+#[path = "vacancy_ticket.rs"]
+mod vacancy_ticket;
+
 // Vacancy registration and withdrawal under the caller's queue lock.
 // Return every displaced observer for disposal after the lock is released.
 use std::collections::BTreeMap;
@@ -23,14 +26,7 @@ pub(super) fn register<W>(
     ticket: &mut Option<u64>,
     wake: W,
 ) -> Option<W> {
-    let id = match *ticket {
-        Some(id) => id,
-        None => {
-            *next += 1;
-            *ticket = Some(*next);
-            *next
-        }
-    };
+    let id = vacancy_ticket::assign(next, ticket);
     parked.insert(id, wake)
 }
 

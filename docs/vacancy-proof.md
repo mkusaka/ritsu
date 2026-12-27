@@ -1261,3 +1261,43 @@ contracts. Only a pending attempt is paired with the release check.
 The client requires a count history, its observed read indices and the
 existing order constraints on the two fences. It does not derive those
 constraints from compiler lowering or prove that a notified task runs.
+
+### Which waiter count can a release see?
+
+An iRC11 client can reconstruct the source of a Relaxed count read
+from an arbitrary finite history of serialized map edits. The writer
+must observe its predecessor's timestamp and store the size of its
+map. `vacancy_hint.rs` uses the load timestamp to recover an exact
+historical map and message, even if several maps have the same size.
+No density assumption is made about store timestamps. A zero count
+means that the map was empty at the source of that read.
+
+Without a known ordering edge the load may see an edit older than
+the immediately preceding one. A control requiring one of the last
+two edits must fail verification. If the reader already sees a known
+timestamp, that timestamp gives a lower bound on the source index.
+This result does not establish the order of the enclosing SeqCst
+fences or prove that queue locks transfer the expected thread view.
+
+The pinned weak-memory verifier lacks the standard verifier's BTreeMap
+invariant. Both tools execute the same production ticket assignment.
+The standard verifier checks the insertion, removal and shutdown swap.
+The weak client assumes the resulting map edits and checks the load
+against their Relaxed count publications. For a zero sample after
+registration, either its source predates registration or the client
+identifies the last removal of this ticket up to the sampled empty map.
+An uninterrupted binding rules out the second case. A control assumes
+that every zero is stale even after a removal and must fail.
+
+### Crossing the pending count and waiter count
+
+The iRC11 return client exposes the load timestamp from the same
+Acquire read used by the drain path. A one-credit witness starts at
+zero and runs the worker's pending increment and gate exchange before
+sampling with a separate reader view. No other operation updates the
+credit in this witness. `scan_after_registration` combines those
+timestamps with a Relaxed zero observation while a waiter stays
+registered. If both read histories satisfy the ordering constraints
+of the enclosing fences, the credit read returns one. The control
+removes one constraint and must fail. The two histories are separate
+projections. The common fence relation remains an explicit assumption.

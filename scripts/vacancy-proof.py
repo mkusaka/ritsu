@@ -532,7 +532,7 @@ if __name__ == '__main__':
             ('(observer,true)', '(observer,false)', 'refresh_oldest', 'postcondition not satisfied'),
             ('(general,pinned)', '(general,None)', 'paired_release', 'postcondition not satisfied'),
             ('std::mem::swap(parked, &mut cohort);', '', 'detach', 'postcondition not satisfied'),
-            ('*ticket = Some(*next);', '*ticket = None;', 'register', 'postcondition not satisfied'),
+            ('*ticket = Some(*next);', '*ticket = None;', 'assign', 'postcondition not satisfied'),
             ('None => (None, true),', 'None => (None, false),', 'remove', 'postcondition not satisfied'),
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
@@ -544,11 +544,17 @@ if __name__ == '__main__':
             (None, None, 'no_double_miss', 'postcondition not satisfied'),
         ]
         # Only the negative controls need an editable copy of the module.
-        map_control = change(code, MAP_MODULE, 'mod vacancy_map {\n' + MAP_PATH.read_text() + '}')
+        ticket = (RUNTIME / 'vacancy_ticket.rs').read_text()
+        source = change(MAP_PATH.read_text(), '#[path = "vacancy_ticket.rs"]\nmod vacancy_ticket;',
+                        'mod vacancy_ticket {\n' + ticket + '}')
+        map_control = change(code, MAP_MODULE, 'mod vacancy_map {\n' + source + '}')
         for old, new, target, expected in controls:
             source = code
             args = [] if old else ['--cfg', 'missing_register_fence_control']
-            if target in {'register', 'remove', 'detach'}:
+            if target == 'assign':
+                source = map_control
+                scope = ['--verify-only-module', 'vacancy_map::vacancy_ticket']
+            elif target in {'remove', 'detach'}:
                 source = map_control
                 scope = ['--verify-only-module', 'vacancy_map']
             elif target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:

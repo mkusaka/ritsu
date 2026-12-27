@@ -86,14 +86,23 @@ fn gate(cell:&Returns,value:bool,ord:Ordering,Tracked(s):Tracked<&mut State>,Tra
     previous
 }
 
+fn sampled(cell:&Returns,ord:Ordering,Tracked(s):Tracked<&State>,Tracked(vs):Tracked<&mut ViewSeen>)
+    ->(out:(usize,Ghost<nat>))
+    requires inv(cell,s),ord==Ordering::Acquire,
+    ensures final(vs)@.contains(old(vs)@),recorded(s,old(vs)@) ==> out.0==s.n,
+        s.base<=out.1@<=s.last,out.1@==s.last ==> out.0==s.n,
+{
+    let (value,_,Ghost(ld))=return_atomic!([cell,verus_exec_expr!(Tracked(vs)),verus_exec_expr!(Tracked(&s.pt))],pending.load(ord));
+    assert(s.pt.hist().contains_timestamp(ld.timestamp));
+    (value,Ghost(ld.timestamp))
+}
+
 fn read(cell:&Returns,ord:Ordering,Tracked(s):Tracked<&State>,Tracked(vs):Tracked<&mut ViewSeen>)
     ->(out:usize)
     requires inv(cell,s),ord==Ordering::Acquire,
     ensures final(vs)@.contains(old(vs)@),recorded(s,old(vs)@) ==> out==s.n,
 {
-    let (value,_,Ghost(ld))=return_atomic!([cell,verus_exec_expr!(Tracked(vs)),verus_exec_expr!(Tracked(&s.pt))],pending.load(ord));
-    assert(s.pt.hist().contains_timestamp(ld.timestamp));
-    value
+    sampled(cell,ord,Tracked(s),Tracked(vs)).0
 }
 
 fn collect(cell:&Returns,value:usize,ord:Ordering,Tracked(s):Tracked<&mut State>,Tracked(vs):Tracked<&mut ViewSeen>)
@@ -336,5 +345,23 @@ fn repeat(schedule:Vec<u8>) {
         assert(live==0);
         i+=1;
     }
+}
+}
+
+// One release and a scan with no intervening pending update. Expose
+// the timestamp read by the same helper used in the drain path.
+verus! {
+pub(crate) fn publication_sample()->(out:(usize,Ghost<nat>,Ghost<nat>))
+    ensures out.1@<=out.2@,out.1@==out.2@ ==> out.0==1,
+{
+    let (pending,Tracked(pt),_,Ghost(base))=PAtomicWeakUsize::new(0);
+    let (parked_full,Tracked(gate),_,Ghost(gbase))=PAtomicWeakBool::new(false);
+    let cell=Returns{pending,parked_full};
+    let tracked mut s=State{pt,gate,n:0,base,last:base,gbase,glast:gbase,flag:false,action:None};
+    let tracked mut worker=ViewSeen::new();
+    let tracked mut publisher=ViewSeen::new();
+    let notified=publish(&cell,Tracked(&mut s),Tracked(&mut publisher),Ghost(1nat));
+    let (value,stamp)=sampled(&cell,Ordering::Acquire,Tracked(&s),Tracked(&mut worker));
+    (value,stamp,Ghost(s.last))
 }
 }
