@@ -8,6 +8,7 @@ mod builder;
 mod context;
 mod join_error;
 mod reply;
+mod shield;
 mod shutdown;
 #[cfg(target_has_atomic = "64")]
 pub(crate) mod sleeper;
@@ -19,6 +20,7 @@ pub use join_error::JoinError;
 use join_error::Payload;
 pub use reply::AbortHandle;
 use reply::Observer;
+pub use shield::DetachOnDrop;
 pub use shutdown::{RunningWorker, ShutdownTimeout};
 pub use spawn_error::{SpawnError, SpawnErrorKind};
 use vacancy::{Ticket, Vacancy};

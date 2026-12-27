@@ -100,6 +100,13 @@ impl JoinError {
     }
 }
 
+impl From<JoinError> for std::io::Error {
+    /// Keep the error as the source of an error of kind Other.
+    fn from(error: JoinError) -> Self {
+        Self::other(error)
+    }
+}
+
 impl From<Cancelled> for JoinError {
     fn from(_: Cancelled) -> Self {
         Self::cancelled()
