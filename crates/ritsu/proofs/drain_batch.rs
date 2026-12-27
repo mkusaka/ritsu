@@ -2,6 +2,18 @@ include!("uring.rs");
 include!("../src/drain_steps.rs");
 include!("support/remaining.rs");
 
+macro_rules! verify_observe_marker {
+    (fn observe_marker($c:ident:&mut bool,$a:ident:bool,$t:ident:u64,$r:ident:i32)->bool $body:block) => {
+        verus! {
+            fn observe_marker($c:&mut bool,$a:bool,$t:u64,$r:i32)->(seen:bool)
+                ensures seen==($a && $t==u64::MAX && $r==0),
+                    *final($c)==(*old($c) || seen),
+            $body
+        }
+    };
+}
+observe_marker_steps!(verify_observe_marker);
+
 macro_rules! verify_retire {
     (fn retire_prefix<T,F:Fn(T)>($s:ident:&mut [Option<T>],$c:ident:bool,$f:ident:F)->usize {
         if !$ok:ident $early:block
@@ -443,9 +455,8 @@ fn scan_marker(queued:bool,sq_depth:usize,events:&[(u64,i32)])->(confirmed:bool)
     {
         let (tag,rc)=events[i];
         let result=if cfg!(negative_marker_control) {0i32} else {rc};
-        if witnessed(armed,tag,result) {
+        if observe_marker(&mut confirmed,armed,tag,result) {
             assert(events@[i as int]==(u64::MAX,0i32));
-            confirmed=true;
         }
         proof {
             if armed && drain_seen(events@,i+1) {

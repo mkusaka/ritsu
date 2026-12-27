@@ -86,3 +86,19 @@ macro_rules! debit_steps {
         }
     };
 }
+
+// A later data CQE or failed marker cannot invalidate an earlier drain
+// in the same CQ window. Only an accepted marker bypasses data dispatch.
+macro_rules! observe_marker_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn observe_marker(confirmed:&mut bool,armed:bool,tag:u64,rc:i32)->bool {
+                if witnessed(armed,tag,rc) {
+                    *confirmed=true;
+                    return true;
+                }
+                false
+            }
+        }
+    };
+}

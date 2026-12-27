@@ -85,23 +85,31 @@ def check(driver, budget, owner):
                 complete(&mut batch[..consumed], token, rc).unwrap();
             }
         }
+        reap_window(
+            &mut batch[..consumed],
+            armed,
+            ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
+            #[cfg(test)]
+            monitor,
+        )
+    """)
+    exact(owner, "fn reap_window(", """
         let mut confirmed = false;
-        for cqe in ring.completion() {
-            if witnessed(armed, cqe.user_data(), cqe.result()) {
-                #[cfg(test)]
-                if monitor
+        for (tag, rc) in events {
+            #[cfg(test)]
+            if witnessed(armed, tag, rc)
+                && monitor
                     .0
                     .hide_first_drain
                     .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    continue;
-                }
-                confirmed = true;
-            } else {
-                let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+            {
+                continue;
+            }
+            if !observe_marker(&mut confirmed, armed, tag, rc) {
+                let _ = complete(prefix, tag, rc);
             }
         }
-        retire_drained(&mut batch[..consumed], confirmed)
+        retire_drained(prefix, confirmed)
     """)
     exact(owner, "fn retire_drained(", """
         retire_prefix(prefix, confirmed, |flight| {
@@ -240,7 +248,7 @@ def verify():
         (2, "if!can_fence(total,consumed,sq.len())", "iffalse"),
         (2, ".flags(io_uring::squeue::Flags::IO_DRAIN)", ""),
         (2, "let_=enter(ring);ring.submission().len()", "let_=enter(ring);0"),
-        (2, "witnessed(armed,cqe.user_data(),cqe.result())", "armed"),
+        (2, "observe_marker(&mutconfirmed,armed,tag,rc)", "armed"),
         (2, "retire_prefix(prefix,confirmed,", "retire_prefix(prefix,true,"),
     ]:
         changed = files.copy()

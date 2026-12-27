@@ -12,6 +12,7 @@ recovery_steps!(rust_items);
 fence_steps!(rust_items);
 include!("../drain_steps.rs");
 retire_steps!(rust_items);
+observe_marker_steps!(rust_items);
 tail_steps!(rust_items);
 batch_claim_steps!(rust_items);
 debit_steps!(rust_items);
@@ -353,23 +354,37 @@ fn reap_visible(
             complete(&mut batch[..consumed], token, rc).unwrap();
         }
     }
+    reap_window(
+        &mut batch[..consumed],
+        armed,
+        ring.completion().map(|cqe| (cqe.user_data(), cqe.result())),
+        #[cfg(test)]
+        monitor,
+    )
+}
+
+fn reap_window(
+    prefix: &mut [Option<Flight>],
+    armed: bool,
+    events: impl Iterator<Item = (u64, i32)>,
+    #[cfg(test)] monitor: &Recovery,
+) -> usize {
     let mut confirmed = false;
-    for cqe in ring.completion() {
-        if witnessed(armed, cqe.user_data(), cqe.result()) {
-            #[cfg(test)]
-            if monitor
+    for (tag, rc) in events {
+        #[cfg(test)]
+        if witnessed(armed, tag, rc)
+            && monitor
                 .0
                 .hide_first_drain
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                continue;
-            }
-            confirmed = true;
-        } else {
-            let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
+        {
+            continue;
+        }
+        if !observe_marker(&mut confirmed, armed, tag, rc) {
+            let _ = complete(prefix, tag, rc);
         }
     }
-    retire_drained(&mut batch[..consumed], confirmed)
+    retire_drained(prefix, confirmed)
 }
 
 fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
@@ -938,8 +953,7 @@ mod tests {
 
     // The reserved NOP and the last data slot have the same low byte.
     // Keep a returned loan checked out while replaying both kinds of CQE.
-    #[test]
-    fn failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan() {
+    fn detached_boundary_pair() -> (crate::io::BufferPool, Vec<Option<Flight>>, u64) {
         let (handle, rx) = Handle::pair(2);
         let pool = crate::io::BufferPool::new(2, 16).unwrap();
         let epoch = u64::MAX / 256 - 1;
@@ -960,6 +974,29 @@ mod tests {
             batch[index] = Some(flight);
         }
         assert_eq!(handle.permits.available_permits(), 2);
+        (pool, batch, epoch)
+    }
+
+    #[test]
+    fn drain_window_keeps_confirmation_and_dispatches_later_data_first() {
+        let (pool, mut batch, epoch) = detached_boundary_pair();
+        let monitor = Recovery::default();
+        let stale = data_tag(epoch - 1, 255).unwrap();
+        let first = [(u64::MAX, -5), (stale, 0)];
+        assert_eq!(reap_window(&mut batch, true, first.into_iter(), &monitor), 0);
+        assert_eq!(pool.available(), 0);
+        let tag = data_tag(epoch, 0).unwrap();
+        let late = [(u64::MAX, 0), (tag, 0), (tag, 0), (u64::MAX, -5)];
+        assert_eq!(reap_window(&mut batch, true, late.into_iter(), &monitor), 1);
+        assert_eq!(outstanding(&batch), 0);
+        assert_eq!(pool.available(), 2);
+        assert_eq!(reap_window(&mut batch, true, late.into_iter(), &monitor), 0);
+        assert_eq!(pool.available(), 2);
+    }
+
+    #[test]
+    fn failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan() {
+        let (pool, mut batch, epoch) = detached_boundary_pair();
         let token = data_tag(epoch, 0).unwrap();
         complete(&mut batch, token, 0).unwrap();
         let mut reused = pool.try_acquire().unwrap();
