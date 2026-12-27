@@ -15,7 +15,6 @@ ritsu = { path = "../../crates/ritsu" }
 ritsu-http = { path = "../../crates/ritsu-http" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util"] }
 smol = "2"
-async-channel = "2"
 stats_alloc = "0.1"
 
 # For the size of the smallest program only. Everything else uses release.
