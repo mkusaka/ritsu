@@ -627,6 +627,13 @@ if "$verus" "${tla_args[@]}" --cfg leak_secondary_control --verify-only-module l
     exit 1
 fi
 echo "Rejected dropping secondary panic payloads outside the disposal adapter"
+if "$verus" "${tla_args[@]}" --cfg swap_writer_observer_control --verify-only-module live_offer --verify-function '*first_exchange*' "$fair_queue" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(wr[id].value()==writer)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected recording a reader repoll clone as the offering writer"
 priority_service="$root/temporal/priority_service.rs"
 "$verus" "${tla_args[@]}" "$priority_service"
 if "$verus" "${tla_args[@]}" --cfg reset_nonempty_control --verify-root --verify-function descent "$priority_service" >"$tmp/log" 2>&1 ||

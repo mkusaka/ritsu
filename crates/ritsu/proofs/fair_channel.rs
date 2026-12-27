@@ -327,11 +327,20 @@ fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usiz
 // Increasing supply, or reassigning a selected ticket's obligation,
 // uses the executable minimum-key extraction. The empty case has no
 // waiting tickets left to cover.
+spec fn minimum_claim<W>(before:Map<u128,W>,after:Map<u128,W>,picked:Option<(u128,W)>)->bool {
+    match picked {
+        Some((k,w))=>before.contains_key(k) && before[k]==w && after==before.remove(k)
+            && forall|j:u128| #[trigger] before.contains_key(j) ==> k<=j,
+        None=>before.is_empty() && after==before,
+    }
+}
+
 fn select_retry<W>(waiting:&mut BTreeMap<u128,W>,Ghost(selected):Ghost<Set<u128>>,
     Ghost(n):Ghost<nat>)->(out:Option<(u128,W)>)
     requires btree_map_wf(old(waiting)),forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         covers(old(waiting)@.dom(),selected,n),
     ensures btree_map_wf(final(waiting)),
+        minimum_claim(old(waiting)@,final(waiting)@,out),
         match out {
             Some((k,w))=>old(waiting)@.contains_key(k) && old(waiting)@[k]==w
                 && final(waiting)@==old(waiting)@.remove(k)
@@ -533,6 +542,7 @@ fn supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
     ensures btree_map_wf(final(waiting)),
+        !writer ==> minimum_claim(old(waiting)@,final(waiting)@,out),
         ({
             let required=service_count(writer,if writer {(used-1) as usize} else {(used+1) as usize},limit);
             match out {

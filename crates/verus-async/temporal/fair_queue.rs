@@ -246,6 +246,84 @@ mod live_offer {
         (u,v,result,saved,log,primary)
     }
 
+    // A first reader, followed by a single offer, its acceptance and
+    // the sender's successful acknowledgement. Both callbacks may report
+    // failure. No callback can borrow the consumed payload permission.
+    #[verifier::rlimit(20)]
+    fn first_exchange<T,W,F,A:Fn(W)->Option<F> + Copy,R:Fn(W) + Copy,D:Fn(F) + Copy>(
+        value:T,reader:W,writer:W,repoll:W,ack:W,invoke:A,retire:R,dispose:D)
+        ->(out:(T,Result<(),T>,Ghost<Option<F>>,Ghost<Option<F>>))
+        requires forall|w:W| #[trigger] invoke.requires((w,)),
+            forall|w:W| #[trigger] retire.requires((w,)),
+            forall|f:F| #[trigger] dispose.requires((f,)),
+        ensures out.0==value,out.1==Ok::<(),T>(()),
+            invoke.ensures((reader,),out.2@),invoke.ensures((writer,),out.3@),
+            out.2@.is_some() ==> dispose.ensures((out.2@.unwrap(),),()),
+            out.3@.is_some() ==> dispose.ensures((out.3@.unwrap(),),()),
+            retire.ensures((repoll,),()),retire.ensures((ack,),()),
+    {
+        let mut readers:Callbacks<W>=BTreeMap::new();
+        let mut writers:Callbacks<W>=BTreeMap::new();
+        let mut offers:BTreeMap<u128,PPtr<T>>=BTreeMap::new();
+        let tracked mut rr:Claims<W>=Map::tracked_empty();
+        let tracked mut wr:Claims<W>=Map::tracked_empty();
+        let tracked mut r:Claims<T>=Map::tracked_empty();
+        let mut reader_id=0u128;
+        let mut writer_id=0u128;
+        let mut ticket=None;
+        let ghost empty=Set::<u128>::empty();
+        let ghost one=empty.insert(0u128);
+        let (ptr,Tracked(right))=PPtr::new(reader);
+        let q=super::start_wait(&mut readers,&mut reader_id,&mut ticket,ptr,false,0,0,
+            Ghost(empty),Ghost(empty));
+        proof {
+            rr.tracked_insert(0u128,right);
+            assert(readers@.dom() =~= one);
+            assert(rr.dom() =~= one);
+            assert(super::through(readers@.dom().union(empty),0u128) =~= q@.live);
+            assert(claim_table(readers@,rr));
+            assert(claim_table(writers@,wr));
+            assert(claim_table(offers@,r));
+        }
+        let (registered,local)=if cfg!(swap_writer_observer_control) {(repoll,writer)} else {(writer,repoll)};
+        let (id,chosen,t,read_fault)=super::dispatch_supply(&mut writers,&mut writer_id,registered,
+            &mut offers,Tracked(&mut r),value,&mut readers,0,Tracked(&mut wr),Tracked(&mut rr),
+            invoke,dispose,q,Ghost(empty));
+        proof {
+            assert(wr[id].value()==writer);
+            assert(chosen@.is_some());
+            let k=chosen@.unwrap().0;
+            assert(one.contains(k));
+            assert(k==0);
+            assert(readers@.dom() =~= empty);
+            assert(rr.dom() =~= empty);
+            assert(t@.selected =~= one);
+            assert(super::through(readers@.dom().union(one),0u128) =~= t@.live);
+            assert(super::through(one,0u128) =~= t@.selected);
+            assert(super::ahead(empty,0u128) =~= empty);
+            assert(r.dom() =~= one);
+            assert(wr.dom() =~= one);
+        }
+        let (received,_,left,key,write_fault)=super::deliver_offer(&mut writers,&mut offers,
+            Tracked(&mut r),Tracked(&mut wr),invoke,retire,dispose,&mut readers,ticket.unwrap(),
+            local,1,0,1,t,Ghost(one),Ghost(empty));
+        proof {
+            assert(left==0 && key@.is_some());
+            assert(one.contains(key@.unwrap()));
+            assert(key@.unwrap()==id);
+            assert(r.dom() =~= empty);
+            assert(wr.dom() =~= empty);
+            assert(writers@.is_empty() && offers@.is_empty());
+        }
+        let mut pending=Some(id);
+        let (p,Tracked(owner))=PPtr::new(ack);
+        let (answer,unused,_,remaining)=acknowledge_owned(&mut writers,&mut offers,&mut pending,p,
+            false,1,Tracked(&mut r));
+        assert(remaining==0 && pending.is_none());
+        retire(unused.unwrap().into_inner(Tracked(owner)));
+        (received.unwrap(),answer.unwrap(),read_fault,write_fault)
+    }
+
     enum CancelAction<W,T> { Retire(W), Discard(Option<T>) }
 
     // The offer destructor never forwards a reader. The old observer and
@@ -438,6 +516,16 @@ proof fn covered_prefix(waiting:Set<u128>,selected:Set<u128>,target:u128,n:nat)
 // A single committed item or released slot changes the shared coverage
 // counts. Pass through the runtime supply decision even when an existing
 // writer already owns the retry and no callback moves.
+spec fn reader_arrival<W>(before:Map<u128,W>,after:Map<u128,W>,selected:Set<u128>,
+    wake:Option<(u128,W)>,q:Prefix,t:Prefix)->bool {
+    let next=match wake {None=>selected,Some((id,_))=>selected.insert(id)};
+    &&& minimum_claim(before,after,wake)
+    &&& t.selected==through(next,q.target) && t.overdue==q.overdue
+    &&& t.live==through(after.dom().union(next),q.target)
+    &&& t.available==q.available+1
+    &&& covers(after.dom(),next,t.available as nat)
+}
+
 fn physical_supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
     Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>)
     ->(out:(Option<(u128,W)>,Ghost<Prefix>))
@@ -449,6 +537,7 @@ fn physical_supply<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit
         q.live==through(old(waiting)@.dom().union(selected),q.target),
         q.selected==through(selected,q.target),
     ensures btree_map_wf(final(waiting)),step(q,out.1@,Event::Supply),
+        !writer ==> reader_arrival(old(waiting)@,final(waiting)@,selected,out.0,q,out.1@),
         out.1@.available==q.available+1,out.1@.overdue==q.overdue,
         ({
             let next=match out.0 {None=>selected,Some((id,_))=>selected.insert(id)};
@@ -1290,6 +1379,7 @@ fn publish_offer<T,W>(writers:&mut BTreeMap<u128,W>,next:&mut u128,observer:W,
         final(offers)@==old(offers)@.insert(out.0,value),
         final(writers)@.dom()==final(offers)@.dom(),
         final(offers)@.dom().len()==out.2@.available,step(q,out.2@,Event::Supply),
+        reader_arrival(old(readers)@,final(readers)@,selected,out.1,q,out.2@),
         out.1.is_some() ==> old(readers)@.contains_key(out.1.unwrap().0)
             && out.1.unwrap().1==old(readers)@[out.1.unwrap().0],
 {
@@ -1374,6 +1464,7 @@ fn reserve_offer<T,W>(writers:&mut BTreeMap<u128,W>,next:&mut u128,observer:W,
         final(writers)@==old(writers)@.insert(out.0,observer),
         final(writers)@.dom()==final(offers)@.dom(),
         final(offers)@.dom().len()==out.2@.available,step(q,out.2@,Event::Supply),
+        reader_arrival(old(readers)@,final(readers)@,selected,out.1,q,out.2@),
         !old(r).contains_key(out.0),final(r).contains_key(out.0),
         final(r)[out.0].value()==value,final(r).remove(out.0)==*old(r),
 {
@@ -1391,6 +1482,73 @@ fn reserve_offer<T,W>(writers:&mut BTreeMap<u128,W>,next:&mut u128,observer:W,
         }
     }
     (id,wake,t)
+}
+
+fn dispatch_supply<T,W,F,A:Fn(W)->Option<F>,D:Fn(F)>(writers:&mut BTreeMap<u128,OfferPtr<W>>,next:&mut u128,observer:W,
+    offers:&mut BTreeMap<u128,OfferPtr<T>>,Tracked(r):Tracked<&mut Claims<T>>,value:T,readers:&mut BTreeMap<u128,OfferPtr<W>>,used:usize,
+    Tracked(wr):Tracked<&mut Claims<W>>,Tracked(rr):Tracked<&mut Claims<W>>,invoke:A,dispose:D,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>)
+    ->(out:(u128,Ghost<Option<(u128,OfferPtr<W>)>>,Ghost<Prefix>,Ghost<Option<F>>))
+    requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
+        old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==used,
+        fresh(old(writers)@,*old(next)),*old(next)<u128::MAX,used<usize::MAX,
+        valid(q),q.live.contains(q.target),!q.writer,q.available==used,
+        forall|k:u128| #[trigger] old(readers)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(readers)@.dom(),selected,service_count(false,used,usize::MAX)),
+        q.live==through(old(readers)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),
+        claim_table(old(writers)@,*old(wr)),claim_table(old(readers)@,*old(rr)),
+        forall|w:W| #[trigger] invoke.requires((w,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures claim_table(final(offers)@,*final(r)),claim_table(final(writers)@,*final(wr)),
+        claim_table(final(readers)@,*final(rr)),
+        btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
+        fresh(final(writers)@,*final(next)),out.0==*old(next),*final(next)==out.0+1,
+        final(writers)@.dom()==final(offers)@.dom(),
+        final(offers)@.dom().len()==out.2@.available,step(q,out.2@,Event::Supply),
+        reader_arrival(old(readers)@,final(readers)@,selected,out.1@,q,out.2@),
+        !old(r).contains_key(out.0),final(r).contains_key(out.0),
+        final(r)[out.0].value()==value,final(r).remove(out.0)==*old(r),
+        !old(wr).contains_key(out.0),final(wr).contains_key(out.0),
+        final(wr)[out.0].value()==observer,final(wr).remove(out.0)==*old(wr),
+        if let Some((k,_))=out.1@ {
+            &&& old(rr).contains_key(k) && *final(rr)==old(rr).remove(k)
+            &&& invoke.ensures((old(rr)[k].value(),),out.3@)
+            &&& out.3@.is_some() ==> dispose.ensures((out.3@.unwrap(),),())
+        } else {
+            &&& old(rr).is_empty() && *final(rr)==*old(rr) && out.3@.is_none()
+        },
+{
+    let (ptr,Tracked(writer))=OfferPtr::new(observer);
+    let (id,wake,t)=reserve_offer(writers,next,ptr,offers,Tracked(r),value,readers,
+        used,Ghost(q),Ghost(selected));
+    proof {
+        assert(!old(wr).contains_key(id));
+        wr.tracked_insert(id,writer);
+        assert(wr.remove(id) =~= *old(wr));
+        assert(wr.dom() =~= writers@.dom());
+        assert forall|k:u128| #[trigger] wr.contains_key(k) implies
+            wr[k].is_init() && wr[k].pptr()==writers@[k] by {
+            if k!=id {assert(old(wr).contains_key(k));}
+        }
+    }
+    let ghost selected_wake=wake;
+    if let Some((k,reader))=wake {
+        assert(rr.contains_key(k));
+        let tracked right=rr.tracked_remove(k);
+        proof {
+            assert(rr.dom() =~= readers@.dom());
+            assert forall|j:u128| #[trigger] rr.contains_key(j) implies
+                rr[j].is_init() && rr[j].pptr()==readers@[j] by {assert(old(rr).contains_key(j));}
+        }
+        let fault=invoke(reader.into_inner(Tracked(right)));
+        let ghost receipt=fault;
+        if let Some(payload)=fault {dispose(payload);}
+        (id,Ghost(selected_wake),t,Ghost(receipt))
+    } else {
+        assert(rr.dom() =~= Set::empty());
+        (id,Ghost(selected_wake),t,Ghost(None))
+    }
 }
 
 fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,OfferPtr<T>>,

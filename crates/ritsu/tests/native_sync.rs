@@ -1953,3 +1953,32 @@ fn cancelling_an_offer_keeps_the_observer_failure_and_drops_the_value_once() {
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
+
+#[test]
+fn first_exchange_survives_both_callback_failures_in_order() {
+    type Log = Arc<std::sync::Mutex<Vec<usize>>>;
+
+    struct Fail(usize, Log);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+            panic!("callback failed");
+        }
+    }
+
+    let log = Log::default();
+    let reader = Waker::from(Arc::new(Fail(1, log.clone())));
+    let writer = Waker::from(Arc::new(Fail(2, log.clone())));
+    let mut read_cx = Context::from_waker(&reader);
+    let mut write_cx = Context::from_waker(&writer);
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut recv = std::pin::pin!(rx.recv());
+    let mut send = std::pin::pin!(tx.send(42));
+    assert!(recv.as_mut().poll(&mut read_cx).is_pending());
+    assert!(send.as_mut().poll(&mut write_cx).is_pending());
+    assert_eq!(*log.lock().unwrap(), [1]);
+    assert_eq!(once(recv.as_mut()), Poll::Ready(Ok(42)));
+    assert_eq!(*log.lock().unwrap(), [1, 2]);
+    assert_eq!(once(send.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*log.lock().unwrap(), [1, 2]);
+}

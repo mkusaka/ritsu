@@ -370,3 +370,15 @@ visit loop. A previously matched offer has no observer or value left,
 so cancellation can only discard an empty input. The adapter's capture
 of panics and conversion of action objects into destructor calls remain
 trusted. A regression makes both destructors panic in one cancellation.
+
+`dispatch_supply` allocates the writer and value permissions at the
+same fresh ticket. It takes the oldest reader permission, if present,
+and isolates a failed callback without withdrawing the offer.
+`first_exchange` starts at three empty maps and follows one pending
+reader through supply, wake, successful receive, writer wake and
+acknowledgement. Both callbacks can report failure. This composition
+assumes a budgeted retry for each peer and no intervening mutation of
+the live maps. It does not establish when either peer is polled.
+A negative control exchanges the sender's observer with the receiver's
+repoll clone. Queue lengths and payloads agree, but the observer
+identity check must fail at offer publication.
