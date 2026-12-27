@@ -374,6 +374,8 @@ def main(arguments):
     if sum((bool(options.names), options.changed is not None, options.all)) != 1:
         parser.error("name some roots, or use one of --changed and --all")
     checks = Checks()
+    if options.fresh:
+        checks.environment["RITSU_PROOF_FRESH"] = "1"
     if options.names:
         names = [Path(os.path.relpath(p, ROOT)).as_posix() for p in options.names]
         if absent := [n for n in names if not (ROOT / n).is_file()]:

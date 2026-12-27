@@ -7,11 +7,17 @@ on:
   schedule:
     - cron: '7 18 * * *'
   workflow_dispatch:
+    inputs:
+      audit:
+        description: Trace each suite and compare the files it opens with its inputs
+        type: boolean
+        default: false
 permissions:
   contents: read
   # Look up stored passes and the jobs of this run
   actions: read
 env:
+  VERIFIED: runtime-proofs library-proofs liveness models runtime-controls io-controls storage-controls
   FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 jobs:
   select:
@@ -56,48 +62,73 @@ jobs:
       - run: WITH_OHM=0 bash scripts/bootstrap.sh
       - if: startsWith(matrix.suite, 'miri-')
         run: rustup toolchain install nightly --profile minimal --component miri
-      # Roots whose inputs already passed are not verified again. Results
-      # are stored under a hash of the inputs, so an old entry is never wrong.
-      - if: endsWith(matrix.suite, '-proofs')
+      # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
+      - if: contains(env.VERIFIED, matrix.suite)
         uses: actions/cache/restore@v4
         with:
           path: .tools/proof-cache
-          key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
-          restore-keys: proofs-v1-${{ matrix.suite }}-
+          key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
+          restore-keys: proofs-v2-${{ matrix.suite }}-
       # Saved after the last step, and only if every step passed
       - uses: actions/cache@v4
         with:
           path: .tools/passed
           key: ${{ matrix.key }}
       - run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit
-      - run: bash scripts/check.sh ${{ matrix.suite }}
-        env:
+      - env:
           RITSU_PROOF_FRESH: ${{ env.FULL == 'true' && '1' || '' }}
-      - if: always() && endsWith(matrix.suite, '-proofs')
+          RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
+          AUDIT: ${{ inputs.audit }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          if [[ $AUDIT == true ]]; then
+            command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+            strace -f -y -qq --seccomp-bpf -e trace=open,openat -e status=successful -o "$RUNNER_TEMP/opened" \
+              bash scripts/check.sh "$SUITE"
+            python3 scripts/ci-select.py --audit "$SUITE" "$RUNNER_TEMP/opened"
+          else
+            bash scripts/check.sh "$SUITE"
+          fi
+      - if: always() && contains(env.VERIFIED, matrix.suite)
+        run: |
+          [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
+            { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && contains(env.VERIFIED, matrix.suite)
         uses: actions/cache/save@v4
         with:
           path: .tools/proof-cache
-          key: proofs-v1-${{ matrix.suite }}-${{ github.sha }}
+          key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
 
-  # A complete run failed in a suite that selection would have skipped.
-  missed:
+  # Say since when a failing suite fails, and whether selection would have skipped it.
+  failures:
     needs: [select, check]
-    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: failure() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
       - env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           SAME: ${{ needs.select.outputs.same }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name' > failed
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name | capture("^check \\((?<suite>.*)\\)$").suite' > failed
+          mapfile -t suites < failed
+          if ((${#suites[@]} == 0)); then exit 0; fi
+          python3 scripts/ci-select.py --red "${suites[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $FULL != true ]]; then exit 0; fi
           result=0
-          for suite in $(jq -r '.[]' <<< "$SAME"); do
-            if grep -Fqx "check ($suite)" failed; then
-              echo "::error title=Selection would have skipped this failure::$suite failed with inputs that passed before. Add the missing input to scripts/ci-select.py, or fix the unstable check."
-              echo "- $suite failed with inputs that passed before" >> "$GITHUB_STEP_SUMMARY"
+          for suite in "${suites[@]}"; do
+            if jq -e --arg suite "$suite" 'index($suite)' <<< "$SAME" > /dev/null; then
+              message="$suite failed with inputs that passed before. Add the missing input to scripts/ci-select.py, or fix the unstable check."
+              echo "::error title=Selection would have skipped this failure::$message"
+              echo "- $message" >> "$GITHUB_STEP_SUMMARY"
               result=1
             fi
           done
@@ -129,6 +160,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: python3 scripts/test-proof-coverage.py
+      - run: python3 scripts/test-cached-verus.py
       # Reads links in every page, so it runs for every change
       - run: python3 scripts/test-decisions.py && python3 scripts/decisions.py
       - run: |

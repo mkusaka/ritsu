@@ -12,26 +12,53 @@ if exactly the same inputs passed before, on main or on the same pull request.
 
 - A cancelled or failed run stores nothing. The next push runs the suite again,
   however many commits later.
-- A file that no rule knows is an input of every suite. So are workflows,
-  scripts, manifests and lock files.
-- Markdown pages, measurements and licenses are inputs only if code names them.
-  The README files of the HTTP, TLS and WebSocket crates are doc tests, so they
-  count.
+- A suite that builds packages reads them and everything they name by path.
+  Files that they include from elsewhere count too. A change of the HTTP crate
+  selects no Miri suite, because nothing that Miri builds depends on it.
+- Proofs and their controls read the sources and proofs of the three core
+  crates, what the proofs of other crates include, and the scripts that the
+  suite starts.
+- A file that no rule knows is an input of every suite. So are this workflow,
+  manifests, lock files and shared scripts.
+- Markdown pages, measurements and licenses are inputs only if a source
+  includes or a script names them. The README files of the HTTP, TLS and
+  WebSocket crates are doc tests, so they count.
 - Without an answer from GitHub about stored passes, every suite runs.
 
 GitHub deletes a stored pass that nothing used for seven days. The suite then
 runs once more.
 
+## Answers of the verifier
+
+A selected suite does not repeat every proof.
+[scripts/cached-verus.py](../scripts/cached-verus.py) stands in front of Verus
+and stores each answer under a hash of the options, the verifier and all files
+that it reads. This also covers the negative controls, because a control calls
+the same verifier on a mutated copy. The script still makes the copy and checks
+the message, so a control that no longer finds its line fails as before.
+
+The files come from a scan of includes and modules. The compiler lists what it
+really read, and an answer is stored only if the scan had all of it. Crashes
+and exceeded resource limits are never stored. `RITSU_PROOF_FRESH=1` ignores
+stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
+
 ## The complete run
 
 Every suite runs once a day and on request, and ignores all earlier passes. If
-a suite fails there although its inputs had passed, the job `missed` names it.
+a suite fails there although its inputs had passed, the job `failures` names it.
 Either an input is missing in the script or the check is unstable.
+
+For every failure on main that job also prints since which commit the suite
+fails, and the commits that changed its inputs since the last pass.
 
 ```sh
 gh workflow run ci.yml
 python3 scripts/ci-select.py --explain origin/main
 ```
+
+`gh workflow run ci.yml -f audit=true` traces every suite with strace and fails
+if it opens a tracked file that is not among its inputs. Run it after a change
+of the rules.
 
 ## Changing the selection
 
