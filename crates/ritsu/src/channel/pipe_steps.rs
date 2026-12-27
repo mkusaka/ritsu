@@ -4,12 +4,13 @@ macro_rules! pipe_steps {
     ($emit:ident) => {
         $emit! {
             #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-            enum Step { Wait, Closed, Prefix(usize,usize) }
-            fn prefix(cap:usize, head:&mut usize, used:&mut usize, write:bool, closed:bool, request:usize)->Step {
+            enum Step { Wait, Yield, Closed, Prefix(usize,usize) }
+            fn prefix(cap:usize, head:&mut usize, used:&mut usize, write:bool, closed:bool, request:usize, exhausted:bool)->Step {
+                let room=if write {cap-*used} else {*used};
+                if request!=0 && !closed && room==0 {return Step::Wait;}
+                if exhausted {return Step::Yield;}
                 if request==0 {return Step::Prefix(0,0);}
                 if closed && (write || *used==0) {return Step::Closed;}
-                let room=if write {cap-*used} else {*used};
-                if room==0 {return Step::Wait;}
                 let offset=if !write {*head}
                     else if *used>=cap-*head {*used-(cap-*head)}
                     else {*head+*used};

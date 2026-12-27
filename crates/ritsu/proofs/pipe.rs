@@ -7,18 +7,20 @@ spec fn at(cap:int,head:int,i:int)->int {
 }
 }
 macro_rules! checked_pipe {
-    ($kind:item fn prefix($c:ident:usize,$h:ident:&mut usize,$u:ident:&mut usize,$w:ident:bool,$z:ident:bool,$q:ident:usize)->Step $body:block) => {
+    ($kind:item fn prefix($c:ident:usize,$h:ident:&mut usize,$u:ident:&mut usize,$w:ident:bool,$z:ident:bool,$q:ident:usize,$e:ident:bool)->Step $body:block) => {
         verus! {
             $kind
-            fn prefix($c:usize,$h:&mut usize,$u:&mut usize,$w:bool,$z:bool,$q:usize)->(step:Step)
+            fn prefix($c:usize,$h:&mut usize,$u:&mut usize,$w:bool,$z:bool,$q:usize,$e:bool)->(step:Step)
                 requires *old($h)<$c,*old($u)<=$c,
                 ensures *final($h)<$c,*final($u)<=$c,
                     match step {
                         Step::Wait=>!$z && $q>0 && *old($u)==(if $w {$c} else {0usize})
                             && *old($u)==*final($u) && *old($h)==*final($h),
-                        Step::Closed=>$z && $q>0 && ($w || *old($u)==0)
+                        Step::Yield=>$e && ($q==0 || $z || *old($u)!=(if $w {$c} else {0usize}))
                             && *old($u)==*final($u) && *old($h)==*final($h),
-                        Step::Prefix(start,n)=> n<=$q && start+n<=$c && (n==0)==($q==0)
+                        Step::Closed=>!$e && $z && $q>0 && ($w || *old($u)==0)
+                            && *old($u)==*final($u) && *old($h)==*final($h),
+                        Step::Prefix(start,n)=> !$e && n<=$q && start+n<=$c && (n==0)==($q==0)
                             && (if $w {
                                 *final($u)==*old($u)+n && *final($h)==*old($h)
                                 && (n>0 ==> !$z && start==at($c as int,*old($h) as int,*old($u) as int))
@@ -42,7 +44,7 @@ fn append(cap:usize,head:usize,used:usize,src:&[u8],Ghost(before):Ghost<Seq<u8>>
 {
     let mut h=head;
     let mut u=used;
-    let step=prefix(cap,&mut h,&mut u,true,false,src.len());
+    let step=prefix(cap,&mut h,&mut u,true,false,src.len(),false);
     if let Step::Prefix(start,n)=step {
         let ghost after=before.take(start as int)+src@.take(n as int)+before.skip(start+n);
         assert(after.len()==cap);
@@ -68,7 +70,7 @@ fn drain(cap:usize,head:usize,used:usize,request:usize,closed:bool)
 {
     let mut h=head;
     let mut u=used;
-    let step=prefix(cap,&mut h,&mut u,false,closed,request);
+    let step=prefix(cap,&mut h,&mut u,false,closed,request,false);
     if let Step::Prefix(start,n)=step {
         assert forall|i:int| 0<=i<n implies #[trigger] at(cap as int,head as int,i)==start+i by {}
         assert forall|i:int| 0<=i<u implies #[trigger] at(cap as int,h as int,i)

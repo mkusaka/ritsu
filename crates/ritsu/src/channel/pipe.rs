@@ -85,7 +85,6 @@ impl<const WRITE: bool> Half<WRITE> {
         request: usize,
         mut copy: impl FnMut(&mut [u8]),
     ) -> io::Result<usize> {
-        crate::coop::checkpoint().await;
         let mut wait = Wait {
             half: self,
             active: false,
@@ -101,7 +100,9 @@ impl<const WRITE: bool> Half<WRITE> {
                 observers,
             } = &mut *ring;
             let idx = usize::from(WRITE);
-            let step = prefix(bytes.len(), head, used, WRITE, *closed, request);
+            let cap = bytes.len();
+            let exhausted = crate::coop::exhausted();
+            let step = prefix(cap, head, used, WRITE, *closed, request, exhausted);
             if step == Step::Wait {
                 wait.active = true;
                 let old = register(&mut observers[idx], next);
@@ -111,6 +112,13 @@ impl<const WRITE: bool> Half<WRITE> {
             }
             let old = claim(&mut observers[idx]);
             wait.active = false;
+            if step == Step::Yield {
+                drop(ring);
+                retire_committed(old);
+                retire_committed(Some(next));
+                return crate::coop::defer(cx);
+            }
+            crate::coop::spend();
             let mut peer = None;
             let result = match step {
                 Step::Closed if WRITE => Err(io::ErrorKind::BrokenPipe.into()),
@@ -122,7 +130,7 @@ impl<const WRITE: bool> Half<WRITE> {
                     }
                     Ok(n)
                 }
-                Step::Wait => unreachable!(),
+                Step::Wait | Step::Yield => unreachable!(),
             };
             drop(ring);
             if let Some(peer) = peer {
@@ -166,5 +174,64 @@ impl Writer {
     /// Interrupted operations can write a prefix. Use Transfer to track it.
     pub async fn write_all(&mut self, src: &[u8]) -> io::Result<()> {
         Transfer::new(src).write_all(self).await
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::coop;
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Waker},
+    };
+
+    fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn deferred<F: Future>(future: Pin<&mut F>) {
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert!(poll(future).is_pending());
+        });
+    }
+
+    #[test]
+    fn cancellation_after_a_deferred_read_preserves_the_byte() {
+        let (mut reader, mut writer) = pipe(1);
+        let mut dst = [0];
+        {
+            let mut read = std::pin::pin!(reader.read(&mut dst));
+            assert!(poll(read.as_mut()).is_pending());
+            let result = poll(std::pin::pin!(writer.write(&[7])));
+            assert!(matches!(result, Poll::Ready(Ok(1))));
+            deferred(read.as_mut());
+        }
+        assert_eq!(dst, [0]);
+        let result = poll(std::pin::pin!(reader.read(&mut dst)));
+        assert!(matches!(result, Poll::Ready(Ok(1))));
+        assert_eq!(dst, [7]);
+    }
+
+    #[test]
+    fn cancellation_after_a_deferred_write_leaves_the_ring_empty() {
+        let (mut reader, mut writer) = pipe(1);
+        let result = poll(std::pin::pin!(writer.write(&[1])));
+        assert!(matches!(result, Poll::Ready(Ok(1))));
+        {
+            let mut write = std::pin::pin!(writer.write(&[2]));
+            assert!(poll(write.as_mut()).is_pending());
+            let mut dst = [0];
+            let result = poll(std::pin::pin!(reader.read(&mut dst)));
+            assert!(matches!(result, Poll::Ready(Ok(1))));
+            assert_eq!(dst, [1]);
+            deferred(write.as_mut());
+        }
+        let mut dst = [0];
+        assert!(poll(std::pin::pin!(reader.read(&mut dst))).is_pending());
     }
 }

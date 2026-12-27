@@ -991,12 +991,15 @@ unlocking and registration is exclusive on each side.
 
 The [proof](../crates/ritsu/proofs/pipe.rs) checks the executable cursor
 updates, exact capacity, closure, positive progress and circular indexing.
+With no quota, a ready operation yields without advancing either cursor.
+A blocked operation still registers its observer, avoiding a self-wake
+loop. The negative controls distinguish these two pending outcomes.
 A logical slice replacement preserves all old unread bytes and appends
 the new prefix in order. Draining preserves the unread suffix across a
 wrap. Advancing a wrapped head to one fails verification (seven items
 before mutation). Slice copying, locking and waker delivery remain trusted.
 [Loom](../crates/ritsu/loom/tests/pipe.rs) checks first registration racing
-the last endpoint drop. [Miri tests](../crates/ritsu/tests/pipe.rs)
+the last endpoint drop with and without quota. [Miri tests](../crates/ritsu/tests/pipe.rs)
 exercise cross-driver order, owned buffers, cancellation and resume.
 Scheduling liveness and performance comparisons remain open.
 

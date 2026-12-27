@@ -8,7 +8,7 @@ pipe_steps!(run);
 
 #[test]
 fn first_wait_and_last_peer_drop_have_no_missing_wakeup() {
-    for write in [false, true] {
+    for (write, exhausted) in [(false, false), (true, false), (false, true), (true, true)] {
         loom::model(move || {
             let state = Arc::new(Mutex::new((false, false)));
             let peer = state.clone();
@@ -21,7 +21,8 @@ fn first_wait_and_last_peer_drop_have_no_missing_wakeup() {
                 let mut state = state.lock().unwrap();
                 let mut head = 0;
                 let mut used = usize::from(write);
-                let step = prefix(1, &mut head, &mut used, write, state.0, 1);
+                let step = prefix(1, &mut head, &mut used, write, state.0, 1, exhausted);
+                assert_eq!((head, used), (0, usize::from(write)));
                 if step == Step::Wait {
                     state.1 = true;
                 }
@@ -31,6 +32,8 @@ fn first_wait_and_last_peer_drop_have_no_missing_wakeup() {
                 step,
                 if close.join().unwrap() {
                     Step::Wait
+                } else if exhausted {
+                    Step::Yield
                 } else {
                     Step::Closed
                 }
