@@ -106,6 +106,12 @@ implement it. Wrap other streams in `Unsplit`. Its directions share the stream, 
 blocked write can continue up to 64 ms late while reads use it too. It drops pending
 writes, which must have written nothing, as `AsyncWrite` requires.
 
+## hyper and HTTP/2
+
+`TlsStream` implements `PollRead` and `PollWrite`, so `ritsu_compat::Compat` gives it
+to hyper. HTTP/2 needs `h2` in `alpn_protocols`. See the [README of
+ritsu-compat](../ritsu-compat/README.md#https-client-with-http2).
+
 ## Known issue
 
 With debug assertions, rustls 0.23.49 panics if a read after `shutdown` receives an

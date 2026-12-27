@@ -15,6 +15,8 @@ use std::{
     task::{ready, Context, Poll},
 };
 
+mod poll;
+
 /// An established TLS connection over the byte stream `S`.
 ///
 /// # Buffering
@@ -26,6 +28,9 @@ use std::{
 /// [`flush`](Self::flush) before waiting for anything other than this stream,
 /// and [`shutdown`](Self::shutdown) before dropping it. Dropping it earlier
 /// can discard the end of an accepted write and always looks truncated.
+///
+/// [`PollRead`](ritsu::io::PollRead) and [`PollWrite`](ritsu::io::PollWrite) work
+/// alike if the inner reader has `PollRead`. `ritsu-compat` runs hyper on them.
 ///
 /// A new write waits until all earlier records are sent. This bounds output to
 /// one batch of about 64 KiB. Input is bounded by one 18 KiB buffer plus what
@@ -205,6 +210,68 @@ impl<W: AsyncWrite + 'static> Shared<W> {
     async fn flush(&self) -> io::Result<()> {
         poll_fn(|cx| self.poll_flush(cx, Side::Write)).await
     }
+
+    /// Wait for input, and send pending records meanwhile.
+    fn poll_input(
+        &self,
+        cx: &mut Context<'_>,
+        mut fill: impl FnMut(&mut Context<'_>) -> Poll<io::Result<()>>,
+    ) -> Poll<io::Result<()>> {
+        self.push(cx, Side::Read);
+        if let Poll::Ready(result) = fill(cx) {
+            return Poll::Ready(result);
+        }
+        // The read may have asked the send for an unsplit stream. Let it
+        // answer in this poll, in case the caller polls only once.
+        if self.sender.lock().unwrap().is_woken() {
+            self.push(cx, Side::Read);
+            if let Poll::Ready(result) = fill(cx) {
+                return Poll::Ready(result);
+            }
+        }
+        // The peer cannot answer what never reached it. Input that did
+        // arrive comes first, since a peer may answer and leave.
+        self.sender.lock().unwrap().check()?;
+        Poll::Pending
+    }
+
+    fn poll_parts(
+        &self,
+        cx: &mut Context<'_>,
+        parts: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let mut sender = self.sender.lock().unwrap();
+        self.session.lock().unwrap().writable()?;
+        ready!(self.poll_records(&mut sender, cx, Side::Write));
+        sender.check()?;
+        // Acceptance and completion coincide. Nothing below suspends.
+        // Exhausted TLS 1.2 keys fail this and queue close_notify.
+        let mut session = self.session.lock().unwrap();
+        let result = session.conn.writer().write_vectored(parts);
+        drop(session);
+        let _ = self.poll_records(&mut sender, cx, Side::Write);
+        sender.check()?;
+        Poll::Ready(result)
+    }
+
+    fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        {
+            let mut session = self.session.lock().unwrap();
+            if !session.closed {
+                session.closed = true;
+                session.conn.send_close_notify();
+            }
+        }
+        self.poll_flush(cx, Side::Write)
+    }
+
+    fn poll_close(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.poll_shutdown(cx))?;
+        let mut sender = self.sender.lock().unwrap();
+        // The read half may have queued something in the meantime.
+        ready!(self.poll_records(&mut sender, cx, Side::Write));
+        sender.poll_close(cx, Side::Write)
+    }
 }
 
 /// Complete the handshake of a fresh connection.
@@ -277,28 +344,20 @@ impl<S: Transport> TlsReadHalf<S> {
         let Self { receiver, shared } = self;
         {
             let mut fill = pin!(receiver.fill());
-            poll_fn(|cx| {
-                shared.push(cx, Side::Read);
-                if let Poll::Ready(result) = fill.as_mut().poll(cx) {
-                    return Poll::Ready(result);
-                }
-                // The read may have asked the send for an unsplit stream. Let
-                // it answer in this poll, in case the caller polls only once.
-                if shared.sender.lock().unwrap().is_woken() {
-                    shared.push(cx, Side::Read);
-                    if let Poll::Ready(result) = fill.as_mut().poll(cx) {
-                        return Poll::Ready(result);
-                    }
-                }
-                // The peer cannot answer what never reached it. Input that
-                // did arrive comes first, since a peer may answer and leave.
-                shared.sender.lock().unwrap().check()?;
-                Poll::Pending
-            })
-            .await?;
+            poll_fn(|cx| shared.poll_input(cx, |cx| fill.as_mut().poll(cx))).await?;
         }
+        self.feed()
+    }
+
+    /// Give the received ciphertext to rustls and return its length.
+    fn feed(&mut self) -> io::Result<usize> {
+        let Self { receiver, shared } = self;
         let count = shared.session.lock().unwrap().feed(receiver.input())?;
         receiver.consume(count);
+        if shared.session.lock().unwrap().failure.is_some() {
+            // A blocked write must fail too.
+            shared.sender.lock().unwrap().wake_all();
+        }
         Ok(count)
     }
 
@@ -331,10 +390,6 @@ impl<S: Transport> TlsReadHalf<S> {
                 return result;
             }
             self.process().await?;
-            if self.shared.session.lock().unwrap().failure.is_some() {
-                // A blocked write must fail too.
-                self.shared.sender.lock().unwrap().wake_all();
-            }
         }
     }
 
@@ -360,22 +415,7 @@ impl<S: Transport> TlsWriteHalf<S> {
             return Ok(0);
         }
         ritsu::coop::checkpoint().await;
-        let shared = &*self.shared;
-        poll_fn(|cx| {
-            let mut sender = shared.sender.lock().unwrap();
-            shared.session.lock().unwrap().writable()?;
-            ready!(shared.poll_records(&mut sender, cx, Side::Write));
-            sender.check()?;
-            // Acceptance and completion coincide. Nothing below suspends.
-            // Exhausted TLS 1.2 keys fail this and queue close_notify.
-            let mut session = shared.session.lock().unwrap();
-            let result = session.conn.writer().write_vectored(parts);
-            drop(session);
-            let _ = shared.poll_records(&mut sender, cx, Side::Write);
-            sender.check()?;
-            Poll::Ready(result)
-        })
-        .await
+        poll_fn(|cx| self.shared.poll_parts(cx, parts)).await
     }
 
     /// As [`TlsStream::write_all`].
@@ -390,26 +430,12 @@ impl<S: Transport> TlsWriteHalf<S> {
 
     /// As [`TlsStream::shutdown`].
     pub async fn shutdown(&mut self) -> io::Result<()> {
-        {
-            let mut session = self.shared.session.lock().unwrap();
-            if !session.closed {
-                session.closed = true;
-                session.conn.send_close_notify();
-            }
-        }
-        self.flush().await
+        poll_fn(|cx| self.shared.poll_shutdown(cx)).await
     }
 
     /// As [`TlsStream::close_write`].
     pub async fn close_write(&mut self) -> io::Result<()> {
-        self.shutdown().await?;
-        poll_fn(|cx| {
-            let mut sender = self.shared.sender.lock().unwrap();
-            // The read half may have queued something in the meantime.
-            ready!(self.shared.poll_records(&mut sender, cx, Side::Write));
-            sender.poll_close(cx, Side::Write)
-        })
-        .await
+        poll_fn(|cx| self.shared.poll_close(cx)).await
     }
 }
 

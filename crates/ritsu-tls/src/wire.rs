@@ -1,7 +1,7 @@
 //! Ciphertext transport. Independent of the TLS state machine.
 use ritsu::{
     coop::unconstrained,
-    io::{read_some, AsyncRead, AsyncWrite, Transfer},
+    io::{read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
 };
 use std::{
     future::Future,
@@ -52,6 +52,22 @@ impl<R: AsyncRead> Receiver<R> {
         self.end = read_some(&mut self.io, &mut self.input).await?;
         self.start = 0;
         Ok(())
+    }
+
+    /// As [`Self::fill`], with the wait in `state`.
+    pub(crate) fn poll_fill(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>>
+    where
+        R: PollRead,
+    {
+        if self.start == self.end {
+            self.end = ready!(self.io.poll_read(state, cx, &mut self.input))?;
+            self.start = 0;
+        }
+        Poll::Ready(Ok(()))
     }
 
     /// Empty after a fill means EOF.

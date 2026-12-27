@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use ritsu::{
-    io::{AsyncRead, AsyncWrite},
+    future::try_join,
+    io::{AsyncRead, AsyncWrite, Listener, PollRead, PollState, Stream},
     LocalExecutor,
 };
 use ritsu_tls::{rustls, Transport};
@@ -251,29 +252,38 @@ impl AsyncWrite for Pipe {
 
 impl AsyncRead for PipeReader {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
-        poll_fn(|cx| {
-            if self.script.hesitate {
-                self.hesitated = !self.hesitated;
-                if self.hesitated {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
+        let mut state = PollState::new();
+        poll_fn(|cx| self.poll_read(&mut state, cx, dst)).await
+    }
+}
+
+impl PollRead for PipeReader {
+    fn poll_read(
+        &mut self,
+        _: &mut PollState,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.script.hesitate {
+            self.hesitated = !self.hesitated;
+            if self.hesitated {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
             }
-            let mut incoming = self.incoming.lock().unwrap();
-            if incoming.bytes.is_empty() {
-                if incoming.closed {
-                    return Poll::Ready(Ok(0));
-                }
-                return incoming.wait(cx);
+        }
+        let mut incoming = self.incoming.lock().unwrap();
+        if incoming.bytes.is_empty() {
+            if incoming.closed {
+                return Poll::Ready(Ok(0));
             }
-            let count = dst.len().min(self.script.chunk).min(incoming.bytes.len());
-            for (slot, byte) in dst.iter_mut().zip(incoming.bytes.drain(..count)) {
-                *slot = byte;
-            }
-            incoming.wake();
-            Poll::Ready(Ok(count))
-        })
-        .await
+            return incoming.wait(cx);
+        }
+        let count = dst.len().min(self.script.chunk).min(incoming.bytes.len());
+        for (slot, byte) in dst.iter_mut().zip(incoming.bytes.drain(..count)) {
+            *slot = byte;
+        }
+        incoming.wake();
+        Poll::Ready(Ok(count))
     }
 }
 
@@ -311,6 +321,16 @@ impl AsyncWrite for PipeWriter {
         outgoing.wake();
         Ok(())
     }
+}
+
+/// Both ends of a connection over loopback.
+pub async fn sockets() -> (Stream, Stream) {
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (a, b) = try_join(Stream::connect(address), listener.accept())
+        .await
+        .unwrap();
+    (a, b.0)
 }
 
 /// Bytes that reveal loss, duplication and reordering.

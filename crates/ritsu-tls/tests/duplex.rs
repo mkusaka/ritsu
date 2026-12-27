@@ -4,7 +4,7 @@ use common::*;
 use ritsu::{
     coop::yield_now,
     future::{join, race, try_join},
-    io::{timeout, AsyncRead, AsyncWrite, Listener, Stream, Transfer},
+    io::{timeout, AsyncRead, AsyncWrite, Stream, Transfer},
     Runtime,
 };
 use ritsu_tls::{Acceptor, Connector, TlsReadHalf, TlsStream, TlsWriteHalf, Transport, Unsplit};
@@ -188,15 +188,6 @@ fn an_early_answer_is_readable_while_the_body_is_blocked() {
         let (a, b) = sockets().await;
         refuse_early(Unsplit(a), Unsplit(b)).await;
     });
-}
-
-async fn sockets() -> (Stream, Stream) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let address = listener.local_addr().unwrap();
-    let (a, b) = try_join(Stream::connect(address), listener.accept())
-        .await
-        .unwrap();
-    (a, b.0)
 }
 
 async fn send<S: Transport>(writer: &mut TlsWriteHalf<S>, data: &[u8]) -> io::Result<()> {

@@ -81,8 +81,9 @@ direct  crates/ritsu-stress/src/ledger.rs token
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-stress/src/socket.rs new
 direct  crates/ritsu-tls/src/stream.rs handshake
+direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream.rs poll_records
-direct  crates/ritsu-tls/src/stream.rs process
+direct  crates/ritsu-tls/src/stream/poll.rs poll_read
 direct  crates/ritsu-tls/src/transport.rs drop
 direct  crates/ritsu-tls/src/transport.rs drop
 direct  crates/ritsu-tls/src/transport.rs next_read
