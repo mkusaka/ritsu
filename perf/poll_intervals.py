@@ -28,11 +28,23 @@ def run(root):
         raise ValueError("review default polling interval")
     target = root / "poll-build"
     edges = sys.argv[1:] == ["edges"]
-    if sys.argv[1:] and not edges:
-        raise ValueError("expected no arguments or edges")
+    checkpoints = sys.argv[1:] == ["checkpoints"]
+    if sys.argv[1:] and not (edges or checkpoints):
+        raise ValueError("expected no arguments, edges or checkpoints")
     intervals = [50, "inline"] if edges else [50, 25, 100]
+    if checkpoints:
+        intervals = [50, "inner"]
     for micros in intervals:
-        value = 50 if micros == "inline" else micros
+        if micros == "inner":
+            # Only the benchmark's native streams have a guaranteed inner
+            # checkpoint. Generic AsyncRead/Write still need both in production.
+            transfer = root / "crates/ritsu/src/io/transfer.rs"
+            code = transfer.read_text()
+            statement = "            crate::coop::checkpoint().await;\n"
+            if code.count(statement) != 2:
+                raise ValueError("review transfer checkpoints")
+            transfer.write_text(code.replace(statement, ""))
+        value = micros if isinstance(micros, int) else 50
         worker.write_text(source.replace(original, original.replace("50", str(value))))
         build(root, target, micros == "inline")
         directory = root / str(micros)
@@ -40,7 +52,7 @@ def run(root):
         for binary in ("defaults_server", "defaults_client"):
             shutil.copy2(target / "release" / binary, directory / binary)
     variants = [*intervals, "tokio"]
-    for n in range(9 if edges else 8):
+    for n in range(9 if edges or checkpoints else 8):
         cases = [c for c in defaults.GROUPS["throughput"] if c["conns"] == 1000]
         if n % 2:
             cases.reverse()
