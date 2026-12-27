@@ -1418,10 +1418,10 @@ fn queued_reader_prefix_cannot_pass_its_writer_boundary() {
     }
 }
 
-fn with_delayed_wake<F: Future>(
+fn during_delayed_wake<F: Future>(
     waiter: F,
     select: impl FnOnce() + Send,
-    acquired: impl FnOnce(F::Output),
+    during: impl FnOnce(Pin<Box<F>>),
 ) {
     use std::{sync::mpsc, time::Duration};
 
@@ -1442,7 +1442,7 @@ fn with_delayed_wake<F: Future>(
         entered,
         resume: std::sync::Mutex::new(resume),
     }));
-    let mut waiter = std::pin::pin!(waiter);
+    let mut waiter = Box::pin(waiter);
     assert!(once(waiter.as_mut()).is_pending());
     assert!(waiter
         .as_mut()
@@ -1451,12 +1451,56 @@ fn with_delayed_wake<F: Future>(
     std::thread::scope(|scope| {
         scope.spawn(select);
         signal.recv_timeout(TIMEOUT).unwrap();
+        during(waiter);
+        release.send(()).unwrap();
+    });
+}
+
+fn with_delayed_wake<F: Future>(
+    waiter: F,
+    select: impl FnOnce() + Send,
+    acquired: impl FnOnce(F::Output),
+) {
+    during_delayed_wake(waiter, select, |mut waiter| {
         let Poll::Ready(outcome) = once(waiter.as_mut()) else {
             panic!("selected ticket was lost")
         };
         acquired(outcome);
-        release.send(()).unwrap();
     });
+}
+
+#[test]
+fn selected_mutex_drop_hands_off_while_its_own_callback_runs() {
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let lock = Mutex::new(7);
+    let initial = lock.try_lock().unwrap();
+    let count = Arc::new(Count::default());
+    let waker = Waker::from(count.clone());
+    during_delayed_wake(
+        lock.lock(),
+        move || drop(initial),
+        |selected| {
+            let mut follower = std::pin::pin!(lock.lock());
+            let mut cx = Context::from_waker(&waker);
+            assert!(follower.as_mut().poll(&mut cx).is_pending());
+            drop(selected);
+            assert_eq!(count.0.load(Ordering::Relaxed), 1);
+            assert!(lock.try_lock().is_none());
+            let Poll::Ready(mut guard) = follower.as_mut().poll(&mut cx) else {
+                panic!("reservation did not transfer");
+            };
+            *guard += 1;
+        },
+    );
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    assert_eq!(*lock.try_lock().unwrap(), 8);
 }
 
 #[test]

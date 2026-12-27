@@ -282,7 +282,7 @@ fn cancel_registered<T,W>(q:&mut Protected<T,PPtr<W>>,Tracked(r):Tracked<&mut Wa
     requires old(q).inv(),witnesses(old(q).queue@,*old(r)),
         token.id()==old(q).live@.id(),token.key()==id,
     ensures final(q).inv(),same_mutex(old(q),final(q)),witnesses(final(q).queue@,*final(r)),
-        final(q).live@@==old(q).live@@.remove(id),
+        final(q).next==old(q).next,final(q).live@@==old(q).live@@.remove(id),
         final(q).owner==old(q).owner,final(q).lease==old(q).lease,
         out.0==value_of(right_at(*old(r),id)),
         if old(r).contains_key(id) {out.1.is_none() && *final(r)==old(r).remove(id)}

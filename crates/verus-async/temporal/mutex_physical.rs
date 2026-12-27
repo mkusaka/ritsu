@@ -348,3 +348,65 @@ fn settle_frame<T,W,F,A:Fn(W)->Option<F>,B:Fn(W)->Option<F>>(
     resolve_history(Ghost(observed(s,Action::Other)),observer,unwinding,guarded,ordinary)
 }
 }
+
+verus! {
+// Withdrawal of the target ends the non-cancelling replay. It must
+// never fabricate an acquired guard. A previously detached callback
+// stays with its dispatcher while the cancelling thread can own a
+// separate callback for the next eligible waiter.
+fn withdraw_target<T,W>(q:&mut RawLock<T,W>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    id:u128,Tracked(token):Tracked<WaitToken>,Ghost(s):Ghost<Physical<T,W>>)
+    ->(out:(Option<W>,Option<W>,Ghost<Physical<T,W>>))
+    requires coherent(s),s.q==*old(q),s.r==*old(r),id==s.key,
+        token.id()==s.q.live@.id(),token.key()==id,
+    ensures coherent(out.2@),out.2@==record(s,*final(q),*final(r),Call::Cancel(id),None,out.1),
+        s.q.live@@.contains_key(id),final(q).live@@==s.q.live@@.remove(id),
+        final(q).next==s.q.next,final(q).owner==s.q.owner,final(q).lease==s.q.lease,
+        out.2@.debt==s.debt,out.2@.guard.is_none(),!final(r).contains_key(id),
+        out.0==value_of(right_at(s.r,id)),
+        if s.r.contains_key(id) {
+            out.0.is_some() && out.1.is_none() && *final(r)==s.r.remove(id) && s.debt.is_none()
+        } else {
+            &&& out.0.is_none() && first_removed(s.r,*final(r),out.1)
+            &&& out.1.is_some()==!s.r.is_empty()
+            &&& final(q).reserved==out.1.is_some()
+            &&& final(q).live@@.dom()==s.r.dom()
+        },
+{
+    proof {
+        token.agree(q.live.borrow());
+        if !r.contains_key(id) {
+            selected_owner(q.queue@,q.live@@.dom(),q.next,q.value.is_some(),q.reserved,id);
+        }
+    }
+    let (removed,wake)=cancel_registered(q,Tracked(r),id,Tracked(token));
+    let ghost t=record(s,*q,*r,Call::Cancel(id),None,wake);
+    proof {
+        assert(!q.live@@.contains_key(id));
+        assert(!q.queue@.contains_key(id));
+        assert(!r.contains_key(id));
+        if !s.r.contains_key(id) {
+            assert(q.live@@.dom() =~= s.r.dom());
+            if wake.is_some() {
+                let k=choose|k:u128| #[trigger] s.r.contains_key(k) && *r==s.r.remove(k)
+                    && wake==Some(s.r[k].value())
+                    && forall|j:u128| #[trigger] s.r.contains_key(j) ==> k<=j;
+                assert(q.live@@.contains_key(k));
+                assert(!q.queue@.contains_key(k));
+                selected_owner(q.queue@,q.live@@.dom(),q.next,q.value.is_some(),q.reserved,k);
+            } else {
+                assert(q.live@@.dom().is_empty());
+                if q.reserved {
+                    let k=choose|k:u128| #[trigger] q.live@@.dom().contains(k)
+                        && !q.queue@.contains_key(k)
+                        && q.live@@.dom()==q.queue@.dom().insert(k);
+                    assert(false);
+                }
+            }
+        }
+        assert(t.debt==s.debt);
+        assert(coherent(t));
+    }
+    (removed,wake,Ghost(t))
+}
+}

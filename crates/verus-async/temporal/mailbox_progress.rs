@@ -132,6 +132,7 @@ fn attempt_send<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
         !sealed ==> aligned(contents(b),old(slots)@),phase==WaitPhase::Check || phase is Recheck,
     ensures final(p).id()==cell.id(),out.is_ok()==ready(b,true),
         turn(view(b,true,phase,0).wait).phase==rechecked(phase,out.is_ok()),
+        (out==Ok(Ok(())))==(!sealed && len(b)<7),
         sealed ==> out==Ok(Err(value)),
         !ready(b,true) ==> out==Err(value),
         out!=Ok(Ok(())) ==> final(slots)@==old(slots)@ && final(p).value()==enc(b),
@@ -181,6 +182,10 @@ fn metered_send<T>(cell:&PAtomicU64,Tracked(p):Tracked<&mut PermissionU64>,
 {
     if left==0 {return (false,Err(value),left);}
     let answer=attempt_send(cell,Tracked(&mut *p),slots,sealed,value,Ghost(b),Ghost(phase));
+    assert((answer==Ok(Ok(())))==(!sealed && len(b)<7));
+    if let Ok(Ok(()))=answer {
+        assert(mailbox(p.value(),slots@,payloads(contents(b),old(slots)@).push(value),false));
+    }
     match answer {
         Ok(Ok(()))=>(true,Ok(Ok(())),quota::charge(left).0),
         Ok(Err(v))=>(false,Ok(Err(v)),quota::charge(left).0),

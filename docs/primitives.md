@@ -2627,8 +2627,15 @@ value. Refresh returns its exact predecessor. Unlock and selected
 cancellation consume one permission when a successor exists, return
 the corresponding observer and establish the service step for every
 waiting ticket. An ordinary withdrawal consumes only its own observer.
-The observer map and the mutex payload permission remain separate.
-The actual Waker vtable and external executor repoll remain trusted.
+The physical replay carries observer rights and the protected payload
+permission through the same operations. The `withdraw_target` cut also
+checks what happens when interest ends. Withdrawing a queued waiter
+returns its own observer. Withdrawing a selected one leaves any earlier
+detached callback outstanding. In the same step it reserves the payload
+for the oldest successor and returns that successor's callback, or clears
+the reservation when nobody remains. Neither case creates a guard or
+changes payload ownership. The non-cancelling service theorem ends at
+this boundary. The actual Waker vtable and executor repoll remain trusted.
 
 ### Grant callback ownership
 

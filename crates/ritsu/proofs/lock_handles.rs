@@ -184,6 +184,7 @@ impl<T,W> Protected<T,W> {
     fn cancel(&mut self,id:u128,Tracked(h):Tracked<WaitToken>)->(out:(Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(self).live@.id()==h.id(),id==h.key(),
         ensures final(self).inv(),same_mutex(old(self),final(self)),
+            final(self).next==old(self).next,
             final(self).live@@==old(self).live@@.remove(id),old(self).live@@.contains_key(id),
             final(self).owner@==old(self).owner@,final(self).lease@==old(self).lease@,
             if old(self).queue@.contains_key(id) {
