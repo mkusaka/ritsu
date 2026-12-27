@@ -281,3 +281,91 @@ proptest! {
         rendezvous(&steps, close);
     }
 }
+
+// Keep the complete logical log in the oracle, including evicted values.
+// Only the unread, capacity-bounded suffix may have a channel reference.
+fn broadcast(capacity: usize, steps: &[(u8, usize, usize)], close: usize) {
+    use channel::broadcast::{RecvError as Failure, TryRecvError as ReadError};
+
+    let (tx, first) = channel::broadcast::channel(capacity);
+    let mut calls = [Some(first), None, None, None];
+    let mut seen = [Some(0usize), None, None, None];
+    let mut log = Vec::new();
+    for (index, &(op, id, source)) in steps.iter().enumerate() {
+        if index == close {
+            assert!(tx.close());
+        }
+        let closed = index >= close;
+        match op {
+            0 | 1 => {
+                let count = seen.iter().flatten().count();
+                let input = Arc::new(index);
+                let sent = tx.send(input.clone());
+                if closed || count == 0 {
+                    assert!(Arc::ptr_eq(&sent.unwrap_err().0, &input));
+                } else {
+                    assert_eq!(sent.unwrap(), count);
+                    log.push(input);
+                }
+            }
+            2 => {
+                calls[id] = Some(tx.subscribe());
+                seen[id] = Some(log.len());
+            }
+            3 => {
+                calls[id] = calls[source].clone();
+                seen[id] = seen[source];
+            }
+            4 => {
+                calls[id] = None;
+                seen[id] = None;
+            }
+            _ => {
+                if let Some(position) = &mut seen[id] {
+                    let rx = calls[id].as_mut().unwrap();
+                    let result = if op == 5 {
+                        rx.try_recv()
+                    } else {
+                        match once(rx.recv()) {
+                            Poll::Pending => Err(ReadError::Empty),
+                            Poll::Ready(Ok(item)) => Ok(item),
+                            Poll::Ready(Err(Failure::Closed)) => Err(ReadError::Closed),
+                            Poll::Ready(Err(Failure::Lagged(n))) => Err(ReadError::Lagged(n)),
+                        }
+                    };
+                    let oldest = log.len().saturating_sub(capacity);
+                    if *position < oldest {
+                        let lag = (oldest - *position) as u64;
+                        assert_eq!(result.unwrap_err(), ReadError::Lagged(lag));
+                        *position = oldest;
+                    } else if *position < log.len() {
+                        assert!(Arc::ptr_eq(result.unwrap().as_ref(), &log[*position]));
+                        *position += 1;
+                    } else if closed {
+                        assert_eq!(result.unwrap_err(), ReadError::Closed);
+                    } else {
+                        assert_eq!(result.unwrap_err(), ReadError::Empty);
+                    }
+                }
+            }
+        }
+        assert_eq!(tx.receiver_count(), seen.iter().flatten().count());
+        let first = seen.iter().flatten().copied().min().unwrap_or(log.len());
+        let kept = first.max(log.len().saturating_sub(capacity));
+        for (i, item) in log.iter().enumerate() {
+            assert_eq!(Arc::strong_count(item), 1 + usize::from(i >= kept));
+        }
+    }
+    drop(calls);
+    assert!(log.iter().all(|item| Arc::strong_count(item) == 1));
+}
+
+proptest! {
+    #[test]
+    fn broadcast_exact_unread_suffix(
+        capacity in 1usize..=4, close in 0usize..180,
+        steps in prop::collection::vec((0u8..7, 0usize..4, 0usize..4), 1..160)
+    ) {
+        broadcast(capacity, &steps, close);
+    }
+}

@@ -3482,3 +3482,17 @@ means increased on both hosts. The mutex p99 increase was visible only
 on AMD. The orders ran on different machines, so order and hardware
 effects cannot be separated here. Per-operation samples stop before
 recording the sample, whereas elapsed time includes the whole loop.
+
+### Rejected out-of-line panic adapter
+
+A second [paired run](../perf/owned-cold.csv) used `21e226e0` as A.
+Candidate B `c02333f` moved isolation into a cold, non-inlined helper
+and marked the outer destructor inline. Both
+[ABBA](https://github.com/mkusaka/ritsu/actions/runs/52095952055/job/161085459387)
+and [BAAB](https://github.com/mkusaka/ritsu/actions/runs/52095952055/job/161085459708)
+used Xeon 6975P-C hosts with the same driver, compiler, affinity
+selection and pairing rules. Across 32 pairs per operation, median
+matched mean time increased 1.22% for mutex, 0.15% for read and 0.60%
+for write. Mutex p99 rose from 58 to 59 ns and write p99 from 98 to
+99 ns. Frame sizes and allocation counts did not change. Keep the
+simpler version. This run does not resolve the AMD tail measurement.
