@@ -378,3 +378,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected charging two backup ticks on the first armed scan.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.rs --cfg timeout_refund_control --verify-root --verify-function suspended_deadlines >"$tmp/deadline" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/deadline" ||
+   ! grep -Fq 'assert(charge==Some(depth))' "$tmp/deadline"; then
+    cat "$tmp/deadline" >&2
+    exit 1
+fi
+echo 'Rejected refunding live ring capacity after a caller deadline.'

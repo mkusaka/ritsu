@@ -1121,3 +1121,19 @@ polls a third waiter ahead of the second and checks both the original
 aligned address and the cleared bytes. This trace exercises reentry
 after unlock. Arbitrary intervening changes require the separate
 inventory invariant.
+
+### Caller deadlines after owner exit
+
+The mixed loss test pauses the reaper with three unresolved loans.
+Three outer deadlines expire. The five delivered buffers can return
+to the pool, but the full ring reservation remains unavailable.
+After the gate opens the original owner error reaches a fresh drain
+and all eight buffers and admission units can be reused.
+
+The suspended_deadlines client takes a stable live array by reference.
+It enrolls, refreshes and cancels one monitor ticket per elapsed wait,
+recovers its callback permission, and checks the outstanding charge
+before another scan. This covers arbitrary finite repetitions while
+the drainer is paused. It assumes elapsed timer polls, an otherwise
+empty monitor queue and the owner's published exit. It gives no
+deadline for kernel recovery or synchronous shutdown.

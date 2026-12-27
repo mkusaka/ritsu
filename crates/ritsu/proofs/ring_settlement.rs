@@ -3,6 +3,58 @@
 include!("ring_budget.rs");
 mod observed {
     include!("retirement_wait.rs");
+
+include!("../src/io/race_steps.rs");
+macro_rules! monitor_race {
+    (fn resolve<T,E>($v:ident:Option<T>,$end:ident:bool,$e:ident:E)->Option<Result<T,E>> $body:block) => {
+        verus! {
+            fn resolve<T,E>($v:Option<T>,$end:bool,$e:E)->(out:Option<Result<T,E>>)
+                ensures out==match $v {
+                    Some(value)=>Some(Ok(value)),
+                    None=>if $end {Some(Err($e))} else {None},
+                },
+            $body
+        }
+    };
+}
+race_steps!(monitor_race);
+
+verus! {
+// A suspended reaper cannot change the status between these polls.
+// Expiry disposes a callback, never the storage behind the monitor.
+pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize)->(n:usize)
+    requires exists|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some(),
+    ensures n>0,
+{
+    let pending=outstanding(slots);
+    assert(pending>0);
+    let mut head=None;
+    let mut q=BTreeMap::<u128,Option<PPtr<usize>>>::new();
+    let mut next=0u128;
+    let mut i=0usize;
+    while i<calls
+        invariant i<=calls,next==i,pending>0,btree_map_wf(&q),fifo(head,q@),
+            members(head,q@)==Map::<u128,Option<PPtr<usize>>>::empty(),
+        decreases calls-i,
+    {
+        assert(fresh(members(head,q@),next));
+        let id=enroll_monitor(&mut head,&mut q,&mut next);
+        let mut key=pending_report(pending,id).unwrap();
+        let (observer,Tracked(permit))=PPtr::new(i);
+        let prior=refresh_event(&mut head,&mut q,&mut key,Some(observer));
+        assert(prior==Ok::<Option<PPtr<usize>>,Option<PPtr<usize>>>(None));
+        let result=resolve(None::<usize>,true,i);
+        assert(result==Some(Err::<usize,usize>(i)));
+        let removed=cancel_event(&mut head,&mut q,key).unwrap().unwrap();
+        let label=removed.into_inner(Tracked(permit));
+        assert(label==i);
+        assert(members(head,q@) =~= Map::<u128,Option<PPtr<usize>>>::empty());
+        i+=1;
+    }
+    pending
+}
+}
+
     verus! {
     pub(super) open spec fn subset<T>(prev:Seq<Option<T>>,now:Seq<Option<T>>)->bool {
         prev.len()==now.len() && forall|i:int|0<=i<now.len() && (#[trigger] now[i]).is_some()
@@ -74,6 +126,27 @@ fn rescan<T>(capacity:usize,depth:usize,prev:&[Option<T>],now:&[Option<T>],
     let report=if cfg!(old_scan_control) {before} else {after};
     settle(&mut free,&mut charge,exited,report,Ghost(0));
     assert(charge.is_none()==(exited && after==0));
+    (free,charge)
+}
+}
+
+verus! {
+// The owner has already exited. Recheck the live reservation after
+// arbitrarily many caller deadlines, then accept another status.
+fn suspended_deadlines<T>(capacity:usize,depth:usize,live:&[Option<T>],
+    later:&[Option<T>],calls:usize)->(out:(usize,Option<usize>))
+    requires 0<depth<=capacity,live.len()<=depth,observed::subset(live@,later@),
+        exists|j:int|0<=j<live.len() && (#[trigger] live@[j]).is_some(),
+    ensures out.0+held(out.1)==capacity,
+        out.1.is_none() <==> forall|j:int|0<=j<later.len() ==> (#[trigger] later@[j]).is_none(),
+{
+    let mut free=capacity-depth;
+    let mut charge=Some(depth);
+    let n=observed::deadlines(live,calls);
+    let report=if cfg!(timeout_refund_control) && calls>0 {0} else {n};
+    settle(&mut free,&mut charge,true,report,Ghost(0));
+    assert(charge==Some(depth));
+    batch(&mut free,&mut charge,true,later,Ghost(0));
     (free,charge)
 }
 }
