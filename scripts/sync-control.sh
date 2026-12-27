@@ -306,6 +306,12 @@ python3 scripts/http-fields.py
 
 # HTTP controls check shared protocol functions, without client or server I/O.
 mkdir -p "$tmp/http/proofs" "$tmp/http/src/proto"
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    rustc +stable -Vv
+    lscpu | grep -E '^Model name:|^Architecture:' || true
+    rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o "$tmp/chunk-prefix"
+    "$tmp/chunk-prefix"
+fi
 cp crates/ritsu-http/proofs/framing.rs "$tmp/http/proofs/"
 http_control() {
     local name=$1 change=$2 expected=$3
