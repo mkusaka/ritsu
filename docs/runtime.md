@@ -372,7 +372,7 @@ own:
 | --- | --- |
 | Runtime::shutdown and dropping a runtime | Nothing, by design. Use shutdown_timeout or shutdown_graceful |
 | An aborted RemoteTask, TaskGroup::join_all, join_next after abort_all, WaitGroup::wait | The caller, with io::timeout. Dropping the wait or the group leaves the task behind |
-| Supervisor and supervise_abortable with ChildSpec::grace | Twice the grace period on shutdown. A group restart waits, so that runs do not overlap. Without a grace period nothing |
+| Supervisor and supervise_abortable with ChildSpec::grace | ChildSpec::grace plus cleanup on shutdown. A group restart waits, so that runs do not overlap. Without a grace period nothing |
 | ritsu_http::serve | ServeConfig::grace plus cleanup, if it is not polled on the blocked worker |
 | WebSocket close | Config::close_timeout |
 | blocking::Pool::shutdown and drain | The caller for drain. Shutdown joins threads without limit |

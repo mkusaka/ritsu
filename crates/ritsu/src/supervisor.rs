@@ -9,8 +9,8 @@
 //! Shutdown is cooperative. Children receive a [CancellationToken] and must
 //! return after it is cancelled. By default a supervisor waits for them
 //! without a limit. Set [ChildSpec::grace] to abort children that take longer.
-//! A shutdown then takes at most twice the longest grace period, unless a child
-//! blocks the thread of the supervisor itself.
+//! A shutdown then takes at most that time and [ChildSpec::cleanup], unless a
+//! child blocks the thread of the supervisor itself.
 use crate::{
     blocking::caught,
     channel::mpsc,
@@ -67,15 +67,20 @@ pub struct ChildSpec {
     pub healthy_after: Duration,
     /// How long a run may continue after its token was cancelled. Then it is
     /// aborted with its hook, or dropped if it has none. None waits forever.
-    ///
-    /// An aborted run gets the same time once more to end. After that a
-    /// shutdown leaves it behind and reports [Failure::Aborted]. A group
-    /// restart keeps waiting instead, so that no two runs overlap.
     pub grace: Option<Duration>,
+    /// How long a shutdown waits for an aborted run to end. Then it leaves the
+    /// run behind and reports [Failure::Aborted]. None waits forever.
+    ///
+    /// An abort normally takes effect at the next await of the child. Only one
+    /// that blocks its thread, in a poll or a destructor, should reach this
+    /// limit, so leave room for a busy machine. A group restart has no such
+    /// limit, so that no two runs overlap.
+    pub cleanup: Option<Duration>,
 }
 impl ChildSpec {
     /// Restart without a limit, with delays from 100 ms up to 10 s and a reset
-    /// after a run of one minute. There is no limit on shutdown.
+    /// after a run of one minute. There is no grace period, so no limit on
+    /// shutdown. With one, aborted runs have 5 seconds to end.
     ///
     /// A child that always fails is thus tried about every 10 seconds, and
     /// its siblings do not notice. Watch it with [Supervisor::on_restart], or
@@ -88,6 +93,7 @@ impl ChildSpec {
             backoff: Backoff::exponential(Duration::from_millis(100), Duration::from_secs(10)),
             healthy_after: Duration::from_secs(60),
             grace: None,
+            cleanup: Some(Duration::from_secs(5)),
         }
     }
 
@@ -123,7 +129,7 @@ pub enum Failure<E> {
     /// panicked.
     Panic(Box<dyn Any + Send>),
     /// The run exceeded its grace period and was dropped. A task that blocks
-    /// its worker can still be running, see [ChildSpec::grace].
+    /// its worker can still be running, see [ChildSpec::cleanup].
     Aborted,
 }
 
@@ -227,7 +233,7 @@ async fn run_once<C, E, F, A>(
     clock: &C,
     stop: &CancellationToken,
     closing: &CancellationToken,
-    grace: Option<Duration>,
+    spec: ChildSpec,
     started: Result<(Pin<Box<F>>, Option<A>), Payload>,
 ) -> RunEnd<E>
 where
@@ -245,27 +251,35 @@ where
     };
     let mut abort = Member(abort);
     let mut run = Box::pin(contained(child));
-    let Some(grace) = grace else {
+    let Some(grace) = spec.grace else {
         return finished(run.await);
     };
-    let expired = |token: CancellationToken| async move {
+    let expired = |token: CancellationToken, limit: Duration| async move {
         token.cancelled().await;
-        let deadline = clock.now().saturating_add(grace);
+        let deadline = clock.now().saturating_add(limit);
         clock.sleep_until(deadline).await;
     };
-    if let Either::Left(result) = either(run.as_mut(), expired(stop.clone())).await {
+    if let Either::Left(result) = either(run.as_mut(), expired(stop.clone(), grace)).await {
         return finished(result);
     }
     let hook = abort.0.take();
     let hook = hook.map(caught);
     let result = match hook {
-        Some(Ok(())) => match either(run.as_mut(), expired(closing.clone())).await {
-            Either::Left(result) => result,
-            Either::Right(()) => {
-                drop(run);
-                Err(Failure::Aborted)
+        Some(Ok(())) => {
+            let Some(cleanup) = spec.cleanup else {
+                return RunEnd {
+                    result: run.await,
+                    aborted: true,
+                };
+            };
+            match either(run.as_mut(), expired(closing.clone(), cleanup)).await {
+                Either::Left(result) => result,
+                Either::Right(()) => {
+                    drop(run);
+                    Err(Failure::Aborted)
+                }
             }
-        },
+        }
         // Without a working hook, dropping the run is all that is left.
         failed => {
             // The run contains panics of the child it drops.
@@ -355,9 +369,9 @@ where
 ///
 /// `start` returns the child and an abort hook for that run. The hook is
 /// called once if the run exceeds [ChildSpec::grace], for example to abort a
-/// spawned task. Afterwards this waits for the run for another grace period, so
-/// the hook must make the future complete. Then the run is dropped, which also
-/// happens at once if the hook panics.
+/// spawned task. Afterwards this waits for the run for at most
+/// [ChildSpec::cleanup], so the hook must make the future complete. Then the run
+/// is dropped, which also happens at once if the hook panics.
 pub async fn supervise_abortable<C, S, F, A, E>(
     spec: ChildSpec,
     clock: C,
@@ -399,7 +413,7 @@ where
             let (child, abort) = start(shutdown.clone());
             (Box::pin(child), abort)
         });
-        let end = run_once(&clock, &shutdown, &shutdown, spec.grace, started).await;
+        let end = run_once(&clock, &shutdown, &shutdown, spec, started).await;
         let failed = end.result.is_err();
         progress.record(end);
         if shutdown.is_cancelled() {
@@ -534,7 +548,7 @@ impl<E: Send + 'static> SupervisorHandle<E> {
     /// [ChildSpec::grace] is aborted, and the supervisor waits until its task
     /// was destroyed, so a new run never overlaps with an old one. A task that
     /// blocks its worker therefore also blocks a group restart. A shutdown
-    /// leaves it behind after another grace period, and
+    /// leaves it behind after [ChildSpec::cleanup], and
     /// [Runtime::shutdown_timeout](crate::Runtime::shutdown_timeout) then names
     /// the worker.
     ///
@@ -889,10 +903,10 @@ where
             };
             let start = child.start.0.as_mut().unwrap();
             let started = caught(|| start(stop.clone()));
-            let (id, clock, grace) = (*id, self.clock.clone(), child.spec.grace);
+            let (id, clock, spec) = (*id, self.clock.clone(), child.spec);
             let ending = self.ending.clone();
             self.runs.push(Box::pin(async move {
-                (id, run_once(&clock, &stop, &ending, grace, started).await)
+                (id, run_once(&clock, &stop, &ending, spec, started).await)
             }));
         }
     }

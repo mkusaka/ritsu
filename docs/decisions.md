@@ -97,6 +97,8 @@ row itself only when new evidence confirms or refines it.
 | 0066 | 2026-12-27 | One driver queue for the runtime instead of one for each worker | open | Tasks that move remove the main reason for separate queues, so both are prototyped. | [candidates](task-core.md#driver-two-candidates), [details](decisions/0010-io-queue-per-worker.md) |
 | 0067 | 2026-12-27 | Time limits and unmetered futures are structs that store the operation once, and timeout_at accepts no deadline | adopted | A timeout of a 1 KiB future takes 1.1 in place of 2.1 KiB, so ritsu-ws no longer needs copies of both, while its own futures grow by at most 32 bytes. | [limits](../crates/ritsu/tests/limits.rs) |
 | 0068 | 2026-12-27 | One checked read, io::read_some, for the protocol crates | adopted | Three crates repeated interrupted reads and refused impossible counts in their own loops. | [tests](../crates/ritsu/tests/transfer.rs) |
+| 0069 | 2026-12-27 | On shutdown an aborted child gets its grace period once more, then it is left behind | replaced by 0070 | A child that blocks its worker made the shutdown endless, but with a grace period of 1 ms the same limit also left children behind that end properly on a slow machine. | [commit](https://github.com/mkusaka/ritsu/commit/cf81165c) |
+| 0070 | 2026-12-27 | An aborted child has a limit of its own to end, 5 seconds by default | adopted | The grace period says how long a child may ignore a request, while this limit is only for one that blocks its thread, and Miri with a grace of 1 ms showed that they must differ. | [waits](runtime.md#waits-that-a-blocked-task-makes-endless), [supervision](futures.md#supervision) |
 
 ## Sources that disagree
 

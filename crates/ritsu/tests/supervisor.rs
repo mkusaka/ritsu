@@ -47,6 +47,7 @@ fn spec(restart: Restart, limit: Option<(u32, u64)>, backoff: Backoff) -> ChildS
         backoff,
         healthy_after: ns(1000),
         grace: None,
+        cleanup: None,
     }
 }
 const NO_DELAY: Backoff = Backoff::constant(Duration::ZERO);
@@ -520,10 +521,48 @@ fn stubborn(_: CancellationToken) -> (Pending<Result<(), &'static str>>, fn()) {
 }
 
 #[test]
-fn a_shutdown_leaves_an_aborted_child_behind_after_another_grace_period() {
+fn a_slow_child_is_awaited_after_its_abort_however_short_the_grace_period() {
+    for cleanup in [Some(ns(1000)), None] {
+        let (clock, stop) = (Clock::default(), CancellationToken::new());
+        let policy = ChildSpec {
+            grace: Some(ns(1)),
+            cleanup,
+            ..spec(Restart::Always, None, NO_DELAY)
+        };
+        let group = Supervisor::with_clock(stop.clone(), clock.clone());
+        // Notices its abort, then a busy machine delays the end.
+        let end = CancellationToken::new();
+        let ended = end.clone();
+        group.add_abortable(policy, move |_| {
+            let ended = ended.clone();
+            let child = async move {
+                ended.cancelled().await;
+                Err("aborted")
+            };
+            (child, || ())
+        });
+        let mut group = Box::pin(group.run());
+        assert!(settle(&mut group).is_none());
+        stop.cancel();
+        for passed in [1, 999] {
+            assert!(settle(&mut group).is_none());
+            clock.advance(passed);
+        }
+        assert!(settle(&mut group).is_none(), "left behind");
+        end.cancel();
+        let reports = settle(&mut group).unwrap();
+        assert!(reports[0].1.aborted);
+        let last = &reports[0].1.last;
+        assert!(matches!(last, Some(Err(Failure::Error("aborted")))));
+    }
+}
+
+#[test]
+fn a_shutdown_leaves_an_aborted_child_behind_after_the_cleanup() {
     let (clock, stop) = (Clock::default(), CancellationToken::new());
     let policy = ChildSpec {
         grace: Some(ns(10)),
+        cleanup: Some(ns(20)),
         ..spec(Restart::Always, None, NO_DELAY)
     };
     let group = Supervisor::with_clock(stop.clone(), clock.clone());
@@ -533,7 +572,7 @@ fn a_shutdown_leaves_an_aborted_child_behind_after_another_grace_period() {
     let mut one = Box::pin(one);
     assert!(settle(&mut group).is_none() && poll(&mut one).is_pending());
     stop.cancel();
-    for passed in [10, 9] {
+    for passed in [10, 19] {
         assert!(settle(&mut group).is_none() && poll(&mut one).is_pending());
         clock.advance(passed);
     }
@@ -551,6 +590,7 @@ fn a_group_restart_waits_for_an_aborted_child_until_the_shutdown() {
     let (clock, stop) = (Clock::default(), CancellationToken::new());
     let policy = ChildSpec {
         grace: Some(ns(10)),
+        cleanup: Some(ns(10)),
         ..spec(Restart::Always, None, NO_DELAY)
     };
     let group = Supervisor::with_clock(stop.clone(), clock.clone()).strategy(Strategy::OneForAll);

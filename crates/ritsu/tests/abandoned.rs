@@ -125,6 +125,7 @@ fn policy() -> ChildSpec {
         backoff: Backoff::constant(Duration::ZERO),
         healthy_after: Duration::ZERO,
         grace: None,
+        cleanup: None,
     }
 }
 
