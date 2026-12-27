@@ -284,12 +284,17 @@ fn public_commits(cell:&super::PAtomicU64,Tracked(p):Tracked<&mut super::Permiss
 }
 
 proof fn same_public_ids(a:[u8;8],b:[u8;8])
-    requires super::valid(a),super::valid(b),super::contents(a)==super::contents(b),
+    requires super::valid(a),super::valid(b),super::len(a)==super::len(b),
+        super::contents(a)==super::contents(b),
     ensures super::ids(a)==super::ids(b),
 {
     super::projection(a);
     super::projection(b);
+    assert(super::ids(a).len()==super::ids(b).len());
     assert forall|i:int| 0<=i<super::len(a) implies #[trigger] super::ids(a)[i]==super::ids(b)[i] by {
+        assert(i<super::len(b));
+        assert(super::ids(a)[i]==super::raw_id(super::contents(a)[i]));
+        assert(super::ids(b)[i]==super::raw_id(super::contents(b)[i]));
         assert(super::contents(a)[i]==super::contents(b)[i]);
     }
     assert(super::ids(a) =~= super::ids(b));
