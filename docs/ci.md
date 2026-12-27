@@ -9,6 +9,27 @@ service and weak memory. `ci.yml` calls them. A matrix leg that passed is not
 repeated because another leg failed. The workflows with their own path filter,
 such as fuzzing and Autobahn, start on their own.
 
+## Cost of a push
+
+Runner minutes on 2026-12-27, from the median of each job. Before is the
+selection by path filters alone, after is this page.
+
+| Change | Before | After | Longest job after |
+| --- | ---: | ---: | ---: |
+| One page in docs | 51.5 | 0.8 | 0.4 |
+| crates/ritsu-http/src/serve.rs | 73.0 | 35.7 | 7.1 |
+| crates/ritsu/src/runtime/vacancy.rs | 98.5 | 60.5 | 7.1 |
+
+- The second and third row include the job for allocation counts, 4 minutes.
+  It was added that day and is not in the numbers before. The HTTP row also
+  gained the stress suites, about 9 minutes. They use the crate, but the old
+  filter did not start them.
+- The third row assumes that most answers of the verifier are reused. If a
+  change reaches every proof, the proof suites need about 42 minutes instead
+  of 7.
+- What remains is mostly time that a test chooses to run. The two demo jobs
+  hold their load for 5 minutes each, and the io_uring soak takes 3 minutes.
+
 ## The rule
 
 Each suite has a key, a hash of its input files, the released compilers and the
