@@ -10,14 +10,16 @@ HERE = Path(__file__).resolve().parent
 
 
 def check(compact, exact, ordered):
-    files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs", "proofs/index_history.rs")
+    files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
+             "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
+             "irc11/transport.rs")
     sources = [(HERE / path).read_text() for path in files]
 
     def require(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review BoxQueue projection: {fragment}")
 
-    def project(native, swaps, orders, root):
+    def project(native, swaps, orders, root, weak, retry, parameters):
         cell = native.split("impl<T> Cell<T>", 1)[1].split("pub struct IndexQueue", 1)[0]
         adapter = native.split("impl<T> Transfer for Cell<T>", 1)[1]
         transport = native.split("impl<C: Transfer> Transport<C>", 1)[1]
@@ -25,16 +27,79 @@ def check(compact, exact, ordered):
             raise ValueError("review BoxQueue auto traits")
         require(native, "value:AtomicPtr<T>,")
         require(native, "owner: PhantomData<std::sync::Mutex<T>>,")
-        require(native, "const EXCHANGE:Ordering=Ordering::$swap;")
+        # Compare by argument position, including the final mask parameter
+        # which has a different local identifier in each macro.
+        for table, emitter, constants, names, formals, weak_names in (
+            ("ticket", "ticket_spec", orders, ("SNAPSHOT", "COMMIT", "REFRESH"),
+             ("load", "win", "loss"), ("snapshot", "commit", "refresh_order")),
+            ("box", "box_spec", native, ("EXCHANGE", "MASK_READ", "RESERVE", "RECLAIM"),
+             ("swap", "load", "claim", "return_id"), ("exchange", "inspect", "reserve_order", "recycle_order")),
+        ):
+            require(native, f"{table}_orderings!(rust_{table}_orderings);")
+            require(parameters, f"{table}_orderings!({emitter});")
+            args = ",".join(f"${arg}:ident" for arg in formals)
+            require(constants, f"macro_rules! rust_{table}_orderings {{ ({args})=>")
+            require(parameters, f"macro_rules! {emitter} {{ ({args.replace('return_id', 'retire')})=>")
+            for name, arg, spec in zip(names, formals, weak_names):
+                require(constants, f"const {name}:Ordering=Ordering::${arg};")
+                arg = arg.replace("return_id", "retire")
+                require(parameters, f"spec fn {spec}()->Ordering {{Ordering::${arg}}}")
+        require(orders, "$emit!(Acquire,AcqRel,Acquire);")
         require(orders, "$emit!(AcqRel,Relaxed,Acquire,Release);")
+        require(orders, "$word.load(SNAPSHOT $(,$arg)*)")
+        require(orders, "$mask.load(MASK_READ $(,$arg)*)")
+        require(orders, "$word.compare_exchange($old,$new,COMMIT,REFRESH $(,$arg)*)")
+        require(orders, "$mask.compare_exchange($old,$new,RESERVE,MASK_READ $(,$arg)*)")
+        require(orders, "$mask.fetch_or($bits,RECLAIM $(,$arg)*)")
         require(swaps, "box_swap!(@exchange $slot,$ptr $(,$backend $grant)?)")
         require(swaps, "box_swap!(@exchange $slot,core::ptr::null_mut::<$t>() $(,$backend $grant)?)")
         require(swaps, "(@exchange $slot:expr,$ptr:expr)=>{$slot.swap($ptr,EXCHANGE)};")
         require(swaps, "(@exchange $slot:expr,$ptr:expr,sc $grant:expr)=>{$slot.swap($grant,$ptr)};")
+        require(swaps, "(@exchange $slot:expr,$ptr:expr,weak $grant:expr)=>{$slot.replace($grant,$ptr)};")
         exact(cell, "new", "Self {value:AtomicPtr::new(ptr::null_mut()),owner:PhantomData,}")
         exact(cell, "drop", "drop(self.take());")
         exact(adapter, "place", "self.store(value);")
         exact(adapter, "remove", "self.take()")
+        # The SC retry proof supplies a finite interference prefix and
+        # returns its length alongside the same answer. Check that both
+        # production loops still refresh the word before trying again.
+        index = native.split("impl IndexQueue {", 1)[1].split("pub(super) trait Transfer", 1)[0]
+        apply = exact(index, "apply_word<R>", """
+            let mut current = queue_atomic!(observe self.0);
+            loop {
+                let (next,result) = step(current);
+                let attempt = index_attempt!(current,next,result,queue_atomic!(commit self.0,current,next));
+                if let Some(answer) = refresh_word!(current,attempt) { return answer; }
+            }
+        """)
+        reserve = exact(transport, "reserve", """
+            let mut bits = queue_atomic!(available self.free);
+            loop {
+                let attempt = index_attempt!(reserve IndexQueue::reserve_mask(bits),index,remaining,
+                    queue_atomic!(reserve self.free,bits,remaining),);
+                if let Some(index) = refresh_word!(bits,attempt) { return index.map(usize::from); }
+            }
+        """)
+        branch = compact(apply).split("iflet", 1)[1].removesuffix("}")
+        mask = compact(reserve).split("iflet", 1)[1].removesuffix("}")
+        mask = mask.replace("index.map(usize::from)", "answer").replace("index", "answer").replace("bits", "current")
+        if branch != mask:
+            raise ValueError("review mask and index retry exits")
+        refresh = "iflet" + branch.replace("returnanswer;", "return(i,answer);")
+        for function in ("claim_until_quiet", "publish_or_close_until_quiet", "reserve_until_quiet"):
+            scope = retry.split(f"fn {function}(", 1)[1].split("fn ", 1)[0]
+            require(scope, refresh)
+        exact(index, "apply<R>", """
+            self.apply_word(|word| {
+                let (after,result)=step(word.to_le_bytes());
+                (u64::from_le_bytes(after),result)
+            })
+        """)
+        exact(index, "push", "if self.apply_word(|word|push_word(word,id,local)){Ok(())}else{Err(id)}")
+        exact(index, "try_pop", "self.apply_word(pop_word)")
+        exact(index, "try_steal", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),false))")
+        exact(index, "try_steal_oldest", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),true))")
+        exact(index, "close", "self.apply(|b|(seal(b),b[7]<8))")
         exact(transport, "push", """
             push_transport!(value,self.reserve(),index,self.cells[index].place(value),
                             self.fifo.push(index as u8,local).is_ok(),(),self.release(index),)
@@ -54,21 +119,26 @@ def check(compact, exact, ordered):
 
         # The slot is selected only after the grant. SC exchanges receive
         # an extra exclusive pointer permission for the selected cell.
-        def sc(expr, permit):
+        def project_take(expr, permit, backend):
             return expr.replace("self.value", "q.cells[id as usize]").replace(
-                ");", f",sc verus_exec_expr!(Tracked(&mut {permit})));", 1)
+                ");", f",{backend} verus_exec_expr!(Tracked(&mut {permit})));", 1)
 
         require(root, "PAtomicPtr::new(core::ptr::null_mut::<T>())")
         insert = root.split("fn insert<T>", 1)[1].split("fn extract<T>", 1)[0]
         extract = root.split("fn extract<T>", 1)[1].split("fn shutdown<T>", 1)[0]
         dispose = root.split("fn dispose_pool<T>", 1)[1].split("fn thief_reclaim<T>", 1)[0]
         installed = store.split(";", 1)[0].replace("(_,vacant)", "(previous,vacant)")
-        installed = installed.replace("Box::into_raw(value)", "p,sc verus_exec_expr!(Tracked(&mut cell))")
-        require(insert, installed.replace("self.value", "q.cells[id as usize]") + ";assert(vacant);")
+        installed = installed.replace("self.value", "q.cells[id as usize]") + ";assert(vacant);"
+        require(insert, installed.replace("Box::into_raw(value)", "p,sc verus_exec_expr!(Tracked(&mut cell))"))
+        require(weak, installed.replace("Box::into_raw(value)", "ptr,weak grant"))
         swap, recover = take.split(";", 1)
+        weak_take = project_take(swap.replace("letvalue=", "letprevious=") + ";", "perm", "weak")
+        require(weak, weak_take + "let tracked d=detach_slot(s,id,token,take);")
+        require(weak, "put.order==exchange()")
+        require(weak, "take.order==exchange()")
         for scope, name, grant in ((insert, "reclaimed", "cell"), (extract, "p", "cell"),
                                    (dispose, "claimed", "perm")):
-            actual = sc(swap.replace("letvalue=", f"let{name}=") + ";", grant)
+            actual = project_take(swap.replace("letvalue=", f"let{name}=") + ";", grant, "sc")
             require(scope, actual)
             if name == "claimed":
                 receipt = "verus_exec_expr!({let tracked raw=pending.tracked_remove(id);consume(claimed,Tracked(raw))})"
@@ -90,6 +160,14 @@ def check(compact, exact, ordered):
         (1, "$slot.swap($ptr, EXCHANGE)", "$slot.load(EXCHANGE)"),
         (2, "AcqRel, Relaxed", "Relaxed, Relaxed"),
         (3, "take q.cells[id as usize]", "take q.cells[0]"),
+        (4, "take.order==exchange()", "true"),
+        (4, "weak grant", "weak stale"),
+        (0, "refresh_word!(bits, attempt)", "refresh_word!(other, attempt)"),
+        (0, "commit self.0, current, next", "commit self.0, next, current"),
+        (5, "return (i,answer);", "return (i,None);"),
+        (0, "Ordering::$claim", "Ordering::$load"),
+        (2, "COMMIT, REFRESH", "COMMIT, SNAPSHOT"),
+        (6, "Ordering::$retire", "Ordering::$claim"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -98,4 +176,4 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    print("BoxQueue source sites matched. Seven mutations rejected.")
+    print("BoxQueue source sites matched. Fifteen mutations rejected.")

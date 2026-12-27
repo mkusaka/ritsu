@@ -41,6 +41,57 @@ def exact(text, name, wanted):
     return actual
 
 
+def check_orders(native):
+    """Match native emitter slots to the three weak executable clients."""
+    files = ("src/strong_orders.rs", "src/strong_layout.rs", "irc11/strong_create.rs",
+             "irc11/strong_drop.rs", "irc11/strong_detach.rs")
+    sources = [native] + [(HERE / path).read_text() for path in files]
+
+    def unique(text, fragment):
+        if compact(text).count(compact(fragment)) != 1:
+            raise ValueError(f"review Strong ordering: {fragment}")
+
+    def validate(rust, table, layout, create, release, detach):
+        unique(table, "$emit!(Relaxed,AcqRel,Relaxed,Acquire);")
+        signature = "($retain:ident,$release:ident,$observe:ident,$read:ident)"
+        for client, emitter in ((rust, "rust_orders"), (create, "clone_orders"),
+                                (release, "production"), (detach, "count_order")):
+            unique(client, f"macro_rules! {emitter} {{ {signature}=>")
+            unique(client, f"strong_orders!({emitter});")
+        for name, parameter, client in (("RETAIN", "retain", create), ("OBSERVE", "observe", create),
+                                        ("RELEASE", "release", release), ("COUNT_READ", "read", detach)):
+            binding = f"const {name}:Ordering=Ordering::${parameter};"
+            unique(rust, binding)
+            unique(client, binding)
+        for operation in (
+            "release_owner!(@debit owner.allocation($($loan),*).owners,1,RELEASE,[$($permission),*])",
+            "$counter.fetch_sub($n,$order)",
+            "$counter.fetch_sub_wrapping($n,$order,$view,$rel,$count)",
+            "owner_cas!(@apply $owners,$previous,next,RETAIN,$permissions)",
+            "owner_cas!(@apply $owners,$previous,$next,RELEASE,$permissions)",
+            "$owners.compare_exchange($previous,$next,$order,OBSERVE $(,$arg)*)",
+            "$counter.load(COUNT_READ $(,$arg)*)",
+        ):
+            unique(layout, operation)
+
+    validate(*sources)
+    for index, old, new in (
+        (0, "Ordering::$read", "Ordering::$observe"),
+        (1, "AcqRel", "Release"),
+        (2, "$order, OBSERVE", "$order, RETAIN"),
+        (3, "Ordering::$retain", "Ordering::$read"),
+        (4, "Ordering::$release", "Ordering::$retain"),
+        (5, "Ordering::$read", "Ordering::$observe"),
+    ):
+        changed = sources.copy()
+        changed[index] = changed[index].replace(old, new, 1)
+        try:
+            validate(*changed)
+        except ValueError:
+            continue
+        raise ValueError(f"Strong order mutation survived: {old}")
+
+
 def project(text):
     source = compact(text)
     for bound in ("Send", "Sync"):
@@ -493,6 +544,7 @@ fn checked_cycle<T>(value:T)->(out:T)
 
 def checked_source():
     text = (HERE / "src/strong.rs").read_text()
+    check_orders(text)
     projection = project(text)
     for original, mutation in [
         ("Send + Sync", "Send"),
@@ -554,4 +606,4 @@ if __name__ == "__main__":
             if (not run.returncode or "postcondition not satisfied" not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, nine source and five verifier mutations rejected.")
+    print("Strong projection matched, fifteen source and five verifier mutations rejected.")

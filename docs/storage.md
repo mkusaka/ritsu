@@ -4134,3 +4134,35 @@ provenance through the wrapper, borrow and deallocation. The weak
 control substitutes null in this accessor. The SC control still
 mutates the production NonNull conversion. No specification was
 added to the pinned verifier.
+
+### B344. Check both weak cell replacement sites
+
+The same source projection checks placement and removal in
+`irc11/box_physical.rs`. The exchange order must constrain both
+supplied events, and replacement must use the selected cell and its
+permission. Two additional mutations bypass the take ordering and
+substitute a different placement permission. The substitutions are
+checked textually. The relationship between PCell replacement and
+the actual weak AtomicPtr event remains a premise.
+
+### B345. Link both native retry exits and ordering tables
+
+The source check now maps `apply_word` and `reserve` to the same
+refresh and return branch in all three `index_retry` loops. It checks
+the public claim policies and publication path, then compares each
+ordering emitter's positional arguments with the weak transport
+specification. This covers both failed CAS orders, the mask OR and
+the two initial loads. Six new mutations change the winner, exchange
+arguments, emitted orders or return. The loop proof still assumes
+a finite interference prefix. The source guard does not prove
+eventual CAS success under unbounded contention.
+
+### B346. Match Strong orders across all three weak clients
+
+The checking script compares the ordered macro parameters, native
+constants and use sites for retain, observation, release and count
+read with the bindings in `strong_create`, `strong_drop` and
+`strong_detach`. Six mutations target the native emitter, shared
+table, CAS failure operand and each weak client. These checks address
+source drift. They cannot establish the correctness of the compiler's
+lowering or repair the failed-CAS specification.
