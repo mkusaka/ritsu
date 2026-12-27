@@ -123,6 +123,14 @@ assert_eq!(sum, 28);
 - A task occupies its own slot while it waits. If every running task waits
   for capacity, nothing can release any. For the forms bound to one worker
   this takes only the tasks on that worker.
+- Dropping a RemoteTask cancels its task, so spawning and awaiting does not
+  protect a critical section as it does in Tokio. Spawner::shield runs a
+  section that continues if its caller is dropped. It costs a task and waits
+  for capacity under the same rule. RemoteTask::detach_on_drop is the same for
+  a task that was already admitted.
+- outstanding_tasks on Runtime and Spawner counts the tasks that hold a slot,
+  and outstanding_on those of one worker. The counts reuse the admission state,
+  so they cost nothing until called. They are estimates while tasks move.
 
 A release publishes its slot, fences and checks for waiters. A waiter
 registers, fences and scans. The [Loom model](../crates/ritsu/loom/tests/vacancy.rs)

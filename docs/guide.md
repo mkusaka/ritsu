@@ -54,7 +54,8 @@ fn main() -> std::io::Result<()> {
   wait for room. The error returns your future. `spawn_wait` waits instead,
   and `spawn_on_wait` waits for one worker.
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
-  panic from cancellation.
+  panic from cancellation. Unlike in Tokio, dropping the handle cancels the task.
+  Use `Spawner::shield` for a step that must finish even if its caller is gone.
 - `Runtime::new` keeps a task on the worker it was assigned to.
   `Runtime::builder` offers work stealing and other
   [options](runtime.md#configuration).

@@ -28,7 +28,7 @@ in workspace builds.
 | Network | Loopback by default. Another address needs `--allow-host`. There is no authentication |
 | Chat | Numbered lines from a broadcast channel with 256 messages of history. A gap is announced. The fourth gap, or 10 s without taking a byte, ends the connection |
 | Limits | One token bucket per address for requests and another for chat messages. IPv6 clients share one per /64 |
-| Command | `--hook` runs once per stored paste, without a shell, with an empty environment except PATH, PASTE_NAME and PASTE_SIZE. SIGKILL after the timeout. A full queue delays uploads |
+| Command | `--hook` runs once per stored paste, without a shell, with an empty environment except PATH, PASTE_NAME and PASTE_SIZE. After the timeout, SIGKILL for the command and all descendants in its process group. A background process that keeps stderr open counts as running. The first 512 bytes of stderr are logged. A full queue delays uploads |
 | Cleanup | A supervised task deletes files of abandoned uploads and expired pastes |
 | Log | JSON lines on stderr. A task local adds the request id, also to the command it caused. A full queue drops lines and counts them |
 
@@ -59,7 +59,7 @@ driver.
 3. Others read slowly, stop reading, or leave in the middle of a request.
 4. The cleanup task panics in every fifth run, and some commands hang.
 5. After a warm-up, and again after the load, the test waits until no connection,
-   request, chat member, command or temporary file is left. The descriptor count
+   request, chat member, command, task or temporary file is left. The descriptor count
    must not be higher and memory may differ by at most 48 MiB.
 6. The number of commands must equal the number of acknowledged uploads.
 7. SIGTERM arrives under load. The server must exit with 0 before the deadline.
@@ -98,24 +98,31 @@ likely, medium means a workaround was needed, low means an annoyance.
 
 | Impact | What | Workaround here | Suggestion |
 | --- | --- | --- | --- |
-| High | No way to run a section to its end if the caller is dropped. A cancelled rename still happens later, so the lock around it must outlive the request | `uninterrupted` in [store.rs](../crates/ritsu-demo/src/store.rs): `Spawner::current`, `spawn_wait`, `detach` and a oneshot | Such a function on `Spawner`. Owned guards for `RwLock` and `Mutex` would help as well |
-| High | `Command::output` collects without a limit, so a child can exhaust memory | Discard the output | A limit, as `read_to_end` of ritsu-http has |
-| Medium | A timeout kills the child but not its descendants. `process_group` is reachable through `as_std_mut`, but no method signals the group | None. Documented | `kill_group_on_drop`, `signal_group` |
-| Medium | No count of live tasks per runtime or worker. `diagnostics::snapshot` has process totals of polls, but not tasks | Counters in the program. The test cannot see a leaked task that owns no connection | `Runtime::outstanding` |
 | Medium | A broadcast receiver learns of its lag only from its next receive. While its task waits for a slow socket, nobody notices, and the sender cannot tell either | `send_timeout` of the WebSocket | `Receiver::len`, or the largest lag on the sender |
 | Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | `ServeConfig::abort` now ends the grace period at any time. The runtime still takes durations |
-| Medium | A supervisor reports only the last failure of a child, after it ended | Log inside the child, count in the start function | An `on_restart` callback |
 | Low | `RateLimiter` cannot say whether it is full, which decides if an idle client can be forgotten. `Limited::Queued` has no delay | A timestamp for each client | `available` |
 | Low | `FileSystem` has no file locks and does not say that a directory can be opened and synced, which an atomic replace needs | `std::fs::File::try_lock`, and `open(dir).sync_all()` | Document it, or add `replace` |
 | Low | `IoDriver` and `ExperimentalBackend` cannot be parsed from text, and `RuntimeBuilder` does not reveal its default number of workers | Two matches and `available_parallelism` | `FromStr` |
+
+### Resolved
+
+| Finding | Now | Used in |
+| --- | --- | --- |
+| Unlimited `Command::output` | `output_limited(limit, Overflow)` | [hook.rs](../crates/ritsu-demo/src/hook.rs) |
+| Descendants survive a timeout, and `process_group(0)` was undocumented | `new_process_group` with `kill_on_drop`, and `signal_group`. See [process groups](os.md#child-processes) | hook.rs |
+| No section that outlives its caller | `Spawner::shield` and `RemoteTask::detach_on_drop` | [store.rs](../crates/ritsu-demo/src/store.rs) |
+| No owned guards of `RwLock` | `read_owned`, `write_owned` and `try_` forms | store.rs |
+| An exhausted child stopped its siblings by default | No limit unless `ChildSpec::give_up_after` asks for it | [server.rs](../crates/ritsu-demo/src/server.rs) |
+| Only the last failure of a child was reported | `Supervisor::on_restart` | server.rs |
+| A wrapper for children on workers | `Supervisor::add_spawned` | server.rs |
+| A second Ctrl-C was lost | `signal::Termination` | server.rs |
+| No count of live tasks | `outstanding_tasks` and `outstanding_on` | `ritsu_tasks` in the metrics, checked by the load test |
 
 ### Surprising
 
 | Impact | What |
 | --- | --- |
-| High | `ChildSpec::new` allows five restarts per minute, and one exhausted child stops all others. The cleanup of temporary files could have stopped the command runners. It is documented, but an unattended service wants `limit: None` |
 | Medium | A connection costs one task, and so does any detached section. The capacity must cover all listeners and those sections, or `spawn_wait` inside a connection can wait for itself. `Config::check` computes this by hand |
-| Low | `signal::shutdown` cannot see a second Ctrl-C and leaves both signals ignored, so a stuck shutdown cannot be interrupted. Two `Signal` values are needed for a program with a drain |
 | Low | Reading a `fs::File` into a slice needs `AsyncRead::read(&mut file, ..)`, while writing a slice needs `AsyncWrite::write`. The inherent `write_all` takes a vector and hides the one of the trait |
 
 ### Verbose
@@ -124,8 +131,6 @@ likely, medium means a workaround was needed, low means an annoyance.
   error of ritsu-http, others do not convert. `SpawnError` owns the future, so `?` rarely works.
 - Two listeners need two calls of `serve_with` with different stream types, a join
   and a rule for the case that one fails. ritsu-http now documents the pattern.
-- Running a supervised child on a worker needs a wrapper that turns a rejected
-  spawn, a panic and an error into one type.
 
 ### Undocumented
 
@@ -134,8 +139,6 @@ likely, medium means a workaround was needed, low means an annoyance.
   supervisors.
 - How to load PEM files. The examples generate certificates in memory.
   `ritsu_tls::rustls::pki_types::pem::PemObject` does it without another crate.
-- That `process_group(0)` is needed to keep Ctrl-C away from children during a
-  drain.
 
 ### What worked well
 
