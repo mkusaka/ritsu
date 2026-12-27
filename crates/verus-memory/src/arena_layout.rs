@@ -16,6 +16,27 @@ pub struct Arena<T> {
     len: usize,
 }
 
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires id < usize::MAX,
+    ensures out.id == id, out.slots.len() == 0, out.free.is_none(), out.len == 0,
+))]
+fn empty_arena<T>(id: usize) -> Arena<T> {
+    Arena {
+        id,
+        slots: Vec::new(),
+        free: None,
+        len: 0,
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out.is_some() == slot.value.is_some(),
+        out.is_some() ==> Some(*out.unwrap()) == slot.value,
+))]
+fn borrow_value<T>(slot: &Cell<T>) -> Option<&T> {
+    slot.value.as_ref()
+}
+
 impl<T> Arena<T> {
     /// Number of stored values.
     #[cfg_attr(verus_only, verus_spec(out => ensures out == self.occupied_count()))]

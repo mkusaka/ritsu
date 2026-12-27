@@ -25,16 +25,11 @@ impl<T> Arena<T> {
     /// Panics if the process has exhausted arena identities.
     pub fn new() -> Self {
         let id = claim_identifier(&NEXT_ARENA).expect("arena identifiers exhausted");
-        Self {
-            id,
-            slots: Vec::new(),
-            free: None,
-            len: 0,
-        }
+        empty_arena(id)
     }
     /// Iterate over occupied cells in slot order. Scans all allocated slots.
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.slots.iter().filter_map(|slot| slot.value.as_ref())
+        self.slots.iter().filter_map(borrow_value)
     }
 }
 

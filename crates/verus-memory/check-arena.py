@@ -12,9 +12,9 @@ def project(text, exact):
     # insertion and retirement paths use the public method bodies directly.
     new = exact(text, "new", """
         let id = claim_identifier(&NEXT_ARENA).expect("arena identifiers exhausted");
-        Self { id, slots: Vec::new(), free: None, len: 0, }
+        empty_arena(id)
     """)
-    values = exact(text, "values", "self.slots.iter().filter_map(|slot| slot.value.as_ref())")
+    values = exact(text, "values", "self.slots.iter().filter_map(borrow_value)")
     if text.count('include!("arena_layout.rs");') != 1:
         raise ValueError("review native Arena declaration and lookup")
 
@@ -26,12 +26,12 @@ def project(text, exact):
     # Expose the native exhaustion panic as an explicit no-constructor exit.
     new = substitute(new, 'let id = claim_identifier(&NEXT_ARENA).expect("arena identifiers exhausted");',
                      'let Some(id)=claim_identifier(counter,Tracked(&mut *permit),cuts) else {return None;};')
-    new = substitute(new, 'Self {', 'Some(Self {') + ')'
+    new = substitute(new, 'empty_arena(id)', 'Some(empty_arena(id))')
     values = substitute(values, "self.slots.iter()", "source")
-    values = substitute(values, "|slot| slot.value.as_ref()", """|slot:&'a Cell<T>|->(out:Option<&'a T>)
+    values = substitute(values, "borrow_value", """|slot:&'a Cell<T>|->(out:Option<&'a T>)
             ensures out.is_some()==slot.value.is_some(),
                 out.is_some() ==> Some(*out.unwrap())==slot.value,
-        { slot.value.as_ref() }""")
+        { borrow_value(slot) }""")
     # Register this transitive input with the CI script dependency tracer.
     root = HERE / "proofs/arena_key.rs"
     root.read_text()
@@ -795,14 +795,14 @@ def verify(directory, verifier, owner, exact):
     target.write_text(combined)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = (
-        ("free: None,", "free: Some(0usize),"),
-        ("{ slot.value.as_ref() }", "{ None }"),
+        ("Some(empty_arena(id))", "Some(empty_arena(0usize))"),
+        ("{ borrow_value(slot) }", "{ None }"),
     )
     for before, after in cases:
         target.write_text(mutate(source, before, after))
         result = subprocess.run(command, cwd=HERE.parents[1], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        expected = ("unable to prove post-condition of closure" if before == "{ slot.value.as_ref() }"
+        expected = ("unable to prove post-condition of closure" if before == "{ borrow_value(slot) }"
                     else "postcondition not satisfied")
         if (not result.returncode or expected not in result.stdout or
                 "arena_projection.rs" not in result.stdout or "verification results::" not in result.stdout):
@@ -849,6 +849,9 @@ def verify(directory, verifier, owner, exact):
         ("settle_worker", "proof {paired=false;}", "proof {paired=true;}", "assert(!paired)"),
         ("request_worker", "let waiter = disarm(worker);", "let waiter=None::<B>;",
          "assert(worker.is_none())"),
+        ("exhaust_pending", "while i<limit", "while i<limit && limit!=1", "assert(queue@.len()==0)"),
+        ("resume_exhausted", "if cancel_first {\n        discarded=withdraw_parent(registered,&mut waiter);",
+         "if cancel_first {\n        discarded=withdraw_parent(false,&mut waiter);", "assert(waiter.is_none()==cancel_first)"),
         ("refill_after_prefix", "let compacted=tasks.get_mut(retired);",
          "let compacted=tasks.get_mut(fresh);", "assert(compacted.is_none())"),
         ("resume_after_finish", "let offset=position-1;", "let offset=position;",
@@ -919,5 +922,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, eighteen JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, twenty JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

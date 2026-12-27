@@ -7257,3 +7257,45 @@ and slab resident clients. The generator retains only the counter
 and filtered iterator adapters for the table. Two production controls
 omit the length debit or recycle the wrong index. The latter must fail
 even though the correct payload was extracted.
+
+### B652. Construct each arena using the granted identity
+
+The process-local counter and exhaustion panic require an adapter.
+The table itself can be created by one ordinary function shared
+with the verifier. Check the exact granted identifier and the
+initially empty free list, length and vector there. This isolates
+the counter adapter from any choice of table layout.
+
+### B653. Bind occupied values to the production selector
+
+The public iterator now passes a checked selector to filter_map.
+The projection wraps that same function in a closure to expose its
+postcondition to the iterator specification. It still collects the
+result for the ordering proof. One direct mutation suppresses a live
+slot, another starts an empty table with a bogus free head. The
+adapter controls check forwarding of the granted identifier and
+retention of selected values. The process-global counter, its
+exhaustion panic and the iterator adapter remain explicit boundaries.
+
+### B654. Exhaust a ready queue whose probes are all pending
+
+The prefix proof for a completed member stops at a selected result.
+A JoinSet can also reach an empty queue with live handles still held.
+Under the same serialized scan assumption, check the whole initial
+sequence, arm every pending observer exactly once and preserve all
+member payloads. Then model parent withdrawal before or after an
+arbitrary child's completion using the existing registered-waiter
+adapter. Waker execution, progress of the child and OS scheduling
+remain separate obligations.
+
+### B655. Settle completion following an exhausted scan
+
+The client starts with any nonempty sequence of queued probes that
+all return pending. A worker holds a key from any original position.
+After the scan registers a parent, a withdrawal can precede or follow
+the worker's completion. Exactly one side receives the parent token.
+The next scan recovers the original handle and completed output,
+expires that generation and leaves the completion queue empty.
+Controls stop the scan early or lose the registered withdrawal.
+A completion concurrent with the scan itself remains covered only
+by the separate prefix examples, not by this quiescent-scan client.

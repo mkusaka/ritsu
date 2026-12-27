@@ -1132,3 +1132,99 @@ fn refill_after_prefix<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<
     (retired,owner,value,result)
 }
 }
+
+verus! {
+#[verifier::spinoff_prover]
+fn exhaust_pending<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
+    Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<old(queue)@.len() ==>
+            old(tasks).slots@[old(queue)@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+    ensures consistent(final(tasks),chain,active),queue_ok(final(tasks),final(queue)@),
+        final(queue)@.len()==0,
+        forall|j:int| 0<=j<old(queue)@.len() ==>
+            prefix_member(old(tasks),final(tasks),#[trigger] old(queue)@[j],true),
+{
+    let ghost keys=old(queue)@;
+    assert forall|j:int| 0<=j<keys.len() implies
+        prefix_member(old(tasks),tasks,#[trigger] keys[j],false) by {
+        assert(probeable(tasks,keys[j]));
+    }
+    let limit=queue.len();
+    let mut i=0usize;
+    while i<limit
+        invariant i<=limit,limit==keys.len(),keys==old(queue)@,
+            queue_ok(old(tasks),keys),consistent(tasks,chain,active),queue_ok(tasks,queue@),
+            queue@==keys.subrange(i as int,keys.len() as int),
+            forall|j:int| 0<=j<keys.len() ==> prefix_member(old(tasks),tasks,#[trigger] keys[j],j<i),
+            forall|j:int| #![trigger keys[j]] 0<=j<keys.len() ==>
+                old(tasks).slots@[keys[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+        decreases limit-i,
+    {
+        let ghost prior=*tasks;
+        let ghost head=keys[i as int];
+        assert(prefix_member(old(tasks),tasks,head,false));
+        assert(queue@[0]==head);
+        let (key,result)=consume_front(tasks,queue,false,Ghost(chain),Ghost(active));
+        assert(key==head && result.is_none());
+        proof {
+            earlier_members(old(tasks),&prior,tasks,keys,i as int);
+            assert(queue@ =~= keys.subrange(i as int+1,keys.len() as int));
+        }
+        assert(prefix_member(old(tasks),tasks,key,true));
+        assert forall|j:int| 0<=j<keys.len() implies
+            prefix_member(old(tasks),tasks,#[trigger] keys[j],j<i+1) by {
+            if j!=i {assert(prefix_member(old(tasks),tasks,keys[j],j<i));}
+        }
+        i+=1;
+    }
+    assert(queue@.len()==0);
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn resume_exhausted<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,
+    queue:&mut VecDeque<Key>,position:usize,target:Key,value:T,waker:u8,cancel_first:bool,
+    Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    ->(out:(Key,H,T,Option<B>,Option<u8>,Option<u8>))
+    requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
+        position<old(queue)@.len(),old(queue)@[position as int]==target,
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<old(queue)@.len() ==>
+            old(tasks).slots@[old(queue)@[j].index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None),
+    ensures out.0==old(queue)@[position as int],out.2==value,final(queue)@.len()==0,
+        out.4==(if cancel_first {Some(waker)} else {None}),
+        out.5==(if cancel_first {None} else {Some(waker)}),
+        consistent(final(tasks),recycle(chain,out.0.index,out.0.generation),active.remove(out.0.index)),
+        expired(final(tasks).slots@,recycle(chain,out.0.index,out.0.generation),out.0.index,out.0.generation),
+        ({
+            let owner=old(tasks).slots@[out.0.index as int].value.unwrap().0.unwrap();
+            &&& owner.0==out.1
+            &&& out.3==match owner.1 {Some(w)=>w,None=>None}
+        }),
+{
+    let ghost keys=queue@;
+    exhaust_pending(tasks,queue,Ghost(chain),Ghost(active));
+    assert(prefix_member(old(tasks),tasks,keys[position as int],true));
+    assert(probeable(old(tasks),target));
+    let mut waiter=None;
+    let mut registered=false;
+    let (available,replaced)=next_poll(queue,&mut waiter,&mut registered,waker);
+    assert(available.is_none() && replaced.is_none() && registered);
+    let mut discarded=None;
+    if cancel_first {
+        discarded=withdraw_parent(registered,&mut waiter);
+    }
+    assert(waiter.is_none()==cancel_first);
+    let (retired,wake)=worker_complete(tasks,queue,&mut waiter,target,value,Ghost(chain),Ghost(active));
+    assert(queue@.len()==1 && queue@[0]==target);
+    if !cancel_first {
+        discarded=withdraw_parent(registered,&mut waiter);
+    }
+    let (key,result)=consume_front(tasks,queue,false,Ghost(chain),Ghost(active));
+    assert(result.is_some());
+    let ((owner,signal),output)=result.unwrap();
+    assert(signal.is_none());
+    (key,owner,output,retired,discarded,wake)
+}
+}

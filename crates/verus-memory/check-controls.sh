@@ -220,6 +220,8 @@ arena_access_control 'arena: self.id,' 'arena: 0,' 'ensures inserted(old(self), 
 arena_access_control 'self.len += 1;' 'self.len += 0;' 'ensures inserted(old(self), final(self), value, out)'
 arena_access_control 'self.len -= 1;' 'self.len -= 0;' 'ensures removed_key(old(self), final(self), key, out)'
 arena_access_control 'index, &mut self.free);' '0, &mut self.free);' 'ensures removed_key(old(self), final(self), key, out)'
+arena_access_control 'free: None,' 'free: Some(0usize),' 'out.free.is_none()'
+arena_access_control 'slot.value.as_ref()' 'None' 'ensures out.is_some() == slot.value.is_some()'
 cp crates/verus-memory/src/arena_layout.rs "$tmp/src/"
 
 # A successful CAS must make the allocated ID unavailable immediately.
