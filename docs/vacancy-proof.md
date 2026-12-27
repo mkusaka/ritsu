@@ -289,3 +289,24 @@ bound this traversal independently of those edits. As for pop_first,
 ordered BTreeMap lookup, callback return or unwind, and mutex delivery
 are premises. A callback that suppresses the signal and returns normally
 cannot be detected here.
+
+`retry_release` checks the actual removal, callback branch and cursor
+assignment. Every selected key comes from the current map. It is above
+the prior failure and at most the original ceiling. The distance to
+the ceiling strictly decreases on each failure even if the map has
+changed. A returning callback stops selection. Newer entries and a
+rearmed failed ticket remain untouched at this cut. The same map
+history relation used by the admission fence proof now records a
+fallback selection as delivery of the selected observer.
+
+Loom races a release with cancellation after two deliberately failing
+callbacks. Either the departing waiter is skipped or its ticket drop
+passes selection on. The oldest surviving waiter must receive the only
+available slot before its successor is woken. The test adapter catches
+only the injected panic type and rethrows model failures.
+
+`reentrant_failure` combines minimum removal, re-registration of the
+same ticket, first registration of a new ticket, and the bounded
+successor update. Both newly installed observer values stay in the
+queue. The original callback and any successor leave exactly their
+own entries. The range result remains a standard-library premise.

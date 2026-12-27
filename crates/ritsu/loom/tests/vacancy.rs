@@ -9,8 +9,21 @@ use loom::{
 };
 use std::task::{Wake, Waker};
 
+struct RejectedWake;
+impl Wake for RejectedWake {
+    fn wake(self: std::sync::Arc<Self>) {
+        std::panic::panic_any(RejectedWake);
+    }
+}
+
+// Contain only the injected failure. Model errors and other panics must
+// still fail the test even if they arise inside a notification.
 fn isolated<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
-    Ok(f())
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is::<RejectedWake>() => Err(()),
+        Err(error) => std::panic::resume_unwind(error),
+    }
 }
 #[path = "../../src/runtime/vacancy.rs"]
 mod vacancy;
@@ -268,6 +281,32 @@ fn graceful_drain_rechecks_the_last_release_after_a_refused_waiter() {
             assert!(slots.claim());
         }
         worker.join().unwrap();
+        assert!(!slots.claim());
+    });
+}
+
+#[test]
+fn a_failed_release_racing_with_withdrawal_still_reaches_a_live_waiter() {
+    loom::model(|| {
+        let vacancy = Arc::new(Vacancy::default());
+        let slots = Arc::new(Slots::default());
+        let mut broken = [Ticket::new(vacancy.clone()), Ticket::new(vacancy.clone())];
+        for ticket in &mut broken {
+            ticket.register(Waker::from(std::sync::Arc::new(RejectedWake)));
+        }
+        let mut leaving = Waiter::new(&vacancy);
+        let mut next = Waiter::new(&vacancy);
+        let mut later = Waiter::new(&vacancy);
+        assert!(!leaving.attempt(&slots));
+        assert!(!next.attempt(&slots));
+        assert!(!later.attempt(&slots));
+        let (events, free) = (vacancy.clone(), slots.clone());
+        let releaser = thread::spawn(move || free.release(&events));
+        drop(leaving);
+        releaser.join().unwrap();
+        assert!(next.parent.woken());
+        assert!(!later.parent.woken());
+        assert!(next.attempt(&slots));
         assert!(!slots.claim());
     });
 }

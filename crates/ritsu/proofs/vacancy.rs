@@ -342,7 +342,16 @@ fn relay_claim<W,F>(queue:&mut Queue<W>,ticket:&mut Option<u64>,wake:W,
 // The update order is the order under the vacancy mutex. Every update
 // also publishes the size, so an observation indexes one of these maps.
 verus! {
-enum Edit<W> { Register(u64,W), Drop(u64), Wake(Option<u64>), Close }
+enum Edit<W> { Register(u64,W), Drop(u64), Wake(Option<u64>), Fallback(u64,u64,Option<u64>), Close }
+
+spec fn successor<W>(m:Map<u64,W>,failed:u64,limit:u64,key:Option<u64>)->bool {
+    &&& failed<limit
+    &&& match key {
+        Some(id)=>failed<id<=limit && m.contains_key(id) &&
+            forall|k:u64| failed<k<=limit && #[trigger] m.contains_key(k) ==> id<=k,
+        None=>forall|k:u64| failed<k<=limit ==> !(#[trigger] m.contains_key(k)),
+    }
+}
 
 spec fn effect<W>(before:Map<u64,W>,after:Map<u64,W>,edit:Edit<W>)->bool {
     match edit {
@@ -350,13 +359,20 @@ spec fn effect<W>(before:Map<u64,W>,after:Map<u64,W>,edit:Edit<W>)->bool {
         Edit::Drop(k)=>after==before.remove(k),
         Edit::Wake(key)=>first(before,key) &&
             after==if key.is_some() {before.remove(key.unwrap())} else {before},
+        Edit::Fallback(failed,limit,key)=>successor(before,failed,limit,key) &&
+            after==if key.is_some() {before.remove(key.unwrap())} else {before},
         Edit::Close=>after==Map::<u64,W>::empty(),
     }
 }
 
 spec fn issued<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,i:int)->bool {
     updates[i-1].contains_key(id) &&
-        (edits[i]==Edit::<W>::Close || edits[i]==Edit::<W>::Wake(Some(id)))
+        match edits[i] {
+            Edit::Close=>true,
+            Edit::Wake(key)=>key==Some(id),
+            Edit::Fallback(_,_,key)=>key==Some(id),
+            _=>false,
+        }
 }
 
 spec fn active<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,tip:int)->bool {
@@ -375,6 +391,7 @@ proof fn if_missing<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:i
         assert(effect(updates[tip-1],updates[tip],edits[tip]));
         match edits[tip] {
             Edit::Wake(k)=>{assert(k==Some(id));},
+            Edit::Fallback(_,_,k)=>{assert(k==Some(id));},
             _=>{},
         }
         assert(issued(updates,edits,id,tip));
@@ -813,5 +830,79 @@ fn selected_during_register<W,F>(queue:&mut Queue<W>,id:u64,replacement:W,
     }
     let relay=forward(queue,due,head);
     (displaced,selected,done,relay)
+}
+}
+
+verus! {
+// The range iterator supplies its least key while the queue is locked.
+// Callback reentry may change the map before the next such cut.
+fn retry_release<W>(queue:&mut Queue<W>,mut failed:u64,limit:u64,key:Option<u64>,returned:bool)
+    ->(out:(Option<(u64,W)>,Option<u64>))
+    requires valid(*old(queue)),limit<=old(queue).next,
+        successor(old(queue).parked@,failed,limit,key),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next,
+        effect(old(queue).parked@,final(queue).parked@,Edit::Fallback(failed,limit,key)),
+        out.1==if returned {None} else {key},
+        out.1.is_some() ==> failed<out.1.unwrap()<=limit && limit-out.1.unwrap()<limit-failed,
+        match key {
+            Some(id)=>out.0==Some((id,old(queue).parked@[id])),
+            None=>out.0.is_none(),
+        },
+        forall|k:u64| (k<=failed || k>limit) && #[trigger] old(queue).parked@.contains_key(k) ==>
+            final(queue).parked@.contains_key(k) &&
+            final(queue).parked@[k]==old(queue).parked@[k],
+{
+    // FAILED_WAKE
+}
+}
+
+verus! {
+// The selected callback re-polls its own future and also creates a new
+// waiter before unwinding. The fallback owes the original cohort only.
+#[verifier::spinoff_prover]
+fn reentrant_failure<W>(queue:&mut Queue<W>,failed:u64,replacement:W,newcomer:W,
+        key:Option<u64>,returned:bool)->(out:(W,Option<(u64,W)>,Option<u64>))
+    requires valid(*old(queue)),old(queue).next<u64::MAX,
+        first(old(queue).parked@,Some(failed)),
+        successor(old(queue).parked@,failed,old(queue).next,key),
+    ensures valid(*final(queue)),final(queue).next==old(queue).next+1,
+        out.0==old(queue).parked@[failed],
+        final(queue).parked@.contains_key(failed),final(queue).parked@[failed]==replacement,
+        final(queue).parked@.contains_key(final(queue).next),
+        final(queue).parked@[final(queue).next]==newcomer,
+        out.2==if returned {None} else {key},
+        match key {
+            Some(id)=>out.1==Some((id,old(queue).parked@[id])),
+            None=>out.1.is_none(),
+        },
+{
+    let ghost prior=queue.parked@;
+    let limit=queue.next;
+    let selected=forward(queue,true,Some(failed)).unwrap();
+    let mut ticket=Some(failed);
+    let retired=register(queue,&mut ticket,replacement);
+    assert(retired.is_none());
+    let mut fresh=None::<u64>;
+    let unused=register(queue,&mut fresh,newcomer);
+    assert(unused.is_none());
+    proof {
+        assert forall|k:u64| failed<k<=limit implies
+            (#[trigger] queue.parked@.contains_key(k))==prior.contains_key(k) by {}
+        match key {
+            Some(id)=>{
+                assert(queue.parked@.contains_key(id));
+                assert(queue.parked@[id]==prior[id]);
+                assert forall|k:u64| failed<k<=limit && #[trigger] queue.parked@.contains_key(k)
+                    implies id<=k by {assert(prior.contains_key(k));}
+            },
+            None=>{
+                assert forall|k:u64| failed<k<=limit implies !(#[trigger] queue.parked@.contains_key(k))
+                    by {assert(!prior.contains_key(k));}
+            }
+        }
+        assert(successor(queue.parked@,failed,limit,key));
+    }
+    let (wake,advance)=retry_release(queue,failed,limit,key,returned);
+    (selected.1,wake,advance)
 }
 }

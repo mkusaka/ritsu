@@ -105,7 +105,19 @@ def project():
 
     protocol = (ROOT / 'crates/verus-async/proofs/shared/vacancy.rs').read_text()
     minimum = (ROOT / 'crates/verus-async/proofs/shared/first_waiter.rs').read_text()
-    code = change(TEMPLATE, '// SHUTDOWN', protocol)
+    # As for pop_first, the ordered range lookup is supplied by the map.
+    failed = body(QUEUE, 'while failed < limit {', '\n        }')
+    edit = body(failed, 'let next = self.update(|queue| {', '\n            });')
+    edit = change(edit, 'let (&id, _) = queue.parked.range(failed + 1..=limit).next()?;',
+                  'let Some(id)=key else {return (None,None)};')
+    edit = change(edit, 'Some((id, queue.parked.remove(&id).unwrap()))',
+                  'let waker=queue.parked.remove(&id).unwrap();')
+    failed = edit + split(failed, 'let Some((id, waker)) = next else { return };')[1]
+    failed = change(failed, 'isolated(|| waker.wake()).is_ok()', 'returned')
+    failed = change(failed, 'return;', 'return (Some((id,waker)),None);')
+    failed += '\n    (Some((id,waker)),Some(failed))'
+    code = change(TEMPLATE, '// FAILED_WAKE', failed)
+    code = change(code, '// SHUTDOWN', protocol)
     code = change(code, '// CHECKED_MINIMUM', minimum)
     check(SPAWN,
           'shard.vacancy.released();shard.pinned.offered();',
@@ -136,6 +148,9 @@ if __name__ == '__main__':
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
         controls = [
+            ('(selected.1,wake,advance)', '(selected.1,None,advance)',
+             'reentrant_failure', 'postcondition not satisfied'),
+            ('failed = id;', 'failed = limit;', 'retry_release', 'postcondition not satisfied'),
             ('if error.is_full() => Some(error.into_inner())', 'if !error.is_full() => Some(error.into_inner())',
              'begin_wait', 'postcondition not satisfied'),
             ('(batch,deliver,dispose.unwrap(),done)', '(batch,dispose.unwrap(),deliver,done)',
