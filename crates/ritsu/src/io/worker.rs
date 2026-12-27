@@ -16,11 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Task turns between two looks at the queue without sleeping.
-const TURNS: u8 = 32;
 /// Look at the end of a turn if the last look is at least this old. A look
-/// costs about a microsecond, and short turns reach TURNS first.
+/// costs about a microsecond, so looks take a few percent of the time at most,
+/// however many idle sockets there are.
 const PATIENCE: Duration = Duration::from_micros(50);
+/// A second bound in turns, which needs no clock. Turns are rarely so short
+/// that it comes first.
+const TURNS: u8 = 255;
 /// How often the reactor thread looks for stuck owners.
 const CHECK: Duration = Duration::from_millis(10);
 /// Batches the reactor thread takes from a stuck owner at once.
@@ -100,8 +102,9 @@ impl Watch {
             let moved = std::mem::replace(seen, looks) != looks;
             let quiet = owner.quiet();
             active |= moved || !quiet;
+            // An owner without sockets does not look. Nothing waits for it.
             if !moved && !quiet {
-                stuck.extend(owner.queue.upgrade());
+                stuck.extend(owner.queue.upgrade().filter(|queue| !queue.vacant()));
             }
         }
         (stuck, active)
@@ -264,9 +267,16 @@ impl Poller {
 
     /// Call at the end of every turn. Looks at the queue once in a while, by
     /// count and by time, so that long turns delay an event by at most the
-    /// one that is running. Returns true
-    /// if this turn entered the reactor and could run wakers.
+    /// one that is running. Returns true if this turn entered the reactor and
+    /// could run wakers.
     pub(crate) fn turn(&mut self) -> bool {
+        // Only this thread registers here, so nothing can appear unnoticed.
+        // The clock runs on, which makes the turn of the first registration
+        // end with a look. An interrupt left in the queue is for a park that
+        // has already ended.
+        if self.driver.queue.vacant() {
+            return false;
+        }
         self.left -= 1;
         if self.left == 0 || self.due() {
             self.serve(Some(Duration::ZERO));

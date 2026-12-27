@@ -1,6 +1,6 @@
 //! Sleep and wake protocol of a driver owner. The Loom model compiles this
 //! file with its own atomics. See docs/driver.md.
-use crate::atomic::{fence, AtomicBool, AtomicU8, Ordering};
+use crate::atomic::{fence, AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 const EMPTY: u8 = 0;
 const PARKED: u8 = 1;
@@ -79,5 +79,28 @@ impl Rest {
     #[cfg(test)]
     pub(crate) fn announced(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Number of registrations in a queue, for readers without the table lock.
+///
+/// Only the owner of a private queue registers there. Its own update comes
+/// first in the lock order, so it never reads zero while one of its
+/// registrations is live. Other threads only remove. The owner can see that
+/// late, which costs a look.
+pub(crate) struct Occupancy(AtomicUsize);
+
+impl Occupancy {
+    pub(crate) fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    /// Call with the table locked, after every change.
+    pub(crate) fn set(&self, registered: usize) {
+        self.0.store(registered, Ordering::Relaxed);
+    }
+
+    pub(crate) fn vacant(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
     }
 }

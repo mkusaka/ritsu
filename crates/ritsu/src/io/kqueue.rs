@@ -4,7 +4,10 @@
 use super::readiness::{
     directions, is_stop, lookup, may_stop, next_token, publish, reserve_fd, retire_filter, Interest,
 };
-use super::worker::{Home, Watch};
+use super::{
+    parker::Occupancy,
+    worker::{Home, Watch},
+};
 use rustix::{
     buffer::{spare_capacity, Buffer},
     event::{
@@ -67,6 +70,7 @@ pub(super) struct Reactor {
     failure: OnceLock<Errno>,
     stopping: AtomicBool,
     pub(super) watch: Watch,
+    occupancy: Occupancy,
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -170,6 +174,7 @@ impl Reactor {
             failure: OnceLock::new(),
             stopping: AtomicBool::new(false),
             watch: Watch::default(),
+            occupancy: Occupancy::new(),
         }))
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -206,6 +211,11 @@ impl Reactor {
                 result => return result.map(drop),
             }
         }
+    }
+    /// Whether a look can find nothing but an interrupt. Exact for the owner,
+    /// except that it can miss that another thread removed the last one.
+    pub(super) fn vacant(&self) -> bool {
+        self.occupancy.vacant()
     }
     pub(super) fn failed(&self) -> bool {
         self.failure.get().is_some()
@@ -312,6 +322,7 @@ impl Reactor {
             return Err(error);
         }
         publish(&mut table.live, token, Arc::downgrade(interest));
+        self.occupancy.set(table.live.len());
         table.owners.insert(raw, token);
         Ok((token, raw))
     }
@@ -329,6 +340,7 @@ impl Reactor {
         retire_filter(live, descriptors, token, raw, |_, _, key, raw| {
             let _ = change(&self.queue, raw, Flags::DELETE, key);
         });
+        self.occupancy.set(table.live.len());
     }
 }
 

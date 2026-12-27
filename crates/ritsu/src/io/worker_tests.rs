@@ -513,3 +513,63 @@ fn failed_fallback_keeps_the_private_wait_and_allows_a_retry() {
     drive(&other, retry).unwrap();
     assert_eq!(place(&fd), SETTLED);
 }
+
+#[test]
+fn turns_look_only_while_a_socket_is_registered() {
+    let mut poller = Poller::new(Driver::new().unwrap());
+    let attending = attend(Some(&poller));
+    let looks = |poller: &Poller| poller.parker().looks.load(Ordering::SeqCst);
+    let long = || thread::sleep(2 * PATIENCE);
+    // An interrupt alone is no reason to look. It ends the next park.
+    poller.parker().queue.upgrade().unwrap().interrupt();
+    let before = looks(&poller);
+    for _ in 0..3 * usize::from(TURNS) {
+        assert!(!poller.turn());
+    }
+    long();
+    assert!(!poller.turn());
+    assert_eq!(looks(&poller), before);
+    // The turn of the first registration ends with a look.
+    let (a, _b) = pair();
+    assert!(poller.turn());
+    long();
+    assert!(poller.turn());
+    // A socket removed by another thread, beside one that stays.
+    let (c, _d) = pair();
+    thread::spawn(move || drop(a)).join().unwrap();
+    long();
+    assert!(poller.turn());
+    thread::spawn(move || drop(c)).join().unwrap();
+    long();
+    assert!(!poller.turn());
+    // One that moves in counts as well, and one that moves out does not.
+    let here = CURRENT.take();
+    let (e, _f) = pair();
+    CURRENT.set(here);
+    assert!(!poller.turn());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut wait = Box::pin(e.readable());
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    assert!(place(&e) > SETTLED);
+    long();
+    assert!(poller.turn());
+    drop(wait);
+    drop((e, attending));
+    assert!(!poller.turn());
+}
+
+#[test]
+fn a_stuck_owner_without_sockets_is_left_alone() {
+    let mut poller = Poller::new(Driver::new().unwrap());
+    let watch = Watch::default();
+    let parker = poller.parker().clone();
+    watch.owners.lock().unwrap().push((parker, 0));
+    let _attending = attend(Some(&poller));
+    assert!(watch.check().1);
+    let (stuck, active) = watch.check();
+    assert!(stuck.is_empty() && active);
+    let (_a, _b) = pair();
+    assert_eq!(watch.check().0.len(), 1);
+    poller.serve(Some(Duration::ZERO));
+    assert!(watch.check().0.is_empty());
+}

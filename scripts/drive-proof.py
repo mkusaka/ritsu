@@ -191,6 +191,9 @@ def check_sleeper(helpers, runtime):
     # The only consumers of a private token.
     worker = compact((ROOT / 'crates/ritsu/src/io/worker.rs').read_text())
     exact(worker, 'fn turn(', """
+        if self.driver.queue.vacant() {
+            return false;
+        }
         self.left -= 1;
         if self.left == 0 || self.due() {
             self.serve(Some(Duration::ZERO));
@@ -210,6 +213,7 @@ def check_sleeper(helpers, runtime):
     if not limit or not helpers['body'](worker, 'fn serve(').startswith('self.left=TURNS;'):
         raise ValueError('unexpected reactor service reset')
     countdown = helpers['body'](worker, 'fn turn(')
+    countdown = substitute(countdown, 'ifself.driver.queue.vacant(){returnfalse;}', 'if vacant {return false;}')
     countdown = substitute(countdown, 'ifself.left', 'if self.left')
     countdown = substitute(countdown, 'self.serve(Some(Duration::ZERO));', '*left=SERVICE_LIMIT;')
     countdown = substitute(countdown, 'self.due()', 'due')
@@ -378,7 +382,7 @@ if __name__ == '__main__':
         subprocess.run([verus, path], check=True)
         controls = [
             ('*left=SERVICE_LIMIT;return true;', '*left=SERVICE_LIMIT;return false;',
-             'served==(*old(left)==1 || due)'),
+             'served==(!vacant && (*old(left)==1 || due))'),
             ('if served&&closed{return false;} // atomic cut', 'if false{return false;} // atomic cut',
              'tick_allowed==!(served && closed)'),
             ('if scan&&job.is_some()&&closed', 'if false', 'out==if scan && job.is_some() && closed'),

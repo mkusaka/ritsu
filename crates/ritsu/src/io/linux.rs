@@ -2,7 +2,10 @@
 use super::readiness::{
     detach, directions, is_stop, lookup, may_stop, next_token, publish, Interest,
 };
-use super::worker::{Home, Watch};
+use super::{
+    parker::Occupancy,
+    worker::{Home, Watch},
+};
 use rustix::{
     buffer::spare_capacity,
     event::{
@@ -42,6 +45,7 @@ pub(super) struct Reactor {
     signal: OnceLock<OwnedFd>,
     stopping: AtomicBool,
     pub(super) watch: Watch,
+    occupancy: Occupancy,
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -105,6 +109,7 @@ impl Reactor {
             signal: OnceLock::new(),
             stopping: AtomicBool::new(false),
             watch: Watch::default(),
+            occupancy: Occupancy::new(),
         }))
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -143,6 +148,11 @@ impl Reactor {
                 Err(error) => panic!("cannot signal an eventfd: {error}"),
             }
         }
+    }
+    /// Whether a look can find nothing but an interrupt. Exact for the owner,
+    /// except that it can miss that another thread removed the last one.
+    pub(super) fn vacant(&self) -> bool {
+        self.occupancy.vacant()
     }
     pub(super) fn failed(&self) -> bool {
         self.failure.get().is_some()
@@ -230,11 +240,15 @@ impl Reactor {
             Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
         )?;
         publish(&mut table.live, token, Arc::downgrade(interest));
+        self.occupancy.set(table.live.len());
         Ok(token)
     }
 
     pub(super) fn remove(&self, fd: BorrowedFd<'_>, token: Key) {
-        detach(&mut self.table.lock().unwrap().live, token);
+        let mut table = self.table.lock().unwrap();
+        detach(&mut table.live, token);
+        self.occupancy.set(table.live.len());
+        drop(table);
         let _ = epoll::delete(&self.epoll, fd);
     }
 }

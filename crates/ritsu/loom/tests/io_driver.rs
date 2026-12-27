@@ -11,7 +11,7 @@ use loom::{
 #[path = "../../src/io/parker.rs"]
 #[allow(dead_code)]
 mod parker;
-use parker::{Rest, Token};
+use parker::{Occupancy, Rest, Token};
 
 /// Events stay queued until one waiter takes them, as in epoll and kqueue.
 #[derive(Default)]
@@ -175,6 +175,41 @@ fn looks_between_turns_race_with_a_waker_and_an_event() {
         }
         waker.join().unwrap();
         socket.join().unwrap();
+    });
+}
+
+// The owner registers while another thread removes an older socket. Then it
+// must look between turns. An earlier interrupt can be left in the queue.
+#[test]
+fn an_owner_sees_its_registration_beside_a_removal() {
+    bounded(|| {
+        let owner = Owner::new();
+        let table = Arc::new((Mutex::new(1), Occupancy::new()));
+        table.1.set(1);
+        let change = |table: &(Mutex<usize>, Occupancy), add: bool| {
+            let mut live = table.0.lock().unwrap();
+            *live = if add { *live + 1 } else { *live - 1 };
+            table.1.set(*live);
+        };
+        let remover = {
+            let table = table.clone();
+            thread::spawn(move || change(&table, false))
+        };
+        let waker = {
+            let owner = owner.clone();
+            thread::spawn(move || owner.wake(0))
+        };
+        // Turns without a look, then the first registration.
+        owner.until(|o| o.has(0));
+        change(&table, true);
+        owner.kernel.arrive();
+        assert!(!table.1.vacant(), "skipped the look at a live socket");
+        owner.look();
+        assert!(owner.delivered.load(Ordering::Relaxed));
+        remover.join().unwrap();
+        waker.join().unwrap();
+        change(&table, false);
+        assert!(table.1.vacant());
     });
 }
 

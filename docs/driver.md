@@ -33,18 +33,44 @@ competes for a queue that is being served.
 | Queue | Polled by |
 | --- | --- |
 | Shared | The reactor thread, always |
-| Private | Its owner when it parks, and without blocking after 32 turns or 50 µs, whichever comes first |
-| Private, owner stuck in one poll | The reactor thread, once every 10 ms |
+| Private | Its owner when it parks, and without blocking every 50 µs while it has sockets, see below |
+| Private with sockets, owner stuck in one poll | The reactor thread, once every 10 ms |
 | Private, owner not running | Nobody. No wait may depend on it, see below |
 
 ### While the owner is busy
 
 A turn is one poll of a task or root, or one scheduler iteration of a ticket
 worker. The owner reads the clock at the end of each turn and looks at its
-queue if 32 turns or 50 µs have passed since the last look. An event is
+queue if 50 µs or 255 turns have passed since the last look. An event is
 delivered in less than 50 µs plus the length of one turn. With turns of 50 µs
-or more that is the end of the running turn. Short turns reach 32 first, so
-they do not look more often than before.
+or more that is the end of the running turn. The count is a second bound that
+needs no clock. It rarely comes first.
+
+A look costs about a microsecond. One every 50 µs at most keeps the share of
+the time small, also for a worker with a single idle socket and many timers.
+The count used to be 32, and very short turns such as those of timers then
+looked several times as often. Looking less often after several looks that
+found nothing would break the bound for a socket with rare events.
+
+**A queue without sockets is never looked at between turns.** The owner then
+does not read the clock either. It cannot miss anything:
+
+- Only the owner registers in its queue. A socket is created with the driver of
+  the current thread and moves to the driver of the current thread, never to
+  that of another. So no registration appears during a turn of someone else.
+- The number of registrations is stored with the table locked, after every
+  change. The owner's own change is ordered before all later ones, so it never
+  reads zero while one of its sockets is live.
+- Other threads only remove. If the owner sees that late, it looks once too
+  often.
+- An interrupt can be left in the queue. It was meant for a park that has
+  already ended, and the token carries the notification. It makes the next park
+  return early.
+- The clock is not reset meanwhile, so the turn of a first registration ends
+  with a look.
+
+The watchdog also skips such an owner. A wait on its queue needs a
+registration there.
 
 An average of past turns would need fewer clock reads. It reacts late when
 long turns follow short ones, and then this bound does not hold.
@@ -189,9 +215,10 @@ events for others by up to about 20 ms.
 3. A registration is added before the old one is removed.
 4. Whoever takes an event from a queue delivers it, including an interrupt.
 5. An owner sleeps only in its own queue, and only after its token was empty.
-6. A busy owner looks at its queue at the end of the first turn that ends
-   50 µs or 32 turns after its last look.
-7. The reactor thread sleeps without a timeout only if all owners are parked
+6. A busy owner with a registered socket looks at its queue at the end of the
+   first turn that ends 50 µs or 255 turns after its last look.
+7. Only the owner adds a registration to its queue.
+8. The reactor thread sleeps without a timeout only if all owners are parked
    or gone.
 
 1 and 2 give no lost wake across owners. Suppose a wait passes the home check
@@ -245,12 +272,11 @@ The Linux worker TCP workflow includes both rows.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
 - The ticket backends queue an event behind the task that just yielded.
-- A worker without sockets still looks at its queue during a burst of tasks.
-  This is the likely reason why timers fire later than with the reactor thread,
-  which [keeps the default](defaults.md#the-timer-limit).
-- Reading the clock after every turn makes tasks spawned from a worker
-  [slower](defaults.md#costs-of-the-worker-driver).
-- The bounds of 32 turns and 50 µs and the 10 ms check are not tuned.
+- With a registered socket the clock is still read after every turn, about
+  25 ns.
+- The Linux [comparison](defaults.md) predates the skipped looks. Repeat it
+  before changing the default.
+- The bounds of 50 µs and 255 turns and the 10 ms check are not tuned.
 
 ### First Linux run
 
@@ -372,8 +398,10 @@ not comparative throughput measures.
 
 The driver-token check projects Poller::turn and checks the clock
 comparison, initialization and reset against the source. Verus checks
-that every non-serving step consumes one of the 32 remaining turns and
-has sampled an age below 50 microseconds. Either threshold triggers
+that a step with a registered socket that does not serve consumes one of the
+255 remaining turns and has sampled an age below 50 microseconds. Without a
+socket it changes nothing. The check also covers how both native tables update
+the count of registrations and who can register. Either threshold triggers
 service and resets the count. Removing either trigger must fail.
 The input is the elapsed time at that boundary, rounded down to whole
 microseconds. Clock accuracy, calls to turn, the end of a running poll,

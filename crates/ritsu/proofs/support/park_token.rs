@@ -81,18 +81,20 @@ const SERVICE_LIMIT:u8=/*LIMIT*/;
 
 // A turn is due when the clock says so, at any time. That can only
 // shorten the count between two services.
-fn service_turn(left:&mut u8,due:bool)->(served:bool)
+// Without a registration there is nothing to serve and the count stays.
+fn service_turn(left:&mut u8,due:bool,vacant:bool)->(served:bool)
     requires 1<=*old(left)<=SERVICE_LIMIT,
-    ensures served==(*old(left)==1 || due),
+    ensures served==(!vacant && (*old(left)==1 || due)),
         1<=*final(left)<=SERVICE_LIMIT,
         served ==> *final(left)==SERVICE_LIMIT,
-        !served ==> *final(left)+1==*old(left),
+        vacant ==> *final(left)==*old(left),
+        !vacant && !served ==> *final(left)+1==*old(left),
 {
     // COUNTDOWN
 }
 
 // A returning park either served the reactor directly or took the same
-// countdown as a busy turn. Bound the suffix since the last service at
+// countdown as a busy turn. A socket is registered throughout. Bound the suffix since the last service at
 // each prefix, allowing an arbitrary initial phase.
 fn service_trace(mut phase:u8,immediate:&[bool],due:&[bool])->(serviced:bool)
     requires 1<=phase<=SERVICE_LIMIT,due@.len()==immediate@.len(),
@@ -111,7 +113,7 @@ fn service_trace(mut phase:u8,immediate:&[bool],due:&[bool])->(serviced:bool)
             phase=SERVICE_LIMIT;
             age=0;
         } else {
-            let served=service_turn(&mut phase,due[i]);
+            let served=service_turn(&mut phase,due[i],false);
             if served {any=true;age=0;} else {age+=1;}
         }
         i+=1;
