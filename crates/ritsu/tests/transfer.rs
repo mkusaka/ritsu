@@ -383,3 +383,57 @@ fn bounded_copy_charges_every_short_write_across_a_budget_yield() {
     assert_eq!(sink.0, [42; LEN]);
     assert_eq!(source.1, 2);
 }
+
+#[test]
+fn selected_pool_waiter_cancels_inside_its_own_callback() {
+    use ritsu::io::{BufferPool, OwnedBuffer};
+    use std::{
+        pin::Pin,
+        sync::{Arc, Mutex},
+        task::{Poll, Wake},
+    };
+
+    type Waiting = Pin<Box<dyn Future<Output = OwnedBuffer> + Send>>;
+    struct Cancel(Mutex<Option<Waiting>>);
+    impl Wake for Cancel {
+        fn wake(self: Arc<Self>) {
+            let ticket = self.0.lock().unwrap().take().unwrap();
+            drop(ticket);
+        }
+    }
+
+    let pool = BufferPool::new_aligned(1, 17, 64).unwrap();
+    let mut held = pool.try_acquire().unwrap();
+    let address = held.as_ptr();
+    held.fill(0xa5);
+    let copy = pool.clone();
+    let mut first: Waiting = Box::pin(async move { copy.acquire().await });
+    let cancel = Arc::new(Cancel(Mutex::new(None)));
+    let waker = Waker::from(cancel.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    *cancel.0.lock().unwrap() = Some(first);
+    let mut second = std::pin::pin!(pool.acquire());
+    let mut third = std::pin::pin!(pool.acquire());
+    let mut next = Context::from_waker(Waker::noop());
+    assert!(second.as_mut().poll(&mut next).is_pending());
+    assert!(third.as_mut().poll(&mut next).is_pending());
+
+    // Returning the loan synchronously drops the first selected future.
+    drop(held);
+    assert!(cancel.0.lock().unwrap().is_none());
+    assert!(pool.try_acquire().is_none());
+    assert!(third.as_mut().poll(&mut next).is_pending());
+    let Poll::Ready(buffer) = second.as_mut().poll(&mut next) else {
+        panic!("the second waiter lost the reservation");
+    };
+    assert_eq!(buffer.as_ptr(), address);
+    assert_eq!(&*buffer, &[0; 17]);
+    drop(buffer);
+    let Poll::Ready(last) = third.as_mut().poll(&mut next) else {
+        panic!("the third waiter lost the next reservation");
+    };
+    assert_eq!(last.as_ptr(), address);
+    drop(last);
+    assert_eq!(pool.available(), 1);
+}

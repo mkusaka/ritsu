@@ -1105,3 +1105,13 @@ free count and cache stay unchanged. A control discards the returned
 observer after the descriptor has been reclaimed. This checks selection
 and transfer up to the callback boundary. Invocation and repoll are
 separate progress obligations.
+
+The return_then_cancel client checks an immediate cancellation of the
+selected ticket. The detached first observer stays with the returner.
+The next oldest waiter receives the same credit or the count rises by
+one if nobody remains. No second buffer enters the cache. A transfer
+test drops the first future synchronously from its wake callback,
+polls a third waiter ahead of the second and checks both the original
+aligned address and the cleared bytes. This trace exercises reentry
+after unlock. Arbitrary intervening changes require the separate
+inventory invariant.

@@ -277,3 +277,11 @@ if "$verus" crates/ritsu/proofs/flight_descriptor.rs --cfg lost_pool_callback_co
     exit 1
 fi
 echo 'Rejected losing the oldest observer during descriptor retirement.'
+
+if "$verus" crates/ritsu/proofs/recycle.rs --cfg erase_relay_control --verify-root --verify-function return_then_cancel >"$tmp/relay" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/relay" ||
+   ! grep -Fq 'assert(relay.is_some()==next.is_some())' "$tmp/relay"; then
+    cat "$tmp/relay" >&2
+    exit 1
+fi
+echo 'Rejected erasing the relay after cancelling a selected buffer waiter.'

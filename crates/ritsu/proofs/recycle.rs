@@ -44,6 +44,20 @@ mod permissions {
             give(q,free,false)
         }
 
+        pub fn cancel_selected<W>(q:&mut BTreeMap<u128,W>,id:u128,free:&mut usize)
+            ->(grant:Option<(u128,W)>)
+            requires btree_map_wf(old(q)),*old(free)<usize::MAX,!old(q)@.contains_key(id),
+            ensures btree_map_wf(final(q)),
+                super::granted_to_first(old(q)@,final(q)@,*old(free),*final(free),grant),
+                *final(free)+(if grant.is_some(){1int}else{0int})==*old(free)+1,
+        {
+            let mut ticket=Some(id);
+            let (old_waker,wake)=cancel_credit(q,&mut ticket,free,false);
+            assert(old_waker.is_none());
+            assert(old(q)@.remove(id) =~= old(q)@);
+            wake
+        }
+
         // held counts every physical permit, including the ones between
         // credit and cache updates. Only issued buffers are outside the free list.
         spec fn inventory<W>(q:Map<u128,W>,live:Set<u128>,next:u128,free:usize,
@@ -153,5 +167,40 @@ fn try_locked<T>(cache:&mut Vec<T>,free:&mut usize,Ghost(s):Ghost<nat>)->(out:Op
     if reserve_buffer(free,Ghost(cache@.len()),Ghost(s),Ghost(0),Ghost(0)) {
         Some(claim_buffer(cache,*free,Ghost(s),Ghost(0),Ghost(0)))
     } else {None}
+}
+}
+
+verus! {
+// A returned loan can select a waiter that drops before its next
+// successful poll. The detached callback remains with the releaser.
+// No second push occurs when the selected credit moves to its successor.
+fn return_then_cancel<W>(cache:&mut Vec<Vec<u8>>,dirty:Vec<u8>,q:&mut BTreeMap<u128,W>,
+    free:&mut usize,Ghost(s):Ghost<nat>)->(out:((u128,W),Option<(u128,W)>))
+    requires old(cache).len()<usize::MAX,btree_map_wf(old(q)),!old(q)@.is_empty(),
+        old(cache)@.len()==*old(free)+s,
+    ensures btree_map_wf(final(q)),
+        granted_to_first(old(q)@,old(q)@.remove(out.0.0),*old(free),*old(free),Some(out.0)),
+        granted_to_first(old(q)@.remove(out.0.0),final(q)@,*old(free),*final(free),out.1),
+        out.1.is_some() ==> out.0.0<out.1.unwrap().0,
+        final(cache)@.len()==*final(free)+s+(if out.1.is_some(){1int}else{0int}),
+        final(cache)@.len()==old(cache)@.len()+1,
+        final(cache)@.drop_last()==old(cache)@,final(cache)@.last().len()==dirty.len(),
+        forall|j:int|0<=j<dirty.len() ==> #[trigger] final(cache)@.last()@[j]==0,
+{
+    let (id,detached)=return_locked(cache,dirty,q,free,Ghost(s)).unwrap();
+    let ghost rest=q@;
+    assert(!rest.contains_key(id));
+    let next=permissions::cancel_selected(q,id,free);
+    proof {
+        if next.is_some() {
+            let other=next.unwrap().0;
+            assert(rest.contains_key(other));
+            assert(old(q)@.contains_key(other));
+            assert(id<other);
+        }
+    }
+    let relay=if cfg!(erase_relay_control) {None} else {next};
+    assert(relay.is_some()==next.is_some());
+    ((id,detached),relay)
 }
 }
