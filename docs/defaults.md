@@ -192,6 +192,39 @@ the rule. Timers still fire from their own thread and have to interrupt the
 sleeping worker. Letting the worker sleep until its next deadline would remove
 that step.
 
+### Workers that fire their own timers
+
+Implemented after these runs, see [the driver](driver.md#timers). It has not
+been measured on Linux, so the decision above stands. Run the whole evaluation
+again with the variants `mutex-thread,mutex-worker,tokio`.
+
+The counts below are from an Apple silicon Mac at a load average near 350. They
+cover the whole server process for a window of 4 s after a rest of 1 s, in 9
+rotating rounds. Cells are medians with quartiles, in thousands per expired
+timer. Timer p50 is wall time under that load and only shows a direction.
+
+| 1,000 timers and | Unit | Reactor thread | Worker, before | Worker, now | Tokio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| No connection | instructions | 4.52 [4.41-4.59] | 4.57 [4.56-4.68] | 4.43 [4.39-4.44] | 2.40 [2.38-2.42] |
+| Same | cycles | 1.57 [1.49-1.66] | 1.87 [1.83-1.95] | 1.89 [1.83-1.97] | 1.90 [1.73-1.93] |
+| Same | p50, ms | 8.5 | 7.4 | 2.6 | 3.3 |
+| 8 idle connections | instructions | 4.50 [4.44-4.68] | 4.81 [4.78-4.82] | 4.51 [4.48-4.57] | 2.40 [2.38-2.43] |
+| Same | cycles | 1.67 [1.53-1.72] | 1.95 [1.86-2.05] | 2.05 [1.96-2.13] | 1.89 [1.73-2.04] |
+| Same | p50, ms | 8.8 | 7.4 | 2.5 | 3.2 |
+| 5,000 idle connections | instructions | 4.59 [4.49-4.64] | 4.89 [4.81-4.96] | 4.67 [4.61-4.68] | 2.44 [2.40-2.49] |
+| Same | cycles | 1.63 [1.57-1.73] | 2.13 [2.01-2.19] | 2.36 [2.28-2.47] | 2.11 [2.01-2.19] |
+| Same | p50, ms | 8.3 | 7.4 | 2.2 | 3.0 |
+
+- Instructions fell by 3 to 6% against the worker driver before, to within 2%
+  of the reactor thread.
+- **Cycles did not fall.** They are 20 to 45% above the reactor thread, and with
+  5,000 connections 11% above the worker driver before. The cause is open. CPU
+  time with periodic timers has a limit of 10%, so watch it in the Linux run.
+- Sockets without timers, 1,000 connections at 20,000 requests/s: no difference
+  is resolved. The new driver took more instructions per reply than the old one
+  in two series and fewer in a third, which ran each binary twice. The quartile
+  ranges overlap in all three.
+
 ## Atomic slots against the mutex inbox
 
 [Run 52047206411](https://github.com/mkusaka/ritsu/actions/runs/52047206411) on
