@@ -66,6 +66,9 @@ pub struct TlsStream<S: Transport> {
 /// The reading half of a [`TlsStream`].
 pub struct TlsReadHalf<S: Transport> {
     receiver: Receiver<S::Reader>,
+    /// Failed after plaintext that a poll returned first. A socket reports an
+    /// error only once.
+    deferred: Option<io::Error>,
     shared: Arc<Shared<S::Writer>>,
 }
 
@@ -290,6 +293,7 @@ pub(crate) async fn handshake<S: Transport>(
     });
     let mut read = TlsReadHalf::<S> {
         receiver,
+        deferred: None,
         shared: shared.clone(),
     };
     loop {
@@ -341,7 +345,9 @@ impl<S: Transport> TlsReadHalf<S> {
     /// Feed one batch of ciphertext to rustls. Zero means EOF. Pending records
     /// are sent while waiting. If that fails, so does the wait.
     async fn process(&mut self) -> io::Result<usize> {
-        let Self { receiver, shared } = self;
+        let Self {
+            receiver, shared, ..
+        } = self;
         {
             let mut fill = pin!(receiver.fill());
             poll_fn(|cx| shared.poll_input(cx, |cx| fill.as_mut().poll(cx))).await?;
@@ -351,7 +357,9 @@ impl<S: Transport> TlsReadHalf<S> {
 
     /// Give the received ciphertext to rustls and return its length.
     fn feed(&mut self) -> io::Result<usize> {
-        let Self { receiver, shared } = self;
+        let Self {
+            receiver, shared, ..
+        } = self;
         let count = shared.session.lock().unwrap().feed(receiver.input())?;
         receiver.consume(count);
         if shared.session.lock().unwrap().failure.is_some() {
@@ -388,6 +396,9 @@ impl<S: Transport> TlsReadHalf<S> {
             self.push().await;
             if let Some(result) = take(&mut self.shared.session.lock().unwrap()) {
                 return result;
+            }
+            if let Some(error) = self.deferred.take() {
+                return Err(error);
             }
             self.process().await?;
         }
@@ -561,7 +572,9 @@ impl<S: Transport> TlsStream<S> {
             return Err(Box::new(self));
         }
         let Self { read, write, facts } = self;
-        let TlsReadHalf { receiver, shared } = read;
+        let TlsReadHalf {
+            receiver, shared, ..
+        } = read;
         drop(shared);
         let writer = Arc::into_inner(write.shared)
             .and_then(|shared| shared.sender.into_inner().unwrap().into_inner());

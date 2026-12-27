@@ -360,7 +360,7 @@ pub use transfer::{append_some, read_some, CopyState, Transfer};
 mod buffered;
 pub use buffered::{AsyncBufRead, BufReader};
 mod append;
-pub use append::append_from;
+pub use append::{append_from, lend, MOST_LENT};
 mod buffers;
 pub use buffers::{BufferPool, OwnedBuffer};
 

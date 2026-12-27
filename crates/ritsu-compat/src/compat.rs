@@ -14,9 +14,8 @@ use ritsu::io::PollState;
 pub struct Compat<T> {
     pub(crate) inner: T,
     pub(crate) state: PollState,
-    // hyper offers uninitialized memory. Read into this buffer first.
     #[cfg(feature = "hyper")]
-    pub(crate) scratch: Vec<u8>,
+    pub(crate) offer: crate::hyper::Offer,
 }
 
 impl<T> Compat<T> {
@@ -26,7 +25,7 @@ impl<T> Compat<T> {
             inner,
             state: PollState::new(),
             #[cfg(feature = "hyper")]
-            scratch: Vec::new(),
+            offer: Default::default(),
         }
     }
 

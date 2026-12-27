@@ -38,8 +38,13 @@ The [loopback test](tests/hyper.rs) has complete client and server code.
   `into_inner` loses no data.
 - Close and shutdown send EOF without waiting for the peer. Flush does nothing
   on sockets.
-- hyper offers uninitialized memory. This crate has no unsafe code, so it reads
-  at most 8 KiB at a time into its own buffer and copies the bytes.
+- hyper offers uninitialized memory. This crate has no unsafe code, so it reads into
+  memory of the thread and copies the bytes. A read gets 8 KiB at first and up to
+  256 KiB while reads are full. The thread clears that memory after each read and keeps
+  at most 256 KiB. The connection keeps none.
+- hyper's own HTTP/1.1 buffer grows with full reads as well. After a large download an
+  idle connection keeps [about 0.5 MB](../../docs/receive.md#larger-reads), similar to
+  Tokio. `max_buf_size` of hyper bounds it. HTTP/2 keeps about 0.1 MB.
 - `HyperExecutor` owns its tasks. Dropping the last clone cancels them. A task
   that holds a clone, such as an HTTP/2 connection, keeps the executor alive.
 - hyper cannot observe a refused task. A full or closed runtime drops the

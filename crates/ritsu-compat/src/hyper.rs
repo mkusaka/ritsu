@@ -2,7 +2,7 @@
 use crate::Compat;
 use hyper::rt::{Executor, Read, ReadBufCursor, Sleep, Timer, Write};
 use ritsu::{
-    io::{PollRead, PollWrite},
+    io::{lend, PollRead, PollWrite, MOST_LENT},
     runtime::{RemoteTask, Spawner},
 };
 use std::{
@@ -25,7 +25,34 @@ macro_rules! native_entry {
 }
 entry_steps!(native_entry);
 
-const SCRATCH: usize = 8 * 1024;
+/// How much memory the next read may use. A thread clears all of it afterwards,
+/// so small messages must not pay for a large download.
+#[derive(Debug)]
+pub(crate) struct Offer(usize);
+
+impl Offer {
+    const FIRST: usize = 8 * 1024;
+
+    /// Double while reads fill it. Start again after one that needs little.
+    fn record(&mut self, offered: usize, count: usize) {
+        if count == self.0 {
+            self.0 = MOST_LENT.min(2 * self.0);
+        } else if count < offered / 4 {
+            self.0 = Self::FIRST;
+        }
+    }
+
+    /// A task may poll again and again without input, such as for its writes.
+    fn waited(&mut self) {
+        self.0 = Self::FIRST.max(self.0 / 2);
+    }
+}
+
+impl Default for Offer {
+    fn default() -> Self {
+        Self(Self::FIRST)
+    }
+}
 
 impl<T: PollRead + Unpin> Read for Compat<T> {
     fn poll_read(
@@ -35,13 +62,18 @@ impl<T: PollRead + Unpin> Read for Compat<T> {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         // Filling the cursor directly needs unsafe code. Copy instead, and
-        // never read more than fits, so the scratch buffer holds no data
-        // between calls.
-        this.scratch.resize(SCRATCH, 0);
-        let limit = dst.remaining().min(SCRATCH);
-        let free = &mut this.scratch[..limit];
-        let n = ready!(this.inner.poll_read(&mut this.state, cx, free))?;
-        dst.put_slice(&this.scratch[..n]);
+        // never read more than fits, so no data stays behind.
+        let offered = dst.remaining().min(this.offer.0);
+        let result = lend(offered, |free| {
+            let count = ready!(this.inner.poll_read(&mut this.state, cx, free))?;
+            let bytes = free.get(..count).ok_or(io::ErrorKind::InvalidData)?;
+            dst.put_slice(bytes);
+            Poll::Ready(io::Result::Ok(count))
+        });
+        if result.is_pending() {
+            this.offer.waited();
+        }
+        this.offer.record(offered, ready!(result)?);
         Poll::Ready(Ok(()))
     }
 }
@@ -260,6 +292,25 @@ impl Drop for Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offer_grows_with_full_reads_and_starts_again_after_a_small_one() {
+        let mut offer = Offer::default();
+        for expected in [16, 32, 64, 128, 256, 256] {
+            offer.record(offer.0, offer.0);
+            assert_eq!(offer.0, expected * 1024);
+        }
+        // Half full, or full of the little that hyper had room for.
+        offer.record(offer.0, offer.0 / 2);
+        offer.record(100, 100);
+        assert_eq!(offer.0, 256 * 1024);
+        offer.waited();
+        assert_eq!(offer.0, 128 * 1024);
+        offer.record(offer.0, 100);
+        assert_eq!(offer.0, Offer::FIRST);
+        offer.waited();
+        assert_eq!(offer.0, Offer::FIRST);
+    }
 
     #[test]
     fn tasks_stay_on_the_chosen_worker() {

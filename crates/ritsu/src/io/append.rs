@@ -1,8 +1,11 @@
 //! Reads that take memory for the input that arrived, not for the wait.
 use std::{cell::RefCell, io};
 
-/// Largest single read through the memory of a thread.
+/// Largest single read of [`append_from`].
 const SCRATCH: usize = 16 * 1024;
+
+/// Most memory that [`lend`] offers to one read, and that a thread keeps.
+pub const MOST_LENT: usize = 256 * 1024;
 
 thread_local! {
     static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -12,16 +15,8 @@ thread_local! {
 /// append what it returned to the vector. Nothing is appended after an error,
 /// such as WouldBlock. The read gets at most `limit` bytes and at most 16 KiB.
 ///
-/// # Isolation
-/// Connections of different clients share this memory, so it is zero whenever
-/// a read begins. All of it that a read could write to is cleared afterwards,
-/// whatever count the read reported and also if it failed or panicked. Only the
-/// reported bytes are copied, and a count beyond the memory is an error. A
-/// reader that reports more than it wrote therefore gets zeros, never bytes of
-/// another connection.
-///
-/// The memory is used within this call only. No future can hold it, so a task
-/// may continue on another thread.
+/// Only the reported bytes are copied, and a count beyond the memory is an error.
+/// See [`lend`] for how connections are kept apart.
 pub fn append_from(
     dst: &mut Vec<u8>,
     limit: usize,
@@ -30,11 +25,31 @@ pub fn append_from(
     if limit == 0 {
         return Ok(0);
     }
-    let mut shared = Shared::take(limit.min(SCRATCH));
-    let count = read(shared.bytes())?;
-    let bytes = shared.bytes().get(..count);
-    dst.extend_from_slice(bytes.ok_or(io::ErrorKind::InvalidData)?);
-    Ok(count)
+    lend(limit.min(SCRATCH), |space| {
+        let count = read(space)?;
+        dst.extend_from_slice(space.get(..count).ok_or(io::ErrorKind::InvalidData)?);
+        Ok(count)
+    })
+}
+
+/// Run one nonblocking read with memory of this thread, for adapters that have
+/// to copy what arrived. The memory has `len` bytes, but at most [`MOST_LENT`].
+///
+/// # Isolation
+/// Connections of different clients share this memory, so it is zero whenever
+/// a read begins. All of it is cleared afterwards, whatever the read reported
+/// and also if it failed or panicked. A reader that reports more than it wrote
+/// therefore gets zeros, never bytes of another connection.
+///
+/// The memory is used within this call only. No future can hold it, so a task
+/// may continue on another thread.
+///
+/// # Cost
+/// Clearing takes time for each byte offered, not for each byte read. Offer
+/// little unless earlier reads were full. A thread keeps its largest offer until
+/// it ends, and at least 16 KiB.
+pub fn lend<T>(len: usize, read: impl FnOnce(&mut [u8]) -> T) -> T {
+    read(Shared::take(len.min(MOST_LENT)).bytes())
 }
 
 /// The memory of the thread, zero at first. Taken out while it is used, so that
@@ -47,7 +62,9 @@ struct Shared {
 impl Shared {
     fn take(offered: usize) -> Self {
         let mut memory = BYTES.try_with(RefCell::take).unwrap_or_default();
-        memory.resize(SCRATCH, 0);
+        if memory.len() < offered.max(SCRATCH) {
+            memory.resize(offered.max(SCRATCH), 0);
+        }
         Self { memory, offered }
     }
 
@@ -149,6 +166,21 @@ mod tests {
         assert_clean();
         assert_eq!(append_from(&mut dst, 0, |_| panic!()).unwrap(), 0);
         assert_eq!(dst, b"ab");
+    }
+
+    #[test]
+    fn lent_memory_is_bounded_and_clean_at_every_size() {
+        for len in [0, 100, SCRATCH, MOST_LENT, usize::MAX, 100, MOST_LENT] {
+            let offered = lend(len, |space| {
+                assert!(space.iter().all(|&byte| byte == 0), "bytes of another read");
+                space.fill(0xA5);
+                space.len()
+            });
+            assert_eq!(offered, len.min(MOST_LENT));
+        }
+        let kept = BYTES.with_borrow(Vec::len);
+        assert_eq!(kept, MOST_LENT);
+        assert_clean();
     }
 
     #[test]

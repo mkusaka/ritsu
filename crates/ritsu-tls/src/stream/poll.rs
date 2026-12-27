@@ -13,7 +13,8 @@ fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     pin!(checkpoint()).poll(cx)
 }
 
-/// As [`TlsStream::read`]. Pending has consumed no plaintext, and wakes the
+/// As [`TlsStream::read`], but one call goes on while more input is there without
+/// a wait, until `dst` is full. Pending has consumed no plaintext, and wakes the
 /// task for progress of pending records as well.
 impl<S: Transport> PollRead for TlsReadHalf<S>
 where
@@ -28,6 +29,37 @@ where
         if dst.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        // Whatever ends this after some plaintext is found again by the next
+        // read, except an error of the inner stream.
+        let mut count = 0;
+        while count < dst.len() {
+            match self.poll_more(state, cx, &mut dst[count..]) {
+                // The next read finds the end of the input again.
+                Poll::Ready(Ok(0)) => break,
+                Poll::Ready(Ok(more)) => count += more,
+                Poll::Ready(Err(error)) if count > 0 => {
+                    self.deferred = Some(error);
+                    break;
+                }
+                Poll::Pending if count > 0 => break,
+                other => return other,
+            }
+        }
+        Poll::Ready(Ok(count))
+    }
+}
+
+impl<S: Transport> TlsReadHalf<S>
+where
+    S::Reader: PollRead,
+{
+    /// The next plaintext, up to one batch of ciphertext.
+    fn poll_more(
+        &mut self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
         loop {
             ready!(poll_checkpoint(cx));
             // This also makes a best effort to send the alert for a failure.
@@ -35,7 +67,12 @@ where
             if let Some(result) = self.shared.session.lock().unwrap().take(dst) {
                 return Poll::Ready(result);
             }
-            let Self { receiver, shared } = self;
+            if let Some(error) = self.deferred.take() {
+                return Poll::Ready(Err(error));
+            }
+            let Self {
+                receiver, shared, ..
+            } = self;
             ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
             self.feed()?;
         }
