@@ -1,5 +1,5 @@
 // The raw allocation boundary is modeled by typed pointer permissions.
-// The Box allocator and NonNull conversion still require Rust contracts.
+// NonNull uses vstd's specified round trip. Box conversion is still trusted.
 include!("strong.rs");
 include!("../src/strong_layout.rs");
 use vstd::atomic::{PAtomicUsize as AtomicUsize,PermissionUsize};
@@ -42,14 +42,15 @@ fn new_raw<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Physical<T>>))
     let (allocation,Tracked(count))=owner_init!(value,[permission]);
     ptr_mut_write(p,Tracked(&mut body),allocation);
     proof {body.is_nonnull();}
-    (p,Tracked(Physical{body,free,count}))
+    let owner=wrap_owner(p);
+    (owner.as_ptr(),Tracked(Physical{body,free,count}))
 }
 
 fn view_raw<'a,T>(p:*mut Allocation<T>,Tracked(s):Tracked<&'a Physical<T>>)->(out:&'a T)
     requires backing(p,s),
     ensures *out==s.body.value().value,
 {
-    owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(&s.body))])
+    owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(&s.body))])
 }
 
 fn retain_raw<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Physical<T>>,seen:usize)
@@ -81,16 +82,22 @@ fn invoke<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,value:T,finish:F,Tracked(free
     finish(value)
 }
 
-struct Owner<T> { ptr:*mut Allocation<T> }
+struct Owner<T> { ptr:core::ptr::NonNull<Allocation<T>> }
+fn wrap_owner<T>(p:*mut Allocation<T>)->(out:Owner<T>)
+    requires p.addr()!=0,
+    ensures out.ptr.as_ptr()==p,
+{
+    Owner{ptr:owner_pointer!(new p)}
+}
 impl<T> Owner<T> {
     fn as_ptr(&self)->(out:*mut Allocation<T>)
-        ensures out==self.ptr,
-    {self.ptr}
+        ensures out==self.ptr.as_ptr(),
+    {owner_pointer!(raw self.ptr)}
     fn allocation<'a>(&self,Tracked(body):Tracked<&'a PointsTo<Allocation<T>>>)->(out:&'a Allocation<T>)
-        requires body.ptr()==self.ptr,body.is_init(),
+        requires body.ptr()==self.ptr.as_ptr(),body.is_init(),
         ensures *out==body.value(),
     {
-        ptr_ref(self.ptr as *const Allocation<T>,Tracked(body))
+        ptr_ref(self.as_ptr() as *const Allocation<T>,Tracked(body))
     }
 }
 
@@ -106,7 +113,7 @@ fn release_raw<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Physi
     },
 {
     let tracked mut s=s;
-    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(&s.body))],
+    release_owner!(wrap_owner(p),p,[verus_exec_expr!(Tracked(&s.body))],
         [verus_exec_expr!(Tracked(&mut s.count))],previous=>previous,
         verus_exec_expr!({
             assert(s.count.value()==0);

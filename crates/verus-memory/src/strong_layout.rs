@@ -119,3 +119,14 @@ macro_rules! cloned_owner {
         }
     };
 }
+
+// Preserve the allocated pointer and its provenance in the handle.
+#[allow(unused_macros)]
+macro_rules! owner_pointer {
+    (new $raw:expr) => {
+        core::ptr::NonNull::new($raw).unwrap()
+    };
+    (raw $ptr:expr) => {
+        $ptr.as_ptr()
+    };
+}

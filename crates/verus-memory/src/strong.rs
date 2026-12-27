@@ -72,13 +72,13 @@ impl<T> Strong<T> {
     pub fn new(value: T) -> Self {
         let allocation = Box::new(owner_init!(value, []));
         Self {
-            ptr: NonNull::new(Box::into_raw(allocation)).unwrap(),
+            ptr: owner_pointer!(new Box::into_raw(allocation)),
             ownership: PhantomData,
         }
     }
 
     fn as_ptr(&self) -> *mut Allocation<T> {
-        self.ptr.as_ptr()
+        owner_pointer!(raw self.ptr)
     }
 
     #[allow(unsafe_code)]

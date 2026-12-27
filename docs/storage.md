@@ -3351,3 +3351,13 @@ across the release, carry the token through the mask OR and consume
 the resulting allocation receipt only after the bit is returned.
 This checks the order for both failed publication and a normal
 claim, conditional on the pointer exchange witness.
+
+### B273. Pointer representation through Strong release
+
+The pinned Verus standard library at 7c69201 supplies specifications
+for `NonNull::new` and `NonNull::as_ptr`. This allows checking the
+actual wrapping and projection in the SC owner. Typed allocation
+supplies non-nullness. The projected pointer must equal the original
+with its provenance. The standard library specifications, allocator,
+Box conversions and the correspondence of `as_ref` to a permissioned
+borrow remain trusted. The weak client still uses its raw projection.

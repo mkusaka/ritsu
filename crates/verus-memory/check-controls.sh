@@ -427,6 +427,29 @@ if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function compe
 fi
 echo 'Negative control passed: the competing CAS is stale only for the original word.'
 
+# Returning a slot consumes its linear lease. The pointer exchange
+# must borrow that same lease before the release.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i '/let value = \$take;/ {h;d;}; /let _ = \$release;/ G' "$tmp/src/transport_close.rs"
+if "$verus" "$tmp/proofs/index_overlap.rs" --verify-root --verify-function competing_thieves >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'error[E0382]' "$tmp/log" ||
+   ! grep -Fq 'lease' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a boxed slot cannot be returned before extracting its pointer.'
+
+# Losing the original pointer must fail before any borrow or drop.
+cp -r crates/verus-memory/{src,proofs} "$tmp"
+sed -i 's/^        \$ptr.as_ptr()$/        core::ptr::null_mut()/' "$tmp/src/strong_layout.rs"
+if "$verus" "$tmp/proofs/strong_raw.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out==self.ptr.as_ptr()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a projected owner pointer must match its wrapped allocation.'
+
 # A finalizer cannot borrow storage after the deallocation token moved.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 "$verus" crates/verus-memory/proofs/strong_raw.rs

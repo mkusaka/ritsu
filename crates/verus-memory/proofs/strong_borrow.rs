@@ -39,7 +39,8 @@ fn independent<'a,T>(p:*mut Allocation<T>,Tracked(h):Tracked<&'a Share<T>>)->(ou
     requires h.resource().is_init(),h.resource().ptr()==p,
     ensures *out==h.resource().value().value,
 {
-    owner_value!(Owner{ptr:p},[verus_exec_expr!(Tracked(h.borrow()))])
+    proof {h.borrow().is_nonnull();}
+    owner_value!(wrap_owner(p),[verus_exec_expr!(Tracked(h.borrow()))])
 }
 
 fn clone_share<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
@@ -82,7 +83,7 @@ fn release_share<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Poo
 {
     let tracked mut s=s;
     proof {h.agree(&s.credit);}
-    release_owner!(Owner{ptr:p},p,[verus_exec_expr!(Tracked(h.borrow()))],
+    release_owner!(wrap_owner(p),p,[verus_exec_expr!(Tracked(h.borrow()))],
         [verus_exec_expr!(Tracked(&mut s.count))],previous=>verus_exec_expr!({
             proof {s.credit.combine(h);}
             previous
