@@ -1447,3 +1447,8 @@ history with the observed live count and exchange amount, returning the
 actual pending permission and notification. The event classification
 and peer availability are inputs. This is the serial SC client of the
 handshake. Concurrent weak publication still uses the iRC11 client.
+
+`replay_pair` applies one counter operation against both workers and
+extends both histories with exactly the same event. `replay_turn` allows
+either orientation and accounts for a gate notification without
+rearming a consumed flag. The two pending permissions remain distinct.

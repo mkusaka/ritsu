@@ -2587,6 +2587,7 @@ fn replay_counter(live:&mut usize,peer:&mut usize,pending:crate::live::Closing,o
         op.receive ==> *old(peer)>0,op.send ==> *old(peer)<usize::MAX,
     ensures out.2@.legal(w,cap),out.2@.end()==evolve(t.end(),j,a),
         out.2@.events==t.events.push((j,a)),
+        out.2@.states==t.states.push(evolve(t.end(),j,a)),
         out.2@.counts==t.counts.push((*final(live),pending_count(op,t.count().1,scan))),
         out.2@.drains==t.drains.push(exchanged(op,t.count().1,scan)),
         out.0.holds(out.2@.count().1),out.2@.count().0==*final(live),
@@ -2610,5 +2611,116 @@ fn replay_counter(live:&mut usize,peer:&mut usize,pending:crate::live::Closing,o
         extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,a,next,drained);
     }
     (remaining,ask,Ghost(t.append(j,a,next,drained)))
+}
+}
+
+// Both projections share the exact same event stream. An incoming
+// transfer drains the destination and subtracts directly at the source.
+// No second invocation of the transfer operation is necessary.
+verus! {
+spec fn paired_counts(t:CounterTrace,u:CounterTrace,w:nat,v:nat,cap:nat)->bool {
+    &&& w!=v && t.legal(w,cap) && u.legal(v,cap)
+    &&& t.states==u.states && t.events==u.events
+}
+
+spec fn charged_here(p:Fleet,j:Job,a:Action,w:nat,v:nat)->bool {
+    match a {
+        Action::Admit=>j.home==w,
+        Action::Install(d)=>d==w && (p.jobs[j].owner==v || p.jobs[j].owner==w),
+        Action::Release=>p.jobs[j].owner==w,
+        _=>true,
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn peer_effect(t:CounterTrace,u:CounterTrace,w:nat,v:nat,cap:nat,j:Job,a:Action,op:CounterOp)
+    requires paired_counts(t,u,w,v,cap),allowed(t.end(),cap,j,a),
+        charged_here(t.end(),j,a,w,v),implements_effect(op,counter_effect(t.end(),w,(j,a)),a),
+    ensures !op.send,
+        counter_effect(u.end(),v,(j,a))==if op.receive {(-1int,0int)} else {(0int,0int)},
+        op.receive ==> u.count().1 < u.count().0,
+{
+    let k=u.events.len();
+    counter_prefix(u.states,u.events,cap,v,u.counts,u.drains,k);
+    trace(u.states,u.events,cap,k);
+    assert(u.end()==u.states[k as int] && u.count()==u.counts[k as int]);
+    assert(t.end()==u.end());
+    counter_action(u.end(),v,cap,j,a);
+    if op.receive {
+        assert(counter_effect(u.end(),v,(j,a))==(-1int,0int));
+        assert(u.end().workers[v].live>0);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn replay_pair(live:&mut usize,peer:&mut usize,pending:crate::live::Closing,
+        untouched:crate::live::Closing,op:CounterOp,scan:bool,
+        Ghost(t):Ghost<CounterTrace>,Ghost(u):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,
+        Ghost(a):Ghost<Action>,Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(crate::live::Closing,crate::live::Closing,bool,Ghost<CounterTrace>,Ghost<CounterTrace>))
+    requires paired_counts(t,u,w,v,cap),allowed(t.end(),cap,j,a),charged_here(t.end(),j,a,w,v),
+        *old(live)==t.count().0,*old(peer)==u.count().0,
+        pending.holds(t.count().1),untouched.holds(u.count().1),
+        implements_effect(op,counter_effect(t.end(),w,(j,a)),a),
+    ensures paired_counts(out.3@,out.4@,w,v,cap),
+        out.3@.events==t.events.push((j,a)),out.3@.end()==evolve(t.end(),j,a),
+        out.3@.states==t.states.push(evolve(t.end(),j,a)),
+        out.0.holds(out.3@.count().1),out.3@.count().0==*final(live),
+        out.4@.count()==(*final(peer),u.count().1),out.1==untouched,
+        out.1.holds(out.4@.count().1),out.2==(op.post && pending.armed()),
+        out.0.armed()==(!op.post && pending.armed()),
+        if op.receive {*final(peer)+1==*old(peer)} else {*final(peer)==*old(peer)},
+{
+    proof {peer_effect(t,u,w,v,cap,j,a,op);}
+    let (word,ask,Ghost(active))=replay_counter(live,peer,pending,op,scan,
+        Ghost(t),Ghost(j),Ghost(a),Ghost(w),Ghost(cap));
+    let ghost next=(*peer,u.count().1);
+    let ghost passive=u.append(j,a,next,0usize);
+    proof {
+        extend_counters(u.states,u.events,cap,v,u.counts,u.drains,j,a,next,0usize);
+        assert(passive.legal(v,cap));
+        assert(passive.states==active.states);
+    }
+    (word,untouched,ask,Ghost(active),Ghost(passive))
+}
+}
+
+// A worker action selects the destination side of a steal or the
+// owner of a newly posted return. A scan is optional except on entry.
+verus! {
+spec fn routes(op:(bool,bool,CounterOp),p:Fleet,e:(Job,Action),w:nat,v:nat)->bool {
+    let dst=if op.0 {w} else {v};
+    let src=if op.0 {v} else {w};
+    &&& charged_here(p,e.0,e.1,dst,src)
+    &&& implements_effect(op.2,counter_effect(p,dst,e),e.1)
+}
+
+spec fn flags(l:crate::live::Closing,r:crate::live::Closing)->nat {
+    (if l.armed() {1nat}else{0nat})+(if r.armed() {1nat}else{0nat})
+}
+
+#[verifier::spinoff_prover]
+fn replay_turn(left:&mut usize,right:&mut usize,l:crate::live::Closing,r:crate::live::Closing,
+        op:(bool,bool,CounterOp),Ghost(t):Ghost<CounterTrace>,Ghost(u):Ghost<CounterTrace>,
+        Ghost(e):Ghost<(Job,Action)>,Ghost(w):Ghost<nat>,Ghost(v):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(crate::live::Closing,crate::live::Closing,bool,Ghost<CounterTrace>,Ghost<CounterTrace>))
+    requires paired_counts(t,u,w,v,cap),allowed(t.end(),cap,e.0,e.1),routes(op,t.end(),e,w,v),
+        *old(left)==t.count().0,*old(right)==u.count().0,
+        l.holds(t.count().1),r.holds(u.count().1),
+    ensures paired_counts(out.3@,out.4@,w,v,cap),
+        out.3@.events==t.events.push(e),out.3@.end()==evolve(t.end(),e.0,e.1),
+        out.3@.states==t.states.push(evolve(t.end(),e.0,e.1)),
+        out.0.holds(out.3@.count().1),out.3@.count().0==*final(left),
+        out.1.holds(out.4@.count().1),out.4@.count().0==*final(right),
+        flags(out.0,out.1)+(if out.2 {1nat}else{0nat})==flags(l,r),
+{
+    if op.0 {
+        replay_pair(left,right,l,r,op.2,op.1,Ghost(t),Ghost(u),Ghost(e.0),Ghost(e.1),
+            Ghost(w),Ghost(v),Ghost(cap))
+    } else {
+        let (b,a,signal,next,other)=replay_pair(right,left,r,l,op.2,op.1,
+            Ghost(u),Ghost(t),Ghost(e.0),Ghost(e.1),Ghost(v),Ghost(w),Ghost(cap));
+        (a,b,signal,other,next)
+    }
 }
 }
