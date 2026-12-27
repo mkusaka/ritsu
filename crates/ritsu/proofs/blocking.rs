@@ -26,21 +26,10 @@ mod jobs {
     }
 }
 include!("../../verus-memory/proofs/publication.rs");
-include!("../src/blocking_steps.rs");
+#[path = "../src/blocking_steps.rs"]
+mod blocking_steps;
+use blocking_steps::finish_job;
 use std::collections::VecDeque;
-macro_rules! check_job {
-    (fn finish_job<S,T,E>($s:ident:S,$r:ident:Result<T,E>)->Result<(S,T),(S,E)> $body:block) => {
-        verus! {
-            fn finish_job<S,T,E>($s:S,$r:Result<T,E>)->(out:Result<(S,T),(S,E)>)
-                ensures match $r {
-                    Ok(v)=>out==Ok::<_,(S,E)>(($s,v)),
-                    Err(e)=>out==Err::<(S,T),_>(($s,e)),
-                },
-            $body
-        }
-    }
-}
-blocking_steps!(check_job);
 
 verus! {
 fn complete<T,E>(queue:&mut VecDeque<Slot<T>>,closed:bool,result:Result<T,E>)
@@ -71,15 +60,26 @@ fn settle<T,E>(sender:Slot<T>,result:Result<T,E>)->(out:(Slot<T>,Option<T>,Optio
         Err(e)=>out.0==Slot::<T>::Closed && out.1.is_none() && out.2==Some(e),
     },
 {
-    match finish_job(sender,result) {
-        Ok((mut slot,value))=>{
+    finish_job(sender,result,
+        |input:Slot<T>,value:T| -> (out:(Slot<T>,Option<T>,Option<E>))
+            requires !(input is Full),
+            ensures out.2.is_none() && if input is Empty {
+                out.0==Slot::Full(value) && out.1.is_none()
+            } else {
+                out.0==Slot::<T>::Closed && out.1==Some(value)
+            },
+        {
+            let mut slot=input;
             let discarded=match publish(&mut slot,value) {Ok(())=>None, Err(v)=>Some(v)};
             (slot,discarded,None)
         },
-        Err((mut slot,payload))=>{
+        |input:Slot<T>,payload:E| -> (out:(Slot<T>,Option<T>,Option<E>))
+            requires !(input is Full),
+            ensures out.0==Slot::<T>::Closed && out.1.is_none() && out.2==Some(payload),
+        {
+            let mut slot=input;
             let _=close(&mut slot);
             (slot,None,Some(payload))
-        }
-    }
+        })
 }
 }

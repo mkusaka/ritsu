@@ -17,13 +17,9 @@ use std::{
 mod shared;
 pub use shared::{set_max_threads, spawn, JobError};
 
-include!("blocking_steps.rs");
-macro_rules! plain {
-    ($item:item) => {
-        $item
-    };
-}
-blocking_steps!(plain);
+#[path = "blocking_steps.rs"]
+mod blocking_steps;
+use blocking_steps::finish_job;
 
 // A panic payload can itself panic on Drop. Limit disposal to one
 // attempt so a hostile destructor cannot recursively kill a worker.
@@ -350,15 +346,17 @@ fn pack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, tx: oneshot::
     Box::new(move || {
         // Keep the sender outside the job's unwind. Its notification
         // may itself panic when the receiver registered a custom waker.
-        match finish_job(tx, catch_unwind(AssertUnwindSafe(f))) {
-            Ok((sender, value)) => {
+        finish_job(
+            tx,
+            catch_unwind(AssertUnwindSafe(f)),
+            |sender, value| {
                 let _ = sender.send(value);
-            }
-            Err((sender, payload)) => {
+            },
+            |sender, payload| {
                 let _ = isolated(|| drop(sender));
                 dispose(payload);
-            }
-        }
+            },
+        )
     })
 }
 
