@@ -3252,4 +3252,58 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: successful cancellation spends one unit of debt.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i '/let rest=release(p,pool,slot,Tracked(&mut view)/c\    let rest=pool;' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function finish_claim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest@.n==1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: retirement spends the slot before the lease node.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/if progress {completed=completed+1;}/if progress {losses=losses+1;}/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function service_retirement >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(remaining_debits(&next)+completed==remaining_debits(&r))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: successful retirement shortens the pending debit chain.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/resident_slot::detach(slot,selected.1,selected.2,\&mut free,Ghost(expected))/resident_slot::retain(slot,Ghost(selected.2),Ghost(expected))/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function finish_claim >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(free==if key.2==u64::MAX' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: only successful election recycles the nonexhausted slot.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i '/let rem=release(p,pool,entry,Tracked(&mut view)/c\    let rem=pool;' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rem@.n==1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: removing the cell still requires its physical debit.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/if owed(\&next)==owed(\&previous) {retries=retries+1;}/if false {retries=retries+1;}/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(owed(&next)+used==owed(&start)+retries)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: failed table service consumes budget without spending ownership.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/group_claim!(@steps target.retired,/group_claim!(@steps false,/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-module resident_slot >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(denied.is_none())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: an in-place retired entry cannot issue another claim.'
 fi

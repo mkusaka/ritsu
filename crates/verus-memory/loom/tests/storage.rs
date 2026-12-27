@@ -496,6 +496,11 @@ mod handoff {
     }
 
     #[test]
+    fn independent_slab_claims_publish_before_final_removal() {
+        loom::model(independent_claim_handoff);
+    }
+
+    #[test]
     fn last_group_releases_an_orphaned_table_before_its_live_node() {
         loom::model(|| drain_last_group(false));
     }

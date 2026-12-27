@@ -12,8 +12,8 @@ struct Record {
 
 impl Drop for Record {
     fn drop(&mut self) {
-        // The two writes after unlock have no mailbox synchronization
-        // with one another. The last debit must acquire the other one.
+        // Concurrent writers rely on the final debit to acquire the
+        // earlier owner's publication before running the destructor.
         assert_eq!(self.creator.load(Ordering::Relaxed), 5);
         assert_eq!(self.worker.load(Ordering::Relaxed), 7);
         assert_eq!(self.drops.fetch_add(1, Ordering::Relaxed), 0);
@@ -133,4 +133,35 @@ fn live_successors() {
     other.join().unwrap();
     assert!(observer.upgrade().is_none());
     assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+fn independent_claim_handoff() {
+    use super::ConcurrentSlab;
+
+    let slab = ConcurrentSlab::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let key = slab.insert(Record {
+        initialized: AtomicUsize::new(3),
+        creator: AtomicUsize::new(0),
+        worker: AtomicUsize::new(0),
+        drops: drops.clone(),
+    });
+    let first = slab.acquire(key).unwrap();
+    let remote = thread::spawn(move || {
+        first.worker.store(7, Ordering::Relaxed);
+        drop(first);
+    });
+
+    // The previous claim can depart during either count update.
+    let second = slab.acquire(key).unwrap();
+    assert_eq!(second.initialized.load(Ordering::Relaxed), 3);
+    assert!(slab.retire(key));
+    assert!(slab.acquire(key).is_none());
+    assert_eq!(slab.occupied(), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+    second.creator.store(5, Ordering::Relaxed);
+    drop(second);
+    remote.join().unwrap();
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert_eq!(slab.occupied(), 0);
 }

@@ -309,35 +309,9 @@ impl<T> Arena<T> {
 }
 
 
-proof fn value_frame<T>(v:Seq<Cell<T>>,next:Seq<Cell<T>>,free:Option<usize>,
-    chain:Seq<usize>,live:Set<usize>,k:usize)
-    requires state(v,free,chain,live),live.contains(k),next.len()==v.len(),
-        next[k as int].value.is_some(),next[k as int].generation==v[k as int].generation,
-        next[k as int].next==v[k as int].next,
-        forall|i:int| 0<=i<v.len() && i!=k ==> #[trigger] next[i]==v[i],
-    ensures state(next,free,chain,live),
-        forall|i:usize,g:u64| #[trigger] expired(v,chain,i,g) ==> expired(next,chain,i,g),
-{
-    assert forall|j:int| 0<=j<chain.len() implies #[trigger] linked_cell(next,chain,j) by {
-        assert(linked_cell(v,chain,j));
-        assert(chain[j]!=k);
-        assert(next[chain[j] as int]==v[chain[j] as int]);
-    }
-    assert forall|i:usize| #[trigger] live.contains(i)==
-        (i<next.len() && next[i as int].value.is_some()) by {
-        assert(live.contains(i)==(i<v.len() && v[i as int].value.is_some()));
-    }
-    assert forall|i:usize| i<next.len() && !chain.contains(i) implies (
-        #[trigger] next[i as int].next.is_none() &&
-        (next[i as int].value.is_none() ==> next[i as int].generation==u64::MAX)) by {
-        assert(v[i as int].next.is_none());
-    }
-    assert forall|i:usize,g:u64| #[trigger] expired(v,chain,i,g) implies
-        expired(next,chain,i,g) by {
-        if i!=k {assert(next[i as int]==v[i as int]);}
-    }
 }
-
+include!("SLOT_FRAME");
+verus! {
 #[verifier::spinoff_prover]
 fn replace_in_place<T>(a:&mut Arena<T>,key:Key,new:T,Ghost(chain):Ghost<Seq<usize>>,
     Ghost(live):Ghost<Set<usize>>)->(out:Result<T,T>)
@@ -438,7 +412,7 @@ fn paired_arenas<T>(counter:&PAtomicUsize,Tracked(p):Tracked<&mut PermissionUsiz
 
 def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
-    source = project(text, exact)
+    source = project(text, exact).replace('SLOT_FRAME', str(HERE / 'proofs/support/slot_frame.rs'))
     slab = HERE / "proofs/slab.rs"
     slab.read_text()
     resident = (HERE / "proofs/support/arena_retire.rs").read_text()

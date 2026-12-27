@@ -5704,3 +5704,113 @@ share. The candidate's failed retain CAS observes one instead of two
 groups. Only the retried attempt obtains a fresh ticket. Releasing the old
 physical owner leaves two shares covering the resident and the new claim.
 A control refreshes a disposable copy of the observed count.
+
+### B503. Follow retirement before the weak claim debit
+
+The iRC11 client starts with the counter and payload in one allocation.
+A successful acquisition can remain live when retirement consumes
+admission. On each unsuccessful debit the returned state retains both
+physical credits, outstanding tickets and the thread view. Only the
+last logical claim elects removal, then the slot and lease spend their
+physical shares in order. The new mutation omits the slot release.
+This path carries the key across the weak atomic operations. Concrete
+Arena removal remains checked independently by the SC client.
+
+### B504. Bound service of admission-first retirement
+
+The iRC11 service loop runs from a newly allocated node through claim,
+admission closure and physical release with or without a surviving claim.
+A yield preserves the same backing pool and pointer, carries the latest
+view and conserves the number of logical rights. At most two successful
+debits remain. A budget of two plus the actual number of failed service
+attempts therefore suffices. Repeated interference remains unbounded.
+
+B502 also exposes the successful comparison in the checked
+`claim_group` contract. This excludes a grant after a stale observation
+without appealing to an external CAS assumption.
+
+### B505. Reuse production slot retirement after weak election
+
+The last claim's weak CAS now runs while the slot share sits inside
+the production cell representation. Failure recovers that same share
+without touching the free list. A successful election runs the checked
+`retire_cell` transition before releasing either physical share. The
+local client starts with an empty free list. The cell contract covers
+an arbitrary previous head, including saturation at `u64::MAX`. A
+negative control recovers the share without recycling the slot.
+
+This imports the same storage transition proof in both verifier builds.
+The weak projection still receives exclusive access to a single matching
+slot. Index lookup and the complete vector invariant remain in the
+public Arena proof.
+
+### B506. Borrow the resident share to release sole admission
+
+For a node with no surviving group the admission CAS now borrows
+directly from the occupied cell. A failed attempt returns that same
+owner. A successful one uses its elected key to update the generation
+and recycle the slot before consuming the final payload.
+
+### B507. Distinguish exhaustion from ordinary generation changes
+
+After a weak terminal debit the client now checks the native generation
+comparison as well as vacancy. At the maximum generation the identifier
+still matches and vacancy alone rejects access. Otherwise the increment
+makes the old identifier fail and the slot becomes the new free head.
+
+### B508. Transfer a weak claim through a whole slot vector
+
+A second iRC11 client places the retained slot credit in an arbitrary
+valid vector at the predicted generational key. Installation reconstructs
+the occupied state from a vacant head or append position. A failed CAS
+preserves the entire vector, chain, owner and view. Success uses the
+elected key to remove exactly one cell, preserves unrelated slots and
+all older tombstones, rejects the expired key, and debits both physical
+owners. The new control removes the slot without debiting its share.
+
+This is a terminal projection after admission has closed. It does not
+derive table lock ownership or interleave unrelated vector mutations.
+
+### B509. Publish before acquiring or retiring the weak node
+
+The vector client now inserts the original physical owner before
+acquisition and borrows the slot for the first claim. An admitted lease
+keeps its own logical and physical credits. If no claim succeeds, only
+the slot remains. Each subsequent step either preserves all rights,
+consumes admission while retaining both physical shares, or removes the
+winning slot and releases exactly its owners. The vector stays intact
+on every nonterminal step. No reconstruction of a retired cell is needed
+for this composition.
+
+### B510. Compose weak retirement from publication to vector reclamation
+
+`retire_with_storage` selects the real free head or append position,
+publishes and borrows the node in the vector, closes admission and runs
+the weak debit service. If the budget expires, the same physical table
+owner remains installed and the returned credits are valid input to
+`service_installed`. That driver keeps the pointer, free list, slot vector
+and thread view across failed attempts. Each successful debit reduces
+the remaining rights by one. At most two successes suffice. Completion
+returns the original payload, restores the initial live set and expires
+the new key without revalidating any earlier tombstone.
+
+The client uses exclusive vector access and an arbitrary arena identity.
+It does not prove how mutex ownership is acquired or how often contending
+weak comparisons eventually succeed.
+
+### B511. Keep admission closure in the installed weak entry
+
+The weak client now stores the retirement flag next to each node share.
+The same checked `retire_once` operation updates the actual slot through
+a mutable vector borrow. Every retry retains the flag and removal
+requires a retired entry. A shared frame lemma preserves the vector
+and tombstone invariants for this update in both public Arena and
+weak clients. Reopening the retired claim gate fails the new control.
+
+### B512. Race the departing group against acquisition and retirement
+
+The same native and Loom test drops the first claim on a peer while the
+main thread acquires a second independent claim and retires the key.
+Each writes to the payload with Relaxed ordering. Its final destructor
+must observe both writes, run exactly once and leave no occupied entry.
+Run the storage tests with filter `independent_slab_claims`.
