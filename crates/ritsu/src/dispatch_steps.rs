@@ -76,3 +76,36 @@ pub fn release_index<T>(slot: &Option<T>, free: &mut Vec<usize>, id: usize) {
         free.push(id);
     }
 }
+
+/// Reuse the last free index, or append one empty slot.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures
+        old(free)@.len() == 0 ==> {
+            &&& final(slots)@ == old(slots)@.push(None::<T>)
+            &&& final(free)@ == old(free)@
+            &&& out == old(slots)@.len()
+        },
+        old(free)@.len() > 0 ==> {
+            &&& final(slots)@ == old(slots)@
+            &&& final(free)@ == old(free)@.drop_last()
+            &&& out == old(free)@.last()
+        },
+))]
+pub fn reserve_index<T>(slots: &mut Vec<Option<T>>, free: &mut Vec<usize>) -> usize {
+    match free.pop() {
+        Some(id) => id,
+        None => {
+            slots.push(None);
+            slots.len() - 1
+        }
+    }
+}
+
+/// Install a newly admitted job in its reserved slot.
+#[cfg_attr(verus_only, verus_spec(
+    requires *old(slot) == None::<T>,
+    ensures *final(slot) == Some(resident),
+))]
+pub fn install_job<T>(slot: &mut Option<T>, resident: T) {
+    *slot = Some(resident);
+}

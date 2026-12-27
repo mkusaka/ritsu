@@ -4423,3 +4423,379 @@ fn pending_round<F,H>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misse
     suspend_live(slot,body,state,tasks,index,free,Ghost(marked),Ghost(j),Ghost(w),Ghost(cap))
 }
 }
+
+verus! {
+spec fn ask(t:CounterTrace,j:Job)->CounterTrace {
+    t.append(j,Action::Request,t.count(),0)
+}
+
+spec fn interrupted_tail(t:CounterTrace,j:Job,early:bool)->CounterTrace {
+    if early {
+        ask(t,j).wake(j,notified_right()).append(j,Action::Local(Event::Pending,fresh()),t.count(),0)
+    } else {
+        ask(suspend_service(t,j,false),j).wake(j,fresh())
+    }
+}
+
+proof fn record_request(t:CounterTrace,w:nat,j:Job,cap:nat)
+    requires t.legal(w,cap),t.end().jobs.contains_key(j),
+    ensures ask(t,j).legal(w,cap),ask(t,j).count()==t.count(),
+        ask(t,j).end()==evolve(t.end(),j,Action::Request),
+{
+    extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,Action::Request,t.count(),0);
+}
+
+#[verifier::spinoff_prover]
+proof fn interrupt_right(t:CounterTrace,cap:nat,w:nat,j:Job,early:bool)
+    requires live_poll(t,cap,w,j,false),!t.end().jobs[j].aborted,
+    ensures ({
+        let u=interrupted_tail(t,j,early);
+        &&& u.legal(w,cap) && u.count()==t.count()
+        &&& u.end()==delivered(t.end(),j,early)
+        &&& consistent(u.end(),cap) && held_for_callback(u.end(),j,w)
+        &&& u.end().jobs[j].aborted && u.end().workers==t.end().workers
+        &&& u.events.len()==t.events.len()+3
+    }),
+{
+    trace(t.states,t.events,cap,t.events.len());
+    assert(consistent(t.end(),cap));
+    pending_converges(t.end(),j,w,cap,early);
+    if early {
+        record_request(t,w,j,cap);
+        mark_wake(ask(t,j),cap,w,j,false);
+        let notified=ask(t,j).wake(j,notified_right());
+        suspend_right(notified,cap,w,j,true);
+        let a=Action::Local(Event::Pending,fresh());
+        extend_counters(notified.states,notified.events,cap,w,notified.counts,notified.drains,
+            j,a,t.count(),0);
+    } else {
+        suspend_right(t,cap,w,j,false);
+        let idle=suspend_service(t,j,false);
+        record_request(idle,w,j,cap);
+        assert(dispatch(idle_right(),Event::Wake,fresh()));
+        append_wake(ask(idle,j),w,cap,j,fresh());
+    }
+}
+}
+
+verus! {
+// AbortHandle disarms a remote registration and wakes the offered
+// signal. It does not issue Event::Cancel on the local task.
+#[verifier::spinoff_prover]
+fn interrupt_requeue<F>(slot:&mut Option<(u64,F)>,body:(u64,F),state:&mut State,
+        tasks:&mut VecDeque<(usize,u64)>,index:usize,free:&mut Vec<usize>,
+        control:&mut Option<Option<(usize,u64)>>,early:bool,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:Ghost<CounterTrace>)
+    requires old(slot).is_none(),body.0==j.serial,!old(free)@.contains(index),
+        *old(state)==State::Running,*old(control)==Some(Some((index,body.0))),
+        live_poll(t,cap,w,j,false),!t.end().jobs[j].aborted,
+    ensures out@==interrupted_tail(t,j,early),out@.legal(w,cap),out@.count()==t.count(),
+        *final(slot)==Some(body),*final(state)==State::Queued,final(control).is_none(),
+        final(free)@==old(free)@,final(tasks)@==old(tasks)@.push((index,body.0)),
+        consistent(out@.end(),cap),held_for_callback(out@.end(),j,w),
+        out@.end().jobs[j].aborted,out@.end().workers==t.end().workers,
+{
+    proof {
+        trace(t.states,t.events,cap,t.events.len());
+        assert(consistent(t.end(),cap));
+        interrupt_right(t,cap,w,j,early);
+    }
+    if early {
+        let signal=request_across_pending(control,true,Ghost(t.end()),Ghost(cap),Ghost(j),Ghost(w));
+        let _=signal_commit(state,tasks,signal.unwrap(),Event::Wake);
+        assert(*state==State::Notified);
+        let discarded=finish_service(slot,body,state,tasks,index);
+        assert(discarded.is_none());
+    } else {
+        let discarded=finish_service(slot,body,state,tasks,index);
+        assert(discarded.is_none() && *state==State::Idle);
+        let signal=request_across_pending(control,false,Ghost(t.end()),Ghost(cap),Ghost(j),Ghost(w));
+        let _=signal_commit(state,tasks,signal.unwrap(),Event::Wake);
+    }
+    dispatch_steps::release_index(slot,free,index);
+    Ghost(interrupted_tail(t,j,early))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn claim_cleanup<F>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,slot:&mut Option<(u64,F)>,
+        free:&mut Vec<usize>,control:&Option<Option<(usize,u64)>>,state:&mut State)
+        ->(out:(u64,F))
+    requires old(ready).root,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(slot).is_some(),old(tasks)@[due as int]==(index,old(slot).unwrap().0),
+        !old(free)@.contains(index),old(free).len() < usize::MAX,
+        control.is_none(),*old(state)==State::Queued,
+    ensures final(slot).is_none(),*final(state)==State::Terminal,Some(out)==*old(slot),
+        final(free)@==old(free)@.push(index),
+{
+    let (tag,body)=take_due(ready,tasks,misses,arrivals,due,index,slot).unwrap();
+    let action=signal_commit(state,tasks,(index,tag),Event::Begin);
+    assert(action==Effect::Poll);
+    assert(control.is_none());
+    let terminal=signal_commit(state,tasks,(index,tag),Event::Ready);
+    assert(terminal==Effect::Complete);
+    dispatch_steps::release_index(slot,free,index);
+    *state=lifecycle::retire(*state);
+    (tag,body)
+}
+}
+
+verus! {
+// A destructor may reenter spawn after Lease::drop. A late ready token
+// for the previous signal must leave the new resident untouched.
+#[verifier::spinoff_prover]
+fn replace_after_release<F>(slot:&mut Option<(u64,F)>,free:&mut Vec<usize>,index:usize,
+        previous:u64,replacement:(u64,F))
+    requires old(slot).is_none(),old(free)@.len()>0,old(free)@.last()==index,previous!=replacement.0,
+    ensures *final(slot)==Some(replacement),final(free)@==old(free)@.drop_last(),
+{
+    let reserved=free.pop().unwrap();
+    assert(reserved==index);
+    dispatch_steps::install_job(slot,replacement);
+    let same=match slot.as_ref() {Some(job)=>job.0==previous,None=>false};
+    let stale=dispatch_steps::take_job(slot,same);
+    assert(stale.is_none());
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn cleanup_turn<F,H,O>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,due:usize,index:usize,slot:&mut Option<(u64,F)>,
+        free:&mut Vec<usize>,control:&mut Option<Option<(usize,u64)>>,state:&mut State,dst:&mut Locked<F,H>,movable:bool,
+        observer:O,withdrawn:bool,pending:crate::live::Closing,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,crate::live::Closing,bool,Ghost<CounterTrace>))
+    requires old(ready).root,old(ready).worker==w,due<old(tasks)@.len()<usize::MAX,due<old(arrivals)@.len(),
+        old(slot).is_some(),old(slot).unwrap().0==j.serial,old(tasks)@[due as int]==(index,old(slot).unwrap().0),
+        !old(free)@.contains(index),old(free).len() < usize::MAX,
+        old(control).is_none(),*old(state)==State::Queued,movable==j.movable,
+        t.legal(w,cap),consistent(t.end(),cap),held_for_callback(t.end(),j,w),t.end().jobs[j].aborted,
+        lane_represents(*old(dst),t.end().workers[w],t.count().1),
+        old(dst).live==t.count().0,pending.holds(t.count().1),
+    ensures final(slot).is_none(),final(control).is_none(),*final(state)==State::Terminal,
+        final(free)@==old(free)@.push(index),out.0==old(slot).unwrap().1,out.4.holds(0),out.5==pending.armed(),
+        out.6@.legal(w,cap),out.6@.count()==(final(dst).live,0usize),
+        final(dst).live+t.count().1+1==old(dst).live,
+        out.6@.end().jobs[j].rights.destroyed==1,out.6@.end().jobs[j].rights.written==1,
+        represents(out.6@.end().jobs[j].rights,out.3),
+        if withdrawn {
+            out.1==Some(observer) && out.2==Err(old(slot).unwrap().0) && out.3==Slot::<u64,O>::Taken
+        } else {
+            out.1.is_none() && out.2==Ok(Some(observer)) && out.3==Slot::<u64,O>::Finished(old(slot).unwrap().0)
+        },
+{
+    let (tag,body)=claim_cleanup(ready,tasks,misses,arrivals,due,index,slot,free,control,state);
+    let job=(movable,body,tag);
+    assert(j==identity(j.home,job));
+    let (_,retired,prior,result,receipt,rest,signal,_)=settle_interrupted(dst,control,job,observer,
+        withdrawn,pending,Ghost(t.count().1),None,Ghost(t.end()),Ghost(cap),Ghost(j),Ghost(w));
+    proof {append_cancel_sequence(t,w,cap,j,withdrawn,dst.live);}
+    (retired,prior,result,receipt,rest,signal,Ghost(cancel_path(t,j,withdrawn,dst.live)))
+}
+}
+
+verus! {
+// Admit a wake from either side of Pending. All older ready signals may
+// get a turn first, including when every owner turn also services root.
+#[verifier::spinoff_prover]
+fn cancel_and_repoll<F,H,O>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,index:usize,slot:&mut Option<(u64,F)>,body:(u64,F),
+        free:&mut Vec<usize>,control:&mut Option<Option<(usize,u64)>>,state:&mut State,
+        dst:&mut Locked<F,H>,movable:bool,early:bool,observer:O,withdrawn:bool,pending:crate::live::Closing,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>,crate::live::Closing,bool,Ghost<CounterTrace>))
+    requires old(ready).root,old(ready).worker==w,old(tasks)@.len()+1 < usize::MAX,
+        old(tasks)@.len()<old(arrivals)@.len(),old(slot).is_none(),body.0==j.serial,
+        !old(free)@.contains(index),old(free).len() < usize::MAX,*old(control)==Some(Some((index,body.0))),
+        *old(state)==State::Running,movable==j.movable,
+        live_poll(t,cap,w,j,false),!t.end().jobs[j].aborted,
+        lane_represents(*old(dst),t.end().workers[w],t.count().1),
+        old(dst).live==t.count().0,pending.holds(t.count().1),
+    ensures final(slot).is_none(),final(control).is_none(),*final(state)==State::Terminal,
+        final(free)@==old(free)@.push(index),out.0==body.1,out.4.holds(0),out.5==pending.armed(),
+        out.6@.legal(w,cap),out.6@.count()==(final(dst).live,0usize),
+        final(dst).live+t.count().1+1==old(dst).live,
+        out.6@.end().jobs[j].rights.destroyed==1,out.6@.end().jobs[j].rights.written==1,
+        represents(out.6@.end().jobs[j].rights,out.3),
+        if withdrawn {
+            out.1==Some(observer) && out.2==Err(body.0) && out.3==Slot::<u64,O>::Taken
+        } else {
+            out.1.is_none() && out.2==Ok(Some(observer)) && out.3==Slot::<u64,O>::Finished(body.0)
+        },
+{
+    let due=tasks.len();
+    let Ghost(requeued)=interrupt_requeue(slot,body,state,tasks,index,free,control,early,
+        Ghost(t),Ghost(j),Ghost(w),Ghost(cap));
+    assert(tasks@[due as int]==(index,body.0));
+    cleanup_turn(ready,tasks,misses,arrivals,due,index,slot,free,control,state,dst,movable,
+        observer,withdrawn,pending,Ghost(requeued),Ghost(j),Ghost(w),Ghost(cap))
+}
+}
+
+verus! {
+spec fn registry_free<F>(slots:Seq<Option<F>>,free:Seq<usize>)->bool {
+    &&& free.no_duplicates()
+    &&& forall|i:int| 0<=i<free.len() ==> {
+        &&& (#[trigger] free[i]) < slots.len()
+        &&& slots[free[i] as int].is_none()
+    }
+}
+
+#[verifier::spinoff_prover]
+fn reserve_vacant<F>(slots:&mut Vec<Option<F>>,free:&mut Vec<usize>)->(id:usize)
+    requires registry_free(old(slots)@,old(free)@),
+    ensures registry_free(final(slots)@,final(free)@),
+        id < final(slots)@.len(),final(slots)@[id as int].is_none(),!final(free)@.contains(id),
+        if old(free)@.len()==0 {
+            id==old(slots)@.len() && final(slots)@==old(slots)@.push(None::<F>) && final(free)@==old(free)@
+        } else {
+            id==old(free)@.last() && final(slots)@==old(slots)@ && final(free)@==old(free)@.drop_last()
+        },
+{
+    let id=dispatch_steps::reserve_index(slots,free);
+    proof {
+        let before=old(free)@;
+        let rest=free@;
+        if before.len()>0 {
+            let end=before.len()-1;
+            assert(before[end]==id);
+            assert(id < slots@.len() && slots@[id as int].is_none());
+            assert forall|i:int| 0<=i<rest.len() implies
+                #[trigger] rest[i]==before[i] && rest[i]!=id by {
+                assert(i<end);
+                assert(before[i]!=before[end]);
+            }
+            assert forall|i:int,k:int| 0<=i<rest.len() && 0<=k<rest.len() && i!=k implies
+                #[trigger] rest[i]!=#[trigger] rest[k] by {
+                assert(before[i]!=before[k]);
+            }
+            assert(rest.no_duplicates());
+            assert(!rest.contains(id));
+        }
+        assert forall|i:int| 0<=i<rest.len() implies {
+            &&& (#[trigger] rest[i]) < slots@.len()
+            &&& slots@[rest[i] as int].is_none()
+        } by {
+            assert(rest[i]==before[i]);
+        }
+    }
+    id
+}
+}
+
+verus! {
+// A poll lease owns a vacant index which is absent from the free
+// list. Releasing it and immediately admitting a nested job leaves
+// every other free position and resident intact.
+#[verifier::spinoff_prover]
+fn reuse_lease<F>(slots:&mut Vec<Option<F>>,free:&mut Vec<usize>,index:usize)
+    requires registry_free(old(slots)@,old(free)@),index < old(slots)@.len(),
+        old(slots)@[index as int].is_none(),!old(free)@.contains(index),
+    ensures final(slots)@==old(slots)@,final(free)@==old(free)@,
+{
+    dispatch_steps::release_index(&slots[index],free,index);
+    proof {
+        let prior=old(free)@;
+        assert(free@==prior.push(index));
+        assert(free@.no_duplicates());
+        assert forall|i:int| 0<=i<free@.len() implies {
+            &&& (#[trigger] free@[i]) < slots@.len()
+            &&& slots@[free@[i] as int].is_none()
+        } by {
+            if i<prior.len() { assert(free@[i]==prior[i]); }
+            else { assert(free@[i]==index); }
+        }
+        assert(registry_free(slots@,free@));
+    }
+    let reserved=reserve_vacant(slots,free);
+    assert(reserved==index);
+    assert(free@ =~= old(free)@);
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+proof fn edit_reserved<F>(before:Seq<Option<F>>,after:Seq<Option<F>>,free:Seq<usize>,id:usize)
+    requires registry_free(before,free),!free.contains(id),before.len()==after.len(),
+        forall|i:int| 0<=i<before.len() && i!=id ==> #[trigger] after[i]==before[i],
+    ensures registry_free(after,free),
+{
+    assert forall|i:int| 0<=i<free.len() implies {
+        &&& (#[trigger] free[i]) < after.len()
+        &&& after[free[i] as int].is_none()
+    } by {
+        assert(free[i]!=id);
+        assert(free[i] < before.len());
+        assert(after[free[i] as int]==before[free[i] as int]);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn install_active<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,
+        tasks:&mut VecDeque<(usize,u64)>,body:(u64,F))->(index:usize)
+    requires registry_free(old(slots)@,old(free)@),
+    ensures registry_free(final(slots)@,final(free)@),
+        !final(free)@.contains(index),index < final(slots)@.len(),
+        final(slots)@[index as int]==Some(body),final(tasks)@==old(tasks)@.push((index,body.0)),
+        old(slots)@.len()<=final(slots)@.len(),
+        forall|i:int| 0<=i<old(slots)@.len() && i!=index ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let index=reserve_vacant(slots,free);
+    let ghost reserved=slots@;
+    let tag=body.0;
+    dispatch_steps::install_job(&mut slots[index],body);
+    proof {
+        assert(slots@==reserved.update(index as int,Some(body)));
+        edit_reserved(reserved,slots@,free@,index);
+        assert forall|i:int| 0<=i<old(slots)@.len() && i!=index implies
+            #[trigger] slots@[i]==old(slots)@[i] by {
+            assert(reserved[i]==old(slots)@[i]);
+        }
+    }
+    dispatch_steps::enqueue_task(tasks,(index,tag));
+    index
+}
+}
+
+verus! {
+// The older deque entries are serviced at the FIFO cut. The registry
+// is quiescent except for the designated occupant in this witness.
+#[verifier::spinoff_prover]
+fn admit_to_poll<F>(slots:&mut Vec<Option<(u64,F)>>,free:&mut Vec<usize>,body:(u64,F),
+        ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>,misses:&mut u16,
+        arrivals:&mut VecDeque<Option<(usize,u64)>>,control:&mut Option<Option<(usize,u64)>>,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(cap):Ghost<nat>)
+        ->(out:(usize,(u64,F),State,Ghost<CounterTrace>))
+    requires registry_free(old(slots)@,old(free)@),old(ready).root,
+        old(tasks)@.len()+1 < usize::MAX,old(tasks)@.len()<old(arrivals)@.len(),
+        *old(control)==Some(None),body.0==j.serial,t.legal(old(ready).worker as nat,cap),
+        queued_local(t.end(),j,old(ready).worker as nat),
+    ensures registry_free(final(slots)@,final(free)@),!final(free)@.contains(out.0),
+        out.0 < final(slots)@.len(),final(slots)@[out.0 as int].is_none(),
+        out.1==body,out.2==State::Running,*final(control)==Some(Some((out.0,body.0))),
+        out.3@==begin_due(t,j),out.3@.count()==t.count(),live_poll(out.3@,cap,old(ready).worker as nat,j,false),
+        forall|i:int| 0<=i<old(slots)@.len() && i!=out.0 ==> #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let due=tasks.len();
+    let tag=body.0;
+    let index=install_active(slots,free,tasks,body);
+    let ghost installed=slots@;
+    let mut state=State::Queued;
+    assert(tasks@[due as int]==(index,tag));
+    let (held,poll_history)=selected_body(ready,tasks,misses,arrivals,due,index,&mut slots[index],
+        control,(index,tag),&mut state,Ghost(t),Ghost(j),Ghost(cap));
+    proof {
+        assert(slots@==installed.update(index as int,None));
+        edit_reserved(installed,slots@,free@,index);
+        assert forall|i:int| 0<=i<old(slots)@.len() && i!=index implies
+            #[trigger] slots@[i]==old(slots)@[i] by {
+            assert(installed[i]==old(slots)@[i]);
+        }
+    }
+    (index,held,state,poll_history)
+}
+}

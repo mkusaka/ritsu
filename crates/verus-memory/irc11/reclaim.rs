@@ -86,6 +86,31 @@ proof fn carries(cuts:Seq<Cut>, i:int, j:int)
     }
 }
 
+// Expose the acquiring edge on one concrete update. Unfolding
+// update_success under the quantified chain in last_owner also
+// brings every unrelated history into the same solver query.
+#[verifier::spinoff_prover]
+proof fn final_acquire_edge(c:Cut)
+    requires valid(c),order(c)==Ordering::AcqRel,
+    ensures c.end.contains(c.op.store_message_view),
+{}
+
+// Keep the final inference independent of the quantified history.
+// A release-only last update carries the predecessor's writes in
+// its message, but need not import them into its local view.
+#[verifier::spinoff_prover]
+proof fn import_owner_message(cuts:Seq<Cut>,i:int,j:int)
+    requires 0<=i<j<cuts.len(),cuts[j].previous==1,cuts[j].next==0,
+        cuts[j].op.store_message_view.contains(cuts[i].start),
+        order(cuts[j])==Ordering::AcqRel ==>
+            cuts[j].end.contains(cuts[j].op.store_message_view),
+    ensures cuts[j].end.contains(cuts[i].start),
+{
+    if order(cuts[j])==Ordering::AcqRel {
+        ThreadView::contains_trans(cuts[j].end, cuts[j].op.store_message_view, cuts[i].start);
+    }
+}
+
 #[verifier::spinoff_prover]
 proof fn last_owner(cuts:Seq<Cut>, i:int, j:int)
     requires chain(cuts,i,j), i < j, decrement(cuts[i]),
@@ -93,9 +118,10 @@ proof fn last_owner(cuts:Seq<Cut>, i:int, j:int)
     ensures cuts[j].end.contains(cuts[i].start),
 {
     carries(cuts,i,j);
-    if cuts[j].end.contains(cuts[j].op.store_message_view) {
-        ThreadView::contains_trans(cuts[j].end, cuts[j].op.store_message_view, cuts[i].start);
+    if order(cuts[j])==Ordering::AcqRel {
+        final_acquire_edge(cuts[j]);
     }
+    import_owner_message(cuts,i,j);
 }
 
 // A decrement from one cannot be followed by another successful
