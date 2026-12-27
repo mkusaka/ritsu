@@ -75,6 +75,9 @@ class RecoveryReport(unittest.TestCase):
         for bad in (
             "",
             log + "\n" + log,
+            log + " trailing",
+            log + "\ndescriptor pressure checked incomplete",
+            mixed + log,
             log.replace("300", "0"),
             log.replace("62000", "59000"),
             log.replace("241", "0"),
@@ -97,6 +100,10 @@ double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) 
         for bad in (
             log + log,
             log.replace("62000", "59000"),
+            log.replace("waves=256", "waves=257"),
+            log.replace("resources=(9, 3)", "resources=(0, 3)"),
+            log.replace("worst_ms=241 resources", "worst_ms=242 resources"),
+            log.replace("overflow=0", "overflow=4").replace("worst_ms=241 elapsed", "worst_ms=10000 elapsed"),
             log.replace("600", "599"),
             log.replace("1200", "1199"),
             log.replace("p95=211", "p95=220"),

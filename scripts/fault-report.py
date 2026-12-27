@@ -35,6 +35,21 @@ def report(log, seconds):
     require(0 < end_fd <= fd and 0 < end_threads <= threads, "Resource growth")
     require(0 < p50 <= p95 <= p99 <= min(worst, 10000), "Invalid quantiles")
     require(overflow <= waves and (overflow > 0) == (worst >= 10000), "Overflow mismatch")
+    for percentile, value in ((50, p50), (95, p95), (99, p99)):
+        rank = (waves * percentile + 99) // 100
+        require((value == 10000) == (rank > waves - overflow), "Overflow rank mismatch")
+    progress = [line for line in log.splitlines() if line.startswith("fault_progress ")]
+    if progress:
+        require(len(progress) == waves // 256, "Missing recovery checkpoint")
+        previous = 0
+        for index, line in enumerate(progress, 1):
+            match = re.fullmatch(
+                r"fault_progress waves=(\d+) worst_ms=(\d+) resources=\((\d+), (\d+)\)", line)
+            require(match, "Malformed recovery checkpoint")
+            step, high, descriptors, workers = map(int, match.groups())
+            require(step == 256 * index and previous <= high <= worst, "Invalid checkpoint")
+            require(descriptors > 0 and workers > 0, "Invalid resource sample")
+            previous = high
     require(min(a, b, c, d) > 0 and max(a, b, c, d) <= worst <= elapsed, "Impossible maximum")
     return (
         f"### {waves:,} six-lane waves over {elapsed:,} ms\n\n"
@@ -50,15 +65,19 @@ def report(log, seconds):
 
 def pressure_report(log, seconds, paired=False, mixed=False):
     records = re.findall(
-        r"descriptor pressure checked requests=(\d+) elapsed_ms=(\d+) worst_ms=(\d+) "
-        r"peak_idle_fd=(\d+) before=\((\d+), (\d+)\) after=\((\d+), (\d+)\)",
-        log,
+        r"^descriptor pressure checked requests=(\d+) elapsed_ms=(\d+) worst_ms=(\d+) "
+        r"peak_idle_fd=(\d+) before=\((\d+), (\d+)\) after=\((\d+), (\d+)\)$",
+        log, re.M,
     )
     require(len(records) == 1, "Expected one pressure result")
     count, elapsed, worst, peak, fd, threads, end_fd, end_threads = map(int, records[0])
     require(count > 0 and elapsed >= seconds * 1000 and 0 < worst <= elapsed,
             "Incomplete pressure run")
     require(0 < end_fd <= peak == fd and 0 < end_threads <= threads, "Pressure leak")
+    require(sum(line.startswith("descriptor pressure checked") for line in log.splitlines()) == 1,
+            "Malformed or duplicate pressure record")
+    classifications = [line for line in log.splitlines() if line.startswith(("paired ", "mixed "))]
+    require(len(classifications) == int(paired or mixed), "Unexpected pressure classification")
     detail = ""
     if mixed:
         require(not paired, "Choose either mixed or paired pressure")
