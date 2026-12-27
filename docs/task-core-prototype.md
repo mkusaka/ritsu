@@ -308,6 +308,8 @@ on macOS with little margin.** The default variant missed it there:
 | macos-15 | 1.14 / 6.10 / 21.3 ms | 1.18 / 1.76 / 4.0 ms |
 | ubuntu-24.04 | 0.53 / 1.02 / 1.1 ms | 0.56 / 1.02 / 1.1 ms |
 
+A second run on 2026-12-28 had 1.85 ms in the default and 1.83 ms in `lazy-role` at p99 on macOS, and at
+most 12.2 and 7.7 ms. So 6.10 ms was not a property of the default variant.
 There is no measurement with the condition variable on that runner. On a developer's Mac both
 bells were alike.
 
@@ -333,6 +335,26 @@ runner of the measurements.
 
 The rate is an upper bound. It assumes that nothing else gets slower with 64 workers and that each
 request has a timer of its own.
+
+**Result of parts 1 and 2:** [run 52171393210](https://github.com/mkusaka/ritsu/actions/runs/52171393210)
+on ubuntu-24.04 with four processors.
+
+| | |
+| --- | ---: |
+| T | 304 ns |
+| E | 127 ns |
+| 64 T / C | 267% |
+
+One lock would be busy half of the time with 12 workers and all the time with 24, before the event
+queue is. So part 3 decides. Its first condition holds: a lock for each worker is busy for T / C, 4% of the
+time. The cost with two workers is not measured on Linux yet.
+
+| Threads that do nothing else | A request with one lock | With a lock for each |
+| ---: | ---: | ---: |
+| 1 | 387 ns | 389 ns |
+| 2 | 2,095 ns | 753 ns |
+| 4 | 5,836 ns | 944 ns |
+
 
 ### Sockets and operations of a user
 
