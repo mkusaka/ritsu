@@ -50,7 +50,7 @@ spec fn recording(q:Seq<Rmw<usize>>,p:AtomicPointsTo<usize>,base:nat,value:usize
 }
 
 #[verifier::spinoff_prover]
-proof fn append_chain(q:Seq<Rmw<usize>>,c:Rmw<usize>)
+proof fn append_chain<T>(q:Seq<Rmw<T>>,c:Rmw<T>)
     requires valid(c),q.len()>0 ==> chain(q,0,q.len()-1) && adjacent(q.last(),c),
     ensures chain(q.push(c),0,q.len() as int),
 {
@@ -137,6 +137,7 @@ fn release_both<F>(payload:super::Payload<F>,
         strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
         recording(s,*old(a),bs,1),recording(w,*old(b),bw,1),
     ensures frontier(*final(a),bs,bs+s.len()+1,0usize),
+        final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
         frontier(*final(b),bw,bw+w.len()+1,0usize),done@@.contains(old(active)@),
         forall|k:int|0<=k<s.len() && super::sends(#[trigger] s[k]) ==> done@@.contains(s[k].start),
         forall|k:int|0<=k<w.len() && super::sends(#[trigger] w[k]) ==> done@@.contains(w[k].start),
@@ -273,6 +274,168 @@ fn rejected_with_weak<F>(cell:&super::PCell<Option<super::Cargo<super::Payload<F
         vstd::thread_view::ThreadView::contains_trans(done@@,start,q[j].end);
     }
     (removed,from,to,done)
+}
+}
+verus! {
+spec fn reserved_prefix(q:Seq<Rmw<u8>>,id:u8,pt:AtomicPointsTo<u8>,base:nat)->bool {
+    &&& chain(q,0,q.len()-1) && super::acquired(q[0],id)
+    &&& q.last().after==pt
+    &&& frontier(pt,base,q.last().op.load_timestamp+1,q.last().next)
+    &&& forall|k:int|0<k<q.len() ==> !super::granted(#[trigger] q[k],super::available_bit(id))
+}
+
+#[verifier::spinoff_prover]
+fn release_credit(cell:&PAtomicWeakU8,position:usize,
+        Tracked(p):Tracked<&mut AtomicPointsTo<u8>>,Tracked(vs):Tracked<&mut ViewSeen>,
+        Ghost(q):Ghost<Seq<Rmw<u8>>>,Ghost(base):Ghost<nat>,Ghost(id):Ghost<u8>,Ghost(lane):Ghost<usize>)
+        ->(out:(usize,u8,Ghost<super::LeaseTrace>))
+    requires cell.loc()==old(p).loc(),reserved_prefix(q,id,*old(p),base),
+        position==lane as int*7+id,
+    ensures out.0==lane,out.1==1u8<<id,cell.loc()==final(p).loc(),
+        q.last().next&out.1==0,frontier(*final(p),base,q.last().op.load_timestamp+2,q.last().next|out.1),
+        ({
+            let trace=out.2@;
+            let c=trace.mask[trace.release];
+            &&& super::holds(trace) && trace.claim==0 && trace.index==id
+            &&& trace.release==q.len() && trace.mask==q.push(c)
+            &&& c.before==*old(p) && c.after==*final(p)
+            &&& c.previous==q.last().next && c.next==q.last().next|out.1
+            &&& c.start==old(vs)@ && c.end==final(vs)@
+            &&& final(vs)@.contains(old(vs)@)
+        }),
+{
+    let (row,index)=super::routes::locate(position);
+    proof {
+        super::successful_claim(q[0],id);
+        assert(index==id);
+    }
+    let bit=super::mask::bit(index);
+    let order=if cfg!(weak_credit_return_control) {Ordering::Relaxed} else {Ordering::Release};
+    let tracked rel=ReleaseViewSeen::new();
+    let (previous,Tracked(acq),Ghost(op))=cell.fetch_or(bit,order,Tracked(&mut *vs),
+        Tracked(rel),Tracked(&mut *p));
+    let ghost c=Rmw{before:*old(p),after:*p,start:old(vs)@,end:vs@,release:rel@,
+        acquire:acq@,previous,next:previous|bit,op,order};
+    let ghost trace=super::LeaseTrace{mask:q.push(c),claim:0,index:id,release:q.len() as int};
+    proof {
+        assert(super::returned_bit(c,id));
+        extend(c,base,q.last().op.load_timestamp+1,q.last().next);
+        append_chain(q,c);
+        assert forall|k:int|0<k<trace.release implies
+            !super::granted(#[trigger] trace.mask[k],super::available_bit(id)) by {
+            assert(trace.mask[k]==q[k]);
+        }
+        assert(super::holds(trace));
+        super::reserved_until(trace,trace.release);
+        super::retained(c);
+        assert(previous&bit==0);
+    }
+    (row,bit,Ghost(trace))
+}
+}
+verus! {
+// Start after the old seat was returned and its synchronous callback
+// completed. The final destination release event is not an input.
+#[verifier::spinoff_prover]
+fn reject_credit<F,H>(job:super::Cargo<super::Payload<F>>,handle:H,parent:Option<usize>,
+        abandoned:bool,before:bool,clean:bool,control:&PAtomicWeakU64,mask:&PAtomicWeakU8,
+        Tracked(word):Tracked<&AtomicPointsTo<u64>>,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
+        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(x):Ghost<super::Theft>,
+        Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(j):Ghost<int>,Ghost(init):Ghost<vstd::thread_view::ThreadView>,
+        Ghost(prefix):Ghost<Seq<Rmw<u8>>>,Ghost(base):Ghost<nat>,Ghost(id):Ghost<u8>,
+        Ghost(lane):Ghost<usize>)->(out:(super::Payload<F>,H,Option<usize>,Option<usize>,u8,Ghost<super::LeaseTrace>))
+    requires job.outcome.is_some(),job.outcome.unwrap().live(),job.credit.position==lane as int*7+id,
+        super::first_close(q,j,init),control.loc()==word.loc(),*word==q[j].after,
+        old(vs)@.contains(q[j].end),old(vs)@.contains(x.origin.mask[x.origin.release].end),
+        mask.loc()==old(bits).loc(),reserved_prefix(prefix,id,*old(bits),base),
+        super::moved_slot(x),super::holds(x.origin),
+        x.origin.mask[x.origin.claim].before.loc()!=prefix[0].before.loc(),
+        x.ready[x.steal].start.contains(prefix[0].end),
+        x.origin.mask[x.origin.release].start.contains(x.empty.end),
+    ensures out.0.owns(),out.0.body==job.outcome.unwrap().body,out.0.perm@.value().is_none(),
+        out.1==handle,out.2==if abandoned && before {None} else {parent},
+        out.3==if abandoned && before {parent} else {None},
+        out.4==1u8<<id,mask.loc()==final(bits).loc(),
+        frontier(*final(bits),base,prefix.last().op.load_timestamp+2,prefix.last().next|out.4),
+        super::shipped(x,out.5@),super::landed(x,out.5@),
+        out.5@.mask[out.5@.release].after==*final(bits),
+        final(vs)@.contains(x.initialized),final(vs)@.contains(x.empty.end),
+        final(vs)@.contains(q[j].end),
+{
+    let (raw,Ghost(r))=super::callback_observe(control,Tracked(word),Tracked(&mut *vs),
+        Ghost(q),Ghost(j),Ghost(init));
+    let bytes=vstd::bytes::u64_to_le_bytes(raw);
+    let rejected=super::accept_claim(Some(job),bytes[7]>=8).err().unwrap().unwrap();
+    let mut credit=Some(rejected.credit);
+    let (owned,cancelled)=super::reply::unstarted::<super::Credit,u8>(&mut credit);
+    let mut payload=rejected.outcome.unwrap();
+    *payload.body.borrow_mut(Tracked(payload.perm.borrow_mut()))=None;
+    let (row,bit,Ghost(d))=release_credit(mask,owned.position,Tracked(&mut *bits),
+        Tracked(&mut *vs),Ghost(prefix),Ghost(base),Ghost(id),Ghost(lane));
+    proof {
+        let c=d.mask[d.release];
+        assert(d.mask[0]==prefix[0]);
+        assert(super::shipped(x,d));
+        super::stolen(x,d);
+        assert(c.start==r.after);
+        vstd::thread_view::ThreadView::contains_refl(r.after);
+        super::reject_visible(r,raw,x,d);
+        vstd::thread_view::ThreadView::contains_trans(c.end,c.start,x.empty.end);
+        vstd::thread_view::ThreadView::contains_trans(c.end,c.start,x.initialized);
+        vstd::thread_view::ThreadView::contains_trans(c.end,c.start,q[j].end);
+    }
+    let mut receipt=Some(handle);
+    let (owner,_,_,wake,removed,due)=super::reply::publish(&mut receipt,Some(None),0,cancelled,
+        abandoned,before,clean,parent);
+    assert(credit.is_none() && receipt.is_none() && due.is_none());
+    (payload,owner,wake,removed,bit,Ghost(d))
+}
+}
+verus! {
+// A withdrawn joiner and no escaped handles leave only the worker's
+// strong count and its implicit weak. The worker view flows through
+// the read, release and last count without a guessed intermediate view.
+#[verifier::spinoff_prover]
+fn reject_last<F>(job:super::Cargo<super::Payload<F>>,parent:Option<usize>,clean:bool,
+        control:&PAtomicWeakU64,mask:&PAtomicWeakU8,Tracked(word):Tracked<&AtomicPointsTo<u64>>,
+        Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,Tracked(vs):Tracked<&mut ViewSeen>,
+        Ghost(x):Ghost<super::Theft>,Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(j):Ghost<int>,
+        Ghost(init):Ghost<vstd::thread_view::ThreadView>,Ghost(prefix):Ghost<Seq<Rmw<u8>>>,
+        Ghost(base):Ghost<nat>,Ghost(id):Ghost<u8>,Ghost(lane):Ghost<usize>,
+        strong:&PAtomicWeakUsize,weak:&PAtomicWeakUsize,
+        Tracked(a):Tracked<&mut AtomicPointsTo<usize>>,Tracked(b):Tracked<&mut AtomicPointsTo<usize>>,
+        Tracked(rel):Tracked<ReleaseViewSeen>,Ghost(s):Ghost<Seq<Rmw<usize>>>,
+        Ghost(w):Ghost<Seq<Rmw<usize>>>,Ghost(bs):Ghost<nat>,Ghost(bw):Ghost<nat>)
+        ->(out:(Option<usize>,u8,Tracked<ViewSeen>))
+    requires job.outcome.is_some(),job.outcome.unwrap().live(),job.credit.position==lane as int*7+id,
+        super::first_close(q,j,init),control.loc()==word.loc(),*word==q[j].after,
+        old(vs)@.contains(q[j].end),old(vs)@.contains(x.origin.mask[x.origin.release].end),
+        mask.loc()==old(bits).loc(),reserved_prefix(prefix,id,*old(bits),base),
+        super::moved_slot(x),super::holds(x.origin),
+        x.origin.mask[x.origin.claim].before.loc()!=prefix[0].before.loc(),
+        x.ready[x.steal].start.contains(prefix[0].end),
+        x.origin.mask[x.origin.release].start.contains(x.empty.end),
+        strong.loc()==old(a).loc(),weak.loc()==old(b).loc(),strong.loc()!=weak.loc(),
+        recording(s,*old(a),bs,1),recording(w,*old(b),bw,1),
+    ensures out.0==parent,out.1==1u8<<id,mask.loc()==final(bits).loc(),
+        frontier(*final(bits),base,prefix.last().op.load_timestamp+2,prefix.last().next|out.1),
+        final(a).loc()==strong.loc(),final(b).loc()==weak.loc(),
+        frontier(*final(a),bs,bs+s.len()+1,0usize),frontier(*final(b),bw,bw+w.len()+1,0usize),
+        out.2@@.contains(x.initialized),out.2@@.contains(x.empty.end),out.2@@.contains(q[j].end),
+{
+    let (empty,_,wake,removed,bit,_)=reject_credit(job,(),parent,true,true,clean,control,mask,
+        Tracked(word),Tracked(bits),Tracked(&mut *vs),Ghost(x),Ghost(q),Ghost(j),Ghost(init),
+        Ghost(prefix),Ghost(base),Ghost(id),Ghost(lane));
+    assert(wake.is_none());
+    let ghost released=vs@;
+    let done=release_both(empty,strong,weak,Tracked(a),Tracked(b),Tracked(vs),Tracked(rel),
+        Ghost(s),Ghost(w),Ghost(bs),Ghost(bw));
+    proof {
+        vstd::thread_view::ThreadView::contains_trans(done@@,released,x.initialized);
+        vstd::thread_view::ThreadView::contains_trans(done@@,released,x.empty.end);
+        vstd::thread_view::ThreadView::contains_trans(done@@,released,q[j].end);
+    }
+    (removed,bit,done)
 }
 }
 include!("worker_rights.rs");

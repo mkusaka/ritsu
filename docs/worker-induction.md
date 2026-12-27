@@ -669,3 +669,32 @@ permissions. It checks both terminal count locations and values, the
 observer handed back on withdrawal and visibility of the close and
 source clearing on the final thread. A control omits the implicit weak
 release from the history given to the observer.
+
+## Constructing the lease release event
+
+A closed-lane proof that accepts a completed lease history cannot
+establish that the releasing RMW appended the expected bit. It is
+feasible to derive this event from the prefix ending at the current
+mask permission. The prefix must contain the successful reservation,
+no intervening grant of its bit and the dense atomic history through
+the current frontier. The caller still owns the sole physical lease.
+
+`counter::release_credit` uses the worker position decoder, the mask
+bit helper and an actual weak atomic fetch-or. It extends the prefix
+and derives the held lease and clear predecessor bit. Replacing Release
+with Relaxed fails the production ordering check.
+
+`counter::reject_credit` starts with the transferred job and synchronized
+callback view. It reads the closed control lane, clears the body, issues
+the release, derives the visibility chain and settles the observer. The
+caller now supplies neither a closed read event nor a completed
+destination release. The current credit, source history, association
+of the mask with the destination worker, callback synchronization,
+successful in-place clearing and physical callback effects remain inputs.
+
+`counter::reject_last` passes that same tracked worker view and cleared
+body permission to the last strong and implicit weak decrements. No
+extra thread view is supplied between reading the shutdown lane,
+returning the credit and reclaiming the body. This endpoint requires
+a withdrawn receipt and no escaped weak handles. The explicit weak
+case above assumes the worker view and returning lease event instead.

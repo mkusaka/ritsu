@@ -500,6 +500,13 @@ if "$IRC11_VERUS" --cfg missing_implicit_release_control --verify-only-module co
     exit 1
 fi
 echo "iRC11 rejected omitting the implicit weak release from the dormant task history."
+if "$IRC11_VERUS" --cfg weak_credit_return_control --verify-only-module counter --verify-function release_credit crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$log" ||
+   ! grep -Fq 'assert(super::returned_bit(c,id))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected a Relaxed lease return after transfer."
 if "$IRC11_VERUS" --cfg double_release_control --verify-only-module counter --verify-function release_unit crates/verus-memory/irc11/worker_count.rs >"$log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$log" ||
    ! grep -Fq 'frontier(*final(pt),base,last+1,(value-1) as usize)' "$log"; then
