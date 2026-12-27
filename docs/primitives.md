@@ -657,6 +657,14 @@ thread individually nor controls host scheduling or physical placement.
 
 ## One-shot observer progress
 
+The [executable registration proof](../crates/verus-async/proofs/registration.rs)
+checks the one-shot observer swaps independently of the temporal library.
+After resolution a publisher may take the original observer before or
+after a replacement. The proof accounts separately for replacement,
+callback and terminal cleanup using two arbitrary owned values.
+This is a split handshake, including intermediate states hidden inside the
+fused channel lock. It assumes a claim results in callback service.
+
 The [registration temporal client](../crates/verus-async/temporal/registration.rs)
 imports the single-poller handshake and checks executable observer
 replacement, claim, slot publication, abandonment, take and unregister

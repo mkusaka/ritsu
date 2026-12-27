@@ -486,3 +486,17 @@ if "$verus" "$tmp/lock_handles.rs" --verify-root --verify-function boxed_owner_h
     exit 1
 fi
 echo 'Rejected losing the box while converting a borrowed guard.'
+
+# Once the publisher takes the old observer, the replacement is retired
+# by the consumer. Reverse this order and replacement retires the old one.
+mkdir -p "$tmp/handshake/src" "$tmp/handshake/proofs"
+cp crates/verus-async/src/waiter.rs "$tmp/handshake/src/"
+sed 's/(prior,callback.unwrap(),local)/(local,callback.unwrap(),prior)/' \
+    crates/verus-async/proofs/registration.rs >"$tmp/handshake/proofs/registration.rs"
+if "$verus" "$tmp/handshake/proofs/registration.rs" --verify-root --verify-function replacement_race >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures if claim_first' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected swapping the replaced observer with terminal cleanup.'

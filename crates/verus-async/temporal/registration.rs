@@ -3,22 +3,6 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 include!("../proofs/registration.rs");
-include!("../src/waiter.rs");
-
-macro_rules! checked_waiter {
-    (pub fn register<W>($c:ident:&mut Option<W>, $w:ident:W)->Option<W> $register:block
-     pub fn claim<W>($q:ident:&mut Option<W>)->Option<W> $claim:block) => {
-        verus! {
-            fn register<W>($c:&mut Option<W>, $w:W)->(old_observer:Option<W>)
-                ensures old_observer==*old($c), *final($c)==Some($w),
-            $register
-            fn claim<W>($q:&mut Option<W>)->(out:Option<W>)
-                ensures out==*old($q), final($q).is_none(),
-            $claim
-        }
-    }
-}
-waiter_transitions!(checked_waiter);
 
 verus! {
 // A resolved waiter can advance via a spurious poll, claim of its
@@ -92,23 +76,6 @@ proof fn resolved_progress(model:TempPred<Handshake>)
 }
 
 verus! {
-// The physical observer slot and the abstract registration flag relate
-// at mutex cuts. Replacement returns the previous observer to the caller.
-fn start_poll<W>(cell:&mut Option<W>, w:W, Ghost(s):Ghost<Handshake>)
-    -> (out:Option<W>)
-    requires valid(s), s.registered==old(cell).is_some(),
-        s.phase==Phase::Idle || s.phase==Phase::Waiting,
-    ensures out==*old(cell), *final(cell)==Some(w),
-        ({
-            let t=Handshake{phase:Phase::Checking,registered:final(cell).is_some(),notified:false,..s};
-            transition(s,t) && valid(t)
-        }),
-{
-    let prior=register(cell,w);
-    proof { preservation(s,Handshake{phase:Phase::Checking,registered:true,notified:false,..s}); }
-    prior
-}
-
 fn sender_claim<W>(cell:&mut Option<W>,Ghost(s):Ghost<Handshake>)
     -> (out:Option<W>)
     requires valid(s),s.owed,s.registered==old(cell).is_some(),
@@ -119,25 +86,7 @@ fn sender_claim<W>(cell:&mut Option<W>,Ghost(s):Ghost<Handshake>)
             && (s.phase==Phase::Waiting && !s.notified ==> scheduled()(s,t) && out.is_some())
         }),
 {
-    let out=claim(cell);
-    proof { preservation(s,Handshake{owed:false,registered:false,in_flight:s.registered,..s}); }
-    out
-}
-
-// Both successful poll cleanup and cancellation retire the current
-// observer. A callback may already have been taken by the publisher.
-fn unregister<W>(cell:&mut Option<W>,Ghost(s):Ghost<Handshake>)
-    -> (out:Option<W>)
-    requires valid(s),s.registered==old(cell).is_some(),
-    ensures out==*old(cell),final(cell).is_none(),
-        ({
-            let t=Handshake{phase:Phase::Done,registered:final(cell).is_some(),..s};
-            transition(s,t) && valid(t)
-        }),
-{
-    let out=claim(cell);
-    proof { preservation(s,Handshake{phase:Phase::Done,registered:false,..s}); }
-    out
+    claim_observer(cell,Ghost(s))
 }
 
 proof fn callback_delivery(s:Handshake)
