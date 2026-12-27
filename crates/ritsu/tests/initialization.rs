@@ -263,28 +263,36 @@ fn reserved_reacquisition_consumes_only_its_original_notification() {
     }
 }
 
-#[test]
-fn cancelled_set_preserves_the_original_panic() {
-    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
-
-    #[cfg(not(miri))]
+#[cfg(not(miri))]
+fn isolated_child(name: &str) -> bool {
     if std::env::var_os("RITSU_SET_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "cancelled_set_preserves_the_original_panic"])
+            .args(["--exact", name])
             .env("RITSU_SET_CHILD", "1")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        return;
+        return false;
     }
+    true
+}
 
-    struct Bomb(Arc<AtomicUsize>);
-    impl Drop for Bomb {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            panic_any(2u8);
-        }
+struct Bomb(Arc<AtomicUsize>);
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        std::panic::panic_any(2u8);
+    }
+}
+
+#[test]
+fn cancelled_set_preserves_the_original_panic() {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    #[cfg(not(miri))]
+    if !isolated_child("cancelled_set_preserves_the_original_panic") {
+        return;
     }
 
     fn check_send(_: &impl Send) {}
@@ -324,4 +332,77 @@ fn cancelled_set_preserves_the_original_panic() {
             assert_eq!(*chosen.downcast::<u8>().unwrap(), 3);
         }
     }
+}
+
+fn cancel_init<F: Future + Send>(future: F, polled: bool, unwinding: bool) {
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    let mut call = Box::pin(future);
+    if polled {
+        assert!(poll(call.as_mut()).is_pending());
+    }
+    let error = catch_unwind(AssertUnwindSafe(move || {
+        let _cancelled = call;
+        if unwinding {
+            panic_any(1u8);
+        }
+    }))
+    .unwrap_err();
+    let code = *error.downcast::<u8>().unwrap();
+    assert_eq!(code, if unwinding { 1 } else { 2 });
+}
+
+fn exercise_init(started: bool) {
+    for fallible in [false, true] {
+        for unwinding in [false, true] {
+            for queued in [false, true] {
+                if started && queued {
+                    continue;
+                }
+                let cell = OnceCell::new();
+                let count = Arc::new(AtomicUsize::new(0));
+                let input = Bomb(count.clone());
+                {
+                    let mut other = std::pin::pin!(cell.get_or_init(std::future::pending));
+                    if queued {
+                        assert!(poll(other.as_mut()).is_pending());
+                    }
+                    let init = move || async move {
+                        std::future::pending::<()>().await;
+                        drop(input);
+                        1
+                    };
+                    if fallible {
+                        let call = cell.get_or_try_init(|| async { Ok::<_, ()>(init().await) });
+                        cancel_init(call, started || queued, unwinding);
+                    } else {
+                        cancel_init(cell.get_or_init(init), started || queued, unwinding);
+                    }
+                }
+                assert_eq!(count.load(Ordering::Relaxed), 1);
+                assert!(cell.get().is_none());
+                let mut refill = std::pin::pin!(cell.set(7));
+                assert_eq!(poll(refill.as_mut()), Poll::Ready(Ok(())));
+                assert_eq!(cell.get(), Some(&7));
+            }
+        }
+    }
+}
+
+#[test]
+fn cancelled_initializer_closure_keeps_outer_failure() {
+    #[cfg(not(miri))]
+    if !isolated_child("cancelled_initializer_closure_keeps_outer_failure") {
+        return;
+    }
+    exercise_init(false);
+}
+
+#[test]
+fn cancelled_initializer_future_keeps_outer_failure() {
+    #[cfg(not(miri))]
+    if !isolated_child("cancelled_initializer_future_keeps_outer_failure") {
+        return;
+    }
+    exercise_init(true);
 }

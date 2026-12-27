@@ -2,15 +2,41 @@ use super::{CancellationToken, Mutex, MutexGuard};
 use crate::primitives::{wake_batch, Ticket, Tickets};
 use std::{
     collections::BTreeMap,
-    convert::Infallible,
     future::Future,
+    pin::Pin,
     sync::{Mutex as Cell, OnceLock as Storage},
-    task::Poll,
+    task::{Context, Poll},
 };
 
 #[path = "init_steps.rs"]
 mod init_steps;
 use init_steps::*;
+
+// Only the initializer owns its work. Cancellation drops it in place,
+// including for a future that cannot be moved after its first poll.
+pin_project_lite::pin_project! {
+    struct Running<F> {
+        #[pin]
+        work: Option<F>,
+    }
+
+    impl<F> PinnedDrop for Running<F> {
+        fn drop(this: Pin<&mut Self>) {
+            if std::mem::needs_drop::<F>() && std::thread::panicking() {
+                // Replace the pinned slot while catching a secondary panic.
+                let _ = crate::blocking::isolated(|| this.project().work.set(None));
+            }
+        }
+    }
+}
+
+impl<F: Future> Future for Running<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.project().work.as_pin_mut().unwrap().poll(cx)
+    }
+}
 
 struct Signals {
     turn: Mutex<()>,
@@ -141,34 +167,37 @@ impl<T> OnceCell<T> {
     /// Return the value, running `init` if the cell is empty and no other
     /// initializer succeeds first. Dropping the future while it runs `init` drops
     /// that work and gives the next caller a turn.
-    pub async fn get_or_init<F, Fut>(&self, init: F) -> &T
+    pub fn get_or_init<F, Fut>(&self, init: F) -> impl Future<Output = &T>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        if let Some(value) = self.get() {
-            return value;
-        }
-        match self
-            .get_or_try_init(|| async { Ok::<T, Infallible>(init().await) })
-            .await
-        {
-            Ok(value) => value,
-            Err(never) => match never {},
+        let mut init = crate::channel::SendInput(Some(init));
+        async move {
+            let permit = match self.turn().await {
+                Ok(turn) => turn,
+                Err(value) => return value,
+            };
+            let work = Some(init.take()());
+            self.publish(Running { work }.await, permit)
         }
     }
     /// Like [`OnceCell::get_or_init`] with a fallible initializer. An error is
     /// returned only to its own caller and leaves the cell empty.
-    pub async fn get_or_try_init<F, Fut, E>(&self, init: F) -> Result<&T, E>
+    pub fn get_or_try_init<F, Fut, E>(&self, init: F) -> impl Future<Output = Result<&T, E>>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        let permit = match self.turn().await {
-            Ok(turn) => turn,
-            Err(value) => return Ok(value),
-        };
-        Ok(self.publish(init().await?, permit))
+        let mut init = crate::channel::SendInput(Some(init));
+        async move {
+            let permit = match self.turn().await {
+                Ok(turn) => turn,
+                Err(value) => return Ok(value),
+            };
+            let work = Some(init.take()());
+            Ok(self.publish(Running { work }.await?, permit))
+        }
     }
 }
 
