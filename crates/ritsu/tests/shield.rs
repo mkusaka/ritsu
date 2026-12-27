@@ -1,4 +1,4 @@
-use ritsu::{oneshot, sync::RwLock, time::timeout, LocalExecutor, Runtime};
+use ritsu::{channel::oneshot, sync::RwLock, time::timeout, LocalExecutor, Runtime};
 use std::{
     future::Future,
     pin::pin,

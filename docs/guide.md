@@ -246,7 +246,7 @@ runtime.shutdown();
 
 - `recv` returns a `Result`, not an `Option`. It fails once the channel is closed
   and drained.
-- `mpmc`, `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
+- `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
   available as well.
 - A new sender can overtake each waiting one at most once. There is no `reserve`.
 - Dropping a pending `recv` loses nothing. Dropping a pending `send` drops its value.

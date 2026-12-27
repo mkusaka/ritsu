@@ -183,7 +183,7 @@ fn cancelled_send_receive_and_disconnect_drop_once() {
 
 #[test]
 fn capacity_one_contention_and_unique_delivery() {
-    let (tx, rx) = channel::mpmc::bounded(1);
+    let (tx, rx) = channel::bounded(1);
     std::thread::scope(|s| {
         let mut consumers = Vec::new();
         for _ in 0..3 {
@@ -1042,7 +1042,7 @@ fn unwinding_listener_retirement_keeps_the_first_panic_and_releases_locks() {
 
 #[test]
 fn unwinding_channel_retirement_keeps_messages_and_cancels_offers() {
-    let (tx, rx) = ritsu::oneshot::channel();
+    let (tx, rx) = ritsu::channel::oneshot::channel();
     cancel_while_unwinding(rx);
     assert_eq!(tx.send(7), Err(7));
 
@@ -1089,7 +1089,7 @@ fn ordinary_and_unwinding_atomic_waker_retirement_have_distinct_panic_behavior()
 
 #[test]
 fn oneshot_callback_can_finish_the_receiver_before_returning_or_panicking() {
-    use ritsu::oneshot::{self, Closed, Receiver};
+    use ritsu::channel::oneshot::{self, Closed, Receiver};
     use std::sync::Mutex;
 
     type Completion = Poll<Result<Arc<()>, Closed>>;
@@ -2501,7 +2501,7 @@ fn oneshot_reply_drop_preserves_first_panic() {
     }
 
     let drops = Arc::new(AtomicUsize::new(0));
-    let (tx, rx) = ritsu::oneshot::channel();
+    let (tx, rx) = ritsu::channel::oneshot::channel();
     assert!(tx.send(Reply(drops.clone())).is_ok());
     let error = catch_unwind(move || drop(rx)).unwrap_err();
     assert_eq!(error.downcast_ref::<u8>(), Some(&2));
@@ -2512,7 +2512,7 @@ fn oneshot_reply_drop_preserves_first_panic() {
         return;
     }
 
-    let (tx, rx) = ritsu::oneshot::channel();
+    let (tx, rx) = ritsu::channel::oneshot::channel();
     assert!(tx.send(Reply(drops.clone())).is_ok());
     let error = catch_unwind(move || {
         let _unread = rx;
@@ -2679,7 +2679,7 @@ fn actor_input_ask() {
 
 #[test]
 fn sealed_actor_reply_can_drop_its_receiver_inside_the_wake() {
-    use ritsu::oneshot::Receiver;
+    use ritsu::channel::oneshot::Receiver;
     use std::sync::{Mutex as Slot, Weak};
 
     struct Cancel(Weak<Slot<Option<Receiver<PanicInput>>>>);
@@ -2763,7 +2763,7 @@ fn final_endpoints_share_one_wake_and_one_payload_retirement() {
             assert!(tx.try_send(Some(value)).is_ok());
             leave(tx.send(None), wake);
         });
-        run(channel::mpmc::bounded(1), first, |tx, value, wake| {
+        run(channel::bounded(1), first, |tx, value, wake| {
             assert!(tx.try_send(Some(value)).is_ok());
             leave(tx.send(None), wake);
         });

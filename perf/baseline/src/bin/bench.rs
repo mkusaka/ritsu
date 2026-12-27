@@ -212,7 +212,7 @@ macro_rules! local_spawn_join {
 mod on_ritsu {
     use super::*;
     use ritsu::{
-        channel::{mpmc, mpsc},
+        channel::{self, mpsc},
         coop::yield_now,
         runtime::{RemoteTask, Spawner},
         LocalExecutor, Runtime,
@@ -224,7 +224,14 @@ mod on_ritsu {
     async fn join<T>(task: RemoteTask<T>) -> T {
         task.await.unwrap()
     }
-    tests!(spawn, join, yield_now(), mpsc::bounded, mpmc::bounded, Ok);
+    tests!(
+        spawn,
+        join,
+        yield_now(),
+        mpsc::bounded,
+        channel::bounded,
+        Ok
+    );
 
     pub fn run(place: &str, test: &'static str, workers: usize, window: Duration) -> f64 {
         if place == "local" {
@@ -363,7 +370,7 @@ mod on_smol {
 mod on_proto {
     use super::*;
     use ritsu::{
-        channel::{mpmc, mpsc},
+        channel::{self, mpsc},
         coop::yield_now,
     };
     use ritsu_core_proto::{
@@ -379,7 +386,14 @@ mod on_proto {
     async fn join<T>(task: Handle<T>) -> T {
         task.await.unwrap()
     }
-    tests!(spawn, join, yield_now(), mpsc::bounded, mpmc::bounded, Ok);
+    tests!(
+        spawn,
+        join,
+        yield_now(),
+        mpsc::bounded,
+        channel::bounded,
+        Ok
+    );
 
     pub fn run(place: &str, test: &'static str, workers: usize, window: Duration) -> f64 {
         let runtime = Builder::new(workers).build().unwrap();
@@ -388,7 +402,7 @@ mod on_proto {
             return calibrated(window, |count| {
                 let job = runtime.spawn(async move {
                     // The parent can move, so all local tasks belong to a local one.
-                    let (done, result) = ritsu::oneshot::channel();
+                    let (done, result) = ritsu::channel::oneshot::channel();
                     spawn_local(async move {
                         let time = local_spawn_join!(
                             count,

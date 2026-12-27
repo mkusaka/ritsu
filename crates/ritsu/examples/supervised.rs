@@ -1,7 +1,7 @@
 //! A worker that crashes twice is restarted with backoff, then drains its
 //! queue. Cancelling one token stops it and waits for its cleanup.
 use ritsu::{
-    channel::mpmc,
+    channel,
     stream::{self, Stream},
     supervisor::{ChildSpec, Reason, Restart, Supervisor},
     sync::CancellationToken,
@@ -15,8 +15,8 @@ const JOBS: u32 = 100;
 fn main() -> io::Result<()> {
     let rt = Runtime::with_work_stealing(2, 16)?;
     let stop = CancellationToken::new();
-    let (jobs, queue) = mpmc::unbounded::<u32>();
-    let (done, finished) = mpmc::unbounded::<u32>();
+    let (jobs, queue) = channel::unbounded::<u32>();
+    let (done, finished) = channel::unbounded::<u32>();
     let policy = ChildSpec {
         backoff: Backoff::exponential(Duration::from_millis(1), Duration::from_millis(10)),
         ..ChildSpec::new(Restart::OnFailure)

@@ -7,7 +7,7 @@
 //! | [`io`], [`fs`], [`stdio`] | Sockets, files and standard streams |
 //! | `process`, `signal` | Child processes and signals, with the features of these names |
 //! | [`time`] | Delays, limits, intervals and retries |
-//! | [`channel`], [`oneshot`], [`sync`] | Tasks that work together |
+//! | [`channel`], [`sync`] | Tasks that work together |
 //! | [`future`], [`stream`] | Several futures in one task, and sequences |
 //! | [`blocking`] | Calls that block |
 //!
@@ -39,7 +39,6 @@ pub use ritsu_macros::{main, test};
 mod executor;
 mod hint_steps;
 pub use executor::{Cancelled, LocalExecutor, Task};
-pub mod oneshot;
 pub mod runtime;
 pub use runtime::{JoinError, Runtime};
 pub mod blocking;

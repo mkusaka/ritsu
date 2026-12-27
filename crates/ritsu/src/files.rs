@@ -1,6 +1,6 @@
 //! Owned positional file operations with explicit backend selection.
 //! Backend selection happens before admission. A failed write is never replayed.
-use crate::oneshot;
+use crate::channel::oneshot;
 use crate::primitives::{OwnedPermit, Semaphore};
 use std::{
     fs::File,

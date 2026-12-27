@@ -7,6 +7,8 @@ channel.rs  Sender, Receiver  check channel::bounded, endpoints::sides, endpoint
 channel.rs  SingleSender, SingleReceiver  check endpoints::mpsc, endpoints::spsc
 channel/actor.rs  Address, Mailbox, Envelope  check mailboxes::actor
 channel/fanout.rs  Sender, Receiver  check fanout::broadcast, fanout::watch
+channel/oneshot.rs  Closed  none 2026-12-27 An error value
+channel/oneshot.rs  Sender, Receiver  check oneshot::oneshot
 channel/pipe.rs  Reader, Writer  check handoff::pipe
 channel/priority.rs  Sender, Receiver  check handoff::priority
 channel/rendezvous.rs  Sender, Receiver  check handoff::rendezvous
@@ -26,8 +28,6 @@ io/polling.rs  PollState  none 2026-12-27 Open. Needs a simulated driver, and th
 io/test_clock.rs  TestClock, AutoAdvanceHold  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 io/time.rs  Timer  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 mailbox.rs  Sender, Receiver  check mailboxes::mailbox
-oneshot.rs  Closed  none 2026-12-27 An error value
-oneshot.rs  Sender, Receiver  check oneshot::oneshot
 primitives.rs  Event, Listener  check meeting::event
 primitives.rs  Semaphore, OwnedPermit, Acquire  check locks::semaphore
 primitives/registration.rs  AtomicWaker, WaitQueue  check meeting::waker, meeting::queue

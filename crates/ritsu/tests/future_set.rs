@@ -1,9 +1,10 @@
 use ritsu::{
+    channel::oneshot,
     future::{
         either, fuse, join_all, race_all, select, shared, try_join_all, Either, Fuse, FutureSet,
         OrderedSet,
     },
-    oneshot, LocalExecutor,
+    LocalExecutor,
 };
 use std::{
     cell::{Cell, RefCell},

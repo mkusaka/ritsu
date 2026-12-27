@@ -1,5 +1,5 @@
 use ritsu::{
-    sync::{rendezvous::channel, RecvError, SendError, TryRecvError},
+    channel::{rendezvous::channel, RecvError, SendError, TryRecvError},
     LocalExecutor,
 };
 use std::{
@@ -144,7 +144,7 @@ fn unmatched_sender_recovers_payload_on_last_receiver_drop() {
 
 #[test]
 fn cancellation_drops_a_pending_offer_outside_the_lock() {
-    struct Probe(ritsu::sync::rendezvous::Sender<Probe>);
+    struct Probe(ritsu::channel::rendezvous::Sender<Probe>);
     impl Drop for Probe {
         fn drop(&mut self) {
             assert!(!self.0.is_closed());

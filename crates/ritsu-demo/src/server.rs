@@ -11,7 +11,7 @@ use crate::{
     store::{Quota, Store},
 };
 use ritsu::{
-    channel::mpmc,
+    channel,
     future::{self, either, Either},
     io::{AsyncRead, AsyncWrite, Listener, Stream},
     runtime::Spawner,
@@ -47,7 +47,7 @@ pub struct App {
     pub room: Room,
     pub limits: Option<Limits>,
     pub metrics: Metrics,
-    pub queue: Option<mpmc::Sender<Job>>,
+    pub queue: Option<channel::Sender<Job>>,
     pub pending: WaitGroup,
     pub stop: CancellationToken,
     pub polling: usize,
@@ -153,7 +153,7 @@ async fn serve(
         .into();
     hosts.extend(config.hosts.iter().cloned());
     let limiter = || config.rate.map(|rate| Limits::new(rate, config.burst));
-    let (queue, jobs) = mpmc::bounded::<Job>(64);
+    let (queue, jobs) = channel::bounded::<Job>(64);
     let stop = CancellationToken::new();
     let (monitor, mut events) = Monitor::with_events(256);
     let drain = config.drain;
@@ -330,7 +330,7 @@ where
 async fn background(
     app: &Arc<App>,
     spawner: &Spawner,
-    jobs: mpmc::Receiver<Job>,
+    jobs: channel::Receiver<Job>,
     stop: CancellationToken,
 ) {
     let spec = ChildSpec {

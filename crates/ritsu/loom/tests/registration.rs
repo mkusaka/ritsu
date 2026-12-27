@@ -7,7 +7,7 @@ use loom::{
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim, register};
-#[path = "../../src/oneshot_steps.rs"]
+#[path = "../../src/channel/oneshot_steps.rs"]
 mod steps;
 #[path = "../../../verus-memory/src/transitions.rs"]
 mod transitions;

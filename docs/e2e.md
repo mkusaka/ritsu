@@ -52,7 +52,7 @@ by 128 tasks while the first job has an outstanding lease.
 | Edge | Checked code or theorem | Remaining assumption |
 | --- | --- | --- |
 | Publication to take | [Generic slot](../crates/verus-memory/src/transitions.rs) through the publication harness | Endpoint wiring, lock synchronization and correct choice of slot |
-| Register, claim and deliver | [Observer transfers](../crates/verus-async/src/waiter.rs) called by [one-shot](../crates/ritsu/src/oneshot.rs) and the witness | Exclusive access, identifier stands for a live waker, callbacks run outside guards |
+| Register, claim and deliver | [Observer transfers](../crates/verus-async/src/waiter.rs) called by [one-shot](../crates/ritsu/src/channel/oneshot.rs) and the witness | Exclusive access, identifier stands for a live waker, callbacks run outside guards |
 | Wake, turn and Begin | [Machine](../crates/verus-async/src/machine.rs), [turn](../crates/ritsu/src/turn.rs), enqueue_task, next_turn and lease | Mutex serialization, queue selection, parking and eventual publication |
 | Slot to job and back | take_job, finish_pending, release_index and return_pending | Arc pointer identity, index bounds, exclusive reservation during reentry, invocation of Drop and the collection contracts |
 | Return and consume | [Join operations](../crates/verus-async/src/join.rs) under the rights harness | The caller supplies the actual receive result and invokes callbacks correctly |

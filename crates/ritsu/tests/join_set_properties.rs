@@ -2,7 +2,7 @@
 //! scheduler chooses the order, so match each result by generation and value.
 use proptest::prelude::*;
 use ritsu::{
-    oneshot,
+    channel::oneshot,
     runtime::{AbortHandle, JoinSet},
     time::timeout,
     Cancelled, LocalExecutor, Runtime,

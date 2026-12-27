@@ -1,8 +1,7 @@
 use ritsu::{
-    channel::{self, pipe::pipe},
+    channel::{self, oneshot, pipe::pipe, rendezvous},
     io::AsyncRead,
-    oneshot,
-    sync::{rendezvous, AtomicWaker, Barrier, Condvar, CountdownLatch, Mutex, RwLock},
+    sync::{AtomicWaker, Barrier, Condvar, CountdownLatch, Mutex, RwLock},
 };
 use std::{
     future::Future,

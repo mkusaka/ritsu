@@ -1,4 +1,4 @@
-use ritsu::{oneshot, time::timeout, LocalExecutor, Runtime};
+use ritsu::{channel::oneshot, time::timeout, LocalExecutor, Runtime};
 use std::{future::Future, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(60);

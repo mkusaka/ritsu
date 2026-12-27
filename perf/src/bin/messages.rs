@@ -68,7 +68,7 @@ macro_rules! bytes {
     }};
 }
 fn native(round: usize, cx: &mut Context<'_>) {
-    one!(round, "ritsu", ritsu::oneshot::channel(), cx);
+    one!(round, "ritsu", ritsu::channel::oneshot::channel(), cx);
     bytes!(round, "ritsu", pipe::pipe(4096), cx);
     let (addr, mut inbox) = actor::bounded::<usize, usize>(1);
     sample!(round, "ask", "ritsu", i, {

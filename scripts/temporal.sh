@@ -155,9 +155,9 @@ echo 'Rejected counting a failed actor callback as a successful wake.'
 sed '/temporal\/oneshot_steps.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
     "$registration" >"$tmp/temporal/registration.rs"
 mkdir -p "$tmp/steps"
-sed 's|"../../ritsu/src/|"../steps/|' "$root/temporal/oneshot_steps.rs" >"$tmp/temporal/oneshot_steps.rs"
-sed 's/claim(waiting)$/None/' crates/ritsu/src/oneshot_steps.rs >"$tmp/steps/oneshot_steps.rs"
-if cmp -s crates/ritsu/src/oneshot_steps.rs "$tmp/steps/oneshot_steps.rs"; then
+sed 's|"../../ritsu/src/channel/|"../steps/|' "$root/temporal/oneshot_steps.rs" >"$tmp/temporal/oneshot_steps.rs"
+sed 's/claim(waiting)$/None/' crates/ritsu/src/channel/oneshot_steps.rs >"$tmp/steps/oneshot_steps.rs"
+if cmp -s crates/ritsu/src/channel/oneshot_steps.rs "$tmp/steps/oneshot_steps.rs"; then
     echo 'The one-shot cleanup moved. Update this control.' >&2
     exit 1
 fi
@@ -178,7 +178,7 @@ def compact(path):
     source = Path(path).read_text()
     return "".join("".join(line.split("//")[0].split()) for line in source.splitlines())
 
-runtime = compact("crates/ritsu/src/oneshot.rs")
+runtime = compact("crates/ritsu/src/channel/oneshot.rs")
 proof = compact("crates/verus-async/temporal/oneshot_session.rs")
 guard = "metered&&!matches!(slot,Slot::Empty)&&crate::coop::exhausted()"
 critical = (

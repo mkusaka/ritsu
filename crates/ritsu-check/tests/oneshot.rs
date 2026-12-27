@@ -1,4 +1,4 @@
-//! `ritsu::oneshot`: one value, or the news that a side is gone.
+//! `ritsu::channel::oneshot`: one value, or the news that a side is gone.
 use ritsu_check::{check, Call, Dropped, Effort, Generate, Ledger, Payload, Rng, Spec, Subject};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -86,7 +86,7 @@ const EFFORT: Effort = Effort {
 };
 
 check!(oneshot, Slot, lib => {
-    use lib::oneshot::{channel, Receiver, Sender};
+    use lib::channel::oneshot::{channel, Receiver, Sender};
     use std::{future::Future, pin::Pin, sync::Mutex};
 
     pub struct Real {

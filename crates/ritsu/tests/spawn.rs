@@ -989,7 +989,7 @@ fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
             assert!(rt.block_on(old).unwrap_err().is_cancelled());
 
             // One worker, one seat. The new job must occupy that exact seat.
-            let (resume, mut value) = ritsu::oneshot::channel();
+            let (resume, mut value) = ritsu::channel::oneshot::channel();
             let (started, wait) = mpsc::channel();
             let mut signal = Some(started);
             let new = rt

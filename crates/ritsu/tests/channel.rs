@@ -1,5 +1,5 @@
 use ritsu::{
-    oneshot::{channel, Closed},
+    channel::oneshot::{channel, Closed},
     time, LocalExecutor,
 };
 
@@ -133,7 +133,11 @@ fn every_channel_and_service_error_is_a_standard_error() {
         let erased: Box<dyn std::error::Error> = Box::new(error);
         assert_eq!(erased.to_string(), text);
     }
-    use ritsu::{blocking, channel, files, fs, oneshot};
+    use ritsu::{
+        blocking,
+        channel::{self, oneshot},
+        files, fs,
+    };
     check(oneshot::Closed, "the sender was dropped without sending");
     check(time::Elapsed, "the deadline elapsed");
     check(channel::RecvError, "channel closed");

@@ -1,6 +1,5 @@
 use ritsu::{
-    channel::{broadcast, mpmc, mpsc, priority, rendezvous, watch},
-    oneshot,
+    channel::{self, broadcast, mpsc, oneshot, priority, rendezvous, watch},
     sim::Clock,
     stream::{self, Lagged, Stream},
     time::{Elapsed, Interval},
@@ -166,7 +165,7 @@ fn dropping_a_buffer_drops_admitted_work() {
 
 #[test]
 fn a_pending_source_does_not_end_a_buffer() {
-    let (tx, rx) = mpmc::unbounded();
+    let (tx, rx) = channel::unbounded();
     let mut buffer = Box::pin(stream::from_receiver(rx).buffer_unordered(size(2)));
     cancel_next(&mut buffer);
     tx.try_send(ready(1)).unwrap();
@@ -255,7 +254,7 @@ fn an_abandoned_next_leaves_the_line() {
     let waker = Waker::from(woken.clone());
     // Both the bare adapter and one below other combinators.
     for nested in [false, true] {
-        let (tx, rx) = mpmc::unbounded();
+        let (tx, rx) = channel::unbounded();
         let source = stream::from_receiver(rx.clone());
         let mut idle: Pin<Box<dyn Stream<Item = i32>>> = if nested {
             let jobs = source.map(ready).buffer_unordered(size(2));
@@ -285,7 +284,7 @@ fn an_abandoned_next_leaves_the_line() {
 /// receive can pass its wake on, by dropping it.
 #[test]
 fn a_kept_receive_holds_its_wake_until_dropped() {
-    let (tx, rx) = mpmc::unbounded();
+    let (tx, rx) = channel::unbounded();
     let woken = Arc::new(Woken::default());
     let waker = Waker::from(woken.clone());
     let mut idle = Box::pin(rx.recv());
@@ -342,7 +341,7 @@ fn other_competing_channels_lose_nothing() {
 
 #[test]
 fn a_dropped_receiver_stream_consumes_nothing() {
-    let (tx, rx) = mpmc::unbounded();
+    let (tx, rx) = channel::unbounded();
     let mut first = Box::pin(stream::from_receiver(rx.clone()));
     let mut second = Box::pin(stream::from_receiver(rx));
     cancel_next(&mut first);
@@ -372,7 +371,7 @@ fn interval_adapters() {
 #[test]
 fn adapters_of_sendable_sources_are_sendable() {
     fn check<T: Send>(_: T) {}
-    let (_tx, rx) = mpmc::unbounded::<u8>();
+    let (_tx, rx) = channel::unbounded::<u8>();
     check(stream::from_receiver(rx.clone()).collect());
     check(stream::from_receiver(rx.clone()).for_each_concurrent(size(1), |_| ready(())));
     check(stream::from_receiver(rx.clone()).timeout(Duration::ZERO));

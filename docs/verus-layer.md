@@ -121,7 +121,7 @@ be unsound, so scripts/tcb.py accepts only contracts, imports and proof blocks.
 
 The one-shot slot and the critical sections of the one-shot channel are now
 plain functions in [transitions.rs](../crates/verus-memory/src/transitions.rs)
-and [oneshot_steps.rs](../crates/ritsu/src/oneshot_steps.rs). Eleven proof
+and [oneshot_steps.rs](../crates/ritsu/src/channel/oneshot_steps.rs). Eleven proof
 roots and two Loom clients load them as modules.
 
 | | Shared macro | Attribute |

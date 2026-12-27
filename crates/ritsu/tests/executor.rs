@@ -245,7 +245,7 @@ fn abandoning_a_join_releases_the_observer_before_the_next_tick() {
         task::{Context, Wake, Waker},
     };
     struct Observer {
-        _sender: ritsu::oneshot::Sender<()>,
+        _sender: ritsu::channel::oneshot::Sender<()>,
     }
     impl Wake for Observer {
         fn wake(self: Arc<Self>) {
@@ -254,7 +254,7 @@ fn abandoning_a_join_releases_the_observer_before_the_next_tick() {
     }
     for detach in [true, false] {
         let ex = LocalExecutor::new();
-        let (tx, rx) = ritsu::oneshot::channel();
+        let (tx, rx) = ritsu::channel::oneshot::channel();
         let observer = Arc::new(Observer { _sender: tx });
         let weak = Arc::downgrade(&observer);
         let waker = Waker::from(observer);

@@ -139,7 +139,7 @@ const OWNER: Effort = Effort {
 macro_rules! real {
     ($name:ident, $ordered:literal, $set:ident, $create:expr, $push:expr, $next:expr, $remove:expr) => {
         check!($name, Children<$ordered>, lib => {
-            use lib::{future::$set, oneshot::{channel, Receiver, Sender}};
+            use lib::{future::$set, channel::oneshot::{channel, Receiver, Sender}};
 
             // The set with the keys of its children.
             type Owned = ($set<Receiver<Payload>>, VecDeque<(u32, Option<lib::future::Key>)>);
@@ -292,7 +292,7 @@ impl Generate for TwoSteps {
 }
 
 check!(shared, TwoSteps, lib => {
-    use lib::{future::{shared, Shared}, oneshot::{channel, Sender}};
+    use lib::{future::{shared, Shared}, channel::oneshot::{channel, Sender}};
     use std::{future::Future, pin::Pin};
 
     pub struct Real {

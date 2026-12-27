@@ -1,4 +1,4 @@
-use ritsu::{oneshot, LocalExecutor};
+use ritsu::{channel::oneshot, LocalExecutor};
 
 fn main() {
     let ex = LocalExecutor::new();

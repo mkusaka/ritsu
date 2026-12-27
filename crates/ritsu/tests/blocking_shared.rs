@@ -51,7 +51,7 @@ fn it_serves_every_executor_and_returns_panics() {
         let (retired, dropped) = mpsc::channel();
         let task = rt.spawn(async move {
             // Hold the result until the race has dropped its receiver.
-            let (started, running) = ritsu::oneshot::channel();
+            let (started, running) = ritsu::channel::oneshot::channel();
             let (release, gate) = mpsc::channel();
             let abandoned = async move {
                 blocking::spawn(move || {

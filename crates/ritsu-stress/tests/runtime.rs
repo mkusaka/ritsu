@@ -83,7 +83,7 @@ struct Site {
     spawner: Spawner,
     ledger: Ledger,
     wakers: Arc<Mutex<Vec<Waker>>>,
-    outside: std::sync::mpsc::Sender<ritsu::oneshot::Sender<()>>,
+    outside: std::sync::mpsc::Sender<ritsu::channel::oneshot::Sender<()>>,
     /// Results of jobs that were polled, and of those that got to the end.
     begun: Arc<Mutex<BTreeSet<usize>>>,
     ended: Arc<Mutex<BTreeSet<usize>>>,
@@ -127,7 +127,7 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo, boom: Option<Token>)
                 }
             }
             Plan::Outside => {
-                let (tx, rx) = ritsu::oneshot::channel();
+                let (tx, rx) = ritsu::channel::oneshot::channel();
                 if site.outside.send(tx).is_ok() {
                     rx.await.expect("the helper answers");
                 }
@@ -379,7 +379,7 @@ fn each_runtime(rng: &mut Rng, case: impl Fn(&mut Rng, Runtime, &Site, usize, us
         let helper = std::thread::spawn(move || {
             for reply in requests {
                 // The task may be gone.
-                let _ = ritsu::oneshot::Sender::send(reply, ());
+                let _ = ritsu::channel::oneshot::Sender::send(reply, ());
             }
         });
         let site = Site {
@@ -612,7 +612,7 @@ fn busy_workers_serve_everyone() {
             }
             for _ in 0..rng.range(1, 12) {
                 let worker = rng.below(workers);
-                let (tx, rx) = ritsu::oneshot::channel();
+                let (tx, rx) = ritsu::channel::oneshot::channel();
                 let mut timed = None;
                 let mut outside = Some(async move { rx.await.is_ok() });
                 if rng.chance(50) {

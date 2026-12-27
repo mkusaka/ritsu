@@ -2,15 +2,17 @@
 //!
 //! | Module | Use it for |
 //! | --- | --- |
-//! | [`mpsc`], [`spsc`], [`mpmc`] | FIFO queues, bounded or unbounded |
+//! | [`bounded`], [`unbounded`] | FIFO queues with any number of senders and receivers |
+//! | [`mpsc`], [`spsc`] | The same with a single receiver, or also a single sender |
 //! | [`rendezvous`] | Handoff without a buffer |
 //! | [`priority`] | A bounded queue ordered by a priority byte |
 //! | [`broadcast`] | Every receiver sees every value, within a bounded history |
 //! | [`watch`] | The latest value of some state |
 //! | [`actor`] | Requests with typed replies |
 //! | [`pipe`] | A bounded byte stream |
+//! | [`oneshot`] | A single value |
 //!
-//! [`crate::oneshot`] carries a single value. All channels work with any
+//! All channels work with any
 //! executor and across threads when the values are Send.
 //!
 //! Closing a queue rejects new values and keeps accepted ones readable.
@@ -20,6 +22,7 @@
 pub mod actor;
 mod fair;
 mod fanout;
+pub mod oneshot;
 pub mod pipe;
 pub mod priority;
 pub mod rendezvous;
@@ -970,11 +973,6 @@ pub mod mpsc {
         let (tx, rx) = super::sides(usize::MAX);
         (Sender(super::Arc::new(tx)), Receiver(rx))
     }
-}
-/// Multi-producer, multi-consumer channels. The same items as the parent
-/// module.
-pub mod mpmc {
-    pub use super::{bounded, unbounded, Receiver, Sender};
 }
 
 #[cfg(test)]

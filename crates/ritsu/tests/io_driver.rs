@@ -1,10 +1,9 @@
 //! Workers and local executors that wait for their own sockets.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    channel,
+    channel::{self, oneshot},
     coop::yield_now,
     io::{IoDriver, Listener, Stream, UnixStream},
-    oneshot,
     time::{sleep, timeout},
     LocalExecutor, Runtime,
 };

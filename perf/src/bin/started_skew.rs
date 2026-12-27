@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 #[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
 mod runtimes;
-use ritsu::{coop, oneshot, LocalExecutor};
+use ritsu::{channel::oneshot, coop, LocalExecutor};
 use std::{
     future::{poll_fn, Future},
     hint::black_box,

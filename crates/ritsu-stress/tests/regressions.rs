@@ -49,7 +49,7 @@ fn stored_signal_yields() {
 #[test]
 fn ready_oneshot_yields() {
     yields(async || {
-        let (tx, rx) = ritsu::oneshot::channel();
+        let (tx, rx) = ritsu::channel::oneshot::channel();
         tx.send(()).unwrap();
         rx.await.unwrap();
     });

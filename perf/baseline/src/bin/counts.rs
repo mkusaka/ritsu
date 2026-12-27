@@ -713,7 +713,7 @@ mod on_proto {
         let task = workers.spawn(spawns("worker", spawner));
         workers.block_on(task).unwrap();
         let task = workers.spawn(async {
-            let (done, result) = ritsu::oneshot::channel();
+            let (done, result) = ritsu::channel::oneshot::channel();
             spawn_local(async {
                 spawns!(
                     "local",

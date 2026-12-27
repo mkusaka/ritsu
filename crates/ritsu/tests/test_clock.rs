@@ -2,8 +2,8 @@
 //! No assertion depends on how fast this process runs. Each case has a real
 //! time limit so that a lost wakeup fails instead of hanging.
 use ritsu::{
+    channel::oneshot,
     coop::yield_now,
-    oneshot,
     time::{now, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer},
     LocalExecutor, Runtime,
 };

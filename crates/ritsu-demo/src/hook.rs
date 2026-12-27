@@ -1,7 +1,7 @@
 //! Runs the configured command for each stored paste.
 use crate::{log, metrics::Guard, server::App};
 use ritsu::{
-    channel::mpmc,
+    channel,
     process::{Command, Overflow},
     sync::{CancellationToken, Worker},
     time::timeout,
@@ -24,7 +24,7 @@ pub struct Job {
 
 /// Run queued jobs one after the other until the queue is closed and empty,
 /// or until the token is cancelled.
-pub async fn work(app: Arc<App>, queue: mpmc::Receiver<Job>, stop: CancellationToken) {
+pub async fn work(app: Arc<App>, queue: channel::Receiver<Job>, stop: CancellationToken) {
     loop {
         let job = ritsu::select! {
             () = stop.cancelled() => return,

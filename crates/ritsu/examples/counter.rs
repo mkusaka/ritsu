@@ -1,8 +1,9 @@
 //! Loopback counter service. Each client sends one 8-byte increment and
 //! receives the committed total. The queue bounds accepted work in transit.
 use ritsu::{
+    channel::bounded,
     io::{Listener, Stream},
-    sync::{bounded, CancellationToken},
+    sync::CancellationToken,
     time::timeout,
     LocalExecutor, Runtime,
 };

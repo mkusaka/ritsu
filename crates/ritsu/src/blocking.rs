@@ -2,8 +2,8 @@
 //!
 //! [`spawn`] uses a pool shared by the whole process. A [`Pool`] has a fixed
 //! number of threads and its own queue, and can be drained.
+use crate::channel::oneshot::{self, channel, Receiver};
 use crate::channel::{bounded, Sender, TrySendError};
-use crate::oneshot::{self, channel, Receiver};
 use std::{
     fmt,
     future::Future,

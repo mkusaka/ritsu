@@ -267,7 +267,7 @@ fn escaped_waker_and_stale_abort_leave_successor_live() {
     for rt in pools() {
         let ex = LocalExecutor::new();
         let mut set = rt.join_set();
-        let (signal, escaped) = ritsu::oneshot::channel();
+        let (signal, escaped) = ritsu::channel::oneshot::channel();
         let mut first_poll = Some(signal);
         let original = set
             .spawn(std::future::poll_fn(move |cx| {
@@ -286,7 +286,7 @@ fn escaped_waker_and_stale_abort_leave_successor_live() {
             Some((original, Err(Cancelled.into())))
         );
 
-        let (send, receive) = ritsu::oneshot::channel();
+        let (send, receive) = ritsu::channel::oneshot::channel();
         let successor = set.spawn(async move { receive.await.unwrap() }).unwrap();
         assert_ne!(original, successor);
         assert!(set.abort_handle(original).is_none());
@@ -348,8 +348,8 @@ fn dropping_set_reclaims_pending_and_unpolled_children_before_shutdown() {
         let ex = LocalExecutor::new();
         let mut set = rt.join_set();
         let parent = Arc::new(Counter::default());
-        let (first, first_gone) = ritsu::oneshot::channel::<()>();
-        let (second, second_gone) = ritsu::oneshot::channel::<()>();
+        let (first, first_gone) = ritsu::channel::oneshot::channel::<()>();
+        let (second, second_gone) = ritsu::channel::oneshot::channel::<()>();
         set.spawn(async move {
             let held = first;
             pending::<()>().await;
@@ -383,7 +383,7 @@ fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
         let mut keys = Vec::new();
         let mut senders = Vec::new();
         for _ in 0..8 {
-            let (send, receive) = ritsu::oneshot::channel::<usize>();
+            let (send, receive) = ritsu::channel::oneshot::channel::<usize>();
             keys.push(set.spawn(async move { receive.await.unwrap() }).unwrap());
             senders.push(send);
         }
@@ -445,8 +445,8 @@ fn sparse_terminal_members_keep_their_payloads_across_bulk_abort() {
     let parent = Arc::new(Counter::default());
     for batch in [8, 2] {
         for _ in 0..batch {
-            let (send, receive) = ritsu::oneshot::channel::<Arc<usize>>();
-            let (done, finished) = ritsu::oneshot::channel();
+            let (send, receive) = ritsu::channel::oneshot::channel::<Arc<usize>>();
+            let (done, finished) = ritsu::channel::oneshot::channel();
             let task = async move {
                 let value = receive.await.unwrap();
                 done.send(()).unwrap();

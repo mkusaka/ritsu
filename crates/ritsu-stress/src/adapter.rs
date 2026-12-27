@@ -2,7 +2,7 @@
 //! it when those types change. The suites use the types below.
 
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
-use ritsu::oneshot;
+use ritsu::channel::oneshot;
 use ritsu::runtime::{JoinError, RemoteTask, RuntimeBuilder, SpawnError, SpawnErrorKind, Spawner};
 use ritsu::{io::IoDriver, LocalExecutor, Runtime};
 use std::{any::Any, future::Future, io};

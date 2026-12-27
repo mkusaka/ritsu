@@ -1,7 +1,7 @@
 //! A producer and a consumer on one thread cannot change readiness while
 //! their peer is polling. This guards against a busy-wait optimization
 //! making single-thread backpressure substantially more expensive.
-use ritsu::{channel::mpmc, LocalExecutor};
+use ritsu::{channel as mpmc, LocalExecutor};
 use std::time::Instant;
 
 macro_rules! measure {

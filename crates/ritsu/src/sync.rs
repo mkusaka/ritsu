@@ -10,13 +10,8 @@
 //! | [`Barrier`], [`Phaser`], [`CountdownLatch`], [`WaitGroup`] | Meeting points and completion counts |
 //! | [`OnceCell`] | Asynchronous initialization |
 //!
-//! Channels are also exported here. Their documentation is in
-//! [`crate::channel`]. Use the standard library's locks for short critical
+//! Channels are in [`crate::channel`]. Use the standard library's locks for short critical
 //! sections without an await.
-pub use crate::channel::{
-    bounded, broadcast, mpmc, mpsc, rendezvous, spsc, unbounded, watch, Receiver, RecvError,
-    SendError, Sender, TryRecvError, TrySendError,
-};
 pub use crate::primitives::{
     AtomicWaker, AutoResetEvent, Event, ManualResetEvent, Notify, OwnedPermit, Semaphore,
     VersionedEvent, WaitQueue,

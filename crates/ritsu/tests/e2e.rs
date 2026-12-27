@@ -1,4 +1,4 @@
-use ritsu::{oneshot, Cancelled, LocalExecutor};
+use ritsu::{channel::oneshot, Cancelled, LocalExecutor};
 use std::{
     future::{poll_fn, Future},
     panic::{catch_unwind, AssertUnwindSafe},

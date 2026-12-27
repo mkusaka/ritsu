@@ -164,9 +164,10 @@ fn an_unconstrained_probe_ignores_and_preserves_the_budget() {
 
 mod metered {
     use ritsu::{
+        channel::oneshot,
         coop::DEFAULT_BUDGET,
         future::race,
-        mailbox, oneshot,
+        mailbox,
         sync::{CancellationToken, Mutex, Notify, RwLock, Semaphore},
         time::{timeout, Elapsed},
         LocalExecutor,

@@ -246,7 +246,9 @@ impl<E> Drop for Lent<'_, E> {
 macro_rules! real {
     ($name:ident, $spec:ident, $module:ident, $effort:expr) => {
         check!($name, $spec, lib => {
-            use lib::channel::{$module::{bounded, Receiver, Sender}, SendError, TryRecvError, TrySendError};
+            #[allow(unused_imports)]
+            use lib::channel::{self as mpmc, mpsc, spsc, SendError, TryRecvError, TrySendError};
+            use self::$module::{bounded, Receiver, Sender};
 
             pub struct Real {
                 senders: [Mutex<Option<Sender<Payload>>>; CLIENTS],

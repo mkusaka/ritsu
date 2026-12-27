@@ -8,7 +8,7 @@ fn main() {
     println!("payload_bytes,allocations,bytes,frees");
     fn sample<const N: usize>() {
         let r = Region::new(GLOBAL);
-        let (tx, rx) = black_box(ritsu::oneshot::channel::<[u8; N]>());
+        let (tx, rx) = black_box(ritsu::channel::oneshot::channel::<[u8; N]>());
         let first = r.change();
         tx.send([11; N]).unwrap();
         drop(rx);

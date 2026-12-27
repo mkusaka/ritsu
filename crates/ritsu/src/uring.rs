@@ -1,7 +1,7 @@
 //! Optional Linux completion I/O for owned, positional file operations.
 //! A dedicated thread drives one ring. No caller-side Tokio runtime is needed.
+use crate::channel::oneshot;
 use crate::files::supported;
-use crate::oneshot;
 use crate::primitives::Semaphore;
 use std::{
     fs::File,

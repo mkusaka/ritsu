@@ -272,7 +272,7 @@ C1 measurements and D1 while A1 is in progress.
 
 ### E1. End-to-end verification of a named path
 
-Use [one-shot](../crates/ritsu/src/oneshot.rs), the
+Use [one-shot](../crates/ritsu/src/channel/oneshot.rs), the
 [executor](../crates/ritsu/src/executor.rs) and [join](join.md) as the first
 client. Begin with one owner, one producer, one pending child and one parent.
 Record a trace for each case, including publication before registration,

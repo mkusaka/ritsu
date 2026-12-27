@@ -61,7 +61,7 @@ impl std::error::Error for Closed {}
 /// Create a channel for a single value.
 ///
 /// ```
-/// use ritsu::{oneshot, LocalExecutor};
+/// use ritsu::{channel::oneshot, LocalExecutor};
 ///
 /// let (tx, rx) = oneshot::channel();
 /// std::thread::spawn(move || tx.send(42).unwrap());

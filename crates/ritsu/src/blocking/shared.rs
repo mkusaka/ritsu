@@ -2,7 +2,7 @@
 //! when idle.
 use super::{caught, isolated, Job};
 use crate::{
-    oneshot,
+    channel::oneshot,
     primitives::{OwnedPermit, Semaphore},
     JoinError,
 };

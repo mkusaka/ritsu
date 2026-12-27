@@ -1,5 +1,5 @@
 //! Deterministic drivers. Time advances and operations complete only on request.
-use crate::oneshot::{channel, Receiver, Sender};
+use crate::channel::oneshot::{channel, Receiver, Sender};
 use std::{
     collections::BTreeMap,
     future::Future,

@@ -1,5 +1,6 @@
 use ritsu::{
-    sync::{bounded, CancellationToken, Semaphore, TrySendError},
+    channel::{bounded, TrySendError},
+    sync::{CancellationToken, Semaphore},
     time::timeout,
     LocalExecutor,
 };

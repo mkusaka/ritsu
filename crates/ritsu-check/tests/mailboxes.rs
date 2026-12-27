@@ -319,7 +319,7 @@ impl Generate for Actor {
 }
 
 check!(actor, Actor, lib => {
-    use lib::{channel::{actor::{bounded, Address, Mailbox}, SendError, TrySendError}, oneshot};
+    use lib::channel::{actor::{bounded, Address, Mailbox}, SendError, TrySendError, oneshot};
     use {ActorOp::*, ActorRet as R};
     use std::{future::Future, pin::Pin};
 

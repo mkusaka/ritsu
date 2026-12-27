@@ -1,7 +1,7 @@
 //! Exercise the actual endpoint types with identical asynchronous drivers.
 //! Timestamps include backpressure from the first send attempt to receive.
 use ritsu::{
-    channel::{mpmc, mpsc, spsc},
+    channel::{self as mpmc, mpsc, spsc},
     LocalExecutor,
 };
 use std::{sync::Barrier, thread, time::Instant};

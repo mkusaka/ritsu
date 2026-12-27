@@ -79,16 +79,16 @@ fn main() {
                     1 => local.run_until(async {
                         trial!(
                             close,
-                            ritsu::oneshot::Sender<usize>,
-                            ritsu::oneshot::channel(),
+                            ritsu::channel::oneshot::Sender<usize>,
+                            ritsu::channel::oneshot::channel(),
                             |job| local.spawn_local(job)
                         )
                     }),
                     2 => set.block_on(&rt, async {
                         trial!(
                             close,
-                            ritsu::oneshot::Sender<usize>,
-                            ritsu::oneshot::channel(),
+                            ritsu::channel::oneshot::Sender<usize>,
+                            ritsu::channel::oneshot::channel(),
                             tokio::task::spawn_local
                         )
                     }),

@@ -625,7 +625,7 @@ fn committed_value_and_turn_survive_failing_callbacks() {
     assert!(first.as_mut().poll(&mut a).is_pending());
     assert!(later.as_mut().poll(&mut b).is_pending());
 
-    let (send, recv) = ritsu::oneshot::channel();
+    let (send, recv) = ritsu::channel::oneshot::channel();
     let mut init = std::pin::pin!(cell.get_or_init(|| async { recv.await.unwrap() }));
     assert!(poll(init.as_mut()).is_pending());
     let mut selected = Box::pin(cell.set(1));

@@ -3,7 +3,7 @@
 //! An [`Address`] sends, and a [`Mailbox`] receives in order. This starts no task. You
 //! write the loop that receives, and decide where it runs and when it ends.
 use super::{mpsc, RecvError, SendError, TryRecvError, TrySendError};
-use crate::oneshot;
+use crate::channel::oneshot;
 use std::{fmt, future::Future};
 
 #[path = "actor_steps.rs"]

@@ -1,5 +1,5 @@
 use ritsu::runtime::SpawnErrorKind;
-use ritsu::{oneshot, Cancelled, LocalExecutor, Runtime};
+use ritsu::{channel::oneshot, Cancelled, LocalExecutor, Runtime};
 use std::future::{pending, poll_fn};
 use std::sync::mpsc;
 use std::task::Poll;

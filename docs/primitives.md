@@ -1298,7 +1298,7 @@ priority map allocation are follow-up performance targets.
 
 ## One-shot lock consolidation
 
-The [one-shot endpoints](../crates/ritsu/src/oneshot.rs) now share one
+The [one-shot endpoints](../crates/ritsu/src/channel/oneshot.rs) now share one
 mutex containing the publication slot and one optional waker.
 The slot transitions are still generated from verus-memory and the
 observer transitions still come from verus-async. The wrapper unregisters
@@ -1308,7 +1308,7 @@ before callbacks or disposal. Notification catches a panic even during
 sender abandonment. A throwing callback can still prevent progress.
 
 The temporal registration client checks all three
-[combined transitions](../crates/ritsu/src/oneshot_steps.rs).
+[combined transitions](../crates/ritsu/src/channel/oneshot_steps.rs).
 The receiver prepares a waker before locking. With no budget, a terminal
 slot stays untouched. The receiver retains its endpoint, releases the
 mutex, retires the unused waker under panic isolation and wakes itself.

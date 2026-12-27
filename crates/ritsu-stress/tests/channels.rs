@@ -1,8 +1,8 @@
 //! Channels compared with sequential models, one poll at a time.
 
+use ritsu::channel::oneshot;
 use ritsu::channel::{self, actor, broadcast, mpsc, priority, rendezvous, spsc, watch};
 use ritsu::channel::{TryRecvError, TrySendError};
-use ritsu::oneshot;
 use ritsu_stress::{explore, model, note, Ledger, Probes, Rng, Slot, Token, World};
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
