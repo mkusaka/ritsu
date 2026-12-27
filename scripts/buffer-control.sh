@@ -192,6 +192,13 @@ if "$verus" "$model" --cfg discard_stale_offer_control --verify-root --verify-fu
     exit 1
 fi
 echo 'Rejected discarding a deferred observer after concurrent selection.'
+if "$verus" "$model" --cfg restore_selected_control --verify-root --verify-function delivered >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(saved==u128::MAX)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected restoring a ticket selected during budget deferral.'
 if "$verus" "$model" --cfg lost_budget_control --verify-root --verify-function defer_hand >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(members(head,tail@)[key]==Some(stamp))' "$tmp/log"; then

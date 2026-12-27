@@ -146,3 +146,13 @@ local key, returns the offered observer and preserves all live entries,
 including subsequent registrations. Repeated probes use the original
 key. The negative control discards the stale offer. Observer labels
 cannot establish that a user callback runs or returns.
+
+### Selection during a deferred poll
+
+After a deferred refresh prefix the hand-poll trace may detach a
+broadcast and take one more budget yield. The old observer belongs
+to the detached batch. The new offer returns unused and the ticket
+becomes invalid. The listener stays in the poll slot across interrupted
+calls and further yields. It cannot pend on the next would-block recheck.
+A terminal operation drops the inactive listener. The control restores
+the old key. Kernel events and scheduler resumption remain assumptions.

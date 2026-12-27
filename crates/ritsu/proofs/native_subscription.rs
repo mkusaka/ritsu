@@ -264,6 +264,7 @@ verus! {
 // A second projection follows one hand-polled ticket through every pending
 // return. Peers can subscribe before it and between successive refreshes.
 pub struct Hand {
+    pub selected:bool,
     queue:Registry,
     active:Option<(usize,u128,Option<usize>)>,
 }
@@ -276,9 +277,12 @@ impl Hand {
         &&& fresh(live,self.queue.next)
         &&& self.queue.next<=18446744073709551617int*at
         &&& match self.active {
-            None=>origin.is_none(),
-            Some((start,key,latest))=>origin==Some(start) && key<self.queue.next
-                && live.contains_key(key) && live[key]==latest,
+            None=>origin.is_none() && !self.selected,
+            Some((start,key,latest))=>origin==Some(start) && (if self.selected {
+                key==u128::MAX && !live.contains_key(key)
+            } else {
+                key<self.queue.next && live.contains_key(key) && live[key]==latest
+            }),
         }
     }
 
@@ -291,7 +295,7 @@ impl Hand {
 pub fn empty_hand()->(h:Hand)
     ensures h.agrees(0,None),
 {
-    Hand{queue:initial(),active:None}
+    Hand{selected:false,queue:initial(),active:None}
 }
 
 pub fn enroll(h:Hand,at:usize,peer:bool)->(out:Hand)
@@ -301,14 +305,18 @@ pub fn enroll(h:Hand,at:usize,peer:bool)->(out:Hand)
     let Registry{mut head,mut tail,mut next}=h.queue;
     if peer {let _=subscribe_event(&mut head,&mut tail,&mut next,None);}
     let key=subscribe_event(&mut head,&mut tail,&mut next,None);
-    Hand{queue:Registry{head,tail,next},active:Some((at,key,None))}
+    Hand{selected:false,queue:Registry{head,tail,next},active:Some((at,key,None))}
 }
 
 pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,edits:&Vec<Edit>)->(out:Hand)
-    requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),
+    requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),pending ==> !h.selected,
     ensures out.agrees((at+1) as usize,if pending {Some(origin)} else {None}),
 {
     let Registry{mut head,mut tail,mut next}=h.queue;
+    if h.selected {
+        assert(!pending);
+        return Hand{selected:false,queue:h.queue,active:None};
+    }
     let (_,key,latest)=h.active.unwrap();
     if peer {let _=subscribe_event(&mut head,&mut tail,&mut next,None);}
     if pending {
@@ -318,7 +326,7 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,ed
         assert(replaced==Ok::<Option<usize>,Option<usize>>(latest));
         assert(ticket==key);
         assert(members(head,tail@)[key]==Some(at));
-        return Hand{queue:Registry{head,tail,next},active:Some((origin,key,Some(at)))};
+        return Hand{selected:false,queue:Registry{head,tail,next},active:Some((origin,key,Some(at)))};
     }
     assert(next+edits.len()+1<=u128::MAX);
     let saved=if cfg!(erase_latest_control) {None} else {latest};
@@ -326,7 +334,7 @@ pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,ed
     let (captured,withdrawn,last,queue)=finish_history(head,tail,next,key,saved,edits,at,retire);
     assert(captured.is_some()!=withdrawn.is_some());
     if !retire {assert(captured==Some(last));}
-    Hand{queue,active:None}
+    Hand{selected:false,queue,active:None}
 }
 }
 
@@ -334,8 +342,8 @@ verus! {
 // A scheduler may exhaust the poll budget repeatedly before the next
 // syscall. Each label is the new waker, in the order of those yields.
 pub closed spec fn refreshed(h:Hand,out:Hand,labels:Seq<usize>)->bool {
-    out.queue.next==h.queue.next &&
-        out.active==if h.active.is_some() && labels.len()>0 {
+    out.queue.next==h.queue.next && out.selected==h.selected &&
+        out.active==if !h.selected && h.active.is_some() && labels.len()>0 {
             Some((h.active.unwrap().0,h.active.unwrap().1,Some(labels.last())))
         } else {h.active}
 }
@@ -345,6 +353,7 @@ pub fn defer_hand(h:Hand,at:usize,origin:Option<usize>,labels:&Vec<usize>)->(out
     ensures out.agrees(at,origin),
         refreshed(h,out,labels@),
 {
+    if h.selected {return h;}
     let Some((start,key,prior))=h.active else {return h;};
     let Registry{mut head,mut tail,next}=h.queue;
     let mut latest=prior;
@@ -366,6 +375,30 @@ pub fn defer_hand(h:Hand,at:usize,origin:Option<usize>,labels:&Vec<usize>)->(out
         latest=Some(stamp);
         i+=1;
     }
-    Hand{queue:Registry{head,tail,next},active:Some((start,key,latest))}
+    Hand{selected:false,queue:Registry{head,tail,next},active:Some((start,key,latest))}
+}
+}
+
+verus! {
+// A broadcast ran before one further budget yield. Polling the old
+// ticket invalidates it. Subsequent polls take the ready fast path.
+pub fn delivered(h:Hand,at:usize,origin:Option<usize>,offer:Option<usize>)->(out:Hand)
+    requires h.agrees(at,origin),
+    ensures out.agrees(at,origin),out.queue.next==h.queue.next,
+        out.selected==(h.selected || (origin.is_some() && offer.is_some())),
+{
+    let Some(stamp)=offer else {return h;};
+    if h.selected {return h;}
+    let Some((start,key,prior))=h.active else {return h;};
+    let Registry{mut head,mut tail,next}=h.queue;
+    let (batch,rest)=detach_event(&mut head,&mut tail);
+    let captured=visit_history(batch,rest,key);
+    assert(captured==Some(prior));
+    let mut ticket=key;
+    let offered=refresh_event(&mut head,&mut tail,&mut ticket,Some(stamp));
+    assert(offered==Err::<Option<usize>,Option<usize>>(Some(stamp)));
+    let saved=if cfg!(restore_selected_control) {key} else {ticket};
+    assert(saved==u128::MAX);
+    Hand{selected:true,queue:Registry{head,tail,next},active:Some((start,saved,prior))}
 }
 }

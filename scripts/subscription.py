@@ -37,7 +37,7 @@ def project(code, poll=False):
         code = once(code, "retry_interest(slot,", "retry_interest(&mut listener,")
         code = once(code, "Some(mut wait)", "Some(wait)")
         code = once(code, "if Pin::new(&mut wait).poll(cx).is_pending() {",
-                    "wait.await; if attempt.pending {")
+                    "wait.await; if pending {")
         code = once(code, "return Poll::Pending;", "continue;")
         code = once(code, "Poll::Ready(result)", "result")
         code = once(code, "self.source.polls.subscribe()", "self.source.futures.listen()")
@@ -48,7 +48,7 @@ def project(code, poll=False):
     loop = LOOP
     if poll:
         loop = once(loop, "{Some(index)} else {None}",
-                    "{Some(index)} else if attempt.pending {expected} else {None}")
+                    "{Some(index)} else if pending {expected} else {None}")
     code = once(code, "loop {", loop)
     code = once(code, "match op(self.fd)", "match attempt.kind")
     code = once(code, "Err(e) if e.kind() == io::ErrorKind::Interrupted", "Kind::Interrupted")
@@ -93,11 +93,13 @@ def project(code, poll=False):
                     "listener==expected,hand.agrees(cursor,listener),")
         code = once(code, "let attempt=trace[index];", """let attempt=trace[index];
             hand=physical::defer_hand(hand,cursor,listener,attempt.deferred);
+            hand=physical::delivered(hand,cursor,listener,attempt.delivered);
+            let pending=attempt.pending && !hand.selected;
             proof { hand.idle(index,listener); }""")
         code = once(code, "listener = Some(index);",
                     "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
         code = once(code, "assert(previous == Some(wait));", """assert(previous == Some(wait));
-            hand=physical::resume(hand,wait,index,attempt.peer,attempt.pending,false,attempt.edits);""")
+            hand=physical::resume(hand,wait,index,attempt.peer,pending,false,attempt.edits);""")
         if code.count("assert(ticket<index);") != 3:
             raise ValueError("review poll retirement sites")
         code = code.replace("assert(ticket<index);", """assert(ticket<index);
@@ -136,7 +138,7 @@ enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
 struct Attempt<'a> {
     before:&'a Vec<embedded::EdgeEdit>, direct_edits:&'a Vec<embedded::EdgeEdit>,
-    deferred:&'a Vec<usize>, edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
+    delivered:Option<usize>, deferred:&'a Vec<usize>, edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
 fn run(trace:&Vec<Attempt<'_>>,use_inline:bool) -> (out:End)
