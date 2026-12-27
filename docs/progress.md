@@ -2101,3 +2101,26 @@ cross-platform checks are separate gates.
   [stable tests](https://github.com/mkusaka/ritsu/actions/runs/52030321588/job/160874952850).
   The discarded-observer regression passed on
   [16e819ec](https://github.com/mkusaka/ritsu/actions/runs/52030633735/job/160875995332).
+
+### Worker checks and fifteen-second idle windows
+
+- [All 15 checks](https://github.com/mkusaka/ritsu/actions/runs/52031236163)
+  and the [weak-memory run](https://github.com/mkusaka/ritsu/actions/runs/52031236181)
+  passed at `b59f919a`. Later changes require separate verification.
+  The [driver token checks](https://github.com/mkusaka/ritsu/actions/runs/52033175752/job/160884259720)
+  rejected three protocol mutations. The explicit interrupt request is
+  conditional on queue lifetime and modification order.
+- The [Linux replay](https://github.com/mkusaka/ritsu/actions/runs/52033815140/job/160886343639)
+  used fresh servers with 128 sockets. All nine [idle samples](../perf/idle-e397fe0e.csv)
+  reported no increase in scheduler runtime, timeslices or process ticks
+  over 15 seconds. Both Ritsu modes retained two server threads, Tokio one.
+  Three rotations of [255 waves](../perf/many-e397fe0e.csv) gave median
+  p50 / p99 in microseconds of 772 / 858 (thread), 568 / 784 (worker) and
+  593 / 709 (Tokio). Server CPU time was 200, 120 and 120 ms at 100 Hz.
+  This host ran faster than the one-second sample. Compare modes within
+  each run only. The workload does not include skewed traffic or timers.
+- The [Miri job](https://github.com/mkusaka/ritsu/actions/runs/52033175752/job/160884259216)
+  includes memory unit tests and covers unwinding during a provisional
+  weak upgrade. The locked scheduler now rechecks closure after transfer
+  callbacks. Ticket and atomic workers also check after serving I/O before
+  ticking a task.

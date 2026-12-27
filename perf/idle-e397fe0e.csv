@@ -1,0 +1,10 @@
+case,name,round,idle_ns,threads_before,threads_after,idle_ticks,runtime_ns,timeslices
+idle,worker,0,15000092441,2,2,0,0,0
+idle,ritsu,0,15000101612,2,2,0,0,0
+idle,tokio,0,15000093194,1,1,0,0,0
+idle,ritsu,1,15000097693,2,2,0,0,0
+idle,tokio,1,15000133253,1,1,0,0,0
+idle,worker,1,15000189977,2,2,0,0,0
+idle,tokio,2,15000226522,1,1,0,0,0
+idle,worker,2,15000145661,2,2,0,0,0
+idle,ritsu,2,15000102029,2,2,0,0,0
