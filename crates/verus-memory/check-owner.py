@@ -929,7 +929,7 @@ def verify_families(verifier, source, jobs, families):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--show", choices=("owner", "slab", "queue", "arena", "slot"),
+    parser.add_argument("--show", choices=("owner", "slab", "queue", "arena", "slot", "inline"),
                         help="write one generated Verus root to stdout without running Verus")
     parser.add_argument("-j", "--jobs", type=int, default=os.environ.get("RITSU_OWNER_JOBS", "1"),
                         help="parallel verifier families (default RITSU_OWNER_JOBS or 1)")
@@ -951,6 +951,9 @@ if __name__ == "__main__":
         if args.show == "slot":
             slots["guard"](compact)
             source = slots["projection"]()
+        elif args.show == "inline":
+            slots["guard"](compact)
+            source = slots["inline"]()
         elif args.show == "slab":
             source = slabs["project"](source, exact)
         elif args.show == "arena":
@@ -971,5 +974,6 @@ if __name__ == "__main__":
         (boxes["verify"], witness),
         (verify_owner_controls,),
         (slots["verify"], compact),
+        (slots["verify_inline"],),
     ))
     print("Strong projection matched, twenty-four source and ten verifier mutations rejected.")

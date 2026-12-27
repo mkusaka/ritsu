@@ -6966,3 +6966,35 @@ permission temporarily, restores the original tag and returns
 the rejected input without a payload read. The mismatch control
 omits the disjointness proof on restoration. Each successful
 path separately rejects a missing initialization.
+
+### B624. Extend the raw projection to InlineQueue
+
+The SC transport proof currently uses an exclusive PCell for
+each slot. For a stable array, supply seven caller-owned raw
+Option locations with uninitialized permissions instead. Keep
+the exact public and leased exchange bodies, constructor loop,
+reservation and rollback protocol. Check the exchange's old
+and new values through tracked reads and writes. The raw
+projection does not model the container moving while borrowed.
+
+### B625. Project seven leased cells on raw Option permissions
+
+`check-owner.py --show inline` generates the complete exclusive
+queue client with seven caller-supplied locations. The constructor
+removes one initialization right from the indexed map for each
+cell. Both public CAS and lease paths consume the original Option
+through its typed pointer before restoring an initialized
+permission to the same location. Existing insertion, extraction
+and close proofs operate on this representation. Two independent
+controls omit each write. The shared mutation selector now checks
+for exactly one eligible site per slot control.
+
+### B626. Return raw storage for each retired inline value
+
+An exclusive client takes the seven cells of an open or sealed
+queue in physical order. For each cell it returns the old
+Option and the uninitialized permission to the same address.
+Swapping the initial two cells violates the position check.
+The vector used to express the scan is proof scaffolding. Native
+drop glue destroys the array in place. This client hands each
+value to the caller and does not model payload destructor code.
