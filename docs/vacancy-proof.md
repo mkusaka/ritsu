@@ -1145,3 +1145,36 @@ callback refills the worker, polls the completed task and fires the old
 wake and abort handles again before returning. A subsequent offer must
 still find the lane full. This test covers actual callback reentry. The
 proof treats delivery and locking as caller obligations.
+
+The submitted task client uses this wake history for withdrawal, normal
+delivery, failed cleanup and cancellation. A stale wake leaves a retired
+ticket unchanged. Only a still-running poll may acquire Notified rights.
+The existing delivery mutation exercises worker disposal when the handle
+withdraws before resolution.
+
+### Detached lifetime
+
+`detached_lifetime` connects detached disposal to a release interval
+and an arbitrary suffix of legal actions. The witness covers an early
+detach with or without a request before publication and a late detach
+without a prior request. The request flag in the history determines who
+obtains the worker route. Disposing the payload leaves the replacement
+and capacity ledger unchanged. Later requests or stale wakes cannot make
+the retired identity admissible or held again. A mutation drops the
+request when detaching, which would give the resolver the wrong route.
+The proof assumes callback delivery and a stable job identity across
+the supplied histories.
+
+### Receipt ownership after observer replacement
+
+The clone race is checkable at the two existing receipt cuts. The actual
+clone and callback bodies can run arbitrary code, so a check of the
+whole critical section under those callbacks would require additional
+contracts. `replacement_receipt` follows the two orders from the
+registration probe through receipt release, a second withdrawal and
+deallocation of the same typed result cell. Completion inside the clone
+window signals the old observer and retires the unused clone. On the
+other path retiring the old observer requests cancellation. Reusing the
+same replacement needs no new clone, and a successful running poll
+notifies that replacement. Swapping the signalled and retired roles
+must fail verification.

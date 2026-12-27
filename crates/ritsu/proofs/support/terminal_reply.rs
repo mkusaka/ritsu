@@ -1,10 +1,11 @@
 // Generated in the linked worker module by scripts/vacancy-proof.py.
 // The poll and destructor outcomes represent returning user callbacks.
 mod terminal {
-use super::super::{Action,Fleet,Job,Slot,concurrent,consistent,follows,observe,
-    owes_result,resolve_after_refill,resolve_pair,withdraw_pair,withdraw,disarm,Event,release_interval,
-    allowed,evolve,preserve,ties,resolution,polling_right,ready_right,cleared_right,taken_right,
-    queue_or_join,dispatch,released_local,owner_retire,take_ticket};
+use super::super::{Action,Fleet,Job,Slot,release_action,consistent,follows,observe,
+    owes_result,resolve_after_refill,resolve_pair,withdraw_pair,withdraw,disarm,Event,wake_interval,
+    allowed,evolve,preserve,ties,resolution,polling_right,notified_right,
+    joined_after_refill,complete_after_refill,cleared_right,taken_right,
+    queue_or_join,released_local,owner_retire,take_ticket};
 use super::{worker_plan,registration_plan,release_receipt};
 use std::task::Poll;
 use vstd::prelude::*;
@@ -22,11 +23,10 @@ spec fn waiting_result(f:Fleet,j:Job,w:nat,cancelled:bool)->bool {
     } else {owes_result(f,j,w)}
 }
 spec fn settled(f:Fleet,j:Job)->Fleet {
-    if f.jobs[j].rights==polling_right() {
-        let p=evolve(f,j,Action::Local(Event::Wake,resolution(polling_right())));
-        let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
-        let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
-        evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
+    let r=f.jobs[j].rights;
+    if r==polling_right() || r==notified_right() {
+        let p=evolve(f,j,Action::Local(Event::Wake,resolution(r)));
+        joined_after_refill(p,j)
     } else {
         let cleared=evolve(f,j,Action::Local(Event::Wake,cleared_right()));
         evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
@@ -38,11 +38,13 @@ spec fn settled(f:Fleet,j:Job)->Fleet {
 // concrete worker receives the rejected value in the same transition.
 #[verifier::spinoff_prover]
 proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job,cancelled:bool)
-    requires consistent(f,cap),waiting_result(f,j,w,cancelled),f.workers[w].held.contains(other),
+    requires consistent(f,cap),f.workers[w].held.contains(other),
+        waiting_result(f,j,w,cancelled) ||
+        (!cancelled && released_local(f,j,w) && f.jobs[j].rights==notified_right()),
     ensures ({
         let done=settled(f,j);
         &&& consistent(done,cap) && done.workers==f.workers
-        &&& done.jobs[other]==f.jobs[other]
+        &&& done.jobs[other]==f.jobs[other] && done.jobs.contains_key(j) && done.jobs[j].released
         &&& done.jobs[j].rights==taken_right() && !allowed(done,cap,j,Action::Release)
     }),
 {
@@ -57,17 +59,11 @@ proof fn consume_released(f:Fleet,cap:nat,j:Job,w:nat,other:Job,cancelled:bool)
         preserve(cleared,cap,j,Action::Local(Event::Wake,taken_right()));
         return;
     }
-    let p=evolve(f,j,Action::Local(Event::Wake,resolution(polling_right())));
-    let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
-    let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
-    assert(queue_or_join(polling_right(),resolution(polling_right())));
-    preserve(f,cap,j,Action::Local(Event::Wake,resolution(polling_right())));
-    assert(dispatch(resolution(polling_right()),Event::Ready,ready_right()));
-    preserve(p,cap,j,Action::Local(Event::Ready,ready_right()));
-    assert(queue_or_join(ready_right(),cleared_right()));
-    preserve(ready,cap,j,Action::Local(Event::Wake,cleared_right()));
-    assert(queue_or_join(cleared_right(),taken_right()));
-    preserve(cleared,cap,j,Action::Local(Event::Wake,taken_right()));
+    let r=f.jobs[j].rights;
+    let p=evolve(f,j,Action::Local(Event::Wake,resolution(r)));
+    assert(queue_or_join(r,resolution(r)));
+    preserve(f,cap,j,Action::Local(Event::Wake,resolution(r)));
+    complete_after_refill(p,j,other,cap);
 }
 
 #[verifier::spinoff_prover]
@@ -77,7 +73,7 @@ fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,l
         ->(out:(Option<B>,(Option<O>,Option<O>),Destination,R))
     requires states.len()==events.len()+1,
         consistent(states[0],cap),follows(states,events,cap),waiting_result(states[0],j,w,cancelled),
-        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),out.0==match *old(worker) {Some(prior)=>prior,None=>None},
         out.1==if early {(Some(observer),None)} else {(None,Some(observer))},
@@ -89,7 +85,7 @@ fn deliver<R,B,O>(worker:&mut Option<Option<B>>,result:R,observer:O,early:bool,l
         }),
 {
     proof {
-        release_interval(states,events,events.len(),j,w,cap);
+        wake_interval(states,events,events.len(),j,w,cap);
         consume_released(states[events.len() as int],cap,j,w,other,cancelled);
     }
     if early {
@@ -138,7 +134,7 @@ fn settle_refilled<T,P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observ
         observed.is_none() ==> old(worker).is_none(),
         consistent(states[0],cap),follows(states,events,cap),waiting_result(states[0],j,w,observed.is_none()),
         *old(live)==states[0].workers[w].live+1,
-        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),*final(live)+1==*old(live),
         out.0==match *old(worker) {Some(prior)=>prior,None=>None},
@@ -173,7 +169,7 @@ fn failure_owners<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer:
     requires states.len()==events.len()+1,
         consistent(states[0],cap),follows(states,events,cap),owes_result(states[0],j,w),
         *old(live)==states[0].workers[w].live+1,
-        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures *final(live)+1==*old(live),final(worker).is_none(),
         out.0==if fail_poll {original} else {destructor},
@@ -223,7 +219,7 @@ fn pending_cleanup<P,B,O>(worker:&mut Option<Option<B>>,live:&mut usize,observer
         old(worker).is_some(),old(worker).unwrap().is_some(),*old(live)==f.workers[w].live,
         states.len()==events.len()+1,states[0]==cancelled_cut(f,j,asked_early),
         follows(states,events,cap),
-        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),*final(live)+1==*old(live),out.0.is_some(),
         out.4@.push(out.0.unwrap())==registrations(old(worker).unwrap().unwrap(),stack@,stack.len() as nat),
@@ -328,6 +324,41 @@ fn detach_delivery<T,B,O,K>(value:T,wake:B,parent:O,relay:Option<K>,before:bool,
     let (output,clear)=owned.clear(Ghost(value));
     clear.reclaim();
     (output,signalled,retired,original,closed)
+}
+
+// One detach settles the old result while a new job occupies its
+// capacity. Later calls through stale handles have no live reservation.
+#[verifier::spinoff_prover]
+fn detached_lifetime<T,B,O,K>(value:T,wake:B,parent:O,relay:Option<K>,before:bool,abort:bool,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(tail):Ghost<Seq<Fleet>>,Ghost(later):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
+        ->(out:(T,Option<B>,Option<B>,O,Option<K>))
+    requires states.len()==events.len()+1,consistent(states[0],cap),
+        follows(states,events,cap),owes_result(states[0],j,w),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
+        states.last().workers[w].held.contains(other),states.last().jobs[j].aborted==(before && abort),
+        abort ==> before,
+        tail.len()==later.len()+1,tail[0]==settled(states.last(),j),follows(tail,later,cap),
+    ensures out.0==value,out.3==parent,out.4==relay,
+        if states.last().jobs[j].aborted {out.1==Some(wake) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(wake)},
+        states.last().jobs[j].aborted==(states[0].jobs[j].aborted
+            || super::super::requested_during(events,events.len(),j)),
+        tail[0].workers==states.last().workers,tail[0].jobs[other]==states.last().jobs[other],
+        consistent(tail.last(),cap),tail.last().jobs[j].rights==taken_right(),
+        !allowed(tail.last(),cap,j,Action::Release),!allowed(tail.last(),cap,j,Action::Admit),
+        forall|d:nat| #[trigger] tail.last().workers.contains_key(d) ==>
+            !tail.last().workers[d].held.contains(j) && !tail.last().workers[d].queued.contains(j),
+{
+    proof {
+        assert(states.last()==states[events.len() as int]);
+        assert(tail.last()==tail[later.len() as int]);
+        wake_interval(states,events,events.len(),j,w,cap);
+        consume_released(states.last(),cap,j,w,other,false);
+        super::super::settled_history(tail,later,later.len(),j,cap);
+    }
+    detach_delivery(value,wake,parent,relay,before,abort)
 }
 
 // Keep the public discriminant and recovery code. Project the owned
@@ -523,6 +554,53 @@ fn replacement<H,B,O,R>(handle:&mut Option<H>,worker:&mut Option<Option<B>>,
         Slot::Finished(result)=>(released,route,signalled,unused,Some(result),true),
         Slot::Taken=>{assert(false);unreachable!()},
     }
+}
+
+// Consume both outcomes of the clone race. Even if retiring the old
+// observer requests cancellation, a running poll may publish a result.
+#[verifier::spinoff_prover]
+fn replacement_receipt<T,B,O,H>(value:T,route:B,original:O,candidate:O,handle:H,during:bool)
+        ->(out:(T,B,Option<O>,Option<O>,Option<O>,H))
+    ensures out.0==value,out.1==route,out.5==handle,
+        if during {
+            out.2.is_none() && out.3==Some(original) && out.4==Some(candidate)
+        } else {
+            out.2==Some(original) && out.3==Some(candidate) && out.4.is_none()
+        },
+{
+    let payload=super::Storage::create(value);
+    let ghost ptr=payload.ptr;
+    let mut ticket=Some(handle);
+    let mut worker=Some(Some(route));
+    let mut slot=Slot::<super::Storage<T>,O>::Waiting(Some(original));
+    let (body,wake,retired,signal,unused,released)=if during {
+        let (old,b,called,spare,result,ready)=
+            replacement(&mut ticket,&mut worker,&mut slot,candidate,Some(payload));
+        assert(ready);
+        (result.unwrap(),b.unwrap(),None,called,spare,old.unwrap())
+    } else {
+        let (old,b,removed,spare,result,ready)=
+            replacement(&mut ticket,&mut worker,&mut slot,candidate,None);
+        assert(!ready && result.is_none() && old.is_none());
+        let (keep,register)=registration_plan(&slot,true);
+        assert(keep && !register);
+        let (again,notice)=resolve_pair(&mut worker,&mut slot,payload);
+        assert(again.is_none());
+        let Ok(called)=notice else {assert(false);unreachable!()};
+        let (keep,register)=registration_plan(&slot,false);
+        assert(!keep && !register);
+        let (previous,extra)=observe(&mut slot,None);
+        let old=release_receipt(&mut ticket,&previous);
+        assert(extra.is_none());
+        let Slot::Finished(output)=previous else {assert(false);unreachable!()};
+        (output,b.unwrap(),removed,called,spare,old.unwrap())
+    };
+    assert(worker.is_none() && ticket.is_none() && body.ptr==ptr);
+    let stale=withdraw(&mut slot);
+    assert(stale==Slot::<super::Storage<T>,O>::Taken);
+    let (owned,clear)=body.clear(Ghost(value));
+    clear.reclaim();
+    (owned,wake,retired,signal,unused,released)
 }
 
 enum Observation<O> {Live, Withdrawn, Detached(Option<O>)}

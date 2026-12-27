@@ -698,45 +698,14 @@ spec fn release_action(s:Fleet,j:Job,edit:(Job,Action))->bool {
 }
 
 #[verifier::spinoff_prover]
-proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
-    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
-        follows(states,events,cap),released_local(states[0],j,w),
-        forall|i:int|0<=i<n ==> concurrent(j,events[i]),
-    ensures consistent(states[n as int],cap),released_local(states[n as int],j,w),
-        states[n as int].jobs[j].rights==states[0].jobs[j].rights,
-        states[n as int].jobs[j].aborted==(states[0].jobs[j].aborted || requested_during(events,n,j)),
-        !allowed(states[n as int],cap,j,Action::Release),
-        !states[n as int].workers[w].held.contains(j),
-    decreases n,
-{
-    if n>0 {
-        release_interval(states,events,(n-1) as nat,j,w,cap);
-        let i=n-1;
-        let (k,a)=events[i];
-        let pre=states[i];
-        assert(states[i+1]==evolve(pre,k,a));
-        preserve(pre,cap,k,a);
-        no_reuse(pre,cap,k,a,j);
-        assert(concurrent(j,events[i]));
-        assert(requested_during(events,n,j)==(requested_during(events,(n-1) as nat,j)
-            || events[i]==(j,Action::Request)));
-        match a {
-            Action::Stop(_)=>{},
-            Action::Request=>{},
-            _=>{assert(j!=k);}
-        }
-        assert(states[i+1].jobs[j].aborted==(pre.jobs[j].aborted || events[i]==(j,Action::Request)));
-    }
-    assert(ties(states[n as int],w,j));
-}
-
-#[verifier::spinoff_prover]
 proof fn wake_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
     requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
-        follows(states,events,cap),owes_result(states[0],j,w),
+        follows(states,events,cap),released_local(states[0],j,w),
+        states[0].jobs[j].rights==polling_right() || states[0].jobs[j].rights==owner_retire(take_ticket()),
         forall|i:int|0<=i<n ==> #[trigger] release_action(states[i],j,events[i]),
     ensures consistent(states[n as int],cap),released_local(states[n as int],j,w),
-        states[n as int].jobs[j].rights==polling_right() || states[n as int].jobs[j].rights==notified_right(),
+        states[n as int].jobs[j].rights==states[0].jobs[j].rights ||
+            (states[0].jobs[j].rights==polling_right() && states[n as int].jobs[j].rights==notified_right()),
         states[n as int].jobs[j].aborted==(states[0].jobs[j].aborted || requested_during(events,n,j)),
         !allowed(states[n as int],cap,j,Action::Release),
         !states[n as int].workers[w].held.contains(j),
@@ -759,7 +728,9 @@ proof fn wake_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:
             Action::Local(e,t)=>{
                 if k==j {
                     assert(e==Event::Wake && dispatch(pre.jobs[j].rights,e,t));
-                    assert(t==notified_right());
+                    if pre.jobs[j].rights==owner_retire(take_ticket()) {
+                        assert(t==pre.jobs[j].rights);
+                    } else {assert(t==notified_right());}
                 }
             },
             _=>{assert(j!=k);}
@@ -828,7 +799,7 @@ proof fn complete_after_refill(p:Fleet,j:Job,other:Job,cap:nat)
     ensures valid(cleared_right()),({
         let done=joined_after_refill(p,j);
         &&& consistent(done,cap) && done.workers==p.workers && done.jobs[other]==p.jobs[other]
-        &&& done.jobs[j].released && done.jobs[j].rights==taken_right()
+        &&& done.jobs.contains_key(j) && done.jobs[j].released && done.jobs[j].rights==taken_right()
         &&& !allowed(done,cap,j,Action::Release)
         &&& !allowed(done,cap,j,Action::Local(Event::Begin,polling_right()))
     }),
