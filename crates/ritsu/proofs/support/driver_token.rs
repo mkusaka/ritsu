@@ -16,6 +16,101 @@ fn filter_mark(input:u64,low:u64,step:usize,words:usize)->(out:u64)
     bits
 }
 
+spec fn set_bit(bits:u64,k:u64)->bool { (bits >> k) & 1u64==1u64 }
+
+// An observation of one selected word. The caller proves that padding
+// bits are clear, including on the last partial word.
+fn first_mark(index:usize,bits:u64,queues:usize)->(out:Option<usize>)
+    requires index as int*64<queues,
+        forall|k:u64| k<64 && #[trigger] set_bit(bits,k) ==> index as int*64+k<queues,
+    ensures out.is_some()==(bits!=0),
+        out.is_some() ==> ({
+            let i=out.unwrap();
+            &&& index as int*64<=i<index as int*64+64 && i<queues
+            &&& set_bit(bits,(i-index as int*64) as u64)
+            &&& forall|j:u64| #[trigger] set_bit(bits,j) && j<64 ==> i<=index as int*64+j
+        }),
+{
+    if bits==0 {return None;}
+    let offset=bits.trailing_zeros();
+    proof {
+        vstd::std_specs::bits::axiom_u64_trailing_zeros(bits);
+        assert(offset<64);
+        assert(set_bit(bits,offset as u64));
+        assert(index as int*64+offset<queues);
+        assert forall|j:u64| #[trigger] set_bit(bits,j) && j<64 implies offset<=j by {
+            if j<offset {assert((bits>>j)&1u64==0u64);}
+        }
+    }
+    // SELECT_MARK
+}
+
+spec fn distance(from:usize,target:usize,count:usize)->int {
+    if from<=target {target-from} else {count-from+target}
+}
+
+// One iteration of Inbox::pop. For an unremoved target, every earlier
+// marked lane skipped or visited consumes at least one unit of distance.
+fn visit_mark(from:usize,shard:usize,target:usize,count:usize)->(next:usize)
+    requires from<count,shard<count,target<count,shard!=target,
+        distance(from,shard,count)<=distance(from,target,count),
+    ensures next<count,0<=distance(next,target,count)<distance(from,target,count),
+        distance(next,target,count)+1+distance(from,shard,count)==distance(from,target,count),
+{
+    // ADVANCE_MARK
+}
+
+proof fn upper_bit(bits:u64,start:u64,k:u64,low:u64)
+    requires start<64,k<64,low==sub(1u64<<start,1u64),
+    ensures set_bit(bits & !low,k)==(start<=k && set_bit(bits,k)),
+{
+    assert(((bits & !low)>>k)&1u64==1u64 <==> start<=k && (bits>>k)&1u64==1u64)
+        by(bit_vector) requires start<64,k<64,low==sub(1u64<<start,1u64);
+}
+
+// Inputs may vary arbitrarily across visits. While an unremoved target
+// is visible in the starting word's upper half, stale lower candidates
+// cannot make the bounded owner scan miss that target.
+fn service_upper(inputs:&Vec<u64>,from:usize,target:usize,count:usize)->(visits:usize)
+    requires from<=target<count<=64,inputs.len()>=count,
+        forall|i:int| 0<=i<count ==> set_bit(#[trigger] inputs@[i],target as u64),
+    ensures 1<=visits<=target-from+1,visits<=count,
+{
+    let mut cursor=from;
+    let mut i=0usize;
+    loop
+        invariant from<=cursor<=target<count<=64,inputs.len()>=count,
+            i<=cursor-from,forall|j:int| 0<=j<count ==> set_bit(#[trigger] inputs@[j],target as u64),
+        decreases target-cursor,
+    {
+        let input=inputs[i];
+        let start=cursor as u64;
+        assert((1u64<<start)>0u64) by(bit_vector) requires start<64;
+        // LOW_MASK
+        let bits=filter_mark(input,low,0,1);
+        proof {
+            upper_bit(input,start,target as u64,low);
+            assert(set_bit(input,target as u64));
+            assert(set_bit(bits,target as u64));
+            assert(bits!=0) by {
+                if bits==0 {
+                    let k=target as u64;
+                    assert((0u64>>k)&1u64==0u64) by(bit_vector);
+                }
+            }
+        }
+        let lane=first_mark(0,bits,64).unwrap();
+        proof {
+            upper_bit(input,start,lane as u64,low);
+            assert(set_bit(bits,lane as u64));
+            assert(cursor<=lane<=target);
+        }
+        if lane==target {return i+1;}
+        cursor=visit_mark(cursor,lane,target,count);
+        i+=1;
+    }
+}
+
 // A bit present at both reads of the split word survives one mask.
 // A concurrent insertion after its half was scanned needs notification.
 fn split_mark(first:u64,last:u64,low:u64,words:usize)->(out:u64)

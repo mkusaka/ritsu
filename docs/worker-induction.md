@@ -813,3 +813,18 @@ the Release RMW advances the timestamp to the end of the dense history.
 A Relaxed load therefore reads zero. Substitution of a read taken
 before that decrement is a negative control. This synchronized read
 does not constrain a concurrent observer lacking that timestamp.
+
+## Owner scanning through occupancy marks
+
+`scripts/driver-token.py` checks the complete owner pop loop and projects
+the production selection offset, start mask and cursor advancement.
+`first_mark` proves that the resulting lane is the first marked lane
+within the filtered word, assuming padding is clear. `visit_mark`
+relates a preceding lane to the exact distance spent before the next
+probe. `service_upper` covers the nonwrapping one-word case with a target
+that stays marked and any number of changing lower-priority bits. At
+most the initial distance plus one visits are needed. A preceding live
+job may end an individual pop earlier. The bound counts visits across
+such calls. It assumes the owner resumes and the target remains marked,
+and does not yet cover arbitrary multiword scans. Two controls substitute
+the word base for the marked lane or freeze the owner's cursor.
