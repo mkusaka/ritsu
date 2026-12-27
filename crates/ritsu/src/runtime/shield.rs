@@ -91,15 +91,23 @@ impl Spawner {
     /// });
     /// assert_eq!(sum, Ok(2));
     /// ```
-    pub async fn shield<F>(&self, section: F) -> Result<F::Output, JoinError>
+    pub fn shield<F>(
+        &self,
+        section: F,
+    ) -> impl Future<Output = Result<F::Output, JoinError>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.spawn_wait(section).await {
-            Ok(task) => task.detach_on_drop().await,
+        crate::future::then(self.spawn_wait(section), |task| {
             // Closed is the only reason. The section never started.
-            Err(_) => Err(JoinError::cancelled()),
-        }
+            let task = task.ok();
+            async move {
+                match task {
+                    Some(task) => task.detach_on_drop().await,
+                    None => Err(JoinError::cancelled()),
+                }
+            }
+        })
     }
 }

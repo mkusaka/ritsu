@@ -2,14 +2,17 @@
 //! Dropping the parent destroys its unfinished children and buffered results.
 //! Already submitted I/O may still complete on a driver.
 use std::{
-    future::{poll_fn, Future},
+    convert::Infallible,
+    future::{Future, IntoFuture},
     num::NonZeroUsize,
-    pin::{pin, Pin},
+    pin::Pin,
     task::{Context, Poll},
 };
 
+mod pair;
 mod set;
 mod shared;
+pub(crate) use pair::{map, then};
 pub(crate) use set::Member;
 /// The primitives whose interleavings Loom explores. The Loom tests compile
 /// `set` and `shared` unchanged against their own version of this module.
@@ -24,13 +27,11 @@ pub use shared::{shared, Shared};
 /// The order is fixed. If the left future never completes but spends the
 /// cooperative budget of every poll, operations on the right that need
 /// budget starve. Put such a future on the right.
-pub async fn race<T>(left: impl Future<Output = T>, right: impl Future<Output = T>) -> T {
-    let (mut left, mut right) = (pin!(left), pin!(right));
-    poll_fn(|cx| match left.as_mut().poll(cx) {
-        Poll::Pending => right.as_mut().poll(cx),
-        done => done,
-    })
-    .await
+pub fn race<T>(
+    left: impl Future<Output = T>,
+    right: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    pair::Race::new(left, right, |output| output, |output| output)
 }
 
 /// Run both futures until both succeed or one fails.
@@ -39,42 +40,21 @@ pub async fn race<T>(left: impl Future<Output = T>, right: impl Future<Output = 
 /// neither can use up the cooperative budget of the other. Each future is
 /// dropped as soon as it completes. The first observed error drops the
 /// sibling and any completed value before this returns.
-pub async fn try_join<A, B, E>(
+pub fn try_join<A, B, E>(
     left: impl Future<Output = Result<A, E>>,
     right: impl Future<Output = Result<B, E>>,
-) -> Result<(A, B), E> {
-    let (mut left, mut right) = (pin!(fuse(left)), pin!(fuse(right)));
-    let (mut a, mut b) = (Member(None), Member(None));
-    let mut left_first = true;
-    poll_fn(|cx| {
-        for left_turn in [left_first, !left_first] {
-            if left_turn {
-                if let Poll::Ready(out) = left.as_mut().poll(cx) {
-                    a.0 = Some(out?);
-                }
-            } else if let Poll::Ready(out) = right.as_mut().poll(cx) {
-                b.0 = Some(out?);
-            }
-        }
-        left_first = !left_first;
-        if a.0.is_some() && b.0.is_some() {
-            Poll::Ready(Ok((a.0.take().unwrap(), b.0.take().unwrap())))
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
+) -> impl Future<Output = Result<(A, B), E>> {
+    pair::Join::new(left, right)
 }
 
 /// Poll both futures to completion, returning outputs in argument order.
 /// Polling alternates and futures are dropped early as in [try_join].
-pub async fn join<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B>) -> (A, B) {
-    let Ok(pair) = try_join(
-        async { Ok::<_, std::convert::Infallible>(left.await) },
-        async { Ok(right.await) },
-    )
-    .await;
-    pair
+pub fn join<A, B>(
+    left: impl Future<Output = A>,
+    right: impl Future<Output = B>,
+) -> impl Future<Output = (A, B)> {
+    let both = pair::Join::new(map(left, Ok::<_, Infallible>), map(right, Ok));
+    map(both, |Ok(pair)| pair)
 }
 
 include!("future_steps.rs");
@@ -118,16 +98,11 @@ pub enum Either<A, B> {
 
 /// Like [race] for different output types. Poll left before right and drop
 /// the losing future before returning.
-pub async fn either<A, B>(
+pub fn either<A, B>(
     left: impl Future<Output = A>,
     right: impl Future<Output = B>,
-) -> Either<A, B> {
-    let (mut left, mut right) = (pin!(left), pin!(right));
-    poll_fn(|cx| match left.as_mut().poll(cx) {
-        Poll::Ready(value) => Poll::Ready(Either::Left(value)),
-        Poll::Pending => right.as_mut().poll(cx).map(Either::Right),
-    })
-    .await
+) -> impl Future<Output = Either<A, B>> {
+    pair::Race::new(left, right, Either::Left, Either::Right)
 }
 
 /// Wait for either future and return the unfinished loser with the output.
@@ -244,7 +219,7 @@ pin_project_lite::pin_project! {
     }
 }
 #[doc(hidden)]
-pub fn __join_branch<F: std::future::IntoFuture>(future: F) -> __JoinBranch<F::IntoFuture> {
+pub fn __join_branch<F: IntoFuture>(future: F) -> __JoinBranch<F::IntoFuture> {
     __JoinBranch {
         future: fuse(future.into_future()),
         output: Member(None),
@@ -331,48 +306,21 @@ macro_rules! join {
 /// One branch of [select!](crate::select!). None means that the branch is
 /// disabled, by its guard or because the output does not match its pattern.
 #[doc(hidden)]
-pub async fn __branch<F: std::future::IntoFuture>(
+pub fn __branch<F: IntoFuture>(
     enabled: bool,
     future: F,
     matches: impl FnOnce(&F::Output) -> bool,
-) -> Option<F::Output> {
-    if !enabled {
-        return None;
-    }
-    let output = future.await;
-    matches(&output).then_some(output)
+) -> impl Future<Output = Option<F::Output>> {
+    pair::Branch::new(enabled, future, matches)
 }
 
 /// Combine a branch with the ones below it. None means all are disabled.
 #[doc(hidden)]
-pub async fn __first_match<A, B>(
+pub fn __first_match<A, B>(
     branch: impl Future<Output = Option<A>>,
     rest: impl Future<Output = Option<B>>,
-) -> Option<Either<A, B>> {
-    let (mut branch, mut rest) = (pin!(fuse(branch)), pin!(fuse(rest)));
-    // Do not ask the fuses. A shared reference to a suspended future would
-    // conflict with the references it holds into itself.
-    let (mut branch_done, mut rest_done) = (false, false);
-    poll_fn(|cx| {
-        if let Poll::Ready(output) = branch.as_mut().poll(cx) {
-            if let Some(output) = output {
-                return Poll::Ready(Some(Either::Left(output)));
-            }
-            branch_done = true;
-        }
-        if let Poll::Ready(output) = rest.as_mut().poll(cx) {
-            if let Some(output) = output {
-                return Poll::Ready(Some(Either::Right(output)));
-            }
-            rest_done = true;
-        }
-        if branch_done && rest_done {
-            Poll::Ready(None)
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
+) -> impl Future<Output = Option<Either<A, B>>> {
+    pair::FirstMatch::new(branch, rest)
 }
 
 /// Wait for the first of several futures whose output matches its pattern,
@@ -513,6 +461,7 @@ macro_rules! select {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::poll_fn;
     use std::task::Waker;
 
     #[test]

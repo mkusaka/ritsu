@@ -269,7 +269,7 @@ if __name__ == "__main__":
     print(f"FutureSet and Shared disposal cuts matched, {len(controls)} source mutations rejected")
 
 
-def check_retirement(runtime, future, stream, supervisor, reply):
+def check_retirement(runtime, future, stream, supervisor, reply, pair):
     """Check the sites that hand completed outputs to the verified loop."""
     submit = body(runtime, "fn submit<F, O: Observer>(")
     ordered(submit.split("foridintargets{")[-1],
@@ -283,9 +283,10 @@ def check_retirement(runtime, future, stream, supervisor, reply):
         self.children.push_back(self.spawner.spawn(future)?);
         Ok(())
     """) or body(group, "fn spawn_wait<F>(") != compact("""
-        let child=self.spawner.spawn_wait(future).await?;
-        self.children.push_back(child);
-        Ok(())
+        crate::future::map(self.spawner.spawn_wait(future), |child| {
+            self.children.push_back(child?);
+            Ok(())
+        })
     """):
         raise ValueError("review group admission and submission order")
     if body(group, "fn join_next(") != compact("""
@@ -350,10 +351,20 @@ def check_retirement(runtime, future, stream, supervisor, reply):
             "while let Some((key,output))=children.next_with_key().await{",
             "assert!(store_result(&mut outputs.0[key.0 as usize],output?));",
             "Ok(outputs.into_vec().into_iter().map(Option::unwrap).collect())")
-    ordered(body(future, "fn try_join<"),
-            "let (mut a,mut b)=(Member(None),Member(None));",
-            "a.0=Some(out?);", "b.0=Some(out?);",
-            "Poll::Ready(Ok((a.0.take().unwrap(),b.0.take().unwrap())))")
+    # An abandoned output has its own disposal, in each way to end a join.
+    ordered(body(pair, "pub(super) struct Join<"), "b:Member<B>,a:Member<A>,")
+    join = body(pair, "impl<L, R, A, B, E> Future for Join<L, R, A, B>")
+    ordered(join, "this.a.0=Some(output)", "this.b.0=Some(output)",
+            "*this.b=Member(None);*this.a=Member(None);")
+    if join.count("this.a.0=") != 1 or join.count("this.b.0=") != 1 or not join.endswith(compact("""
+        match (&mut this.a.0, &mut this.b.0) {
+            (a @ Some(_), b @ Some(_)) => {
+                Poll::Ready(Ok((a.take().expect("checked"), b.take().expect("checked"))))
+            }
+            _ => Poll::Pending,
+        }}
+    """)):
+        raise ValueError("review the outputs of a join")
     for signature in ("impl<S: Stream> Future for Collect<S>",
                       "impl<S: Stream> Stream for Chunks<S>"):
         method = body(stream, signature)
@@ -380,12 +391,13 @@ def check_retirement(runtime, future, stream, supervisor, reply):
 
 if __name__ == "__main__":
     sites = [source(f"crates/ritsu/src/{name}.rs")
-             for name in ("runtime", "future", "stream", "supervisor", "runtime/reply")]
+             for name in ("runtime", "future", "stream", "supervisor", "runtime/reply",
+                          "future/pair")]
     check_retirement(*sites)
     for index, operation in [
         (0, "admit_live(&mutinbox.live);"),
         (0, "self.children.push_back(self.spawner.spawn(future)?);"),
-        (0, "self.children.push_back(child);"),
+        (0, "self.children.push_back(child?);"),
         (0, "results.0.push(result);"),
         (0, "child.abort();"),
         (4, "disarm(&mutself.lock().unwrap().worker)"),
@@ -395,7 +407,8 @@ if __name__ == "__main__":
         (0, "retire_collected(take_collected(&mutself.0),discard);"),
         (1, "results.0[key.0asusize]"),
         (1, "outputs.0[key.0asusize]"),
-        (1, "Member(None)"),
+        (5, "*this.a=Member(None);"),
+        (5, "this.b.0=Some(output)"),
         (2, "items:crate::runtime::Collected<S::Item>,"),
         (3, "drop(Member(Some(result)));"),
         (3, "drop(Member(self.last.0.replace(end.result)));"),
@@ -408,7 +421,7 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
-    print("Output retirement cuts matched, seventeen source mutations rejected")
+    print("Output retirement cuts matched, eighteen source mutations rejected")
 
 
 def check_elastic(text):

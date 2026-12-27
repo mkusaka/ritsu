@@ -539,6 +539,37 @@ fn sizes() {
         "ritsu",
         ritsu_guarded(ritsu::io::Stream::from_std(socket()).unwrap()),
     );
+    // Wrappers around futures of 1 KiB. Each should add only a few bytes.
+    async fn large() -> u8 {
+        let held = [0; 1024];
+        pending::<()>().await;
+        held[1]
+    }
+    use ritsu::future::{either, join};
+    size("timeout_1k", "ritsu", ritsu::io::timeout(HOUR, large()));
+    size("either_1k_1k", "ritsu", either(large(), large()));
+    size("join_1k_1k", "ritsu", join(large(), large()));
+    let selection = async {
+        ritsu::select! { a = large() => a, b = large() => b }
+    };
+    size("select_1k_1k", "ritsu", selection);
+    let workers = runtime(1);
+    size(
+        "spawn_wait_1k",
+        "ritsu",
+        workers.spawner().spawn_wait(large()),
+    );
+    size("shield_1k", "ritsu", workers.spawner().shield(large()));
+    let mut stream = ritsu::io::Stream::from_std(socket()).unwrap();
+    let token = ritsu::sync::CancellationToken::new();
+    let mut frame = [0; 8];
+    let limited = ritsu::io::timeout(HOUR, stream.read(&mut frame));
+    size(
+        "read_timeout_cancel",
+        "ritsu",
+        either(limited, token.cancelled()),
+    );
+    drop(workers);
     let workers = tokio_local();
     let _context = workers.enter();
     size("sleep", "tokio", tokio::time::sleep(HOUR));

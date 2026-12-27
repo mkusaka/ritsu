@@ -108,15 +108,19 @@ impl<T: Send + 'static> JoinSet<T> {
     /// Dropping the wait before it completes drops the future and leaves the
     /// set unchanged. A child that finished but was not joined does not hold
     /// capacity.
-    pub async fn spawn_wait<F>(&mut self, future: F) -> Result<Key, SpawnError<F>>
+    pub fn spawn_wait<F>(
+        &mut self,
+        future: F,
+    ) -> impl Future<Output = Result<Key, SpawnError<F>>> + use<'_, T, F>
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let key = self
-            .tasks
-            .insert(self.spawner.spawn_observed_wait(future).await?);
-        self.ready.push(key);
-        Ok(key)
+        let admission = self.spawner.spawn_observed_wait(future);
+        crate::future::map(admission, |task| {
+            let key = self.tasks.insert(task?);
+            self.ready.push(key);
+            Ok(key)
+        })
     }
     /// Split off a cancellation right for one child. Unknown or already
     /// joined keys return None.

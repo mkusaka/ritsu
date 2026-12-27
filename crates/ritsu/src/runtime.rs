@@ -393,23 +393,26 @@ impl Spawner {
     /// # Deadlock
     /// A task keeps its slot while it waits here. If every running task waits
     /// for capacity, none of them can release any.
-    pub async fn spawn_wait<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        self.spawn_observed_wait(future).await
-    }
-
-    async fn spawn_observed_wait<F, O: Observer>(
+    pub fn spawn_wait<F>(
         &self,
         future: F,
-    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        admit_wait(&self.vacancy, future, |f| self.spawn_observed(f)).await
+        self.spawn_observed_wait(future)
+    }
+
+    fn spawn_observed_wait<F, O: Observer>(
+        &self,
+        future: F,
+    ) -> impl Future<Output = Result<reply::Handle<F::Output, O>, SpawnError<F>>> + use<'_, F, O>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        admit_wait(&self.vacancy, future, |f| self.spawn_observed(f))
     }
 
     // Waiters of worker, or None if the index does not exist.
@@ -492,19 +495,18 @@ impl Spawner {
     /// });
     /// assert_eq!(last, Ok(8));
     /// ```
-    pub async fn spawn_on_wait<F>(
+    pub fn spawn_on_wait<F>(
         &self,
         worker: usize,
         future: F,
-    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.pinned(worker) {
-            Some(line) => admit_wait(line, future, |f| self.spawn_on(worker, f)).await,
-            None => Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future)),
-        }
+        // The submission refuses an index that does not exist.
+        let line = self.pinned(worker).unwrap_or(&self.vacancy);
+        admit_wait(line, future, move |f| self.spawn_on(worker, f))
     }
 
     /// Wait for capacity on one worker, then submit as
@@ -514,19 +516,18 @@ impl Spawner {
     /// stealing, an idle worker that takes a queued task from this one frees
     /// a slot here. Errors, fairness, cancellation and the risk of deadlock
     /// are those of [`Self::spawn_on_wait`].
-    pub async fn spawn_preferred_wait<F>(
+    pub fn spawn_preferred_wait<F>(
         &self,
         worker: usize,
         future: F,
-    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.pinned(worker) {
-            Some(line) => admit_wait(line, future, |f| self.spawn_preferred(worker, f)).await,
-            None => Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future)),
-        }
+        // The submission refuses an index that does not exist.
+        let line = self.pinned(worker).unwrap_or(&self.vacancy);
+        admit_wait(line, future, move |f| self.spawn_preferred(worker, f))
     }
 
     fn submit<F, O: Observer>(
@@ -595,29 +596,38 @@ impl Spawner {
 }
 
 // Try once, then queue on the vacancy that hears of every slot submit can use.
-async fn admit_wait<F, T>(
-    vacancy: &Arc<Vacancy>,
+fn admit_wait<'a, F, T, S>(
+    vacancy: &'a Arc<Vacancy>,
     future: F,
-    submit: impl Fn(F) -> Result<T, SpawnError<F>>,
-) -> Result<T, SpawnError<F>> {
-    crate::coop::checkpoint().await;
-    let mut future = match submit(future) {
-        Err(error) if error.is_full() => Some(error.into_inner()),
-        done => return done,
-    };
-    let mut ticket = Ticket::new(vacancy.clone());
-    poll_fn(|cx| {
-        ticket.register(cx.waker().clone());
-        let next = future.take().expect("polled after completion");
-        match submit(next) {
-            Err(error) if error.is_full() => {
-                future = Some(error.into_inner());
-                Poll::Pending
+    submit: S,
+) -> impl Future<Output = Result<T, SpawnError<F>>> + use<'a, F, T, S>
+where
+    S: Fn(F) -> Result<T, SpawnError<F>>,
+{
+    // The only place for the future, before and during the wait. A second
+    // variable inside would double the size.
+    let mut future = Some(future);
+    async move {
+        crate::coop::checkpoint().await;
+        let first = future.take().expect("stored above");
+        future = match submit(first) {
+            Err(error) if error.is_full() => Some(error.into_inner()),
+            done => return done,
+        };
+        let mut ticket = Ticket::new(vacancy.clone());
+        poll_fn(|cx| {
+            ticket.register(cx.waker().clone());
+            let next = future.take().expect("polled after completion");
+            match submit(next) {
+                Err(error) if error.is_full() => {
+                    future = Some(error.into_inner());
+                    Poll::Pending
+                }
+                done => Poll::Ready(done),
             }
-            done => Poll::Ready(done),
-        }
-    })
-    .await
+        })
+        .await
+    }
 }
 
 impl Spawner {
@@ -895,12 +905,15 @@ impl Runtime {
     }
 
     /// Submit a future, waiting for capacity. See [`Spawner::spawn_wait`].
-    pub async fn spawn_wait<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    pub fn spawn_wait<F>(
+        &self,
+        future: F,
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawner.spawn_wait(future).await
+        self.spawner.spawn_wait(future)
     }
 
     /// Drive a future on the calling thread until it finishes.
@@ -975,13 +988,17 @@ impl<T: Send + 'static> TaskGroup<T> {
     ///
     /// Dropping the wait before it completes drops the future and leaves the
     /// group unchanged. Children already in the group keep running.
-    pub async fn spawn_wait<F>(&mut self, future: F) -> Result<(), SpawnError<F>>
+    pub fn spawn_wait<F>(
+        &mut self,
+        future: F,
+    ) -> impl Future<Output = Result<(), SpawnError<F>>> + use<'_, T, F>
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let child = self.spawner.spawn_wait(future).await?;
-        self.children.push_back(child);
-        Ok(())
+        crate::future::map(self.spawner.spawn_wait(future), |child| {
+            self.children.push_back(child?);
+            Ok(())
+        })
     }
 
     /// Request cancellation for every child without waiting.

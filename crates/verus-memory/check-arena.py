@@ -486,15 +486,19 @@ def join_client(exact):
         self.ready.push(key);
         Ok(key)
     """)
-    delayed = exact(join_set, "spawn_wait<F>", """
-        let key=self.tasks.insert(self.spawner.spawn_observed_wait(future).await?);
+    suffix = """
+        let key=self.tasks.insert(task?);
         self.ready.push(key);
         Ok(key)
-    """)
+    """
+    exact(join_set, "spawn_wait<F>", """
+        let admission=self.spawner.spawn_observed_wait(future);
+        crate::future::map(admission, |task| {
+    """ + suffix + "})")
     # Compare the synchronous suffix after the worker accepts or rejects
-    # the child. Await and the cancellation of a waiting submission are
+    # the child. The wait and the cancellation of a waiting submission are
     # verified separately by the worker admission client.
-    if "".join(delayed.split()).replace("spawn_observed_wait(future).await?", "spawn_observed(future)?") != "".join(immediate.split()):
+    if "".join(suffix.split()).replace("task?", "self.spawner.spawn_observed(future)?") != "".join(immediate.split()):
         raise ValueError("review JoinSet spawn and spawn_wait suffixes")
     poll = exact(reply, "poll_member", """
         let Some(handle)=self.0.as_ref() else {return Poll::Ready(Err(JoinError::cancelled()));};

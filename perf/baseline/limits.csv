@@ -42,3 +42,10 @@ system_calls/wake_from_outside,2.7
 system_calls/http_request,6.8
 system_calls/echo_request,6.8
 system_calls/accepted_connection,13.3
+future/timeout_1k/bytes,1088
+future/either_1k_1k/bytes,2064
+future/join_1k_1k/bytes,2072
+future/select_1k_1k/bytes,2072
+future/spawn_wait_1k/bytes,1112
+future/shield_1k/bytes,1120
+future/read_timeout_cancel/bytes,440

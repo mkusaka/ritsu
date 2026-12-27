@@ -110,6 +110,7 @@ row itself only when new evidence confirms or refines it.
 | 0079 | 2026-12-27 | Only SeqCst operations on the word of a task | open | The proof assumes sequential consistency, and weaker orderings have the same code on x86-64 and arm64 except for one load. | [count](task-core-prototype.md#memory-orderings) |
 | 0080 | 2026-12-27 | A box for futures above 2,048 bytes | open | A forgotten waker then keeps at most about 2.1 KB, and the limit is a judgement without a time measurement. | [bytes](task-core-prototype.md#stale-wakers) |
 | 0081 | 2026-12-27 | A short transfer of a TCP stream means that nothing is left | open | It saves a read before each sleep, but only under five conditions that exclude other descriptors. | [conditions](task-core-prototype.md#driver) |
+| 0082 | 2026-12-27 | Functions that take a future by value store it once | adopted | An async function keeps the argument beside the pinned copy, so each level of nesting doubled a task, up to 6 times for select! and shield. | [details](decisions/0082-futures-stored-once.md) |
 
 ## Sources that disagree
 

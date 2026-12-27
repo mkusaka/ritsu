@@ -499,11 +499,12 @@ def project():
           'for shard in self.spawner.shards.iter(){close(shard);} self.spawner.answer_waiters();',
           'fn answer_waiters(&self) {self.vacancy.closed(); for shard in self.shards.iter()'
           '{shard.pinned.closed();}}')
-    admission = split(SPAWN, 'async fn admit_wait<')[1]
+    admission = split(SPAWN, 'fn admit_wait<')[1]
     initial = body(admission.split('\n}', 1)[0], 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
-    initial = change(initial, 'submit(future)', 'submit(future,initial)')
+    initial = change(initial, 'let first = future.take().expect("stored above");', '')
+    initial = change(initial, 'future = match submit(first)', 'let mut future = match submit(future,initial)')
     initial = change(initial, 'return done', 'return Admission::Settled(done)')
-    retry = body(admission.split('\n}', 1)[0], 'poll_fn(|cx| {', '\n    })')
+    retry = body(admission.split('\n}', 1)[0], 'poll_fn(|cx| {', '\n        })')
     if not retry.strip().startswith('ticket.register(cx.waker().clone());'):
         raise ValueError('attempt without prior registration')
     retry = change(retry, 'ticket.register(cx.waker().clone());', '')
@@ -544,9 +545,9 @@ def project():
     check(SPAWN,
           'shard.vacancy.released();shard.pinned.offered();',
           'drop((src,dst));local.vacancy.released();remote.pinned.offered();return Some(entry);',
-          'admit_wait(&self.vacancy, future, |f| self.spawn_observed(f)).await',
-          'Some(line) => admit_wait(line, future, |f| self.spawn_on(worker,f)).await',
-          'Some(line) => admit_wait(line, future, |f| self.spawn_preferred(worker,f)).await')
+          'admit_wait(&self.vacancy, future, |f| self.spawn_observed(f))',
+          'let line=self.pinned(worker).unwrap_or(&self.vacancy); admit_wait(line, future, move |f| self.spawn_on(worker,f))',
+          'let line=self.pinned(worker).unwrap_or(&self.vacancy); admit_wait(line, future, move |f| self.spawn_preferred(worker,f))')
     lines = 'shard.vacancy.released();shard.pinned.offered();'
     for name, action, out, queue, count, key, h in [
             ('vacancy', 'released', 'general', 'any', 'a', 'i', 'x'),
