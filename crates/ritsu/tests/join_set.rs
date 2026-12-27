@@ -412,6 +412,19 @@ fn finish_during_a_budget_split_scan_keeps_the_exact_generation() {
         assert!(set.abort_handle(target).is_none());
         assert_eq!(parent.0.load(Ordering::Relaxed), 1);
 
+        // Refill the retired slot before settling an original peer. The
+        // old generation must stay stale and peer observers must survive.
+        let fresh = ex.run_until(set.spawn_wait(pending::<usize>())).unwrap();
+        assert_ne!(fresh, target);
+        assert!(set.abort_handle(target).is_none());
+        keys.push(fresh);
+        let sibling = if selected < 4 { 6 } else { 0 };
+        senders.remove(sibling).send(42).unwrap();
+        let peer = keys.remove(sibling);
+        assert_eq!(ex.run_until(set.join_next()), Some((peer, Ok(42))));
+        assert!(set.abort_handle(peer).is_none());
+        assert!(set.abort_handle(fresh).is_some());
+
         set.abort_all();
         rt.shutdown();
         while let Some((key, outcome)) = ex.run_until(set.join_next()) {
