@@ -16,6 +16,7 @@ fn release_unit(cell:&PAtomicWeakUsize,Tracked(pt):Tracked<&mut AtomicPointsTo<u
     requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),value>0,
     ensures out.0==value,frontier(*final(pt),base,last+1,(value-1) as usize),
         final(pt).loc()==cell.loc(),
+        final(pt).get_timestamp(final(vs)@)==Some(last+1),
         ({
             let c=out.2@;
             &&& valid(c) && count_step(c) && c.order==Ordering::Release
