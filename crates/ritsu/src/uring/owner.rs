@@ -7,7 +7,9 @@ use std::{mem::ManuallyDrop, os::fd::AsRawFd};
 include!("../ring_steps.rs");
 macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 ring_steps!(rust_items);
-flight_pair!(rust_items);
+#[path = "../flight_pair.rs"]
+mod flight_pair;
+use flight_pair::{decode_result, hold_pair, thaw_pair};
 recovery_steps!(rust_items);
 fence_steps!(rust_items);
 include!("../drain_steps.rs");
@@ -130,11 +132,7 @@ fn complete_active(
 fn finish_slot(item: Option<Flight>, rc: i32) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
     let flight = item.ok_or_else(invalid)?;
-    let result = if rc < 0 {
-        Err(io::Error::from_raw_os_error(rc.saturating_neg()))
-    } else {
-        Ok(rc as usize)
-    };
+    let result = decode_result(rc).map_err(io::Error::from_raw_os_error);
     flight.finish(result);
     Ok(())
 }
@@ -759,6 +757,18 @@ mod tests {
             assert_eq!(handle.permits.available_permits(), n);
             let recovered: Vec<_> = (0..n).map(|_| pool.try_acquire().unwrap()).collect();
             assert_eq!(recovered.len(), n);
+        }
+    }
+
+    #[test]
+    fn completion_status_preserves_extent_or_errno() {
+        for rc in [i32::MIN, i32::MIN + 1, -4095, -1, 0, 1, i32::MAX] {
+            let expected = if rc < 0 {
+                Err(rc.saturating_neg())
+            } else {
+                Ok(rc as usize)
+            };
+            assert_eq!(decode_result(rc), expected);
         }
     }
 

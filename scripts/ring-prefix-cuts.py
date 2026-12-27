@@ -80,17 +80,73 @@ def check(driver, budget, owner, io, primitives):
             None => Poll::Pending,
         }
     """)
+    exact(owner, "fn prepare(", """
+        let Self {
+            kind,
+            file,
+            offset,
+            buffer,
+            reply,
+        } = self;
+        let (buffer, write) = match route_buffer(reply.start(), matches!(kind, Kind::Write), buffer)
+        {
+            Transfer::Cancelled(buffer) => {
+                let buffer = crate::fs::release_descriptor(file, buffer);
+                reply.complete(Completion {
+                    buffer,
+                    result: Err(io::ErrorKind::Interrupted.into()),
+                });
+                return None;
+            }
+            Transfer::Empty(buffer) => {
+                let buffer = crate::fs::release_descriptor(file, buffer);
+                reply.complete(Completion {
+                    buffer,
+                    result: Ok(0),
+                });
+                return None;
+            }
+            Transfer::Read(buffer, _) => (buffer, false),
+            Transfer::Write(buffer) => (buffer, true),
+        };
+        Some(Flight {
+            data: hold_pair(file, buffer),
+            reply: Some(reply),
+            offset,
+            write,
+            token,
+        })
+    """)
+    exact(owner, "fn publish(", """
+        let (file, bytes) = &mut *self.data;
+        let fd = types::Fd(file.as_raw_fd());
+        let len = bytes.len();
+        let entry = plan(bytes.as_mut_ptr(), len, self.offset, self.token, self.write)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let entry = if entry.write {
+            opcode::Write::new(fd, entry.base, entry.len)
+                .offset(entry.offset)
+                .build()
+        } else {
+            opcode::Read::new(fd, entry.base, entry.len)
+                .offset(entry.offset)
+                .build()
+        }
+        .user_data(entry.token);
+        unsafe { ring.submission().push(&entry) }
+            .map_err(|_| io::Error::other("ring capacity invariant"))
+    """)
+    exact(owner, "fn complete_active(", """
+    let claimed = claim_batch(batch, token, |flight| flight.token);
+    finish_slot(debit(claimed, left), rc)
+    """)
     exact(owner, "fn complete(", """
         finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
     """)
     exact(owner, "fn finish_slot(", """
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
         let flight = item.ok_or_else(invalid)?;
-        let result = if rc < 0 {
-            Err(io::Error::from_raw_os_error(rc.saturating_neg()))
-        } else {
-            Ok(rc as usize)
-        };
+        let result = decode_result(rc).map_err(io::Error::from_raw_os_error);
         flight.finish(result);
         Ok(())
     """)
@@ -424,6 +480,11 @@ def verify():
         (2, "unresolved=outstanding(&batch);", "unresolved=0;"),
         (2, "consumed,unresolved,deferred:true,", "consumed,unresolved:0,deferred:true,"),
         (2, "frozen_cut(batch.len(),entered,pending)", "batch.len()"),
+        (2, "hold_pair(file,buffer)", "hold_pair(file,other)"),
+        (2, "bytes.as_mut_ptr(),len,", "bytes.as_mut_ptr(),0,"),
+        (2, ".user_data(entry.token)", ".user_data(0)"),
+        (2, "debit(claimed,left)", "claimed"),
+        (2, "decode_result(rc)", "decode_result(0)"),
         (2, "flight.finish(result);", "drop(flight);"),
         (2, "isolate(||drop(buffer));", "drop(buffer);"),
         (2, "entry.reply.take();", "None;"),
@@ -450,7 +511,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected forty-two source mutations.")
+    print("Checked ring settlement order and rejected forty-seven source mutations.")
 
 
 if __name__ == "__main__":

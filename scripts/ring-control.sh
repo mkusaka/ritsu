@@ -7,6 +7,15 @@ tmp=$(mktemp -d .tools/ring.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 # Include the complete transitive proof inputs before mutating individual files.
 cp -R crates/ritsu/{src,proofs} "$tmp/"
+sed 's/Ok(rc as usize)/Ok(0)/' crates/ritsu/src/flight_pair.rs >"$tmp/src/flight_pair.rs"
+if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/flight_descriptor.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.unwrap() == rc' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected discarding the completed byte count.'
+cp crates/ritsu/src/flight_pair.rs "$tmp/src/"
 cp crates/ritsu/proofs/uring.rs "$tmp/proofs/"
 cp crates/ritsu/src/uring_transition.rs "$tmp/src/"
 sed 's/expected == received/expected != received/' crates/ritsu/src/ring_steps.rs > "$tmp/src/ring_steps.rs"

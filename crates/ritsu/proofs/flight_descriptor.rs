@@ -25,20 +25,9 @@ macro_rules! descriptor_check {
 position_steps!(descriptor_check);
 
 use std::mem::ManuallyDrop;
-macro_rules! checked_pair {
-    (fn hold_pair<F,B>($f:ident:F,$b:ident:B)->ManuallyDrop<(F,B)> $hold:block
-     fn thaw_pair<F,B>($d:ident:ManuallyDrop<(F,B)>)->(F,B) $thaw:block) => {
-        verus! {
-            fn hold_pair<F,B>($f:F,$b:B)->(out:ManuallyDrop<(F,B)>)
-                ensures out@==($f,$b),
-            $hold
-            fn thaw_pair<F,B>($d:ManuallyDrop<(F,B)>)->(out:(F,B))
-                ensures out==$d@,
-            $thaw
-        }
-    };
-}
-flight_pair!(checked_pair);
+#[path = "../src/flight_pair.rs"]
+mod flight_pair;
+use flight_pair::{hold_pair, thaw_pair};
 
 verus! {
 struct Paired<F,T> {
