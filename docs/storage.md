@@ -4927,3 +4927,81 @@ head and two movable shares. After joining, it checks the exact number
 of physical owners, drops the closed queue with remaining entries,
 then spends the root while a loan from the detached pin remains live.
 Only dropping that pin may run the payload destructor.
+
+### B418. Stage a counted publication as shutdown wins
+
+The SC adapter can select the split publication schedule using
+actual FIFO and mask snapshots. With an open queue and room, it
+clones the root, appends a provisional cell, and uses the existing
+close-before-publication path. The returned private handle must
+be debited separately. Destruction still receives the exact prior
+occupants, including any pinned handles. The alternative is direct
+exclusive drop. This models a particular overlap, not an arbitrary
+race inside pointer exchange.
+
+### B419. Derive replacement admission in the close interval
+
+The weak verifier can start the address client from empty cells
+instead of assuming an occupied slot and matching mask. During
+the interval after FIFO closure but before the closer seals the
+mask, an attempted publication must roll back. A second producer
+can reserve its returned credit and exchange a new box before
+the old one is consumed. The second publication must then roll
+back as well. The test scope starts from a closed FIFO image and
+an unsealed all-free mask. It does not derive the closure event.
+
+### B420. Force a last-slot race during a delayed mask seal
+
+The Loom test fills six pinned cells and pauses the closer after
+FIFO closure. While the seventh publisher returns its staged box,
+another producer either finds no room or reuses the sole slot and
+rolls back. Both must recover their own box address. A helper seals
+the mask and the six pinned entries must still drain in order.
+
+### B421. Derive the first closed FIFO image by RMW
+
+The weak client now reads a fresh open FIFO, applies the production
+seal to its empty bytes and attempts the actual word CAS. A winner
+must establish both the first closed timestamp and that timestamp
+in the closer's view. A CAS miss leaves the word history untouched.
+This is the empty case, so packing only the high byte is sufficient.
+
+### B422. Carry the actual close timestamp to the next publisher
+
+The dual rollback client now starts from an open empty queue.
+The closer attempts the seal, reserves the slot and reaches the
+first rejection with a view that contains its own close. The
+released mask bit and the next producer's Acquire reservation
+carry that observation across reuse. The successor can reject
+its attempted publication even though the history still contains
+an open word. Failed acquisition and failed closure return both
+untouched values. This projects the interval before the final
+mask seal using exclusive cell permissions.
+
+### B423. Finish the delayed mask seal on every winning close
+
+Both failed reservation cuts and successful dual rollback now
+lead to the actual mask OR for a won close. Once the free bits
+are restored, the closer's Relaxed load must observe all eight
+bits set and the production selector cannot grant another slot.
+This assertion concerns the closer's own view, not immediate
+visibility to every thread.
+
+### B424. Bind both closure steps to their source adapters
+
+The queue checker now pins the native close sequence, seal byte,
+weak CAS argument order, mask update, read and reservation decision.
+Eight further mutations fail the token comparison. This protects
+the projection against edited source sites. It is not a compiler
+or correspondence proof.
+
+### B425. Exclude stale grants after the final mask seal
+
+A second producer now performs a native Relaxed read, without
+assuming its image equals the latest mask. The reservation helper
+takes the observed candidate and the actual history frontier
+separately. An old free candidate may lead to a failed CAS, but
+any successful RMW would have to consume the sealed word and so
+cannot grant a slot. This proves one probe leaves the sealed
+history unchanged. No property of the reported failure value or
+eventual observation is required.

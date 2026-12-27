@@ -106,14 +106,13 @@ spec fn account<T>(r:&super::Rights<Counted<T>>,i:u8,p:*mut Allocation<T>,s:&Poo
 
 #[verifier::spinoff_prover]
 fn dispose_owners<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
-    root:Counted<T>,Tracked(initial):Tracked<Pool<T>>)->(out:T)
-    requires super::destructible(&q,&r),linked(root.ptr.as_ptr(),&initial),
+    root:Counted<T>,Tracked(initial):Tracked<Pool<T>>,race:Option<bool>)->(out:T)
+    requires super::ready(&q,&r),linked(root.ptr.as_ptr(),&initial),
         owns(&initial,&root.ownership@),initial.count.value()==credits(&r,7)+1,
         forall|j:u8| j<7 ==> #[trigger] account(&r,j,root.ptr.as_ptr(),&initial),
     ensures out==initial.credit.resource().value().value,
 {
-    let mut batch=super::dispose_pool(q,Tracked(r));
-    let tracked mut current=initial;
+    let (mut batch,Tracked(mut current))=closing_batch(q,Tracked(r),&root,Tracked(initial),race);
     let p=root.as_ptr();
     while batch.len()>0
         invariant batch.len()<=7,linked(p,&current),p==root.ptr.as_ptr(),
@@ -232,7 +231,7 @@ fn offer_owner<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
 
 verus! {
 #[verifier::spinoff_prover]
-fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool)->(out:(T,usize))
+fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool,race:Option<bool>)->(out:(T,usize))
     requires size_of::<Allocation<T>>()>0,
     ensures out.0==value,out.1<=policies.len(),out.1<=7,
 {
@@ -301,7 +300,7 @@ fn burst<T>(value:T,policies:Vec<(u8,bool)>,flush:bool)->(out:(T,usize))
         }
         assert(current.count.value()==1);
     }
-    let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current));
+    let recovered=dispose_owners(q,Tracked(r),owner,Tracked(current),race);
     (recovered,accepted)
 }
 }
@@ -370,5 +369,35 @@ fn seal_owners<T>(q:&super::Pool<Counted<T>>,Tracked(r):Tracked<&mut super::Righ
         }
     }
     first
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn closing_batch<T>(q:super::Pool<Counted<T>>,Tracked(r):Tracked<super::Rights<Counted<T>>>,
+    root:&Counted<T>,Tracked(s):Tracked<Pool<T>>,race:Option<bool>)
+    ->(out:(Vec<Option<Counted<T>>>,Tracked<Pool<T>>))
+    requires super::ready(&q,&r),balanced(&r,root,&s),
+    ensures out.0.len()==7,linked(root.ptr.as_ptr(),&out.1@),
+        out.1@.credit.id()==s.credit.id(),out.1@.credit.resource()==s.credit.resource(),
+        out.1@.count.value()==s.count.value(),out.1@.free==s.free,
+        forall|i:int| 0<=i<7 ==> #[trigger] out.0@[i]==super::occupied_value(&r,i as u8),
+{
+    if let Some(local)=race {
+        let image=super::snapshot(q.fifo.load(Tracked(&r.word)));
+        proof {super::injective(image,r.bytes);}
+        let available=q.mask.load(Tracked(&r.bits));
+        if image[7]<8 && available!=0 {
+            proof {scan_bound(&r,7);}
+            let tracked mut live=s;
+            let provisional=root.clone_once(Tracked(&mut live)).unwrap();
+            assert(live.credit.id()==s.credit.id());
+            let (back,batch)=super::rollback_and_dispose(q,Tracked(r),provisional,local);
+            let Tracked(rest)=back.release(Tracked(live),|_lost:T| ()).unwrap_err();
+            assert(rest.count.value()==s.count.value());
+            return (batch,Tracked(rest));
+        }
+    }
+    (super::dispose_pool(q,Tracked(r)),Tracked(s))
 }
 }

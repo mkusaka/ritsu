@@ -194,6 +194,13 @@ def check(compact, exact, ordered):
             queue_atomic!(release a,bits,verus_exec_expr!(Tracked(&mut *vs)),
                 verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *p)))
         """)
+        require(transfer, "let first = $close; let $bit = 128u8; let _ = $seal; first")
+        require(address, "ticket_steps!(sealed_steps);")
+        require(address, "let closed=seal_empty([0u8,0,0,0,0,0,0,0]); let next=(closed[7] as u64)<<56;")
+        require(address, "let result=attempt(fifo,word,next,Tracked(&mut *point),Tracked(&mut *view),Ghost(base),Ghost(base),Ghost(0u64));")
+        require(address, "close_transport!(true,flag,verus_exec_expr!({ let (_,Ghost(event))=set_bits(mask,flag,Tracked(&mut *bits), Tracked(&mut *owner),Ghost(base),Ghost(last),Ghost(127u8));")
+        require(address, "let (observed,_,Ghost(read))=queue_atomic!(available mask, verus_exec_expr!(Tracked(&mut *owner)),verus_exec_expr!(Tracked(&*bits)));")
+        require(address, "let choice=reserve_mask(observed);")
         require(transfer, "let value = $take; let _ = $release; value")
         require(transfer, """
             match $ticket {
@@ -317,6 +324,14 @@ def check(compact, exact, ordered):
         (8, "attempt(a,word,next,", "attempt(a,next,word,"),
         (11, "Ordering::$loss", "Ordering::$load"),
         (11, "commit a,current,next", "commit a,next,current"),
+        (10, "let $bit = 128u8;", "let $bit = 0u8;"),
+        (10, "let _ = $seal;", "let _ = ();"),
+        (8, "ticket_steps!(sealed_steps);", ""),
+        (8, "seal_empty([0u8,0,0,0,0,0,0,0])", "[0u8;8]"),
+        (8, "attempt(fifo,word,next,", "attempt(fifo,next,word,"),
+        (8, "set_bits(mask,flag,", "set_bits(mask,0u8,"),
+        (8, "available mask,", "available other,"),
+        (8, "reserve_mask(observed)", "reserve_mask(0)"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -325,7 +340,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Thirty-seven mutations rejected."
+    return "BoxQueue source sites matched. Forty-five mutations rejected."
 
 
 def projection(owner):
@@ -366,6 +381,8 @@ def verify(directory, verifier, owner):
          "let tracked reduced=current;", "assert(reduced.count.value()==s.count.value())", 1),
         ("claim_owner", "let Tracked(rest)=owner.release(Tracked(current),|_item:T| ()).unwrap_err();",
          "let tracked rest=current;", "assert(rest.count.value()+1==s.count.value())", 1),
+        ("closing_batch", "let Tracked(rest)=back.release(Tracked(live),|_lost:T| ()).unwrap_err();",
+         "let tracked rest=live;", "assert(rest.count.value()==s.count.value())", 1),
         ("burst", "Tracked(current),false,false);", "Tracked(current),true,false);", "assert(won)", 1),
     ]
     for function, original, replacement, marker, copies in cases:

@@ -403,15 +403,16 @@ fn retire_at<T>(cells:&Vec<AddressCell<T>>,id:u8,
 
 verus! {
 fn reserve_address(mask:&PAtomicWeakU8,current:u8,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
-    Tracked(view):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>)
+    Tracked(view):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(actual):Ghost<u8>)
     ->(out:Result<Option<(u8,u8)>,u8>)
-    requires mask.loc()==old(bits).loc(),frontier(*old(bits),base,last,current),
+    requires mask.loc()==old(bits).loc(),frontier(*old(bits),base,last,actual),
     ensures mask.loc()==final(bits).loc(),
         match out {
-            Ok(Some((id,left)))=>id<7 && 0<current<128 && (id,left)==choose_slot(current)
+            Ok(Some((id,left)))=>actual==current && id<7 && 0<current<128 && (id,left)==choose_slot(current)
                 && left&(1u8<<id)==0 && left|(1u8<<id)==current
                 && frontier(*final(bits),base,last+1,left)
-                && final(view)@.contains(old(bits).hist().get(last).unwrap().1),
+                && final(view)@.contains(old(bits).hist().get(last).unwrap().1)
+                && final(view)@.contains(old(view)@),
             Ok(None)=>(current==0 || current>=128) && *final(bits)==*old(bits),
             Err(seen)=>seen!=current && *final(bits)==*old(bits),
         },
@@ -425,7 +426,9 @@ fn reserve_address(mask:&PAtomicWeakU8,current:u8,Tracked(bits):Tracked<&mut Ato
     let ghost win=Rmw{before:*old(bits),after:*bits,start:old(view)@,end:view@,
         previous:current,next:left,release:rel@,acquire:acq@,op,order:RESERVE};
     proof {
-        extend(win,base,last,current);
+        extend(win,base,last,actual);
+        ThreadView::contains_strict_contains(win.end,win.op.intermediate_thread_view);
+        ThreadView::contains_trans(win.end,win.op.intermediate_thread_view,win.start);
         assert(old(bits).hist().get(last)==Some((current,op.load_message_view)));
         ThreadView::contains_strict_contains(op.store_message_view,op.load_message_view);
         assert(view@.contains(op.store_message_view));
@@ -438,7 +441,16 @@ fn reserve_address(mask:&PAtomicWeakU8,current:u8,Tracked(bits):Tracked<&mut Ato
 include!("../src/packed_steps.rs");
 include!("../src/commit.rs");
 include!("../proofs/support/fifo_atomic.rs");
+include!("../src/ticket_steps.rs");
 macro_rules! sealed_steps {
+    ($push:item $pop:item fn seal(mut $b:ident:[u8;8])->[u8;8] $body:block) => {
+        verus! {
+            fn seal_empty(mut $b:[u8;8])->(out:[u8;8])
+                requires $b==[0u8,0,0,0,0,0,0,0],
+                ensures out==[0u8,0,0,0,0,0,0,8],
+            $body
+        }
+    };
     (fn push_word($w:ident:u64,$id:ident:u8,$local:ident:bool)->(u64,bool) $body:block $($rest:tt)*) => {
         verus! {
             fn push_word($w:u64,$id:u8,$local:bool)->(out:(u64,bool))
@@ -449,6 +461,7 @@ macro_rules! sealed_steps {
     };
 }
 packed_steps!(sealed_steps);
+ticket_steps!(sealed_steps);
 
 verus! {
 spec fn closed_suffix(p:AtomicPointsTo<u64>,seal:nat,last:nat)->bool {
@@ -473,7 +486,7 @@ fn sealed_decision(a:&PAtomicWeakU64,id:u8,local:bool,Tracked(p):Tracked<&mut At
         head<=seal<=last,closed_suffix(*old(p),seal,last),
         seal==head || (old(p).get_timestamp(old(vs)@).is_some()
             && old(p).get_timestamp(old(vs)@).unwrap()>=seal),
-    ensures !accepted,*final(p)==*old(p),
+    ensures !accepted,*final(p)==*old(p),final(vs)@.contains(old(vs)@),
 {
     let (word,_,Ghost(ld))=queue_atomic!(observe a,
         verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&*p)));
@@ -506,7 +519,7 @@ fn rejected_publish<T>(value:T,current:u8,local:bool,sender:Tracked<ViewSeen>)
     proof {initial_suffix(point,head);}
     let (mask,Tracked(mut bits),Tracked(mut view),Ghost(base))=
         PAtomicWeakU8::new_incl(current,after);
-    let attempt=reserve_address(&mask,current,Tracked(&mut bits),Tracked(&mut view),Ghost(base),Ghost(base));
+    let attempt=reserve_address(&mask,current,Tracked(&mut bits),Tracked(&mut view),Ghost(base),Ghost(base),Ghost(current));
     let ticket=match attempt {
         Err(seen)=>return Err((value,seen)),
         Ok(choice)=>choice,
@@ -553,7 +566,7 @@ fn replace_after_return<T>(cells:&Vec<AddressCell<T>>,id:u8,value:T,
         match out.1 {
             Some(retry)=>retry==value && final(states)[id].receipt.is_none()
                 && frontier(*final(bits),base,last+1,current),
-            None=>final(states)[id].receipt.is_some()
+            None=>final(peer)@.contains(old(owner)@) && final(states)[id].receipt.is_some()
                 && final(states)[id].receipt.unwrap().body.value()==value
                 && frontier(*final(bits),base,last+2,choose_slot(current).1),
         },
@@ -564,7 +577,7 @@ fn replace_after_return<T>(cells:&Vec<AddressCell<T>>,id:u8,value:T,
     assert(frontier(*bits,base,last+1,current));
     let ghost published=bits.hist().get(last+1).unwrap().1;
     let attempt=reserve_address(mask,current,Tracked(&mut *bits),Tracked(&mut *peer),
-        Ghost(base),Ghost(last+1));
+        Ghost(base),Ghost(last+1),Ghost(current));
     let retry=if let Ok(Some((index,_)))=attempt {
         assert(index==id);
         proof {ThreadView::contains_trans(peer@,published,take.end);}
@@ -575,6 +588,12 @@ fn replace_after_return<T>(cells:&Vec<AddressCell<T>>,id:u8,value:T,
         assert(absent.is_none() && empty.addr()==0);
         proof {
             pair_visible(take,put);
+            ThreadView::contains_strict_contains(take.end,take.op.intermediate_thread_view);
+            ThreadView::contains_trans(take.end,take.op.intermediate_thread_view,take.start);
+            ThreadView::contains_strict_contains(put.end,put.op.intermediate_thread_view);
+            ThreadView::contains_trans(put.end,put.op.intermediate_thread_view,put.start);
+            ThreadView::contains_trans(put.end,put.start,take.end);
+            ThreadView::contains_trans(put.end,take.end,take.start);
             assert(*states =~= old(states).insert(id,states[id]));
         }
         None
@@ -584,5 +603,149 @@ fn replace_after_return<T>(cells:&Vec<AddressCell<T>>,id:u8,value:T,
     };
     let prior=box_extract!(p,consume(p,receipt)).unwrap();
     (prior,retry)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn closing_reuse<T>(first:T,second:T,local:bool,initial:Tracked<ViewSeen>,
+    Tracked(view):Tracked<ViewSeen>)->(out:(T,T))
+    ensures out==(first,second),
+{
+    let tracked mut peer=view;
+    let (cells,Tracked(mut states),writer)=create_cells::<T>(initial);
+    let (fifo,Tracked(mut point),after,Ghost(head))=PAtomicWeakU64::new_incl(0u64,writer);
+    let (mask,Tracked(mut bits),Tracked(mut owner),Ghost(base))=
+        PAtomicWeakU8::new_incl(127u8,after);
+    if !close_empty_word(&fifo,Tracked(&mut point),Tracked(&mut owner),Ghost(head)) {
+        return (first,second);
+    }
+    let ghost stop=owner@;
+    let attempt=reserve_address(&mask,127,Tracked(&mut bits),Tracked(&mut owner),Ghost(base),Ghost(base),Ghost(127u8));
+    let Ok(Some((id,left)))=attempt else {
+        seal_returned(&mask,Tracked(&mut bits),Tracked(&mut owner),Ghost(base),Ghost(base));
+        blocked_probe(&mask,Tracked(&mut bits),Tracked(&mut peer),Ghost(base),Ghost(base+1));
+        return (first,second);
+    };
+    assert(paired(cells@,states,id));
+    assert(states[id].receipt.is_none());
+    let (p,Tracked(raw))=pack(first);
+    let (_,Tracked(empty),Ghost(install))=move_at(&cells,id,p,Tracked(Some(raw)),
+        Tracked(&mut states),Tracked(&mut owner));
+    assert(empty.is_none());
+    proof {
+        ThreadView::contains_strict_contains(install.end,install.op.intermediate_thread_view);
+        ThreadView::contains_trans(install.end,install.op.intermediate_thread_view,install.start);
+        ThreadView::contains_trans(install.end,install.start,stop);
+        point.get_timestamp_monotonic(owner@,stop);
+        assert(point.get_timestamp(owner@).is_some());
+        assert(point.get_timestamp(owner@).unwrap()>=head+1);
+    }
+    let ghost staged=owner@;
+    let accepted=sealed_decision(&fifo,id,local,Tracked(&mut point),Tracked(&mut owner),
+        Ghost(head),Ghost(head+1),Ghost(head+1),Ghost(8u64<<56));
+    assert(!accepted);
+    let ghost rejected=owner@;
+    let (old_value,unplaced)=replace_after_return(&cells,id,second,Tracked(&mut states),
+        Tracked(&mut owner),Tracked(&mut peer),&mask,Tracked(&mut bits),127,Ghost(base),Ghost(base+1));
+    if let Some(back)=unplaced {
+        seal_returned(&mask,Tracked(&mut bits),Tracked(&mut owner),Ghost(base),Ghost(base+2));
+        blocked_probe(&mask,Tracked(&mut bits),Tracked(&mut peer),Ghost(base),Ghost(base+3));
+        return (old_value,back);
+    }
+    proof {
+        ThreadView::contains_trans(peer@,rejected,staged);
+        ThreadView::contains_trans(peer@,staged,stop);
+        point.get_timestamp_monotonic(peer@,stop);
+        assert(point.get_timestamp(peer@).is_some());
+        assert(point.get_timestamp(peer@).unwrap()>=head+1);
+    }
+    let visible=sealed_decision(&fifo,id,!local,Tracked(&mut point),Tracked(&mut peer),
+        Ghost(head),Ghost(head+1),Ghost(head+1),Ghost(8u64<<56));
+    assert(!visible);
+    let (q,receipt,_)=retire_at(&cells,id,Tracked(&mut states),Tracked(&mut peer),&mask,
+        Tracked(&mut bits),Ghost(base),Ghost(base+3),Ghost(left));
+    assert(frontier(bits,base,base+4,127));
+    seal_returned(&mask,Tracked(&mut bits),Tracked(&mut owner),Ghost(base),Ghost(base+4));
+    blocked_probe(&mask,Tracked(&mut bits),Tracked(&mut peer),Ghost(base),Ghost(base+5));
+    let newer=box_extract!(q,consume(q,receipt)).unwrap();
+    (old_value,newer)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn close_empty_word(fifo:&PAtomicWeakU64,Tracked(point):Tracked<&mut AtomicPointsTo<u64>>,
+    Tracked(view):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>)->(won:bool)
+    requires fifo.loc()==old(point).loc(),frontier(*old(point),base,base,0),
+    ensures fifo.loc()==final(point).loc(),
+        !won ==> *final(point)==*old(point),
+        won ==> frontier(*final(point),base,base+1,8u64<<56)
+            && closed_suffix(*final(point),base+1,base+1)
+            && final(point).get_timestamp(final(view)@).is_some()
+            && final(point).get_timestamp(final(view)@).unwrap()>=base+1,
+{
+    let (word,_,Ghost(ld))=queue_atomic!(observe fifo,
+        verus_exec_expr!(Tracked(&mut *view)),verus_exec_expr!(Tracked(&*point)));
+    assert(point.hist().contains_timestamp(ld.timestamp));
+    assert(point.hist().get(ld.timestamp)==Some((word,ld.message_view)));
+    assert(ld.timestamp==base && word==0);
+    let closed=seal_empty([0u8,0,0,0,0,0,0,0]);
+    let next=(closed[7] as u64)<<56;
+    let result=attempt(fifo,word,next,Tracked(&mut *point),Tracked(&mut *view),
+        Ghost(base),Ghost(base),Ghost(0u64));
+    let Ok(Ghost(c))=result else {return false;};
+    proof {
+        assert((8u64<<56)>>56==8u64) by(bit_vector);
+        assert forall|t:nat| #![trigger point.hist().get(t)] base+1<=t<=base+1 implies
+            point.hist().get(t).unwrap().0>>56>=8 by {assert(t==base+1);}
+        assert(c.after.get_timestamp(c.end).is_some());
+        assert(c.after.get_timestamp(c.end).unwrap()>=base+1);
+    }
+    true
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn seal_returned(mask:&PAtomicWeakU8,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
+    Tracked(owner):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>)
+    requires mask.loc()==old(bits).loc(),frontier(*old(bits),base,last,127),
+    ensures mask.loc()==final(bits).loc(),frontier(*final(bits),base,last+1,255),
+{
+    close_transport!(true,flag,verus_exec_expr!({
+        let (_,Ghost(event))=set_bits(mask,flag,Tracked(&mut *bits),
+            Tracked(&mut *owner),Ghost(base),Ghost(last),Ghost(127u8));
+        assert(event.after.get_timestamp(event.end).is_some());
+        assert(event.after.get_timestamp(event.end).unwrap()>=last+1);
+    }));
+    assert((127u8|128u8)==255u8) by(bit_vector);
+    let (observed,_,Ghost(read))=queue_atomic!(available mask,
+        verus_exec_expr!(Tracked(&mut *owner)),verus_exec_expr!(Tracked(&*bits)));
+    assert(bits.hist().contains_timestamp(read.timestamp));
+    assert(bits.hist().get(read.timestamp)==Some((observed,read.message_view)));
+    assert(read.timestamp==last+1);
+    assert(observed==255);
+    let choice=reserve_mask(observed);
+    assert(choice.is_none());
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn blocked_probe(other:&PAtomicWeakU8,Tracked(bits):Tracked<&mut AtomicPointsTo<u8>>,
+    Tracked(peer):Tracked<&mut ViewSeen>,Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>)
+    ->(granted:bool)
+    requires other.loc()==old(bits).loc(),frontier(*old(bits),base,last,255),
+    ensures !granted,*final(bits)==*old(bits),
+{
+    let (seen,_,_)=queue_atomic!(available other,
+        verus_exec_expr!(Tracked(&mut *peer)),verus_exec_expr!(Tracked(&*bits)));
+    let answer=reserve_address(other,seen,Tracked(&mut *bits),Tracked(&mut *peer),
+        Ghost(base),Ghost(last),Ghost(255u8));
+    match answer {
+        Ok(result)=>result.is_some(),
+        Err(_)=>false,
+    }
 }
 }

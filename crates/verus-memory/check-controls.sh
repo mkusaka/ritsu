@@ -3085,6 +3085,34 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: reservation must acquire the mask message.'
+    cp crates/verus-memory/src/queue_orders.rs "$tmp/src/"
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/(old_value,newer)/(newer,old_value)/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function closing_reuse >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ensures out==(first,second)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: reusing the same cell cannot exchange the two receipts.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/set_bits(mask,flag,Tracked/set_bits(mask,0u8,Tracked/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function seal_returned >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(observed==255)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a returned free mask must retain the closing bit.'
+    cp crates/verus-memory/irc11/box_address.rs "$tmp/irc11/"
+    sed -i 's/^        Err(_)=>false,$/        Err(_)=>true,/' "$tmp/irc11/box_address.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_address.rs" --verify-root --verify-function blocked_probe >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'ensures !granted,*final(bits)==*old(bits)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a stale failed reservation cannot grant a slot.'
 fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then

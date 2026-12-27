@@ -88,6 +88,45 @@ mod queue {
             assert_eq!(mask(&q), 255);
         });
     }
+
+    #[test]
+    fn last_slot_rejects_two_publishers_while_mask_seal_is_paused() {
+        use super::{thread, Arc};
+
+        loom::model(|| {
+            let q = Arc::new(BoxQueue::new());
+            for item in 0..6 {
+                q.try_push_local(Box::new(item)).unwrap();
+            }
+            let first = Box::new(6);
+            let address = std::ptr::from_ref(first.as_ref());
+            let slot = q.0.reserve().unwrap();
+            assert_eq!(slot, 6);
+            q.0.cells[slot].store(first);
+            assert!(q.0.fifo.close());
+
+            let peer = q.clone();
+            let worker = thread::spawn(move || {
+                let next = Box::new(7);
+                let identity = std::ptr::from_ref(next.as_ref());
+                let back = peer.try_push_local(next).unwrap_err();
+                assert_eq!(identity, std::ptr::from_ref(back.as_ref()));
+                back
+            });
+            assert_eq!(q.0.fifo.try_push(6), Err(6));
+            let prior = q.0.release(slot);
+            let second = worker.join().unwrap();
+            assert_eq!(address, std::ptr::from_ref(prior.as_ref()));
+            assert_eq!((*prior, *second), (6, 7));
+            assert_eq!(mask(&q), 64);
+            assert!(!q.close());
+            for item in 0..6 {
+                assert_eq!(q.try_pop(), Some(Box::new(item)));
+            }
+            assert!(q.is_empty());
+            assert_eq!(mask(&q), 255);
+        });
+    }
 }
 use queue::BoxQueue;
 
