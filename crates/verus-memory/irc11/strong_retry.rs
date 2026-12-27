@@ -1,6 +1,7 @@
 // Verify production retry decisions at the actual Err observation.
 // The pinned wrapper's failure-value argument is deliberately unused.
 include!("retry.rs");
+use vstd::thread_view::ViewSeen;
 include!("../proofs/support/failed_load.rs");
 include!("../src/strong_steps.rs");
 include!("../src/strong_orders.rs");
