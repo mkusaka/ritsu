@@ -325,3 +325,11 @@ if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg steal_detached_cont
     exit 1
 fi
 echo 'Rejected cancelling a detached terminal peer through the old batch.'
+
+if "$verus" crates/ritsu/proofs/registry_delivery.rs --verify-only-module observers --verify-function '*reuse*' --cfg alias_queue_control >"$tmp/alias" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/alias" ||
+   ! grep -Fq 'assert(members(h,t@).contains_key(first))' "$tmp/alias"; then
+    cat "$tmp/alias" >&2
+    exit 1
+fi
+echo 'Rejected detaching a replacement queue with an earlier descriptor token.'

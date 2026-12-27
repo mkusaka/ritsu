@@ -226,3 +226,15 @@ the live registry must not take a detached label. The two callback
 permissions can check both identities. This assumes no other publisher
 and a terminal error observed after detach. Kernel delivery and actual
 callback behavior are separate obligations.
+
+### Delayed readiness and reused descriptors
+
+The registry contracts and inline event operations permit a finite
+composition now. Carry a prepared readable event across descriptor reuse
+and reuse the same numeric listener ticket in a different queue. Check
+that neither a late dispatch nor a stale lookup can take a replacement
+listener. Test both sides of the second listener's refresh and collect
+each registered payload with its original permission. The intended
+claim assumes successful OS replacement, unique token issuance and the
+reported upgrade outcome. It does not prove kernel delivery or that the
+old descriptor is still usable.
