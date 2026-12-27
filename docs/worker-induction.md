@@ -501,3 +501,16 @@ the closed flag. The drive projection checks the production control lane
 index and the two queue accessors. The actual load uses Acquire. The
 proof assumes its observed word corresponds to the selected history cut.
 It does not supply that synchronization for arbitrary user callbacks.
+
+The iRC11 `worker_seal.rs` proof covers the synchronized case. Given
+a callback returning with the first close in its thread view and no
+further lane modifications, `callback_seal` derives the closed byte and
+the exact timestamp from the queue history and Acquire read. It does
+not assume the read returned a closed word. `callback_reject` passes
+this result to the typed rejection path. The destination release view
+includes shutdown, source clearing and initialization. The payload and
+handle return once, with the observer either selected or removed. A
+negative control discards the observer. `callback_observe` produces that
+read event using `queue_atomic!` on a weak atomic with its permission
+and a tracked thread view. The caller still supplies the history, lane
+identity, synchronization and composition of the two steps.

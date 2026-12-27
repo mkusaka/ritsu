@@ -410,6 +410,13 @@ if "$IRC11_VERUS" --cfg missed_seal_control --verify-root --verify-function refr
     exit 1
 fi
 echo "iRC11 rejected missing a seal after a failed CAS."
+if "$IRC11_VERUS" --cfg missed_callback_control --verify-root --verify-function callback_reject "$model" >"$log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$log" ||
+   ! grep -Eq 'out\.[46]==if abandon' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "iRC11 rejected dropping the callback handoff observer."
 
 model=crates/verus-memory/irc11/file_cas.rs
 "$IRC11_VERUS" crates/verus-memory/irc11/file_credit.rs

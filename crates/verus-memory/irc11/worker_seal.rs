@@ -139,3 +139,85 @@ fn recheck_seal(old:u64,actual:u64,b:[u8;8],Ghost(p):Ghost<pick::Board>,
     index_attempt!(current,next,b[7]<8,cas).unwrap()
 }
 }
+
+verus! {
+// A synchronizing callback orders shutdown before the thief returns.
+// The owner is still inside that callback, so it has not begun draining.
+#[verifier::spinoff_prover]
+proof fn callback_seal(q:Seq<Rmw<u64>>,j:int,init:ThreadView,r:ClosedInbox,word:u64)
+    requires first_close(q,j,init),r.points==q[j].after,r.before.contains(q[j].end),
+        load_acquire(r.points,r.before,r.after,word,r.timestamp,r.msg),
+    ensures word==q[j].next,r.after.contains(q[j].end),
+        r.timestamp==q[j].op.load_timestamp+1,spec_u64_to_le_bytes(word)[7]>=8,
+{
+    reveal(linked);
+    let c=q[j];
+    let ts=c.op.load_timestamp+1;
+    history_insert_contains_inserted_timestamp(c.before.hist(),ts,c.next,c.op.store_message_view);
+    unique_close(q,j,init,ts,c.next,c.op.store_message_view);
+    latest_close(c,r,word);
+    remote_seal(q,j,init,r,word);
+}
+
+#[verifier::spinoff_prover]
+fn callback_reject<H,T>(cell:&PCell<Option<Cargo<T>>>,Tracked(token):Tracked<&mut PointsTo<Option<Cargo<T>>>>,
+        src:&LaneReceipt,dst:&LaneReceipt,payload:T,handle:H,observer:Option<usize>,abandon:bool,before:bool,
+        clean:bool,word:u64,Ghost(stage):Ghost<Stage>,Ghost(x):Ghost<Theft>,Ghost(d):Ghost<LeaseTrace>,
+        Ghost(q):Ghost<Seq<Rmw<u64>>>,Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>,
+        Ghost(r):Ghost<ClosedInbox>)->(out:(u8,u8,T,H,Option<usize>,Option<u8>,Option<usize>))
+    requires cell.id()==old(token).id(),old(token).value().is_none(),
+        shipped(x,d),staged(stage,x),src.worker!=dst.worker,
+        matches_lane(*src,x.origin),matches_lane(*dst,d),
+        first_close(q,j,init),r.points==q[j].after,r.before.contains(q[j].end),
+        load_acquire(r.points,r.before,r.after,word,r.timestamp,r.msg),
+        r.before.contains(x.origin.mask[x.origin.release].end),d.mask[d.release].start.contains(r.after),
+    ensures final(token).id()==cell.id(),final(token).value().is_none(),
+        out.0==1u8<<x.origin.index,out.1==1u8<<d.index,
+        src.previous|out.0==x.origin.mask[x.origin.release].next,
+        dst.previous|out.1==d.mask[d.release].next,
+        source(x.ready,ticket(x.origin.index),x.put,x.steal),
+        d.mask[d.release].start.contains(x.initialized),
+        d.mask[d.release].start.contains(x.empty.end),
+        d.mask[d.release].start.contains(q[j].end),
+        word==q[j].next,out.2==payload,out.3==handle,out.5.is_none(),
+        out.4==if abandon && before {None} else {observer},
+        out.6==if abandon && before {observer} else {None},
+{
+    proof {
+        callback_seal(q,j,init,r,word);
+        ThreadView::contains_trans(d.mask[d.release].start,r.after,q[j].end);
+        assert(refuses(r,word,x,d));
+    }
+    let armed=if cfg!(missed_callback_control) {None} else {observer};
+    reject_stolen(cell,Tracked(&mut *token),src,dst,payload,handle,armed,abandon,before,clean,
+        word,Ghost(stage),Ghost(x),Ghost(d),Ghost(r))
+}
+}
+
+use vstd::thread_view::ViewSeen;
+verus! {
+const SNAPSHOT:Ordering=Ordering::Acquire;
+
+// Construct the read event consumed by callback_reject from the same
+// atomic operation used by IndexQueue::snapshot.
+#[verifier::spinoff_prover]
+fn callback_observe(a:&PAtomicWeakU64,Tracked(p):Tracked<&AtomicPointsTo<u64>>,
+        Tracked(vs):Tracked<&mut ViewSeen>,Ghost(q):Ghost<Seq<Rmw<u64>>>,
+        Ghost(j):Ghost<int>,Ghost(init):Ghost<ThreadView>)->(out:(u64,Ghost<ClosedInbox>))
+    requires first_close(q,j,init),a.loc()==p.loc(),*p==q[j].after,
+        old(vs)@.contains(q[j].end),
+    ensures out.0==q[j].next,out.1@.points==*p,
+        out.1@.before==old(vs)@,out.1@.after==final(vs)@,
+        final(vs)@.contains(old(vs)@),final(vs)@.contains(q[j].end),
+        out.1@.timestamp==q[j].op.load_timestamp+1,
+        load_acquire(*p,old(vs)@,final(vs)@,out.0,out.1@.timestamp,out.1@.msg),
+        spec_u64_to_le_bytes(out.0)[7]>=8,
+{
+    assert(snapshot()==SNAPSHOT);
+    let (word,_,Ghost(ld))=queue_atomic!(observe a,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(p)));
+    let ghost r=ClosedInbox{points:*p,before:old(vs)@,after:vs@,timestamp:ld.timestamp,msg:ld.message_view};
+    proof {callback_seal(q,j,init,r,word);}
+    (word,Ghost(r))
+}
+}
