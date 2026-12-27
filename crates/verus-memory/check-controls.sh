@@ -257,6 +257,17 @@ if "$verus" "$tmp/proofs/grow.rs" --multiple-errors 4 >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: growth must respect wrapped FIFO order.'
 
+cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
+sed -i 's/Some(4usize)/Some(0usize)/' "$tmp/src/grow_steps.rs"
+if "$verus" "$tmp/proofs/grow.rs" --verify-root --verify-function capacity_for >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out.unwrap()>n' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: empty growth must allocate at least one seat.'
+cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
+
 # Owner claims must strip the pinned bit from the returned slot ID.
 sed -i 's/word \& 127/word \& 255/' "$tmp/src/packed_steps.rs"
 "$verus" crates/verus-memory/proofs/packed.rs
@@ -1142,6 +1153,16 @@ if "$verus" "$tmp/proofs/steal_progress.rs" --verify-root --verify-function orde
     exit 1
 fi
 echo 'Negative control passed: probe history selects the accepted index.'
+
+cp crates/verus-memory/src/steal_steps.rs "$tmp/src/"
+sed -i 's|\$index < \$len / 2|$index < $len|' "$tmp/src/steal_steps.rs"
+if "$verus" "$tmp/proofs/steal.rs" --verify-root --verify-function remove_choice >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(selected<=*len-1-selected)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: erase cannot select a longer shift.'
 
 cp -r crates/verus-memory/{src,proofs} "$tmp/"
 "$verus" crates/verus-memory/proofs/steal_progress.rs

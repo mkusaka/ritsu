@@ -64,3 +64,44 @@ macro_rules! check_growth {
     };
 }
 grow_steps!(check_growth);
+
+verus! {
+fn capacity_for(n:usize)->(out:Option<usize>)
+    ensures out.is_none()==(n>usize::MAX/2),
+        out.is_some() ==> out.unwrap()>n && out.unwrap()==if n<2 {4} else {2*n},
+{
+    growth_capacity!(n)
+}
+
+fn append<T>(slots:Vec<Option<T>>,head:usize,len:usize,x:T,Ghost(q):Ghost<Seq<T>>)
+    ->(out:(Vec<Option<T>>,usize,usize))
+    requires represents(slots@,head,len,q),
+        len==slots.len() ==> len<=usize::MAX/2,
+    ensures represents(out.0@,out.1,out.2,q.push(x)),
+        len<slots.len() ==> out.0.len()==slots.len() && out.1==head,
+        len==slots.len() ==> out.1==0 && out.0.len()==if len<2 {4} else {2*len},
+{
+    let mut source=slots;
+    let mut start=head;
+    let mut count=len;
+    append_or_grow!(
+        verus_exec_expr!(enqueue(&mut source,head,&mut count,x,Ghost(q))),
+        returned,count,capacity,verus_exec_expr!({assert(false);unreachable!()}),
+        verus_exec_expr!({
+            assert(capacity>count);
+            let mut larger=Vec::<Option<T>>::new();
+            while larger.len()<capacity
+                invariant larger.len()<=capacity,
+                    forall|k:int|0<=k<larger.len() ==> #[trigger] larger@[k].is_none(),
+                decreases capacity-larger.len(),
+            {
+                larger.push(None);
+            }
+            count=grow_and_push(&mut source,head,&mut larger,returned,Ghost(q));
+            source=larger;
+            start=0;
+        }),
+    );
+    (source,start,count)
+}
+}

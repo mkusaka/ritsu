@@ -74,16 +74,34 @@ fn steal<T,F:Fn(&T)->bool>(slots:&mut [Option<T>],head:&mut usize,len:&mut usize
 {
     let choice=newest_slot(slots,*head,*len,eligible,Ghost(q),Ghost(accept));
     let selected=match choice {None=>return None, Some(i)=>i};
-    let out=if selected==0 {
-        let value=dequeue(slots,head,len,Ghost(q));
-        proof {q.remove_ensures(0);assert(q.skip(1) =~= q.remove(0));}
-        value
-    } else if selected<*len/2 {
-        erase_prefix(slots,head,len,selected,Ghost(q))
-    } else {
-        erase_slot(slots,*head,len,selected,Ghost(q))
-    };
+    let out=remove_choice(slots,head,len,selected,Ghost(q));
     assert(chooses(q,accept,Some(selected)));
     out
+}
+}
+
+verus! {
+fn remove_choice<T>(slots:&mut [Option<T>],head:&mut usize,len:&mut usize,
+    selected:usize,Ghost(q):Ghost<Seq<T>>)->(out:Option<T>)
+    requires represents(old(slots)@,*old(head),*old(len),q),selected<*old(len),
+    ensures out==Some(q[selected as int]),*final(len)+1==*old(len),
+        final(slots).len()==old(slots).len(),
+        represents(final(slots)@,*final(head),*final(len),q.remove(selected as int)),
+{
+    remove_selected!(selected,*len,
+        verus_exec_expr!({
+            let value=dequeue(slots,head,len,Ghost(q));
+            proof {q.remove_ensures(0);assert(q.skip(1) =~= q.remove(0));}
+            value
+        }),
+        verus_exec_expr!({
+            assert(selected<=*len-1-selected);
+            erase_prefix(slots,head,len,selected,Ghost(q))
+        }),
+        verus_exec_expr!({
+            assert(*len-1-selected<=selected);
+            erase_slot(slots,*head,len,selected,Ghost(q))
+        }),
+    )
 }
 }

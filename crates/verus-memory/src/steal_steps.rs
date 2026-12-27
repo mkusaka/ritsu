@@ -24,3 +24,17 @@ macro_rules! steal_steps {
         }
     };
 }
+
+// Move the shorter surviving side of the gap. Dispatch the head
+// directly so a FIFO pop pays no shift cost.
+macro_rules! remove_selected {
+    ($index:expr, $len:expr, $pop:expr, $prefix:expr, $suffix:expr $(,)?) => {
+        if $index == 0 {
+            $pop
+        } else if $index < $len / 2 {
+            $prefix
+        } else {
+            $suffix
+        }
+    };
+}

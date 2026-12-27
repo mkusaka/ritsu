@@ -119,15 +119,7 @@ fn observed_steal<T,F:Fn(usize,&T)->Option<bool>>(
         Ok(Some(i))=>i,
     };
     assert(stops(replies,selected,Some(true)));
-    let result=if selected==0 {
-        let value=dequeue(slots,head,len,Ghost(q));
-        proof {q.remove_ensures(0);assert(q.skip(1) =~= q.remove(0));}
-        value
-    } else if selected<*len/2 {
-        erase_prefix(slots,head,len,selected,Ghost(q))
-    } else {
-        erase_slot(slots,*head,len,selected,Ghost(q))
-    };
+    let result=remove_choice(slots,head,len,selected,Ghost(q));
     assert(result==Some(q[selected as int]));
     Ok(result)
 }

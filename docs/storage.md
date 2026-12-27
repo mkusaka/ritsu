@@ -3720,3 +3720,23 @@ and suffix removal bodies. Callback termination, the mapping from
 FnMut state to the supplied reply sequence and actual panic unwinding
 remain assumptions. Native tests distinguish equal-valued boxes by
 address over every offset, stop ordinal and width through seven.
+
+### B310. Physical removal and shorter-side selection
+
+Selection and removal now use the same production branch for both
+the stable-predicate client and the per-probe history client. The
+front branch pops directly. If the prefix is shifted then it must
+have at most as many survivors as the suffix, and conversely for
+the suffix branch. Selecting the longer side fails a control even
+when FIFO order would still be correct. This bounds the number of
+positions to shift. It does not bound callback or wall-clock time.
+
+### B311. Checked append through wrapped growth
+
+The native fallback and SC append client now share capacity selection
+and the decision to grow only on rejection. Capacity doubles with a
+floor of four and reports overflow before multiplication. The client
+passes the rejected item into the existing transfer loop and checks
+the final sequence after both direct and growing appends. The proof
+generates an empty destination with a loop. Native Vec allocation,
+resize_with and allocation failure remain trusted.

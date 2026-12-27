@@ -80,12 +80,18 @@ impl<T> StealDeque<T> {
     }
     /// Append an item, doubling the storage when it is full.
     pub fn push_back(&mut self, item: T) {
-        if let Err(item) = self.0.try_push(item) {
-            let capacity = self.len().checked_mul(2).expect("deque overflow").max(4);
-            let mut larger = Ring::with_capacity(capacity);
-            larger.len = grow_and_push(&mut self.0.slots, self.0.head, &mut larger.slots, item);
-            self.0 = larger;
-        }
+        append_or_grow!(
+            self.0.try_push(item),
+            item,
+            self.len(),
+            capacity,
+            panic!("deque overflow"),
+            {
+                let mut larger = Ring::with_capacity(capacity);
+                larger.len = grow_and_push(&mut self.0.slots, self.0.head, &mut larger.slots, item);
+                self.0 = larger;
+            },
+        );
     }
     /// Remove the oldest item.
     pub fn pop_front(&mut self) -> Option<T> {
@@ -97,13 +103,13 @@ impl<T> StealDeque<T> {
     pub fn steal_matching(&mut self, mut eligible: impl FnMut(&T) -> bool) -> Option<T> {
         let ring = &mut self.0;
         let selected = newest_slot(&ring.slots, ring.head, ring.len, &mut eligible)?;
-        if selected == 0 {
-            return ring.pop();
-        }
-        if selected < ring.len / 2 {
-            return erase_prefix(&mut ring.slots, &mut ring.head, &mut ring.len, selected);
-        }
-        erase_slot(&mut ring.slots, ring.head, &mut ring.len, selected)
+        remove_selected!(
+            selected,
+            ring.len,
+            ring.pop(),
+            erase_prefix(&mut ring.slots, &mut ring.head, &mut ring.len, selected),
+            erase_slot(&mut ring.slots, ring.head, &mut ring.len, selected),
+        )
     }
 }
 
