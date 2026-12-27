@@ -1,31 +1,8 @@
 include!("wait_queue.rs");
-include!("../src/primitives/listener_steps.rs");
+#[path = "../src/primitives/listener_steps.rs"]
+mod listener_steps;
+pub(crate) use listener_steps::{listening, poll_listener};
 use vstd::simple_pptr::PPtr;
-
-macro_rules! checked_listener {
-    (fn listening($id:ident:u128)->bool $active:block
-     fn poll_listener<W>($q:ident:&mut BTreeMap<u128,W>, $t:ident:&mut u128, $n:ident:W)->Result<W,W> $update:block) => {
-        verus! {
-            fn listening($id:u128)->(out:bool)
-                ensures out == ($id < u128::MAX),
-            $active
-            fn poll_listener<W>($q:&mut BTreeMap<u128,W>, $t:&mut u128, $n:W)->(out:Result<W,W>)
-                requires btree_map_wf(old($q)), *old($t)<u128::MAX,
-                ensures btree_map_wf(final($q)),
-                    final($q)@.dom() == old($q)@.dom(),
-                    if old($q)@.contains_key(*old($t)) {
-                        *final($t)==*old($t) && out==Ok::<W,W>(old($q)@[*old($t)])
-                        && final($q)@==old($q)@.insert(*old($t),$n)
-                    } else {
-                        *final($t)==u128::MAX && out==Err::<W,W>($n)
-                        && final($q)@==old($q)@
-                    },
-            $update
-        }
-    };
-}
-listener_steps!(checked_listener);
-
 verus! {
 // No valid registration can require withdrawal of the ready sentinel.
 // An earlier batch cannot alias a new listener registered after detach.

@@ -10,13 +10,14 @@ use std::collections::BTreeMap;
 #[path = "../../../ritsu/src/primitives/wait_steps.rs"]
 mod wait_steps;
 use wait_steps::*;
-include!("../../../ritsu/src/primitives/listener_steps.rs");
+#[path = "../../../ritsu/src/primitives/listener_steps.rs"]
+mod listener_steps;
+use listener_steps::{listening, poll_listener};
 include!("../../../ritsu/src/primitives/inline_event_steps.rs");
 
 macro_rules! items {
     ($($item:item)*) => { $(#[allow(dead_code)] $item)* };
 }
-listener_steps!(items);
 inline_event_steps!(items);
 
 #[allow(unused_macros)]

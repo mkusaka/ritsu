@@ -179,8 +179,9 @@ fn selected_grant_forwarding_preserves_rank_under_later_arrival() {
     });
 }
 
-include!("../../src/primitives/listener_steps.rs");
-listener_steps!(run);
+#[path = "../../src/primitives/listener_steps.rs"]
+mod listener_steps;
+use listener_steps::{listening, poll_listener};
 
 #[test]
 fn cancellation_and_batch_own_disjoint_observers() {

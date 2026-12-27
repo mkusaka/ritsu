@@ -28,8 +28,8 @@ macro_rules! rust_items {
 permit_steps!(rust_items);
 include!("primitives/grant_steps.rs");
 grant_steps!(rust_items);
-include!("primitives/listener_steps.rs");
-listener_steps!(rust_items);
+mod listener_steps;
+use listener_steps::{listening, poll_listener};
 include!("primitives/finish_steps.rs");
 finish_steps!(rust_items);
 include!("primitives/failure_steps.rs");
