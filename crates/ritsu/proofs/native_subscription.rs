@@ -410,6 +410,19 @@ pub fn delivered(h:Hand,at:usize,origin:Option<usize>,offer:Option<usize>)->(out
 }
 
 verus! {
+fn arm_empty<W>(head:&mut Head<Option<W>>,tail:&mut Tail<Option<W>>,id:u128,label:W)
+    requires btree_map_wf(old(tail)),fifo(*old(head),old(tail)@),id<u128::MAX,
+        members(*old(head),old(tail)@).contains_key(id),
+        members(*old(head),old(tail)@)[id].is_none(),
+    ensures btree_map_wf(final(tail)),fifo(*final(head),final(tail)@),
+        members(*final(head),final(tail)@)==members(*old(head),old(tail)@).insert(id,Some(label)),
+{
+    let mut key=id;
+    let replaced=refresh_event(head,tail,&mut key,Some(label));
+    assert(replaced==Ok::<Option<W>,Option<W>>(None));
+    assert(key==id);
+}
+
 // The first callback reenters while the second is still in the detached batch.
 pub fn nested_notification<W>(first:W,prior:W,updated:W,newcomer:W,offer:W)
     ->(out:(W,W,W,W,W))
@@ -419,18 +432,27 @@ pub fn nested_notification<W>(first:W,prior:W,updated:W,newcomer:W,offer:W)
     let mut tail=BTreeMap::new();
     let mut next=0u128;
     assert(fresh(members(head,tail@),next));
-    let a=subscribe_event(&mut head,&mut tail,&mut next,Some(first));
-    let b=subscribe_event(&mut head,&mut tail,&mut next,Some(prior));
+    let a=subscribe_event(&mut head,&mut tail,&mut next,None::<W>);
+    let b=subscribe_event(&mut head,&mut tail,&mut next,None::<W>);
+    arm_empty(&mut head,&mut tail,b,prior);
     let mut ticket=b;
     let old_label=refresh_event(&mut head,&mut tail,&mut ticket,Some(updated));
     assert(old_label==Ok::<Option<W>,Option<W>>(Some(prior)));
+    arm_empty(&mut head,&mut tail,a,first);
     let (mut batch,mut rest)=detach_event(&mut head,&mut tail);
     assert(members(batch,rest@).contains_key(a));
+    let ghost before=members(batch,rest@);
+    assert(a==0 && before[a]==Some(first));
     let oldest=select_event(&mut batch,&mut rest);
+    match oldest {
+        Some((k,_))=>{assert(before.contains_key(a));assert(k<=a);assert(k==a);}
+        None=>{assert(false);}
+    }
     assert(oldest==Some((a,Some(first))));
 
     assert(fresh(members(head,tail@),next));
-    let c=subscribe_event(&mut head,&mut tail,&mut next,Some(newcomer));
+    let c=subscribe_event(&mut head,&mut tail,&mut next,None::<W>);
+    arm_empty(&mut head,&mut tail,c,newcomer);
     let rejected=refresh_event(&mut head,&mut tail,&mut ticket,Some(offer));
     assert(rejected==Err::<Option<W>,Option<W>>(Some(offer)));
     assert(ticket==u128::MAX);

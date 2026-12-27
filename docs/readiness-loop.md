@@ -175,6 +175,7 @@ eventual thread service remain assumptions.
 The ownership client uses five independent PPtr permissions for the
 replaced label, leading callback, rejected offer, nested callback and
 remaining outer callback. It consumes each permission at its corresponding
-return. These stand for payload ownership. The production Waker vtable,
-initial installation of labels into empty slots and the equivalence
+return. These stand for payload ownership. The proof subscribes empty slots and
+installs each callback by polling, in the order used by the test.
+The production Waker vtable and the equivalence
 between ordered selection and BTreeMap::into_values remain trusted here.
