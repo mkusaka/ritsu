@@ -9,6 +9,10 @@ description = "HTTP/1.1 server and client over Ritsu byte streams"
 [dependencies]
 ritsu = { path = "../ritsu" }
 
+[dev-dependencies]
+# Generated inputs with shrinking, for tests only.
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 # Graceful shutdown on Ctrl-C in the example service.
 ritsu = { path = "../ritsu", features = ["signal"] }

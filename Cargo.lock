@@ -817,6 +817,7 @@ dependencies = [
 name = "ritsu-http"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "ritsu",
 ]
 
@@ -858,6 +859,7 @@ dependencies = [
  "base64",
  "getrandom 0.4.4",
  "pin-project-lite",
+ "proptest",
  "ritsu",
  "ritsu-http",
  "ritsu-ws",

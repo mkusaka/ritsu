@@ -20,6 +20,8 @@ ritsu = { path = "../ritsu" }
 ritsu-http = { path = "../ritsu-http", optional = true }
 
 [dev-dependencies]
+# Generated inputs with shrinking, for tests only.
+proptest = { version = "1", default-features = false, features = ["std"] }
 ritsu-http = { path = "../ritsu-http" }
 # Tests and examples of the feature run without a flag.
 ritsu-ws = { path = ".", features = ["http"] }

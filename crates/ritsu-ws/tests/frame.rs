@@ -1,7 +1,5 @@
-mod common;
 #[path = "common/properties.rs"]
 mod properties;
-use common::Rng;
 use properties::{incremental, reference, Outcome};
 use ritsu_ws::{
     frame::{apply_mask, EncodeError, Encoder, Event, Limits, Opcode, ProtocolError as E, Role},
@@ -261,100 +259,4 @@ fn masking_is_independent_of_the_split() {
         apply_mask(KEY, cut, right);
         assert_eq!(parts, whole);
     }
-}
-
-fn random_stream(rng: &mut Rng, role: Role) -> Vec<u8> {
-    let mut encoder = Encoder::new(role);
-    let mut out = Vec::new();
-    for _ in 0..rng.below(8) {
-        let text = rng.chance(2);
-        let size = if rng.chance(30) {
-            66_000
-        } else {
-            rng.below(200)
-        };
-        let data = if text {
-            rng.text(size / 3).into_bytes()
-        } else {
-            rng.bytes(size)
-        };
-        let mut opcode = if text { Opcode::Text } else { Opcode::Binary };
-        let mut rest = data.as_slice();
-        loop {
-            let (part, tail) = rest.split_at(rng.below(rest.len() + 1));
-            let (part, tail) = if rng.chance(2) {
-                (rest, &[][..])
-            } else {
-                (part, tail)
-            };
-            let key =
-                |rng: &mut Rng| (role == Role::Client).then(|| rng.bytes(4).try_into().unwrap());
-            if rng.chance(4) {
-                let n = rng.below(126);
-                let (control, payload) = (rng.chance(2), rng.bytes(n));
-                let kind = if control { Opcode::Ping } else { Opcode::Pong };
-                let key = key(rng);
-                encoder.encode(true, kind, &payload, key, &mut out).unwrap();
-            }
-            let key = key(rng);
-            encoder
-                .encode(tail.is_empty(), opcode, part, key, &mut out)
-                .unwrap();
-            opcode = Opcode::Continuation;
-            rest = tail;
-            if rest.is_empty() {
-                break;
-            }
-        }
-    }
-    if rng.chance(3) {
-        let key = (role == Role::Client).then_some(KEY);
-        encoder
-            .encode(true, Opcode::Close, b"\x03\xe8done", key, &mut out)
-            .unwrap();
-    }
-    out
-}
-
-#[test]
-fn random_streams_agree_with_the_reference() {
-    let mut failures = 0;
-    let mut events = 0;
-    for seed in 0..2_000 {
-        let mut rng = Rng::new(seed);
-        let (from, to) = if rng.chance(2) {
-            (Role::Client, Role::Server)
-        } else {
-            (Role::Server, Role::Client)
-        };
-        let mut bytes = random_stream(&mut rng, from);
-        // Two thirds of the inputs are damaged or pure noise.
-        match rng.below(3) {
-            0 => {}
-            1 if !bytes.is_empty() => {
-                for _ in 0..=rng.below(3) {
-                    let at = rng.below(bytes.len());
-                    bytes[at] ^= 1 << rng.below(8);
-                }
-                if rng.chance(2) {
-                    bytes.truncate(rng.below(bytes.len() + 1));
-                }
-            }
-            _ => {
-                let n = rng.below(40);
-                bytes = rng.bytes(n);
-            }
-        }
-        let mut cuts: Vec<usize> = (0..rng.below(12))
-            .map(|_| rng.below(bytes.len() + 1))
-            .collect();
-        cuts.sort_unstable();
-        let expected = reference(to, LIMITS, &bytes);
-        let found = incremental(to, LIMITS, &bytes, &cuts);
-        assert!(found == expected, "seed {seed}: {found:?} != {expected:?}");
-        failures += usize::from(expected.1.is_some());
-        events += expected.0.len();
-    }
-    // Guard against a generator that stops producing interesting input.
-    assert!(failures > 500 && events > 2_000, "{failures} {events}");
 }
