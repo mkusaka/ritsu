@@ -78,7 +78,8 @@ A failure prints the seed, the smallest failing program that was found and one c
 RITSU_CHECK_SEED=6 cargo test -p ritsu-check --test channel -- --exact bounded::sequences
 ```
 
-`RITSU_CHECK_SCALE=20` runs 20 times as many seeds.
+`RITSU_CHECK_SCALE=20` runs 20 times as many seeds, `RITSU_CHECK_FIRST=1000` begins with another one, and
+`RITSU_CHECK_STALLS=1` holds up threads in every simulation.
 
 ## How production code takes part
 

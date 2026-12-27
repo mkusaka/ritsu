@@ -29,6 +29,24 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       # A failure prints its seed and the command that repeats it.
       - run: cargo +stable test --locked -p ritsu-check
+  # Every simulated program of the task core with one thread at a time held up for long, with
+  # seeds that no night before has used. See docs/task-core-idle.md.
+  stalls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
+      RITSU_CHECK_STALLS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      # A failure prints its seed and the command that repeats it.
+      - run: |
+          export RITSU_CHECK_FIRST=$(($(date +%s) / 86400 * 1000000))
+          echo "First seed: $RITSU_CHECK_FIRST"
+          cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle
   thread-sanitizer:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

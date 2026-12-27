@@ -72,8 +72,14 @@ impl Site {
             check,
             ..
         } = self;
+        // Only simulations have a seed that depends on it, and others ignore it.
+        let stalls = if always_stalls() {
+            "RITSU_CHECK_STALLS=1 "
+        } else {
+            ""
+        };
         format!(
-            "RITSU_CHECK_SEED={seed} cargo test -p {package} --test {target} -- --exact {path}{check}"
+            "{stalls}RITSU_CHECK_SEED={seed} cargo test -p {package} --test {target} -- --exact {path}{check}"
         )
     }
 }
@@ -118,10 +124,18 @@ fn announce_panics() {
     });
 }
 
+/// Every simulation holds up threads, also those that do not ask for it.
+fn always_stalls() -> bool {
+    number("RITSU_CHECK_STALLS").is_some_and(|value| value != 0)
+}
+
 fn chosen_seeds(count: u64) -> std::ops::Range<u64> {
     match number("RITSU_CHECK_SEED") {
         Some(seed) => seed..seed + 1,
-        None => 0..count * number("RITSU_CHECK_SCALE").unwrap_or(1),
+        None => {
+            let first = number("RITSU_CHECK_FIRST").unwrap_or(0);
+            first..first + count * number("RITSU_CHECK_SCALE").unwrap_or(1)
+        }
     }
 }
 
@@ -138,11 +152,7 @@ fn seeds<S: Generate, T: Clone + Debug>(
         count
     };
     announce_panics();
-    let seeds = match number("RITSU_CHECK_SEED") {
-        Some(seed) => seed..seed + 1,
-        None => 0..count * number("RITSU_CHECK_SCALE").unwrap_or(1),
-    };
-    for seed in seeds {
+    for seed in chosen_seeds(count) {
         let mut rng = Rng::new(seed);
         let initial = S::initial(&mut rng);
         let items = generate(&mut rng, &initial);
@@ -358,7 +368,7 @@ pub fn simulate(
         COMMAND.set(Some(site.command(seed)));
         let run = move || test(World::new(!seed, faults), Rng::new(seed));
         let result = catch_unwind(AssertUnwindSafe(|| {
-            if stalls {
+            if stalls || always_stalls() {
                 run_orders(Stalls::new(seed, orders), run);
             } else {
                 random_orders(seed, orders, run);
