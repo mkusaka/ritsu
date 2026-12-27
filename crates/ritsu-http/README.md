@@ -67,6 +67,11 @@ Timeouts cover the wait for a request, the whole head, each body read and
 each write. In addition, a request body must average 240 bytes per second after
 30 seconds of waiting. Only time spent waiting for the client counts.
 
+When a handler fails before responding, the last failed read of the body
+decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
+after malformed chunks. Any other failure gives 500, whatever error the handler
+returns.
+
 ### Facing untrusted clients
 
 The defaults are meant for this case, so there is no separate preset. Set
@@ -108,6 +113,10 @@ inside its own task, which suits a TLS handshake.
 - Running out of descriptors or memory delays the next accept, from
   `min_backoff` doubling up to `max_backoff`. Open connections continue
 - A runtime at capacity delays an accepted connection instead of dropping it
+- `ServeConfig::monitor` counts open connections and running requests, and
+  `Monitor::with_events` also queues every failure with the address of the
+  client, the stage it reached and the error. The server never waits for the
+  receiver. Events that do not fit are dropped and counted
 - Cancelling the token stops accepting and waits up to `grace` for active
   requests. The remaining handlers are then dropped and counted as aborted
 

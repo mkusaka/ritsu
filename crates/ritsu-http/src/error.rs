@@ -22,6 +22,8 @@ pub enum Error {
     InvalidState(&'static str),
     /// A server switched protocols unasked or sent too many interim responses.
     UnexpectedInterim,
+    /// The request is valid, but this server does not implement it.
+    Unsupported(&'static str),
     /// The request handler panicked.
     HandlerPanicked,
     /// Any other failure chosen by a handler.
@@ -46,6 +48,7 @@ impl fmt::Display for Error {
             Self::BodyTooLarge => f.write_str("body exceeds the limit"),
             Self::InvalidState(what) => f.write_str(what),
             Self::UnexpectedInterim => f.write_str("unexpected informational response"),
+            Self::Unsupported(what) => write!(f, "not supported: {what}"),
             Self::HandlerPanicked => f.write_str("request handler panicked"),
             Self::Other(error) => error.fmt(f),
         }

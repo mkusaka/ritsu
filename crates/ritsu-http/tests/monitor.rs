@@ -1,0 +1,259 @@
+//! Observing a server from outside.
+mod common;
+use common::within;
+use ritsu::{
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    sync::{CancellationToken, Notify},
+    Runtime,
+};
+use ritsu_http::{
+    proto::{ParseError, Status},
+    serve_with, Error, Event, Events, Exchange, Monitor, Response, ServeConfig, ServeReport, Stage,
+};
+use std::{io, net::SocketAddr, time::Duration};
+
+struct Server {
+    runtime: Runtime,
+    address: SocketAddr,
+    monitor: Monitor,
+    events: Events,
+    stop: CancellationToken,
+    /// Lets handlers of /wait finish.
+    release: Notify,
+    task: ritsu::runtime::RemoteTask<io::Result<ServeReport>>,
+}
+
+async fn answer(mut exchange: Exchange<Stream>, release: Notify) -> Result<(), Error> {
+    match exchange.request().path() {
+        "/panic" => panic!("requested"),
+        "/fail" => return Err(Error::other("requested")),
+        "/wait" => release.notified().await,
+        "/forever" => std::future::pending().await,
+        "/large" => {
+            let huge = Response::new(Status::OK).body(vec![0; 64 << 20]);
+            return exchange.respond(huge).await;
+        }
+        "/ignore" => return exchange.respond(Response::new(Status::OK)).await,
+        _ => (),
+    }
+    exchange.read_to_end(10).await?;
+    exchange.respond(Response::new(Status::OK)).await
+}
+
+fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
+    let runtime = Runtime::new(2, 64).unwrap();
+    let (monitor, events) = Monitor::with_events(capacity);
+    let mut config = ServeConfig {
+        monitor: monitor.clone(),
+        ..ServeConfig::default()
+    };
+    change(&mut config);
+    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, release) = (CancellationToken::new(), Notify::new());
+    // The first byte stands for a handshake.
+    let setup = |mut stream: Stream| async move {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await?;
+        match byte[0] {
+            b'+' => Ok(stream),
+            _ => Err(io::Error::other("handshake")),
+        }
+    };
+    let gate = release.clone();
+    let handler = move |exchange| answer(exchange, gate.clone());
+    let serving = serve_with(
+        listener,
+        runtime.spawner(),
+        config,
+        stop.clone(),
+        setup,
+        handler,
+    );
+    let task = runtime.spawn(serving).unwrap();
+    Server {
+        runtime,
+        address,
+        monitor,
+        events,
+        stop,
+        release,
+        task,
+    }
+}
+
+impl Server {
+    async fn send(&self, text: &str) -> Stream {
+        let mut stream = Stream::connect(self.address).await.unwrap();
+        AsyncWrite::flush(&mut stream).await.unwrap();
+        stream.write_all(text.as_bytes()).await.unwrap();
+        stream
+    }
+    /// The next failure must come from this client.
+    async fn failure(&mut self, stream: &Stream) -> (Stage, Error) {
+        match self.events.recv().await.unwrap() {
+            Event::Failed { peer, stage, error } => {
+                assert_eq!(peer, stream.local_addr().unwrap());
+                (stage, error)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    async fn stop(self) -> ServeReport {
+        self.stop.cancel();
+        let report = self.task.await.unwrap().unwrap();
+        assert_eq!(self.monitor.stats().connections, 0);
+        assert_eq!(self.monitor.stats().requests, 0);
+        drop(self.runtime);
+        report
+    }
+}
+
+fn get(path: &str) -> String {
+    format!("+GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")
+}
+
+/// Wait until the counters look like this.
+async fn until(monitor: &Monitor, connections: usize, requests: usize) {
+    loop {
+        let stats = monitor.stats();
+        if (stats.connections, stats.requests) == (connections, requests) {
+            return;
+        }
+        ritsu::io::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+#[test]
+fn every_failure_names_its_client_stage_and_reason() {
+    let mut server = start(64, |config| {
+        config.connection.header_timeout = Duration::from_millis(50);
+        config.connection.write_timeout = Duration::from_millis(50);
+        config.connection.drain_timeout = Duration::from_millis(50);
+    });
+    let post = |rest: &str| format!("+POST / HTTP/1.1\r\nHost: a\r\n{rest}");
+    within(async {
+        let client = server.send("-").await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Setup, Error::Io(_))));
+
+        let client = server.send("+GET\r\n\r\n").await;
+        let (stage, error) = server.failure(&client).await;
+        let expected = ParseError::InvalidRequestLine;
+        assert!(matches!((stage, error), (Stage::Head, Error::Parse(e)) if e == expected));
+
+        let client = server.send("+GET / HT").await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Head, Error::Timeout(_))));
+
+        let connect = "+CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n";
+        let client = server.send(connect).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!(
+            (stage, error),
+            (Stage::Head, Error::Unsupported(_))
+        ));
+
+        let client = server.send(&post("Content-Length: 11\r\n\r\n")).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Body, Error::BodyTooLarge)));
+
+        // The handler answers without looking at the malformed body.
+        let chunk = post("Transfer-Encoding: chunked\r\n\r\nx\r\n");
+        let client = server.send(&chunk.replace("POST /", "POST /ignore")).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Body, Error::Parse(_))));
+
+        let client = server.send(&get("/panic")).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!(
+            (stage, error),
+            (Stage::Handler, Error::HandlerPanicked)
+        ));
+
+        let client = server.send(&get("/fail")).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Handler, Error::Other(_))));
+
+        // Never reads its response.
+        let client = server.send(&get("/large")).await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!(
+            (stage, error),
+            (Stage::Response, Error::Timeout(_))
+        ));
+
+        // Ordinary ends are not events.
+        let mut client = server.send(&get("/")).await;
+        client.read_exact(&mut [0; 12]).await.unwrap();
+        drop(client);
+        until(&server.monitor, 0, 0).await;
+        assert!(server.events.try_recv().is_none());
+        let stats = server.monitor.stats();
+        assert_eq!((stats.failed, stats.total_connections), (9, 10));
+        assert_eq!((stats.total_requests, stats.lost_events), (6, 0));
+        assert_eq!(server.stop().await.failed, 9);
+    });
+}
+
+#[test]
+fn live_counts_follow_connections_and_requests() {
+    let mut server = start(8, |config| {
+        config.grace = Duration::from_millis(50);
+    });
+    within(async {
+        // One in the setup function, one idle and one in its handler.
+        let _setup = Stream::connect(server.address).await.unwrap();
+        let mut idle = server.send(&get("/")).await;
+        idle.read_exact(&mut [0; 12]).await.unwrap();
+        let mut busy = server.send(&get("/wait")).await;
+        until(&server.monitor, 3, 1).await;
+        drop(idle);
+        until(&server.monitor, 2, 1).await;
+        server.release.notify_one();
+        busy.read_exact(&mut [0; 12]).await.unwrap();
+        until(&server.monitor, 2, 0).await;
+        drop(busy);
+        until(&server.monitor, 1, 0).await;
+
+        let stuck = server.send(&get("/forever")).await;
+        until(&server.monitor, 2, 1).await;
+        server.stop.cancel();
+        let event = server.events.recv().await.unwrap();
+        let address = stuck.local_addr().unwrap();
+        assert!(matches!(event, Event::Aborted { peer } if peer == address));
+        assert_eq!(server.monitor.stats().aborted, 1);
+        assert_eq!(server.stop().await.aborted, 1);
+    });
+}
+
+#[test]
+fn a_full_or_abandoned_queue_does_not_affect_the_server() {
+    for abandoned in [false, true] {
+        let mut server = start(2, |_| ());
+        within(async {
+            if abandoned {
+                server.events = Monitor::with_events(1).1;
+            }
+            for _ in 0..10 {
+                let mut client = server.send(&get("/fail")).await;
+                let mut start = [0; 12];
+                client.read_exact(&mut start).await.unwrap();
+                assert_eq!(&start, b"HTTP/1.1 500");
+                while matches!(AsyncRead::read(&mut client, &mut [0; 99]).await, Ok(1..)) {}
+            }
+            until(&server.monitor, 0, 0).await;
+            let stats = server.monitor.stats();
+            let lost = if abandoned { 10 } else { 8 };
+            assert_eq!((stats.failed, stats.lost_events), (10, lost));
+            server.stop().await;
+        });
+    }
+}
+
+#[test]
+fn events_end_with_the_last_monitor() {
+    let (monitor, mut events) = Monitor::with_events(0);
+    drop(monitor);
+    assert!(within(events.recv()).is_none());
+}

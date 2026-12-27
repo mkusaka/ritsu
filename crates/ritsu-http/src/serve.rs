@@ -1,5 +1,6 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
+    monitor::{Event, Monitor, Stage},
     transport::{race, Either},
     Error, Exchange, ServerConfig, ServerConnection,
 };
@@ -41,6 +42,9 @@ pub struct ServeConfig {
     pub min_backoff: Duration,
     /// Longest delay between attempts.
     pub max_backoff: Duration,
+    /// Counts connections and requests while serving, and reports failures if
+    /// made by [Monitor::with_events].
+    pub monitor: Monitor,
 }
 impl Default for ServeConfig {
     fn default() -> Self {
@@ -51,6 +55,7 @@ impl Default for ServeConfig {
             grace: Duration::from_secs(30),
             min_backoff: Duration::from_millis(5),
             max_backoff: Duration::from_secs(1),
+            monitor: Monitor::new(),
         }
     }
 }
@@ -122,13 +127,18 @@ where
             let _ = stream.set_nodelay(true);
             let ready = timeout(config.setup_timeout, setup(stream));
             let stream = match race(ready, closing.cancelled()).await {
-                Either::Left(ready) => ready.map_err(|_| Error::Timeout("connection setup"))??,
+                Either::Left(Ok(Ok(stream))) => stream,
+                Either::Left(Ok(Err(error))) => return Err((Stage::Setup, error.into())),
+                Either::Left(Err(_)) => {
+                    return Err((Stage::Setup, Error::Timeout("connection setup")));
+                }
                 Either::Right(()) => return Ok(()),
             };
             ServerConnection::new(stream, config.connection.clone())
                 .peer(peer)
                 .shutdown(closing)
-                .run(handler)
+                .monitor(config.monitor.clone())
+                .run_staged(handler)
                 .await
         }
     };
@@ -151,12 +161,19 @@ impl Accept for Listener {
 struct Seat {
     id: u64,
     finished: Arc<Mutex<Vec<u64>>>,
+    monitor: Monitor,
+    peer: SocketAddr,
+    ended: bool,
     _permit: OwnedPermit,
     _worker: Worker,
 }
 impl Drop for Seat {
     fn drop(&mut self) {
         self.finished.lock().unwrap().push(self.id);
+        self.monitor.disconnected();
+        if !self.ended {
+            self.monitor.report(Event::Aborted { peer: self.peer });
+        }
     }
 }
 
@@ -169,7 +186,7 @@ async fn accept_loop<A: Accept, C, F>(
 ) -> io::Result<ServeReport>
 where
     C: Fn(A::Stream, SocketAddr, CancellationToken) -> F,
-    F: Future<Output = Result<(), Error>> + Send + 'static,
+    F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,
 {
     if config.max_connections == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -211,6 +228,7 @@ where
                     broken = 0;
                 }
                 report.accept_errors += 1;
+                config.monitor.report(Event::AcceptFailed { error });
                 let delay = !matches!(failure, Failure::Connection);
                 if delay && !pause(&mut backoff, &config, &shutdown).await {
                     break Ok(());
@@ -222,8 +240,12 @@ where
         broken = 0;
         report.accepted += 1;
         let id = report.accepted;
-        let seat = Seat {
+        config.monitor.connected();
+        let mut seat = Seat {
             id,
+            monitor: config.monitor.clone(),
+            peer,
+            ended: false,
             finished: finished.clone(),
             _permit: permit,
             _worker: active.worker(),
@@ -231,10 +253,13 @@ where
         let serving = connect(stream, peer, closing.clone());
         let failed = failed.clone();
         let connection = Box::pin(async move {
-            let _seat = seat;
-            if serving.await.is_err() {
+            let result = serving.await;
+            seat.ended = true;
+            if let Err((stage, error)) = result {
                 failed.fetch_add(1, Ordering::Relaxed);
+                seat.monitor.report(Event::Failed { peer, stage, error });
             }
+            drop(seat);
         });
         // A full runtime delays the connection instead of losing it.
         match race(shutdown.cancelled(), spawner.spawn_wait(connection)).await {
@@ -362,7 +387,7 @@ mod tests {
                 if seen.fetch_add(n as usize, Ordering::Relaxed) + n as usize == 3 {
                     token.cancel();
                 }
-                Err(Error::UnexpectedEof)
+                Err((Stage::Head, Error::UnexpectedEof))
             }
         };
         let report = within(accept_loop(

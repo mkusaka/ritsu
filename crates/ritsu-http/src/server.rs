@@ -1,5 +1,6 @@
 //! One server connection. Requests are handled strictly in order.
 use crate::{
+    monitor::{Monitor, Stage},
     proto::{
         encode_chunk, encode_interim, encode_last_chunk, encode_response, http_date, BodyDecoder,
         BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError,
@@ -440,23 +441,39 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         Ok(())
     }
 
-    /// Conclude an exchange. Returns true if another request may follow.
-    async fn conclude(&mut self, clean: bool) -> bool {
+    /// Conclude an exchange. Returns true if another request may follow, or
+    /// a failure that the handler has not seen.
+    async fn conclude(&mut self, clean: bool) -> Result<bool, (Stage, Error)> {
         if self.sending == Sending::NotStarted {
             let status = self.failure.unwrap_or(Status::INTERNAL_SERVER_ERROR);
             self.refuse(status).await;
         } else if clean {
             // Any failure leaves the response visibly truncated.
-            let _ = self.finish(&Headers::new()).await;
+            if let Err(error) = self.finish(&Headers::new()).await {
+                let stage = match error {
+                    Error::InvalidState(_) if !self.io.is_broken() => Stage::Handler,
+                    _ => Stage::Response,
+                };
+                return Err((stage, error));
+            }
         }
         if self.gone || self.io.is_broken() || self.sending != Sending::Complete {
-            return false;
+            return Ok(false);
         }
-        if clean && self.keep_alive && self.drain().await {
-            return true;
+        let mut result = Ok(false);
+        if clean && self.keep_alive {
+            match self.drain().await {
+                Ok(true) => return Ok(true),
+                Err(error @ Error::Parse(_)) => {
+                    self.lost = true;
+                    result = Err((Stage::Body, error));
+                }
+                // The response is complete, so the client lost nothing.
+                Ok(false) | Err(_) => (),
+            }
         }
         self.close().await;
-        false
+        result
     }
 
     /// Send an error response that ends the connection, if still possible.
@@ -468,7 +485,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     /// Discard the rest of the request body within the configured bounds.
-    async fn drain(&mut self) -> bool {
+    async fn drain(&mut self) -> Result<bool, Error> {
         let mut left = self.config.max_drain_bytes;
         let drained = timeout(self.config.drain_timeout, async {
             loop {
@@ -492,7 +509,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         });
-        matches!(drained.await, Ok(Ok(true)))
+        drained.await.unwrap_or(Ok(false))
     }
 
     /// End the connection after complete output. Closing a socket with
@@ -728,6 +745,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
 pub struct ServerConnection<S> {
     core: Box<Core<S>>,
     peer: Option<SocketAddr>,
+    monitor: Monitor,
 }
 
 impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
@@ -736,7 +754,15 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
         Self {
             core: Box::new(Core::new(stream, config, CancellationToken::new())),
             peer: None,
+            monitor: Monitor::new(),
         }
+    }
+
+    /// Count the requests of this connection here. Without [serve](crate::serve),
+    /// connections and failures are left to the caller.
+    pub fn monitor(mut self, monitor: Monitor) -> Self {
+        self.monitor = monitor;
+        self
     }
 
     /// Report this address from [Exchange::peer].
@@ -755,15 +781,32 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
     /// Serve requests until the connection ends.
     ///
     /// A handler that fails or panics before responding causes an error
-    /// response. Either way the connection then closes and the failure is
-    /// returned here. Dropping this future drops the running handler and
+    /// response. Its status is the one matching the last failed read of the
+    /// request body, such as 413 after [Error::BodyTooLarge], 408 after a
+    /// timeout or 400 after malformed chunks. In all other cases it is 500,
+    /// whatever error the handler returns. The error itself is not sent.
+    /// Either way the connection then closes and the failure is returned
+    /// here. Dropping this future drops the running handler and
     /// closes the stream without completing a response.
     pub async fn run<H, F>(self, handler: &H) -> Result<(), Error>
     where
         H: Fn(Exchange<S>) -> F,
         F: Future<Output = Result<(), Error>>,
     {
-        let Self { mut core, peer } = self;
+        self.run_staged(handler).await.map_err(|(_, error)| error)
+    }
+
+    /// As [run](Self::run), also telling which part failed.
+    pub async fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)>
+    where
+        H: Fn(Exchange<S>) -> F,
+        F: Future<Output = Result<(), Error>>,
+    {
+        let Self {
+            mut core,
+            peer,
+            monitor,
+        } = self;
         let mut parser = RequestParser::new(core.config.limits);
         let desk = Arc::new(Desk {
             core: Mutex::new(Slot::Lent),
@@ -780,14 +823,14 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                     let status = match &error {
                         Error::Parse(error) => ParseError::status(*error),
                         Error::Timeout(_) => Status::REQUEST_TIMEOUT,
-                        _ => return Err(error),
+                        _ => return Err((Stage::Head, error)),
                     };
                     core.sending = Sending::NotStarted;
                     core.head_only = false;
                     core.lost = true;
                     core.failure = Some(status);
-                    core.conclude(false).await;
-                    return Err(error);
+                    let _ = core.conclude(false).await;
+                    return Err((Stage::Head, error));
                 }
             };
             core.prepare(&head);
@@ -795,17 +838,18 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let refusal = if head.method == Method::Connect {
                 // Bytes after CONNECT could be tunnel data.
                 core.lost = true;
-                Some(Status::NOT_IMPLEMENTED)
+                Some((Status::NOT_IMPLEMENTED, "CONNECT"))
             } else if core.expect && head.headers.get_all("expect").any(unknown) {
-                Some(Status::EXPECTATION_FAILED)
+                Some((Status::EXPECTATION_FAILED, "expectation"))
             } else {
                 None
             };
-            if refusal.is_some() {
-                core.failure = refusal;
-                core.conclude(false).await;
-                return Ok(());
+            if let Some((status, what)) = refusal {
+                core.failure = Some(status);
+                let _ = core.conclude(false).await;
+                return Err((Stage::Head, Error::Unsupported(what)));
             }
+            let request = monitor.request();
             let exchange = Exchange {
                 core: Some(core),
                 desk: desk.clone(),
@@ -820,14 +864,21 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 None => Some(Error::HandlerPanicked),
             };
             let Some(returned) = returned else {
-                return failure.map_or(Ok(()), Err);
+                return failure.map_or(Ok(()), |error| Err((Stage::Handler, error)));
             };
             core = returned;
-            let more = core.conclude(failure.is_none()).await;
+            drop(request);
             if let Some(error) = failure {
-                return Err(error);
+                let stage = match error {
+                    Error::HandlerPanicked => Stage::Handler,
+                    _ if core.io.is_broken() => Stage::Response,
+                    _ if core.gone || core.failure.is_some() => Stage::Body,
+                    _ => Stage::Handler,
+                };
+                let _ = core.conclude(false).await;
+                return Err((stage, error));
             }
-            if !more {
+            if !core.conclude(true).await? {
                 return Ok(());
             }
         }
