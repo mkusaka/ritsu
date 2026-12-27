@@ -109,6 +109,11 @@ compile the sources of ritsu by path, and their build script sets `ritsu_model`.
 manifest of ritsu names no checker, no RUSTFLAGS are needed and one test binary holds
 all three builds.
 
+**One target directory for each worktree.** Two that share one can take the build of the other
+as fresh, and then a check runs against the wrong sources without a sign. The build script
+of the models watches the sources of ritsu, which covers an edit, but not a switch between
+worktrees.
+
 A normal build is unchanged: [same-code.sh](../scripts/same-code.sh) builds one release
 program before and after and compares symbols and instructions. For the channel all
 1,364 symbols and 77,213 instruction lines are identical, and with all types moved so
@@ -175,7 +180,8 @@ the sources in the stable suite and before each push. A new type without an entr
 and so does an entry whose check or type is gone.
 
 It reads the sources and not the compiled interface. It sees structs, not type aliases or
-types that a macro makes, and it cannot tell whether a specification is complete.
+types that a macro makes. Until 2026-12-28 it also stopped at the first item for tests and
+missed eight types. It cannot tell whether a specification is complete.
 
 The same sequential model should later be the abstract state of the Verus contract.
 
@@ -284,6 +290,23 @@ And into the types at which tasks meet, hand over or initialize:
 | A dropped wait keeps its notification | condvar | 482 | 31 | 18 | 0 |
 | `send_modify` overwrites an update in between | watch | - | 33 | 3 | 0 |
 
+And into the sets of futures, `shared`, the mailboxes and the plain wakers:
+
+| Fault | Client | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- | --- |
+| A wake during the poll of a child is lost | set | - | 89 | 2 | 7 |
+| The same | ordered | - | - | 1 | 5 |
+| A woken child does not wake its task | set | 21 | 1 | 2 | 1 |
+| The same | ordered | 10 | 0 | 1 | 1 |
+| Outputs come as they complete | ordered | 30 | 7 | 40 | 7 |
+| A dropped clone keeps the wake | shared | 174 | - | 13 | 47 |
+| The end wakes no other clone | shared | 2 | 0 | - | 0 |
+| A receive wakes no sender | mailbox | 4 | 1 | - | 1 |
+| A send wakes no receiver | mailbox | 20 | 0 | 1 | 0 |
+| A request loses the right to a reply | actor | 0 | 1 | 2 | 0 |
+| `wake_one` wakes nobody | queue | 0 | 0 | 3 | 0 |
+| A new waker does not replace the old one | waker | 33 | 0 | 0 | 0 |
+
 The fault of the last receiver was not found at first, because no call could see the
 values. The client asks for the length since then. A specification finds only what its
 calls can observe.
@@ -291,12 +314,14 @@ calls can observe.
 The two marked `found` in the table of the locks ended the process before it could print the seed. The seed is
 printed since then. No client has found a fault in the code on main.
 
-**Real faults found in the code on main: one**, with 22 rows of the gate checked.
+**Real faults found in the code on main: one**, with 27 rows of the gate checked.
 `RateLimiter::acquire` counted itself as waiting under one lock and joined the queue under
 another. A later call could get a place in between, take the tokens and so overtake a
 larger request, which the documentation excludes. Loom finds it with seed 4 and Shuttle
-with seed 5, in programs of four calls. The proof of the limiter covers the arithmetic of
-each step and says nothing about the order of two calls. The queue is now joined under the
+with seed 5, in programs of four calls. Older tests missed it
+for one reason: tests/time.rs polls all calls on one thread, and there nothing can come
+between two steps of a single poll. The limiter had no Loom test, and the proof covers the
+arithmetic of each step but not the order of two calls. The queue is now joined under the
 lock of the count.
 
 The same check showed that `try_acquire` can report a delay that is too long, if the call is
@@ -410,12 +435,13 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
 | Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
 | Semaphore, Mutex, RwLock, oneshot | Done |
-| Gate | Done, with 22 rows checked and 33 with a reason |
+| Gate | Done, with 27 rows checked and 31 with a reason |
+| actor, mailbox, FutureSet, OrderedSet, Shared, AtomicWaker, WaitQueue | Done |
 | Notify, AutoResetEvent, CancellationToken, broadcast, watch | Done |
 | JoinSet | Waits for the task core, because it needs an executor |
 | Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
 
-Of the 33 rows without a check, most wait for the task core or a simulated driver. Open among
-the rest: `actor`, `mailbox`, `FutureSet`, `Shared`, `Parker` and `AtomicWaker` with `WaitQueue`.
-`Retry` is not in the list, because it belongs to one caller. tests/time.rs tests it.
+Of the 31 rows without a check, most wait for the task core or a simulated driver. Open among
+the rest is `Parker`, whose source runs in a Loom test of its own. `Retry` is not in the
+list, because it belongs to one caller. tests/time.rs tests it.

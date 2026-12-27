@@ -23,7 +23,8 @@ def public_types(root):
     source = root / "crates/ritsu/src"
     for path in sorted(source.rglob("*.rs")):
         name = path.relative_to(source).as_posix()
-        text = path.read_text().split("#[cfg(test)]")[0]
+        # Test modules come last. The attribute alone can belong to one item.
+        text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]
         if SHARES.search(text) or name.startswith(("channel", "sync")):
             for kind in re.findall(r"(?m)^\s*pub struct (\w+)", text):
                 yield name, kind

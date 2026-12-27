@@ -2,7 +2,8 @@
 //! which has any capacity and serves waiting senders in order.
 pub use crate::channel::{RecvError, SendError, TryRecvError, TrySendError};
 use crate::primitives::DeferredEvent;
-use std::sync::{Arc, Mutex};
+use crate::sys::sync::Mutex;
+use std::sync::Arc;
 /// The number of places, seven.
 pub const CAPACITY: usize = tickets::CAPACITY;
 use verus_memory::tickets;

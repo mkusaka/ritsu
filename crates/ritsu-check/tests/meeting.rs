@@ -1,5 +1,5 @@
 //! Types at which tasks wait for each other or for an event: `ManualResetEvent`, `Event`,
-//! `VersionedEvent`, `Barrier`, `CountdownLatch`, `WaitGroup` and `Phaser`.
+//! `VersionedEvent`, `WaitQueue`, `AtomicWaker`, `Barrier`, `CountdownLatch`, `WaitGroup` and `Phaser`.
 use ritsu_check::{
     check, Call, Change, Dropped, Generate, Held, Ledger, Line, Rng, Rule, Spec, Subject, CLIENTS,
 };
@@ -711,6 +711,169 @@ check!(versioned, Versions, lib => {
                     }
                     VersionOp::Close => VersionRet::First(self.event.close()),
                 }
+            })
+        }
+    }
+} as Real);
+
+// --- WaitQueue and AtomicWaker --------------------------------------------------------
+
+/// Listeners in the order in which they came.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Listeners {
+    waiting: Vec<u32>,
+    released: BTreeSet<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum QueueOp {
+    Register(u32),
+    WakeOne,
+    WakeAll,
+    Len,
+}
+
+impl Spec for Listeners {
+    type Op = QueueOp;
+    // The number of listeners that were woken or are there.
+    type Ret = usize;
+    fn step(&mut self, op: &QueueOp) -> Option<usize> {
+        let count = match op {
+            QueueOp::Register(id) => return self.released.contains(id).then_some(0),
+            QueueOp::Len => return Some(self.waiting.len()),
+            QueueOp::WakeOne => self.waiting.len().min(1),
+            QueueOp::WakeAll => self.waiting.len(),
+        };
+        self.released.extend(self.waiting.drain(..count));
+        Some(count)
+    }
+    // A selected listener that is dropped takes its wake with it.
+    fn dropped(&self, _: &QueueOp) -> Dropped {
+        Dropped::NoEffect
+    }
+    fn line(&self, op: &QueueOp) -> Option<Line> {
+        let QueueOp::Register(id) = op else {
+            return None;
+        };
+        line(self.released.contains(id))
+    }
+    fn waiting(&mut self, change: Change, op: &QueueOp, _: usize) -> bool {
+        if let QueueOp::Register(id) = op {
+            if change == Change::Joined {
+                self.waiting.push(*id);
+            } else {
+                self.waiting.retain(|other| other != id);
+                self.released.remove(id);
+            }
+        }
+        true
+    }
+}
+impl Listeners {
+    fn random(_: &mut Rng) -> Self {
+        Self {
+            waiting: Vec::new(),
+            released: BTreeSet::new(),
+        }
+    }
+    fn random_op(&self, rng: &mut Rng, serial: u32) -> QueueOp {
+        match rng.below(10) {
+            0..=4 => QueueOp::Register(serial),
+            5..=7 => QueueOp::WakeOne,
+            8 => QueueOp::WakeAll,
+            _ => QueueOp::Len,
+        }
+    }
+}
+one_start!(Listeners, QueueOp);
+
+check!(queue, Listeners, lib => {
+    pub struct Real(lib::sync::WaitQueue);
+    impl Subject<Listeners> for Real {
+        fn new(_: &Listeners, _: &Ledger) -> Self {
+            Self(lib::sync::WaitQueue::new())
+        }
+        fn start<'a>(&'a self, op: &'a QueueOp) -> Call<'a, usize> {
+            Box::pin(async move {
+                match op {
+                    QueueOp::Register(_) => {
+                        self.0.register().await;
+                        0
+                    }
+                    QueueOp::WakeOne => usize::from(self.0.wake_one()),
+                    QueueOp::WakeAll => self.0.wake_all(),
+                    QueueOp::Len => self.0.len(),
+                }
+            })
+        }
+    }
+} as Real);
+
+/// A flag with one waiting task, written by hand around the waker as its
+/// documentation says: register, then look at the flag.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Flag(bool);
+
+#[derive(Clone, Copy, Debug)]
+enum FlagOp {
+    Raise,
+    /// Client 0 only. Waits for the flag and lowers it.
+    Take,
+}
+
+impl Spec for Flag {
+    type Op = FlagOp;
+    type Ret = ();
+    fn step(&mut self, op: &FlagOp) -> Option<()> {
+        match op {
+            FlagOp::Raise => self.0 = true,
+            FlagOp::Take => std::mem::take(&mut self.0).then_some(())?,
+        }
+        Some(())
+    }
+    fn dropped(&self, _: &FlagOp) -> Dropped {
+        Dropped::NoEffect
+    }
+}
+impl Generate for Flag {
+    fn initial(_: &mut Rng) -> Self {
+        Self(false)
+    }
+    fn op(&self, _: &mut Rng, _: u32) -> FlagOp {
+        unreachable!("every call belongs to a client")
+    }
+    fn op_of(&self, _: &mut Rng, _: u32, client: usize) -> FlagOp {
+        if client == 0 {
+            FlagOp::Take
+        } else {
+            FlagOp::Raise
+        }
+    }
+}
+
+check!(waker, Flag, lib => {
+    use std::{sync::atomic::{AtomicBool, Ordering::SeqCst}, task::Poll};
+    // Loom does not see the flag. It explores the lock of the waker.
+    pub struct Real(AtomicBool, lib::sync::AtomicWaker);
+    impl Subject<Flag> for Real {
+        fn new(_: &Flag, _: &Ledger) -> Self {
+            Self(AtomicBool::new(false), lib::sync::AtomicWaker::new())
+        }
+        fn start<'a>(&'a self, op: &'a FlagOp) -> Call<'a, ()> {
+            Box::pin(async move {
+                if matches!(op, FlagOp::Raise) {
+                    self.0.store(true, SeqCst);
+                    return self.1.wake();
+                }
+                std::future::poll_fn(|cx| {
+                    self.1.register(cx.waker());
+                    if self.0.swap(false, SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
             })
         }
     }

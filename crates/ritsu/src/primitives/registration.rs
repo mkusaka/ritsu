@@ -1,5 +1,6 @@
 use super::{Event, Listener};
-use std::{sync::Mutex, task::Waker};
+use crate::sys::sync::Mutex;
+use std::task::Waker;
 use verus_async::waiter::{claim, register};
 
 /// A slot for the waker of one waiting task, for writing futures by hand.
@@ -12,7 +13,13 @@ pub struct AtomicWaker(Mutex<Option<Waker>>);
 
 impl AtomicWaker {
     /// Create an empty slot.
+    #[cfg(not(ritsu_model))]
     pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+    /// A lock of a model cannot be created in a constant.
+    #[cfg(ritsu_model)]
+    pub fn new() -> Self {
         Self(Mutex::new(None))
     }
     /// Store a clone of the waker, replacing any earlier one.
