@@ -1,0 +1,358 @@
+//! Turns requests into responses.
+use crate::{
+    hook::Job,
+    log,
+    server::App,
+    store::{valid_name, Refused, Upload},
+    tracked::{Guard, Tracked},
+};
+use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu_http::{
+    proto::{Framing, Headers, Method, Status},
+    Error, Exchange, Response,
+};
+use ritsu_tls::Transport;
+use std::{fmt::Display, fmt::Write, sync::Arc, time::Instant};
+
+const PIECE: usize = 64 * 1024;
+const HELP: &str = "\
+GET    /healthz
+GET    /metrics
+GET    /pastes            name, size and version of every paste
+POST   /pastes            store the body under a new name
+PUT    /pastes/NAME       store or replace
+GET    /pastes/NAME
+DELETE /pastes/NAME
+GET    /chat?name=NAME    WebSocket
+";
+
+enum Route<'a> {
+    Help,
+    Health,
+    Metrics,
+    Pastes,
+    Paste(&'a str),
+    BadName,
+    Chat,
+    Unknown,
+}
+
+fn route(path: &str) -> Route<'_> {
+    match path {
+        "/" => Route::Help,
+        "/healthz" => Route::Health,
+        "/metrics" => Route::Metrics,
+        "/pastes" => Route::Pastes,
+        "/chat" => Route::Chat,
+        _ => match path.strip_prefix("/pastes/") {
+            Some(name) if valid_name(name) => Route::Paste(name),
+            Some(_) => Route::BadName,
+            None => Route::Unknown,
+        },
+    }
+}
+
+/// Serve one request under its own id.
+pub async fn handle<S>(app: Arc<App>, exchange: Exchange<Tracked<S>>) -> Result<(), Error>
+where
+    S: Transport + AsyncRead + AsyncWrite,
+{
+    let number = app.metrics.requests.next();
+    let id = format!("{:x}-{number}", app.run);
+    log::REQUEST.scope(id, observe(app, number, exchange)).await
+}
+
+/// Log and count the outcome.
+async fn observe<S>(app: Arc<App>, number: u64, exchange: Exchange<Tracked<S>>) -> Result<(), Error>
+where
+    S: Transport + AsyncRead + AsyncWrite,
+{
+    let start = Instant::now();
+    let _active = Guard::new(&app.metrics.active);
+    let request = exchange.request();
+    let method = request.method.clone();
+    let path: String = request.path().chars().take(200).collect();
+    let peer = exchange.peer().map(|peer| peer.to_string());
+
+    let result = answer(&app, number, exchange).await;
+    let class = result
+        .as_ref()
+        .map_or(0, |status| usize::from(status.code() / 100));
+    app.metrics.responses[class].add(1);
+    let outcome: &dyn Display = match &result {
+        Ok(status) => &status.code(),
+        Err(error) => error,
+    };
+    log::event(
+        if result.is_ok() { "info" } else { "warn" },
+        "request",
+        &[
+            ("method", &method.as_str()),
+            ("path", &path),
+            ("peer", &peer.as_deref().unwrap_or("unknown")),
+            ("outcome", outcome),
+            ("ms", &start.elapsed().as_millis()),
+        ],
+    );
+    result.map(drop)
+}
+
+/// The Host names a page or a proxy may use. Checking them stops DNS
+/// rebinding, and together with the origin also requests forged by a page.
+fn trusted(app: &App, headers: &Headers) -> bool {
+    let Some(host) = headers.get_only("host") else {
+        return false;
+    };
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let known = app.hosts.iter().any(|h| h.eq_ignore_ascii_case(name));
+    known
+        && headers.get_all("origin").all(|origin| {
+            let origin = std::str::from_utf8(origin).unwrap_or("");
+            let origin = origin.split_once("://").map_or("", |(_, rest)| rest);
+            origin.eq_ignore_ascii_case(host)
+        })
+}
+
+async fn answer<S>(
+    app: &Arc<App>,
+    number: u64,
+    mut exchange: Exchange<Tracked<S>>,
+) -> Result<Status, Error>
+where
+    S: Transport + AsyncRead + AsyncWrite,
+{
+    let request = exchange.request();
+    let read = matches!(request.method, Method::Get | Method::Head);
+    let path = request.path().to_owned();
+    let route = route(&path);
+    if !trusted(app, &request.headers) {
+        let status = Status::new(421).unwrap_or(Status::BAD_REQUEST);
+        return reply(&mut exchange, Response::text(status, "Unknown host\n")).await;
+    }
+    if let (Some(limits), Some(peer)) = (&app.limits, exchange.peer()) {
+        if let Err(delay) = limits.check(peer.ip()) {
+            app.metrics.limited.add(1);
+            let seconds = delay.as_secs() + 1;
+            let response = Response::text(Status::TOO_MANY_REQUESTS, "Slow down\n")
+                .header("Retry-After", seconds.to_string())?;
+            return reply(&mut exchange, response).await;
+        }
+    }
+    let response = match (route, &exchange.request().method) {
+        (Route::Help, _) if read => Response::text(Status::OK, HELP),
+        (Route::Health, _) if read => {
+            if app.stop.is_cancelled() {
+                Response::text(Status::SERVICE_UNAVAILABLE, "stopping\n")
+            } else {
+                Response::text(Status::OK, "ok\n")
+            }
+        }
+        (Route::Metrics, _) if read => Response::text(Status::OK, metrics(app).await),
+        (Route::Pastes, _) if read => {
+            let mut list = String::new();
+            for (name, entry) in app.store.list().await {
+                let _ = writeln!(list, "{name} {} {}", entry.size, entry.version);
+            }
+            Response::text(Status::OK, list)
+        }
+        (Route::Pastes, Method::Post) => {
+            let name = app.store.fresh_name();
+            return upload(app, &mut exchange, name).await;
+        }
+        (Route::Paste(name), Method::Put) => {
+            return upload(app, &mut exchange, name.to_owned()).await
+        }
+        (Route::Paste(name), _) if read => return download(app, &mut exchange, name).await,
+        (Route::Paste(name), Method::Delete) => {
+            if app.store.delete(name).await? {
+                Response::new(Status::NO_CONTENT)
+            } else {
+                Response::text(Status::NOT_FOUND, "No such paste\n")
+            }
+        }
+        (Route::Chat, _) => {
+            let query = exchange.request().query().unwrap_or("");
+            match query.strip_prefix("name=").filter(|name| valid_name(name)) {
+                Some(name) => {
+                    let name = name.to_owned();
+                    return app.room.serve(&app.metrics, number, &name, exchange).await;
+                }
+                None => Response::text(Status::BAD_REQUEST, "Use /chat?name=NAME\n"),
+            }
+        }
+        (Route::BadName, _) => Response::text(Status::BAD_REQUEST, "Invalid name\n"),
+        (Route::Unknown, _) => Response::text(Status::NOT_FOUND, "Not found\n"),
+        (route, _) => {
+            let allow = match route {
+                Route::Pastes => "GET, HEAD, POST",
+                Route::Paste(_) => "GET, HEAD, PUT, DELETE",
+                _ => "GET, HEAD",
+            };
+            Response::text(Status::METHOD_NOT_ALLOWED, "Method not allowed\n")
+                .header("Allow", allow)?
+        }
+    };
+    reply(&mut exchange, response).await
+}
+
+/// Fields of every response.
+fn common(headers: &mut Headers) -> Result<(), Error> {
+    headers.set("X-Request-Id", log::REQUEST.get())?;
+    headers.set("X-Content-Type-Options", "nosniff")?;
+    headers.set("Cache-Control", "no-store")?;
+    Ok(())
+}
+
+async fn reply<S: AsyncRead + AsyncWrite>(
+    exchange: &mut Exchange<S>,
+    mut response: Response,
+) -> Result<Status, Error> {
+    common(&mut response.headers)?;
+    let status = response.status;
+    exchange.respond(response).await?;
+    Ok(status)
+}
+
+async fn metrics(app: &App) -> String {
+    let (pastes, bytes) = app.store.totals().await;
+    let mut extra = vec![
+        ("demo_pastes", pastes as u64),
+        ("demo_paste_bytes", bytes),
+        ("demo_chat_members", app.room.members() as u64),
+        ("demo_hooks_pending", app.pending.remaining() as u64),
+        ("demo_polling_workers", app.polling as u64),
+    ];
+    // Both supported systems list the descriptors of the caller here.
+    let fds = ritsu::fs::FileSystem::shared().read_dir("/dev/fd").await;
+    if let Ok(fds) = fds {
+        extra.push(("process_open_fds", fds.len() as u64));
+    }
+    app.metrics.render(&extra)
+}
+
+fn failure(status: u16, text: &str) -> Response {
+    let status = Status::new(status).unwrap_or(Status::INTERNAL_SERVER_ERROR);
+    Response::text(status, text)
+}
+
+async fn upload<S: AsyncRead + AsyncWrite>(
+    app: &App,
+    exchange: &mut Exchange<S>,
+    name: String,
+) -> Result<Status, Error> {
+    let too_large = || Response::text(Status::CONTENT_TOO_LARGE, "The paste is too large\n");
+    if matches!(exchange.request().framing, Framing::Length(n) if n > app.config.max_paste) {
+        // Without a read the client is not asked to continue either.
+        return reply(exchange, too_large()).await;
+    }
+    let mut upload = app.store.upload().await?;
+    let stored = match receive(app, exchange, &mut upload).await {
+        Ok(Ok(())) => upload.commit(name.clone()).await,
+        Ok(Err(refused)) => {
+            upload.abandon().await;
+            Err(refused)
+        }
+        Err(error) => {
+            upload.abandon().await;
+            return Err(error);
+        }
+    };
+    let response = match stored {
+        Ok((entry, replaced)) => {
+            if let Some(queue) = &app.queue {
+                let job = Job {
+                    path: app.store.path(&name),
+                    size: entry.size,
+                    request: log::REQUEST.get(),
+                    pending: app.pending.worker(),
+                    name: name.clone(),
+                };
+                // A full queue delays uploads instead of skipping commands.
+                let _ = queue.send(job).await;
+            }
+            let status = if replaced {
+                Status::OK
+            } else {
+                Status::CREATED
+            };
+            Response::text(status, format!("{name}\n"))
+                .header("Location", format!("/pastes/{name}"))?
+                .header("ETag", format!("\"{}\"", entry.version))?
+        }
+        Err(Refused::TooLarge) => too_large(),
+        Err(Refused::Full) => failure(507, "The store is full\n"),
+        Err(Refused::Io(error)) => {
+            log::event("error", "cannot store a paste", &[("error", &error)]);
+            failure(500, "The paste was not stored\n")
+        }
+    };
+    reply(exchange, response).await
+}
+
+/// Copy the request body. The outer error concerns the connection.
+async fn receive<S: AsyncRead + AsyncWrite>(
+    app: &App,
+    exchange: &mut Exchange<S>,
+    upload: &mut Upload,
+) -> Result<Result<(), Refused>, Error> {
+    let mut piece = vec![0; PIECE];
+    loop {
+        let n = exchange.read(&mut piece).await?;
+        if n == 0 {
+            return Ok(Ok(()));
+        }
+        app.metrics.bytes_in.add(n as u64);
+        if let Err(refused) = upload.write(&piece[..n]).await {
+            return Ok(Err(refused));
+        }
+    }
+}
+
+async fn download<S: AsyncRead + AsyncWrite>(
+    app: &App,
+    exchange: &mut Exchange<S>,
+    name: &str,
+) -> Result<Status, Error> {
+    let Some((mut file, entry)) = app.store.get(name).await? else {
+        return reply(
+            exchange,
+            Response::text(Status::NOT_FOUND, "No such paste\n"),
+        )
+        .await;
+    };
+    let mut headers = Headers::new();
+    common(&mut headers)?;
+    let etag = format!("\"{}\"", entry.version);
+    headers.set("ETag", &etag)?;
+    if exchange.request().headers.has_token("if-none-match", &etag) {
+        exchange
+            .respond(Response {
+                status: Status::NOT_MODIFIED,
+                headers,
+                body: Vec::new(),
+            })
+            .await?;
+        return Ok(Status::NOT_MODIFIED);
+    }
+    headers.set("Content-Type", "application/octet-stream")?;
+    exchange
+        .start(Status::OK, headers, Some(entry.size))
+        .await?;
+    if exchange.request().method != Method::Head {
+        let mut piece = vec![0; PIECE];
+        loop {
+            let n = AsyncRead::read(&mut file, &mut piece).await?;
+            if n == 0 {
+                break;
+            }
+            exchange.write(&piece[..n]).await?;
+            app.metrics.bytes_out.add(n as u64);
+        }
+    }
+    // Reports a file that someone else truncated.
+    exchange.finish().await?;
+    Ok(Status::OK)
+}

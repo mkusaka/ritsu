@@ -1,0 +1,37 @@
+[package]
+name = "ritsu-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A paste and chat service that uses the Ritsu crates together"
+
+[features]
+# The whole program. Cargo unifies features in workspace builds, so without
+# this gate the tests of every other crate would run with diagnostics, signal
+# and process enabled.
+service = ["ritsu/diagnostics", "ritsu/process"]
+
+[dependencies]
+ritsu = { path = "../ritsu" }
+ritsu-http = { path = "../ritsu-http" }
+ritsu-tls = { path = "../ritsu-tls" }
+ritsu-ws = { path = "../ritsu-ws" }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+ritsu-tls = { path = "../ritsu-tls", features = ["http"] }
+
+[[bin]]
+name = "ritsu-demo"
+required-features = ["service"]
+
+[[test]]
+name = "service"
+required-features = ["service"]
+
+[[test]]
+name = "load"
+required-features = ["service"]
+
+[lints.rust]
+unsafe_code = "forbid"

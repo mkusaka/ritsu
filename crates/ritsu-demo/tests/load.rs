@@ -1,0 +1,762 @@
+//! Mixed load on the real binary, with every byte verified.
+//!
+//! RITSU_DEMO_SECONDS sets the length of the main phase, RITSU_DEMO_CLIENTS
+//! the number of paste and chat clients of each kind, RITSU_DEMO_BACKEND the
+//! worker backend of the server.
+#![cfg(unix)]
+mod common;
+
+use common::{metric, read, Server, Site, Web};
+use ritsu::{
+    future::{either, join, Either},
+    io::{sleep, timeout, AsyncRead, AsyncWrite, IoDriver, SocketBuilder, Stream},
+    runtime::JoinSet,
+    stream::unfold,
+    sync::CancellationToken,
+    time::{RandomSource, SplitMix64},
+    Runtime,
+};
+use ritsu_http::{
+    proto::{Headers, Method, Status},
+    Body, Error,
+};
+use ritsu_tls::{rustls::pki_types::ServerName, Connector, Transport};
+use ritsu_ws::{handshake::ClientRequest, CloseCode, CloseFrame, Config, Message, WebSocket};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+const DRAIN: Duration = Duration::from_secs(10);
+
+/// Bytes that name their own seed and length, so that any mixture of two
+/// bodies and any truncation is detected without knowing what was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Content {
+    seed: u64,
+    len: usize,
+}
+
+impl Content {
+    fn random(random: &mut SplitMix64, max: u64) -> Self {
+        Self {
+            seed: random.next_u64(),
+            len: (random.next_u64() % max) as usize,
+        }
+    }
+
+    fn bytes(self) -> Vec<u8> {
+        let mut out = format!("{} {}\n", self.seed, self.len).into_bytes();
+        let end = out.len() + self.len;
+        let mut random = SplitMix64::new(self.seed);
+        while out.len() < end {
+            out.extend(random.next_u64().to_le_bytes());
+        }
+        out.truncate(end);
+        out
+    }
+
+    fn verify(bytes: &[u8]) -> Self {
+        let line = bytes.split(|b| *b == b'\n').next().unwrap();
+        let line = std::str::from_utf8(line).expect("a header line");
+        let (seed, len) = line.split_once(' ').expect("two numbers");
+        let content = Self {
+            seed: seed.parse().unwrap(),
+            len: len.parse().unwrap(),
+        };
+        assert!(bytes == content.bytes(), "corrupt body of {content:?}");
+        content
+    }
+}
+
+/// What the server may hold under a name. The last entry was acknowledged
+/// unless a request was cut off by the shutdown.
+type Model = HashMap<String, Vec<Option<Content>>>;
+
+#[derive(Default)]
+struct Counts {
+    uploads: AtomicU64,
+    downloads: AtomicU64,
+    messages: AtomicU64,
+    disconnects: AtomicU64,
+    lags: AtomicU64,
+}
+
+struct Ctl {
+    http: SocketAddr,
+    https: SocketAddr,
+    /// Finish the current operation and return.
+    stop: CancellationToken,
+    /// The server was told to stop, so failures are expected.
+    draining: AtomicBool,
+    connector: Connector,
+    counts: Counts,
+}
+
+impl Ctl {
+    fn url(&self, secure: bool, name: &str) -> String {
+        if secure {
+            format!("https://localhost:{}/pastes/{name}", self.https.port())
+        } else {
+            format!("http://{}/pastes/{name}", self.http)
+        }
+    }
+
+    /// Pass a failure of the shutdown on and panic on any other.
+    fn accept<T, E: std::fmt::Debug>(&self, result: Result<T, E>, what: &str) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(_) if self.draining.load(SeqCst) => None,
+            Err(error) => panic!("{what}: {error:?}"),
+        }
+    }
+
+    /// Sleep unless stopped.
+    async fn pause(&self, millis: u64) -> bool {
+        let pause = sleep(Duration::from_millis(millis));
+        matches!(
+            either(self.stop.cancelled(), pause).await,
+            Either::Right(())
+        )
+    }
+}
+
+/// Every request has a deadline, so a stall fails the test.
+async fn request(
+    web: &Web,
+    method: Method,
+    url: &str,
+    body: Body,
+) -> Result<(Status, Headers, Vec<u8>), Error> {
+    let whole = async {
+        let mut response = web.request(method, url, Headers::new(), body).await?;
+        let body = response.read_to_end(64 << 20).await?;
+        Ok((
+            response.head().status,
+            response.head().headers.clone(),
+            body,
+        ))
+    };
+    timeout(LIMIT, whole)
+        .await
+        .unwrap_or_else(|_| panic!("{url} stalled"))
+}
+
+/// Send pieces with pauses in between.
+fn streamed(data: Vec<u8>, piece: usize, pause: Duration, length: bool) -> Body {
+    let len = length.then_some(data.len() as u64);
+    Body::stream(
+        len,
+        unfold((data, 0), move |(data, at)| async move {
+            if at == data.len() {
+                return None;
+            }
+            if !pause.is_zero() {
+                sleep(pause).await;
+            }
+            let end = data.len().min(at + piece);
+            Some((Ok(data[at..end].to_vec()), (data, end)))
+        }),
+    )
+}
+
+/// Owns some names and shares others with all clients of this kind.
+async fn pastes(ctl: Arc<Ctl>, web: Web, id: usize, seed: u64) -> Model {
+    let secure = id % 2 == 1;
+    let mut random = SplitMix64::new(seed);
+    let mut model = Model::new();
+    while !ctl.stop.is_cancelled() {
+        let name = format!("own-{id}-{}", random.next_u64() % 8);
+        let url = ctl.url(secure, &name);
+        let shared = ctl.url(secure, &format!("shared-{}", random.next_u64() % 4));
+        let known = model.get(&name).and_then(|all| *all.last().unwrap());
+        let max = if random.next_u64() % 8 == 0 {
+            1 << 20
+        } else {
+            48 << 10
+        };
+        match random.next_u64() % 100 {
+            0..45 => {
+                let content = Content::random(&mut random, max);
+                let data = content.bytes();
+                let body = match random.next_u64() % 3 {
+                    0 => data.into(),
+                    n => streamed(data, 9000, Duration::ZERO, n == 1),
+                };
+                model
+                    .entry(name)
+                    .or_insert_with(|| vec![None])
+                    .push(Some(content));
+                let result = request(&web, Method::Put, &url, body).await;
+                let Some((status, ..)) = ctl.accept(result, "put") else {
+                    return model;
+                };
+                let expected = [Status::OK, Status::CREATED][usize::from(known.is_none())];
+                assert_eq!(status, expected);
+                ctl.counts.uploads.fetch_add(1, SeqCst);
+                model.insert(
+                    url[url.rfind('/').unwrap() + 1..].into(),
+                    vec![Some(content)],
+                );
+            }
+            45..75 => {
+                let result = request(&web, Method::Get, &url, Body::empty()).await;
+                let Some((status, _, body)) = ctl.accept(result, "get") else {
+                    return model;
+                };
+                assert_eq!(status == Status::OK, known.is_some(), "{name}: {status:?}");
+                if let Some(known) = known {
+                    assert_eq!(Content::verify(&body), known);
+                    ctl.counts.downloads.fetch_add(1, SeqCst);
+                }
+            }
+            75..80 => {
+                let result = request(&web, Method::Head, &url, Body::empty()).await;
+                let Some((status, headers, body)) = ctl.accept(result, "head") else {
+                    return model;
+                };
+                assert!(body.is_empty());
+                assert_eq!(status == Status::OK, known.is_some());
+                if let Some(known) = known {
+                    let length = known.bytes().len().to_string();
+                    assert_eq!(headers.get_only("content-length"), Some(&*length));
+                }
+            }
+            80..85 => {
+                model
+                    .entry(name.clone())
+                    .or_insert_with(|| vec![None])
+                    .push(None);
+                let result = request(&web, Method::Delete, &url, Body::empty()).await;
+                let Some((status, ..)) = ctl.accept(result, "delete") else {
+                    return model;
+                };
+                assert_eq!(status == Status::NO_CONTENT, known.is_some());
+                model.insert(name, vec![None]);
+            }
+            85..90 => {
+                let body = Content::random(&mut random, max).bytes().into();
+                let result = request(&web, Method::Put, &shared, body).await;
+                let Some((status, ..)) = ctl.accept(result, "shared put") else {
+                    return model;
+                };
+                assert!(status == Status::OK || status == Status::CREATED);
+                ctl.counts.uploads.fetch_add(1, SeqCst);
+            }
+            90..97 => {
+                let result = request(&web, Method::Get, &shared, Body::empty()).await;
+                let Some((status, _, body)) = ctl.accept(result, "shared get") else {
+                    return model;
+                };
+                if status == Status::OK {
+                    Content::verify(&body);
+                    ctl.counts.downloads.fetch_add(1, SeqCst);
+                } else {
+                    assert_eq!(status, Status::NOT_FOUND);
+                }
+            }
+            _ => {
+                let bad = ctl.url(secure, "..%2f..%2fetc%2fpasswd");
+                let result = request(&web, Method::Get, &bad, Body::empty()).await;
+                let Some((status, ..)) = ctl.accept(result, "bad name") else {
+                    return model;
+                };
+                assert_eq!(status, Status::BAD_REQUEST);
+            }
+        }
+    }
+    model
+}
+
+/// Uploads and downloads slowly. Every round also stores a paste for which
+/// the command hangs.
+async fn slow(ctl: Arc<Ctl>, web: Web, round: usize) -> Model {
+    let mut random = SplitMix64::new(3);
+    let mut model = Model::new();
+    let name = format!("big-{round}");
+    let url = ctl.url(true, &name);
+    while !ctl.stop.is_cancelled() {
+        let mut content = Content::random(&mut random, 1 << 20);
+        content.len += 1 << 20;
+        let body = streamed(content.bytes(), 128 << 10, Duration::from_millis(20), true);
+        let big = model.entry(name.clone()).or_insert_with(|| vec![None]);
+        big.push(Some(content));
+        let result = request(&web, Method::Put, &url, body).await;
+        if ctl.accept(result, "slow put").is_none() {
+            return model;
+        }
+        *big = vec![Some(content)];
+        ctl.counts.uploads.fetch_add(1, SeqCst);
+
+        let download = async {
+            let mut response = web.get(&url).await?;
+            let (mut body, mut piece) = (Vec::new(), vec![0; 32 << 10]);
+            loop {
+                let n = response.read(&mut piece).await?;
+                if n == 0 {
+                    return Ok::<_, Error>(body);
+                }
+                body.extend_from_slice(&piece[..n]);
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let body = timeout(LIMIT, download).await.expect("slow get stalled");
+        let Some(body) = ctl.accept(body, "slow get") else {
+            return model;
+        };
+        assert_eq!(Content::verify(&body), content);
+        ctl.counts.downloads.fetch_add(1, SeqCst);
+
+        let hang = ctl.url(true, "hang");
+        let result = request(&web, Method::Put, &hang, "x".into()).await;
+        if ctl.accept(result, "hang").is_none() {
+            return model;
+        }
+        ctl.counts.uploads.fetch_add(1, SeqCst);
+        ctl.pause(300).await;
+    }
+    model
+}
+
+/// Leaves in the middle of everything.
+async fn rude(ctl: Arc<Ctl>, round: usize) -> Model {
+    let mut random = SplitMix64::new(4);
+    let host = ctl.http;
+    while ctl.pause(150).await {
+        let result = async {
+            let mut stream = Stream::connect(host).await?;
+            let head = match random.next_u64() % 4 {
+                0 => format!(
+                    "PUT /pastes/never HTTP/1.1\r\nHost: {host}\r\nContent-Length: 900000\r\n\r\n"
+                ),
+                1 => format!("GET /pastes/big-{round} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+                2 => "GET /pas".to_owned(),
+                _ => {
+                    let request = ClientRequest::new(host.to_string(), "/chat?name=rude");
+                    let socket = ritsu_ws::connect(stream, &request, Config::default()).await;
+                    // Draining explains a refusal, nothing else does.
+                    return socket.map(drop).map_err(std::io::Error::other);
+                }
+            };
+            stream.write_all(head.as_bytes()).await?;
+            if head.starts_with("PUT") {
+                stream.write_all(&[b'x'; 200_000]).await?;
+            } else if head.contains("big") {
+                stream.read(&mut [0; 1000]).await?;
+            }
+            Ok(())
+        };
+        let result = timeout(LIMIT, result).await.expect("a connection stalled");
+        if ctl.accept(result, "rude client").is_none() {
+            break;
+        }
+        ctl.counts.disconnects.fetch_add(1, SeqCst);
+    }
+    Model::new()
+}
+
+/// Verify the order and content of a conversation.
+#[derive(Default)]
+struct Listener {
+    sequence: Option<u64>,
+    skipped: u64,
+    /// The next number of each author.
+    authors: HashMap<String, u64>,
+}
+
+fn line(author: &str, n: u64) -> String {
+    let filler = author.repeat((n * 7919 % 200) as usize);
+    format!("{n} {filler}")
+}
+
+impl Listener {
+    /// Return the author and number of a message.
+    fn check(&mut self, text: &str) -> Option<(String, u64)> {
+        let (kind, rest) = text.split_once(' ').unwrap();
+        match kind {
+            "here" => assert!(rest.split(' ').count() > 1, "{text}"),
+            "lagged" => {
+                self.skipped += rest.parse::<u64>().unwrap();
+                // Any author can have written the lost messages.
+                self.authors.clear();
+            }
+            "msg" => {
+                let mut parts = rest.splitn(3, ' ');
+                let sequence: u64 = parts.next().unwrap().parse().unwrap();
+                let (author, body) = (parts.next().unwrap(), parts.next().unwrap());
+                let n: u64 = body.split(' ').next().unwrap().parse().unwrap();
+                assert_eq!(body, line(author, n));
+                if let Some(last) = self.sequence {
+                    assert_eq!(sequence, last + 1 + self.skipped, "gap or reordering");
+                }
+                if let Some(next) = self.authors.get(author) {
+                    assert_eq!(n, *next, "{author}");
+                }
+                self.sequence = Some(sequence);
+                self.skipped = 0;
+                self.authors.insert(author.to_owned(), n + 1);
+                return Some((author.to_owned(), n));
+            }
+            _ => panic!("unknown line {text}"),
+        }
+        None
+    }
+}
+
+async fn chat(ctl: Arc<Ctl>, id: usize, round: usize) -> Model {
+    let name = format!("chat-{id}-{round}");
+    if id % 2 == 0 {
+        let stream = Stream::connect(ctl.http).await.unwrap();
+        let host = ctl.http.to_string();
+        converse(ctl, stream, host, name).await;
+    } else {
+        let stream = Stream::connect(ctl.https).await.unwrap();
+        let server = ServerName::try_from("localhost").unwrap();
+        let stream = ctl.connector.connect(server, stream).await.unwrap();
+        let host = format!("localhost:{}", ctl.https.port());
+        converse(ctl, stream, host, name).await;
+    }
+    Model::new()
+}
+
+async fn converse<S>(ctl: Arc<Ctl>, stream: S, host: String, name: String)
+where
+    S: Transport + AsyncRead + AsyncWrite,
+{
+    let request = ClientRequest::new(host, format!("/chat?name={name}"));
+    let socket = ritsu_ws::connect(stream, &request, Config::default());
+    let socket: WebSocket<S> = socket.await.unwrap();
+    let (mut receiver, mut sender) = socket.into_split(S::into_halves);
+    let sent = AtomicU64::new(0);
+    let finished = AtomicBool::new(false);
+    let talk = async {
+        while ctl.pause(5).await {
+            let text = line(&name, sent.load(SeqCst));
+            if ctl
+                .accept(sender.send(text.as_str()).await, "chat send")
+                .is_none()
+            {
+                return;
+            }
+            sent.fetch_add(1, SeqCst);
+        }
+        // Everything must come back before the end.
+        let text = line(&name, sent.load(SeqCst));
+        finished.store(true, SeqCst);
+        ctl.accept(sender.send(text.as_str()).await, "last send");
+    };
+    let listen = async {
+        let mut listener = Listener::default();
+        loop {
+            let message = timeout(LIMIT, receiver.recv()).await;
+            let message = message.expect("no message for a minute");
+            match ctl.accept(message, "chat receive") {
+                Some(Some(Message::Text(text))) => {
+                    if text.starts_with("lagged") {
+                        ctl.counts.lags.fetch_add(1, SeqCst);
+                    }
+                    if let Some((author, n)) = listener.check(&text) {
+                        ctl.counts.messages.fetch_add(1, SeqCst);
+                        if author == name && finished.load(SeqCst) && n == sent.load(SeqCst) {
+                            return true;
+                        }
+                    }
+                }
+                Some(None) => {
+                    assert!(ctl.draining.load(SeqCst), "the server left early");
+                    let close = receiver.peer_close().expect("a close frame");
+                    assert_eq!(close.code(), CloseCode::GOING_AWAY);
+                    return false;
+                }
+                Some(other) => panic!("unexpected {other:?}"),
+                None => return false,
+            }
+        }
+    };
+    let ((), complete) = join(talk, listen).await;
+    if complete {
+        let closed = receiver.close(CloseFrame::from(CloseCode::NORMAL)).await;
+        ctl.accept(closed, "chat close");
+    }
+}
+
+/// Reads nothing for long periods. The server may skip messages for it or
+/// disconnect it, but what arrives must be in order.
+async fn sleepy(ctl: Arc<Ctl>) -> Model {
+    let mut round = 0;
+    while !ctl.stop.is_cancelled() {
+        round += 1;
+        let small = SocketBuilder::new().recv_buffer_size(4096);
+        let Some(stream) = ctl.accept(small.connect(ctl.http).await, "sleepy connect") else {
+            break;
+        };
+        let request = ClientRequest::new(ctl.http.to_string(), format!("/chat?name=sleepy{round}"));
+        let socket = ritsu_ws::connect(stream, &request, Config::default()).await;
+        let Some(mut socket) = ctl.accept(socket, "sleepy handshake") else {
+            break;
+        };
+        let mut listener = Listener::default();
+        for _ in 0..3 {
+            ctl.pause(1500).await;
+            for _ in 0..500 {
+                match timeout(Duration::from_secs(1), socket.recv()).await {
+                    Ok(Ok(Some(Message::Text(text)))) => {
+                        if text.starts_with("lagged") {
+                            ctl.counts.lags.fetch_add(1, SeqCst);
+                        }
+                        listener.check(&text);
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+    Model::new()
+}
+
+fn env(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |text| text.parse().unwrap())
+}
+
+/// Start every kind of client.
+fn launch(runtime: &Runtime, site: &Site, ctl: &Arc<Ctl>, round: usize) -> JoinSet<Model> {
+    let clients = env("RITSU_DEMO_CLIENTS", 4) as usize;
+    let mut tasks = runtime.join_set();
+    let mut start = |task: std::pin::Pin<Box<dyn std::future::Future<Output = Model> + Send>>| {
+        tasks.spawn(task).map(drop).map_err(|_| "full").unwrap();
+    };
+    for id in 0..clients {
+        let seed = (round * 1000 + id) as u64;
+        // Each round has its own names, so no model depends on another one.
+        let id = round * 1000 + id;
+        start(Box::pin(pastes(ctl.clone(), site.web(), id, seed)));
+        start(Box::pin(chat(ctl.clone(), id, round)));
+    }
+    start(Box::pin(slow(ctl.clone(), site.web(), round)));
+    start(Box::pin(rude(ctl.clone(), round)));
+    start(Box::pin(sleepy(ctl.clone())));
+    tasks
+}
+
+async fn finish(mut tasks: JoinSet<Model>) -> Model {
+    let mut model = Model::new();
+    let all = async {
+        while let Some((_, result)) = tasks.join_next().await {
+            model.extend(result.unwrap_or_else(|error| panic!("{error}")));
+        }
+    };
+    timeout(LIMIT * 2, all).await.expect("clients did not end");
+    model
+}
+
+fn control(site: &Site, server: &Server) -> Arc<Ctl> {
+    Arc::new(Ctl {
+        http: server.http,
+        https: server.https,
+        stop: CancellationToken::new(),
+        draining: AtomicBool::new(false),
+        connector: Connector::new(Arc::new(site.tls())),
+        counts: Counts::default(),
+    })
+}
+
+#[derive(Debug)]
+struct Sample {
+    fds: u64,
+    memory: u64,
+}
+
+/// Wait until only the probe itself is left, then measure.
+async fn settle(web: &Web, server: &Server, site: &Site, base: Option<&Sample>) -> Sample {
+    let end = Instant::now() + LIMIT;
+    loop {
+        let url = server.url(false, "/metrics");
+        let result = request(web, Method::Get, &url, Body::empty()).await;
+        let page = String::from_utf8(result.unwrap().2).unwrap();
+        let fds = metric(&page, "process_open_fds");
+        let quiet = metric(&page, "demo_connections") == 1
+            && metric(&page, "demo_active_requests") == 1
+            && metric(&page, "demo_chat_members") == 0
+            && metric(&page, "demo_hooks_pending") == 0
+            && metric(&page, "demo_hooks_running") == 0
+            && std::fs::read_dir(site.data().join("tmp")).unwrap().count() == 0;
+        if quiet && base.is_none_or(|base| fds <= base.fds) {
+            assert_eq!(metric(&page, "demo_hooks_failed_total"), 0);
+            assert_eq!(metric(&page, "demo_log_dropped_total"), 0);
+            assert_eq!(metric(&page, "demo_responses_total{class=\"5\"}"), 0);
+            return Sample {
+                fds,
+                memory: server.memory(),
+            };
+        }
+        assert!(Instant::now() < end, "not idle, base {base:?}: {page}");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn load(driver: IoDriver) {
+    let name = if driver == IoDriver::Worker {
+        "worker"
+    } else {
+        "reactor"
+    };
+    let backend = std::env::var("RITSU_DEMO_BACKEND").unwrap_or("mutex".into());
+    let seconds = env("RITSU_DEMO_SECONDS", 5);
+    let site = Site::new();
+    let hook = site.root.join("hook.sh");
+    let done = site.root.join("hooks");
+    std::fs::write(
+        &hook,
+        "[ \"$PASTE_NAME\" = hang ] && exec sleep 60\necho \"$PASTE_NAME $PASTE_SIZE ${2##*/}\" >> \"$1\"\n",
+    )
+    .unwrap();
+    let args = [
+        "--io-driver",
+        name,
+        "--backend",
+        &backend,
+        "--workers",
+        "4",
+        "--rate",
+        "0",
+        "--compact-ms",
+        "250",
+        "--chaos-compact",
+        "5",
+        "--hook",
+        "/bin/sh",
+        "--hook-arg",
+        hook.to_str().unwrap(),
+        "--hook-arg",
+        done.to_str().unwrap(),
+        "--hook-timeout-ms",
+        "500",
+        "--hook-jobs",
+        "4",
+        "--drain-ms",
+        &DRAIN.as_millis().to_string(),
+    ];
+    let mut server = site.start(&args);
+    let runtime = Runtime::builder()
+        .workers(4)
+        .capacity(256)
+        .io_driver(driver)
+        .build()
+        .unwrap();
+    let probe = site.web();
+    let (mut model, uploads) = runtime.block_on(async {
+        // Fill caches and pools first, then compare against that state.
+        let warm = control(&site, &server);
+        let tasks = launch(&runtime, &site, &warm, 1);
+        sleep(Duration::from_secs(2)).await;
+        warm.stop.cancel();
+        let mut model = finish(tasks).await;
+        let base = settle(&probe, &server, &site, None).await;
+        println!("{name} {backend}: warm {base:?}");
+
+        let ctl = control(&site, &server);
+        let tasks = launch(&runtime, &site, &ctl, 2);
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < end {
+            let left = end.saturating_duration_since(Instant::now());
+            sleep(left.min(Duration::from_secs(30))).await;
+            println!(
+                "{:?} left, {} KiB",
+                end - Instant::now().min(end),
+                server.memory()
+            );
+        }
+        ctl.stop.cancel();
+        model.extend(finish(tasks).await);
+        let after = settle(&probe, &server, &site, Some(&base)).await;
+        let counts = &ctl.counts;
+        println!(
+            "{name} {backend}: after {after:?}, {} uploads, {} downloads, {} messages, \
+             {} disconnects, {} lags",
+            counts.uploads.load(SeqCst),
+            counts.downloads.load(SeqCst),
+            counts.messages.load(SeqCst),
+            counts.disconnects.load(SeqCst),
+            counts.lags.load(SeqCst),
+        );
+        // Allocators keep some of the peak, but a leak grows with the run.
+        assert!(
+            after.memory < base.memory + 48 * 1024,
+            "memory grew from {base:?} to {after:?}"
+        );
+        let uploads = warm.counts.uploads.load(SeqCst) + counts.uploads.load(SeqCst);
+        (model, uploads)
+    });
+
+    let page = runtime.block_on(async {
+        let url = server.url(true, "/metrics");
+        let result = request(&probe, Method::Get, &url, Body::empty()).await;
+        String::from_utf8(result.unwrap().2).unwrap()
+    });
+    // Exactly one command for each acknowledged paste.
+    let (ok, killed) = (
+        metric(&page, "demo_hooks_ok_total"),
+        metric(&page, "demo_hooks_killed_total"),
+    );
+    assert_eq!(ok + killed, uploads);
+    assert!(killed > 0);
+    let lines = read(&done);
+    assert_eq!(lines.lines().count() as u64, ok);
+    for line in lines.lines() {
+        let words: Vec<_> = line.split(' ').collect();
+        assert_eq!(words[0], words[2], "name and path differ: {line}");
+    }
+    assert!(metric(&page, "demo_janitor_starts_total") > 1, "{page}");
+
+    // Stop under load.
+    let ctl = control(&site, &server);
+    let tasks = launch(&runtime, &site, &ctl, 3);
+    runtime.block_on(sleep(Duration::from_millis(1500)));
+    ctl.draining.store(true, SeqCst);
+    let start = Instant::now();
+    server.signal("-TERM");
+    let status = server.wait(DRAIN + Duration::from_secs(2));
+    let took = start.elapsed();
+    ctl.stop.cancel();
+    model.extend(runtime.block_on(finish(tasks)));
+    println!("{name} {backend}: stopped in {took:?} with {status}");
+    assert_eq!(status.code(), Some(0), "{}", read(&server.log));
+
+    // Everything acknowledged is there after a restart.
+    let mut server = site.start(&args);
+    runtime.block_on(async {
+        for (name, allowed) in &model {
+            let url = server.url(false, &format!("/pastes/{name}"));
+            let result = request(&probe, Method::Get, &url, Body::empty()).await;
+            let (status, _, body) = result.unwrap();
+            let found = (status == Status::OK).then(|| Content::verify(&body));
+            assert!(
+                allowed.contains(&found),
+                "{name}: {found:?}, not {allowed:?}"
+            );
+        }
+    });
+    println!(
+        "{name} {backend}: verified {} names after the restart",
+        model.len()
+    );
+    server.signal("-INT");
+    assert_eq!(server.wait(DRAIN).code(), Some(0));
+    runtime.shutdown();
+}
+
+#[test]
+fn mixed_load_with_the_reactor_driver() {
+    load(IoDriver::ReactorThread);
+}
+
+#[test]
+fn mixed_load_with_the_worker_driver() {
+    load(IoDriver::Worker);
+}
