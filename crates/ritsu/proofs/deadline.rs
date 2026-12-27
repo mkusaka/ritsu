@@ -224,3 +224,48 @@ macro_rules! checked_race {
     };
 }
 race_steps!(checked_race);
+
+verus! {
+
+// Simulation uses a monotonically increasing serial shared across all
+// deadlines. A late registration sends immediately and displaces nothing.
+spec fn fresh_serial<W>(m:Map<K,W>,serial:u64)->bool {
+    forall|k:K| #[trigger] m.contains_key(k) ==> k.1<serial
+}
+
+fn sim_register<W>(q:&mut BTreeMap<K,W>,key:K,next:W,now:u64)->(ready:Option<W>)
+    requires btree_map_wf(old(q)),fresh_serial(old(q)@,key.1),key.1<u64::MAX,
+    ensures btree_map_wf(final(q)),fresh_serial(final(q)@,(key.1+1) as u64),
+        if key.0<=now {
+            ready==Some(next) && final(q)@==old(q)@
+        } else {
+            ready.is_none() && final(q)@==old(q)@.insert(key,next)
+        },
+{
+    assert(!old(q)@.contains_key(key));
+    let due=elapsed(key.0,now);
+    let (displaced,ready)=update_timer(q,key,next,due);
+    assert(displaced.is_none());
+    if due { assert(q@ =~= old(q)@); }
+    assert forall|k:K| #[trigger] q@.contains_key(k) implies k.1<key.1+1 by {
+        if k!=key {assert(old(q)@.contains_key(k));}
+    }
+    ready
+}
+
+// A tied peer with another serial survives cancellation. Once the
+// expiration batch owns this sender, a later removal returns nothing.
+fn sim_cancel<W>(q:&mut BTreeMap<K,W>,key:K,peer:K,serial:u64)->(out:Option<W>)
+    requires btree_map_wf(old(q)),fresh_serial(old(q)@,serial),key!=peer,
+    ensures btree_map_wf(final(q)),fresh_serial(final(q)@,serial),
+        !final(q)@.contains_key(key),
+        out==if old(q)@.contains_key(key){Some(old(q)@[key])}else{None},
+        old(q)@.contains_key(peer) ==> final(q)@.contains_key(peer) && final(q)@[peer]==old(q)@[peer],
+{
+    let sender=remove_timer(q,key);
+    assert forall|k:K| #[trigger] q@.contains_key(k) implies k.1<serial by {
+        assert(old(q)@.contains_key(k));
+    }
+    sender
+}
+}

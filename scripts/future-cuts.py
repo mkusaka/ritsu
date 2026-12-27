@@ -483,3 +483,38 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed rate mutation: {cut}")
     print("Rate limiter cuts matched, seven mutations rejected")
+
+
+def check_sim(sim, clock):
+    ordered(body(sim, "fn register("), "let mut state=self.0.lock().unwrap();",
+            "let key=(deadline(state.now),state.serial);",
+            'state.serial=new_stamp(state.serial).expect("timer ID exhausted");',
+            "let due=elapsed(key.0,state.now);",
+            "let(old,ready)=update_timer(&mut state.timers,key,tx,due);",
+            "drop(state);", "if let Some(tx)=ready{let _=tx.send(());}",
+            "Sleep{clock:self.clone(),key,rx:Some(rx),}")
+    ordered(body(sim, "fn advance("), "let mut state=self.0.lock().unwrap();",
+            "state.now=state.now.saturating_add(ticks);", "let now=state.now;",
+            "while let(_,Some(tx))=check_clock(&mut state.timers,now){expired.push(tx);}",
+            "drop(state);for tx in expired{let _=tx.send(());}")
+    ordered(body(sim, "impl Drop for Sleep"), "if let Some(rx)=unregister(&mut self.rx){",
+            "let entry=remove_timer(&mut self.clock.0.lock().unwrap().timers,self.key);",
+            "drop(rx);drop(entry);")
+    ordered(body(clock, "impl Clock for crate::sim::Clock"),
+            "match u64::try_from(deadline.as_nanos()){",
+            "Ok(tick)=>crate::sim::Clock::sleep_until(self,tick),",
+            "Err(_)=>self.dormant(),")
+
+
+if __name__ == "__main__":
+    sim = source("crates/ritsu/src/sim.rs")
+    clock = source("crates/ritsu/src/time.rs")
+    check_sim(sim, clock)
+    for cut in ("new_stamp", "update_timer", "check_clock", "remove_timer",
+                "drop(rx);", "drop(state);", "self.dormant()"):
+        try:
+            check_sim(sim.replace(cut, ""), clock.replace(cut, ""))
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed virtual clock mutation: {cut}")
+    print("Virtual timer cuts matched, seven mutations rejected")

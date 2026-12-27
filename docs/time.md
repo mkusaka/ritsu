@@ -170,3 +170,20 @@ beyond `Duration::MAX` never matures. The nonblocking operation reports a
 saturated retry delay in that case. A waiting request can still be cancelled
 to release its turn. Tests use both the last representable instant and a
 deadline one nanosecond beyond it.
+
+## Virtual clock registration
+
+The simulation clock has the same ordered keys as the deadline proof,
+including its concrete `u64` tick type. The real map operations therefore
+admit direct checking. `deadline.rs` checks fresh registration and
+cancellation in addition to first-due removal. The simulation uses the
+timer stamp and unregister bodies checked by `file_cursor.rs`. Rust lock
+exclusion, the one-shot transport across unlock and the conversion of
+`Duration` to nanoseconds are separate boundaries.
+
+The raw tick API saturates relative delays. In contrast, the `time::Clock`
+adapter treats unrepresentable absolute deadlines as never ready, as the
+trait requires. A dormant sleep stores no receiver and reserves no key.
+Cancelling before selection retires its receiver before releasing the
+sender, so the receiver's old waker is not invoked by cancellation. A
+notification selected by a concurrent advance can still arrive.

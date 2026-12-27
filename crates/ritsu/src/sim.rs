@@ -8,6 +8,14 @@ use std::{
     task::{Context, Poll},
 };
 
+include!("io/timer_steps.rs");
+include!("io/deadline_steps.rs");
+macro_rules! timer_items { ($($item:item)*) => { $($item)* }; }
+// Virtual time needs no wake hint for a timer driver thread.
+macro_rules! virtual_deadlines { ($hint:item $($item:item)*) => { $($item)* }; }
+timer_steps!(timer_items);
+deadline_steps!(virtual_deadlines);
+
 type Key = (u64, u64);
 
 #[derive(Default)]
@@ -42,7 +50,7 @@ pub struct Clock(Arc<Mutex<Timeline>>);
 pub struct Sleep {
     clock: Clock,
     key: Key,
-    rx: Receiver<()>,
+    rx: Option<Receiver<()>>,
 }
 
 impl Clock {
@@ -72,21 +80,31 @@ impl Clock {
         }
     }
 
+    // A time::Clock deadline outside the tick range has no registration.
+    pub(crate) fn dormant(&self) -> Sleep {
+        Sleep {
+            clock: self.clone(),
+            key: (0, 0),
+            rx: None,
+        }
+    }
+
     fn register(&self, deadline: impl FnOnce(u64) -> u64) -> Sleep {
         let (tx, rx) = channel();
         let mut state = self.0.lock().unwrap();
         let key = (deadline(state.now), state.serial);
-        state.serial = state.serial.checked_add(1).expect("timer ID exhausted");
-        if key.0 <= state.now {
-            drop(state);
+        state.serial = new_stamp(state.serial).expect("timer ID exhausted");
+        let due = elapsed(key.0, state.now);
+        let (old, ready) = update_timer(&mut state.timers, key, tx, due);
+        drop(state);
+        debug_assert!(old.is_none());
+        if let Some(tx) = ready {
             let _ = tx.send(());
-        } else {
-            state.timers.insert(key, tx);
         }
         Sleep {
             clock: self.clone(),
             key,
-            rx,
+            rx: Some(rx),
         }
     }
 
@@ -96,12 +114,9 @@ impl Clock {
         let mut state = self.0.lock().unwrap();
         state.now = state.now.saturating_add(ticks);
         let mut expired = Vec::new();
-        while state
-            .timers
-            .first_key_value()
-            .is_some_and(|(key, _)| key.0 <= state.now)
-        {
-            expired.push(state.timers.pop_first().unwrap().1);
+        let now = state.now;
+        while let (_, Some(tx)) = check_clock(&mut state.timers, now) {
+            expired.push(tx);
         }
         drop(state);
         for tx in expired {
@@ -149,13 +164,21 @@ impl Interval {
 impl Future for Sleep {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.rx.poll_unmetered(cx).map(|_| ())
+        match self.rx.as_mut() {
+            Some(rx) => rx.poll_unmetered(cx).map(|_| ()),
+            None => Poll::Pending,
+        }
     }
 }
 impl Drop for Sleep {
     fn drop(&mut self) {
-        let entry = self.clock.0.lock().unwrap().timers.remove(&self.key);
-        drop(entry);
+        if let Some(rx) = unregister(&mut self.rx) {
+            let entry = remove_timer(&mut self.clock.0.lock().unwrap().timers, self.key);
+            // Retire the receiver first so cancelling a pending sleep does
+            // not send its own task a spurious sender-closed notification.
+            drop(rx);
+            drop(entry);
+        }
     }
 }
 

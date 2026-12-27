@@ -84,8 +84,10 @@ impl Clock for crate::sim::Clock {
         Duration::from_nanos(crate::sim::Clock::now(self))
     }
     fn sleep_until(&self, deadline: Duration) -> crate::sim::Sleep {
-        let tick = u64::try_from(deadline.as_nanos()).unwrap_or(u64::MAX);
-        crate::sim::Clock::sleep_until(self, tick)
+        match u64::try_from(deadline.as_nanos()) {
+            Ok(tick) => crate::sim::Clock::sleep_until(self, tick),
+            Err(_) => self.dormant(),
+        }
     }
 }
 
