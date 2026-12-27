@@ -2349,3 +2349,18 @@ cross-platform checks are separate gates.
 - Parallel proof workers now take the three generated clients first.
   Stable ordering within groups preserves the input list including
   duplicates. Sequential order and proof settings are unchanged.
+
+## 2026-12-27 — Parallel runtime checks and queue service
+
+- [117 of 117 runtime roots](https://github.com/mkusaka/ritsu/actions/runs/52052245331/job/160945798226)
+  passed in 132.65 seconds with two workers. The generated vacancy
+  client finished in 51.22 seconds including checked_steal. This run is
+  not a controlled speed comparison with the earlier revision.
+- [Weak storage](https://github.com/mkusaka/ritsu/actions/runs/52051324463/job/160942953122)
+  passed 153 of 154 groups. The remaining measured_cycle mutation
+  exhausted the compiler thread stack after the positive proof passed.
+  A verifier crash cannot count as rejection. Retry with the larger
+  stack and the worker timestamp correction.
+- Vectored cursor calls now preserve all input allocations across
+  syscall errors. The new regression checks read-only failure and EOF.
+  Physical queue ranks and full-map service are awaiting verification.
