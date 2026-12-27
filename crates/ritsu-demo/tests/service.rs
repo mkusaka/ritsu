@@ -376,14 +376,21 @@ fn a_client_that_does_not_read_is_disconnected() {
         // More than the buffers of both sockets hold. The author is never
         // affected.
         let sent = 3000u64;
-        for n in 1..=sent {
-            fast.send(long.as_str()).await.unwrap();
-            loop {
-                let line = text(&mut fast).await.unwrap();
-                assert!(!line.starts_with("lagged"));
-                if line.starts_with("msg") {
-                    assert!(line.starts_with(&format!("msg {n} fast xxx")));
-                    break;
+        // Several messages share a round trip. On a loaded machine, single ones
+        // could take longer than the send timeout that the last part tests.
+        const BATCH: u64 = 8;
+        for batch in 0..sent / BATCH {
+            for _ in 0..BATCH {
+                fast.send(long.as_str()).await.unwrap();
+            }
+            for n in batch * BATCH + 1..=(batch + 1) * BATCH {
+                loop {
+                    let line = text(&mut fast).await.unwrap();
+                    assert!(!line.starts_with("lagged"));
+                    if line.starts_with("msg") {
+                        assert!(line.starts_with(&format!("msg {n} fast xxx")));
+                        break;
+                    }
                 }
             }
         }
