@@ -2222,3 +2222,66 @@ fn close_keeps_the_detached_observer_of_a_cancelled_sender() {
     assert!(!tx.close());
     assert_eq!(seen.1.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
+    use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
+
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(Arc::new(0)).unwrap();
+    let payload = Arc::new(3);
+    let mut first = std::pin::pin!(tx.send(Arc::new(1)));
+    let mut second = std::pin::pin!(tx.send(Arc::new(2)));
+    let mut third = Box::pin(tx.send(payload.clone()));
+    let mut last = std::pin::pin!(tx.send(Arc::new(4)));
+    let older = Arc::new(Count(AtomicUsize::new(0)));
+    let fresh = Arc::new(Count(AtomicUsize::new(0)));
+    let tail = Arc::new(Count(AtomicUsize::new(0)));
+    let registered = Waker::from(fresh.clone());
+    let later = Waker::from(tail.clone());
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert!(once(third.as_mut()).is_pending());
+    let mut cx = Context::from_waker(&later);
+    assert!(last.as_mut().poll(&mut cx).is_pending());
+
+    // Select three senders, then steal the slot from each of them.
+    for _ in 0..3 {
+        rx.try_recv().unwrap();
+        tx.try_send(Arc::new(0)).unwrap();
+    }
+    assert!(once(first.as_mut()).is_pending());
+    let earlier = Waker::from(older.clone());
+    let mut cx = Context::from_waker(&earlier);
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    rx.try_recv().unwrap();
+    assert_eq!(older.0.load(Ordering::Relaxed), 0);
+
+    LocalExecutor::new().run_until(async {
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        let mut cx = Context::from_waker(&registered);
+        assert!(third.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(older.0.load(Ordering::Relaxed), 1);
+        assert_eq!(Arc::strong_count(&fresh), 3);
+        drop(third);
+    });
+    assert_eq!(Arc::strong_count(&fresh), 2);
+    assert_eq!(Arc::strong_count(&payload), 1);
+    assert_eq!(fresh.0.load(Ordering::Relaxed), 0);
+    assert_eq!(tail.0.load(Ordering::Relaxed), 0);
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*rx.try_recv().unwrap(), 1);
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*rx.try_recv().unwrap(), 2);
+    assert_eq!(once(last.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(*rx.try_recv().unwrap(), 4);
+}

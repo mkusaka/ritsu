@@ -626,3 +626,20 @@ registered sender retires its exact observer. An already selected sender may
 forward the next eligible callback and cannot recover its own detached right.
 The trace consumes the unsent value last even if the earlier callback failed.
 The callback outcome model assumes that the runtime catches each unwind.
+
+`poll_registered` connects budgeted reader and writer polling to that same
+book. A deferred or granted poll returns the supplied observer intact. A
+pending poll installs it, returns a displaced registration if present, and
+can forward an older peer while restoring a selected ticket. In the latter
+case the returned peer comes from the original book and every other right
+except the restored ticket remains unchanged. The intermediate map is a
+proof view under the transaction lock and requires no runtime allocation.
+
+`restore_then_drop` composes two transactions when no intervening writer
+map mutation occurs. A selected sender loses its turn to an older reservation
+while room is available and an earlier registration waits. It owes that peer
+a callback even at zero budget. Immediate cancellation retires the freshly
+installed observer and discards the private input, with neither a duplicate
+handoff nor a remaining reservation for this sender. The dispatcher receives
+the exact detached peer before cancellation and must return. The four-sender
+regression in `native_sync` exercises this schedule at zero remaining budget.

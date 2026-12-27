@@ -505,6 +505,21 @@ fn grantable<W>(waiting:&BTreeMap<u128,W>,ticket:Option<u128>,available:usize,
     }
 }
 
+// Admission may install the caller and forward an older peer in the
+// same poll. Keep the intermediate map so each move has one owner.
+spec fn poll_change<W>(before:Map<u128,W>,after:Map<u128,W>,key:Option<u128>,
+    supplied:W,retired:Option<W>,forward:Option<(u128,W)>)->bool {
+    match key {
+        None=>after==before && retired==Some(supplied) && forward.is_none(),
+        Some(id)=>{
+            let middle=before.insert(id,supplied);
+            &&& watch_change(before,middle,key,Some(supplied),retired,None)
+            &&& removal(middle,after,forward)
+            &&& forward.is_some() ==> !before.contains_key(id) && forward.unwrap().0<id
+        },
+    }
+}
+
 // A deferred grant does not withdraw its ticket. An exhausted attempt
 // which would block instead installs the latest observer, even when it
 // must restore a selected key and forward another owner's callback.
@@ -523,6 +538,15 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
         overdue.subset_of(old(waiting)@.dom().union(selected)),
         covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
     ensures btree_map_wf(final(waiting)),
+        old(ticket).is_some() && !old(waiting)@.contains_key(old(ticket).unwrap())
+            && !out.1 && !out.2 ==> ({
+                let id=old(ticket).unwrap();
+                &&& *final(ticket)==Some(id)
+                &&& out.4.is_some()==(available>0 && super::earlier(old(waiting)@.dom(),id))
+                &&& out.5@==overdue.insert(id)
+            }),
+        poll_change(old(waiting)@,final(waiting)@,if out.1 || out.2 {None} else {*final(ticket)},
+            wake,out.3,out.4),
         out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.0+(if out.2 {1int} else {0int})==left,
@@ -570,6 +594,15 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
             else {
                 let (forward,marked)=super::covered_retry(waiting,id,wake,available,
                     Ghost(overdue),Ghost(selected),Ghost(writer));
+                proof {
+                    let middle=old(waiting)@.insert(id,wake);
+                    if let Some((k,_))=forward {
+                        assert forall|j:u128| #[trigger] middle.contains_key(j) implies k<=j by {
+                            if j!=id {assert(old(waiting)@.contains_key(j));}
+                        }
+                    }
+                    assert(removal(middle,waiting@,forward));
+                }
                 return (left,false,false,None,forward,marked);
             }
         },
@@ -580,6 +613,7 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
             let keys=old(waiting)@.dom();
             if prior.is_none() {
                 let id=*old(next);
+                assert(!old(waiting)@.contains_key(id));
                 assert forall|j:u128| #[trigger] overdue.contains(j) implies j<id by {
                     if !selected.contains(j) {assert(old(waiting)@.contains_key(j));}
                 }
@@ -612,10 +646,20 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap())
             && older==reserved_before(overdue,old(ticket).unwrap()).len(),
     ensures btree_map_wf(final(waiting)),
+        old(ticket).is_some() && !old(waiting)@.contains_key(old(ticket).unwrap())
+            && !out.1 && !out.2 ==> ({
+                let id=old(ticket).unwrap();
+                &&& *final(ticket)==Some(id)
+                &&& out.4.is_some()==(available>0 && super::earlier(old(waiting)@.dom(),id))
+                &&& out.5@==overdue.insert(id)
+            }),
+        poll_change(old(waiting)@,final(waiting)@,if out.1 || out.2 {None} else {*final(ticket)},
+            wake,out.3,out.4),
         out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.0+(if out.2 {1int} else {0int})==left,
         old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
+        out.1 ==> *final(ticket)==*old(ticket),
         !out.1 && !out.2 ==> final(ticket).is_some(),
         out.2 ==> final(ticket).is_none() && final(waiting)@==old(waiting)@
             && *final(next)==*old(next) && out.3==Some(wake) && out.4.is_none()

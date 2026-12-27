@@ -266,6 +266,7 @@ fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usiz
         covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
     ensures btree_map_wf(final(waiting)),out.1@==overdue.insert(id),
         final(waiting)@.contains_key(id) && final(waiting)@[id]==waker,
+        out.0.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
         match out.0 {
             Some((k,w))=>k<id && old(waiting)@.contains_key(k) && old(waiting)@[k]==w
                 && final(waiting)@==old(waiting)@.insert(id,waker).remove(k)
