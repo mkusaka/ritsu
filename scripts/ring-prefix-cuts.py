@@ -16,6 +16,60 @@ def check(driver, budget, owner):
     exact(owner, "fn complete(", """
         finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
     """)
+    exact(owner, "fn finish_slot(", """
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or duplicate CQE");
+        let flight = item.ok_or_else(invalid)?;
+        let result = if rc < 0 {
+            Err(io::Error::from_raw_os_error(rc.saturating_neg()))
+        } else {
+            Ok(rc as usize)
+        };
+        flight.finish(result);
+        Ok(())
+    """)
+    exact(owner, "fn finish(", """
+            let (file, buffer) = thaw_pair(self.data);
+            let buffer = crate::fs::release_descriptor(file, buffer);
+            let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
+            if let Some(reply) = self.reply {
+                isolate(|| reply.complete(Completion { result, buffer }));
+            } else {
+                // The returned pool permit may wake another user even after
+                // the original observer disconnected.
+                isolate(|| drop(buffer));
+            }
+    """)
+    exact(owner, "fn handoff<F>(", """
+        let (tx, rx) = crate::channel::bounded::<F>(1);
+        let worker = spawn(Box::new(move || {
+            if let Ok(work) = rx.recv_blocking() {
+                work(RecoveryOwner::Reaper);
+            }
+        }));
+        match worker {
+            Ok(worker) => {
+                if let Some(local) = fallback(tx.try_send(work)) {
+                    local(RecoveryOwner::HandoffFailed);
+                }
+                Ok(worker)
+            }
+            Err(error) => {
+                work(RecoveryOwner::SpawnFailed(error.kind()));
+                Err(error)
+            }
+        }
+    """)
+    if not body(owner, "fn defer(").startswith(compact("""
+        recovery.record(&batch, consumed, true, false, 0);
+        for entry in batch.iter_mut().flatten() {
+            let reply = entry.reply.take();
+            isolate(|| drop(reply));
+        }
+        handoff(move |owner| {
+            recovery.claim_drainer(owner);
+            drain_visible(&mut ring, &mut batch, consumed);
+    """)):
+        raise ValueError("review ring prefix observer withdrawal before handoff")
     exact(owner, "fn drain_visible(", """
         for cqe in ring.completion() {
             let _ = complete(&mut batch[..consumed], cqe.user_data(), cqe.result());
@@ -242,6 +296,11 @@ def verify():
         (2, "unresolved=outstanding(&batch);", "unresolved=0;"),
         (2, "consumed,unresolved,deferred:true,", "consumed,unresolved:0,deferred:true,"),
         (2, "frozen_cut(batch.len(),entered,pending)", "batch.len()"),
+        (2, "flight.finish(result);", "drop(flight);"),
+        (2, "isolate(||drop(buffer));", "drop(buffer);"),
+        (2, "entry.reply.take();", "None;"),
+        (2, "local(RecoveryOwner::HandoffFailed);", "drop(local);"),
+        (2, "work(RecoveryOwner::SpawnFailed(error.kind()));", "drop(work);"),
         (2, "claim_batch(batch,token,", "claim_batch(batch,0,"),
         (2, "complete(&mutbatch[..consumed],", "complete(batch,"),
         (2, "return_suffix(batch,consumed,", "return_suffix(batch,0,"),
@@ -263,7 +322,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected nineteen source mutations.")
+    print("Checked ring settlement order and rejected twenty-four source mutations.")
 
 
 if __name__ == "__main__":

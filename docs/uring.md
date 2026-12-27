@@ -986,7 +986,7 @@ reject unconditional refund at exit, interpreting a failed marker as
 success and replacing a late data tag with the reserved marker. The
 [source check](../scripts/ring-prefix-cuts.py) now covers the cut, the
 submission boundary, both completion paths, suffix disposal and drain
-retirement in addition to accounting. It rejects nineteen mutations.
+retirement in addition to accounting. It rejects twenty-four mutations.
 
 ### Repeated reaper windows
 
@@ -1050,7 +1050,14 @@ This client handles one scan of the frozen write prefix. Its inputs
 supply the original batch size, observed SQ depths, push result and
 completion tokens. The client derives arming through can_fence and
 marker_state. Kernel observations, token provenance and the kernel's
-promise not to modify the submitted write image are assumed. It checks allocation rights in the Verus raw
+promise not to modify the submitted write image are assumed.
+It checks allocation rights in the Verus raw
 memory client, not Linux DMA, File drop, the actual Vec allocator
 or callback unwinding. The multi-window slot history still uses a
 no-op callback and records ownership separately.
+
+The source guard also fixes the order of observer withdrawal before
+handoff, failure fallback on a rejected send or spawn, result decoding
+and descriptor release before waking a disconnected pool waiter.
+Mutation controls remove each fallback independently. They protect
+the projection against source drift without proving channel delivery.
