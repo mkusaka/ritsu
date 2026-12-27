@@ -167,6 +167,31 @@ Medians, host 1 / host 2. Times are in µs.
 `Runtime::block_on` follows its runtime already. For `#[ritsu::main]`, which runs on a
 local executor, a measurement like this one could justify a change.
 
+## Two runs after skipping unneeded looks
+
+Runs [52050603833](https://github.com/mkusaka/ritsu/actions/runs/52050603833) and
+[52050617145](https://github.com/mkusaka/ritsu/actions/runs/52050617145) repeated
+the whole evaluation on 7775e2d8 at the same time. The rule agreed beforehand was
+that every limit has to hold in both. The second run met all of them, and the
+first broke one, so **the reactor thread stays the default**.
+
+The broken limit is timer p99 with 1,000 periodic timers beside 5,000 idle
+connections. Medians in microseconds:
+
+| Run, host | Reactor thread | Worker | Tokio |
+| --- | ---: | ---: | ---: |
+| first, 1 | 221 | 277 | 2,061 |
+| first, 2 | 360 | 457 | 2,143 |
+| second, 1 | 274 | 328 | 1,919 |
+| second, 2 | 237 | 304 | 2,098 |
+
+The delay is 54 to 97 µs on every host. With 1,000 active connections the same
+runs show 12 to 41% more replies per second and 57 to 66% lower p99. Whether that
+trade is worth breaking the limit is a decision for the owner, not a result of
+the rule. Timers still fire from their own thread and have to interrupt the
+sleeping worker. Letting the worker sleep until its next deadline would remove
+that step.
+
 ## Atomic slots against the mutex inbox
 
 [Run 52047206411](https://github.com/mkusaka/ritsu/actions/runs/52047206411) on

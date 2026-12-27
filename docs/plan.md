@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | Measured three times, see [defaults](defaults.md). The reactor thread stays the default. The busy-worker limit now holds, but timers without sockets fire more than 10% later at p99 | Skip the queue check while no socket is registered, then rerun the idle group. The flip is prepared on a branch |
+| 3 | Measured five times, see [defaults](defaults.md). Only one limit still breaks: with 1,000 timers and 5,000 idle connections, timer p99 is 54 to 97 µs later | Let a worker sleep until its next deadline instead of being woken by the timer thread, then rerun. The owner may also accept the trade and flip the default now |
 | 4 | Decided: the mutex inbox is the default. Atomic slots broke six limits on both hosts, see [defaults](defaults.md#atomic-slots-against-the-mutex-inbox). The other experimental backends are earlier steps towards it | Owner decision: delete Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs, or keep them frozen. Until then add no features, proofs or tuning for them |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -138,7 +138,7 @@ announced here before they land.
 
 | Group L scope | Paths |
 | --- | --- |
-| Time-bounded worker polling | crates/ritsu/src/io/worker.rs, runtime/sleeper.rs, worker loops |
+| Timers owned by the worker driver | crates/ritsu/src/io/time.rs, clock_owner.rs, worker.rs, runtime/sleeper.rs |
 
 ## Implementation milestones
 
