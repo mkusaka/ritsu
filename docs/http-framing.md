@@ -27,6 +27,9 @@ and bounded body consumer call these functions directly.
   count and completion or error. An arbitrary suffix after a clean line
   and its CRLF is untouched. The proof checks the production scan loop
   over a real slice and the mutable Vec containing the partial line.
+  [copy_plain](../crates/ritsu-http/src/proto/plain.rs) first copies the
+  bytes before the next CR or LF at once. A lemma shows that the scanner
+  would do the same, so the contract of the loop did not change.
   A received line is collected behind the fields before it. The caller adds
   the start of the line to its limit, so the scanner sees a longer line with
   an equally larger limit. That step is not part of the proof.

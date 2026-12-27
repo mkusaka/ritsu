@@ -1,0 +1,69 @@
+//! The part of a line that needs no decision, copied in bulk. The contract is
+//! checked with proofs/framing.rs, which shows that the line scanner would do the
+//! same byte by byte.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+/// Append the bytes before the next CR or LF, but no more than fit below the
+/// limit, and return their number.
+#[cfg_attr(verus_only, verus_spec(count =>
+    requires
+        old(bytes).len() <= limit,
+    ensures
+        count <= input.len(),
+        final(bytes)@ == old(bytes)@ + input@.take(count as int),
+        final(bytes).len() <= limit,
+        forall|j: int| 0 <= j < count ==> #[trigger] input@[j] != 13 && input@[j] != 10,
+))]
+pub(super) fn copy_plain(bytes: &mut Vec<u8>, input: &[u8], limit: usize) -> usize {
+    let room = limit - bytes.len();
+    let len = if input.len() < room {
+        input.len()
+    } else {
+        room
+    };
+    let mut n = 0usize;
+    // A block is compared as a whole. Without a way out of the inner loop, the
+    // compiler uses wide registers.
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            n <= len <= input.len(),
+            forall|j: int| 0 <= j < n ==> #[trigger] input@[j] != 13 && input@[j] != 10,
+        decreases len - n,
+    ))]
+    while len - n >= 8 {
+        let block = &input[n..n + 8];
+        let mut found = false;
+        let mut k = 0usize;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                k <= 8,
+                n + 8 <= len <= input.len(),
+                block@ == input@.subrange(n as int, n + 8),
+                !found ==> forall|j: int| n <= j < n + k
+                    ==> #[trigger] input@[j] != 13 && input@[j] != 10,
+            decreases 8 - k,
+        ))]
+        while k < 8 {
+            #[cfg(verus_only)]
+            proof! { assert(block@[k as int] == input@[n + k]); }
+            found = found | (block[k] == b'\r') | (block[k] == b'\n');
+            k += 1;
+        }
+        if found {
+            break;
+        }
+        n += 8;
+    }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            n <= len <= input.len(),
+            forall|j: int| 0 <= j < n ==> #[trigger] input@[j] != 13 && input@[j] != 10,
+        decreases len - n,
+    ))]
+    while n < len && input[n] != b'\r' && input[n] != b'\n' {
+        n += 1;
+    }
+    bytes.extend_from_slice(&input[..n]);
+    n
+}

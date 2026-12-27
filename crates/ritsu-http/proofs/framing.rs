@@ -1,7 +1,11 @@
+#![feature(proc_macro_hygiene)]
 // The protocol modules call these same bodies. Check each serialized
 // decision, then compose line scans and body windows across input splits.
 use vstd::prelude::*;
 fn main() {}
+
+#[path = "../src/proto/plain.rs"]
+mod plain;
 
 mod checked {
 use super::*;
@@ -10,7 +14,7 @@ macro_rules! framing {
     ($line:item
      pub(super) fn line_byte($v:ident:&mut Vec<u8>,$cr:ident:&mut bool,$b:ident:u8,$lim:ident:usize)->LineStep $push:block
      pub(super) fn scan_line($bytes:ident:&mut Vec<u8>,$crflag:ident:&mut bool,$input:ident:&[u8],$limit:ident:usize)->(usize,LineStep) {
-         let mut $i:ident=0usize;
+         let mut $i:ident=$bulk:expr;
          let mut $step:ident=LineStep::More;
          while $index:ident<$src:ident.len() && matches!($current:ident,LineStep::More) $body:block
          $end:expr
@@ -91,11 +95,13 @@ macro_rules! framing {
                       ==(Scan{line:Line{bytes:final($bytes)@,cr:*final($crflag),step:out.1},used:out.0 as nat}),
             {
                 let ghost start=Scan{line:Line{bytes:$bytes@,cr:*$crflag,step:LineStep::More},used:0};
-                let mut $i=0usize;
+                let mut $i=$bulk;
+                proof {
+                    if !*old($crflag) {bulk(start,$input@.take($i as int),$limit);}
+                }
                 let mut $step=LineStep::More;
                 while $index<$src.len() && matches!($current,LineStep::More)
                     invariant $i<=$input.len(),$bytes@.len()<=$limit,
-                        $i==0 ==> $step==LineStep::More,
                         scan(start,$input@.take($i as int),$limit)==
                             (Scan{line:Line{bytes:$bytes@,cr:*$crflag,step:$step},used:$i as nat}),
                     decreases $input.len()-$i,
@@ -430,6 +436,22 @@ proof fn split(s:Scan,left:Seq<u8>,right:Seq<u8>,limit:usize)
         split(s,left,right.drop_last(),limit);
         assert((left+right).drop_last() =~= left+right.drop_last());
         assert((left+right).last()==right.last());
+    }
+}
+
+// What copy_plain does at once is what the scanner does byte by byte.
+proof fn bulk(s:Scan,bytes:Seq<u8>,limit:usize)
+    requires s.line.step==LineStep::More,!s.line.cr,clean(bytes),
+        s.line.bytes.len()+bytes.len()<=limit,
+    ensures scan(s,bytes,limit)==(Scan{
+        line:Line{bytes:s.line.bytes+bytes,..s.line},used:s.used+bytes.len()}),
+    decreases bytes.len(),
+{
+    if bytes.len()==0 {
+        assert(s.line.bytes+bytes =~= s.line.bytes);
+    } else {
+        bulk(s,bytes.drop_last(),limit);
+        assert((s.line.bytes+bytes.drop_last()).push(bytes.last()) =~= s.line.bytes+bytes);
     }
 }
 

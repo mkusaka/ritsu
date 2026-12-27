@@ -323,6 +323,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     "$tmp/chunk-prefix"
 fi
 cp crates/ritsu-http/proofs/framing.rs "$tmp/http/proofs/"
+cp crates/ritsu-http/src/proto/plain.rs "$tmp/http/src/proto/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http/src/proto/framing.rs >"$tmp/http/src/proto/framing.rs"
@@ -682,6 +683,24 @@ if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module checked --verify-
     exit 1
 fi
 echo 'Rejected a chunk size scan crossing an extension delimiter.'
+
+# The bulk copy must stop at both ends of a line and at the limit.
+cp crates/ritsu-http/src/proto/framing.rs "$tmp/http/src/proto/"
+plain_control() {
+    local change=$1 expected=$2
+    sed "$change" crates/ritsu-http/src/proto/plain.rs >"$tmp/http/src/proto/plain.rs"
+    if cmp -s crates/ritsu-http/src/proto/plain.rs "$tmp/http/src/proto/plain.rs" ||
+        "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module plain >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+plain_control "s/ | (block\[k\] == b'\\\\n')//" 'invariant not satisfied'
+plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
+plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
+plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
+echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

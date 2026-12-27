@@ -3,6 +3,9 @@ use std::hint::black_box;
 use std::time::Instant;
 
 #[allow(dead_code)]
+#[path = "../../../crates/ritsu-http/src/proto/plain.rs"]
+mod plain;
+#[allow(dead_code)]
 mod framing {
     macro_rules! framing {
         ($($item:item)*) => { $($item)* };

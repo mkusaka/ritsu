@@ -32,7 +32,8 @@ framing! {
 
     // Stop before any bytes belonging to the next line, body or message.
     pub(super) fn scan_line(bytes: &mut Vec<u8>, cr: &mut bool, input: &[u8], limit: usize) -> (usize, LineStep) {
-        let mut i = 0usize;
+        // After a CR, only LF may follow.
+        let mut i = if *cr { 0 } else { super::plain::copy_plain(bytes, input, limit) };
         let mut step = LineStep::More;
         while i < input.len() && matches!(step, LineStep::More) {
             step = line_byte(bytes, cr, input[i], limit);

@@ -34,6 +34,5 @@ buffer if it arrives in one piece. In smaller pieces the buffer grows by doublin
 limit. A line behind others is the same with both moved by the start of the line, so
 the proven function did not change.
 
-**What would change it.** The parser still looks at one byte at a time, about 3 ns for
-each. A scan of whole words would need a new proof. It would gain more than any
-other storage.
+**What would change it.** Numbers of a real program with other heads than these. The
+scan of a line was the largest remaining cost and is now faster by itself.
