@@ -8,7 +8,10 @@ use loom::thread;
 // Compile the same slot code against Loom synchronization primitives.
 #[path = "../../src/slot.rs"]
 mod slot;
-use slot::{oneshot, TryTakeError};
+#[path = "../../src/transitions.rs"]
+mod transitions;
+use slot::oneshot;
+use transitions::TryTakeError;
 
 fn message_passing(publish: Ordering, observe: Ordering) {
     loom::model(move || {
