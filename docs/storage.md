@@ -7124,3 +7124,21 @@ suffix are distinguished by position and slot identity. A
 mutation that treats the first probe as completed must fail.
 These witnesses require a well-formed queue and normal callback
 return. They do not establish a bound on worker scheduling.
+
+### B638. Interleave a worker with the ready scan
+
+A suspended member can finish before the next probe. Use the
+projected worker settlement body after a pending head installs
+its observer. The worker must append the key once, keep the
+existing suffix in order, return its registration and preserve
+every unrelated receipt. This is a serialized publication cut
+between two cooperative polls, not an OS scheduling model.
+
+### B639. Resume at the original completed member
+
+The pending head now finishes between probes. It moves to
+the tail behind a pre-existing completed member, shifting
+the target position by one. Composition with the prefix
+client checks the selected receipt, untouched suffix and
+newly published tail with its own payload and owner. A
+control uses the pre-publication position on resumption.

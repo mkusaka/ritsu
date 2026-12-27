@@ -997,6 +997,8 @@ def verify(directory, verifier, owner, exact):
         ("settle_worker", "proof {paired=false;}", "proof {paired=true;}", "assert(!paired)"),
         ("request_worker", "let waiter = disarm(worker);", "let waiter=None::<B>;",
          "assert(worker.is_none())"),
+        ("resume_after_finish", "let offset=position-1;", "let offset=position;",
+         "assert(queue@[offset as int]==target)"),
         ("first_finished", "let selected=i==position;", "let selected=true;", "assert(result.is_some())"),
         ("consume_front", "selected.unwrap()", "{let _=take_ready(queue); selected.unwrap()}",
          "assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int))"),
@@ -1063,5 +1065,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, sixteen JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, seventeen JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")
