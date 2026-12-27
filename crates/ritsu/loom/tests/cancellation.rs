@@ -100,3 +100,44 @@ fn two_publishers_race_repoll_and_withdrawal() {
         assert!(batch.is_empty());
     });
 }
+
+// Read the side effects before joining either publisher. The winner is
+// learned only afterwards. A subscriber may observe either exchange,
+// but must always see the winner's earlier write.
+fn publication_visibility(acquire: bool) {
+    loom::model(move || {
+        let flag = Arc::new(AtomicBool::new(false));
+        let payload = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let [first, second] = [0, 1].map(|id| {
+            let flag = flag.clone();
+            let payload = payload.clone();
+            thread::spawn(move || {
+                payload[id].store(true, Ordering::Relaxed);
+                !set_token(&flag)
+            })
+        });
+        let signalled = if acquire {
+            read_token(&flag)
+        } else {
+            flag.load(Ordering::Relaxed)
+        };
+        let observed = [0, 1].map(|i| payload[i].load(Ordering::Relaxed));
+        let wins = [first.join().unwrap(), second.join().unwrap()];
+        assert_ne!(wins[0], wins[1]);
+        if signalled {
+            let winner = usize::from(wins[1]);
+            assert!(observed[winner], "winner publication was not acquired");
+        }
+    });
+}
+
+#[test]
+fn successful_cancellation_read_acquires_the_first_publication() {
+    publication_visibility(true);
+}
+
+#[test]
+#[should_panic(expected = "winner publication was not acquired")]
+fn relaxed_cancellation_read_can_miss_the_first_publication() {
+    publication_visibility(false);
+}
