@@ -596,9 +596,15 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
         decreases tokens.len()-i,
     {
         let (valid,chunked)=tokens[i];
-        state=coding_step(state,valid,chunked);
+        assert(tokens@[i as int]==(valid,chunked));
+        let prior=state;
+        state=coding_step(prior,valid,chunked);
         if state==Coding::Invalid {
-            assert(i>0 || tokens@[0]!=(true,true));
+            if i==0 {
+                assert(prior==Coding::Start);
+                assert(!valid);
+                assert(tokens@[0].0==valid);
+            }
             return state;
         }
         i+=1;
