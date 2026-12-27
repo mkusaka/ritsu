@@ -58,8 +58,28 @@ impl Vacancy {
     }
 
     fn wake_oldest(&self) {
-        if let Some((_, waker)) = self.update(|queue| queue.parked.pop_first()) {
-            let _ = isolated(|| waker.wake());
+        let (first, limit) = self.update(|queue| (queue.parked.pop_first(), queue.next));
+        let Some((id, waker)) = first else { return };
+        if isolated(|| waker.wake()).is_err() {
+            self.retry_release(id, limit);
+        }
+    }
+
+    // A failed callback may synchronously register the same ticket again
+    // or add new ones. Walk only later tickets from this release's cohort
+    // and stop as soon as one callback returns normally.
+    #[cold]
+    fn retry_release(&self, mut failed: u64, limit: u64) {
+        while failed < limit {
+            let next = self.update(|queue| {
+                let (&id, _) = queue.parked.range(failed + 1..=limit).next()?;
+                Some((id, queue.parked.remove(&id).unwrap()))
+            });
+            let Some((id, waker)) = next else { return };
+            if isolated(|| waker.wake()).is_ok() {
+                return;
+            }
+            failed = id;
         }
     }
 

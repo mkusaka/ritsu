@@ -1056,3 +1056,70 @@ fn a_release_callback_can_refill_the_lane_before_the_old_join_settles() {
         }
     });
 }
+
+#[test]
+fn panicking_observers_cannot_strand_the_next_waiter() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let mut first = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let mut second = std::pin::pin!(rt.spawn_wait(async { 7 }));
+            let mut third = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let fail = Repoll(std::sync::Mutex::new(Some(Box::new(|| panic!("first")))));
+            let wake = Waker::from(Arc::new(fail));
+            let chosen = Arc::<Parent>::default();
+            let later = Arc::<Parent>::default();
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            assert!(chosen.poll(second.as_mut()).is_pending());
+            assert!(later.poll(third.as_mut()).is_pending());
+            held.finish();
+            assert_eq!(chosen.wakes(), 1);
+            assert_eq!(later.wakes(), 0);
+            let task = rt.block_on(second).unwrap();
+            assert_eq!(rt.block_on(task).unwrap(), 7);
+        }
+    });
+}
+
+#[test]
+fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let spawner = rt.spawner();
+            let mut first = Box::pin(async move { spawner.spawn_wait(pending::<()>()).await });
+            let repoll = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(repoll.clone());
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            let mut second = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let chosen = Arc::<Parent>::default();
+            assert!(chosen.poll(second.as_mut()).is_pending());
+
+            let (sent, received) = mpsc::channel();
+            let spawner = rt.spawner();
+            let replacement = Arc::<Parent>::default();
+            let rearmed = replacement.clone();
+            *repoll.0.lock().unwrap() = Some(Box::new(move || {
+                let guard = spawner.spawn(pending::<()>()).unwrap();
+                assert!(rearmed.poll(first.as_mut()).is_pending());
+                sent.send((guard, first)).unwrap();
+                panic!("rearmed");
+            }));
+            held.finish();
+            let (guard, first) = received.recv_timeout(LIMIT).unwrap();
+            assert_eq!(replacement.wakes(), 0);
+            assert_eq!(chosen.wakes(), 1);
+            drop(first);
+            guard.abort();
+            assert!(rt.block_on(guard).unwrap_err().is_cancelled());
+        }
+    });
+}

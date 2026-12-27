@@ -276,3 +276,16 @@ seat, dropping its absent ticket has to signal the next waiter. The new
 task stays pending until this check so its own release cannot satisfy it.
 This interleaving is checkable with the existing register, selection,
 submission and cancellation clients, assuming callback return.
+
+## A panicking admission observer
+
+An isolated wake failure previously consumed the only release signal.
+A younger waiter could sleep indefinitely while the slot stayed free.
+The recovery path can be checked at each queue update. Take the largest
+issued ticket with the original minimum and visit strictly later tickets
+up to that limit, stopping at the first callback that returns normally.
+Reentry may change the map or rearm a ticket. The cursor and ceiling
+bound this traversal independently of those edits. As for pop_first,
+ordered BTreeMap lookup, callback return or unwind, and mutex delivery
+are premises. A callback that suppresses the signal and returns normally
+cannot be detected here.

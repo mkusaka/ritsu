@@ -41,8 +41,14 @@ def project():
           'fn released(&self) {fence(Ordering::SeqCst); if self.waiting.load(Ordering::Relaxed)!=0'
           '{self.wake_oldest();}}',
           'fn offered(&self) {if self.waiting.load(Ordering::Relaxed)!=0 {self.wake_oldest();}}',
-          'if let Some((_,waker))=self.update(|queue| queue.parked.pop_first())'
-          '{let _=isolated(|| waker.wake());}',
+          'let(first,limit)=self.update(|queue|(queue.parked.pop_first(),queue.next));'
+          'let Some((id,waker))=first else{return};'
+          'if isolated(||waker.wake()).is_err(){self.retry_release(id,limit);}',
+          'while failed<limit{let next=self.update(|queue|{'
+          'let (&id,_)=queue.parked.range(failed+1..=limit).next()?;'
+          'Some((id,queue.parked.remove(&id).unwrap()))});'
+          'let Some((id,waker))=next else{return};'
+          'if isolated(||waker.wake()).is_ok(){return;}failed=id;}',
           'for (_,waker) in self.update(|queue| std::mem::take(&mut queue.parked))'
           '{let _=isolated(|| waker.wake());}',
           'queue.parked.insert(id,waker) }); fence(Ordering::SeqCst);')
