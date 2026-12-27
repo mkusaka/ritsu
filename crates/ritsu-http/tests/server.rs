@@ -850,3 +850,37 @@ fn a_body_over_the_default_is_refused_before_it_is_requested() {
         assert!(matches!(result, Err(Error::BodyTooLarge)));
     }
 }
+
+#[test]
+fn head_and_body_leave_in_one_call_and_survive_every_partial_write() {
+    let respond = |size: usize| {
+        move |mut exchange: Exchange<Script>| async move {
+            let body: Vec<u8> = (0..size).map(|n| b'a' + (n % 26) as u8).collect();
+            exchange.respond(Response::new(Status::OK).body(body)).await
+        }
+    };
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(2);
+    let body =
+        |size: usize| -> String { (0..size).map(|n| (b'a' + (n % 26) as u8) as char).collect() };
+    // Copied behind the head, passed beside it, and beyond any copy.
+    for size in [0, 100, 600, 9000] {
+        let expected = ok(&body(size)).repeat(2);
+        for (vectored, calls) in [(true, 1), (false, 1 + usize::from(size > 8192))] {
+            let (mut script, output) = Script::text(&input);
+            script.vectored = vectored;
+            let (text, result) = run((script, output.clone()), config(), respond(size));
+            result.unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(output.writes(), 2 * calls, "{size} {vectored}");
+        }
+    }
+    // Ends calls inside the head, between both and inside the body.
+    let expected = ok(&body(600)).repeat(2);
+    for most in 1..300 {
+        let (mut script, output) = Script::text(&input);
+        (script.vectored, script.write_size) = (true, most);
+        let (text, result) = run((script, output), config(), respond(600));
+        result.unwrap();
+        assert_eq!(text, expected, "{most}");
+    }
+}

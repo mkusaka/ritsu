@@ -9,7 +9,7 @@ use ritsu::{
 };
 use std::{
     future::{poll_fn, Future},
-    io,
+    io::{self, IoSlice},
     panic::{catch_unwind, AssertUnwindSafe},
     pin::pin,
     task::Poll,
@@ -21,6 +21,8 @@ const BUFFER: usize = 8 * 1024;
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
+/// Largest body copied behind its head if the stream takes several buffers.
+const SMALL: usize = 512;
 
 /// One stream with its over-read input and its unsent output.
 pub(crate) struct Transport<S> {
@@ -150,19 +152,31 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         if self.broken {
             return Err(Error::InvalidState("an earlier write was interrupted"));
         }
-        let rest = if data.len() <= BUFFER {
+        // Small data costs less to copy than to pass separately. Without a
+        // vectored write, a separate part also costs another call.
+        let most = if self.stream.is_write_vectored() {
+            SMALL
+        } else {
+            BUFFER
+        };
+        let rest = if data.len() <= most {
             self.out.extend_from_slice(data);
             &[]
         } else {
             data
         };
         self.broken = true;
-        self.resume(limit).await?;
         let mut sent = 0;
         while sent < rest.len() {
             self.unflushed = true;
-            sent += write_once(&mut self.stream, &mut self.pace, &rest[sent..], limit).await?;
+            let head = &self.out[self.sent..];
+            let parts = [IoSlice::new(head), IoSlice::new(&rest[sent..])];
+            let count = write_once(&mut self.stream, &mut self.pace, &parts, limit).await?;
+            let of_head = count.min(head.len());
+            self.sent += of_head;
+            sent += count - of_head;
         }
+        self.resume(limit).await?;
         if self.unflushed {
             let limit = self.pace.limit(limit);
             let start = Instant::now();
@@ -179,8 +193,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     pub async fn resume(&mut self, limit: Duration) -> Result<(), Error> {
         while self.sent < self.out.len() {
             self.unflushed = true;
-            let unsent = &self.out[self.sent..];
-            match write_once(&mut self.stream, &mut self.pace, unsent, limit).await {
+            let unsent = [IoSlice::new(&self.out[self.sent..])];
+            match write_once(&mut self.stream, &mut self.pace, &unsent, limit).await {
                 Ok(count) => self.sent += count,
                 Err(error) => {
                     self.broken = true;
@@ -298,7 +312,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
 async fn write_once<S: AsyncWrite>(
     stream: &mut S,
     pace: &mut Pace,
-    data: &[u8],
+    parts: &[IoSlice<'_>],
     limit: Duration,
 ) -> Result<usize, Error> {
     loop {
@@ -306,14 +320,14 @@ async fn write_once<S: AsyncWrite>(
         let limit = pace.limit(limit);
         let written = {
             let _clock = Stopwatch::start(&mut pace.blocked);
-            timeout(limit, stream.write(data)).await
+            timeout(limit, stream.write_vectored(parts)).await
         };
         return match written {
             Err(_) => Err(Error::Timeout("write")),
             Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
             Ok(Err(e)) => Err(e.into()),
             Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-            Ok(Ok(count)) if count > data.len() => {
+            Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
                 Err(io::Error::from(io::ErrorKind::InvalidData).into())
             }
             Ok(Ok(count)) => {

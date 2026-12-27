@@ -412,6 +412,22 @@ pub trait AsyncWrite: Send {
         &'a mut self,
         src: &'a [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
+    /// Write a possibly partial prefix of several buffers, one after the other.
+    /// Cancellation follows [write](Self::write). The default writes from the
+    /// first buffer that is not empty, which is correct for every writer.
+    fn write_vectored<'a>(
+        &'a mut self,
+        parts: &'a [io::IoSlice<'a>],
+    ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
+        let first = parts.iter().find(|part| !part.is_empty());
+        self.write(first.map_or(&[], |part| part))
+    }
+    /// Whether [write_vectored](Self::write_vectored) takes more than one buffer
+    /// at once. If not, it is better to copy small parts together. Wrappers must
+    /// forward both methods.
+    fn is_write_vectored(&self) -> bool {
+        false
+    }
     /// Write the first count bytes of a pooled buffer and return it with the
     /// result. Cancellation follows [write](Self::write) and returns the
     /// buffer to its pool.
@@ -497,6 +513,15 @@ macro_rules! byte_stream {
         impl AsyncWrite for $kind {
             async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
                 Self::write(self, src).await
+            }
+            async fn write_vectored<'a>(
+                &'a mut self,
+                parts: &'a [io::IoSlice<'a>],
+            ) -> io::Result<usize> {
+                Self::write_vectored(self, parts).await
+            }
+            fn is_write_vectored(&self) -> bool {
+                true
             }
             async fn close_write(&mut self) -> io::Result<()> {
                 split::close_write(self)

@@ -274,3 +274,21 @@ fn appended_plaintext_survives_cancelled_reads() {
         }
     });
 }
+
+#[test]
+fn several_buffers_share_a_record() {
+    use ritsu::io::AsyncWrite;
+    run(async {
+        let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().outgoing();
+        let parts = [&b"head "[..], b"", b"and body"].map(std::io::IoSlice::new);
+        assert_eq!(client.write_vectored(&parts).await.unwrap(), 13);
+        client.flush().await.unwrap();
+        // Content type and tag of one record, not of two.
+        assert_eq!(tap.buffered(), 5 + 13 + 1 + 16);
+        let mut received = [0; 13];
+        server.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"head and body");
+        assert_eq!(client.write_vectored(&[]).await.unwrap(), 0);
+    });
+}

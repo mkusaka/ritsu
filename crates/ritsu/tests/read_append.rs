@@ -1,4 +1,5 @@
-//! Reads that append to a vector, through every kind of stream half.
+//! Reads that append to a vector and writes from several buffers, through every
+//! kind of stream half.
 use ritsu::{
     io::{timeout, AsyncRead, AsyncWrite, Listener, Stream},
     LocalExecutor,
@@ -29,7 +30,9 @@ async fn check(mut reader: impl AsyncRead, mut writer: impl AsyncWrite) {
         assert_eq!(out, b"before");
     }
     assert_eq!(out.capacity(), 6, "a wait takes no memory");
-    writer.write(b" and after").await.unwrap();
+    assert!(writer.is_write_vectored());
+    let parts = [&b""[..], b" and", b"", b" after"].map(io::IoSlice::new);
+    assert_eq!(writer.write_vectored(&parts).await.unwrap(), 10);
     let mut expected = b"before".to_vec();
     for limit in [4, 100_000] {
         let start = out.len();
@@ -96,4 +99,25 @@ fn the_default_leaves_nothing_behind() {
         Poll::Ready(Ok(2))
     ));
     assert_eq!(out, [1, 7, 7]);
+}
+
+#[test]
+fn the_default_writes_from_the_first_buffer_with_data() {
+    struct Sink(Vec<u8>);
+    impl AsyncWrite for Sink {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(src);
+            Ok(src.len())
+        }
+    }
+    let mut sink = Sink(Vec::new());
+    assert!(!sink.is_write_vectored());
+    let parts = [&b""[..], b"ab", b"cd"].map(io::IoSlice::new);
+    let written = poll_once(sink.write_vectored(&parts));
+    assert!(matches!(written, Poll::Ready(Ok(2))));
+    assert!(matches!(
+        poll_once(sink.write_vectored(&[])),
+        Poll::Ready(Ok(0))
+    ));
+    assert_eq!(sink.0, b"ab");
 }

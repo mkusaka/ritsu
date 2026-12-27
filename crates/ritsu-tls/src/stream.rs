@@ -352,7 +352,11 @@ impl<S: Transport> TlsReadHalf<S> {
 impl<S: Transport> TlsWriteHalf<S> {
     /// As [`TlsStream::write`].
     pub async fn write(&mut self, src: &[u8]) -> io::Result<usize> {
-        if src.is_empty() {
+        self.write_parts(&[io::IoSlice::new(src)]).await
+    }
+
+    async fn write_parts(&mut self, parts: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        if parts.iter().all(|part| part.is_empty()) {
             return Ok(0);
         }
         ritsu::coop::checkpoint().await;
@@ -364,7 +368,9 @@ impl<S: Transport> TlsWriteHalf<S> {
             sender.check()?;
             // Acceptance and completion coincide. Nothing below suspends.
             // Exhausted TLS 1.2 keys fail this and queue close_notify.
-            let result = shared.session.lock().unwrap().conn.writer().write(src);
+            let mut session = shared.session.lock().unwrap();
+            let result = session.conn.writer().write_vectored(parts);
+            drop(session);
             let _ = shared.poll_records(&mut sender, cx, Side::Write);
             sender.check()?;
             Poll::Ready(result)
@@ -629,6 +635,12 @@ impl<S: Transport> AsyncWrite for TlsStream<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
     }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        self.write.write_parts(parts).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
     async fn flush(&mut self) -> io::Result<()> {
         Self::flush(self).await
     }
@@ -639,6 +651,12 @@ impl<S: Transport> AsyncWrite for TlsStream<S> {
 impl<S: Transport> AsyncWrite for TlsWriteHalf<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
+    }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        self.write_parts(parts).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
     }
     async fn flush(&mut self) -> io::Result<()> {
         Self::flush(self).await

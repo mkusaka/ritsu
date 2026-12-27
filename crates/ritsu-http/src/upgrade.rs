@@ -73,6 +73,12 @@ impl<S: AsyncWrite> AsyncWrite for Upgraded<S> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         self.stream.write(src).await
     }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        self.stream.write_vectored(parts).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
     async fn flush(&mut self) -> io::Result<()> {
         self.stream.flush().await
     }

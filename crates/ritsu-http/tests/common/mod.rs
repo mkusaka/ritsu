@@ -5,7 +5,10 @@ use std::{
     collections::VecDeque,
     future::{pending, Future},
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -32,8 +35,12 @@ pub enum Step {
 }
 
 #[derive(Clone, Default)]
-pub struct Output(Arc<Mutex<Vec<u8>>>);
+pub struct Output(Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>);
 impl Output {
+    /// Calls that wrote something.
+    pub fn writes(&self) -> usize {
+        self.1.load(Ordering::Relaxed)
+    }
     /// Everything written so far, without the Date lines.
     pub fn text(&self) -> String {
         let bytes = self.0.lock().unwrap().clone();
@@ -50,6 +57,8 @@ pub struct Script {
     output: Output,
     /// Bytes accepted per write. Zero blocks every write.
     pub write_size: usize,
+    /// Take several buffers at once.
+    pub vectored: bool,
 }
 impl Script {
     pub fn new(steps: impl IntoIterator<Item = Step>) -> (Self, Output) {
@@ -58,6 +67,7 @@ impl Script {
             steps: steps.into_iter().collect(),
             output: output.clone(),
             write_size: usize::MAX,
+            vectored: false,
         };
         (script, output)
     }
@@ -106,12 +116,24 @@ impl AsyncWrite for Script {
         if count == 0 {
             pending::<()>().await;
         }
+        self.output.1.fetch_add(1, Ordering::Relaxed);
         self.output
             .0
             .lock()
             .unwrap()
             .extend_from_slice(&src[..count]);
         Ok(count)
+    }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        if self.vectored {
+            let all: Vec<u8> = parts.iter().flat_map(|part| part.iter().copied()).collect();
+            return self.write(&all).await;
+        }
+        let first = parts.iter().find(|part| !part.is_empty());
+        self.write(first.unwrap()).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.vectored
     }
 }
 

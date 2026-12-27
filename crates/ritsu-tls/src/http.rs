@@ -105,6 +105,18 @@ impl<S: Transport + AsyncRead + AsyncWrite> AsyncWrite for HttpsStream<S> {
             Self::Tls(stream) => stream.write(src).await,
         }
     }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [io::IoSlice<'a>]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write_vectored(parts).await,
+            Self::Tls(stream) => stream.write_vectored(parts).await,
+        }
+    }
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Plain(stream) => stream.is_write_vectored(),
+            Self::Tls(stream) => stream.is_write_vectored(),
+        }
+    }
     async fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Plain(stream) => stream.flush().await,

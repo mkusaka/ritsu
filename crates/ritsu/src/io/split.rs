@@ -264,6 +264,12 @@ impl<P: Share> AsyncWrite for WriteHalf<P> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         Self::write(self, src).await
     }
+    async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
+        Self::write_vectored(self, parts).await
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
     async fn close_write(&mut self) -> io::Result<()> {
         self.shutdown()
     }
