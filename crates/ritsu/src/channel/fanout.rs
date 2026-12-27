@@ -235,7 +235,9 @@ impl<T> Cursor<T> {
                 crate::coop::spend();
                 return value;
             }
-            wait.await;
+            // A publisher can be preempted between unlocking and
+            // notifying. An older publication may already be seen.
+            super::wait_for_retry(wait).await;
         }
     }
 }

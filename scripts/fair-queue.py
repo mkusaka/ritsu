@@ -133,7 +133,7 @@ def check_withdrawal(primitives, locks):
     """)
 
 
-def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks):
+def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks, fanout):
     exact(channel, "fn wait_readable(", """
         let mut state=self.state.lock().unwrap();
         loop{
@@ -210,6 +210,21 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             immediate=false;
             result
         }).await;
+    """)
+    exact(fanout, "async fn recv(&mut self)->Result<Arc<T>,broadcast::RecvError>", """
+        loop{
+            std::future::poll_fn(crate::coop::poll_available).await;
+            if let Some(value)=Self::check(&self.shared,&mut self.seen){
+                crate::coop::spend();
+                return value;
+            }
+            let wait=self.shared.changed.listen();
+            if let Some(value)=Self::check(&self.shared,&mut self.seen){
+                crate::coop::spend();
+                return value;
+            }
+            super::wait_for_retry(wait).await;
+        }
     """)
     check_admission(primitives, locks)
     check_withdrawal(primitives, locks)
@@ -565,10 +580,12 @@ if __name__ == "__main__":
     inputs = [source("crates/ritsu/" + path) for path in (
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
         "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
-        "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs", "src/sync/locks.rs",
+        "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs", "src/sync/locks.rs", "src/channel/fanout.rs",
     )]
     check(*inputs)
     changes = [
+        (11, "super::wait_for_retry(wait).await", "wait.await"),
+        (11, "crate::coop::spend();", ""),
         (2, "immediate&&result.is_ready()", "result.is_ready()"),
         (2, "immediate=false;", ""),
         (2, "wait_for_retry(waiting.0.as_mut().unwrap()).await;", "waiting.0.as_mut().unwrap().await;"),

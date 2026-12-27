@@ -554,3 +554,54 @@ fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Opti
 
 // Expand the second set of shared macros only after the nested client.
 include!("fair_channel.rs");
+
+// Priority and mailbox use listeners that may be detached before their
+// first poll. Polling a stale listener then starting another attempt must
+// make progress even though no payload transfer committed.
+verus! {
+fn retry_observation(first:bool,ready:bool,left:u32)->(out:(bool,u32))
+    ensures !out.0,
+        if first && ready && left>0 {out.1+1==left} else {out.1==left},
+{
+    let after=if first && ready {quota::charge(left).0} else {left};
+    (false,after)
+}
+
+fn resume_listener(first:u32,resumed:u32)->(out:u32)
+    ensures out==resumed,
+{
+    let (next,kept)=retry_observation(true,false,first);
+    assert(kept==first);
+    retry_observation(next,true,resumed).1
+}
+
+// The schedule is an arbitrary finite prefix of attempted waits. On
+// each immediately ready pass, reentry may consume some or all of the
+// remaining quota. A pending poll ends this turn. A fresh retry cannot
+// start with zero quota. This bound is independent of the prefix length.
+fn retry_prefix(first_ready:&[bool],reentrant:&[u32],start:u32)->(out:(usize,u32,bool))
+    requires first_ready.len()==reentrant.len(),
+    ensures out.0<=first_ready.len(),out.0+out.1<=start,
+        out.0<first_ready.len() ==> out.1==0 || out.2,
+        out.2 ==> out.0<first_ready.len() && !first_ready@[out.0 as int],
+        forall|k:int| #![trigger first_ready@[k]] 0<=k<out.0 ==> first_ready@[k],
+{
+    let mut i=0usize;
+    let mut left=start;
+    while i<first_ready.len() && left>0
+        invariant i<=first_ready.len(),first_ready.len()==reentrant.len(),i+left<=start,
+            forall|k:int| #![trigger first_ready@[k]] 0<=k<i ==> first_ready@[k],
+        decreases first_ready.len()-i,
+    {
+        let observed=reentrant[i];
+        let balance=if observed<left {observed} else {left};
+        let ready=first_ready[i];
+        let (_,remaining)=retry_observation(true,ready,balance);
+        if !ready {return (i,remaining,true);}
+        assert(remaining<left);
+        left=remaining;
+        i+=1;
+    }
+    (i,left,false)
+}
+}

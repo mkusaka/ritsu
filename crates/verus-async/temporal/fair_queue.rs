@@ -1198,6 +1198,9 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
         let before=Turn{q,last:Event::Other};
         assert(q.live.contains(id));
         assert(queue_next()(before,after));
+        assert(ahead(q.overdue,id) =~= ahead(overdue,id));
+        assert(q.available>ahead(q.overdue,id).len());
+        assert(t@.live==q.live.remove(id));
         assert(done()(after));
         crossing(before,after,true);
     }

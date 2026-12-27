@@ -198,6 +198,27 @@ Delivery through the condition variable and the scheduling of the
 reader are separate obligations. The source check follows the lock
 release, notification and disposition of the private value.
 
+## Immediate listener retries
+
+Priority queues and actor mailboxes check availability, subscribe and
+check again. A competing caller may take a unit before the notified
+waiter retries. If every new listener is notified before its first poll,
+that loop can continue without a successful operation or a suspension.
+`wait_for_retry` spends one unit on that immediate path. A listener
+that already returned pending does not spend the resuming turn's last
+unit merely to recheck availability.
+
+The `retry_prefix` proof uses the same charge function and bounds the
+number of immediate retries by the initial quota, even if an observer
+consumes additional quota. It assumes an active, finite Ritsu poll quota,
+a thread-local balance that never increases within the turn, and control
+return from user code. The source checks cover the retry sites and
+the first-poll predicate. The tests detach real listeners before polling
+and during suspension. Broadcast and watch also guard against a
+publisher delayed after unlocking. Its change may have been seen before
+the observer registration, so a late notification can be stale even
+when no other reader can consume this cursor's revision.
+
 ## Cooperative quota
 
 Charge successful and terminal grants, including a ticket selected
