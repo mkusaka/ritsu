@@ -32,31 +32,8 @@ func counted(metric string, work func()) {
 
 func counts() {
 	runtime.GOMAXPROCS(2)
-	// A result travels over a channel, which is how Go joins with a value.
-	counted("spawn_join/worker/1", func() {
-		for id := range ops {
-			done := make(chan int, 1)
-			go func() { done <- id }()
-			if <-done != id {
-				panic("wrong result")
-			}
-		}
-	})
-	tasks := make([]chan int, inFlight)
-	counted("spawn_join/worker/1000", func() {
-		for range ops / inFlight {
-			for id := range tasks {
-				done := make(chan int, 1)
-				tasks[id] = done
-				go func() { done <- id }()
-			}
-			for id, done := range tasks {
-				if <-done != id {
-					panic("wrong result")
-				}
-			}
-		}
-	})
+	counted("spawn_join/worker/1", func() { spawnOne(ops) })
+	counted("spawn_join/worker/1000", func() { spawnMany(ops, inFlight) })
 	ready := make(chan int, 128)
 	counted("message/ready", func() {
 		for n := range ops {

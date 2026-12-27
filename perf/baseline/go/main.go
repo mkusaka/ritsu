@@ -8,7 +8,7 @@ import (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: counts|probe WORK N")
+	fmt.Fprintln(os.Stderr, "usage: counts|probe|bench|server ARGUMENTS")
 	os.Exit(2)
 }
 
@@ -21,6 +21,10 @@ func main() {
 		counts()
 	case "probe":
 		probe(args)
+	case "bench":
+		bench(args)
+	case "server":
+		server(args)
 	default:
 		usage()
 	}

@@ -1,6 +1,10 @@
 """One baseline of Ritsu against Tokio, smol and Go.
 
     python3 perf/baseline.py counts [--out DIR]
+    python3 perf/baseline.py tighten FILE
+    python3 perf/baseline.py micro|echo|skew [--host N] [--rounds N] [--out DIR]
+    python3 perf/baseline.py plan
+    python3 perf/baseline.py report DIR [--csv FILE]
 
 Counts are allocations, live bytes, sizes, system calls and the size of the
 smallest program. They do not depend on the load of the machine. On Linux,
@@ -10,11 +14,18 @@ grew. System calls need Linux and strace.
 Elsewhere the numbers are only printed. The standard library of macOS allocates
 each mutex on its first use and that of Linux does not, so they differ.
 
-To accept a new number, change its limit in the same commit and say why. A new
+To lower limits after an improvement, edit the lines of limits.csv, or run tighten
+with the counts.csv of a Linux run. It never raises a limit. To accept a larger
+number, edit its limit in the same commit and say why. A new
 compiler can change the size of a future without any change in the source.
+
+The other groups measure time and need a quiet Linux host with four CPUs. Plan
+prints the scenarios and the rules, which were fixed before the first run.
+Report joins the raw samples of all hosts, DIR/baseline-GROUP-HOST/GROUP.csv.
 """
 import argparse
 import csv
+import math
 import os
 from pathlib import Path
 import socket
@@ -22,7 +33,9 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
+import defaults
 from socket_calls import counts as strace_counts
 
 ROOT = Path(__file__).resolve().parent
@@ -151,14 +164,44 @@ def show(value):
     return "" if value is None else f"{value:,.0f}" if value >= 100 else f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def limit_for(metric, value):
+    """A limit with room for noise, but not for one more call or allocation."""
+    if metric.startswith("smallest_program/"):
+        return None
+    if metric.startswith("future/"):
+        return value
+    if metric.startswith("system_calls/"):
+        return math.ceil(10 * value + 5) / 10
+    if metric.endswith("/bytes"):
+        return math.ceil(value * 1.02) + 1
+    return math.ceil(10 * value + 1) / 10
+
+
+def read_limits():
+    with open(LIMITS, newline="") as file:
+        return {row["metric"]: float(row["limit"]) for row in csv.DictReader(file)}
+
+
+def tighten(path):
+    limits = read_limits()
+    with open(path, newline="") as file:
+        for row in csv.DictReader(file):
+            limit = limit_for(row["metric"], float(row["value"]))
+            if row["runtime"] == "ritsu" and limit is not None:
+                limits[row["metric"]] = min(limit, limits.get(row["metric"], limit))
+    with open(LIMITS, "w", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(("metric", "limit"))
+        writer.writerows((metric, f"{limit:.10g}") for metric, limit in limits.items())
+
+
 def check(rows):
     """Print every metric beside its limit. Return the broken ones."""
-    with open(LIMITS, newline="") as file:
-        limits = {row["metric"]: float(row["limit"]) for row in csv.DictReader(file)}
+    limits = read_limits()
     table = {}
     for metric, runtime, value in rows:
         table.setdefault(metric, {})[runtime] = value
-    broken = []
+    broken, loose = [], []
     print("\n| Count | " + " | ".join(RUNTIMES) + " | Limit for ritsu |")
     print("| --- |" + " ---: |" * (len(RUNTIMES) + 1))
     for metric, values in table.items():
@@ -166,10 +209,15 @@ def check(rows):
         over = limit is not None and value > limit
         if over:
             broken.append(f"{metric} is {value:.3f}, over its limit of {limit}")
+        lower = limit_for(metric, value) if value is not None and limit is not None else None
+        if LINUX and lower is not None and lower < limit:
+            loose.append(f"{metric},{lower:.10g}")
         note = "none" if limit is None else f"**{show(limit)}, broken**" if over else show(limit)
         print(f"| {metric} | " + " | ".join(show(values.get(name)) for name in RUNTIMES) + f" | {note} |")
     for metric in limits:
         broken.append(f"{metric} has a limit but was not measured")
+    if loose:
+        print("\nThese lines of limits.csv can be lowered:\n\n```\n" + "\n".join(loose) + "\n```")
     return broken if LINUX else []
 
 
@@ -195,12 +243,263 @@ def counts(options):
     return bool(broken)
 
 
+# ---- Time. Fixed before the first run. Do not adjust it to a result. ----
+
+WORKERS = 2
+WINDOW, WARM = 2000, 500
+MICRO_WINDOW = 200
+HOSTS = (1, 2, 3)
+CLEAR, NOISY = 5, 10
+SMALL, LARGE = 64, 16384
+# Name, place, test, workers and runtimes. A goroutine always starts on a Go
+# thread, so there is no spawn from outside. With one worker, Go stands in for a
+# local executor, although its goroutines may move and may be preempted.
+MICRO = [
+    ("spawn-outside-1", "outside", "spawn-1", 2, RUST_RUNTIMES),
+    ("spawn-outside-1000", "outside", "spawn-1000", 2, RUST_RUNTIMES),
+    ("spawn-inside-1", "inside", "spawn-1", 2, RUNTIMES),
+    ("spawn-inside-1000", "inside", "spawn-1000", 2, RUNTIMES),
+    ("spawn-local-1", "local", "spawn-1", 1, RUNTIMES),
+    ("spawn-local-1000", "local", "spawn-1000", 1, RUNTIMES),
+    ("yield-1-task", "inside", "yield-1", 1, RUNTIMES),
+    ("yield-64-tasks", "inside", "yield-64", 1, RUNTIMES),
+    ("ping-pong-1-worker", "inside", "ping-pong", 1, RUNTIMES),
+    ("ping-pong-2-workers", "inside", "ping-pong", 2, RUNTIMES),
+    ("channel-1-to-1", "inside", "channel-1-1", 2, RUNTIMES),
+    ("channel-8-to-1", "inside", "channel-8-1", 2, RUNTIMES),
+    ("channel-8-to-8", "inside", "channel-8-8", 2, RUNTIMES),
+]
+# Name, connections, payload, load and server mode.
+SOCKETS = {
+    "echo": [(f"closed-{conns}-{payload}", conns, payload, "closed", "plain")
+             for payload in (SMALL, LARGE) for conns in (64, 1000, 5000)]
+    + [(f"paced-{conns}", conns, SMALL, "20000", "plain") for conns in (64, 1000, 5000)],
+    "skew": [
+        ("even-paced", 64, SMALL, "5000", "plain"),
+        ("busy-worker", 64, SMALL, "5000", "busy"),
+        ("blocked-worker", 64, SMALL, "5000", "block"),
+        ("one-worker-closed", 1000, SMALL, "closed", "one"),
+        ("one-worker-paced", 1000, SMALL, "20000", "one"),
+    ],
+}
+METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
+           "per_second": "replies per second", "p50_us": "p50, us", "p99_us": "p99, us",
+           "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
+PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
+hosts for each group. Every round visits all runtimes of a scenario before the
+next round. The order rotates by one each round and starts elsewhere on each host.
+
+- A host's value is the median of its rounds. The table shows the median of the hosts.
+- Noisy: the quartiles of a host are more than {NOISY}% of its median apart. Marked with ~.
+- Ritsu wins or loses against a runtime if the median of the ratios within a round is
+  at least {CLEAR}% to one side and at least 4 of 5 rounds agree, on every host. Anything
+  else is unclear. There is no single score.
+"""
+
+
+def plan():
+    print("## Rules, fixed before the run\n\n" + PLAN)
+    print("| Group | Scenario | Setup |\n| --- | --- | --- |")
+    for name, place, test, workers, _ in MICRO:
+        print(f"| micro | {name} | {test}, {place}, {workers} workers |")
+    for kind in ("trivial", "timer"):
+        print(f"| micro | memory-{kind} | a million waiting tasks |")
+    for group, cases in SOCKETS.items():
+        for name, conns, payload, load, mode in cases:
+            rate = "closed loop" if load == "closed" else f"{load} requests/s"
+            print(f"| {group} | {name} | {conns} connections, {payload} bytes, {rate}, {mode} |")
+
+
+def pinned(cpus, *command):
+    prefix = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
+    return float(run(*prefix, *command, timeout=120))
+
+
+def micro_sample(case, runtime, cpus):
+    name, place, test, workers, _ = case
+    if place == "memory":
+        program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime]
+        return {"rss_bytes": pinned(cpus[0], *program, "memory", test)}
+    program = [RELEASE / "baseline-go", "bench"] if runtime == "go" else [RELEASE / "bench", runtime, place]
+    return {"ns": pinned(cpus[0], *program, test, workers, MICRO_WINDOW)}
+
+
+def cpu_time(pid):
+    """Nanoseconds of all threads. The main threads of the servers only wait."""
+    if not LINUX:
+        return 0
+    total = 0
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        total += int((task / "schedstat").read_text().split()[0])
+    return total
+
+
+def socket_sample(case, runtime, cpus):
+    _, conns, payload, load, mode = case
+    program = [RELEASE / "baseline-go", "server"] if runtime == "go" else [RELEASE / "server", runtime]
+    children = []
+    try:
+        server = defaults.Child(cpus[0], *program, WORKERS, payload, mode)
+        children.append(server)
+        address, _ = server.expect("listening")
+        client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
+                                conns, payload, load, WARM, WINDOW)
+        children.append(client)
+        client.expect("connected")
+        server.send("noise")
+        client.send("go")
+        client.expect("begin")
+        before = cpu_time(server.process.pid)
+        client.expect("end")
+        used = cpu_time(server.process.pid) - before
+        _, lines = client.expect("done")
+    finally:
+        for child in children:
+            child.close()
+    row = {}
+    for line in lines:
+        if line[0] == "replies":
+            replies = int(line[1])
+            row["per_second"] = replies * 1000 / WINDOW
+            row["cpu_us"] = used / 1000 / max(replies, 1)
+        elif line[0] == "latency" and int(line[2]):
+            # Only Ritsu can say which worker owns a connection.
+            if line[1] != "all" and (runtime != "ritsu" or mode == "plain"):
+                continue
+            prefix = "" if line[1] == "all" else line[1] + "_"
+            row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
+    return row
+
+
+def measure(options):
+    build()
+    group = options.group
+    if group == "micro":
+        cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
+        take = micro_sample
+    else:
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+        cases, take = SOCKETS[group], socket_sample
+    cpus = defaults.cpu_sets()
+    print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
+    options.out.mkdir(parents=True, exist_ok=True)
+    start, failures = time.monotonic(), 0
+    with open(options.out / f"{group}.csv", "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("scenario", "runtime", "round", "metric", "value"))
+        for case in cases:
+            runtimes = case[4] if group == "micro" else RUNTIMES
+            for number in range(options.rounds):
+                turn = (number + options.host) % len(runtimes)
+                for runtime in runtimes[turn:] + runtimes[:turn]:
+                    try:
+                        row = take(case, runtime, cpus)
+                    except (defaults.Failure, subprocess.SubprocessError) as error:
+                        failures += 1
+                        print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
+                        continue
+                    for metric, value in row.items():
+                        writer.writerow((case[0], runtime, number, metric, f"{value:.6g}"))
+                    file.flush()
+            print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
+    return bool(failures)
+
+
+def verdict(values, scene, metric, other, hosts):
+    """Ritsu against another runtime, and the ratio for each host."""
+    higher = metric == "per_second"
+    ratios, sides = [], []
+    for host in hosts:
+        ours, theirs = (values.get((scene, metric, name, host), {}) for name in ("ritsu", other))
+        pairs = [ours[n] / theirs[n] for n in sorted(ours.keys() & theirs.keys()) if theirs[n]]
+        if not pairs:
+            return None
+        ratio = statistics.median(pairs)
+        ratios.append(ratio)
+        enough = max(4, 0.8 * len(pairs))
+        up = ratio >= 1 + CLEAR / 100 and sum(p > 1 for p in pairs) >= enough
+        down = ratio <= 1 - CLEAR / 100 and sum(p < 1 for p in pairs) >= enough
+        sides.append("wins" if (up if higher else down) else "loses" if (down if higher else up) else "")
+    return sides[0] if sides[0] and len(set(sides)) == 1 else "unclear", ratios
+
+
+def report(options):
+    values, order = {}, {}
+    hosts = {}
+    for group in ("micro", *SOCKETS):
+        for path in sorted(options.root.glob(f"baseline-{group}-*/{group}.csv")):
+            host = path.parent.name.rsplit("-", 1)[1]
+            hosts.setdefault(group, []).append(host)
+            with open(path, newline="") as file:
+                for row in csv.DictReader(file):
+                    key = row["scenario"], row["metric"]
+                    order.setdefault(key, group)
+                    values.setdefault((*key, row["runtime"], host), {})[int(row["round"])] = float(row["value"])
+        if len(hosts.get(group, [])) != len(HOSTS):
+            print(f"**{group}: {len(hosts.get(group, []))} of {len(HOSTS)} hosts have results.**\n")
+    summary, tally = [], {}
+    print("| Scenario | Metric | " + " | ".join(RUNTIMES)
+          + " | Ritsu against tokio | smol | go |\n| --- | --- |" + " ---: |" * 4 + " --- |" * 3)
+    for (scene, metric), group in order.items():
+        cells, verdicts = {}, []
+        for runtime in RUNTIMES:
+            medians, noisy = [], False
+            for host in hosts[group]:
+                rounds = values.get((scene, metric, runtime, host))
+                if not rounds:
+                    continue
+                spread = defaults.spread(rounds.values())
+                loud = spread["q3"] - spread["q1"] > NOISY / 100 * abs(spread["median"])
+                noisy |= loud
+                medians.append(spread["median"])
+                summary.append(dict(scenario=scene, metric=metric, runtime=runtime, host=host,
+                                    rounds=spread["rounds"], noisy=int(loud),
+                                    **{k: f"{spread[k]:.6g}" for k in ("median", "q1", "q3", "min", "max")}))
+            if medians:
+                cells[runtime] = show(statistics.median(medians)) + ("~" if noisy else "")
+        for other in RUNTIMES[1:]:
+            found = verdict(values, scene, metric, other, hosts[group])
+            if found is None:
+                verdicts.append("")
+                continue
+            word, ratios = found
+            tally.setdefault(other, {}).setdefault(word, []).append(f"{scene} {metric}")
+            verdicts.append(f"{word}, {min(ratios):.2f} to {max(ratios):.2f}x")
+        print(f"| {scene} | {METRICS.get(metric, metric)} | "
+              + " | ".join([*(cells.get(name, "") for name in RUNTIMES), *verdicts]) + " |")
+    print("\nRatios are Ritsu to the other runtime, lowest to highest host.")
+    for other, words in tally.items():
+        print(f"\n**Against {other}:** " + ", ".join(f"{word} {len(cells)}" for word, cells in sorted(words.items())))
+    if options.csv:
+        with open(options.csv, "w", newline="") as file:
+            writer = csv.DictWriter(file, summary[0])
+            writer.writeheader()
+            writer.writerows(summary)
+    return any(len(hosts.get(group, [])) != len(HOSTS) for group in ("micro", *SOCKETS))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts"])
+    parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten"])
+    parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--host", type=int, default=0, help="number of this host, for the order")
+    parser.add_argument("--csv", type=Path, help="file for the summary of a report")
     options = parser.parse_args()
-    return counts(options)
+    if options.group == "plan":
+        return plan()
+    if options.group == "report":
+        if options.root is None:
+            parser.error("report needs a directory")
+        return report(options)
+    if options.group == "tighten":
+        if options.root is None:
+            parser.error("tighten needs a file")
+        return tighten(options.root)
+    if options.rounds < 1:
+        parser.error("rounds must be positive")
+    return counts(options) if options.group == "counts" else measure(options)
 
 
 if __name__ == "__main__":

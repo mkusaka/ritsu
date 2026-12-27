@@ -1,0 +1,89 @@
+name: Baseline against Tokio, smol and Go
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds of all runtimes for each scenario
+        default: '5'
+permissions:
+  contents: read
+env:
+  BASELINE_RUST: 1.101.0
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: State the scenarios and rules before anything is measured
+        run: |
+          set -o pipefail
+          python3 perf/baseline.py plan | tee -a "$GITHUB_STEP_SUMMARY"
+  measure:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [micro, echo, skew]
+        # Three hosts for each group show how much a result depends on one.
+        host: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 1.24.3
+          cache: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - name: Record the revision, compilers and CPU topology beside the samples
+        run: |
+          mkdir -p results
+          {
+            git rev-parse HEAD
+            rustc "+$BASELINE_RUST" -vV
+            go version
+            uname -srmo
+            lscpu
+          } | tee results/environment.txt
+      - name: Measure
+        env:
+          GROUP: ${{ matrix.group }}
+          HOST: ${{ matrix.host }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          sudo prlimit --pid $$ --nofile=65536:65536
+          sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.core.somaxconn=4096
+          python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --out results
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: baseline-${{ matrix.group }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: ignore
+  report:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+          pattern: baseline-*
+      - run: |
+          set -o pipefail
+          python3 perf/baseline.py report artifacts --csv baseline.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: summary
+          path: baseline.csv
+          if-no-files-found: ignore

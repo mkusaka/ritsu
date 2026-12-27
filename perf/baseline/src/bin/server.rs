@@ -1,0 +1,236 @@
+//! TCP echo server of perf/baseline.py. The load comes from defaults_client,
+//! the same for every runtime.
+//!
+//!     server RUNTIME WORKERS PAYLOAD plain|one|busy|block
+//!
+//! Prints `listening ADDRESS`. On stdin, `noise` starts the background task of
+//! the mode and `quit` exits. The first byte of a reply is the worker that
+//! owns the connection. Only Ritsu can choose it, the others answer 0.
+//!
+//! one: Ritsu puts every connection on worker 0. The others have no such
+//! choice and spread them as always.
+//! busy: one task computes for 100 µs and yields, forever.
+//! block: one task blocks its thread for 50 ms, then sleeps for 50 ms.
+#![forbid(unsafe_code)]
+use std::{
+    io::{BufRead, Write},
+    net::SocketAddr,
+    thread,
+    time::{Duration, Instant},
+};
+
+const SLICE: Duration = Duration::from_micros(100);
+const BLOCK: Duration = Duration::from_millis(50);
+
+fn any_port() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+fn listening(address: SocketAddr) {
+    println!("listening {address}");
+    std::io::stdout().flush().unwrap();
+}
+
+fn compute() {
+    let start = Instant::now();
+    while start.elapsed() < SLICE {
+        std::hint::spin_loop();
+    }
+}
+
+/// Obey the driver. The main thread does nothing else.
+fn commands(mut noise: impl FnMut()) {
+    for line in std::io::stdin().lock().lines() {
+        match line.unwrap().as_str() {
+            "noise" => noise(),
+            "quit" => break,
+            other => panic!("unknown command {other}"),
+        }
+    }
+    // Shutdown is not part of this comparison.
+    std::process::exit(0);
+}
+
+mod on_ritsu {
+    use super::*;
+    use ritsu::{
+        coop::yield_now,
+        io::{sleep, Listener, Stream},
+        runtime::Spawner,
+        Runtime,
+    };
+
+    async fn echo(mut socket: Stream, owner: usize, payload: usize) {
+        let mut frame = vec![0; payload];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            frame[0] = owner as u8;
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Connections go to the workers in turn, as with a plain spawn. Naming
+    /// the worker only lets the reply report it.
+    async fn accept(spawner: Spawner, workers: usize, payload: usize) {
+        let listener = Listener::bind(any_port()).unwrap();
+        listening(listener.local_addr().unwrap());
+        for owner in (0..workers).cycle() {
+            let (socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            let task = spawner.spawn_on(owner, echo(socket, owner, payload));
+            task.ok().unwrap().detach();
+        }
+    }
+
+    pub fn run(workers: usize, payload: usize, mode: &str) {
+        let runtime = Runtime::new(workers, 8192).unwrap();
+        let spawner = runtime.spawner();
+        let owners = if mode == "one" { 1 } else { workers };
+        let job = accept(spawner.clone(), owners, payload);
+        spawner.spawn_on(0, job).ok().unwrap().detach();
+        commands(|| match mode {
+            "busy" => {
+                let job = async {
+                    loop {
+                        compute();
+                        yield_now().await;
+                    }
+                };
+                spawner.spawn_on(0, job).ok().unwrap().detach();
+            }
+            "block" => {
+                let job = async {
+                    loop {
+                        thread::sleep(BLOCK);
+                        sleep(BLOCK).await;
+                    }
+                };
+                spawner.spawn_on(0, job).ok().unwrap().detach();
+            }
+            _ => {}
+        });
+    }
+}
+
+mod on_tokio {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        runtime::Builder,
+        task::yield_now,
+        time::sleep,
+    };
+
+    async fn echo(mut socket: TcpStream, payload: usize) {
+        let mut frame = vec![0; payload];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            frame[0] = 0;
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept(payload: usize) {
+        let listener = TcpListener::bind(any_port()).await.unwrap();
+        listening(listener.local_addr().unwrap());
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            tokio::spawn(echo(socket, payload));
+        }
+    }
+
+    pub fn run(workers: usize, payload: usize, mode: &str) {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(workers)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn(accept(payload));
+        commands(|| match mode {
+            "busy" => drop(runtime.spawn(async {
+                loop {
+                    compute();
+                    yield_now().await;
+                }
+            })),
+            "block" => drop(runtime.spawn(async {
+                loop {
+                    thread::sleep(BLOCK);
+                    sleep(BLOCK).await;
+                }
+            })),
+            _ => {}
+        });
+    }
+}
+
+mod on_smol {
+    use super::*;
+    use smol::{
+        future::yield_now,
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        Timer,
+    };
+
+    async fn echo(mut socket: TcpStream, payload: usize) {
+        let mut frame = vec![0; payload];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            frame[0] = 0;
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept(payload: usize) {
+        let listener = TcpListener::bind(any_port()).await.unwrap();
+        listening(listener.local_addr().unwrap());
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            smol::spawn(echo(socket, payload)).detach();
+        }
+    }
+
+    pub fn run(workers: usize, payload: usize, mode: &str) {
+        std::env::set_var("SMOL_THREADS", workers.to_string());
+        smol::spawn(accept(payload)).detach();
+        commands(|| match mode {
+            "busy" => smol::spawn(async {
+                loop {
+                    compute();
+                    yield_now().await;
+                }
+            })
+            .detach(),
+            "block" => smol::spawn(async {
+                loop {
+                    thread::sleep(BLOCK);
+                    Timer::after(BLOCK).await;
+                }
+            })
+            .detach(),
+            _ => {}
+        });
+    }
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [runtime, workers, payload, mode] = &args[..] else {
+        panic!("usage: server RUNTIME WORKERS PAYLOAD plain|one|busy|block");
+    };
+    assert!(["plain", "one", "busy", "block"].contains(&mode.as_str()));
+    let (workers, payload) = (workers.parse().unwrap(), payload.parse().unwrap());
+    match runtime.as_str() {
+        "ritsu" => on_ritsu::run(workers, payload, mode),
+        "tokio" => on_tokio::run(workers, payload, mode),
+        "smol" => on_smol::run(workers, payload, mode),
+        _ => panic!("unknown runtime {runtime}"),
+    }
+}
