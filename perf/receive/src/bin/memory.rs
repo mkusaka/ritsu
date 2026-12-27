@@ -1,6 +1,6 @@
 //! Heap of a client in three states, in bytes for each connection.
 //!
-//!     memory VARIANT PROTOCOL PORT CERTIFICATE
+//!     memory VARIANT PROTOCOL PORT CERTIFICATE [SETTINGS]
 use receive::{
     client::{Runtime, Target},
     Protocol, Result, Settings,
@@ -32,14 +32,15 @@ fn settled() -> isize {
 fn main() -> Result<()> {
     const CONNECTIONS: usize = 20;
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let [variant, protocol, port, certificate] = &arguments[..] else {
+    let [variant, protocol, port, certificate, settings @ ..] = &arguments[..] else {
         panic!("expected four arguments");
     };
+    let settings = settings.first().map_or("default", |text| text);
     let protocol = Protocol::parse(protocol);
     let target = Target::new(
         port.parse()?,
         protocol,
-        Settings::default(),
+        Settings::parse(settings),
         certificate.as_ref(),
     )?;
     let runtime = Runtime::new(variant, 2)?;

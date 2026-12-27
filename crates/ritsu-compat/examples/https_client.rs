@@ -1,5 +1,7 @@
 //! An HTTPS client with hyper on Ritsu. It speaks HTTP/2 if the server does, and
 //! HTTP/1.1 otherwise. The operating system decides which certificates to trust.
+//! The connection and the task that takes the body share a worker, which makes
+//! large downloads faster. See the README for when not to do that.
 //!
 //! cargo run -p ritsu-compat --features hyper --example https_client -- https://example.com/
 use bytes::Bytes;
@@ -123,7 +125,13 @@ fn main() -> Result<()> {
         std::process::exit(2);
     };
     let runtime = Runtime::new(2, 256)?;
+    // A program with many connections gives each one the next worker.
+    let worker = 0;
     // Dropping the last executor ends its connections.
-    let executor = HyperExecutor::new(runtime.spawner());
-    runtime.block_on(fetch(url.parse()?, executor))
+    let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
+    let task = runtime
+        .spawner()
+        .spawn_on(worker, fetch(url.parse()?, executor))
+        .map_err(|_| "the runtime is full")?;
+    runtime.block_on(task)?
 }

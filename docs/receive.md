@@ -33,7 +33,7 @@ with [larger reads](#larger-reads) is still to come.
 | --- | --- | --- | ---: |
 | plain | HTTP/1.1, HTTP/2 | 1, 4 | 4 |
 | tls | HTTP/1.1, HTTP/2 | 1, 4 | 2 |
-| distance, a round trip of 20 ms | HTTP/2 with TLS and six settings of hyper, no verdict | 1 | 0.25 |
+| distance, a round trip of 20 ms | HTTP/2 with TLS and five settings of hyper, no verdict | 1 | 0.25 |
 
 | Variant | Way from the socket to hyper |
 | --- | --- |
@@ -59,6 +59,10 @@ in [the summary](../perf/receive-52177865152.csv).
 | h1-tls, 4 | 0.37 to 0.55 | 1.62 to 1.91 | misses | 0.63 to 0.81 | 1.22 to 1.71 | misses |
 | h2-tls, 1 | 0.69 to 1.11 | 1.09 to 1.89 | misses | 0.94 to 1.27 | 0.77 to 0.91 | unclear |
 | h2-tls, 4 | 0.81 to 1.05 | 0.91 to 1.01 | unclear | 0.97 to 1.03 | 0.89 to 1.04 | good enough |
+
+The settings at a distance have no result. Transfers of both runtimes got stuck at 5 MiB/s
+after single losses of packets of 64 KiB, the size on loopback, until the job ran out of
+time. The scenario now uses packets of 1,500 bytes.
 
 The hosts disagree widely about one connection of HTTP/1.1 with TLS, and nobody has
 looked into that.
@@ -122,3 +126,37 @@ for 8 KiB suggests.
 **Dropped:** letting rustls read from the socket itself saves the copy of the ciphertext. Over
 7 interleaved rounds the CPU time stayed at 0.80 against 0.81 s for HTTP/1.1 and 1.04 against
 1.06 s for HTTP/2, while socket reads rose from 58,600 to 68,000 and from 60,800 to 110,900.
+
+### Proposal: what clearing protects
+
+Not built. The memory of a thread serves connections of different clients. Clearing it
+protects against three failures:
+
+| Failure | With clearing | Without |
+| --- | --- | --- |
+| A reader reports more bytes than it wrote | The client gets zeros | It gets plaintext of another client, without an error |
+| A reader looks at the memory it is given | It sees zeros | It sees plaintext of another client |
+| Something else reads the memory of the process later | At most the present read is there | Up to 256 KiB of old plaintext for each thread |
+
+Sockets report the count of the kernel, and the reader of rustls copies before it counts. If
+only these *sealed* readers skipped the clearing, the second failure could not happen, and
+the first one would need a bug in rustls, in the standard library or in the loop of
+ritsu-tls that adds up several records. That loop is our own code. An offset that is wrong
+there would send bytes of one client to another, as Heartbleed did, and no test of a
+single connection would notice. Two more conditions would be needed:
+
+- Memory that a sealed reader has left dirty has to be cleared before any other reader.
+- `TlsStream` lives in another crate, so the seal would be a hidden trait that anyone can
+  implement. It would be a promise and not a guarantee.
+
+**Recommendation: keep the clearing.** It concerns HTTP/1.1 only. A better way to save it is
+a buffer that belongs to the connection during a burst and is freed when it has to wait.
+Then no memory is shared, and a wrong count can only repeat bytes of the same client. The
+first run had this as `own-256`: 3 to 8% less CPU time than `thread-256` for HTTP/1.1 with
+TLS on all three hosts, and no clear difference for HTTP/2.
+
+### One failure without an explanation
+
+The program that measures the heap ended once with `IncompleteMessage`, for hyper on Tokio
+without TLS. It did not happen again in 75 runs. The driver reports such a failure and goes
+on, so that a run cannot hide it.

@@ -42,9 +42,10 @@ The [loopback test](tests/hyper.rs) has complete client and server code.
   memory of the thread and copies the bytes. A read gets 8 KiB at first and up to
   256 KiB while reads are full. The thread clears that memory after each read and keeps
   at most 256 KiB. The connection keeps none.
-- hyper's own HTTP/1.1 buffer grows with full reads as well. After a large download an
-  idle connection keeps [about 0.5 MB](../../docs/receive.md#larger-reads), similar to
-  Tokio. `max_buf_size` of hyper bounds it. HTTP/2 keeps about 0.1 MB.
+- **An idle HTTP/1.1 connection keeps about 0.5 MB after a large download**, similar to
+  Tokio. That is hyper's own read buffer, which grows with full reads. Ritsu cannot give it
+  back. `max_buf_size` of hyper bounds it: with 64 KiB a connection with TLS kept 186 in
+  place of 561 KB. It also bounds the size of a message head. HTTP/2 keeps about 0.1 MB.
 - `HyperExecutor` owns its tasks. Dropping the last clone cancels them. A task
   that holds a clone, such as an HTTP/2 connection, keeps the executor alive.
 - hyper cannot observe a refused task. A full or closed runtime drops the
@@ -55,6 +56,32 @@ The [loopback test](tests/hyper.rs) has complete client and server code.
   need a Tokio reactor. The hyper crate itself depends on Tokio's `sync` feature.
 
 ## HTTPS client with HTTP/2
+
+**Put a connection and the task that takes its bodies on one worker.** This is the better
+start for a typical client that downloads:
+
+```rust,ignore
+let worker = 0;
+let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
+let download = runtime.spawner().spawn_on(worker, fetch(uri, executor))?;
+```
+
+hyper reads in the task of the connection and hands each piece to your task. With
+`HyperExecutor::new` they start on different workers, and pieces wake a thread. One
+download over HTTP/2 with TLS against hyper on Tokio, lowest to highest of three hosts:
+
+| | Throughput | CPU time per GiB |
+| --- | ---: | ---: |
+| `on_worker` | 0.94 to 1.27 | 0.77 to 0.91 |
+| `new` | 0.69 to 1.11 | 1.09 to 1.89 |
+
+- **When it hurts:** many large streams at once on one connection, or tasks that compute.
+  All of them share that worker, whatever the others do. Use `new` there, and in a server.
+  This follows from the design and is not measured.
+- Give each connection the next worker if there are several.
+- With HTTP/1.1 `new` reached 0.07 to 0.55 of Tokio's throughput. This was before
+  [larger reads](../../docs/receive.md#larger-reads), and a new run is still to come.
+- A task core whose spawns stay on their worker may make this unnecessary.
 
 [examples/https_client.rs](examples/https_client.rs) is a complete client to copy.
 It trusts the roots of the platform and takes HTTP/2 or HTTP/1.1, as the server
@@ -75,33 +102,6 @@ cargo run -p ritsu-compat --features hyper --example https_client -- https://exa
 - **End of a connection:** hyper ends it with `close_notify`. If the peer leaves without
   one, open streams fail and no body looks complete.
 
-## Large downloads
-
-**The default is slow for one large download.** hyper reads in the task of the connection
-and hands each piece to your task. Ritsu starts these tasks on different workers, so pieces
-wake a thread. Put both on one worker:
-
-```rust,ignore
-let worker = 0;
-let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
-let download = runtime.spawner().spawn_on(worker, fetch(uri, executor))?;
-```
-
-One download over HTTP/2 with TLS against hyper on Tokio, lowest to highest of three hosts:
-
-| | Throughput | CPU time per GiB |
-| --- | ---: | ---: |
-| default | 0.69 to 1.11 | 1.09 to 1.89 |
-| on one worker | 0.94 to 1.27 | 0.77 to 0.91 |
-
-- With HTTP/1.1 the default reached 0.07 to 0.55 of Tokio's throughput. This was before
-  [larger reads](../../docs/receive.md#larger-reads), and a new run is still to come.
-- **Do not do this for many large streams at once** on one connection, or for handlers that
-  compute. The connection and all of its streams share that worker, whatever the others do.
-- A task core whose spawns stay on their worker may make this unnecessary.
-
-[All numbers](../../docs/receive.md)
-
 ## HTTP/2
 
 The client and the server of hyper work, with and without TLS. hyper spawns a task
@@ -114,6 +114,7 @@ error at its client. ritsu-http itself speaks HTTP/1.1 only.
 | 50 streams at once with bodies beyond the flow control window, a request that is given up, a graceful shutdown | [with](tests/https2.rs) and [without TLS](tests/http2.rs) |
 | Pings, a full runtime | without TLS |
 | Selection by ALPN, a connection that is cut, an upload beside a download | with TLS |
+| Bytes held for a slow consumer, and a download that is dropped | [with TLS](tests/download.rs) |
 | curl with nghttp2 as the client, nginx as the server | [with TLS](tests/peers.rs) |
 | Server push, trailers, proxies | not tested |
 
