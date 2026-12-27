@@ -584,3 +584,19 @@ entry per linearized edit, including stuttering edits for other lanes,
 and enough successful FIFO head removals. The proof assumes such a
 trace has been supplied, does not assume a matching grant, and does not
 derive OS fairness or callback termination.
+
+### Panic payload delivery during capacity refill
+
+For the separate worker, the poll and settle branches can be checked
+with the user's poll and destructor outcomes supplied as inputs.
+`terminal_reply.rs` reuses the payload contracts in `panic_payload.rs`
+and the actual default-worker cleanup code. The release interval may
+admit a replacement before the original reply becomes visible. The
+observer receives the first panic exactly once, with a secondary failure
+retained for isolated disposal. A failed destructor displaces a successful
+output, which remains a separate disposal token. A control deletes the
+second failure and must be rejected.
+
+The proof assumes the wrapper was authorized to poll, the poll returned
+Ready or panicked, and an observer stayed attached. It does not model
+the internals of Rust unwinding, arbitrary Drop code or OS scheduling.

@@ -115,6 +115,47 @@ def fleet_bridge():
     return '\nmod fleet {\n' + fleet + '\n}\n'
 
 
+def terminal_client():
+    # Reuse the exact cleanup bodies and their existing payload contracts.
+    # The linked client imports only the default worker path.
+    proof = (CRATE / 'proofs/panic_payload.rs').read_text()
+    helpers = (CRATE / 'proofs/shared/inline_steps.rs').read_text()
+    checked = 'macro_rules! checked_cleanup' + body(
+        helpers, 'macro_rules! checked_cleanup', 'cleanup_steps!(checked_cleanup);')
+    ledger = 'verus! {\nstruct Panics' + body(
+        proof, 'verus! {\nstruct Panics', 'panic_steps!(checked_panics);')
+    sink = 'type ResultSlot' + body(proof, 'type ResultSlot', 'impl<T,P> Sink')
+    selected = 'spec fn selected' + body(proof, 'spec fn selected', 'fn evaluate')
+    client = (CRATE / 'proofs/support/terminal_reply.rs').read_text()
+    client = change(client, '// CLIENT_PANICS',
+                    f'include!("{RUNTIME}/cleanup_steps.rs");\n'
+                    + checked + 'cleanup_steps!(checked_cleanup);\n'
+                    + ledger + 'panic_steps!(checked_panics);')
+    client = change(client, '// CLIENT_SINK', sink + selected)
+    submit = split(SPAWN, 'impl<F: Future, O: Observer> Future for Submitted<F, O> {')[1]
+    poll = body(submit, 'let future = this.payload.as_mut().as_pin_mut().unwrap();',
+                'self.settle(panics, value);')
+    poll = change(poll, 'Panics::default()', 'Panics{caught:false,reported:None,later:None}')
+    poll = change(poll, 'caught(|| future.poll(cx))', 'observed')
+    poll = change(poll, 'return Poll::Pending', '{assert(false);unreachable!()}')
+    client = change(client, '// CLIENT_POLL', poll)
+    settle = body(SPAWN, 'fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {',
+                  '\n    }')
+    settle = change(settle, 'let this = self.project();', '')
+    check(settle, 'let clean=panics.keeps_result(destroy(this.payload));'
+          'drop(this.reservation.take());let(result,rejected)=after_cleanup(outcome,Err(panics.reason()),clean);'
+          'this.result.resolve(result);discard(rejected);discard(panics);')
+    settle = change(settle, 'destroy(this.payload)', 'destruction')
+    settle = change(settle, 'drop(this.reservation.take());',
+                    'let (credit,armed)=crate::live::post(false); credit.drain(live);')
+    settle = change(settle, 'this.result.resolve(result);',
+                    'let (retired,parent,mut reply)=resolve_after_refill(worker,result,observer,'
+                    'Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));')
+    settle = change(settle, 'discard(rejected);', 'let displaced=rejected;')
+    settle = change(settle, 'discard(panics);', 'let secondary=panics.later;')
+    return change(client, '// CLIENT_SETTLE', settle)
+
+
 def with_links(code, wrong_serial=False):
     links = ROOT / 'crates/verus-memory/proofs/links.rs'
     client = (CRATE / 'proofs/support/linked_fleet.rs').read_text()
@@ -122,6 +163,7 @@ def with_links(code, wrong_serial=False):
     client = change(client, '// RAW_BOX_CLIENT', f'include!("{allocation}");')
     receipt = ROOT / 'crates/verus-async/proofs/shared/receipt.rs'
     client = change(client, '// RECEIPT_CLIENT', f'include!("{receipt}");')
+    client += '\n' + terminal_client()
     if wrong_serial:
         client = change(client, 'let serial=packet.2;', 'let serial=if packet.2==0 {1u64} else {0u64};')
     return change(code, 'mod execution {',
@@ -299,6 +341,25 @@ if __name__ == '__main__':
         if not run.returncode or 'precondition not satisfied' not in run.stdout:
             raise RuntimeError(f'unexpected second-clear mutation result\n{run.stdout}')
         print('Rejected extracting a linked payload twice')
+        linked = with_links(code)
+        for target, old, new in [
+            ('repoll', 'assert(plan.is_none());arm(worker,wake)', 'assert(plan.is_none());(true,None)'),
+            ('boxed_overlap', 'if requested && !busy {disarm(&mut worker)}',
+             'if !requested && !busy {disarm(&mut worker)}'),
+        ]:
+            path.write_text(change(linked, old, new))
+            run = subprocess.run([verus, path, '--verify-only-module', physical, '--verify-function', target],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if not run.returncode or 'postcondition not satisfied' not in run.stdout:
+                raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
+            print(f'Rejected linked worker registration mutation in {target}')
+        path.write_text(change(linked, 'let secondary=panics.later;', 'let secondary=None;'))
+        run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
+                              '--verify-function', 'settle_refilled'],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not run.returncode or 'postcondition not satisfied' not in run.stdout:
+            raise RuntimeError(f'unexpected secondary panic mutation result\n{run.stdout}')
+        print('Rejected loss of the secondary panic during worker refill')
         controls = [
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
