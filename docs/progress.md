@@ -2689,3 +2689,12 @@ recovery workload separate from these user-space proofs.
 | Storage | Ownership tests cover nested references and retirement. | The scanner tracks weak, strong, slab and shard wrappers separately from the verified decisions and owner projections. Calls to Arc helpers cannot clear these gaps. | Native allocation, Drop and reclamation across all interfering owners remain open. |
 | Scheduler | [Indexed histories](vacancy-proof.md) update the physical counters and track delivery across workers. | SC replay of enabled events does not establish an OS schedule or a weak-memory linearization. | No lock-free backend promotion. |
 | Native and blocking | [The Miri replay](https://github.com/mkusaka/ritsu/actions/runs/52086386771/job/161054710435) kept a reissued loan intact after a duplicate, stale generation and reserved tag. | [Drain history](../crates/ritsu/proofs/drain_poll.rs) checks each poll through refusal, readiness or a finite pending prefix. The caller supplies thread identities and readiness. A worker must still return for eventual drain. | [Matched jobs, shutdown and cancellation](blocking-comparison.md) used stable release builds. The guarded input fast path retains secondary panic isolation. |
+
+## 2026-12-27 — Interference, handoff and recovery
+
+| Component | Implementation and verification | Performance and remaining assumptions |
+| --- | --- | --- |
+| Synchronization | The draining writer checks readiness before cloning its observer. Replacing a waker requires a locked recheck. | [Paired writer measurements](../perf/writer-probe.csv) favor the probe. The [earlier release experiment](../perf/writer-paired.csv) had mixed results and was excluded. The data lock remains. |
+| Storage | Public queue replay distinguishes equal IDs by position. Weak address histories track suspended publication. | Native pointer lifetime and time to reclamation remain open. |
+| Workers | Repeated returns route saturated thieves to a blocked worker. The replay projects counters and registry identity. | Progress still assumes service and callback return. |
+| Native files | [Active recovery](uring.md#active-window-and-recovery) verifies the shared claim and debit through typed ownership transfers. The [proof run](https://github.com/mkusaka/ritsu/actions/runs/52091677967/job/161071715857) checked 136 obligations and rejected losing a delivered value. That run later failed formatting on unrelated files. | CQE authenticity, native access and callback behavior remain trusted. The previous one-hour test predates this change. |
