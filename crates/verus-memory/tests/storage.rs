@@ -487,3 +487,47 @@ fn wrapped_steal_distinguishes_equal_payloads_by_probe_order() {
         }
     }
 }
+
+#[test]
+fn concurrent_retain_and_release_keep_borrowed_value_until_final_drop() {
+    use std::sync::Barrier;
+    use verus_memory::Strong;
+
+    struct Record<'a> {
+        writes: [AtomicUsize; 2],
+        drops: &'a AtomicUsize,
+    }
+
+    impl Drop for Record<'_> {
+        fn drop(&mut self) {
+            assert_eq!(self.writes[0].load(Ordering::Relaxed), 1);
+            assert_eq!(self.writes[1].load(Ordering::Relaxed), 1);
+            assert_eq!(self.drops.fetch_add(1, Ordering::Relaxed), 0);
+        }
+    }
+
+    let drops = AtomicUsize::new(0);
+    let start = Barrier::new(2);
+    let owner = Strong::new(Record {
+        writes: [AtomicUsize::new(0), AtomicUsize::new(0)],
+        drops: &drops,
+    });
+    let peer = owner.clone();
+    std::thread::scope(|scope| {
+        for (id, handle) in [owner, peer].into_iter().enumerate() {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let loan = &*handle;
+                for _ in 0..if cfg!(miri) { 4 } else { 256 } {
+                    let temporary = handle.clone();
+                    assert!(std::ptr::eq(loan, &*temporary));
+                    drop(temporary);
+                }
+                loan.writes[id].store(1, Ordering::Relaxed);
+                drop(handle);
+            });
+        }
+    });
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

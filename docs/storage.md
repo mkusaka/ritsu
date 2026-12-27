@@ -3848,3 +3848,25 @@ the second probe and final release on the creator. On a grant the
 creator's final view contains the worker's initial view. The mutation
 substitutes the creator for the worker when releasing. Transport of a
 new share to the worker is not modeled by this sequential client.
+
+### B320. Native and Loom checks for the read boundary
+
+The Loom storage test pauses between the physical count load and
+`clone_attempt!`. A joined peer forces either 2 to 1 or 2 to 1 to 2
+before the attempt. Only the changed count requires a retry. Both
+paths must leave a single usable successor and exactly one destructor.
+The native storage test instead races repeated public clones and
+releases. The final destructor checks both relaxed writes before the
+scope joins. Its iteration count is reduced under Miri. These tests
+exercise native decisions where the B312 proof remains conditional.
+
+### B321. Physical inline read after the first mask seal
+
+`inline_mask_end.rs::after_mask_seal` uses the shared relaxed mask
+load at any coherent point in the sealed suffix. If the observer's
+view already reaches the sealing timestamp, the observation is
+closed even after unrelated releases. Every earlier open candidate
+therefore differs, and the B312 read projection has zero remaining
+open retries. A mutation removes the observer's lower bound. Threads
+that have yet to observe the seal are still covered only by the
+conditional suffix bound.

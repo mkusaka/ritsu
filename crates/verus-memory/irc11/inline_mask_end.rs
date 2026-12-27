@@ -28,3 +28,38 @@ proof fn mask_end<T>(q:&Inline<T>,s:spec_fn(nat)->State<T>,index:spec_fn(nat)->n
     } else {last}
 }
 }
+
+include!("../proofs/support/failed_load.rs");
+verus! {
+// Once the caller has seen the seal, a physical read at any later
+// coherent snapshot must contradict an old open reservation candidate.
+fn after_mask_seal<T>(q:&Inline<T>,expected:u8,Tracked(now):Tracked<&State<T>>,
+    Tracked(vs):Tracked<&mut ViewSeen>,Ghost(s):Ghost<spec_fn(nat)->State<T>>,Ghost(i):Ghost<nat>)
+    ->(out:(u8,Ghost<retry::Attempt<u8>>))
+    requires mask_suffix(q,s),*now==s(i),0<expected<128,
+        now.mask.p.get_timestamp(old(vs)@).is_some(),
+        now.mask.p.get_timestamp(old(vs)@).unwrap()>=s(0).mask.last,
+    ensures out.0>=128,out.1@.actual==out.0,out.1@.expected==expected,
+        out.1@.points==now.mask.p,out.1@.post==now.mask.p,out.1@.order==inspect(),
+        out.1@.start==old(vs)@,out.1@.end==final(vs)@,
+        s(0).mask.last<=out.1@.op.load_timestamp<=now.mask.last,
+        retry::missed(out.1@),attempts_left(s,out.1@)==0,
+{
+    proof {
+        sealed_mask(q,s,i);
+        assert(coherent(q,&s(i)));
+    }
+    let (bits,Tracked(acq),Ghost(ld))=queue_atomic!(available q.mask,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(&now.mask.p)));
+    let ghost read=read_cut(now.mask.p,expected,bits,old(vs)@,vs@,acq@,ld,MASK_READ);
+    proof {
+        assert(now.mask.p.hist().contains_timestamp(ld.timestamp));
+        assert(now.mask.p.hist().get(ld.timestamp)==Some((bits,ld.message_view)));
+        assert(s(0).mask.last<=ld.timestamp<=now.mask.last);
+        assert(s(i).mask.p.hist().get(ld.timestamp).unwrap().0>=128);
+        assert(retry::missed(read));
+        excludes_expected(read);
+    }
+    (bits,Ghost(read))
+}
+}

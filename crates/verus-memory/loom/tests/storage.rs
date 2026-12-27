@@ -6,6 +6,55 @@ mod storage {
 use storage::{Arena, Key};
 mod strong {
     include!("../../src/strong.rs");
+
+    #[test]
+    fn paused_retain_retries_only_a_changed_count() {
+        use super::{thread, Arc};
+
+        struct Probe(Arc<AtomicUsize>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 0);
+            }
+        }
+
+        for restore in [false, true] {
+            loom::model(move || {
+                let drops = Arc::new(AtomicUsize::new(0));
+                let root = Strong::new(Probe(drops.clone()));
+                let peer = root.clone();
+                let loan = &*root;
+                let count = &root.allocation().owners;
+                let mut previous = count.load(OBSERVE);
+                assert_eq!(previous, 2);
+
+                // Pause after the load. Force either 2 -> 1 or 2 -> 1 -> 2.
+                thread::spawn(move || drop(peer)).join().unwrap();
+                let replacement = restore.then(|| root.clone());
+                let mut retries = 0;
+                let fresh = loop {
+                    clone_attempt!(
+                        count, previous, [], reply => reply,
+                        panic!("unexpected count exhaustion"),
+                        {
+                            retries += 1;
+                            assert_eq!(retries, 1);
+                            assert_eq!(previous, 1);
+                        },
+                        break cloned_owner!(Strong, root, PhantomData),
+                    );
+                };
+                assert_eq!(retries, usize::from(!restore));
+                assert!(std::ptr::eq(loan, &*fresh));
+                drop(replacement);
+                drop(root);
+                assert_eq!(fresh.strong_count(), 1);
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
+                drop(fresh);
+                assert_eq!(drops.load(Ordering::Relaxed), 1);
+            });
+        }
+    }
 }
 use strong::Strong;
 mod weak {

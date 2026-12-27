@@ -739,6 +739,15 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         client=$child
     done
     "$IRC11_VERUS" crates/verus-memory/irc11/inline_mask_end.rs
+    sed -i '/now.mask.p.get_timestamp(old(vs)@).unwrap()>=s(0).mask.last,/d' "$tmp/irc11/inline_mask_end.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/inline_mask_end.rs" --verify-root --verify-function after_mask_seal >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(s(0).mask.last<=ld.timestamp<=now.mask.last)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/inline_mask_end.rs "$tmp/irc11/"
+    echo 'Negative control passed: an open stale read requires an observer behind the seal.'
     sed -i 's/Phase::Reserved=>b==Phase::Initialized,/Phase::Reserved=>b==Phase::Initialized || b==Phase::Free,/' "$tmp/proofs/support/slot_phase.rs"
     if "$IRC11_VERUS" "$tmp/irc11/inline_phase.rs" --verify-root --verify-function refine >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||
