@@ -68,9 +68,11 @@ mod cancelled_weak {
         let credit=returned_owner.ownership;
         let handle=returned_root.ownership;
         let (remaining,root_credit,seen)=if upgrade_first {
-            let upgraded=counted_clone(&weak,Tracked(&mut roots),2).unwrap().unwrap();
-            let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
-            let promoted=counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap();
+            let slot=observer.borrow(Tracked(&permission));
+            let (upgraded,promoted)=upgrade_pair!(slot,stored,
+                verus_exec_expr!(counted_clone(&weak,Tracked(&mut roots),2).unwrap().unwrap()),
+                verus_exec_expr!(counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap())
+            ).unwrap();
             let peer=promoted.ownership;
             proof {peer.borrow().agree(&owners.credit);}
             let live=independent(payload,Tracked(peer.borrow()));

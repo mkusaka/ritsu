@@ -3399,3 +3399,13 @@ uses a counted owner. A lost publication must restore both original
 handles before either a successful weak upgrade or an observed stale
 release can proceed. The closure hook still runs after detachment
 and the final observer consumes the empty anchor.
+
+### B278. Shared upgrade and release branches in SC clients
+
+The two counted retains can run inside the production `upgrade_pair!`
+expansion in both SC clients. After detachment a second expansion
+guards both arms with unreachable assertions, so neither retain
+may occur. The production `release_or_lock!` dispatch also selects
+whether the paired handle can be used in the slower release. The
+anchor is exclusively borrowed at the relevant cuts. The proof does
+not establish progress of the native mutex.

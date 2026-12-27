@@ -1,6 +1,7 @@
 // Reuse the same fractional storage and raw finalizer on both allocations.
 include!("strong_borrow.rs");
 include!("support/weak_steps.rs");
+include!("../src/upgrade_steps.rs");
 use vstd::cell::pcell::PCell;
 
 verus! {
@@ -25,8 +26,9 @@ fn fast<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
             let Tracked(credit)=spent.ownership;
             proof {s.credit.combine(credit);}
         }));
-    match result {
-        Ok(())=>{
+    release_or_lock!(
+        result,
+        verus_exec_expr!({
             assert(s.count.value()+1==old(s).count.value());
             assert(s.count.value()>=2);
             assert(s.credit.frac()==old(s).credit.frac()+unit());
@@ -34,14 +36,14 @@ fn fast<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
             assert(s.credit.resource()==old(s).credit.resource());
             assert(linked(p,s));
             None
-        },
-        Err(original)=>{
+        }),
+        original=>verus_exec_expr!({
             assert(s.count.value()==old(s).count.value());
             assert(linked(p,s));
             assert(original.ptr.as_ptr()==p);
             Some(original.ownership)
-        },
-    }
+        })
+    )
 }
 
 fn nonfinal<T>(p:*mut Allocation<T>,s:Tracked<Pool<T>>,h:Tracked<Share<T>>)
@@ -70,9 +72,11 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     let observer=independent(anchor,Tracked(weak.borrow()));
 
     // Upgrade takes its anchor credit before retaining the payload.
-    let upgraded=clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2).unwrap().unwrap();
-    let stored=observer.borrow(Tracked(&permission)).as_ref().unwrap();
-    let promoted=counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap();
+    let slot=observer.borrow(Tracked(&permission));
+    let (upgraded,promoted)=upgrade_pair!(slot,stored,
+        verus_exec_expr!(clone_share(anchor,Tracked(&mut roots),Tracked(weak.borrow()),2).unwrap().unwrap()),
+        verus_exec_expr!(counted_clone(stored,Tracked(&mut owners),2).unwrap().unwrap())
+    ).unwrap();
     let owner=promoted.ownership;
     proof {owner.borrow().agree(&owners.credit);}
     let live=independent(p,Tracked(owner.borrow()));
@@ -102,6 +106,11 @@ fn anchor_lifetime<T>(value:T)->(out:T)
     let Tracked(roots)=nonfinal(anchor,Tracked(roots),upgraded);
     let denied=observer.borrow(Tracked(&permission));
     assert(denied.is_none());
+    let retry=upgrade_pair!(denied,stored,
+        verus_exec_expr!({assert(false);anchor}),
+        verus_exec_expr!({assert(false);owner_pointer!(raw stored.ptr)})
+    );
+    assert(retry.is_none());
     release_share(anchor,Tracked(roots),weak,|v:Slot<T>| requires v==*observer, {
         let remaining=v.into_inner(Tracked(permission));
         assert(remaining.is_none());
