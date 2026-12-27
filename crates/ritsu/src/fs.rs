@@ -23,6 +23,7 @@ macro_rules! rust_items { ($($i:item)*) => { $($i)* }; }
 cursor_steps!(rust_items);
 cursor_lease!();
 cursor_result!(rust_items);
+cursor_extent!(rust_items);
 include!("position_steps.rs");
 position_steps!(rust_items);
 
@@ -387,14 +388,12 @@ impl File<'_> {
         write: bool,
     ) -> io::Result<(Vec<Vec<u8>>, io::Result<usize>)> {
         self.run(move |mut f| {
-            let extent = parts.iter().try_fold(0usize, |total, part| {
-                // IoSlice and IoSliceMut use a 32-bit length on Windows.
-                if cfg!(windows) && part.len() > u32::MAX as usize {
-                    return None;
-                }
-                total.checked_add(part.len())
-            });
-            let Some(requested) = extent else {
+            let cap = if cfg!(windows) {
+                u32::MAX as usize
+            } else {
+                usize::MAX
+            };
+            let Some(requested) = vector_extent(&parts, cap) else {
                 return Ok((parts, Err(io::ErrorKind::InvalidInput.into())));
             };
             let result = if write {

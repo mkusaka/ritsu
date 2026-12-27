@@ -106,3 +106,95 @@ macro_rules! checked_lease {
     };
 }
 cursor_lease!(checked_lease);
+
+verus! {
+spec fn requested_bytes(v:Seq<Vec<u8>>,k:nat)->nat
+    recommends k<=v.len()
+    decreases k,
+{
+    if k==0 {0} else {requested_bytes(v,(k-1) as nat)+v[k-1].len()}
+}
+
+spec fn valid_parts(v:Seq<Vec<u8>>,k:nat,cap:usize)->bool {
+    requested_bytes(v,k)<=usize::MAX &&
+        forall|j:int|0<=j<k ==> (#[trigger] v[j]).len()<=cap
+}
+}
+
+macro_rules! checked_extent {
+    (fn vector_extent($v:ident:&[Vec<u8>],$cap:ident:usize)->Option<usize> {
+        let mut $i:ident=0usize;
+        let mut $n:ident=Some(0usize);
+        while $cursor:ident<$list:ident.len() $body:block
+        $answer:ident
+    }) => {
+        verus! {
+            fn vector_extent($v:&[Vec<u8>],$cap:usize)->(out:Option<usize>)
+                ensures out.is_some()==valid_parts($v@,$v@.len(),$cap),
+                    out.is_some() ==> out.unwrap()==requested_bytes($v@,$v@.len()),
+            {
+                let mut $i=0usize;
+                let mut $n=Some(0usize);
+                while $cursor<$list.len()
+                    invariant $i<=$v.len(),
+                        $n.is_some()==valid_parts($v@,$i as nat,$cap),
+                        $n.is_some() ==> $n.unwrap()==requested_bytes($v@,$i as nat),
+                    decreases $v.len()-$i,
+                {
+                    proof {
+                        let k=$i as nat;
+                        assert(requested_bytes($v@,k+1)==requested_bytes($v@,k)+$v@[k as int].len());
+                        assert(valid_parts($v@,k+1,$cap)==(valid_parts($v@,k,$cap)
+                            && $v@[k as int].len()<=$cap && requested_bytes($v@,k+1)<=usize::MAX)) by {
+                            if valid_parts($v@,k,$cap) && $v@[k as int].len()<=$cap {
+                                assert forall|j:int|0<=j<k+1 implies (#[trigger] $v@[j]).len()<=$cap by {
+                                    if j>=k {assert(j==k);}
+                                }
+                            }
+                        }
+                    }
+                    $body
+                }
+                $answer
+            }
+        }
+    };
+}
+cursor_extent!(checked_extent);
+
+verus! {
+// One observer or one disposer takes the whole vector, including
+// the short tail. The I/O count is measured against all segments.
+fn vector_reply<E>(parts:Vec<Vec<u8>>,cap:usize,reported:Result<usize,E>,
+    invalid:E,abandoned:bool)->(out:(Vec<Vec<u8>>,Result<Option<usize>,E>,bool))
+    ensures out.0==parts,out.2==abandoned,
+        out.1==if valid_parts(parts@,parts@.len(),cap) {
+            match reported {
+                Ok(n)=>Ok(if n<=requested_bytes(parts@,parts@.len()) {Some(n)} else {None}),
+                Err(e)=>Err(e),
+            }
+        } else {Err(invalid)},
+{
+    let extent=vector_extent(parts.as_slice(),cap);
+    let (owner,Tracked(right))=PPtr::new(parts);
+    let result=match extent {
+        Some(requested)=>{
+            let limit=if cfg!(vector_limit_control) {usize::MAX} else {requested};
+            let result=finish_cursor(owner,limit,reported);
+            assert(result.1.is_ok() && result.1.unwrap().is_some()
+                ==> result.1.unwrap().unwrap()<=requested);
+            result
+        },
+        None=>(owner,Err(invalid)),
+    };
+    let mut queue=VecDeque::new();
+    queue.push_back(if abandoned {Slot::Closed} else {Slot::Empty});
+    let (mut reply,discard,_)=complete(&mut queue,false,Ok::<_,()>(result));
+    let lost=discard.is_some();
+    let (lease,count)=match discard {
+        Some(v)=>v,
+        None=>take(&mut reply).unwrap(),
+    };
+    (lease.into_inner(Tracked(right)),count,lost)
+}
+}

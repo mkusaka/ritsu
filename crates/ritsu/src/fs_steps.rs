@@ -63,3 +63,24 @@ macro_rules! cursor_result {
         }
     };
 }
+
+// IoSlice and IoSliceMut encode each segment length in 32 bits on Windows.
+#[allow(unused_macros)]
+macro_rules! cursor_extent {
+    ($emit:ident) => {
+        $emit! {
+            fn vector_extent(parts:&[Vec<u8>],cap:usize)->Option<usize> {
+                let mut i=0usize;
+                let mut total=Some(0usize);
+                while i<parts.len() {
+                    let n=parts[i].len();
+                    if let Some(prev)=total {
+                        total=if n>cap || n>usize::MAX-prev {None} else {Some(prev+n)};
+                    }
+                    i+=1;
+                }
+                total
+            }
+        }
+    };
+}

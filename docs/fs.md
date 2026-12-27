@@ -245,5 +245,9 @@ Dropping an admitted request relinquishes the reply and cannot undo I/O.
 
 The worker checks the aggregate length before constructing views, rejects
 oversized Windows entries and applies finish_cursor to the complete owner.
-The generic result check assumes the requested extent. View construction,
+The [vector reply client](../crates/ritsu/proofs/owned_cursor.rs) checks
+the production vector_extent loop against the mathematical byte total
+and per-segment bound. It instantiates the result check with this total
+and follows the entire vector through one reply or abandonment. A
+negative control accepts an oversized successful count. View construction,
 the platform syscall and the actual descriptor remain trusted.
