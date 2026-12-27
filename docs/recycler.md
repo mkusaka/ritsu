@@ -73,6 +73,26 @@ withdraws before publication or from the publication callback.
 The abandoned output schedules and ticks a nested job and panics.
 The nested job runs once and the outer executor remains usable.
 
+### Sparse teardown
+
+The registry is exclusively owned while it is being dropped. A finite
+sequence of occupied slots is enough to prove callback order and the
+first unguarded panic. The filter iterator is projected to indexed
+Option takes, preserving order. Production has no intermediate batch
+allocation. Standard iterator semantics, arbitrary destructor effects
+and unwind handling remain assumptions.
+
+`selected_jobs` in [visits.rs](../crates/ritsu/proofs/visits.rs)
+extracts each occupied slot and empties the registry.
+`drop_registry` maps every live index to its callback in the
+production batch proof, including the first eligible error and
+the disposal of secondary errors. The temporal gate checks the
+filter and unwind adapters and rejects a lost job. The sparse
+teardown test combines vacant slots, stale signals, an unstarted
+replacement and an older sleeper. A failure in the lower reused
+slot wins and both jobs are destroyed. Finished joins retain their
+own results.
+
 ## Notification and one delayed uniqueness check
 
 The local and compact schedulers now insert under the same signal and

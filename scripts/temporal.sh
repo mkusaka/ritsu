@@ -200,6 +200,29 @@ guard = guard.replace("(slot,", "(&self.slot,").replace("crate::coop::exhausted(
 assert proof.count("if" + guard + "{") == 1
 PY
 
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+def source(name):
+    data = (Path("crates/ritsu/src") / name).read_text()
+    return re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", data))
+
+drop = (
+    "implDropforRegistry{fndrop(&mutself){"
+    "crate::primitives::run_batch(self.slots.iter_mut().filter_map(Option::take),drop);}}"
+)
+guard = (
+    "letfailure=visit_all(items,|item|{"
+    "std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(item)))"
+    ".err().map(|payload|(payload,std::thread::panicking()))},"
+    "|discard|{let_=crate::blocking::isolated(||drop(discard));},);"
+    "ifletSome(payload)=failure{std::panic::resume_unwind(payload);}"
+)
+if source("executor.rs").count(drop) != 1 or source("primitives.rs").count(guard) != 1:
+    raise RuntimeError("review sparse registry traversal and callback isolation")
+PY
+
 "$verus" crates/ritsu/proofs/visits.rs
 mkdir -p "$tmp/visits/proofs/shared" "$tmp/visits/proofs/support" "$tmp/visits/src/primitives"
 cp crates/ritsu/proofs/visits.rs "$tmp/visits/proofs/"
@@ -215,6 +238,17 @@ if "$verus" "$tmp/visits/proofs/visits.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected a callback loop that skips secondary panic disposal.'
+
+cp crates/ritsu/src/primitives/visit_steps.rs "$tmp/visits/src/primitives/"
+python3 scripts/mutate.py crates/ritsu/proofs/visits.rs "$tmp/visits/proofs/visits.rs" \
+    'if let Some(job)=item {jobs.push(job);}' 'if let Some(job)=item {let _lost=job;}'
+if "$verus" "$tmp/visits/proofs/visits.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(jobs@==occupied' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected losing an occupied registry slot before cleanup.'
 
 recovery="$root/temporal/recovery.rs"
 "$verus" "${tla_args[@]}" "$recovery"
