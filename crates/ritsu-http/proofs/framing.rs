@@ -599,7 +599,7 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
         assert(tokens@[i as int]==(valid,chunked));
         let prior=state;
         state=coding_step(prior,valid,chunked);
-        if state==Coding::Invalid {
+        if matches!(state,Coding::Invalid) {
             if i==0 {
                 assert(prior==Coding::Start);
                 assert(!valid);

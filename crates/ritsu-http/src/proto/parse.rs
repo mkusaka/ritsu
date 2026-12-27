@@ -469,7 +469,7 @@ fn declared_framing(version: Version, headers: &Headers) -> Result<Option<Framin
         for token in value.split(|&b| b == b',').map(trim) {
             let chunked = token.eq_ignore_ascii_case(b"chunked");
             state = coding_step(state, chunked || is_token(token), chunked);
-            if state == Coding::Invalid {
+            if matches!(state, Coding::Invalid) {
                 return Err(ParseError::InvalidTransferEncoding);
             }
         }
