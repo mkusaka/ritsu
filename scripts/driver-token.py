@@ -329,7 +329,7 @@ def rest_projection(text, worker, template):
         raise ValueError("review rest announcement")
     if decide != "if!quiet{self.0.store(false,Ordering::SeqCst);}quiet":
         raise ValueError("review scan result")
-    exchange = "self.0.swap(false,Ordering::AcqRel)"
+    exchange = "token_swap!(self.0,false)"
     disturb = body(text, "fn disturb(")
     if disturb != "fence(Ordering::SeqCst);self.0.load(Ordering::SeqCst)&&" + exchange:
         raise ValueError("review owner fence and exchange")

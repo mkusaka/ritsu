@@ -76,3 +76,51 @@ proof fn sleeping(q:Seq<Rmw<u8>>,a:int,b:int)
     }
 }
 }
+
+// A watchdog publishes true before starting a quiet interval.
+// Only callers which reached a swap participate. A failed fast-path
+// load, abandonment or another announcement ends the modeled interval.
+verus! {
+fn clear_rest(cell:&PAtomicWeakBool,owner:bool,
+    Tracked(pt):Tracked<&mut AtomicPointsTo<bool>>,Tracked(vs):Tracked<&mut ViewSeen>,
+    Ghost(base):Ghost<nat>,Ghost(last):Ghost<nat>,Ghost(value):Ghost<bool>)
+    ->(out:(bool,Ghost<Rmw<bool>>))
+    requires cell.loc()==old(pt).loc(),frontier(*old(pt),base,last,value),
+    ensures cell.loc()==final(pt).loc(),frontier(*final(pt),base,last+1,false),
+        out.0==if owner {value} else {!value},
+        ({
+            let c=out.1@;
+            &&& valid(c) && c.order==Ordering::AcqRel
+            &&& c.previous==value && !c.next && c.op.load_timestamp==last
+            &&& c.before==*old(pt) && c.after==*final(pt)
+            &&& c.start==old(vs)@ && c.end==final(vs)@
+        }),
+{
+    let tracked rel=ReleaseViewSeen::new();
+    let (previous,acquire,data)=token_swap!(cell,false,
+        verus_exec_expr!(Tracked(&mut *vs)),verus_exec_expr!(Tracked(rel)),verus_exec_expr!(Tracked(&mut *pt)));
+    let ghost c=Rmw{before:*old(pt),after:*pt,previous,next:false,start:old(vs)@,end:vs@,
+        release:rel@,acquire:acquire@@,op:data@,order:Ordering::AcqRel};
+    proof {extend(c,base,last,value);}
+    let was=if cfg!(ignore_rest_claim_control) {true} else {previous};
+    let report=if owner {was} else {!was};
+    assert(report==(owner==value));
+    (report,Ghost(c))
+}
+
+proof fn contenders(q:Seq<Rmw<bool>>,first:int,last:int)
+    requires chain(q,first,last),q[first].previous,
+        forall|j:int| first<=j<=last ==> !(#[trigger] q[j]).next && q[j].order==Ordering::AcqRel,
+    ensures (!q[last].previous)==(first<last),
+        forall|i:int| first<=i<last ==> (#[trigger] q[i].previous <==> i==first)
+            && q[last].end.contains(q[i].start),
+{
+    reveal(linked);
+    if first<last {link(q[last-1],q[last]);}
+    assert forall|i:int| first<=i<last implies (#[trigger] q[i].previous <==> i==first)
+        && q[last].end.contains(q[i].start) by {
+        if first<i {link(q[i-1],q[i]);}
+        visible(q,i,last);
+    }
+}
+}

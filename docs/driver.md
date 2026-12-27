@@ -442,3 +442,12 @@ publisher owes an interrupt. The reset acquires every publication.
 The history and role ordering are premises. The proof does not derive
 the OS wake, watchdog scan, or eventual owner service. A negative
 control discards the first publisher's interrupt obligation.
+
+The watchdog's end and disturb paths use the same AcqRel exchange
+on a separate boolean. Starting from an announced rest, any number
+of owners may reach that exchange before the watchdog. Only the
+first can take the true flag. The watchdog detects an earlier claim
+and acquires each intervening owner's view. This is conditional on a
+single uninterrupted rest interval. The SC announcement, the two
+fences, the preliminary load and the quiet scan are checked by the
+source projection and Loom, outside this weak RMW chain.

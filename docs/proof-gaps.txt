@@ -43,8 +43,6 @@ direct  crates/ritsu-tls/src/wire.rs register
 direct  crates/ritsu-tls/src/wire.rs wake
 direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/io/parker.rs begin
-direct  crates/ritsu/src/io/parker.rs disturb
-direct  crates/ritsu/src/io/parker.rs end
 direct  crates/ritsu/src/io/worker.rs attend
 direct  crates/ritsu/src/io/worker.rs check
 direct  crates/ritsu/src/io/worker.rs drop

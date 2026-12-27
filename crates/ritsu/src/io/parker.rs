@@ -65,14 +65,14 @@ impl Rest {
 
     /// Watchdog only. Returns true if an owner ended the rest.
     pub(crate) fn end(&self) -> bool {
-        !self.0.swap(false, Ordering::AcqRel)
+        !token_swap!(self.0, false)
     }
 
     /// Owner only, after it stopped being parked. The caller must interrupt
     /// the watchdog's queue on true.
     pub(crate) fn disturb(&self) -> bool {
         fence(Ordering::SeqCst);
-        self.0.load(Ordering::SeqCst) && self.0.swap(false, Ordering::AcqRel)
+        self.0.load(Ordering::SeqCst) && token_swap!(self.0, false)
     }
 
     #[cfg(test)]

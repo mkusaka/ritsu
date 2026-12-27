@@ -725,6 +725,13 @@ if "$IRC11_VERUS" --cfg drop_interrupt_control --verify-root --verify-function e
     exit 1
 fi
 echo "Rejected dropping the first interrupt after a successful owner park."
+if "$IRC11_VERUS" --cfg ignore_rest_claim_control --verify-root --verify-function clear_rest "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$log" ||
+    ! grep -Fq 'assert(report==(owner==value))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected erasing an earlier owner's watchdog claim."
 
 model=crates/verus-memory/irc11/driver_occupancy.rs
 "$IRC11_VERUS" "$model"
