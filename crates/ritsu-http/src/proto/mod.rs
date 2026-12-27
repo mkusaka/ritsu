@@ -14,7 +14,6 @@ mod encode;
 mod headers;
 mod message;
 mod parse;
-pub(crate) mod redact;
 
 pub use body::{BodyDecoder, BodyEvent, ChunkedDecoder};
 pub use date::http_date;
@@ -27,4 +26,5 @@ pub use headers::{Headers, InvalidHeader};
 pub use message::{ExtensionMethod, Method, RequestHead, ResponseHead, Status, Version};
 pub use parse::{response_framing, Framing, Limits, ParseError, RequestParser, ResponseParser};
 
+pub(crate) use message::without_query;
 pub(crate) use parse::valid_host;

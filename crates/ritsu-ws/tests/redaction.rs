@@ -25,9 +25,10 @@ fn client_requests_hide_credentials() {
     let request = ClientRequest::new("example.com", format!("/chat?token={SECRET}"))
         .origin("https://example.com")
         .protocol("chat")
-        .protocol(format!("bearer.{SECRET}"))
         .header("Authorization", format!("Bearer {SECRET}"))
-        .header("X-Anything", SECRET);
+        .header("X-Anything", SECRET)
+        .header("X-Plain", "visible")
+        .mark_sensitive("x-anything");
     let mut handshake = request.start().unwrap();
     handshake
         .feed(format!("HTTP/1.1 401 No\r\nSet-Cookie: {SECRET}").as_bytes())
@@ -36,26 +37,27 @@ fn client_requests_hide_credentials() {
         assert!(text.contains("/chat?<redacted>"), "{text}");
         assert!(text.contains("X-Anything"), "{text}");
         assert!(text.contains("https://example.com"), "{text}");
+        assert!(text.contains("visible"), "{text}");
     }
     let sent = std::str::from_utf8(handshake.request()).unwrap();
-    assert_eq!(sent.matches(SECRET).count(), 4);
+    assert_eq!(sent.matches(SECRET).count(), 3);
 }
 
 #[test]
 fn server_heads_hide_credentials() {
     let input = format!(
         "GET /chat?token={SECRET} HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\n\
-         Cookie: {SECRET}\r\nSec-WebSocket-Protocol: {SECRET}\r\nX-Key: {SECRET}\r\n\r\n"
+         Cookie: {SECRET}\r\nX-Plain: visible\r\n\r\n"
     );
     let mut reader = RequestReader::new();
-    reader.feed(&input.as_bytes()[..100]).unwrap();
+    reader.feed(&input.as_bytes()[..60]).unwrap();
     hides(&reader);
-    let (_, head) = reader.feed(&input.as_bytes()[100..]).unwrap().unwrap();
+    let (_, head) = reader.feed(&input.as_bytes()[60..]).unwrap().unwrap();
     hides(&reader);
     for text in [hides(&head), hides(&head.as_request())] {
         assert!(text.contains("/chat?<redacted>"), "{text}");
         assert!(
-            text.contains("websocket") && text.contains("X-Key"),
+            text.contains("websocket") && text.contains("visible"),
             "{text}"
         );
     }

@@ -1,5 +1,4 @@
 //! Ordered header fields that cannot contain a line break.
-use super::redact::Value;
 use std::fmt;
 
 /// Why a header field was refused.
@@ -23,11 +22,9 @@ impl std::error::Error for InvalidHeader {}
 /// Header fields in wire order. Names compare without case. Every stored
 /// field has been validated, so encoding one cannot inject another line.
 ///
-/// Debug output hides the values of fields that carry credentials, such as
-/// Authorization, Cookie and Set-Cookie, and of others whose name suggests it,
-/// such as X-Api-Key. Use [mark_sensitive](Self::mark_sensitive) for the rest.
-/// It also hides user information and queries in Location, Referer and similar
-/// fields. The accessors return every value unchanged.
+/// Debug output hides the values of Authorization, Proxy-Authorization, Cookie
+/// and Set-Cookie, and of names passed to
+/// [mark_sensitive](Self::mark_sensitive). It shows all others.
 #[derive(Clone, Default)]
 pub struct Headers {
     /// Entries in order, each with three lengths in front. See [Entry]. A
@@ -86,17 +83,23 @@ impl PartialEq for Headers {
 }
 impl Eq for Headers {}
 
+const SECRET: [&str; 4] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+];
+
 impl fmt::Debug for Headers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let fields = self.iter().map(|(name, value)| {
-            let marked = |other: &String| other.eq_ignore_ascii_case(name);
-            let marked = self.sensitive.iter().any(marked);
-            let value = Value {
-                name,
-                value,
-                marked,
-            };
-            (name, value)
+        let marked = self.sensitive.iter().map(String::as_str);
+        let hidden = |name: &str| {
+            let mut names = SECRET.into_iter().chain(marked.clone());
+            names.any(|other| other.eq_ignore_ascii_case(name))
+        };
+        let fields = self.iter().map(|(name, value)| match hidden(name) {
+            true => (name, "<redacted>".into()),
+            false => (name, String::from_utf8_lossy(value)),
         });
         f.debug_map().entries(fields).finish()
     }

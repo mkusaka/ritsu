@@ -1,5 +1,5 @@
 //! A strict bounded parser for one HTTP/1.1 message head.
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 const MAX_BYTES: usize = 16 * 1024;
 const MAX_FIELDS: usize = 100;
@@ -32,45 +32,32 @@ impl std::error::Error for HeadError {}
 
 pub(crate) type Fields = Vec<(String, Vec<u8>)>;
 
-/// Fields whose values Debug output shows. Any other can carry a credential,
-/// also Sec-WebSocket-Protocol, where browsers have to put tokens.
-const SHOWN: [&str; 12] = [
-    "host",
-    "upgrade",
-    "connection",
-    "origin",
-    "user-agent",
-    "content-length",
-    "transfer-encoding",
-    "sec-websocket-accept",
-    "sec-websocket-extensions",
-    "sec-websocket-key",
-    "sec-websocket-version",
-    "server",
+const SECRET: [&str; 4] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
 ];
 
-/// Header fields for Debug output, with most values left out.
-pub(crate) struct Redacted<I>(pub I);
-
-impl<'a, I> fmt::Debug for Redacted<I>
-where
-    I: Iterator<Item = (&'a str, &'a [u8])> + Clone,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let fields = self.0.clone().map(|(name, value)| {
-            let shown = SHOWN.iter().any(|other| name.eq_ignore_ascii_case(other));
-            let value = match shown {
-                true => value.escape_ascii().to_string(),
-                false => "<redacted>".to_owned(),
-            };
-            (name, value)
-        });
-        f.debug_map().entries(fields).finish()
-    }
+/// Header fields for Debug output. The values of these names and of the marked
+/// ones are hidden.
+pub(crate) fn shown<'a>(
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    marked: &[String],
+) -> Vec<(&'a str, Cow<'a, str>)> {
+    let hidden = |name: &str| {
+        let mut names = SECRET.into_iter().chain(marked.iter().map(String::as_str));
+        names.any(|other| other.eq_ignore_ascii_case(name))
+    };
+    let show = |(name, value)| match hidden(name) {
+        true => (name, "<redacted>".into()),
+        false => (name, String::from_utf8_lossy(value)),
+    };
+    headers.into_iter().map(show).collect()
 }
 
 /// A request target for Debug output, without its query.
-pub(crate) fn redacted_target(target: &str) -> String {
+pub(crate) fn without_query(target: &str) -> String {
     match target.split_once('?') {
         Some((path, _)) => format!("{path}?<redacted>"),
         None => target.to_owned(),

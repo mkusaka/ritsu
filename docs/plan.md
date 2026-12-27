@@ -60,7 +60,7 @@ These rules shape the design. The prototype of the task core must follow them. I
 | Shared pools are divided by class of work | One client with slow files can occupy every blocking thread | Separate queues for general work, files and name resolution. [Capacity and pressure tests](blocking-comparison.md#shared-worker-isolation). Clients within a class still share its budget |
 | One stuck task does not stop neighbours that can move, while another worker is free | One expensive input stops all clients of a worker. A poll cannot be interrupted, so pinned neighbours still wait | Open. The prototype has to measure it |
 | Bytes become a validated type at the boundary, and later layers accept only that type | A missed check cannot be repeated in every caller | Held in HTTP heads and fields |
-| Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output of HTTP, WebSocket and TLS types hides credentials, except in paths |
+| Secrets do not reach logs, and reused buffers are cleared | Data of one client must not appear elsewhere | Buffers are cleared. Debug output hides the usual credentials of HTTP and WebSocket, queries and TLS keys. Other fields need a mark |
 | A failure closes. A panic ends one task, and a broken internal invariant never continues with doubtful state | Continuing turns a bug into an exploit | Panics are contained. Internal invariants need a review |
 
 Fuzzing and property testing may use crates. Keep them as development

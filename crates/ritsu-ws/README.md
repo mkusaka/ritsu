@@ -33,9 +33,9 @@ request that another component has parsed. It returns the response headers or a
 through a strict parser limited to 16 KiB and 100 headers. Redirects and
 authentication are up to the caller, who sees the status code.
 
-Debug output of requests and handshakes leaves out the query and the values of
-all fields without a part in the handshake, including `Authorization`, `Cookie`
-and the offered subprotocols, where browsers have to put tokens.
+Debug output of requests and handshakes hides the query and the values of
+`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and headers passed to
+`ClientRequest::mark_sensitive`.
 
 Three small dependencies serve the handshake and masking: `sha1`, `base64` and
 `getrandom`.

@@ -2,7 +2,7 @@
 use super::{
     headers::is_token,
     parse::{valid_host, Framing},
-    redact, Headers,
+    Headers,
 };
 use std::fmt;
 
@@ -222,11 +222,19 @@ pub struct RequestHead {
     pub framing: Framing,
 }
 
+/// A target or URL for Debug output. Tokens are often in a query.
+pub(crate) fn without_query(url: &str) -> String {
+    match url.split_once('?') {
+        Some((shown, _)) => format!("{shown}?<redacted>"),
+        None => url.to_owned(),
+    }
+}
+
 impl fmt::Debug for RequestHead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestHead")
             .field("method", &self.method)
-            .field("target", &redact::url(&self.target))
+            .field("target", &without_query(&self.target))
             .field("version", &self.version)
             .field("headers", &self.headers)
             .field("framing", &self.framing)

@@ -26,14 +26,10 @@ library alone writes the connection and framing fields.
 
 ## Credentials in logs
 
-Debug output of heads, header lists, parsers, responses and URLs hides
-credentials. This covers Authorization, Cookie, Set-Cookie and every field
-whose name suggests a secret, such as `X-Api-Key`, as well as queries and user
-information in targets and in fields such as Location. Call
-`Headers::mark_sensitive` for any other name. Bodies are shown as a length.
-
-The accessors, and Display of `Url`, return complete values. A path is shown,
-so keep secrets out of it or do not log it.
+Debug output hides the values of Authorization, Proxy-Authorization, Cookie and
+Set-Cookie, those of names passed to `Headers::mark_sensitive`, and the query of
+targets and URLs. It shows a body as its length. Everything else is visible, so
+mark a field such as `X-Api-Key` that carries a secret of your own.
 
 ## Dependencies
 

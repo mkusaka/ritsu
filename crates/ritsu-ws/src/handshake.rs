@@ -5,7 +5,7 @@
 //! A client sends [`ClientHandshake::request`] and feeds it the response.
 //!
 //! No extension is ever offered or accepted.
-use crate::head::{is_target, is_token, is_value, redacted_target, Fields, HeadReader, Redacted};
+use crate::head::{is_target, is_token, is_value, shown, without_query, Fields, HeadReader};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha1::{Digest, Sha1};
 use std::{fmt, io};
@@ -22,9 +22,9 @@ pub fn accept_key(key: &str) -> String {
 
 /// The parsed head of a request. The caller has checked that it is HTTP/1.1.
 ///
-/// Debug output leaves out the query and the values of all fields without a
-/// part in the handshake, since they can carry credentials. The same holds for
-/// the other types here that contain header fields.
+/// Debug output hides the query and the values of `Authorization`,
+/// `Proxy-Authorization`, `Cookie` and `Set-Cookie`. The same holds for the other
+/// types here that contain header fields.
 #[derive(Clone)]
 pub struct UpgradeRequest<'a> {
     method: &'a str,
@@ -36,8 +36,8 @@ impl fmt::Debug for UpgradeRequest<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpgradeRequest")
             .field("method", &self.method)
-            .field("target", &redacted_target(self.target))
-            .field("headers", &Redacted(self.headers.iter().copied()))
+            .field("target", &without_query(self.target))
+            .field("headers", &shown(self.headers.iter().copied(), &[]))
             .finish()
     }
 }
@@ -520,23 +520,22 @@ pub struct ClientRequest {
     origin: Option<String>,
     protocols: Vec<String>,
     headers: Vec<(String, String)>,
+    sensitive: Vec<String>,
 }
 
-fn redacted_fields(
-    headers: &[(String, String)],
-) -> Redacted<impl Iterator<Item = (&str, &[u8])> + Clone> {
+fn as_bytes(headers: &[(String, String)]) -> impl Iterator<Item = (&str, &[u8])> {
     let headers = headers.iter();
-    Redacted(headers.map(|(name, value)| (name.as_str(), value.as_bytes())))
+    headers.map(|(name, value)| (name.as_str(), value.as_bytes()))
 }
 
 impl fmt::Debug for ClientRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientRequest")
             .field("host", &self.host)
-            .field("target", &redacted_target(&self.target))
+            .field("target", &without_query(&self.target))
             .field("origin", &self.origin)
-            .field("protocols", &self.protocols.len())
-            .field("headers", &redacted_fields(&self.headers))
+            .field("protocols", &self.protocols)
+            .field("headers", &shown(as_bytes(&self.headers), &self.sensitive))
             .finish()
     }
 }
@@ -551,6 +550,7 @@ impl ClientRequest {
             origin: None,
             protocols: Vec::new(),
             headers: Vec::new(),
+            sensitive: Vec::new(),
         }
     }
     /// Send an `Origin` header.
@@ -567,6 +567,13 @@ impl ClientRequest {
     /// the handshake are refused.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Hide the values of this header in Debug output as well, also in that of
+    /// the handshake. Case is ignored.
+    pub fn mark_sensitive(mut self, name: impl Into<String>) -> Self {
+        self.sensitive.push(name.into());
         self
     }
 
@@ -636,6 +643,7 @@ impl ClientRequest {
             request: head(&start, &headers),
             target: self.target.clone(),
             headers,
+            sensitive: self.sensitive.clone(),
             accept,
             protocols: self.protocols.clone(),
             reader: HeadReader::default(),
@@ -648,6 +656,7 @@ pub struct ClientHandshake {
     request: Vec<u8>,
     target: String,
     headers: Vec<(String, String)>,
+    sensitive: Vec<String>,
     accept: String,
     protocols: Vec<String>,
     reader: HeadReader,
@@ -656,8 +665,8 @@ pub struct ClientHandshake {
 impl fmt::Debug for ClientHandshake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientHandshake")
-            .field("target", &redacted_target(&self.target))
-            .field("headers", &redacted_fields(&self.headers))
+            .field("target", &without_query(&self.target))
+            .field("headers", &shown(as_bytes(&self.headers), &self.sensitive))
             .field("reader", &self.reader)
             .finish_non_exhaustive()
     }

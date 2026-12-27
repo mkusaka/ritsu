@@ -1,5 +1,5 @@
 //! The part of URL syntax an HTTP client needs.
-use crate::proto::{redact, valid_host};
+use crate::proto::{valid_host, without_query};
 use std::fmt;
 
 /// Transport security of an origin.
@@ -89,7 +89,7 @@ impl fmt::Display for Url {
 
 impl fmt::Debug for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Url({})", redact::url(&self.to_string()))
+        write!(f, "Url({})", without_query(&self.to_string()))
     }
 }
 
