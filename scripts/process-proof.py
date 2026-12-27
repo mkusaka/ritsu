@@ -42,6 +42,11 @@ def project():
     send = block('pub fn send_signal(&mut self, kind: SignalKind) -> io::Result<()>')
     if SOURCE.count('kill_process(') != 1 or 'kill_process(' in ORPHAN:
         raise ValueError("review named signal paths")
+    pid = block('pub fn id(&self) -> Option<u32>')
+    observe = block('pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>')
+    start = block('pub fn start_kill(&mut self) -> io::Result<()>')
+    request = block('pub async fn kill(&mut self) -> io::Result<()>')
+    waiting = block('pub async fn wait(&mut self) -> io::Result<ExitStatus>')
     drop = block('fn drop(&mut self)')
     sweep = block('fn sweep(&mut self)', ORPHAN)
     retention = re.fullmatch(r'\{\s*self\.children\s*\.retain_mut\(\|child\| (.+)\);\s*\}', sweep)
@@ -65,8 +70,21 @@ def project():
     send = replace_once(send, 'rustix::process::Signal::from_named_raw(kind.as_raw())\n'
                         '            .ok_or(io::ErrorKind::InvalidInput)?',
                         'match kind {Some(s)=>s,None=>return Err(())}')
+    pid = replace_once(pid, 'self.handle.process.as_ref().map(|process| process.id())',
+                       'match self.handle.process.as_ref() {Some(p)=>Some(p.pid),None=>None}')
+    # Stop the first loop iteration at the watcher branch. Ok(None)
+    # denotes entry to that branch, not an actual Poll::Pending.
+    cut = 'if let Some(watcher) = &mut self.watcher {'
+    if waiting.count(cut) != 1:
+        raise ValueError("review watcher boundary")
+    first = replace_once(waiting.split(cut)[0], 'loop {', '')
+    first = replace_once(first, 'self.try_wait()?', '(match self.try_wait() {Ok(s)=>s,Err(e)=>return Err(e)})')
+    first = replace_once(first, 'return Ok(status);', 'return Ok(Some(status));') + 'Ok(None)\n    }'
+    request = replace_once(request, 'self.start_kill()?;', 'if self.start_kill().is_err() {return Err(());}')
+    request = replace_once(request, 'self.wait().await.map(drop)', 'self.first_wait()')
     drop = replace_once(drop, 'orphan::adopt(process);', 'return Some(process);')
     parts = {'TYPES': types, 'WAIT': wait, 'KILL': kill, 'DROP': drop[:-1] + 'None\n    }',
+             'OBSERVE': observe, 'PID': pid, 'START': start, 'REQUEST': request, 'FIRST': first,
              'SIGNAL': signal, 'SEND': send, 'SWEEP': '{' + retention[1] + '}'}
     code = TEMPLATE
     for key, val in parts.items():
@@ -82,6 +100,8 @@ def check(path, code):
         ('if self.try_wait().is_err() {return Err(());}', '', 'precondition not satisfied', 'process.kill()'),
         ('if let Err(())=self.try_wait() {return Err(());}', '', 'precondition not satisfied', 'process.signal(signal)'),
         ('self.handle.signal(signal)', 'self.handle.signal(0)', 'postcondition not satisfied', 'post_signal(sig)'),
+        ('if self.start_kill().is_err() {return Err(());}', '', 'postcondition not satisfied', 'request_step()'),
+        ('self.watcher = None;', '', 'postcondition not satisfied', 'observed()'),
         ('self.state = State::Lost;', '', 'postcondition not satisfied', 'out==old(self).status()'),
         ('matches!(child.try_wait(), Ok(None))', 'true', 'postcondition not satisfied', 'keep=='),
     ]

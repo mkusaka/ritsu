@@ -6,6 +6,7 @@ verus! {
 type Wait = Result<Option<u8>,()>;
 struct Process {
     incarnation:u64,
+    pid:u32,
     active:bool,
     checked:bool,
     next:Wait,
@@ -136,8 +137,45 @@ impl Handle {
 }
 
 // kind is the outcome of rustix's named signal lookup.
-struct Child {handle:Handle}
+struct Child {handle:Handle,stdin:Option<u8>,watcher:Option<u8>}
 impl Child {
+    fn id(&self)->(out:Option<u32>)
+        requires self.handle.valid(),
+        ensures out==(if self.handle.state==State::Running {Some(self.handle.child().pid)} else {None}),
+    // PID
+    spec fn observed(self)->Child {
+        Child{handle:self.handle.post_wait(),
+            watcher:if self.handle.status()==Ok(None) {self.watcher} else {None},..self}
+    }
+    fn try_wait(&mut self)->(out:Wait)
+        requires old(self).handle.valid(),
+        ensures final(self).handle.valid(),out==old(self).handle.status(),
+            *final(self)==old(self).observed(),
+    // OBSERVE
+    fn first_wait(&mut self)->(out:Wait)
+        requires old(self).handle.valid(),
+        ensures final(self).handle.valid(),out==old(self).handle.status(),
+            *final(self)==(Child{stdin:None,..old(self).observed()}),
+    // FIRST
+    fn start_kill(&mut self)->(out:Result<(),()>)
+        requires old(self).handle.valid(),
+        ensures final(self).handle.valid(),out==old(self).handle.signal_result(),
+            *final(self)==(Child{handle:old(self).handle.post_kill(),..*old(self)}),
+    // START
+    spec fn request_step(self)->Child {
+        let started=Child{handle:self.handle.post_kill(),..self};
+        if self.handle.signal_result().is_err() {started}
+        else {Child{stdin:None,..started.observed()}}
+    }
+    fn kill_prefix(&mut self)->(out:Wait)
+        requires old(self).handle.valid(),
+        ensures final(self).handle.valid(),*final(self)==old(self).request_step(),
+            out==(if old(self).handle.signal_result().is_err() {Err(())}
+                else {old(self).handle.post_kill().status()}),
+            final(self).handle.child().incarnation==old(self).handle.child().incarnation,
+            final(self).handle.child().sent@==old(self).handle.child().sent@+
+                (if old(self).handle.status()==Ok(None) {1nat} else {0nat}),
+    // REQUEST
     fn send_signal(&mut self,kind:Option<i32>)->(out:Result<(),()>)
         requires old(self).handle.valid(),
         ensures final(self).handle.valid(),

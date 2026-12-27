@@ -49,7 +49,19 @@ specific call using `Pid::from_child(process)` with a checked method on
 that process. Rustix validation, PID extraction and kernel delivery are
 external. The same exclusive reaping assumption applies to both paths.
 
-The script also checks that removing either fresh wait, changing the
+The async kill prefix follows `start_kill` through the first iteration
+of `wait`, ending at the watcher branch or an earlier return. A failed
+start must skip the wait and preserve stdin. A successful start closes
+stdin and checks the same child again. The public `try_wait` removes the
+watcher on a terminal state and preserves it on a pending check. The
+projected return value keeps the status for inspection. An empty status
+means control reached watcher handling. This is an internal cut before
+registration or suspension. Cancellation before polling has no effects.
+The proof does not model compiler-generated async storage, callback
+delivery, the continuation after the cut or actual file descriptor close.
+
+The script also rejects skipping the initial kill, keeping a watcher
+after exit and removing either fresh wait. Changing the
 forwarded number, leaving a lost
 child marked Running or retaining an already reaped child fails a
 specific verification obligation. Linux integration coverage includes
