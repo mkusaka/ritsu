@@ -241,7 +241,7 @@ old descriptor is still usable.
 
 The registry delivery proof checked 58 obligations at f42ca090. Redirecting
 the stale token to the replacement failed verification. The Linux test
-`stale_epoll_batch_cannot_wake_reregistered_readers` retains both a real
+`stale_native_batch_cannot_wake_reregistered_readers` retains both a real
 epoll batch and the old interest across removal and re-registration of
 the same stream. It checks that the old routes wake neither new reader,
 then that the fresh event wakes only the two current callbacks. Run it
@@ -269,3 +269,9 @@ this iterator on 129 refreshed readers, including head withdrawal, every
 third cancellation and a panicking callback. The optional inline edge
 has a separate direct slot. This test cancels it before dispatch and
 does not claim FIFO across the direct and overflow paths.
+
+The [shared driver regressions](https://github.com/mkusaka/ritsu/actions/runs/52080375191)
+run on Linux and macOS. Both keep the readable event batch across removal
+and registration of the same stream. The sparse callback test also runs
+on both kernels. A write-only or interrupted wait is retried up to the
+four-wait test limit. This is a test timeout, not a liveness bound.

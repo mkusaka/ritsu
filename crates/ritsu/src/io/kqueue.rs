@@ -481,6 +481,10 @@ include!("socket_ops.rs");
 mod delayed;
 
 #[cfg(test)]
+#[path = "../../tests/support/readiness_batch.rs"]
+mod readiness_batch;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::LocalExecutor;
