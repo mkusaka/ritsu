@@ -6,6 +6,7 @@ direct  crates/ritsu-demo/src/metrics.rs add
 direct  crates/ritsu-demo/src/metrics.rs drop
 direct  crates/ritsu-demo/src/metrics.rs new
 direct  crates/ritsu-demo/src/metrics.rs next
+direct  crates/ritsu-demo/src/stages.rs reached
 direct  crates/ritsu-demo/src/store.rs drop
 direct  crates/ritsu-demo/src/store.rs fresh_name
 direct  crates/ritsu-demo/src/store.rs publish
@@ -19,7 +20,6 @@ direct  crates/ritsu-http/src/pool.rs acquire
 direct  crates/ritsu-http/src/pool.rs drop
 direct  crates/ritsu-http/src/pool.rs new
 direct  crates/ritsu-http/src/pool.rs update
-direct  crates/ritsu-http/src/serve.rs drop
 direct  crates/ritsu-http/src/server.rs collect
 direct  crates/ritsu-stress/src/harness.rs drop
 direct  crates/ritsu-stress/src/harness.rs new
