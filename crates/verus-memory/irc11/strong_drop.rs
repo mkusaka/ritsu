@@ -124,21 +124,21 @@ fn invoke<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,value:T,finish:F,Tracked(free
     finish(value)
 }
 
-// Use the production NonNull construction and raw extraction. The
-// initialized borrow still requires this handle's tracked credit.
-struct Owner<T> { ptr:core::ptr::NonNull<Allocation<T>> }
+// The pinned weak verifier lacks the NonNull specifications used by
+// SC. Start at the raw pointer cut and preserve provenance exactly.
+struct Owner<T> { ptr:*mut Allocation<T> }
 fn wrap_owner<T>(p:*mut Allocation<T>)->(out:Owner<T>)
     requires p.addr()!=0,
-    ensures out.ptr.as_ptr()==p,
+    ensures out.ptr==p,
 {
-    Owner{ptr:owner_pointer!(new p)}
+    Owner{ptr:p}
 }
 impl<T> Owner<T> {
     fn as_ptr(&self)->(out:*mut Allocation<T>)
-        ensures out==self.ptr.as_ptr(),
-    {owner_pointer!(raw self.ptr)}
+        ensures out==self.ptr,
+    {self.ptr}
     fn allocation<'a>(&self,Tracked(h):Tracked<&'a Share<T>>)->(out:&'a Allocation<T>)
-        requires h.resource().ptr()==self.ptr.as_ptr(),h.resource().is_init(),
+        requires h.resource().ptr()==self.ptr,h.resource().is_init(),
         ensures *out==h.resource().value(),
     {
         ptr_ref(self.as_ptr() as *const Allocation<T>,Tracked(h.borrow()))

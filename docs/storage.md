@@ -3938,17 +3938,15 @@ the first upper mask or the second lower mask must be nonempty. The
 two snapshots may differ. This addresses the split word only and
 assumes both reads are reached if the intervening scan found nothing.
 
-### B328. NonNull round trips inside weak release histories
+### B328. NonNull round trips are SC only
 
-The SC client already checks the native pointer wrapping and extraction
-expressions. The same vstd specifications are available in the weak
-build. `irc11/strong_drop.rs` now uses those expressions to construct
-and read an owner before borrowing and final release, including the
-locked count observations in the detachable anchor clients. A live
-allocation supplies non-nullness, initialization and provenance. The
-mutation returns null from the shared extraction. The conversion from
-a native `NonNull::as_ref` call to a permissioned `ptr_ref` and the
-allocator and Box conversions remain trusted.
+The SC client checks the native pointer wrapping and extraction
+expressions. An attempted reuse in weak release histories failed in
+job 160936134192. The pinned weak vstd lacks specifications for
+NonNull, its constructor and its raw accessor. The weak client checks
+the raw pointer identity and initialization after that boundary.
+Neither proof establishes the native Box conversion or lowering of
+NonNull::as_ref to a permissioned ptr_ref.
 
 ### B329. One checked header borrow in weak ownership clients
 
@@ -4113,3 +4111,26 @@ release. Each of these three nonfinal calls must recover a live pool
 through the error branch. An early callback cannot satisfy that
 branch's precondition. The rollback control now deletes the projected
 anchor destructor call.
+
+### B342. Check the native BoxQueue cell sites against index_history
+
+The SC root already proves placement, rollback, pop and quiescent
+destruction with typed receipts. A source projection can check that
+those expressions still correspond to their native callers. It cannot
+verify the Box conversions, auto-trait lowering or arbitrary executions
+of AtomicPtr under weak memory. `check-box.py` extracts the two Cell
+methods and compares each exchange with its permissioned SC site,
+including the selected index. Both rollback and pop must reconstruct
+ownership before returning the mask bit. The guard also checks the
+native destructive Drop, transfer adapter, auto-trait marker and
+exchange ordering. It rejects seven source mutations. The check is
+textual and runs from the existing owner checker. The Verus run on
+`proofs/index_history.rs` still establishes the SC claims.
+
+### B343. Keep the weak raw pointer cut explicit
+
+The weak release client preserves the allocation pointer including
+provenance through the wrapper, borrow and deallocation. The weak
+control substitutes null in this accessor. The SC control still
+mutates the production NonNull conversion. No specification was
+added to the pinned verifier.

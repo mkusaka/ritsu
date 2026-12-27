@@ -31,7 +31,7 @@ def method(text, name):
             if compact(result) == expected:
                 return result
             break
-    raise ValueError(f"review Strong::{name} extraction")
+    raise ValueError(f"review owner method {name} extraction")
 
 
 def exact(text, name, wanted):
@@ -538,6 +538,7 @@ def controls(source):
 
 
 if __name__ == "__main__":
+    runpy.run_path(str(HERE / "check-box.py"))["check"](compact, exact, HELPERS["ordered"])
     projected = checked_source()
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "owner_projection.rs"
