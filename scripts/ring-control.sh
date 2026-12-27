@@ -541,3 +541,17 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descripto
     exit 1
 fi
 echo 'Rejected refunding the typed ring before owner exit.'
+
+for control in late_status_control skip_live_window_control; do
+    case "$control" in
+        late_status_control) routine=typed_prefix; expected='assert(receipt(old(slots)@,image,tags@,codes@,k as int,value))' ;;
+        skip_live_window_control) routine=disconnect_after_claim; expected='assert(slots@[i]!=old(slots)@[i])' ;;
+    esac
+    if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/active_descriptor.rs --cfg "$control" --verify-root --verify-function "$routine" --multiple-errors 4 >"$tmp/typed" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/typed" ||
+       ! grep -Fq "$expected" "$tmp/typed"; then
+        cat "$tmp/typed" >&2
+        exit 1
+    fi
+    echo "Rejected typed completion mutation $control."
+done

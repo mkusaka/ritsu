@@ -227,6 +227,11 @@ fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>
             ==> old(slots)@[j].unwrap().token<u64::MAX
                 && holds(old(slots)@[j].unwrap().payload,image[j]) && owns_descriptor(image[j]),
     ensures delivered(old(slots)@,image,tags@,codes@,out.0@),out.0.len()<=tags.len(),
+    out.0.len()<tags.len() ==> {
+        let t=tags@[out.0.len() as int];
+        let i=t as int%256;
+        !live_tag(old(slots)@,t) || received(old(slots)@[i],i,tags@,out.0.len() as int)
+    },
     forall|h:int|0<=h<out.0.len() ==> {
         let i=(#[trigger] tags@[h]) as int%256;
         i<final(slots).len() && final(slots)@[i].is_none()
@@ -239,7 +244,21 @@ fn disconnect_after_claim<F,B>(slots:&mut [Option<Entry<FlightRight<Frozen<F,B>>
     out.2.is_none() <==> exited &&
         (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
 {
-    let results=typed_prefix(slots,&mut left,tags,codes,Ghost(image));
+    let results=if cfg!(skip_live_window_control) {
+        Vec::new()
+    } else {
+        typed_prefix(slots,&mut left,tags,codes,Ghost(image))
+    };
+    proof {
+        if results.len()<tags.len() {
+            let t=tags@[results.len() as int];
+            let i=t as int%256;
+            if live_tag(old(slots)@,t) {
+                assert(slots@[i]!=old(slots)@[i]);
+                assert(received(old(slots)@[i],i,tags@,results.len() as int));
+            }
+        }
+    }
     assert forall|h:int|0<=h<results.len() implies {
         let i=(#[trigger] tags@[h]) as int%256;
         i<slots.len() && slots@[i].is_none()
