@@ -2628,3 +2628,16 @@ need evaluation before enabling any nonzero budget.
 The [driver decision](defaults.md) now includes two successful performance
 runs. The earlier microbenchmarks diagnose submission costs. The separate
 shutdown issue in the [plan](plan.md) still needs its own regression check.
+
+## Readiness, capacity and channel contracts through d7cb2a0
+
+| Component | Implementation and tests | Proof scope | Comparison | Dependencies and remaining trust |
+| --- | --- | --- | --- | --- |
+| Channels | [Production, Loom and temporal checks](https://github.com/mkusaka/ritsu/actions/runs/52076443388) cover rendezvous, retry, mailbox and endpoint changes. | Executable pairing and slot operations now carry their own contracts. Fresh registration, replacement and cancellation preserve the observer map. | No new channel timing. | Fair service and arbitrary callbacks remain external. |
+| Storage | The [owner, storage and Miri run](https://github.com/mkusaka/ritsu/actions/runs/52076101080) exercised retired generations. | Projection checks connect arena operations to source. Last-release and orphaned handoffs have bounded concurrency checks. | No new storage timing. | Allocator, raw pointer boundaries and arbitrary histories remain open. |
+| Worker | Spawn and cleanup cover callback reentry. [Miri](https://github.com/mkusaka/ritsu/actions/runs/52076048442) can again start the harness after the default driver changed. | Fleet proofs track overlapping cancellation and partial withdrawal. Full composition through deallocation is open. | Submission measurements are separate from socket service. | The Miri constructor avoids the unsupported Linux timer syscall. Native tests exercise the worker driver. |
+| Readiness | A [real epoll batch](https://github.com/mkusaka/ritsu/actions/runs/52076386212) survived descriptor replacement without waking either replacement listener. | The [routing argument](readiness-loop.md) separates upgraded stale interests from fresh registrations. A [wrong-token control](https://github.com/mkusaka/ritsu/actions/runs/52075623367) was rejected. | Poll interval and waiter comparisons are in progress. | OS delivery, weak upgrades and callback scheduling remain assumptions. |
+
+The next integration check is whether an interrupted retirement can lose
+a debit when a competing operation updates the count. Keep the kernel
+recovery workload separate from these user-space proofs.
