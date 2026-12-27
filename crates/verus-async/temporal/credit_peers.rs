@@ -204,10 +204,15 @@ fn forwarding_race<W>(head:W,stale:W,fresh:W,recheck:W)->(out:(W,W,W,W))
 verus! {
 // The withdrawing target ends the pending replay without ever exposing
 // a charge. The event distinguishes withdrawal from a failed delivery.
+#[cfg(clear_withdrawal_debt)]
+spec fn retained<W>(debt:Option<W>)->Option<W>{None}
+#[cfg(not(clear_withdrawal_debt))]
+spec fn retained<W>(debt:Option<W>)->Option<W>{debt}
+
 spec fn withdrawn<P,W>(before:Grant<P,W>,q:WakeRights<W>,old:Option<W>,forward:Option<W>)
     ->Grant<P,W>{
     Grant{queue:q,transfer:Transfer::Returned(false),
-        last:Change::Withdraw(before.key,old,forward),..before}
+        last:Change::Withdraw(before.key,old,forward),debt:retained(before.debt),..before}
 }
 
 // Use the common postcondition of cancel_permit and cancel_signal_observer.
@@ -226,6 +231,7 @@ proof fn withdrawal_frame<P,W>(before:Grant<P,W>,q:WakeRights<W>,old:Option<W>,f
         &&& t.debt.is_none() ==> grant_done()(t)
     }),
 {
+    assert(withdrawn(before,q,old,forward).debt==before.debt);
     assert forall|k:u128| #[trigger] q.contains_key(k) implies q[k].is_init() by {
         assert(before.queue.contains_key(k));
         assert(q[k]==before.queue[k]);

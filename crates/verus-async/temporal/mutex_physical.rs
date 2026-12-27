@@ -240,9 +240,18 @@ spec fn first_frame<T,W>(q:RawLock<T,W>,r:WakeRights<W>,key:u128)->Physical<T,W>
     Physical{q,r,key,debt:None,call:Call::Enroll,guard:None,notify:None}
 }
 
+#[cfg(clear_withdrawal_debt)]
+spec fn resolves(call:Call,key:u128)->bool{
+    call==Call::Resolve || call==Call::Cancel(key)
+}
+#[cfg(not(clear_withdrawal_debt))]
+spec fn resolves(call:Call,key:u128)->bool{
+    call==Call::Resolve
+}
+
 spec fn record<T,W>(s:Physical<T,W>,q:RawLock<T,W>,r:WakeRights<W>,
     call:Call,guard:Option<Held<T>>,notify:Option<W>)->Physical<T,W>{
-    let debt=if call==Call::Resolve {None}
+    let debt=if resolves(call,s.key) {None}
         else if s.r.contains_key(s.key) && !r.contains_key(s.key) {notify}
         else {s.debt};
     Physical{q,r,key:s.key,debt,call,guard,notify}

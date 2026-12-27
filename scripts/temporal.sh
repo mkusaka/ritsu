@@ -501,6 +501,22 @@ if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg queued_repoll_cont
     exit 1
 fi
 echo 'Rejected treating a queued mutex repoll as release service.'
+# Cancellation cannot consume an observer already owned by a dispatcher.
+if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg clear_withdrawal_debt \
+    --verify-only-module mutex_projection --verify-function '*withdraw_target*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(t.debt==s.debt)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+if "$verus" "${tla_args[@]}" "$root/temporal/permit.rs" --cfg clear_withdrawal_debt \
+    --verify-only-module credit_projection --verify-function '*withdrawal_frame*' >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'withdrawn(before,q,old,forward).debt==before.debt' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected clearing a pending callback when a selected waiter withdraws.'
 if "$verus" "${tla_args[@]}" --cfg stale_cycle_control --verify-root --verify-function recurring_descent "$root/temporal/worker_turn.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'turn_rank(s,goal)>0 ==> turn_rank(t,goal)<turn_rank(s,goal),' "$tmp/log"; then
