@@ -7,7 +7,7 @@ use ritsu::io::{
 };
 use ritsu::Runtime;
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
-use ritsu_stress::chaos::{block_on, maybe, until};
+use ritsu_stress::chaos::{block_on, cut, maybe, until};
 use ritsu_stress::harness::{enough, Tracer};
 use ritsu_stress::socket::{allow_tcp, local_ports, loopback, tcp_pair, Door, Temp};
 use ritsu_stress::{note, stress, Probe, Rng};
@@ -545,8 +545,7 @@ fn connect_any_takes_the_first_that_answers() {
 fn vanishing_peers() {
     stress("vanishing_peers", |rng| {
         // At most six clients with five connections each.
-        let tcp = rng.chance(1) && allow_tcp(30);
-        let door = Door::open(tcp);
+        let door = Door::open(rng.chance(1) && allow_tcp(30));
         let dialer = door.dialer();
         let clients: Vec<_> = (0..rng.range(1, 6))
             .map(|id| {
@@ -557,20 +556,7 @@ fn vanishing_peers() {
                     block_on(async {
                         for _ in 0..rng.range(1, 5) {
                             note(|| format!("client {id} connects"));
-                            let connect = dialer.connect();
-                            let result = if tcp {
-                                connect.await
-                            } else {
-                                // While a Unix listener closes, macOS can
-                                // report a connection that never becomes
-                                // writable. That also happens without ritsu.
-                                let limit = Duration::from_secs(2);
-                                match io::timeout(limit, connect).await {
-                                    Ok(result) => result,
-                                    Err(_) => continue,
-                                }
-                            };
-                            let Ok(mut stream) = result else {
+                            let Ok(mut stream) = dialer.connect().await else {
                                 note(|| format!("client {id} was refused"));
                                 continue;
                             };
@@ -579,7 +565,21 @@ fn vanishing_peers() {
                             let sent = Transfer::new(&data[..]).write_all(&mut stream).await;
                             note(|| format!("client {id} wrote: {sent:?}"));
                             let mut buffer = [0; 100];
-                            while stream.read(&mut buffer).await.is_ok_and(|count| count > 0) {}
+                            loop {
+                                // While a Unix listener closes, macOS can leave
+                                // a connection without a peer that never ends.
+                                // That also happens without ritsu.
+                                let limit = Duration::from_secs(2);
+                                let read = stream.read(&mut buffer);
+                                let Ok(result) = io::timeout(limit, read).await else {
+                                    let again = cut(stream.read(&mut buffer), 0).await;
+                                    assert!(again.is_none(), "missed wake: the read was ready");
+                                    break;
+                                };
+                                if !result.is_ok_and(|count| count > 0) {
+                                    break;
+                                }
+                            }
                             note(|| format!("client {id} is done"));
                         }
                     });

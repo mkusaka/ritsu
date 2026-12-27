@@ -73,12 +73,7 @@ async fn open<S: AsyncRead + AsyncWrite>(
         protocols: vec!["one".into()],
         ..ServerOptions::default()
     };
-    let accepting = async {
-        let mut server = ritsu_ws::accept(server, &options, configs.1).await?;
-        // See `accept_delivers_its_answer`.
-        server.get_mut().flush().await?;
-        Ok(server)
-    };
+    let accepting = ritsu_ws::accept(server, &options, configs.1);
     let connecting = ritsu_ws::connect(client, &request, configs.0);
     let (client, server) = ritsu::future::try_join(connecting, accepting)
         .await
@@ -332,7 +327,6 @@ impl AsyncWrite for Lazy {
 /// The answer to the upgrade request must leave the server before `accept`
 /// returns, because the caller may wait for something else next.
 #[test]
-#[ignore = "bug: ritsu_ws::accept does not flush the stream"]
 fn accept_delivers_its_answer() {
     let (client, server) = UnixStream::pair().unwrap();
     let request = ClientRequest::new("localhost", "/");
