@@ -580,3 +580,66 @@ fn notification_inside_guard_release_precedes_the_first_condition_observer() {
         assert!(!condition.notify_one());
     }
 }
+
+#[test]
+fn committed_value_and_turn_survive_failing_callbacks() {
+    use std::{
+        panic::{catch_unwind, panic_any, AssertUnwindSafe},
+        task::Wake,
+    };
+
+    #[cfg(not(miri))]
+    if !isolated_child("committed_value_and_turn_survive_failing_callbacks") {
+        return;
+    }
+
+    type History = Arc<std::sync::Mutex<Vec<(u8, Option<usize>)>>>;
+    struct ReadOnWake {
+        cell: Arc<OnceCell<usize>>,
+        id: u8,
+        log: History,
+    }
+    impl Wake for ReadOnWake {
+        fn wake(self: Arc<Self>) {
+            let seen = self.cell.get().copied();
+            self.log.lock().unwrap().push((self.id, seen));
+            if self.id != 4 {
+                panic_any(self.id);
+            }
+        }
+    }
+
+    let cell = Arc::new(OnceCell::new());
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let wakers = [1, 2, 3, 4].map(|id| {
+        Waker::from(Arc::new(ReadOnWake {
+            cell: cell.clone(),
+            id,
+            log: log.clone(),
+        }))
+    });
+    let mut first = std::pin::pin!(cell.wait());
+    let mut later = std::pin::pin!(cell.wait());
+    let mut a = Context::from_waker(&wakers[0]);
+    let mut b = Context::from_waker(&wakers[1]);
+    assert!(first.as_mut().poll(&mut a).is_pending());
+    assert!(later.as_mut().poll(&mut b).is_pending());
+
+    let (send, recv) = ritsu::oneshot::channel();
+    let mut init = std::pin::pin!(cell.get_or_init(|| async { recv.await.unwrap() }));
+    assert!(poll(init.as_mut()).is_pending());
+    let mut selected = Box::pin(cell.set(1));
+    let mut next = std::pin::pin!(cell.set(2));
+    let mut c = Context::from_waker(&wakers[2]);
+    let mut d = Context::from_waker(&wakers[3]);
+    assert!(selected.as_mut().poll(&mut c).is_pending());
+    assert!(next.as_mut().poll(&mut d).is_pending());
+    send.send(42).unwrap();
+    let error = catch_unwind(AssertUnwindSafe(|| poll(init.as_mut()))).unwrap_err();
+    assert_eq!(*error.downcast::<u8>().unwrap(), 1);
+    assert_eq!(poll(first.as_mut()), Poll::Ready(&42));
+    assert_eq!(poll(later.as_mut()), Poll::Ready(&42));
+    drop(selected);
+    assert_eq!(poll(next.as_mut()), Poll::Ready(Err(2)));
+    assert_eq!(*log.lock().unwrap(), [1, 2, 3, 4].map(|id| (id, Some(42))));
+}
