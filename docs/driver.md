@@ -383,3 +383,16 @@ lanes and restores its own bit if work was found. No overlapping owner
 clear is allowed in this interval. The mask is arbitrary, so this check
 does not establish the queue index, the scan or visibility of the queue
 payload. The weak-memory argument is separate.
+
+For cyclic lookup the checker takes the two mask branches from
+Marks::next. The intersection of the first and last samples must
+survive their combined filters. Equal samples reconstruct the word
+exactly. A separate distance witness puts each other word strictly
+between those visits before modular reduction. This is conditional on
+the start index and allocation bounds. A bit set after its half was
+read can be missed and still needs a wake token. The proof does not
+cover trailing_zeros or bind the samples to a single snapshot.
+
+[The Loom run](https://github.com/mkusaka/ritsu/actions/runs/52045826849/job/160925052537)
+includes a 65-lane wraparound with an adjacent publication and a
+racing enqueue during a same-lane recheck. Both use production marks.

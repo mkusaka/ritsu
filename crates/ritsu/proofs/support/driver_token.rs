@@ -6,6 +6,40 @@ fn main() {}
 verus! {
 // CONSTANTS
 
+fn filter_mark(input:u64,low:u64,step:usize,words:usize)->(out:u64)
+    requires 0<words,step<=words,
+    ensures out==if step==0 {input & !low}
+        else if step==words {input & low} else {input},
+{
+    let mut bits=input;
+    // FILTER_MARK
+    bits
+}
+
+// A bit present at both reads of the split word survives one mask.
+// A concurrent insertion after its half was scanned needs notification.
+fn split_mark(first:u64,last:u64,low:u64,words:usize)->(out:u64)
+    requires words>0,
+    ensures (out & (first & last))==(first & last),
+        first==last ==> out==first,
+{
+    let upper=filter_mark(first,low,0,words);
+    let lower=filter_mark(last,low,words,words);
+    assert((((first & !low) | (last & low)) & (first & last))==(first & last)) by(bit_vector);
+    assert(((first & !low) | (first & low))==first) by(bit_vector);
+    upper | lower
+}
+
+// Witness the visit of any other word before the split word repeats.
+// Express the unreduced index to separate ring arithmetic from masks.
+fn mark_distance(first:usize,target:usize,words:usize)->(out:usize)
+    requires first<words,target<words,target!=first,2*words<=usize::MAX,
+    ensures 0<out<words,first+out<=usize::MAX,
+        first+out==if target>first {target as int} else {words+target},
+{
+    if target>first {target-first} else {words-first+target}
+}
+
 // Concurrent producers may set any lanes, including this one, after
 // the clear. No other retire is modeled in this interval.
 fn retire_mark(word:u64,mask:u64,concurrent:u64,empty:bool)->(out:(bool,u64))

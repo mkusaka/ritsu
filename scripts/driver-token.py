@@ -146,7 +146,23 @@ def marks_projection(template):
             .replace("ifempty()", "if empty ")
             .replace("returnfalse;", "return (false,cleared | concurrent);")
             .replace("self.set(queue);true", "(true,(cleared | concurrent) | mask)"))
-    return template.replace("// RETIRE_MARK", step)
+    scan = body(source, "fn next(")
+    prefix = compact("""
+        let (first, low) = (from / WIDTH, (1 << (from % WIDTH)) - 1);
+        let words = self.0.len();
+        (0..=words).find_map(|step| {
+            let index = (first + step) % words;
+            let mut bits = self.0[index].load(Ordering::Acquire);
+    """)
+    suffix = "(bits!=0).then(||index*WIDTH+bits.trailing_zeros()asusize)})"
+    if not scan.startswith(prefix) or not scan.endswith(suffix):
+        raise ValueError("review cyclic mark lookup")
+    cut = scan[len(prefix):-len(suffix)]
+    if cut != "ifstep==0{bits&=!low;}elseifstep==words{bits&=low;}":
+        raise ValueError("review mark scan masks")
+    cut = (cut.replace("ifstep", "if step").replace("elseif", "else if")
+           .replace("bits&=", "bits=bits & "))
+    return template.replace("// RETIRE_MARK", step).replace("// FILTER_MARK", cut)
 
 
 def project():
@@ -212,6 +228,7 @@ def verify():
         path.write_text(code)
         subprocess.run([verus, path], check=True)
         for before, after in [
+            ("bits=bits & low;", "bits=bits & !low;"),
             ("(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
             ("(false,cleared | concurrent)", "(false,cleared)"),
             ("left==0||elapsed_us>=50", "left==0"),
