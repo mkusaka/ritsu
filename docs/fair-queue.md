@@ -32,7 +32,11 @@ there is feasible because the oldest live ticket cannot lose a selection
 without polling, and a failed selected poll makes it overdue. These
 steps follow from the reservation operations above. The temporal model
 assumes that the ticket identities and pending selections in consecutive
-mutex cuts refer to those same operations.
+mutex cuts refer to those same operations. `start_wait` checks that the
+real registration body produces a valid initial prefix with the fresh
+ticket present and unselected. Before selection, a repoll can replace
+the callback without changing either the ticket or the live domain.
+`refresh_wait` checks that internal step with the same shared body.
 
 The rank counts four units per live ticket up to that key, plus a phase
 for the oldest live ticket. The phases in descending order are waiting
@@ -75,7 +79,13 @@ withdrawal against actual map extraction and the two coverage counts.
 
 This proves eventual service or cancellation if an empty supply eventually
 receives a unit and a continuously responsible owner eventually polls.
-Younger traffic can continue throughout. The source checker compares the
+Younger traffic can continue throughout. `terminal_service` finds the
+transition on which the live ticket disappears. If its owner never
+cancels, this transition is a selected poll that consumes one unit of
+supply. With cancellation enabled either outcome is allowed. This
+locates the event even if later transitions overwrite the recorded
+event label. A control drops the no-cancellation premise and must fail
+the consuming-edge postcondition. The source checker compares the
 capacity calculation and the selection sites with the implementation.
 For [selected sends and receives](../crates/ritsu/proofs/fair_payload.rs),
 the proof reads the occupancy from the deque itself. It checks the actual

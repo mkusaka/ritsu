@@ -583,6 +583,14 @@ for change in steal_overdue ignore_retry forget_selection skip_reservation; do
     echo "Rejected fair queue mutation $change"
 done
 
+if "$verus" "${tla_args[@]}" --cfg admit_target_cancellation --verify-root --verify-function crossing "$fair_queue" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'terminal(persistent)(s,t)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo "Rejected treating a cancelled ticket as a successful grant"
+
 # Restore loans.rs after the negative allocation-transfer control. Both
 # clients must permit a selected waiter's repoll, even at zero budget.
 sed "s|../../ritsu/|$PWD/crates/ritsu/|g" "$root/temporal/loans.rs" >"$tmp/credits/loans.rs"

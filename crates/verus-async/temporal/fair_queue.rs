@@ -5,6 +5,38 @@ use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 mod progress { include!("role_progress.rs"); }
 
+
+// Reuse the full registration body and its checked contract. The
+// wrapper exposes just the two paths that do not own a selected turn.
+mod registrations {
+    include!("../../ritsu/proofs/subscription.rs");
+    verus! {
+    pub(super) fn pending<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,
+        ticket:&mut Option<u128>,wake:W,ready:bool)->(out:Option<W>)
+        requires btree_map_wf(old(waiting)),
+            forall|k:u128| #[trigger] old(waiting)@.contains_key(k) ==> k<*old(next),
+            if old(ticket).is_some() {old(waiting)@.contains_key(old(ticket).unwrap())}
+            else {!ready && *old(next)<u128::MAX},
+        ensures btree_map_wf(final(waiting)),
+            forall|k:u128| #[trigger] final(waiting)@.contains_key(k) ==> k<*final(next),
+            if old(ticket).is_some() {
+                let id=old(ticket).unwrap();
+                &&& *final(ticket)==*old(ticket) && *final(next)==*old(next)
+                &&& out==Some(old(waiting)@[id])
+                &&& final(waiting)@==old(waiting)@.insert(id,wake)
+            } else {
+                &&& *final(ticket)==Some(*old(next)) && *final(next)==*old(next)+1
+                &&& out.is_none()
+                &&& final(waiting)@==old(waiting)@.insert(*old(next),wake)
+            },
+    {
+        let (grant,retired)=poll_retry(waiting,next,ticket,wake,ready);
+        assert(!grant);
+        retired
+    }
+    }
+}
+
 verus! {
 struct Prefix {
     target:u128,
@@ -195,6 +227,72 @@ proof fn find_head(live:Set<u128>)
         assert(least(live,k));
     }
     assert(exists|j:u128| #[trigger] least(live,j));
+}
+
+
+// Establish the initial temporal state from the physical registration.
+// The caller supplies the full selected and reserved populations in
+// the same lock scope as the queue and ticket counter.
+fn start_wait<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,
+    ticket:&mut Option<u128>,wake:W,writer:bool,available:usize,reserved:usize,
+    Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:Ghost<Prefix>)
+    requires btree_map_wf(old(waiting)),fresh(old(waiting)@,*old(next)),
+        old(ticket).is_none(),*old(next)<u128::MAX,available<=reserved,reserved==overdue.len(),
+        forall|k:u128| #[trigger] selected.contains(k) ==> k<*old(next),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
+    ensures btree_map_wf(final(waiting)),fresh(final(waiting)@,*final(next)),
+        *final(next)==*old(next)+1,*final(ticket)==Some(*old(next)),
+        final(waiting)@==old(waiting)@.insert(*old(next),wake),
+        valid(out@),out@.target==*old(next),out@.live.contains(out@.target),
+        out@.writer==writer,out@.available==available,
+        out@.selected==selected,out@.overdue==overdue,
+        out@.live==final(waiting)@.dom().union(selected),
+        !out@.selected.contains(out@.target),!out@.overdue.contains(out@.target),
+{
+    let ready=unreserved(available,reserved)>0;
+    let retired=registrations::pending(waiting,next,ticket,wake,ready);
+    assert(retired.is_none());
+    let ghost target=*old(next);
+    let ghost live=waiting@.dom().union(selected);
+    let ghost initial=Prefix{target,writer,live,overdue,selected,available,head:front(live)};
+    proof {
+        let keys=old(waiting)@.dom();
+        assert forall|k:u128| #[trigger] overdue.contains(k) implies k<target by {
+            if !selected.contains(k) {assert(old(waiting)@.contains_key(k));}
+        }
+        assert(ahead(overdue,target) =~= overdue);
+        join_waiting(keys,selected,overdue,target,demand(writer,available as nat));
+        assert(waiting@.dom() =~= keys.insert(target));
+        assert(live.difference(selected) =~= keys.insert(target));
+        assert(live.contains(target));
+        assert(live.len()>0);
+        find_head(live);
+        assert forall|k:u128| #[trigger] live.contains(k) implies initial.head<=k<=target by {
+            if !selected.contains(k) && k!=target {assert(old(waiting)@.contains_key(k));}
+        }
+        assert(overdue.subset_of(live));
+        assert(selected.subset_of(live));
+        assert(valid(initial));
+    }
+    Ghost(initial)
+}
+
+fn refresh_wait<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,
+    ticket:&mut Option<u128>,wake:W,Ghost(q):Ghost<Prefix>)->(out:W)
+    requires btree_map_wf(old(waiting)),fresh(old(waiting)@,*old(next)),valid(q),
+        old(ticket).is_some(),old(waiting)@.contains_key(old(ticket).unwrap()),
+    ensures btree_map_wf(final(waiting)),fresh(final(waiting)@,*final(next)),
+        *final(next)==*old(next),*final(ticket)==*old(ticket),
+        out==old(waiting)@[old(ticket).unwrap()],
+        final(waiting)@==old(waiting)@.insert(old(ticket).unwrap(),wake),
+        final(waiting)@.dom()==old(waiting)@.dom(),step(q,q,Event::Other),
+{
+    let old_wake=registrations::pending(waiting,next,ticket,wake,false);
+    assert(waiting@.dom() =~= old(waiting)@.dom());
+    old_wake.unwrap()
 }
 
 spec fn cancel_event(q:Prefix,id:u128)->Event {
@@ -549,10 +647,14 @@ proof fn descent(s:Turn,t:Turn)
     if !done()(t) {assert(t.q.live.len()>0);}
 }
 
+spec fn registered()->StatePred<Turn> {
+    |s:Turn|!done()(s)
+}
+
 proof fn registered_ticket_resolves(model:TempPred<Turn>)
     requires model.entails(always(lift_action(queue_next()))),
         forall|r:Role| #[trigger] model.entails(weak_fairness(duties().duty(r))),
-    ensures model.entails(lift_state(|s:Turn|!done()(s)).leads_to(always(lift_state(done())))),
+    ensures model.entails(lift_state(registered()).leads_to(always(lift_state(done())))),
 {
     assert forall|s:Turn| #[trigger] enabled(service())(s) by {
         let last=match role(s) {
@@ -568,6 +670,82 @@ proof fn registered_ticket_resolves(model:TempPred<Turn>)
         &&& remaining(s)==remaining(t) ==> role(s)==role(t)
         &&& done()(s)==(remaining(s)==0) && done()(t)==(remaining(t)==0)
     } by {descent(s,t);}
-    duties().settle(model,|s:Turn|!done()(s),done());
+    duties().settle(model,registered(),done());
+}
+
+// Recover the actual terminating edge. Once this ticket disappears,
+// later events may overwrite Turn::last, so eventual absence alone is
+// not an observation of the poll that consumed a unit.
+spec fn retained()->ActionPred<Turn> {
+    |s:Turn,t:Turn|!done()(s) ==> t.last!=Event::Cancel(s.q.target)
+}
+
+spec fn terminal(persistent:bool)->ActionPred<Turn> {
+    |s:Turn,t:Turn|!done()(s) && done()(t) && (
+        (!persistent && t.last==Event::Cancel(s.q.target)) ||
+        (t.last==Event::Poll(s.q.target) && s.q.selected.contains(s.q.target)
+            && s.q.available>ahead(s.q.overdue,s.q.target).len()
+            && t.q.available+1==s.q.available)
+    )
+}
+
+proof fn crossing(s:Turn,t:Turn,persistent:bool)
+    requires queue_next()(s,t),!done()(s),done()(t),
+        persistent ==> cfg!(admit_target_cancellation) || retained()(s,t),
+    ensures terminal(persistent)(s,t),
+{
+    match t.last {
+        Event::Poll(k)=>{assert(k==s.q.target);},
+        Event::Cancel(k)=>{assert(k==s.q.target);},
+        _=>{assert(false);},
+    }
+}
+
+proof fn locate_exit(e:Execution<Turn>,i:nat,n:nat,persistent:bool)
+    requires always(lift_action(queue_next())).satisfied_by(e),
+        persistent ==> always(lift_action(retained())).satisfied_by(e),
+        !done()(e.suffix(i).head()),done()(e.suffix(i+n).head()),
+    ensures eventually(lift_action(terminal(persistent))).satisfied_by(e.suffix(i)),
+    decreases n,
+{
+    assert(n>0);
+    let j=(n-1) as nat;
+    let before=e.suffix(i+j);
+    if done()(before.head()) {
+        locate_exit(e,i,j,persistent);
+    } else {
+        assert(lift_action(queue_next()).satisfied_by(e.suffix(i+j)));
+        if persistent {assert(lift_action(retained()).satisfied_by(e.suffix(i+j)));}
+        assert(before.head_next()==e.suffix(i+n).head());
+        crossing(before.head(),before.head_next(),persistent);
+        assert(lift_action(terminal(persistent)).satisfied_by(e.suffix(i).suffix(j)));
+    }
+}
+
+proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
+    requires model.entails(always(lift_action(queue_next()))),
+        forall|r:Role| #[trigger] model.entails(weak_fairness(duties().duty(r))),
+        persistent ==> model.entails(always(lift_action(retained()))),
+    ensures model.entails(lift_state(registered()).leads_to(lift_action(terminal(persistent)))),
+{
+    registered_ticket_resolves(model);
+    let waiting=lift_state(registered());
+    let absent=always(lift_state(done()));
+    let edge=lift_action(terminal(persistent));
+    assert forall|e:Execution<Turn>| #[trigger] model.satisfied_by(e) implies
+        waiting.leads_to(edge).satisfied_by(e) by {
+        assert(waiting.leads_to(absent).satisfied_by(e));
+        assert(always(lift_action(queue_next())).satisfied_by(e));
+        if persistent {assert(always(lift_action(retained())).satisfied_by(e));}
+        assert forall|i:nat| #[trigger] waiting.implies(eventually(edge)).satisfied_by(e.suffix(i)) by {
+            if waiting.satisfied_by(e.suffix(i)) {
+                assert(waiting.implies(eventually(absent)).satisfied_by(e.suffix(i)));
+                let n=choose|n:nat| #[trigger] absent.satisfied_by(e.suffix(i).suffix(n));
+                assert(lift_state(done()).satisfied_by(e.suffix(i).suffix(n).suffix(0)));
+                assert(done()(e.suffix(i+n).head()));
+                locate_exit(e,i,n,persistent);
+            }
+        }
+    }
 }
 }
