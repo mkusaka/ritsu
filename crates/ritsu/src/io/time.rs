@@ -1,9 +1,12 @@
 //! Monotonic deadlines. Every registration has a unique cancellation key.
+//! A timer waits in the store of the driver that polls it, or with the
+//! process-wide thread if there is none. See docs/time.md.
+use super::worker::{self, Store};
 use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
-    sync::{Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -14,6 +17,9 @@ include!("clock_owner.rs");
 clock_owner!(rust_items);
 include!("deadline_steps.rs");
 deadline_steps!(rust_items);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "deadlines.rs"]
+pub(super) mod deadlines;
 #[cfg(feature = "test-clock")]
 #[path = "test_clock.rs"]
 mod test_clock;
@@ -23,6 +29,39 @@ pub(super) use test_clock::Source;
 pub use test_clock::{AutoAdvanceHold, TestClock};
 
 type Key = (Instant, u64);
+
+/// Where a timer waits. None is the process-wide thread, or the test clock.
+struct Registration {
+    owner: Option<Arc<Store>>,
+    key: Key,
+}
+
+/// Register or refresh a deadline with the driver of this thread. A timer
+/// that waited elsewhere moves. The new entry comes first, so a panic in a
+/// waker leaves one of the two.
+fn enroll(slot: &mut Option<Registration>, due: Instant, waker: &Waker) {
+    let here = worker::deadlines();
+    let stays = slot
+        .as_ref()
+        .is_some_and(|old| old.owner.as_ref().map(Arc::as_ptr) == here.as_ref().map(Arc::as_ptr));
+    let key = slot.as_ref().filter(|_| stays).map(|old| old.key);
+    let key = match &here {
+        Some(store) => store.enroll(key, due, waker),
+        None => clock().enroll(key, due, waker),
+    };
+    let next = key.map(|key| Registration { owner: here, key });
+    let old = std::mem::replace(slot, next);
+    if let Some(old) = old.filter(|_| !stays) {
+        crate::primitives::retire_observer(withdraw(old));
+    }
+}
+
+fn withdraw(old: Registration) -> Option<Waker> {
+    match old.owner {
+        Some(store) => store.withdraw(old.key),
+        None => clock().withdraw(old.key),
+    }
+}
 
 /// The clock a timer belongs to. Without `test-clock` there is only the
 /// process-wide one, so this has no size and every call is direct.
@@ -37,11 +76,11 @@ impl Source {
     pub(super) fn now(&self) -> Instant {
         Instant::now()
     }
-    fn enroll(&self, key: Option<Key>, due: Instant, waker: &Waker) -> Option<Key> {
-        clock().enroll(key, due, waker)
+    fn enroll(&self, slot: &mut Option<Registration>, due: Instant, waker: &Waker) {
+        enroll(slot, due, waker)
     }
-    fn withdraw(&self, key: Key) -> Option<Waker> {
-        clock().withdraw(key)
+    fn withdraw(&self, old: Registration) -> Option<Waker> {
+        withdraw(old)
     }
 }
 
@@ -54,13 +93,53 @@ pub fn now() -> Instant {
     Source::current().now()
 }
 
+/// Registered timers and how far they have been fired.
+#[derive(Default)]
+struct Pending {
+    high: u64,
+    examined: Option<Instant>,
+    queue: BTreeMap<Key, Waker>,
+}
+impl Pending {
+    /// Whether this registration exists and wakes the same task.
+    fn holds(&self, key: Key, waker: &Waker) -> bool {
+        self.queue.get(&key).is_some_and(|w| w.will_wake(waker))
+    }
+    fn next(&self) -> Option<Instant> {
+        deadline_head(&self.queue).map(|(due, _)| due)
+    }
+    /// The given key or a new one. None if the numbers are exhausted.
+    fn identify(&mut self, key: Option<Key>, due: Instant) -> Option<Key> {
+        if key.is_some() {
+            return key;
+        }
+        self.high = new_stamp(self.high)?;
+        Some((due, self.high))
+    }
+    /// Returns whether the deadline has expired, and the wakers to drop once
+    /// the lock is free. A delayed registration cannot enter the prefix that
+    /// has already begun to drain. Only `check` advances this time.
+    fn place(&mut self, key: Key, next: Waker) -> (bool, Option<Waker>, Option<Waker>) {
+        let expired = self.examined.is_some_and(|now| elapsed(key.0, now));
+        let (old, unused) = update_timer(&mut self.queue, key, next, expired);
+        (expired, old, unused)
+    }
+    fn withdraw(&mut self, key: Key) -> Option<Waker> {
+        remove_timer(&mut self.queue, key)
+    }
+    /// The next deadline after `now`, or a waker that is due.
+    fn check(&mut self, now: Instant) -> (Option<Instant>, Option<Waker>) {
+        // Two threads can fire the timers of one owner.
+        self.examined = self.examined.max(Some(now));
+        check_clock(&mut self.queue, now)
+    }
+}
+
 #[derive(Default)]
 struct Deadlines {
     worker: Option<std::thread::JoinHandle<()>>,
-    high: u64,
-    examined: Option<Instant>,
     waiting: Option<Instant>,
-    queue: BTreeMap<Key, Waker>,
+    pending: Pending,
 }
 #[derive(Default)]
 struct Clock {
@@ -78,7 +157,9 @@ fn retire_wakers(old: Option<Waker>, unused: Option<Waker>) {
     crate::primitives::run_batch(old.into_iter().chain(unused), drop);
 }
 
-/// Join the shared timer worker when no deadlines are registered.
+/// Join the shared timer worker when no deadlines are registered with it.
+/// Timers polled by a thread with its own [driver](super::IoDriver::Worker)
+/// do not use the worker and do not count.
 /// Returns false if absent, busy or called from the worker. A concurrent
 /// registration can start a new worker before this function returns.
 /// Do not hold locks needed by an outstanding wake callback while joining.
@@ -88,7 +169,7 @@ pub fn shutdown_idle_timer() -> std::io::Result<bool> {
         let mut state = clock.state.lock().unwrap();
         let me = std::thread::current().id();
         let on_worker = state.worker.as_ref().is_some_and(|w| w.thread().id() == me);
-        let empty = state.queue.is_empty();
+        let empty = state.pending.queue.is_empty();
         let Some(worker) = detach_worker(&mut state.worker, empty, on_worker) else {
             return Ok(false);
         };
@@ -110,8 +191,7 @@ impl Clock {
         let mut state = self.state.lock().unwrap();
         while drives_clock(state.worker.as_ref().map(|w| w.thread().id() == me)) {
             let now = Instant::now();
-            state.examined = Some(now);
-            let (wait, wake) = check_clock(&mut state.queue, now);
+            let (wait, wake) = state.pending.check(now);
             state.waiting = wait;
             if let Some(wake) = wake {
                 drop(state);
@@ -127,11 +207,8 @@ impl Clock {
 
     /// Register or refresh a deadline. None means that it has expired.
     fn enroll(&'static self, key: Option<Key>, due: Instant, waker: &Waker) -> Option<Key> {
-        if let Some(key) = key {
-            let state = self.state.lock().unwrap();
-            if state.queue.get(&key).is_some_and(|w| w.will_wake(waker)) {
-                return Some(key);
-            }
+        if key.is_some_and(|key| self.state.lock().unwrap().pending.holds(key, waker)) {
+            return key;
         }
         let next = waker.clone();
         let mut state = self.state.lock().unwrap();
@@ -149,20 +226,11 @@ impl Clock {
                 }
             }
         }
-        let key = if let Some(key) = key {
-            key
-        } else {
-            let Some(stamp) = new_stamp(state.high) else {
-                drop(state);
-                panic!("timer identity exhausted");
-            };
-            state.high = stamp;
-            (due, stamp)
+        let Some(key) = state.pending.identify(key, due) else {
+            drop(state);
+            panic!("timer identity exhausted");
         };
-        // A delayed registration cannot enter the prefix that the driver
-        // has already begun draining. Only the driver advances this time.
-        let expired = state.examined.is_some_and(|now| elapsed(due, now));
-        let (old, unused) = update_timer(&mut state.queue, key, next, expired);
+        let (expired, old, unused) = state.pending.place(key, next);
         let signal = !expired && advance_sleep(&mut state.waiting, due);
         drop(state);
         if signal {
@@ -175,7 +243,7 @@ impl Clock {
     // Cancellation can only postpone the next deadline. A driver still
     // sleeping until this deadline will recheck early.
     fn withdraw(&self, key: Key) -> Option<Waker> {
-        remove_timer(&mut self.state.lock().unwrap().queue, key)
+        self.state.lock().unwrap().pending.withdraw(key)
     }
 }
 
@@ -185,10 +253,15 @@ impl Clock {
 /// it is polled or reset elsewhere. After completion it stays pending until it
 /// is reset. Dropping or resetting it removes its registration, but a wakeup
 /// that has already been selected can still arrive.
+///
+/// It can be polled on one thread and later on another. Each poll registers it
+/// where it is polled. With [IoDriver::Worker](super::IoDriver::Worker) that
+/// is the polling thread itself, which then fires it. A task that blocks this
+/// thread delays its timers by up to about 20 ms, see docs/time.md.
 pub struct Timer {
     source: Source,
     deadline: Option<Instant>,
-    key: Option<Key>,
+    key: Option<Registration>,
 }
 impl Timer {
     /// Fire once this much time has passed from now, not from the first poll.
@@ -244,7 +317,8 @@ impl Future for Timer {
             self.deadline = None;
             return Poll::Ready(due);
         }
-        self.key = self.source.enroll(self.key, due, cx.waker());
+        let timer = &mut *self;
+        timer.source.enroll(&mut timer.key, due, cx.waker());
         if self.key.is_some() {
             Poll::Pending
         } else {

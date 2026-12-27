@@ -3,6 +3,8 @@ use crate::{
     io::{timeout, Async, IoDriver, PollState},
     LocalExecutor,
 };
+#[path = "deadline_tests.rs"]
+mod timers;
 use std::{
     future::{poll_fn, Future},
     io::{Read, Write},
@@ -570,6 +572,6 @@ fn a_stuck_owner_without_sockets_is_left_alone() {
     assert!(stuck.is_empty() && active);
     let (_a, _b) = pair();
     assert_eq!(watch.check().0.len(), 1);
-    poller.serve(Some(Duration::ZERO));
+    poller.serve(false);
     assert!(watch.check().0.is_empty());
 }

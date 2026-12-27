@@ -191,31 +191,31 @@ def check_sleeper(helpers, runtime):
     # The only consumers of a private token.
     worker = compact((ROOT / 'crates/ritsu/src/io/worker.rs').read_text())
     exact(worker, 'fn turn(', """
-        if self.driver.queue.vacant() {
+        if self.driver.queue.idle() {
             return false;
         }
         self.left -= 1;
         if self.left == 0 || self.due() {
-            self.serve(Some(Duration::ZERO));
+            self.serve(false);
             return true;
         }
         false
     """)
     # Both services restart the clock that makes a turn due.
     exact(worker, 'fn due(', 'self.seen.elapsed() >= PATIENCE')
-    split(worker, 'queue.wait(&mutself.events,limit)};self.seen=Instant::now();iflimit.is_none(){')
+    split(worker, 'queue.wait(&mutself.events,Some(Duration::ZERO))};self.seen=Instant::now();ifsleep{')
     split(worker, 'token.prepare()')
     split(worker, 'token.resume()')
     split(worker, 'events:Events::with_capacity(256),left:TURNS,seen:Instant::now(),')
     split(worker, 'if!token.prepare(){self.turn();return;}')
-    split(worker, 'self.serve(None);')
+    split(worker, 'self.serve(true);')
     limit = re.search(r'constTURNS:u8=(\d+);', worker)
     if not limit or not helpers['body'](worker, 'fn serve(').startswith('self.left=TURNS;'):
         raise ValueError('unexpected reactor service reset')
     countdown = helpers['body'](worker, 'fn turn(')
-    countdown = substitute(countdown, 'ifself.driver.queue.vacant(){returnfalse;}', 'if vacant {return false;}')
+    countdown = substitute(countdown, 'ifself.driver.queue.idle(){returnfalse;}', 'if vacant {return false;}')
     countdown = substitute(countdown, 'ifself.left', 'if self.left')
-    countdown = substitute(countdown, 'self.serve(Some(Duration::ZERO));', '*left=SERVICE_LIMIT;')
+    countdown = substitute(countdown, 'self.serve(false);', '*left=SERVICE_LIMIT;')
     countdown = substitute(countdown, 'self.due()', 'due')
     countdown = substitute(countdown, 'returntrue;', 'return true;')
     return limit[1], countdown.replace('self.left', '*left')

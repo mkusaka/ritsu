@@ -1,5 +1,5 @@
 //! Targets without a native queue always use the reactor thread.
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, task::Waker, time::Instant};
 
 pub(crate) enum Driver {}
 impl Driver {
@@ -37,4 +37,23 @@ impl Poller {
 pub(crate) struct Attending;
 pub(crate) fn attend(_: Option<&Poller>) -> Attending {
     Attending
+}
+
+/// Timers of an owner. There is none here.
+pub(super) enum Store {}
+impl Store {
+    pub(super) fn enroll(
+        &self,
+        _: Option<(Instant, u64)>,
+        _: Instant,
+        _: &Waker,
+    ) -> Option<(Instant, u64)> {
+        match *self {}
+    }
+    pub(super) fn withdraw(&self, _: (Instant, u64)) -> Option<Waker> {
+        match *self {}
+    }
+}
+pub(super) fn deadlines() -> Option<Arc<Store>> {
+    None
 }

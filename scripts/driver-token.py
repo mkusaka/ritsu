@@ -71,13 +71,18 @@ def owner_edges(worker):
     attend = body(worker, "fn attend(")
     serve = body(worker, "fn serve(")
     announcement = "poller.driver.parker.attended.store(true,Ordering::SeqCst);poller.driver.awake();"
-    resumed = "iflimit.is_none(){self.driver.parker.token.resume();self.driver.awake();}"
+    resumed = "ifsleep{self.driver.parker.token.resume();self.driver.awake();}"
     if "ifletSome(poller)=poller{" + announcement + "}" not in attend:
         raise ValueError("review owner attendance ordering")
-    wait = "queue.wait(&mutself.events,limit)};self.seen=Instant::now();"
-    dispatch = "matchresult{Ok(())=>{queue.dispatch(&mutself.events);}"
-    if wait + resumed + "else{self.driver.look();}" + dispatch not in serve:
-        raise ValueError("review owner resume before dispatch")
+    # Only the owner adds timers. No user code runs between its look at the
+    # next deadline and the sleep, so the sleep ends at the earliest one.
+    wait = ("letresult=ifqueue.failed(){Ok(())}elseifsleep{letdue=queue.deadlines.next();"
+            "queue.sleep(&mutself.events,due,&mutself.driver.alarm)}elseifqueue.vacant(){Ok(())}"
+            "else{queue.wait(&mutself.events,Some(Duration::ZERO))};self.seen=Instant::now();")
+    dispatch = ("matchresult{Ok(())=>{queue.dispatch(&mutself.events);}Err(error)=>queue.fail(error),}"
+                "queue.deadlines.expire(self.seen);")
+    if not serve.endswith(wait + resumed + "else{self.driver.look();}" + dispatch):
+        raise ValueError("review owner resume before dispatch and expiration")
     if "return" in serve or "?" in serve:
         raise ValueError("review owner early exit")
 
@@ -89,7 +94,9 @@ def check_owner_edges(worker):
         ("poller.driver.awake();", ""),
         ("self.driver.parker.token.resume();self.driver.awake();",
          "self.driver.awake();self.driver.parker.token.resume();"),
-        ("queue.wait(&mutself.events,limit)", "queue.wait(&mutself.events,limit)?"),
+        ("queue.wait(&mutself.events,Some(Duration::ZERO))", "queue.wait(&mutself.events,Some(Duration::ZERO))?"),
+        ("letdue=queue.deadlines.next();", "letdue=None;"),
+        ("queue.deadlines.expire(self.seen);", ""),
     ):
         if worker.count(before) != 1:
             raise ValueError(f"missing owner edge {before}")
@@ -98,7 +105,7 @@ def check_owner_edges(worker):
         except ValueError:
             continue
         raise ValueError(f"accepted broken owner edge {before}")
-    print("Rejected four owner attendance and resume mutations")
+    print("Rejected six owner attendance, resume and deadline mutations")
 
 
 def cadence(worker, template):
@@ -113,13 +120,15 @@ def cadence(worker, template):
     due = body(worker, "fn due(")
     if due != "self.seen.elapsed()>=PATIENCE":
         raise ValueError("review poller clock sampling")
-    skip = "ifself.driver.queue.vacant(){returnfalse;}"
+    skip = "ifself.driver.queue.idle(){returnfalse;}"
+    if body(worker, "fn idle(") != "self.vacant()&&self.deadlines.vacant()":
+        raise ValueError("review what an owner may skip")
     if not turn.startswith(skip):
         raise ValueError("review the skipped look")
     turn = "if vacant {return (false,left);}" + turn[len(skip):]
     condition = due.replace("self.seen.elapsed()", "elapsed_us").replace("PATIENCE", "50")
     turn = (turn.replace("self.left", "left").replace("self.due()", condition)
-            .replace("self.serve(Some(Duration::ZERO));", "left=TURNS;")
+            .replace("self.serve(false);", "left=TURNS;")
             .replace("ifleft", "if left").replace("returntrue;", "return (true,left);"))
     if not turn.endswith("}false") or "self." in turn:
         raise ValueError("review worker turn")
@@ -182,6 +191,114 @@ def check_occupancy(text, worker):
                 continue
             raise ValueError(f"accepted broken {name} occupancy")
     print(f"Rejected {count} occupancy mutations")
+
+
+def timer_edges(time, store, worker):
+    """The same argument for timers. The owner is the only one that adds."""
+    here = compact("""
+        CURRENT.try_with(|slot| {
+            let slot = slot.borrow();
+            let queue = slot.as_ref().filter(|queue| !queue.failed());
+            queue.map(|queue| queue.deadlines.clone())
+        }).ok().flatten()
+    """)
+    if body(worker, "fn deadlines(") != here:
+        raise ValueError("review the timers of the current owner")
+    if (time.count("lethere=worker::deadlines();") != 1 or time.count("store.enroll(") != 1 or
+            "matchhere{Some(store)=>store.enroll(key,due,waker)," not in time.replace("&", "")):
+        raise ValueError("review who adds timers to an owner")
+    count = "self.count.set(pending.queue.len());"
+    enroll = body(store, "fn enroll(")
+    if "pending.place(key,next);" + count + "drop(pending);" not in enroll:
+        raise ValueError("review the timer count after registration")
+    if "pending.withdraw(key);" + count not in body(store, "fn withdraw("):
+        raise ValueError("review the timer count after cancellation")
+    if body(store, "fn vacant(") != "self.count.vacant()" or store.count("count.set(") != 4:
+        raise ValueError("review the timer count")
+    if body(store, "fn next(") != "ifself.vacant(){returnNone;}self.pending.lock().unwrap().next()":
+        raise ValueError("review the next deadline")
+    if body(store, "fn expire(") != compact("""
+        while !self.vacant() {
+            let wake = {
+                let mut pending = self.pending.lock().unwrap();
+                let wake = pending.check(now).1;
+                self.count.set(pending.queue.len());
+                wake
+            };
+            let Some(wake) = wake else { return; };
+            let _ = isolated(|| wake.wake());
+        }
+    """):
+        raise ValueError("review expiration")
+    leave = body(worker, "impl Drop for Attending")
+    if ("CURRENT.try_with(|slot|slot.replace(" not in leave.split("queue.evict();")[0] or
+            not body(worker, "fn evict(").endswith("self.deadlines.evict();")):
+        raise ValueError("review timers of an owner that leaves")
+
+
+def check_timers(worker):
+    time = compact((IO / "time.rs").read_text())
+    store = compact((IO / "deadlines.rs").read_text())
+    timer_edges(time, store, worker)
+    count = "self.count.set(pending.queue.len());"
+    broken = [
+        (time.replace("lethere=worker::deadlines();", "lethere=slot.as_ref().and_then(|s|s.owner.clone());"),
+         store, worker),
+        (time, store.replace("next);" + count, "next);"), worker),
+        (time, store.replace("isolated(||wake.wake())", "wake.wake()"), worker),
+        (time, store, worker.replace("self.deadlines.evict();", "")),
+        (time, store, worker.replace("filter(|queue|!queue.failed());queue.map(|queue|queue.deadlines",
+                                     "filter(|_|true);queue.map(|queue|queue.deadlines")),
+    ]
+    for case in broken:
+        if case == (time, store, worker):
+            raise ValueError("missing timer mutation")
+        try:
+            timer_edges(*case)
+        except ValueError:
+            continue
+        raise ValueError("accepted a broken timer edge")
+    print(f"Rejected {len(broken)} owner timer mutations")
+
+
+def alarm_projection(template):
+    """The timerfd of a Linux owner goes off no later than its next deadline."""
+    source = compact((IO / "linux.rs").read_text())
+    if body(source, "fn sleep(") != compact("""
+        let mut limit = None;
+        if let Some(due) = due {
+            let now = Instant::now();
+            if due <= now {
+                limit = Some(Duration::ZERO);
+            } else {
+                alarm.set(due, now)?;
+            }
+        }
+        self.wait(events, limit)
+    """):
+        raise ValueError("review the sleep of an owner")
+    code = body(source, "fn set(")
+    system = compact("""
+        let left = due - now;
+        let value = Itimerspec {
+            it_interval: Timespec::default(),
+            it_value: Timespec {
+                tv_sec: left.as_secs() as _,
+                tv_nsec: left.subsec_nanos() as _,
+            },
+        };
+        timerfd_settime(&self.timer, TimerfdTimerFlags::empty(), &value)?;
+    """)
+    if code.count(system) != 1 or source.count("self.set=") != 2 or "Ok(Self{timer,set:None})" not in source:
+        raise ValueError("review how the alarm is set")
+    code = code.replace(system, "let left=due-now;assert(left>0);*kernel=Some(now+left);")
+    for limit in ("now", "due"):
+        code = code.replace(f"ifself.set.is_some_and(|at|at<={limit})",
+                            f"if (match *set {{Some(at)=>at<={limit},None=>false}})")
+    code = code.replace("returnOk(());", "return;").replace("self.set=", "*set=").removesuffix("Ok(())")
+    if "self." in code or "is_some_and" in code:
+        raise ValueError("review the alarm")
+    return template.replace("// ALARM", code)
 
 
 def marks_projection(template):
@@ -308,6 +425,8 @@ def project():
     worker = compact((IO / "worker.rs").read_text())
     check_owner_edges(worker)
     check_occupancy(text, worker)
+    check_timers(worker)
+    template = alarm_projection(template)
     template = marks_projection(cadence(worker, template))
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
@@ -363,6 +482,8 @@ def verify():
             ("mark_word", "let index=(first+step)%words;", "let index=first%words;"),
             ("retire_mark", "(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
             ("retire_mark", "(false,cleared | concurrent)", "(false,cleared)"),
+            ("alarm", "at<=due", "at>=due"),
+            ("alarm", "at<=now", "false && at<=now"),
             ("turn", "if vacant {", "if !vacant {"),
             ("turn", "left==0||elapsed_us>=50", "left==0"),
             ("turn", "left==0||elapsed_us>=50", "elapsed_us>=50"),

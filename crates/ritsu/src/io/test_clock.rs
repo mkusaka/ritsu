@@ -4,13 +4,12 @@ use super::{
     check_clock, clock, deadline_head, elapsed, new_stamp, remove_timer, retire_wakers,
     update_timer,
 };
-use super::{Key, Timer};
+use super::{Key, Registration};
 use crate::{blocking::isolated, coop, LocalExecutor};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     future::{poll_fn, Future},
-    pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock, Weak,
@@ -37,16 +36,17 @@ impl Source {
             None => Instant::now(),
         }
     }
-    pub(super) fn enroll(&self, key: Option<Key>, due: Instant, waker: &Waker) -> Option<Key> {
-        match &self.0 {
-            Some(shared) => shared.enroll(key, due, waker),
-            None => clock().enroll(key, due, waker),
-        }
+    pub(super) fn enroll(&self, slot: &mut Option<Registration>, due: Instant, waker: &Waker) {
+        let Some(shared) = &self.0 else {
+            return super::enroll(slot, due, waker);
+        };
+        let key = shared.enroll(slot.as_ref().map(|old| old.key), due, waker);
+        *slot = key.map(|key| Registration { owner: None, key });
     }
-    pub(super) fn withdraw(&self, key: Key) -> Option<Waker> {
+    pub(super) fn withdraw(&self, old: Registration) -> Option<Waker> {
         match &self.0 {
-            Some(shared) => remove_timer(&mut shared.timeline.lock().unwrap().queue, key),
-            None => clock().withdraw(key),
+            Some(shared) => remove_timer(&mut shared.timeline.lock().unwrap().queue, old.key),
+            None => super::withdraw(old),
         }
     }
 }
@@ -74,7 +74,16 @@ impl Timeline {
 struct Shared {
     timeline: Mutex<Timeline>,
     /// A real timer for the earliest deadline while the clock is running.
-    relay: Mutex<Option<Timer>>,
+    relay: Mutex<Option<Alarm>>,
+}
+
+/// An entry of the process-wide clock. Any thread can set it, so it never
+/// goes to the driver of one of them.
+struct Alarm(Key);
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        crate::primitives::retire_observer(clock().withdraw(self.0));
+    }
 }
 
 struct Relay(Weak<Shared>);
@@ -147,10 +156,11 @@ impl Shared {
             return true;
         };
         let waker = Waker::from(Arc::new(Relay(Arc::downgrade(self))));
-        let timer = relay.insert(Timer::with_source(Source(None), Some(due)));
-        Pin::new(timer)
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
+        if elapsed(due, Instant::now()) {
+            return false;
+        }
+        *relay = clock().enroll(None, due, &waker).map(Alarm);
+        relay.is_some()
     }
 
     /// Ask an executor in [TestClock::run_until] to look for idle time again.

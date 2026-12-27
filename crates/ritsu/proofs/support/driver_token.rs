@@ -6,6 +6,19 @@ fn main() {}
 verus! {
 // CONSTANTS
 
+// The owner sleeps until the next deadline. `kernel` is when the timerfd goes
+// off. An old expiration was at most `now`. One that is still ahead and early
+// enough stays, which costs one early return.
+fn alarm(set:&mut Option<u64>,kernel:&mut Option<u64>,due:u64,now:u64)
+    requires now<due,*old(set)==*old(kernel),
+    ensures *final(set)==*final(kernel),
+        final(kernel).is_some(),now<final(kernel).unwrap()<=due,
+        old(kernel).is_some() && now<old(kernel).unwrap()<=due ==> *final(kernel)==*old(kernel),
+        *final(kernel)==*old(kernel) || *final(kernel)==Some(due),
+{
+    // ALARM
+}
+
 fn filter_mark(input:u64,low:u64,step:usize,words:usize)->(out:u64)
     requires 0<words,step<=words,
     ensures out==if step==0 {input & !low}
@@ -335,6 +348,7 @@ proof fn finite_skips(starts:Seq<usize>,count:usize,target:usize,n:nat)
         n<count,
     decreases n,
 {
+    assert(starts[0]<count && starts[n as int]<count);
     if n>0 {finite_skips(starts,count,target,(n-1) as nat);}
 }
 

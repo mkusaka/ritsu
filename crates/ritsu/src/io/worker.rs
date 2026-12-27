@@ -1,7 +1,8 @@
 //! Readiness polled by the thread that runs the tasks. docs/driver.md has the
 //! design and the invariants that the comments here refer to.
+pub(super) use super::time::deadlines::Store;
 use super::{
-    driver::{Events, Key, Reactor},
+    driver::{Alarm, Events, Key, Reactor},
     parker::{Rest, Token},
     readiness::Interest,
 };
@@ -40,6 +41,18 @@ pub(super) fn current() -> Option<Arc<Reactor>> {
         .ok()
         .flatten()
         .filter(|queue| !queue.failed())
+}
+
+/// The timers of the owner that this thread is, as in [current].
+pub(super) fn deadlines() -> Option<Arc<Store>> {
+    CURRENT
+        .try_with(|slot| {
+            let slot = slot.borrow();
+            let queue = slot.as_ref().filter(|queue| !queue.failed());
+            queue.map(|queue| queue.deadlines.clone())
+        })
+        .ok()
+        .flatten()
 }
 
 fn address(queue: &Arc<Reactor>) -> usize {
@@ -102,9 +115,10 @@ impl Watch {
             let moved = std::mem::replace(seen, looks) != looks;
             let quiet = owner.quiet();
             active |= moved || !quiet;
-            // An owner without sockets does not look. Nothing waits for it.
+            // An owner without sockets and timers does not look. Nothing
+            // waits for it.
             if !moved && !quiet {
-                stuck.extend(owner.queue.upgrade().filter(|queue| !queue.vacant()));
+                stuck.extend(owner.queue.upgrade().filter(|queue| !queue.idle()));
             }
         }
         (stuck, active)
@@ -136,10 +150,16 @@ impl Reactor {
                 let (stuck, active) = self.watch.check();
                 for queue in stuck {
                     queue.relieve(&mut events);
+                    queue.deadlines.expire(Instant::now());
                 }
                 next = active.then(|| Instant::now() + CHECK);
             }
         }
+    }
+
+    /// Whether a look can find neither events nor timers.
+    fn idle(&self) -> bool {
+        self.vacant() && self.deadlines.vacant()
     }
 
     /// Deliver events for an owner that cannot. It may wake up and wait on
@@ -161,18 +181,21 @@ impl Reactor {
         }
     }
 
-    /// Make every wait on this queue try again and check its home.
+    /// Make every wait on this queue try again and check its home. Timers
+    /// register elsewhere.
     fn evict(&self) {
         for interest in self.interests() {
             interest.readers.notify_guarded();
             interest.writers.notify_guarded();
         }
+        self.deadlines.evict();
     }
 }
 
 /// A private queue. Create it anywhere and move it to the owner.
 pub(crate) struct Driver {
     queue: Arc<Reactor>,
+    alarm: Alarm,
     // Keeps the watchdog running.
     shared: Arc<Reactor>,
     parker: Arc<Parker>,
@@ -182,6 +205,7 @@ impl Driver {
     pub(crate) fn new() -> io::Result<Self> {
         let queue = Reactor::create()?;
         queue.enable_interrupt()?;
+        let alarm = Alarm::new(&queue)?;
         let shared = Reactor::get()?;
         shared.enable_interrupt()?;
         let parker = Arc::new(Parker {
@@ -195,6 +219,7 @@ impl Driver {
         drop(owners);
         Ok(Self {
             queue,
+            alarm,
             shared,
             parker,
         })
@@ -247,8 +272,8 @@ impl Poller {
         &self.driver.parker
     }
 
-    /// Sleep until an event or a notification. Can return early, so check
-    /// the run queue before every call and after it.
+    /// Sleep until an event, a notification or the next deadline. Can return
+    /// early, so check the run queue before every call and after it.
     pub(crate) fn park(&mut self) {
         let token = &self.driver.parker.token;
         if !token.prepare() {
@@ -257,29 +282,31 @@ impl Poller {
             return;
         }
         if self.driver.queue.failed() {
-            // Interrupts may be lost too. Look at the token instead.
-            while token.parked() {
+            // Interrupts may be lost too. Look at the token and the timers
+            // instead.
+            let timers = &self.driver.queue.deadlines;
+            while token.parked() && timers.next().is_none_or(|due| due > Instant::now()) {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        self.serve(None);
+        self.serve(true);
     }
 
-    /// Call at the end of every turn. Looks at the queue once in a while, by
-    /// count and by time, so that long turns delay an event by at most the
-    /// one that is running. Returns true if this turn entered the reactor and
-    /// could run wakers.
+    /// Call at the end of every turn. Looks at the queue and the timers once in
+    /// a while, by count and by time, so that long turns delay an event by at
+    /// most the one that is running. Returns true if this turn looked and could
+    /// run wakers.
     pub(crate) fn turn(&mut self) -> bool {
         // Only this thread registers here, so nothing can appear unnoticed.
         // The clock runs on, which makes the turn of the first registration
         // end with a look. An interrupt left in the queue is for a park that
         // has already ended.
-        if self.driver.queue.vacant() {
+        if self.driver.queue.idle() {
             return false;
         }
         self.left -= 1;
         if self.left == 0 || self.due() {
-            self.serve(Some(Duration::ZERO));
+            self.serve(false);
             return true;
         }
         false
@@ -289,16 +316,22 @@ impl Poller {
         self.seen.elapsed() >= PATIENCE
     }
 
-    fn serve(&mut self, limit: Option<Duration>) {
+    fn serve(&mut self, sleep: bool) {
         self.left = TURNS;
         let queue = &self.driver.queue;
         let result = if queue.failed() {
             Ok(())
+        } else if sleep {
+            // Only this thread adds timers, so no earlier one can appear.
+            let due = queue.deadlines.next();
+            queue.sleep(&mut self.events, due, &mut self.driver.alarm)
+        } else if queue.vacant() {
+            Ok(()) // Only timers, which need no system call.
         } else {
-            queue.wait(&mut self.events, limit)
+            queue.wait(&mut self.events, Some(Duration::ZERO))
         };
         self.seen = Instant::now();
-        if limit.is_none() {
+        if sleep {
             self.driver.parker.token.resume();
             self.driver.awake();
         } else {
@@ -310,6 +343,7 @@ impl Poller {
             }
             Err(error) => queue.fail(error),
         }
+        queue.deadlines.expire(self.seen);
     }
 }
 

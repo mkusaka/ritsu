@@ -6,7 +6,7 @@ use super::readiness::{
 };
 use super::{
     parker::Occupancy,
-    worker::{Home, Watch},
+    worker::{Home, Store, Watch},
 };
 use rustix::{
     buffer::{spare_capacity, Buffer},
@@ -29,7 +29,7 @@ use std::{
     },
     path::Path,
     sync::{atomic::AtomicBool, Arc, Mutex, OnceLock, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -71,6 +71,16 @@ pub(super) struct Reactor {
     stopping: AtomicBool,
     pub(super) watch: Watch,
     occupancy: Occupancy,
+    // Timers do not hold the queue, so they keep no descriptor open.
+    pub(super) deadlines: Arc<Store>,
+}
+/// Ends the sleep of an owner at a deadline. The timeout of kevent has the
+/// resolution of the clock, so there is nothing to set up.
+pub(super) struct Alarm;
+impl Alarm {
+    pub(super) fn new(_: &Reactor) -> io::Result<Self> {
+        Ok(Self)
+    }
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -175,6 +185,7 @@ impl Reactor {
             stopping: AtomicBool::new(false),
             watch: Watch::default(),
             occupancy: Occupancy::new(),
+            deadlines: Arc::new(Store::new()),
         }))
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -249,6 +260,19 @@ impl Reactor {
             Ok(_) | Err(Errno::INTR) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+    /// Owner only. Wait without a limit, but at most until a deadline. Can end
+    /// early.
+    pub(super) fn sleep(
+        &self,
+        events: &mut Events,
+        due: Option<Instant>,
+        _: &mut Alarm,
+    ) -> rustix::io::Result<()> {
+        // The kernel rejects very long timeouts.
+        const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
+        let left = due.map(|due| due.saturating_duration_since(Instant::now()));
+        self.wait(events, left.map(|left| left.min(LONGEST)))
     }
     /// Notify the waits. Returns true if there was an interrupt.
     pub(super) fn dispatch(&self, events: &mut Events) -> bool {

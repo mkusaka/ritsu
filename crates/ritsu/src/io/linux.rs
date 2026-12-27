@@ -4,7 +4,7 @@ use super::readiness::{
 };
 use super::{
     parker::Occupancy,
-    worker::{Home, Watch},
+    worker::{Home, Store, Watch},
 };
 use rustix::{
     buffer::spare_capacity,
@@ -15,6 +15,10 @@ use rustix::{
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
     io::Errno,
     net::{self, AddressFamily, SocketFlags, SocketType},
+    time::{
+        timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags,
+        TimerfdTimerFlags,
+    },
 };
 use std::{
     collections::HashMap,
@@ -26,7 +30,7 @@ use std::{
     },
     path::Path,
     sync::{atomic::AtomicBool, Arc, Mutex, OnceLock, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -46,6 +50,53 @@ pub(super) struct Reactor {
     stopping: AtomicBool,
     pub(super) watch: Watch,
     occupancy: Occupancy,
+    // Timers do not hold the queue, so they keep no descriptor open.
+    pub(super) deadlines: Arc<Store>,
+}
+/// Ends the sleep of an owner at a deadline.
+///
+/// A timerfd has no slack. The kernel may delay the timeout of an epoll_wait
+/// or epoll_pwait2 by a thousandth of its length, 100 us for 100 ms and never
+/// less than 50 us by default.
+pub(super) struct Alarm {
+    timer: OwnedFd,
+    // When it goes off next, unless that has passed.
+    set: Option<Instant>,
+}
+impl Alarm {
+    /// Uses token zero like `interrupt`, so a watchdog that takes the event
+    /// hands it back to the owner.
+    pub(super) fn new(queue: &Reactor) -> io::Result<Self> {
+        let flags = TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK;
+        let timer = timerfd_create(TimerfdClockId::Monotonic, flags)?;
+        let data = epoll::EventData::new_u64(0);
+        epoll::add(&queue.epoll, &timer, data, Flags::IN | Flags::ET)?;
+        Ok(Self { timer, set: None })
+    }
+    /// An alarm that is set for an earlier time stays. The owner then wakes up
+    /// early once, which costs less than a system call for every cancelled
+    /// timer. Nobody reads the descriptor. Setting it again clears an old
+    /// expiration, and every new one is a new edge.
+    fn set(&mut self, due: Instant, now: Instant) -> rustix::io::Result<()> {
+        if self.set.is_some_and(|at| at <= now) {
+            self.set = None;
+        }
+        if self.set.is_some_and(|at| at <= due) {
+            return Ok(());
+        }
+        // Not zero, which would switch it off.
+        let left = due - now;
+        let value = Itimerspec {
+            it_interval: Timespec::default(),
+            it_value: Timespec {
+                tv_sec: left.as_secs() as _,
+                tv_nsec: left.subsec_nanos() as _,
+            },
+        };
+        timerfd_settime(&self.timer, TimerfdTimerFlags::empty(), &value)?;
+        self.set = Some(due);
+        Ok(())
+    }
 }
 struct Running {
     reactor: Arc<Reactor>,
@@ -110,6 +161,7 @@ impl Reactor {
             stopping: AtomicBool::new(false),
             watch: Watch::default(),
             occupancy: Occupancy::new(),
+            deadlines: Arc::new(Store::new()),
         }))
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -192,6 +244,25 @@ impl Reactor {
             Ok(_) | Err(Errno::INTR) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+    /// Owner only. Wait without a limit, but at most until a deadline. Can end
+    /// early, never because the deadline was rounded.
+    pub(super) fn sleep(
+        &self,
+        events: &mut Events,
+        due: Option<Instant>,
+        alarm: &mut Alarm,
+    ) -> rustix::io::Result<()> {
+        let mut limit = None;
+        if let Some(due) = due {
+            let now = Instant::now();
+            if due <= now {
+                limit = Some(Duration::ZERO);
+            } else {
+                alarm.set(due, now)?;
+            }
+        }
+        self.wait(events, limit)
     }
     /// Notify the waits. Returns true if there was an interrupt.
     pub(super) fn dispatch(&self, events: &mut Events) -> bool {
