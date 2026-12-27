@@ -2498,3 +2498,33 @@ cross-platform checks are separate gates.
   The detached batch must include that callback first and the new
   callback exactly when its refresh succeeded. Kernel delivery and
   termination of arbitrary user callbacks remain trusted.
+
+### Integration follow-up
+
+- The [delivery suite](https://github.com/mkusaka/ritsu/actions/runs/52061600895/job/160975682225)
+  rejected stale cancellation against the detached batch and skipping
+  the second retirement callback after a contained panic.
+- [Slab observation](https://github.com/mkusaka/ritsu/actions/runs/52061843920/job/160976463969)
+  passed the pinned weak verifier after scoping refresh_word and naming
+  closure arguments. This run still failed two rendezvous premises.
+  The proof needs an explicit equality between the empty map and its
+  prefix through the first ticket.
+- The affected suite checks the exact candidate against its main base.
+  Workflow-only preview commits do not belong on main. Run the full
+  interpreter, Loom and platform suites on the integrated revision.
+- The [combined candidate](https://github.com/mkusaka/ritsu/actions/runs/52062048732/job/160977107889)
+  passed affected checks including the selected reader equality before
+  main advanced to 5a2d79d. This is separate from full runtime CI.
+
+## 2026-12-27 — Integrated checks at 5a2d79d
+
+All 16 [Checks jobs](https://github.com/mkusaka/ritsu/actions/runs/52062208508)
+passed. [Stable](https://github.com/mkusaka/ritsu/actions/runs/52062208508/job/160977610146)
+reported 1,115 passes with three skipped, then six diagnostics and nine
+compatibility tests. [Runtime proofs](https://github.com/mkusaka/ritsu/actions/runs/52062208508/job/160977609888)
+reported 117 of 117 including the shared settlement loop.
+[Loom](https://github.com/mkusaka/ritsu/actions/runs/52062208508/job/160977610244)
+passed 74 memory and 224 runtime tests, including the preexisting
+terminal listener. [Miri](https://github.com/mkusaka/ritsu/actions/runs/52062208508/job/160977609979)
+passed retirement reentry. These results precede the worker deadline
+changes at 9c6d86b. Weak memory runs separately.
