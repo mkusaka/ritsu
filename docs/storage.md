@@ -4052,3 +4052,17 @@ alive. A callback must see an empty anchor, a later upgrade must skip
 both retain operations, and the final weak release must recover an
 empty cell. This is a quiescent SC execution. Unwinding, actual mutex
 scheduling and the Box boundary retain the limitations above.
+
+### B337. Project fast release and the fallback from the two native bodies
+
+The owner checker extracts `Strong::release_if_shared` and the dispatch
+in `StrongWithWeak::drop`. The count read before CAS is arbitrary, so
+the check covers a stale observation as well as a live one. The
+projection replaces forgetting a spent handle with recombining its
+permission. A missed attempt must return the original handle to the
+locked branch. The lifecycle client cancels a successfully upgraded
+owner on the fast path, then observes a stale three at count two on
+the last active release. A control discards a returned handle instead
+of debiting under the lock. The exclusive permission spans the modeled
+CAS and fallback, so interference during lock acquisition remains a
+separate obligation.

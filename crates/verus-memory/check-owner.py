@@ -57,7 +57,7 @@ def project(text):
     exact(text, "drop", """
         release_owner!(self, raw, unsafe { drop(Box::from_raw(raw)) },);
     """)
-    exact(text, "release_if_shared", """
+    debit = exact(text, "release_if_shared", """
         let owners = &self.allocation().owners;
         let previous = owners.load(OBSERVE);
         release_handle!(
@@ -94,7 +94,20 @@ def project(text):
     attempt = attempt[:mint.start()] + "()" + attempt[mint.end():]
     handle = mint[1].replace("PhantomData", "credit")
     count = re.sub(r"\[\]\s*\)$", "[sc permission])", count)
-    return (TEMPLATE.replace("POINTER_BODY", pointer).replace("DEREF_BODY", deref)
+    # Keep the loaded word as a parameter so it may have become stale
+    # before the CAS. Model forgetting the spent handle by combining its
+    # unique credit with the remaining pool.
+    debit = re.sub(r"let previous\s*=\s*owners.load\(OBSERVE\);", "let permission=Tracked(&mut s.count);", debit)
+    debit = debit.replace("[]", "[permission]").replace("std::mem::forget(spent)", """verus_exec_expr!({
+                let Tracked(credit)=spent.ownership;
+                proof {s.credit.combine(credit);}
+                assert(s.count.value()+1==old(s).count.value());
+                assert(s.credit.frac()==old(s).credit.frac()+unit());
+                assert((s.count.value() as real)*unit()+unit()==(old(s).count.value() as real)*unit());
+                assert(s.credit.resource()==old(s).credit.resource());
+                assert(linked(p,s));
+            })""")
+    return (TEMPLATE.replace("DEBIT_SOURCE", debit).replace("POINTER_BODY", pointer).replace("DEREF_BODY", deref)
             .replace("COUNT_BODY", count).replace("CLONE_LOAD", setup)
             .replace("CLONE_CAS", attempt).replace("CLONE_HANDLE", handle))
 
@@ -110,7 +123,7 @@ def locked_projection(text):
     active, weak = text.split("impl<T> Clone for Weak<T>", 1)
     exact(active, "clone", "self.clone_with(Strong::clone)")
     exact(weak, "clone", "Self { anchor: self.anchor.clone(), }")
-    exact(text, "drop", """
+    destructor = exact(text, "drop", """
         let owner = self.owner.take().expect("active owner");
         release_or_lock!(
             owner.release_if_shared(),
@@ -156,7 +169,12 @@ def locked_projection(text):
             .replace("retain(payload)",
                      "verus_exec_expr!(payload.clone_once(Tracked(&mut *owners)))"))
     release = compact(locked).split(";", 1)[1]
-    return init, pair, (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
+    dispatch = compact(destructor).split(";", 1)[1]
+    dispatch = (dispatch.replace("owner.release_if_shared()", "probe")
+                .replace(",(),", ",verus_exec_expr!((None,Tracked(current))),")
+                .replace("release_locked(&self.anchor,active,Strong::strong_count)",
+                         "verus_exec_expr!(release_locked(slot,p,active,Tracked(current)))"))
+    return init, pair, dispatch, (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -196,6 +214,21 @@ impl<T> Counted<T> {
         COUNT_BODY
     }
 
+    fn release_if_shared(self,p:*mut Allocation<T>,previous:usize,Tracked(s):Tracked<&mut Pool<T>>)
+        ->(out:Result<(),Self>)
+        requires linked(p,old(s)),owns(old(s),&self.ownership@),self.ptr.as_ptr()==p,
+        ensures linked(p,final(s)),final(s).credit.id()==old(s).credit.id(),
+            final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
+            out.is_ok()==(previous==old(s).count.value() && previous>2),
+            match out {
+                Ok(())=>final(s).count.value()+1==old(s).count.value() && final(s).count.value()>=2,
+                Err(original)=>original==self && final(s).count.value()==old(s).count.value(),
+            },
+    {
+        proof {self.ownership.borrow().agree(&s.credit);}
+        DEBIT_SOURCE
+    }
+
     fn clone_once(&self,Tracked(s):Tracked<&mut Pool<T>>)->(out:Option<Counted<T>>)
         requires linked(self.ptr.as_ptr(),old(s)),owns(old(s),&self.ownership@),
         ensures linked(self.ptr.as_ptr(),final(s)),owns(final(s),&self.ownership@),
@@ -232,6 +265,23 @@ fn release_locked<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Cou
     let ghost mut unlocked=false;
     LOCKED_SOURCE
     (detached,Tracked(rest))
+}
+// An arbitrary stale observation may force the locked path. Only a
+// successful fast debit may consume the active share before locking.
+fn drop_active<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Counted<T>,seen:usize,
+    Tracked(pool):Tracked<Pool<T>>)->(out:(Option<Counted<T>>,Tracked<Pool<T>>))
+    requires linked(p,&pool),pool.count.value()>1,owner.ptr.as_ptr()==p,
+        owns(&pool,&owner.ownership@),old(slot).is_some(),
+        old(slot).unwrap().ptr.as_ptr()==p,owns(&pool,&old(slot).unwrap().ownership@),
+    ensures linked(p,&out.1@),out.1@.count.value()+1==pool.count.value(),
+        out.1@.free==pool.free,out.1@.credit.resource()==pool.credit.resource(),
+        owns(&out.1@,&old(slot).unwrap().ownership@),
+        if pool.count.value()==2 {out.0==*old(slot) && final(slot).is_none()}
+        else {out.0.is_none() && *final(slot)==*old(slot)},
+{
+    let tracked mut current=pool;
+    let probe=owner.release_if_shared(p,seen,Tracked(&mut current));
+    DROP_SOURCE
 }
 type Guard<T>=vstd::cell::pcell::PointsTo<Option<Counted<T>>>;
 enum Upgrade<T> { Closed, AnchorFull, PayloadFull, Active(Counted<Slot<T>>,Counted<T>) }
@@ -304,8 +354,8 @@ fn cancel_upgrade<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>
         Upgrade::Active(anchor,owner)=>{
             let p=owner.as_ptr();
             let seen=owner.strong_count(Tracked(&*owners));
-            let retained=fast(p,Tracked(&mut *owners),owner.ownership,seen);
-            assert(retained.is_none());
+            let retained=owner.release_if_shared(p,seen,Tracked(&mut *owners));
+            assert(retained.is_ok());
             let rest=nonfinal(anchor.as_ptr(),current,anchor.ownership);
             (rest,true)
         },
@@ -335,7 +385,7 @@ fn checked_cycle<T>(value:T)->(out:T)
     proof {weak.ownership.borrow().agree(&roots.credit);}
     let observer=weak.deref();
     let ghost saved=*observer;
-    let (last,remaining)=release_locked(observer.borrow_mut(Tracked(&mut permit)),p,owner,Tracked(owners));
+    let (last,remaining)=drop_active(observer.borrow_mut(Tracked(&mut permit)),p,owner,3,Tracked(owners));
     let detached=last.unwrap();
     let payload=detached.as_ptr();
     assert(payload==p);
@@ -377,7 +427,7 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    init, pair, locked = locked_projection(weak)
+    init, pair, dispatch, locked = locked_projection(weak)
     for old, new in [("drop(owner);", ""), ("drop(slot),", "(),"),
                      ("Strong::strong_count", "|_| 1")]:
         try:
@@ -386,13 +436,14 @@ def checked_source():
             continue
         raise ValueError(f"weak ownership mutation survived: {old}")
     return (projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
-            .replace("INITIAL_SOURCE", init))
+            .replace("INITIAL_SOURCE", init).replace("DROP_SOURCE", dispatch))
 
 
 def controls(source):
     cases = (
         ("clone_once", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
+        ("drop_active", "release_locked(slot,p,active,Tracked(current))", "(None,Tracked(current))"),
         ("upgrade_guarded", "nonfinal(anchor.as_ptr(),Tracked(current),anchor.ownership)", "Tracked(current)"),
     )
     for name, original, replacement in cases:
@@ -420,4 +471,4 @@ if __name__ == "__main__":
             if (not run.returncode or "postcondition not satisfied" not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, eight source and three verifier mutations rejected.")
+    print("Strong projection matched, eight source and four verifier mutations rejected.")
