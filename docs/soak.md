@@ -541,3 +541,31 @@ all reclamation evidence. The observed maximum is not a deadline.
 The mixed report now rejects even a completely missing checkpoint
 series once the wave count reaches 256. Replay the [records](../perf/uring-recovery-39692a19.txt)
 with `python3 scripts/fault-report.py perf/uring-recovery-39692a19.txt 1800 perf/uring-recovery-39692a19.txt --mixed`.
+
+### Recovery during capacity reuse
+
+[Linux job 161016363284](https://github.com/mkusaka/ritsu/actions/runs/52074415741/job/161016363284)
+tested 6b1df6bf before worker polling became the default. The strict
+native preflights exercised capacity reuse from a callback, cancellation
+of a detached peer and a full batch after observer disconnect. Two
+processes then ran together for 30 minutes.
+
+| Workload | Waves | Recoveries | Elapsed (ms) | Worst wave (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Six lanes | 7,939 | 47,634 | 1,800,085 | 229 |
+| Four rings under descriptor pressure | 7,939 | 31,756 | 1,800,092 | 229 |
+
+Six-lane p50, p95 and p99 were 226, 227 and 227 ms. Both recovery
+owners peaked at 229 ms for double loss. The 15,878 delayed completions
+peaked at 109 ms for the reaper and 108 ms for local recovery. Each of
+the four pressure combinations completed 7,939 times.
+
+Both processes started and finished with six descriptors and two threads.
+The 31 six-lane checkpoints showed six descriptors and three to six threads.
+Idle descriptors under pressure peaked at six. These samples do not bound
+transient use or establish a deadline. This test injects missing notifications
+and delayed results while retaining a way to confirm completion. Permanent
+loss of all kernel evidence remains outside the claim.
+
+Replay the [records](../perf/uring-recovery-6b1df6bf.txt) with
+`python3 scripts/fault-report.py perf/uring-recovery-6b1df6bf.txt 1800 perf/uring-recovery-6b1df6bf.txt --mixed`.
