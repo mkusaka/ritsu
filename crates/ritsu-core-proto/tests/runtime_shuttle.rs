@@ -99,10 +99,10 @@ impl Drop for Alive {
 // while a worker is idle.
 fn tree(world: &World, mut rng: Rng, block: bool) {
     let workers = 1 + usize::from(block) + rng.below(3);
-    let clock = block.then(|| Clock::start(world));
     let builder = Builder::new(workers);
     let runtime = if block { builder } else { builder.watch(None) };
     let runtime = runtime.build().unwrap();
+    let clock = block.then(|| Clock::start(world, runtime.spawner()));
     let blocked = Arc::new(AtomicUsize::new(if block { 0 } else { workers }));
     let alive = Arc::new(AtomicUsize::new(0));
     let count = 1 + rng.below(4);
@@ -382,11 +382,15 @@ fn block_until(gate: &(Mutex<bool>, shuttle::sync::Condvar)) {
 /// Move the clock whenever somebody waits for it, until the guard is dropped.
 struct Clock(Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
 impl Clock {
-    fn start(world: &World) -> Self {
+    fn start(world: &World, spawner: Spawner) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let (stop, world) = (done.clone(), world.clone());
         let thread = thread::spawn(move || {
-            while !stop.load(SeqCst) {
+            for step in 0.. {
+                if stop.load(SeqCst) {
+                    return;
+                }
+                assert!(step < 20_000, "stuck: {}", spawner.state());
                 world.advance_to_next();
                 thread::yield_now();
             }
@@ -408,7 +412,7 @@ simulate!(
     |world, rng| {
         let mut rng = rng;
         let runtime = Builder::new(2 + rng.below(2)).build().unwrap();
-        let clock = Clock::start(&world);
+        let clock = Clock::start(&world, runtime.spawner());
         for _ in 0..1 + rng.below(2) {
             // From nothing to several periods of the watcher.
             for _ in 0..rng.below(4) {
@@ -528,7 +532,7 @@ simulate!(
         let mut rng = rng;
         let runtime = Builder::new(2).build().unwrap();
         let (server, client) = world.pair(4);
-        let clock = Clock::start(&world);
+        let clock = Clock::start(&world, runtime.spawner());
         let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
         let open = gate.clone();
         let reader = runtime.spawn(async move {
@@ -547,6 +551,49 @@ simulate!(
         });
         block_on(blocker).unwrap();
         block_on(reader).unwrap();
+        clock.stop();
+    }
+);
+
+// Several workers get a long turn one after the other. Each may be the one that was woken
+// to watch. With the second protocol only the watcher handed its duty on, and a sleeper
+// that had just been woken for it did not.
+simulate!(
+    long_turns_in_a_row_leave_somebody_to_help,
+    (150, 20),
+    CALM,
+    |world, rng| {
+        let mut rng = rng;
+        let workers = 3 + rng.below(2);
+        let runtime = Builder::new(workers).build().unwrap();
+        let clock = Clock::start(&world, runtime.spawner());
+        for _ in 0..rng.below(4) {
+            world.advance(Duration::from_millis(2));
+            (0..20).for_each(|_| thread::yield_now());
+        }
+        // All but one worker block until the last task has run.
+        let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+        let blocked = Arc::new(AtomicUsize::new(0));
+        let blockers: Vec<_> = (1..workers)
+            .map(|_| {
+                let (gate, blocked) = (gate.clone(), blocked.clone());
+                runtime.spawn(async move {
+                    if blocked.fetch_add(1, SeqCst) + 2 == workers {
+                        // The last one. Its child is the only task that is left.
+                        let open = gate.clone();
+                        let child = async move {
+                            *open.0.lock().unwrap() = true;
+                            open.1.notify_all();
+                        };
+                        Spawner::current().unwrap().spawn(child).detach();
+                    }
+                    block_until(&gate);
+                })
+            })
+            .collect();
+        for blocker in blockers {
+            block_on(blocker).unwrap();
+        }
         clock.stop();
     }
 );

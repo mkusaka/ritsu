@@ -183,8 +183,20 @@ could use the watcher.
 - **General property:** the random trees of tasks now contain polls that wait for a task
   which they have just queued. With one worker free, everything has to end. This finds
   the old fault at seed 15.
-- **Protocol:** every sleep starts with a limit, one sleeper keeps it, and a watcher that
-  leaves wakes another one.
+- **Protocol:** every sleep starts with a limit, the last one that has a limit keeps it, and
+  whoever leaves its sleep when nobody has one wakes a sleeper.
+
+The second version was still wrong with three or more workers. A sleeper that was woken to
+watch could find work itself and get a long turn, and then nobody was left again. That
+came up while the rules were written down for a proof, and a test with several long turns
+found it at seed 1. The third version had a race in which two sleepers both took
+themselves for the last one with a limit. The simulation found that at seed 23.
+
+**The rules are now [proved](../crates/ritsu-core-proto/proofs/watch.rs)** for any number
+of workers: while a worker is awake and another sleeps without a limit, somebody has
+a limit or is about to give one to a sleeper. The proof refuses all earlier versions. It is a
+transcript of the atomic steps and shares no text with the code. It assumes that a
+limited sleep ends and that a worker on its way gets the processor.
 
 ### Who helps a long poll
 
@@ -256,7 +268,7 @@ sockets, no precise timer on Linux and no diagnostics, so the difference will sh
 | --- | --- |
 | The word, with contracts on the production bodies | The proof exists, moving the contracts was tried on one function |
 | Sleep bit and queue: a worker sleeps without a limit only if its queue is empty or somebody has to wake it | Provable. One lock and one read-modify-write on each side |
-| At least one sleeper has a limit while a worker is awake | Provable as an invariant over three words. Loom cannot show it, and this rule already failed once |
+| At least one sleeper has a limit while a worker is awake | Done for the rules, not for the production text |
 | READY with its counter | Provable. One word and one lock |
 | A short transfer means that nothing is left | An assumption about the kernel. Not provable |
 | Service within a bound | Only with assumptions about the clock and the system scheduler |

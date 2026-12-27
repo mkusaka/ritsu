@@ -74,4 +74,9 @@ impl Idle {
             self.searching.fetch_and(!(1 << worker), SeqCst);
         }
     }
+
+    #[cfg(ritsu_model)]
+    pub(crate) fn describe(&self) -> String {
+        format!("asleep {:?} searching {:?}", self.asleep, self.searching)
+    }
 }

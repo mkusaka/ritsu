@@ -459,6 +459,12 @@ impl Driver {
         }
     }
 
+    #[cfg(ritsu_model)]
+    pub(crate) fn describe(&self, worker: usize) -> String {
+        let seat = &self.seats[worker];
+        format!("{:?} in hub {:?}", seat.token, seat.in_hub)
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(SeqCst)
     }

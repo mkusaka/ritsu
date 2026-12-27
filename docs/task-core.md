@@ -99,7 +99,7 @@ charges and its sockets do not change.
   and while any worker is awake at least one sleeper has that limit. An idle worker then
   takes any waiting task.
 - **The cost does not grow with the workers.** One sleeper looks at a time and hands that
-  on. It reads the state of the workers that are awake. A busy worker looks at the next
+  on, which is [proved](../crates/ritsu-core-proto/proofs/watch.rs) for any number. It reads the state of the workers that are awake. A busy worker looks at the next
   one that is awake, and further only past stuck ones. So each worker is looked at by one
   other, and if all are busy, a stuck one is found within about 2 ms with any number of workers.
   An idle process has no timed wakes. See the [counts](task-core-prototype.md#cost-of-looking)

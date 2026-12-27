@@ -26,6 +26,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
+direct  crates/ritsu-core-proto/src/runtime.rs leave_unless_last
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs offer
@@ -114,6 +115,7 @@ no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs
 no-proof  crates/verus-memory/src/strong.rs
 no-proof  crates/verus-memory/src/weak.rs
+no-source  crates/ritsu-core-proto/proofs/watch.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

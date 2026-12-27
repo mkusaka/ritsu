@@ -71,7 +71,7 @@ pub enum Count {
     Sleeps,
     /// A worker looked at the others because the time had come.
     Looks,
-    /// A watcher left and woke another sleeper.
+    /// A worker left its sleep when nobody else had a limit, and woke another sleeper.
     Relieved,
     /// Another worker was awake at a look, so its state was read.
     Reads,
@@ -165,12 +165,13 @@ pub(crate) struct Shared {
     closing: AtomicBool,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: Option<Duration>,
-    /// The number of the watcher plus one, or zero.
-    watcher: AtomicUsize,
-    /// The same while the watcher sleeps without a limit, because all others sleep.
-    resting: AtomicUsize,
-    /// Sleepers without a limit that are not the watcher.
+    /// How many sleepers have a limit.
+    limited: AtomicUsize,
+    /// The sleepers without a limit.
     deep: AtomicU64,
+    /// The number plus one of the last sleeper with a limit, while it does without one
+    /// because all others sleep as well.
+    resting: AtomicUsize,
     ended: Mutex<Vec<usize>>,
     end: Condvar,
 }
@@ -555,75 +556,94 @@ impl Shared {
             }
         }
         self.idle.leave(me);
-        let resting = self.resting.load(SeqCst);
-        if resting != 0 && self.resting.swap(0, SeqCst) == resting && resting != me + 1 {
-            self.driver.unpark(resting - 1);
+        if self.resting.load(SeqCst) != 0 {
+            let resting = self.resting.swap(0, SeqCst);
+            if resting != 0 {
+                self.driver.unpark(resting - 1);
+            }
+        }
+        // Also after finding work at once, as in proofs/watch.rs.
+        if self.watch.is_some() && self.limited.load(SeqCst) == 0 {
+            let deep = self.deep.load(SeqCst);
+            if deep != 0 {
+                count(Count::Relieved, 1);
+                self.driver.unpark(deep.trailing_zeros() as usize);
+            }
         }
     }
 
     /// Sleep so that a worker with a long turn is noticed. **While a worker is awake, at
-    /// least one sleeper has a limit:**
+    /// least one sleeper has a limit, or somebody is about to give one a limit:**
     ///
     /// 1. Every sleep starts with a limit. Short ones end before it.
-    /// 2. After the first period one sleeper is the watcher and keeps its limit. The
-    ///    others sleep on without one.
-    /// 3. A watcher that leaves wakes one of those, which starts at 1. It has slept for a
-    ///    period, so this is rare.
-    /// 4. If all sleep, the watcher needs no limit either. The first one to leave wakes it.
+    /// 2. After it a sleeper goes on without a limit, unless it is the last one that has
+    ///    one. So in the end one sleeper looks, for any number of workers.
+    /// 3. Whoever leaves its sleep and finds that nobody has a limit wakes a sleeper, which
+    ///    starts at 1. That includes a worker that was woken for this and found work.
+    /// 4. The last one needs no limit while all sleep. The first one to leave wakes it.
+    ///
+    /// Each count or bit is written before the other side is read, so that one of two
+    /// workers in a race sees the other. `proofs/watch.rs` checks the rules for any number
+    /// of workers.
     fn watch(&self, own: &mut Own) {
         let me = own.me;
+        // Being woken to look is no reason to leave. Work, a call and the end are.
+        let over = |own: &Own| {
+            self.has_work(own.me) || !self.idle.is_asleep(own.me) || self.closing.load(SeqCst)
+        };
+        self.limited.fetch_add(1, SeqCst);
         loop {
-            if self.wait_or_patrol(own, true) {
-                return;
-            }
-            let watches = self
-                .watcher
-                .compare_exchange(0, me + 1, SeqCst, SeqCst)
-                .is_ok();
-            if watches {
+            if self.wait_or_patrol(own) {
                 break;
             }
             self.deep.fetch_or(1 << me, SeqCst);
-            // A watcher that leaves clears its number first and then looks at the bits.
-            let watched = self.watcher.load(SeqCst) != 0;
-            if watched {
+            if self.leave_unless_last() {
                 self.park(own, None);
+                self.deep.fetch_and(!(1 << me), SeqCst);
+                if over(own) {
+                    return;
+                }
+                self.limited.fetch_add(1, SeqCst);
+                continue;
             }
             self.deep.fetch_and(!(1 << me), SeqCst);
-            if watched {
-                return;
-            }
-        }
-        loop {
-            let mut limited = true;
             if self.idle.all_asleep() {
                 self.resting.store(me + 1, SeqCst);
                 // Whoever wakes up after this look sees that we rest.
-                limited = !self.idle.all_asleep();
-            }
-            let done = self.wait_or_patrol(own, limited);
-            self.resting.store(0, SeqCst);
-            if done || !limited {
-                break;
+                if self.idle.all_asleep() {
+                    self.park(own, None);
+                }
+                self.resting.store(0, SeqCst);
+                if over(own) {
+                    break;
+                }
             }
         }
-        self.watcher.store(0, SeqCst);
-        let deep = self.deep.load(SeqCst);
-        if deep != 0 {
-            count(Count::Relieved, 1);
-            self.driver.unpark(deep.trailing_zeros() as usize);
+        self.limited.fetch_sub(1, SeqCst);
+    }
+
+    /// Give up the limit unless nobody else has one. This has to be one step: if the count
+    /// were too low for a moment, two sleepers could both take themselves for the last.
+    fn leave_unless_last(&self) -> bool {
+        let mut count = self.limited.load(SeqCst);
+        while count > 1 {
+            match self
+                .limited
+                .compare_exchange(count, count - 1, SeqCst, SeqCst)
+            {
+                Ok(_) => return true,
+                Err(now) => count = now,
+            }
         }
+        false
     }
 
     /// Sleep until the next look at the others is due, and take it. Returns whether the
     /// sleep is over.
-    fn wait_or_patrol(&self, own: &mut Own, limited: bool) -> bool {
-        let deadline = limited.then_some(own.patrol);
+    fn wait_or_patrol(&self, own: &mut Own) -> bool {
+        let deadline = Some(own.patrol);
         if self.park(own, deadline) || self.has_work(own.me) || !self.idle.is_asleep(own.me) {
             return true;
-        }
-        if !limited {
-            return false;
         }
         count(Count::Limits, 1);
         self.patrol(own, sys::time::now(), true)
@@ -756,6 +776,28 @@ impl Spawner {
 
     fn shared(&self) -> &Shared {
         &self.0[0].shared
+    }
+
+    /// The words of the scheduler, for a test that got stuck.
+    #[cfg(ritsu_model)]
+    pub fn state(&self) -> String {
+        let shared = self.shared();
+        let mut text = format!(
+            "limited {:?} deep {:?} resting {:?} idle {}",
+            shared.limited,
+            shared.deep,
+            shared.resting,
+            shared.idle.describe()
+        );
+        for (number, worker) in shared.workers.iter().enumerate() {
+            text += &format!(
+                "\n  {number}: queued {:?} turns {:?} token {}",
+                worker.queued,
+                worker.turns,
+                shared.driver.describe(number)
+            );
+        }
+        text
     }
 
     /// Cancel all tasks and end the workers without waiting for them.
@@ -913,9 +955,9 @@ impl Builder {
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             watch: self.watch,
-            watcher: AtomicUsize::new(0),
-            resting: AtomicUsize::new(0),
+            limited: AtomicUsize::new(0),
             deep: AtomicU64::new(0),
+            resting: AtomicUsize::new(0),
             ended: Mutex::default(),
             end: Condvar::new(),
         });
