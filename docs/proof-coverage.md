@@ -1,5 +1,7 @@
 # Proof coverage
 
+To write or connect a proof, start with the [guide](proof-guide.md).
+
 Production code and its checkers share source text through `include!`.
 `scripts/proof-coverage.py` follows those includes and records which client
 expands which shared macro. Run it without arguments for the full table.
