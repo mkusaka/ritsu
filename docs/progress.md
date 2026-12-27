@@ -2641,3 +2641,24 @@ shutdown issue in the [plan](plan.md) still needs its own regression check.
 The next integration check is whether an interrupted retirement can lose
 a debit when a competing operation updates the count. Keep the kernel
 recovery workload separate from these user-space proofs.
+
+## Sparse readiness, reclamation and busy socket measurements
+
+- **Implementation.** The [Linux regression](https://github.com/mkusaka/ritsu/actions/runs/52079177243)
+  refreshed 129 callbacks and withdrew every third reader, including the head.
+  Each survivor received one callback despite a panic during delivery.
+  Both waiter features passed. Storage and capacity work at 132edd1
+  also passed [the integration checks](https://github.com/mkusaka/ritsu/actions/runs/52078309452).
+- **Proof.** The [dispatch log](readiness-loop.md#sparse-detached-batches)
+  covers every earlier ticket and leaves the suffix intact. The
+  [negative control](https://github.com/mkusaka/ritsu/actions/runs/52078780548)
+  detects skipping a live entry. The rank decreases after each selection.
+  Time to run a callback and actual kernel progress are assumptions.
+- **Performance.** [Three polling comparisons](polling.md) leave the
+  existing settings in place. At 1,000 connections the small-message
+  case still trails Tokio. No storage speedup follows from these results.
+- **Recovery and trust.** [Two concurrent workloads](soak.md#recovery-during-capacity-reuse)
+  recovered 79,390 requests at 6b1df6bf. This predates the default driver
+  change. Native recovery still requires eventual kernel evidence and
+  service. The proof uses ordered map semantics, leaving the standard
+  iterator inside the trusted boundary. No runtime dependency was removed.

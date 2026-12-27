@@ -62,3 +62,65 @@ closed case. Median throughput changed by less than 1% and 16 KiB p99
 grew by 7%. Keep the feature opt-in. Neither experiment explains the
 small-message CPU gap. Measure syscall and wake counts per delivered
 reply next.
+
+## Why fewer polls do not guarantee higher throughput
+
+Two separate probes follow the 64-byte closed case at 1,000 connections.
+Use these for diagnosis only. Neither is an uninstrumented measurement.
+
+[Tracing](https://github.com/mkusaka/ritsu/actions/runs/52077836410/job/161027250495)
+the server with `python3 perf/socket_calls.py` counted calls from startup
+through shutdown, including warmup. Build the two defaults binaries first
+using `cargo +stable build --release --locked --manifest-path perf/Cargo.toml --bin defaults_server --bin defaults_client`.
+The [records](../perf/socket-calls.jsonl) contain four alternating pairs.
+Each syscall entry gives calls followed by failures. Per 1,000 sendto calls
+the Ritsu process issued 83.6–85.8 epoll waits and Tokio issued 10.7–11.2.
+No sendto failed. These ratios include setup work. The tracer slows syscalls
+and can make a worker reach its elapsed-time threshold sooner. Its sample
+counts cover only the timed window, so they are not the denominator.
+
+[A second probe](https://github.com/mkusaka/ritsu/actions/runs/52078715527/job/161030093374)
+used relaxed counters in a disposable build at 46ed3c64. Run
+`python3 perf/poll_probe.py` on Linux with four CPUs and the same descriptor
+limit. On an AMD EPYC 9V45 the server used CPUs 0 and 1. The client used
+2 and 3. Each interval had eight 2 s rounds, with 500 ms warmup. The
+[raw rows](../perf/worker-batches.csv) also include Tokio as an uninstrumented
+reference. Its zero counters mean the probe did not run on that path.
+
+| Interval | Busy service calls per 1,000 replies | Events per busy call | Replies/s | p99 µs |
+| --- | ---: | ---: | ---: | ---: |
+| 25 µs | 127.5 | 8.2 | 553366 | 2245 |
+| 50 µs | 65.5 | 15.7 | 565431 | 2028 |
+| 100 µs | 33.9 | 29.9 | 555964 | 2308 |
+
+All entries are medians of per-round values. Busy calls count successful
+non-sleeping service passes, including those with zero events. In every
+Ritsu round fewer than 0.08% were empty and fewer than 0.006% filled the
+event vector. Sleeping passes varied from 0 to 16,112 per round and are
+counted separately. Samples of the counters are not an atomic snapshot.
+Larger batches nearly halved the rate of busy service but did not improve
+median throughput on this host. Keep the polling interval and vector size.
+
+## Transfer checkpoints
+
+Native streams currently check the cooperative budget both in the exact
+transfer loop and in the readiness operation. A [disposable build](https://github.com/mkusaka/ritsu/actions/runs/52079300990/job/161031988393)
+at 74417544 omitted the outer check. Run
+`python3 perf/poll_intervals.py checkpoints` to repeat on the same
+workloads. The [nine rounds](../perf/checkpoint-matrix.csv) ran on an
+AMD EPYC 7763, using CPUs 0 and 1 for the server and 2 and 3 for the
+client. The table gives replies/s and median round p99 in µs.
+
+| Load | Default | Inner check only | Tokio |
+| --- | ---: | ---: | ---: |
+| 64 B closed | 399772 / 3087 | 399648 / 2926 | 453723 / 2603 |
+| 16 KiB closed | 200166 / 5723 | 197827 / 8272 | 203365 / 5690 |
+| 64 B paced | 20000 / 82 | 19995 / 81 | 20000 / 112 |
+
+The 64-byte CPU time stayed at 4.98 µs per reply in both Ritsu builds.
+The echo future remained 640 bytes against 216 for Tokio. Retain the
+outer checks. Generic readers and writers can always return ready and
+need not implement their own budget. Removing a checkpoint also changes
+how often a hot task yields. The experimental build is for this benchmark
+only. Replay both probes with
+`python3 perf/poll_report.py perf/worker-batches.csv perf/checkpoint-matrix.csv`.
