@@ -113,12 +113,7 @@ impl<T> Drop for Sender<T> {
 impl<T> Future for Receiver<T> {
     type Output = Result<T, Closed>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.is_ready() {
-            // Yield before taking the value. Without one, register as usual,
-            // so an idle receiver neither spins nor keeps an outdated waker.
-            std::task::ready!(crate::coop::poll_available(cx));
-        }
-        let result = self.poll_unmetered(cx);
+        let result = self.poll_with(cx, true, Waker::clone);
         if result.is_ready() {
             crate::coop::spend();
         }
@@ -126,19 +121,29 @@ impl<T> Future for Receiver<T> {
     }
 }
 impl<T> Receiver<T> {
-    fn is_ready(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|shared| !matches!(shared.lock().unwrap().0, Slot::Empty))
-    }
     // Virtual timers must fire even if a busy sibling used up the budget.
     pub(crate) fn poll_unmetered(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Closed>> {
+        self.poll_with(cx, false, Waker::clone)
+    }
+
+    fn poll_with(
+        &mut self,
+        cx: &mut Context<'_>,
+        metered: bool,
+        prepare: impl FnOnce(&Waker) -> Waker,
+    ) -> Poll<Result<T, Closed>> {
         let Some(shared) = &self.0 else {
             return Poll::Ready(Err(Closed));
         };
-        let next = cx.waker().clone();
+        let next = prepare(cx.waker());
         let mut state = shared.lock().unwrap();
         let (slot, waiting) = &mut *state;
+        // Check the terminal state and take it under one lock. An empty
+        // slot still needs registration, even with no budget left.
+        if metered && !matches!(slot, Slot::Empty) && crate::coop::exhausted() {
+            drop(state);
+            return crate::coop::defer(cx);
+        }
         let (result, prior, cleanup) = poll_once(slot, waiting, next);
         drop(state);
         let result = match result {
@@ -166,5 +171,70 @@ impl<T> Drop for Receiver<T> {
         drop(state);
         drop(response);
         crate::primitives::retire_observer(observer);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::coop;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Wake,
+    };
+
+    struct Signal(Shared<u8>, AtomicUsize);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            assert!(self.0.try_lock().is_ok(), "wake under the slot lock");
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn exhausted_receiver_defers_a_racing_send_or_close() {
+        for publish in [true, false] {
+            let (tx, mut rx) = channel();
+            let signal = Arc::new(Signal(rx.0.as_ref().unwrap().clone(), AtomicUsize::new(0)));
+            let waker = Waker::from(signal.clone());
+            let mut cx = Context::from_waker(&waker);
+            coop::scoped(|| {
+                for _ in 0..coop::DEFAULT_BUDGET {
+                    coop::spend();
+                }
+                // Waker cloning is arbitrary code. Complete the sender
+                // exactly where cloning can race the readiness decision.
+                let result = rx.poll_with(&mut cx, true, |observer| {
+                    if publish {
+                        tx.send(7).unwrap();
+                    } else {
+                        drop(tx);
+                    }
+                    observer.clone()
+                });
+                assert!(result.is_pending());
+                assert_eq!(signal.1.load(Ordering::Relaxed), 1);
+            });
+            let expected = if publish { Ok(7) } else { Err(Closed) };
+            assert_eq!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(expected));
+        }
+    }
+
+    #[test]
+    fn exhausted_empty_receiver_registers_without_spinning() {
+        let (tx, mut rx) = channel();
+        let signal = Arc::new(Signal(rx.0.as_ref().unwrap().clone(), AtomicUsize::new(0)));
+        let waker = Waker::from(signal.clone());
+        let mut cx = Context::from_waker(&waker);
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert!(Pin::new(&mut rx).poll(&mut cx).is_pending());
+            assert_eq!(signal.1.load(Ordering::Relaxed), 0);
+            tx.send(9).unwrap();
+            assert_eq!(signal.1.load(Ordering::Relaxed), 1);
+            assert_eq!(rx.poll_unmetered(&mut cx), Poll::Ready(Ok(9)));
+        });
     }
 }

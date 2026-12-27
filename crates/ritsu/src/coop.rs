@@ -60,10 +60,7 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     let (next, park) = verus_async::budget::charge(left);
     LEFT.set(Some(next));
     if park {
-        #[cfg(feature = "diagnostics")]
-        crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        cx.waker().wake_by_ref();
-        Poll::Pending
+        defer(cx)
     } else {
         Poll::Ready(())
     }
@@ -73,14 +70,25 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
 // complete. Otherwise polling many idle ones would exhaust the budget before
 // reaching the last of them, on every poll.
 
+/// Check under a lock, then dispatch the self-wake after unlocking.
+#[inline]
+pub(crate) fn exhausted() -> bool {
+    LEFT.get() == Some(0)
+}
+
+#[inline]
+pub(crate) fn defer<T>(cx: &mut Context<'_>) -> Poll<T> {
+    #[cfg(feature = "diagnostics")]
+    crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cx.waker().wake_by_ref();
+    Poll::Pending
+}
+
 /// Yield if the budget is exhausted. Call before taking anything.
 #[inline]
 pub(crate) fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
-    if LEFT.get() == Some(0) {
-        #[cfg(feature = "diagnostics")]
-        crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        cx.waker().wake_by_ref();
-        Poll::Pending
+    if exhausted() {
+        defer(cx)
     } else {
         Poll::Ready(())
     }

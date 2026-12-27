@@ -80,11 +80,3 @@
   (14333917862663711414, 34 steps). Refund only the reservation of a
   pending attempt so a prefix of blocked children cannot starve a ready
   sibling. Preserve any charge incurred by a reentrant callback.
-- In the one-shot receiver at `487d156b`, `is_ready()` unlocks before
-  `poll_unmetered()` locks again. With an exhausted budget an empty
-  first read bypasses the yield, then a concurrent send or sender drop
-  can make the second read consume a terminal state. Decide readiness
-  and either register or defer under one lock on the exhausted path.
-  Dispatch the self-wake only after unlocking. Retain the virtual clock's
-  explicit unmetered entry point. Check both outcomes by pausing a sender
-  between the two reads before replacing them.
