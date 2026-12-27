@@ -1,0 +1,85 @@
+// scripts/driver-token.py inserts the production operations.
+// One modification order. Callers publish before notify.
+use vstd::prelude::*;
+fn main() {}
+
+verus! {
+// CONSTANTS
+
+fn swap(cell:&mut u8,value:u8)->(prior:u8)
+    ensures prior==*old(cell),*final(cell)==value,
+{
+    let before=*cell;
+    *cell=value;
+    before
+}
+
+fn cas(cell:&mut u8,expected:u8,value:u8)->(won:bool)
+    ensures won==(*old(cell)==expected),
+        *final(cell)==if won {value} else {*old(cell)},
+{
+    if *cell==expected {*cell=value;true} else {false}
+}
+
+fn notify(cell:&mut u8)->(interrupt:bool)
+    ensures interrupt==(*old(cell)==PARKED),*final(cell)==NOTIFIED,
+{
+    // NOTIFY
+}
+
+fn prepare(cell:&mut u8,race:bool)->(park:bool)
+    requires *old(cell)==EMPTY || *old(cell)==NOTIFIED,
+    ensures park==(*old(cell)==EMPTY),*final(cell)==if park {PARKED} else {EMPTY},
+{
+    // PREPARE
+}
+
+fn resume(cell:&mut u8)
+    ensures *final(cell)==EMPTY,
+{
+    // RESUME
+}
+
+#[derive(Copy,Clone)]
+enum Action { Prepare(bool), Notify, Resume }
+
+fn run(trace:&Vec<Action>)->(out:(bool,bool,bool,u8))
+    ensures out.0 && out.1 ==> out.2,
+        !out.0 && out.1 ==> out.3==NOTIFIED,
+{
+    let mut token=EMPTY;
+    let mut sleeping=false;
+    let mut work=false;
+    let mut interrupt=false;
+    let mut i=0usize;
+    while i<trace.len()
+        invariant i<=trace.len(),interrupt==(sleeping && work),
+            token==if work {NOTIFIED} else if sleeping {PARKED} else {EMPTY},
+        decreases trace.len()-i,
+    {
+        match trace[i] {
+            Action::Prepare(race)=>{
+                if sleeping {break;}
+                sleeping=prepare(&mut token,race);
+                assert(sleeping==!work);
+                work=false;
+            },
+            Action::Notify=>{
+                let request=notify(&mut token);
+                assert(request==(sleeping && !work));
+                interrupt=interrupt || request;
+                work=true;
+            },
+            Action::Resume=>{
+                if !sleeping {break;}
+                resume(&mut token);
+                sleeping=false;
+                work=false;
+                interrupt=false;
+            },
+        }
+        i+=1;
+    }
+    (sleeping,work,interrupt,token)
+}
+}

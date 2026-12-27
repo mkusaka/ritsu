@@ -218,3 +218,4 @@ echo 'Rejected dropping the terminal registration without assigning retirement o
 
 bash scripts/edge-control.sh
 python3 scripts/dispatch-cuts.py
+python3 scripts/driver-token.py

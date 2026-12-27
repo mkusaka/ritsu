@@ -288,3 +288,18 @@ assumptions. Duplicate callbacks on a held interest are possible.
 at `b59f919a` passed 67 release stress tests with two intentional
 harness fixtures skipped and all 14 driver and shutdown tests. The
 base seed was 52031236152. Repeating a seed cannot fix thread timing.
+
+### Notification accounting
+
+The [token check](../scripts/driver-token.py) checks coalescing in
+one modification order. It reads the token constants and method bodies,
+replacing each RMW with its state transition. A second notification can
+arrive between a failed prepare CAS and the owner's clearing swap.
+The owner then rechecks work. In every legal finite prefix a pending
+notification either stays in the token or has requested an interrupt
+for a parked owner. Extra notifications preserve the request.
+
+The checker verifies the source bridge to queue.interrupt. It assumes
+a live queue for the parked owner, publication before notify and a
+queue check on resumption. It does not prove acquire/release visibility,
+kernel wakeups or watchdog progress. Loom runs the production atomics.
