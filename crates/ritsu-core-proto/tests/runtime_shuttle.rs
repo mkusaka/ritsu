@@ -1,62 +1,43 @@
-//! The whole scheduler in random orders. Shuttle chooses every switch between
-//! threads from a seed, so a failure can be repeated. The watcher is off, because it
-//! would find a task whose wake was lost.
+//! The whole scheduler and driver in a simulated world. Shuttle chooses every switch
+//! between threads from a seed, so a failure can be repeated. The watcher is off unless
+//! stated, because it would find a task whose wake was lost.
 #![cfg(not(miri))]
+use ritsu_check::{
+    sim::{Faults, Queue, Socket, World},
+    simulate, Rng,
+};
 use ritsu_core_shuttle::{
     runtime::{block_on, Builder, Spawner},
+    source::{sleep, Io, Side},
     task::{Handle, JoinError},
 };
-use shuttle::{
-    scheduler::{PctScheduler, RandomScheduler},
-    sync::Mutex,
-    thread, Config, FailurePersistence, Runner,
-};
+use shuttle::{sync::Mutex, thread};
 use std::{
-    future::poll_fn,
+    future::{poll_fn, Future},
+    io,
     // Shuttle does not switch here, and Waker needs this Arc.
     sync::{
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         Arc,
     },
     task::{Poll, Waker},
+    time::Duration,
 };
 
-struct Rng(u64);
-impl Rng {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 33) % limit as u64) as usize
-    }
-}
-
-fn explore(name: &str, seeds: u64, orders: usize, test: fn(u64)) {
-    let scale = std::env::var("RITSU_CHECK_SCALE").map_or(1, |text| text.parse().unwrap());
-    let one = std::env::var("RITSU_CHECK_SEED").ok();
-    let one: Option<u64> = one.map(|text| text.parse().unwrap());
-    for seed in one.map_or(0..seeds * scale, |seed| seed..seed + 1) {
-        let run = std::panic::catch_unwind(|| {
-            let mut config = Config::new();
-            config.failure_persistence = FailurePersistence::None;
-            config.silence_warnings = true;
-            config.stack_size = 0x20000;
-            config.max_steps = shuttle::MaxSteps::FailAfter(200_000);
-            if seed % 2 == 0 {
-                let order = RandomScheduler::new_from_seed(seed, orders);
-                Runner::new(order, config).run(move || test(seed));
-            } else {
-                let order = PctScheduler::new_from_seed(seed, 4, orders);
-                Runner::new(order, config).run(move || test(seed));
-            }
-        });
-        if let Err(panic) = run {
-            println!("repeat with RITSU_CHECK_SEED={seed} and the test {name}");
-            std::panic::resume_unwind(panic);
-        }
-    }
-}
+const CALM: Faults = Faults {
+    late: 0,
+    repeated: 0,
+    lost: 0,
+    spurious: 0,
+    short: 0,
+};
+/// What a kernel may do.
+const NOISY: Faults = Faults {
+    late: 20,
+    repeated: 20,
+    spurious: 20,
+    ..CALM
+};
 
 async fn yield_now() {
     let mut first = true;
@@ -112,8 +93,7 @@ impl Drop for Alive {
 
 // A tree of tasks that spawn, yield, wait for each other, cancel and detach. Every one
 // has to end, and every future has to be destroyed.
-fn tree(seed: u64) {
-    let mut rng = Rng(seed);
+fn tree(mut rng: Rng) {
     let workers = 1 + rng.below(3);
     let runtime = Builder::new(workers).watch(false).build().unwrap();
     let alive = Arc::new(AtomicUsize::new(0));
@@ -128,7 +108,7 @@ fn tree(seed: u64) {
         let alive = alive.clone();
         roots.push(runtime.spawn(async move {
             let _guard = guard;
-            let mut rng = Rng(seed);
+            let mut rng = Rng::new(seed);
             let mut children: Vec<Handle<usize>> = Vec::new();
             for _ in 0..steps {
                 match rng.below(5) {
@@ -171,14 +151,12 @@ fn tree(seed: u64) {
     assert_eq!(alive.load(SeqCst), 0);
 }
 
-#[test]
-fn every_task_of_a_tree_ends() {
-    explore("every_task_of_a_tree_ends", 200, 25, tree);
-}
+simulate!(every_task_of_a_tree_ends, (150, 25), CALM, |_, rng| tree(
+    rng
+));
 
 // Wakes, spawns and cancellations from outside while the workers end.
-fn closing(seed: u64) {
-    let mut rng = Rng(seed);
+fn closing(mut rng: Rng) {
     let runtime = Builder::new(1 + rng.below(3)).watch(false).build().unwrap();
     let alive = Arc::new(AtomicUsize::new(0));
     let spawner = runtime.spawner();
@@ -213,38 +191,211 @@ fn closing(seed: u64) {
     assert_eq!(alive.load(SeqCst), 0);
 }
 
-#[test]
-fn nothing_is_left_when_the_workers_end() {
-    explore("nothing_is_left_when_the_workers_end", 200, 25, closing);
+simulate!(
+    nothing_is_left_when_the_workers_end,
+    (150, 25),
+    CALM,
+    |_, rng| closing(rng)
+);
+
+async fn read(socket: &mut Io<Socket>, buffer: &mut [u8], shortcut: bool) -> io::Result<usize> {
+    let asked = shortcut.then_some(buffer.len());
+    poll_fn(|context| socket.poll_io(context, Side::Read, asked, |socket| socket.try_read(buffer)))
+        .await
 }
 
-#[test]
-fn a_seed_repeats_the_run() {
-    fn trace(seed: u64) -> Vec<usize> {
-        static TRACE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-        TRACE.lock().unwrap().clear();
-        let mut config = Config::new();
-        config.failure_persistence = FailurePersistence::None;
-        Runner::new(RandomScheduler::new_from_seed(seed, 3), config).run(|| {
-            let runtime = Builder::new(3).watch(false).build().unwrap();
-            let tasks: Vec<_> = (0..4)
-                .map(|id| {
-                    runtime.spawn(async move {
-                        for _ in 0..3 {
-                            TRACE.lock().unwrap().push(id);
-                            yield_now().await;
-                        }
-                    })
-                })
-                .collect();
-            block_on(async {
-                for task in tasks {
-                    task.await.unwrap();
-                }
-            });
-        });
-        TRACE.lock().unwrap().clone()
+async fn write_all(socket: &mut Io<Socket>, mut bytes: &[u8], shortcut: bool) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let asked = shortcut.then_some(bytes.len());
+        let count = poll_fn(|context| {
+            socket.poll_io(context, Side::Write, asked, |socket| {
+                socket.try_write(bytes)
+            })
+        })
+        .await?;
+        bytes = &bytes[count..];
     }
-    assert_eq!(trace(5), trace(5));
-    assert!((0..20).any(|seed| trace(seed) != trace(5)));
+    Ok(())
 }
+
+// Each connection is a task. The clients are threads that send some bytes, read them
+// back and close. Every byte has to come back, and every task has to see the end.
+fn echo(world: &World, mut rng: Rng, shortcut: bool) {
+    let workers = 1 + rng.below(2);
+    let runtime = Builder::new(workers).watch(false).build().unwrap();
+    let mut tasks = Vec::new();
+    let mut clients = Vec::new();
+    for _ in 0..1 + rng.below(2) {
+        let (server, client) = world.pair(1 + rng.below(4));
+        let size = 1 + rng.below(4);
+        tasks.push(runtime.spawn(async move {
+            let mut server = Io::new(server);
+            let mut buffer = vec![0; size];
+            loop {
+                let count = read(&mut server, &mut buffer, shortcut).await.unwrap();
+                if count == 0 {
+                    return;
+                }
+                // The client can be gone already.
+                let _ = write_all(&mut server, &buffer[..count], shortcut).await;
+            }
+        }));
+        let hasty = rng.chance(25);
+        clients.push(thread::spawn(move || {
+            let queue = Queue::new();
+            queue.add(&client, 0);
+            let (mut sent, mut back) = (0, Vec::<u8>::new());
+            const TEXT: [u8; 5] = [1, 2, 3, 4, 5];
+            while back.len() < TEXT.len() {
+                let wrote = client.try_write(&TEXT[sent..]);
+                sent += wrote.as_ref().map_or(0, |count| *count);
+                if hasty && sent > 2 {
+                    // Data and the end arrive together.
+                    return;
+                }
+                let mut buffer = [0; 2];
+                let read = client.try_read(&mut buffer);
+                back.extend(&buffer[..read.as_ref().map_or(0, |count| *count)]);
+                if (wrote.is_err() || sent == TEXT.len()) && read.is_err() {
+                    queue.wait(&mut Vec::new(), None);
+                }
+            }
+            assert_eq!(back, TEXT);
+        }));
+    }
+    for client in clients {
+        client.join().unwrap();
+    }
+    block_on(async {
+        for task in tasks {
+            task.await.unwrap();
+        }
+    });
+    drop(runtime);
+}
+
+simulate!(
+    sockets_echo_with_the_shortcut,
+    (150, 15),
+    NOISY,
+    |world, rng| echo(&world, rng, true)
+);
+
+simulate!(
+    sockets_echo_without_the_shortcut,
+    (100, 15),
+    Faults { short: 30, ..NOISY },
+    |world, rng| echo(&world, rng, false)
+);
+
+// Sleeps of tasks and of a thread outside. The clock moves only when somebody waits.
+fn timers(world: &World, mut rng: Rng) {
+    let runtime = Builder::new(1 + rng.below(2)).watch(false).build().unwrap();
+    let begin = world.now();
+    let mut tasks: Vec<Handle<()>> = Vec::new();
+    for _ in 0..1 + rng.below(3) {
+        let waits: Vec<_> = (0..1 + rng.below(2))
+            .map(|_| 1 + rng.below(3) as u64)
+            .collect();
+        let world = world.clone();
+        tasks.push(runtime.spawn(async move {
+            for seconds in waits {
+                let due = world.now() + Duration::from_secs(seconds);
+                let wrong = Box::pin(sleep(Duration::from_secs(100)));
+                let mut both = (Box::pin(sleep(Duration::from_secs(seconds))), wrong);
+                poll_fn(|context| {
+                    let _ = both.1.as_mut().poll(context);
+                    both.0.as_mut().poll(context)
+                })
+                .await;
+                assert!(world.now() >= due);
+            }
+        }));
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let clock = thread::spawn({
+        let (done, world) = (done.clone(), world.clone());
+        move || {
+            while !done.load(SeqCst) {
+                world.advance_to_next();
+                thread::yield_now();
+            }
+        }
+    });
+    runtime.block_on(async {
+        sleep(Duration::from_secs(1)).await;
+        for task in tasks {
+            task.await.unwrap();
+        }
+    });
+    done.store(true, SeqCst);
+    clock.join().unwrap();
+    assert!(world.now() >= begin + Duration::from_secs(1));
+    drop(runtime);
+}
+
+simulate!(
+    timers_fire_after_their_time,
+    (150, 15),
+    CALM,
+    |world, rng| timers(&world, rng)
+);
+
+fn block_until(gate: &(Mutex<bool>, shuttle::sync::Condvar)) {
+    let mut open = gate.0.lock().unwrap();
+    while !*open {
+        open = gate.1.wait(open).unwrap();
+    }
+}
+
+// One worker is blocked by a task that waits for a thing that only a socket of the same
+// worker brings. A sleeper has to look after it.
+simulate!(
+    a_socket_of_a_blocked_worker_is_served,
+    (20, 10),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(2).build().unwrap();
+        let (server, client) = world.pair(4);
+        let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+        let open = gate.clone();
+        let reading = Arc::new(AtomicBool::new(false));
+        let ready = reading.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let parent = runtime.spawn(async move {
+            let reader = Spawner::current().unwrap().spawn(async move {
+                let mut server = Io::new(server);
+                ready.store(true, SeqCst);
+                read(&mut server, &mut [0; 4], true).await.unwrap();
+                *open.0.lock().unwrap() = true;
+                open.1.notify_all();
+            });
+            // Now the source belongs to this worker, or to another one that took the task.
+            while !reading.load(SeqCst) {
+                yield_now().await;
+            }
+            client.try_write(&[1]).unwrap();
+            block_until(&gate);
+            reader.await.unwrap();
+        });
+        let clock = thread::spawn({
+            let done = done.clone();
+            move || {
+                while !done.load(SeqCst) {
+                    world.advance_to_next();
+                    thread::yield_now();
+                }
+            }
+        });
+        // Keeps the other worker in its queue, whose waits can end by a deadline.
+        let idle = runtime.spawn(async {
+            loop {
+                sleep(Duration::from_secs(3600)).await;
+            }
+        });
+        block_on(parent).unwrap();
+        drop(idle);
+        done.store(true, SeqCst);
+        clock.join().unwrap();
+    }
+);

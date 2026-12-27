@@ -1,6 +1,5 @@
-//! The sleep of one worker, with a token that remembers a wake.
+//! The sleep of a thread that is not a worker, with a token that remembers a wake.
 use crate::sys::sync::{Condvar, Mutex};
-use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Parker {
@@ -9,20 +8,13 @@ pub(crate) struct Parker {
 }
 
 impl Parker {
-    /// Sleep until `unpark` was called since the last return, or the limit is over.
-    /// Returns whether it was called.
-    pub(crate) fn park(&self, limit: Option<Duration>) -> bool {
+    /// Sleep until `unpark` was called since the last return.
+    pub(crate) fn park(&self) {
         let mut woken = self.woken.lock().unwrap();
         while !*woken {
-            match limit {
-                None => woken = self.bell.wait(woken).unwrap(),
-                Some(limit) => {
-                    woken = self.bell.wait_timeout(woken, limit).unwrap().0;
-                    break;
-                }
-            }
+            woken = self.bell.wait(woken).unwrap();
         }
-        std::mem::take(&mut *woken)
+        *woken = false;
     }
 
     pub(crate) fn unpark(&self) {

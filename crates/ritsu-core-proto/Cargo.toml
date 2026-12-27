@@ -14,8 +14,14 @@ checked-cells = []
 boxed-futures = ["checked-cells"]
 # The latest task that a worker woke runs before the others, three times in a row at most.
 wake-slot = []
+# Driver B: one event queue for the runtime, with one sleeper that waits in it.
+shared-driver = []
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "net"] }
 
 [dev-dependencies]
+ritsu-check = { path = "../ritsu-check" }
 ritsu-core-loom = { path = "models/loom" }
 ritsu-core-shuttle = { path = "models/shuttle" }
 loom = "0.7.3"

@@ -4,10 +4,14 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod driver;
 mod idle;
+#[cfg(not(ritsu_model))]
+pub mod net;
 mod park;
 pub mod runtime;
 mod slab;
+pub mod source;
 pub mod state;
 mod sys;
 pub mod task;

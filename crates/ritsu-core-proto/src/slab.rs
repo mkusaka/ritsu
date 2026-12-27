@@ -31,6 +31,13 @@ impl<T> Slab<T> {
         slot
     }
 
+    pub(crate) fn get(&self, slot: u32) -> Option<&T> {
+        match self.entries.get(slot as usize) {
+            Some(Entry::Full(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(crate) fn remove(&mut self, slot: u32) -> Option<T> {
         let entry = self.entries.get_mut(slot as usize)?;
         if matches!(entry, Entry::Free(_)) {

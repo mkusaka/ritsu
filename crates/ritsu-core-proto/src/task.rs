@@ -163,6 +163,11 @@ fn discard<T>(value: T) {
     }
 }
 
+/// Wakers are code of a user and can panic.
+pub(crate) fn call(waker: Waker) {
+    discard(catch_unwind(AssertUnwindSafe(|| waker.wake())));
+}
+
 #[inline(always)]
 fn apply(word: &AtomicU32, op: Op) -> u32 {
     use state::Change;
@@ -251,8 +256,9 @@ where
         if state::must_notify(old) {
             // SAFETY: JOINING was set when we set DONE, so the waker is ours.
             let waker = unsafe { self.waker.with(Option::take) };
-            // This is code of a user and can panic.
-            discard(catch_unwind(AssertUnwindSafe(|| waker.map(Waker::wake))));
+            if let Some(waker) = waker {
+                call(waker);
+            }
         }
         if state::must_discard(old) {
             // SAFETY: HANDLE was clear when we set DONE, so the output is ours.

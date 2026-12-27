@@ -20,6 +20,7 @@ loom = "0.7.3"
 checked-cells = []
 boxed-futures = ["checked-cells"]
 wake-slot = []
+shared-driver = []
 
 [lints.rust]
 unexpected_cfgs = "allow"

@@ -11,6 +11,7 @@
 //!
 //! A worker that ends hands everything over first. See `Shared::retire`.
 use crate::{
+    driver::{Driver, Scratch},
     idle::Idle,
     park::Parker,
     slab::Slab,
@@ -41,6 +42,8 @@ use std::{
 const HAUL: usize = 32;
 /// Turns after which a busy worker looks at one other worker.
 const LOOK_AT_PEER: u32 = 32;
+/// Turns after which a busy worker looks for events.
+const LOOK_AT_EVENTS: u32 = 64;
 /// How long the watching sleeper lets a worker be busy with one turn.
 const WATCH: Duration = Duration::from_millis(5);
 /// How often in a row the slot for the latest wake is served first.
@@ -59,8 +62,8 @@ pub(crate) struct Header {
 /// The worker that lists a task. A task keeps one of these and not the runtime
 /// itself, so that spawning on two workers does not share a counter.
 pub(crate) struct Home {
-    worker: usize,
-    shared: Arc<Shared>,
+    pub(crate) worker: usize,
+    pub(crate) shared: Arc<Shared>,
 }
 
 #[derive(Default)]
@@ -86,7 +89,6 @@ struct Queue {
 #[repr(align(128))]
 struct Worker {
     queue: Mutex<Queue>,
-    parker: Parker,
     /// Changes with each turn, so that others can see whether this one is stuck.
     turns: AtomicU32,
     /// Movable tasks and all tasks in the queue. Only hints outside the lock.
@@ -96,6 +98,7 @@ struct Worker {
 
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
+    pub(crate) driver: Driver,
     idle: Idle,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
@@ -111,6 +114,14 @@ pub(crate) struct Shared {
 
 /// All workers of a runtime. Loom has no `Arc` of a slice.
 type Homes = std::sync::Arc<[Arc<Home>]>;
+
+/// What a worker keeps for itself.
+struct Own {
+    me: usize,
+    /// The turns of the others at the last look.
+    seen: Vec<Option<u32>>,
+    scratch: Scratch,
+}
 
 /// The current thread as a worker.
 struct Current {
@@ -129,9 +140,11 @@ mod local {
     use super::*;
     sys::thread_local! {
         pub(super) static CURRENT: RefCell<Option<Rc<Current>>> = RefCell::new(None);
+        /// The runtime of a thread that is not one of its workers.
+        pub(super) static OUTSIDE: RefCell<Option<Homes>> = RefCell::new(None);
     }
 }
-use local::CURRENT;
+use local::{CURRENT, OUTSIDE};
 
 // None outside of a worker, and while the thread ends.
 fn current() -> Option<Rc<Current>> {
@@ -139,6 +152,19 @@ fn current() -> Option<Rc<Current>> {
         .try_with(|current| current.borrow().clone())
         .ok()
         .flatten()
+}
+
+/// The worker whose driver serves the current thread, and the number of the thread if it
+/// is a worker itself.
+pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
+    if let Some(current) = current() {
+        return Ok((current.home.clone(), Some(current.home.worker)));
+    }
+    let homes = OUTSIDE.try_with(|homes| homes.borrow().clone());
+    let homes = homes.ok().flatten();
+    let homes = homes.ok_or_else(|| io::Error::other("there is no runtime on this thread"))?;
+    let next = homes[0].shared.turn.fetch_add(1, Relaxed) % homes.len();
+    Ok((homes[next].clone(), None))
 }
 
 impl Queue {
@@ -235,7 +261,6 @@ impl Worker {
     fn new() -> Self {
         Self {
             queue: Mutex::default(),
-            parker: Parker::default(),
             turns: AtomicU32::new(0),
             movable: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
@@ -337,7 +362,7 @@ impl Shared {
         locked.queue.push(task);
         drop(locked);
         if self.idle.leave(worker) {
-            self.workers[worker].parker.unpark();
+            self.driver.unpark(worker);
         } else if !pinned {
             // The worker is busy, and nobody knows for how long.
             self.call();
@@ -348,7 +373,7 @@ impl Shared {
     /// Wake one sleeper to look for spare work, unless one is looking already.
     fn call(&self) {
         if let Some(worker) = self.idle.call() {
-            self.workers[worker].parker.unpark();
+            self.driver.unpark(worker);
         }
     }
 
@@ -379,75 +404,106 @@ impl Shared {
         })
     }
 
-    /// Help a worker that is in the same turn as at the last look.
-    fn rescue(&self, me: usize, peer: usize, seen: &mut [Option<u32>]) -> bool {
+    /// Help a worker that is in the same turn as at the last look. Its events and tasks
+    /// come here. Returns whether there is something to run.
+    fn rescue(&self, own: &mut Own, peer: usize) -> bool {
         let turns = self.workers[peer].turns.load(Relaxed);
-        let before = seen[peer].replace(turns);
-        let stuck = before == Some(turns) && !self.idle.is_asleep(peer);
-        stuck && self.steal(me, peer, true)
+        let before = own.seen[peer].replace(turns);
+        if before != Some(turns) || self.idle.is_asleep(peer) {
+            return false;
+        }
+        if Driver::hub_of(peer) != Driver::hub_of(own.me) {
+            self.driver.look(own.me, peer, &mut own.scratch);
+        }
+        self.steal(own.me, peer, true) || self.has_work(own.me)
+    }
+
+    fn has_work(&self, me: usize) -> bool {
+        self.workers[me].lock().queue.len() > 0
+    }
+
+    /// Find a sleeper that waits for events, if nobody does and there can be some.
+    pub(crate) fn attend(&self) {
+        if self.driver.needs_waiter() {
+            self.call();
+        }
+    }
+
+    fn park(&self, own: &mut Own, limit: Option<Duration>) -> bool {
+        let me = own.me;
+        self.driver.park(me, limit, &mut own.scratch, || {
+            // The wakes of the events must not call this worker.
+            self.idle.leave(me);
+            self.attend();
+        })
     }
 
     /// Sleep until there may be something to do.
-    fn sleep(&self, me: usize, seen: &mut [Option<u32>]) {
+    fn sleep(&self, own: &mut Own) {
+        let me = own.me;
         self.idle.enter(me);
         // Everything queued before the bit was visible is seen here.
         let found = self.closing.load(SeqCst)
-            || self.workers[me].lock().queue.len() > 0
+            || self.has_work(me)
             || self
                 .others(me)
                 .any(|peer| self.workers[peer].lock().queue.spare());
         if !found {
             if self.watch && !self.watched.swap(true, SeqCst) {
-                self.watch(me, seen);
+                self.watch(own);
                 self.watched.store(false, SeqCst);
             } else {
-                self.workers[me].parker.park(None);
+                self.park(own, None);
             }
         }
         self.idle.leave(me);
         let resting = self.resting.load(SeqCst);
         if resting != 0 && self.resting.swap(0, SeqCst) == resting && resting != me + 1 {
-            self.workers[resting - 1].parker.unpark();
+            self.driver.unpark(resting - 1);
         }
     }
 
     /// Sleep like the others, but look for stuck workers meanwhile. If all sleep for a
     /// whole period, nothing can be stuck, and the first one to wake up calls.
-    fn watch(&self, me: usize, seen: &mut [Option<u32>]) {
-        let parker = &self.workers[me].parker;
+    fn watch(&self, own: &mut Own) {
+        let me = own.me;
         loop {
-            if parker.park(Some(WATCH)) {
+            if self.park(own, Some(WATCH)) || self.has_work(me) || !self.idle.is_asleep(me) {
                 return;
             }
-            if self.others(me).any(|peer| self.rescue(me, peer, seen)) {
-                return;
+            for peer in self.others(me) {
+                if self.rescue(own, peer) {
+                    return;
+                }
             }
             if self.idle.all_asleep() {
                 self.resting.swap(me + 1, SeqCst);
                 // Whoever wakes up after this look sees that we rest.
-                let woken = self.idle.all_asleep() && parker.park(None);
-                self.resting.swap(0, SeqCst);
-                if woken {
+                if self.idle.all_asleep() {
+                    self.park(own, None);
+                    self.resting.swap(0, SeqCst);
                     return;
                 }
+                self.resting.swap(0, SeqCst);
             }
         }
     }
 
     /// One worker, until the runtime closes.
-    fn work(&self, current: &Current) {
-        let me = current.home.worker;
+    fn work(&self, current: &Current, own: &mut Own) {
+        let me = own.me;
         let worker = &self.workers[me];
-        let mut seen = vec![None; self.workers.len()];
         let mut again = None;
         let mut turn = 0u32;
         while !self.closing.load(Relaxed) {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
+            if turn.is_multiple_of(LOOK_AT_EVENTS) {
+                self.driver.look(me, Driver::hub_of(me), &mut own.scratch);
+            }
             if turn.is_multiple_of(LOOK_AT_PEER) && self.workers.len() > 1 {
                 let round = (turn / LOOK_AT_PEER) as usize % (self.workers.len() - 1);
-                let peer = (me + 1 + round) % self.workers.len();
-                self.rescue(me, peer, &mut seen);
+                self.rescue(own, (me + 1 + round) % self.workers.len());
             }
             let mut locked = worker.lock();
             let ended = current.ended.take();
@@ -461,7 +517,7 @@ impl Shared {
             drop(locked);
             let Some(task) = next else {
                 if !self.search(me) {
-                    self.sleep(me, &mut seen);
+                    self.sleep(own);
                 }
                 continue;
             };
@@ -477,8 +533,8 @@ impl Shared {
     /// End a worker. Its tasks are destroyed, here or by whoever runs them. It stays
     /// until its queue is empty and no pinned task is left, because nobody else may
     /// destroy those. From then on others refuse to queue anything here.
-    fn retire(&self, current: &Current) {
-        let me = current.home.worker;
+    fn retire(&self, current: &Current, own: &mut Own) {
+        let me = own.me;
         let worker = &self.workers[me];
         self.idle.found(me);
         let mut locked = worker.lock();
@@ -504,20 +560,27 @@ impl Shared {
                 None => {
                     self.idle.enter(me);
                     if worker.lock().queue.len() == 0 {
-                        worker.parker.park(None);
+                        self.park(own, None);
                     }
                     self.idle.leave(me);
                 }
             }
         }
-        self.ended.lock().unwrap().push(me);
+        let last = {
+            let mut ended = self.ended.lock().unwrap();
+            ended.push(me);
+            ended.len() == self.workers.len()
+        };
+        if last {
+            self.driver.close();
+        }
         self.end.notify_all();
     }
 
     fn close(&self) {
         self.closing.store(true, SeqCst);
-        for worker in &self.workers {
-            worker.parker.unpark();
+        for worker in 0..self.workers.len() {
+            self.driver.unpark(worker);
         }
     }
 }
@@ -534,6 +597,11 @@ impl Spawner {
 
     fn shared(&self) -> &Shared {
         &self.0[0].shared
+    }
+
+    /// Cancel all tasks and end the workers without waiting for them.
+    pub fn close(&self) {
+        self.shared().close();
     }
 
     /// Start a task. On a worker of this runtime it stays there until that is busy with
@@ -585,7 +653,7 @@ impl Spawner {
                 shared.call();
             }
         } else if shared.idle.leave(home.worker) {
-            worker.parker.unpark();
+            shared.driver.unpark(home.worker);
         } else {
             shared.call();
         }
@@ -626,6 +694,7 @@ impl Builder {
     pub fn build(self) -> io::Result<Runtime> {
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(|_| Worker::new()).collect(),
+            driver: Driver::new(self.workers)?,
             idle: Idle::new(self.workers),
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
@@ -680,8 +749,13 @@ fn run_worker(home: Arc<Home>, homes: Homes) {
     });
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));
     let shared = current.home.shared.clone();
-    shared.work(&current);
-    shared.retire(&current);
+    let mut own = Own {
+        me: current.home.worker,
+        seen: vec![None; shared.workers.len()],
+        scratch: Scratch::new(),
+    };
+    shared.work(&current, &mut own);
+    shared.retire(&current, &mut own);
     // From here on this thread counts as outside.
     CURRENT.with(|slot| slot.borrow_mut().take());
 }
@@ -710,7 +784,7 @@ impl Runtime {
     /// Run a future on this thread until it is ready. The tasks it spawns run on the
     /// workers.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        block_on(future)
+        enter(Some(self.spawner.0.clone()), future)
     }
 
     /// Cancel all tasks and wait for the workers for at most this time. A worker that
@@ -786,13 +860,22 @@ impl Wake for Signal {
 /// that what the future starts goes to all workers in turn, and others take the tasks
 /// of the blocked worker. A runtime with a single worker would wait forever for them.
 pub fn block_on<F: Future>(future: F) -> F::Output {
-    struct Outside(Option<Rc<Current>>);
+    let homes = OUTSIDE.with(|homes| homes.borrow().clone());
+    enter(homes, future)
+}
+
+fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
+    struct Outside(Option<Rc<Current>>, Option<Homes>);
     impl Drop for Outside {
         fn drop(&mut self) {
             CURRENT.with(|slot| *slot.borrow_mut() = self.0.take());
+            OUTSIDE.with(|slot| *slot.borrow_mut() = self.1.take());
         }
     }
-    let _outside = Outside(CURRENT.with(|slot| slot.borrow_mut().take()));
+    let current = CURRENT.with(|slot| slot.borrow_mut().take());
+    let homes = homes.or_else(|| current.as_ref().map(|current| current.homes.clone()));
+    let before = OUTSIDE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), homes));
+    let _outside = Outside(current, before);
     let signal = std::sync::Arc::new(Signal(Parker::default()));
     let waker = Waker::from(signal.clone());
     let mut context = Context::from_waker(&waker);
@@ -801,6 +884,6 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
             return output;
         }
-        signal.0.park(None);
+        signal.0.park();
     }
 }

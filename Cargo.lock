@@ -996,8 +996,10 @@ name = "ritsu-core-proto"
 version = "0.1.0"
 dependencies = [
  "loom",
+ "ritsu-check",
  "ritsu-core-loom",
  "ritsu-core-shuttle",
+ "rustix",
  "shuttle",
 ]
 
@@ -1005,6 +1007,7 @@ dependencies = [
 name = "ritsu-core-shuttle"
 version = "0.1.0"
 dependencies = [
+ "ritsu-check",
  "shuttle",
 ]
 
