@@ -773,6 +773,7 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
         follows(c,e,cap),forall|i:int|0<=i<e.len() ==> #[trigger] super::release_action(c[i],j,e[i]),
         c.last().workers[d].held.contains(other),requested==c.last().jobs[j].aborted,
     ensures requested==(busy || super::requested_during(e,e.len(),j)),
+        c[0].workers[d].live+1==count,super::owes_result(c[0],j,d),
         out.0==serial,out.3==Some(observer),out.4==Some(value),out.5+1==count,
         out.6.len()==turns.len(),
         forall|i:int|0<=i<turns.len() ==> #[trigger] out.6@[i]==displaced_route(wake,turns@,i),
@@ -1600,5 +1601,59 @@ fn boxed_callback_close<T,H>(dst:&mut crate::Locked<T,H>,value:T,serial:u64,
     }
     cleared.reclaim();
     (token,join,gate,armed,left)
+}
+}
+
+// The returned live snapshot belongs to the original release, before
+// this job's observer or another thread can refill the lane.
+verus! {
+#[verifier::spinoff_prover]
+fn counted_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
+        turns:Vec<(Option<B>,bool)>,busy:bool,requested:bool,count:usize,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>,
+        Ghost(j):Ghost<Job>,Ghost(other):Ghost<Job>,
+        Ghost(a):Ghost<Seq<Fleet>>,Ghost(b):Ghost<Seq<(Job,Action)>>,
+        Ghost(t):Ghost<super::CounterTrace>)
+        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize,Vec<Option<B>>))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+        j==identity(w,(movable,(),serial)),
+        a.len()==b.len()+1,a[0]==installed(w,d,(movable,(),serial)),
+        follows(a,b,cap),forall|i:int|0<=i<b.len() ==> concurrent(j,b[i]),
+        !a.last().workers[d].closed,!a.last().jobs[j].aborted,
+        count==a.last().workers[d].live,
+        t.legal(d,cap),t.counts[0].1==0,t.states[0]==evolve(if busy {
+            evolve(began(a.last(),j),j,Action::Request)
+        } else {began(a.last(),j)},j,Action::Release),
+        forall|i:int|0<=i<t.events.len() ==> #[trigger] super::release_action(t.states[i],j,t.events[i]),
+        t.end().workers[d].held.contains(other),requested==t.end().jobs[j].aborted,
+    ensures out.0==serial,out.3==Some(observer),out.4==Some(value),
+        out.5==t.counts[0].0,out.5+1==count,out.6.len()==turns.len(),
+        forall|i:int|0<=i<turns.len() ==> #[trigger] out.6@[i]==displaced_route(wake,turns@,i),
+        if requested {out.1==Some(last_route(wake,turns@,turns@.len())) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(last_route(wake,turns@,turns@.len()))},({
+            let done=super::settle_path(t,j);
+            &&& done.legal(d,cap) && done.count()==t.count()
+            &&& done.events.len()==t.events.len()+4
+            &&& consistent(done.end(),cap) && done.end().workers==t.end().workers
+            &&& done.end().workers[d].held.contains(other)
+            &&& done.end().jobs[other]==t.end().jobs[other]
+            &&& done.end().jobs[j].rights==taken_right()
+            &&& !allowed(done.end(),cap,j,Action::Release)
+        }),
+{
+    let result=boxed_overlap(value,serial,movable,steal,wake,observer,turns,busy,requested,count,
+        Ghost(w),Ghost(d),Ghost(cap),Ghost(j),Ghost(other),Ghost(a),Ghost(b),Ghost(t.states),Ghost(t.events));
+    proof {
+        assert(t.states[0].workers[d].live+1==count);
+        assert(t.counts[0].0+1==count);
+        assert(t.end()==t.states[t.events.len() as int]);
+        super::wake_interval(t.states,t.events,t.events.len(),j,d,cap);
+        let right=resolution(t.end().jobs[j].rights);
+        assert(queue_or_join(t.end().jobs[j].rights,right));
+        super::append_wake(t,d,cap,j,right);
+        let published=t.wake(j,right);
+        super::append_consumption(published,d,cap,j);
+    }
+    result
 }
 }

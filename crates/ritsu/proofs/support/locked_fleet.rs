@@ -2420,3 +2420,195 @@ fn counted_interrupt<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>
     answer
 }
 }
+
+// A replacement may have consumed the old job's returned credit before
+// that job publishes its result. None of the remaining local transitions
+// may spend a second credit, including on a late wake during cleanup.
+verus! {
+spec fn settle_path(t:CounterTrace,j:Job)->CounterTrace {
+    let published=t.wake(j,resolution(t.end().jobs[j].rights));
+    let ready=published.append(j,Action::Local(Event::Ready,ready_right()),t.count(),0);
+    ready.wake(j,cleared_right()).wake(j,taken_right())
+}
+
+#[verifier::spinoff_prover]
+proof fn append_consumption(t:CounterTrace,w:nat,cap:nat,j:Job)
+    requires t.legal(w,cap),t.end().jobs.contains_key(j),t.end().jobs[j].released,
+        t.end().jobs[j].rights==resolution(polling_right()) ||
+            t.end().jobs[j].rights==resolution(notified_right()),
+    ensures ({
+        let ready=t.append(j,Action::Local(Event::Ready,ready_right()),t.count(),0);
+        let done=ready.wake(j,cleared_right()).wake(j,taken_right());
+        &&& done.legal(w,cap) && done.count()==t.count()
+        &&& done.end()==joined_after_refill(t.end(),j)
+        &&& done.events.len()==t.events.len()+3
+    }),
+{
+    let a=Action::Local(Event::Ready,ready_right());
+    let ready=t.append(j,a,t.count(),0);
+    assert(dispatch(t.end().jobs[j].rights,Event::Ready,ready_right()));
+    extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,a,t.count(),0usize);
+    assert(ready.legal(w,cap) && ready.count()==t.count());
+    assert(ready.end()==evolve(t.end(),j,a));
+    assert(queue_or_join(ready_right(),cleared_right()));
+    append_wake(ready,w,cap,j,cleared_right());
+    assert(queue_or_join(cleared_right(),taken_right()));
+    append_wake(ready.wake(j,cleared_right()),w,cap,j,taken_right());
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn counted_refill_join<R,O,B>(worker:&mut Option<Option<B>>,value:R,observer:O,
+        Ghost(t):Ghost<CounterTrace>,Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,
+        Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
+        ->(out:(Option<B>,Option<O>,R))
+    requires t.legal(w,cap),owes_result(t.states[0],j,w),
+        forall|i:int|0<=i<t.events.len() ==> #[trigger] release_action(t.states[i],j,t.events[i]),
+        t.end().workers[w].held.contains(other),
+    ensures final(worker).is_none(),out.0==match *old(worker) {Some(prior)=>prior,None=>None},
+        out.1==Some(observer),out.2==value,({
+            let done=settle_path(t,j);
+            &&& done.legal(w,cap) && done.count()==t.count()
+            &&& done.events.len()==t.events.len()+4
+            &&& consistent(done.end(),cap)
+            &&& done.end().workers==t.end().workers
+            &&& done.end().jobs[other]==t.end().jobs[other]
+            &&& done.end().jobs[j].rights==taken_right()
+            &&& !allowed(done.end(),cap,j,Action::Release)
+        }),
+{
+    assert(t.end()==t.states[t.events.len() as int]);
+    let (wake,signal,mut slot)=resolve_after_refill(worker,value,observer,
+        Ghost(t.states),Ghost(t.events),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
+    proof {
+        wake_interval(t.states,t.events,t.events.len(),j,w,cap);
+        let right=resolution(t.end().jobs[j].rights);
+        assert(queue_or_join(t.end().jobs[j].rights,right));
+        append_wake(t,w,cap,j,right);
+        let p=t.wake(j,right);
+        complete_after_refill(p.end(),j,other,cap);
+        append_consumption(p,w,cap,j);
+    }
+    let ghost prior=slot;
+    let (taken,extra)=observe(&mut slot,None);
+    proof {
+        let consumed=observe_refines_consumption(cleared_right(),prior,None,slot,(taken,extra));
+        assert(consumed==taken_right());
+    }
+    let Slot::Finished(result)=taken else {assert(false);unreachable!()};
+    (wake,signal,result)
+}
+}
+
+// A single worker's view of a global event. The two endpoints of a
+// transfer use the same transfer_live operation with opposite roles.
+verus! {
+struct CounterOp {
+    offer:bool,
+    receive:bool,
+    send:bool,
+    post:bool,
+}
+
+spec fn implements_effect(op:CounterOp,change:(int,int),a:Action)->bool {
+    &&& op.offer==(change.0==1 && a is Admit)
+    &&& op.receive==(change.0==1 && a is Install)
+    &&& op.send==(change.0== -1)
+    &&& op.post==(change.1==1)
+}
+
+spec fn incoming(op:CounterOp)->bool {op.offer || op.receive}
+
+spec fn posted_count(op:CounterOp,n:usize)->usize {
+    if op.post {(n+1) as usize} else {n}
+}
+
+spec fn exchanged(op:CounterOp,n:usize,scan:bool)->usize {
+    if scan || incoming(op) {posted_count(op,n)} else {0}
+}
+
+spec fn pending_count(op:CounterOp,n:usize,scan:bool)->usize {
+    if scan || incoming(op) {0} else {posted_count(op,n)}
+}
+
+#[verifier::spinoff_prover]
+fn execute_counter(live:&mut usize,peer:&mut usize,pending:crate::live::Closing,op:CounterOp,scan:bool,
+        Ghost(n):Ghost<usize>,Ghost(f):Ghost<Fleet>,Ghost(j):Ghost<Job>,Ghost(a):Ghost<Action>,
+        Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)->(out:(crate::live::Closing,bool))
+    requires consistent(f,cap),allowed(f,cap,j,a),counters_fit(f,w,cap,(*old(live),n)),
+        implements_effect(op,counter_effect(f,w,(j,a)),a),pending.holds(n),
+        op.receive ==> *old(peer)>0,op.send ==> *old(peer)<usize::MAX,
+    ensures out.0.holds(pending_count(op,n,scan)),
+        out.1==(op.post && pending.armed()),out.0.armed()==(!op.post && pending.armed()),
+        if op.receive {*final(peer)+1==*old(peer)} else if op.send {*final(peer)==*old(peer)+1}
+        else {*final(peer)==*old(peer)},
+        counter_step((*old(live),n),(*final(live),pending_count(op,n,scan)),cap,
+            counter_effect(f,w,(j,a)),exchanged(op,n,scan)),
+{
+    proof {
+        let delta=counter_effect(f,w,(j,a));
+        counter_action(f,w,cap,j,a);
+        preserve(f,cap,j,a);
+        assert(evolve(f,j,a).workers[w].live<=cap);
+        assert(incoming(op)==(delta.0==1));
+        assert(delta.0==(if incoming(op) {1int} else if op.send {-1int} else {0int}));
+        assert(delta.1==(if op.post {1int} else {0int}));
+        assert((op.post || op.send) ==> n < *live);
+        assert(incoming(op) ==> *live < cap+n);
+        assert(posted_count(op,n)<=*live);
+    }
+    let (posted,asked)=if op.post {
+        pending.add(Ghost(n))
+    } else {
+        (pending,false)
+    };
+    let rest=if scan || op.offer || op.receive {
+        posted.drain(live,Ghost(posted_count(op,n)))
+    } else {posted};
+    if op.offer {
+        crate::live::admit_live(live);
+    } else if op.receive {
+        transfer_live(peer,live);
+    } else if op.send {
+        transfer_live(live,peer);
+    }
+    (rest,asked)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn replay_counter(live:&mut usize,peer:&mut usize,pending:crate::live::Closing,op:CounterOp,scan:bool,
+        Ghost(t):Ghost<CounterTrace>,Ghost(j):Ghost<Job>,Ghost(a):Ghost<Action>,
+        Ghost(w):Ghost<nat>,Ghost(cap):Ghost<nat>)->(out:(crate::live::Closing,bool,Ghost<CounterTrace>))
+    requires t.legal(w,cap),allowed(t.end(),cap,j,a),*old(live)==t.count().0,pending.holds(t.count().1),
+        implements_effect(op,counter_effect(t.end(),w,(j,a)),a),
+        op.receive ==> *old(peer)>0,op.send ==> *old(peer)<usize::MAX,
+    ensures out.2@.legal(w,cap),out.2@.end()==evolve(t.end(),j,a),
+        out.2@.events==t.events.push((j,a)),
+        out.2@.counts==t.counts.push((*final(live),pending_count(op,t.count().1,scan))),
+        out.2@.drains==t.drains.push(exchanged(op,t.count().1,scan)),
+        out.0.holds(out.2@.count().1),out.2@.count().0==*final(live),
+        counters_fit(out.2@.end(),w,cap,out.2@.count()),
+        out.1==(op.post && pending.armed()),out.0.armed()==(!op.post && pending.armed()),
+        if op.receive {*final(peer)+1==*old(peer)} else if op.send {*final(peer)==*old(peer)+1}
+        else {*final(peer)==*old(peer)},
+{
+    let ghost n=t.count().1;
+    proof {
+        let len=t.events.len();
+        counter_prefix(t.states,t.events,cap,w,t.counts,t.drains,len);
+        trace(t.states,t.events,cap,len);
+        assert(t.end()==t.states[len as int] && t.count()==t.counts[len as int]);
+    }
+    let (remaining,ask)=execute_counter(live,peer,pending,op,scan,
+        Ghost(n),Ghost(t.end()),Ghost(j),Ghost(a),Ghost(w),Ghost(cap));
+    let ghost next=(*live,pending_count(op,n,scan));
+    let ghost drained=exchanged(op,n,scan);
+    proof {
+        extend_counters(t.states,t.events,cap,w,t.counts,t.drains,j,a,next,drained);
+    }
+    (remaining,ask,Ghost(t.append(j,a,next,drained)))
+}
+}

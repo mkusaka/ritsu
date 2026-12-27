@@ -1427,3 +1427,23 @@ The queue ticket, claim and reply edits preserve both counters. Only
 the release spends the owner's charge. If the observer withdrew, the
 additional consume transition has no counter effect. Both continuations
 expose the resulting history and the exact physical live count.
+
+`counted_refill_join` covers a receipt that is published after a
+replacement already holds a reservation. The real resolution and
+observation steps carry the worker wake, observer and payload to their
+destinations. Publication, Ready, cleanup and consumption extend the
+history by four events and preserve both counts and the replacement.
+
+`counted_overlap` uses the typed ownership and repoll witness. Its live
+snapshot is the count immediately after the original release. The final
+counts instead come from the history of any intervening admissions,
+transfers and returns. Completing the old receipt preserves those counts.
+
+`execute_counter` executes the production transfer, admission, return
+publication and conditional drain operations for one projected worker
+event. It derives the arithmetic preconditions from the previous lane
+count and fleet permission. `replay_counter` then extends a prior
+history with the observed live count and exchange amount, returning the
+actual pending permission and notification. The event classification
+and peer availability are inputs. This is the serial SC client of the
+handshake. Concurrent weak publication still uses the iRC11 client.
