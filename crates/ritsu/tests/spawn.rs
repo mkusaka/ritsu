@@ -1185,7 +1185,7 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
 
 fn ready_with_abort(during_refill: bool) {
     bounded(move || {
-        for start in [Runtime::new, Runtime::with_work_stealing] {
+        for start in [backends::new, backends::with_work_stealing] {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
             let result = Arc::new(());
@@ -1300,7 +1300,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
 
     let exercise = |when| {
         for (fail_poll, cancel) in [(false, false), (true, false), (false, true)] {
-            let rt = Runtime::new(1, 1).unwrap();
+            let rt = backends::new(1, 1).unwrap();
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let disposed = Arc::new(AtomicUsize::new(0));
@@ -1374,7 +1374,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
 #[test]
 fn busy_abort_and_stale_wakes_across_detached_relay_delivery() {
     bounded(|| {
-        let rt = Runtime::new(1, 1).unwrap();
+        let rt = backends::new(1, 1).unwrap();
         for (compact, before) in [(false, false), (false, true), (true, false), (true, true)] {
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -1453,7 +1453,7 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
     }
 
     bounded(|| {
-        let rt = Runtime::new(1, 1).unwrap();
+        let rt = backends::new(1, 1).unwrap();
         for compact in [false, true] {
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
@@ -1497,7 +1497,7 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
 #[test]
 fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal() {
     bounded(|| {
-        let rt = Runtime::new(2, 1).unwrap();
+        let rt = backends::new(2, 1).unwrap();
         let held = [0, 1].map(|id| rt.spawner().spawn_on(id, pending::<()>()).unwrap());
         let marker = Arc::new(());
         let mut batches = Vec::new();
@@ -1556,7 +1556,7 @@ fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal(
 fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
     bounded(|| {
         for (pinned, keep) in [(false, false), (false, true), (true, false), (true, true)] {
-            let rt = Runtime::new(1, 1).unwrap();
+            let rt = backends::new(1, 1).unwrap();
             let held = Held::new(&rt);
             let wait = || {
                 let spawner = rt.spawner();
@@ -1630,7 +1630,7 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
     }
 
     bounded(|| {
-        let rt = Runtime::with_work_stealing(2, 9).unwrap();
+        let rt = backends::with_work_stealing(2, 9).unwrap();
         let spawner = rt.spawner();
         let hold = |id| {
             let (started, wait) = mpsc::channel();
@@ -1774,7 +1774,7 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
     }
 
     bounded(|| {
-        let rt = Runtime::new(1, 2).unwrap();
+        let rt = backends::new(1, 2).unwrap();
         let mut group = rt.group();
         group.spawn(pending::<()>()).unwrap();
         let held = Held::new(&rt);

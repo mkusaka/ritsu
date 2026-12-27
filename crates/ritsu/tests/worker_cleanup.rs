@@ -717,7 +717,7 @@ fn stolen_pinned_storage_keeps_its_address_until_drop() {
     }
 
     for ready in [false, true] {
-        let rt = Runtime::with_work_stealing(2, 2).unwrap();
+        let rt = backends::with_work_stealing(2, 2).unwrap();
         let spawner = rt.spawner();
         let block = |id| {
             let (entered, started) = mpsc::channel();
@@ -815,7 +815,7 @@ fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
         }
     }
 
-    let rt = Runtime::new(2, 2).unwrap();
+    let rt = backends::new(2, 2).unwrap();
     let mut group = rt.group();
     let (send, retired) = mpsc::channel();
     let (notice, visits) = mpsc::channel();
@@ -920,7 +920,7 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
 
     // This worker has three charges at close. One is asleep inside
     // the executor, one is polling, and one still sits in the inbox.
-    let rt = Runtime::new(1, 3).unwrap();
+    let rt = backends::new(1, 3).unwrap();
     let spawner = rt.spawner();
     let (send, events) = mpsc::channel();
     let (signal, first) = mpsc::channel();
@@ -1000,7 +1000,7 @@ fn abandoning_join_all_releases_only_the_busy_and_unstarted_charges() {
         }
     }
 
-    let rt = Runtime::new(1, 2).unwrap();
+    let rt = backends::new(1, 2).unwrap();
     let (log, disposed) = mpsc::channel();
     let probe = |name| Probe {
         name,
@@ -1077,7 +1077,7 @@ fn worker_finishes_during_borrowed_group_observer_drop() {
         }
     }
 
-    let rt = Runtime::new(1, 2).unwrap();
+    let rt = backends::new(1, 2).unwrap();
     let (resume, gate) = mpsc::channel();
     let (started, busy) = mpsc::channel();
     let (log, disposed) = mpsc::channel();
@@ -1119,7 +1119,7 @@ fn worker_finishes_during_borrowed_group_observer_drop() {
 fn repeated_group_abort_keeps_results_across_a_busy_owner() {
     use std::{future::poll_fn, task::Poll};
 
-    let rt = Runtime::new(1, 4).unwrap();
+    let rt = backends::new(1, 4).unwrap();
     let mut group = rt.group::<usize>();
     group.spawn(async { panic!("prefix") }).unwrap();
     let (published, escaped) = mpsc::channel();
@@ -1174,7 +1174,7 @@ fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
     use std::{future::poll_fn, task::Poll};
 
     for withdraw in [false, true] {
-        let rt = Runtime::new(2, 1).unwrap();
+        let rt = backends::new(2, 1).unwrap();
         let pool = rt.spawner();
         let (started, seen) = mpsc::channel();
         let (resume, gate) = mpsc::channel();
