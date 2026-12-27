@@ -1504,6 +1504,50 @@ fn selected_mutex_drop_hands_off_while_its_own_callback_runs() {
 }
 
 #[test]
+fn selected_permit_drop_returns_one_credit_during_its_callback() {
+    for waiting in [false, true] {
+        let pool = ritsu::sync::Semaphore::new(1);
+        let initial = pool.try_acquire().unwrap();
+        during_delayed_wake(
+            pool.acquire(),
+            move || drop(initial),
+            |selected| {
+                let mut next = std::pin::pin!(pool.acquire());
+                if waiting {
+                    assert!(once(next.as_mut()).is_pending());
+                }
+                assert_eq!(pool.available_permits(), 0);
+                drop(selected);
+                assert_eq!(pool.available_permits(), usize::from(!waiting));
+                let Poll::Ready(held) = once(next.as_mut()) else {
+                    panic!("selected credit was not recovered");
+                };
+                assert!(pool.try_acquire().is_none());
+                drop(held);
+                assert_eq!(pool.available_permits(), 1);
+            },
+        );
+        assert_eq!(pool.available_permits(), 1);
+    }
+}
+
+#[test]
+fn selected_signal_drop_merges_with_a_new_publication_during_its_callback() {
+    let signal = ritsu::sync::Notify::new();
+    during_delayed_wake(
+        signal.notified(),
+        || signal.notify_one(),
+        |selected| {
+            signal.notify_one();
+            drop(selected);
+            assert!(once(std::pin::pin!(signal.notified())).is_ready());
+            assert!(once(std::pin::pin!(signal.notified())).is_pending());
+        },
+    );
+    assert!(once(std::pin::pin!(signal.notified())).is_pending());
+}
+
+#[test]
 fn mutex_repoll_can_claim_while_refreshed_callback_runs() {
     let lock = Mutex::new(7);
     let initial = lock.try_lock().unwrap();
