@@ -196,9 +196,11 @@ def check(compact, exact, ordered):
         """)
         require(transfer, "let first = $close; let $bit = 128u8; let _ = $seal; first")
         require(address, "ticket_steps!(sealed_steps);")
-        require(address, "let closed=seal_empty([0u8,0,0,0,0,0,0,0]); let next=(closed[7] as u64)<<56;")
-        require(address, "let result=attempt(fifo,word,next,Tracked(&mut *point),Tracked(&mut *view),Ghost(base),Ghost(base),Ghost(0u64));")
-        require(address, "close_transport!(true,flag,verus_exec_expr!({ let (_,Ghost(event))=set_bits(mask,flag,Tracked(&mut *bits), Tracked(&mut *owner),Ghost(base),Ghost(last),Ghost(127u8));")
+        require(address, "let next=seal_packed(word);")
+        require(address, "let after=seal_bytes(b);")
+        require(address, "u64_from_le_bytes(&after)")
+        require(address, "let result=attempt(fifo,word,next,Tracked(&mut *point),Tracked(&mut *view),Ghost(base),Ghost(last),Ghost(actual));")
+        require(address, "close_transport!(true,flag,verus_exec_expr!({ let (_,Ghost(event))=set_bits(mask,flag,Tracked(&mut *bits), Tracked(&mut *owner),Ghost(base),Ghost(last),Ghost(before));")
         require(address, "let (observed,_,Ghost(read))=queue_atomic!(available mask, verus_exec_expr!(Tracked(&mut *owner)),verus_exec_expr!(Tracked(&*bits)));")
         require(address, "let choice=reserve_mask(observed);")
         require(transfer, "let value = $take; let _ = $release; value")
@@ -327,7 +329,9 @@ def check(compact, exact, ordered):
         (10, "let $bit = 128u8;", "let $bit = 0u8;"),
         (10, "let _ = $seal;", "let _ = ();"),
         (8, "ticket_steps!(sealed_steps);", ""),
-        (8, "seal_empty([0u8,0,0,0,0,0,0,0])", "[0u8;8]"),
+        (8, "seal_packed(word)", "word"),
+        (8, "seal_bytes(b)", "b"),
+        (8, "u64_from_le_bytes(&after)", "u64_from_le_bytes(&b)"),
         (8, "attempt(fifo,word,next,", "attempt(fifo,next,word,"),
         (8, "set_bits(mask,flag,", "set_bits(mask,0u8,"),
         (8, "available mask,", "available other,"),
@@ -340,7 +344,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    return "BoxQueue source sites matched. Forty-five mutations rejected."
+    return "BoxQueue source sites matched. Forty-seven mutations rejected."
 
 
 def projection(owner):

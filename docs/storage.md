@@ -14,6 +14,22 @@ admission deque or the bounded ticket queue. No normal library dependency was ad
 | [ConcurrentSlab](../crates/verus-memory/src/slab.rs) | A mutex serializes insertion, acquisition and retirement. Retirement revokes admission. Existing leases may be cloned. Reclamation needs retirement and the last release. | The logical group count controls index recycling. Strong owns the slab, nodes and lease groups. Slab leases do not expose weak references. The [SC projection](../crates/verus-memory/check-slab.py) checks selected physical releases and callbacks. Mutex implementation, unwinding and destruction of unrelated entries remain outside the projection. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | Seven-cell MPMC handoff for arbitrary owned boxes. No allocation in push or pop. Contended return semantics below. | The [weak machine](../crates/verus-memory/irc11/box_machine.rs) checks both atomic words, historical loads, seven pointer histories and conditional shutdown. [Placement](../crates/verus-memory/irc11/box_push.rs) and [rollback](../crates/verus-memory/irc11/box_rollback.rs) preserve typed ownership. The [address client](../crates/verus-memory/irc11/box_address.rs) executes address RMWs and preserves typed receipts separately. Native AtomicPtr lowering, failed CAS observations and fair scheduling still need external witnesses. Miri and Loom test the production paths. |
 
+### Reading the executable ownership proofs
+
+Start with the generated roots from [reproduction](#reproduction).
+The four paths below identify what is checked through to a result
+and what a caller or another verifier still supplies.
+
+| Path | Executable result | Remaining boundary |
+| --- | --- | --- |
+| [Strong histories](../crates/verus-memory/proofs/support/owner_history.rs) | Checked retain attempts and debits over a finite command vector, followed by a drain to the last owner and its destructor callback | SC serialization, valid native pointer layout, allocation and Rust destruction |
+| [Counted queue](../crates/verus-memory/proofs/support/owner_queue.rs) | One allocation across a finite history of owner pops, both steal policies, offers, closure and disposal. The sealed owner drain takes exactly the number of queued shares | Exclusive physical access at each operation. A provisional publisher racing close is checked separately from arbitrary overlap |
+| [Slab interruption](../crates/verus-memory/irc11/slab_observe.rs) | Weak count operations and physical release return either the original payload or residual rights. Each successful service step spends one pair | One node, supplied key, exclusive entry removal, and service of outstanding rights. Lost attempts have no finite bound |
+| [Late publication](../crates/verus-memory/irc11/box_address.rs) | A close observation reaches the producer that reserves a returned cell. Distinct receipts survive reuse and the final mask seal prevents a stale probe from admitting a new item | An address RMW and a typed cell stand in for one AtomicPtr. The model requires an exclusive cell grant and does not justify native failure payloads |
+
+The [P0 ledger](p0.md) tracks performance and adoption separately.
+None of these checks makes the queue a default runtime backend.
+
 ### Reference counts
 
 An admission holds one reference. Each successful acquisition acquires a
@@ -5005,3 +5021,57 @@ any successful RMW would have to consume the sealed word and so
 cannot grant a slot. This proves one probe leaves the sealed
 history unchanged. No property of the reported failure value or
 eventual observation is required.
+
+### B426. Pack the full FIFO before attempting the close
+
+The adapter can use vstd little-endian conversions around the
+actual seal step. The bit-vector argument shows that only the
+closure bit is set. All seven low bytes, including pins and stale
+unused lanes, are preserved and repeated closure is idempotent.
+This replaces the empty-only encoding in B421. The new guards
+bind the projected conversion and call sites. Equivalence to
+the native byte intrinsics remains part of the vstd boundary.
+
+### B427. Distinguish repeated close, a winning close and CAS loss
+
+The weak close step now starts from a dense history of valid queue
+headers in which a closed observation implies the latest word is
+also closed. A previously closed read is a no-op. An open candidate
+must win the actual RMW to set the closure bit and establish its
+timestamp. A failed CAS leaves the history intact and signals a
+retry. The cold-start client discharges those input conditions from
+initialization. For arbitrary histories no reopening remains a
+caller invariant.
+
+### B428. Rule out a second winner at a known closed frontier
+
+A closer whose view already reaches the closed frontier must
+return the no-op result. The initial read cannot select an older
+open word and the idempotent byte seal skips the CAS. A negative
+control changes this no-op into a second reported win.
+
+### B429. Preserve outstanding reservations at the mask seal
+
+The final mask OR and the stale-probe exclusion now cover every
+low-bit layout, including no free slots and repeated closure.
+The OR preserves every occupied and free bit while setting the
+high bit. An observer may read an older open value, but its CAS
+still cannot install an open mask at a sealed frontier.
+
+### B430. Release an outstanding cell after the mask is sealed
+
+The same client can finish sealing while a failed publication still
+owns its cell. A competing probe receives no credit before the
+owner extracts the pointer. Returning the low bit after extraction
+restores all seven free cells without removing the high bit. A
+second probe is also denied. The old pointer is consumed only
+after both probes and the replacement stays with its caller.
+
+### B432. Use a won close as the input for a second close
+
+The adapter preserves the valid-header invariant across the
+successful FIFO RMW, including older images and the appended
+word. A second call on the same view must report an already
+closed queue and preserve the original closure timestamp before
+reservation and rollback. The argument uses the pinned verifier's
+history insertion and timestamp monotonicity lemmas.
