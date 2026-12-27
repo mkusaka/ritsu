@@ -39,7 +39,7 @@ impl<F: Future> Future for Running<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut work = self.project().work;
         let result = work.as_mut().as_pin_mut().unwrap().poll(cx);
-        if !std::mem::needs_drop::<F>() || !std::mem::needs_drop::<F::Output>() {
+        if !std::mem::needs_drop::<F>() {
             return result;
         }
         let Poll::Ready(value) = result else {
@@ -201,10 +201,11 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        let permit = match self.turn().await {
-            Ok(turn) => turn,
-            Err(value) => return value,
-        };
+        let permit = self.signals().turn.lock().await;
+        let existing = self.get();
+        if let Init::Read = init_step(existing.is_some(), true) {
+            return existing.unwrap();
+        }
         let work = start_work(init.take());
         self.publish(Running { work }.await, permit)
     }
