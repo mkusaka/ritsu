@@ -150,6 +150,28 @@ Medians, host 1 / host 2. Times are in µs.
 `Runtime::block_on` follows its runtime already. For `#[ritsu::main]`, which runs on a
 local executor, a measurement like this one could justify a change.
 
+## Atomic slots against the mutex inbox
+
+[Run 52047206411](https://github.com/mkusaka/ritsu/actions/runs/52047206411) on
+78c75718 compared the reworked atomic backend without embedding to the default,
+at the default capacity, with the limits of the first run. Both used the
+reactor thread. Six limits broke on both hosts, and two of eight cells showed
+the required gain. **The mutex inbox stays the default.**
+
+| Broken limit | Mutex, hosts 1 / 2 | Atomic slots | Tokio |
+| --- | ---: | ---: | ---: |
+| Sockets of a worker busy with 100 µs polls, p99 µs | 426 / 426 | 717 / 768 | 270 / 265 |
+| Same with 1 ms polls | 4,062 / 4,049 | 9,080 / 9,051 | 3,028 / 3,022 |
+| Spawn from outside, 4 KiB capture, ns per task | 818 / 1,597 | 2,190 / 7,750 | 1,762 / 4,526 |
+| Same, one yield | 840 / 1,080 | 2,157 / 7,464 | 1,759 / 4,432 |
+| Spawn from a worker, 4 KiB capture | 553 / 919 | 659 / 1,222 | 995 / 2,570 |
+| CPU with 1,000 timers and 5,000 idle connections | 1 | 1.125 / 1.109 times | |
+
+Small captures spawned from a worker were up to 22% faster, which is its only
+clear gain. The cause of the slow large captures was not studied. A ready task
+of this backend waits behind more busy turns than one of the mutex inbox, as
+the turn counts of the [driver](driver.md) work had already shown.
+
 ## Method
 
 [defaults.py](../perf/defaults.py) runs an echo server and a load generator
