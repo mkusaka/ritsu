@@ -229,3 +229,48 @@ fn a_selected_reader_keeps_its_payload_when_the_writer_refills_then_panics() {
     executor.run_until(writer).unwrap();
     assert!(Arc::ptr_eq(&rx.try_recv().unwrap(), &input));
 }
+
+#[test]
+fn cancelling_an_overdue_reader_releases_one_item_and_one_writer_turn() {
+    struct Race(channel::Receiver<Arc<()>>, std::sync::Mutex<Option<Arc<()>>>);
+    impl Wake for Race {
+        fn wake(self: Arc<Self>) {
+            let value = self.0.try_recv().unwrap();
+            *self.1.lock().unwrap() = Some(value);
+            panic!("reader lost to the immediate receive");
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut head = Box::pin(rx.recv());
+    assert!(head.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(Arc::new(())).unwrap();
+    drop(rx.try_recv().unwrap());
+    assert!(head.as_mut().poll(&mut cx).is_pending());
+
+    let race = Arc::new(Race(rx.clone(), std::sync::Mutex::new(None)));
+    let callback = Waker::from(race.clone());
+    let mut second = std::pin::pin!(rx.recv());
+    assert!(second
+        .as_mut()
+        .poll(&mut Context::from_waker(&callback))
+        .is_pending());
+    let item = Arc::new(());
+    tx.try_send(item.clone()).unwrap();
+    let input = Arc::new(());
+    let mut pending = std::pin::pin!(tx.send(input.clone()));
+    let writer = park(pending.as_mut());
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(head)));
+    assert_eq!(
+        failure.unwrap_err().downcast_ref::<&str>(),
+        Some(&"reader lost to the immediate receive")
+    );
+    let claimed = race.1.lock().unwrap().take().unwrap();
+    assert!(Arc::ptr_eq(&claimed, &item));
+    assert_eq!(writer.0.load(Ordering::Relaxed), 1);
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    let executor = LocalExecutor::new();
+    executor.run_until(pending).unwrap();
+    assert!(Arc::ptr_eq(&executor.run_until(second).unwrap(), &input));
+}

@@ -480,3 +480,52 @@ fn dispatch_reader<T,W,D,R,B:FnOnce(W)->D,A:Fn(W)->R>(
     (value,balance,Ghost(chosen),retired,delivered)
 }
 }
+
+verus! {
+// One released reader reservation makes exactly one item available to
+// a sleeping receiver. Replay the case where that receiver acquires the
+// mutex before the forwarded reader polls. The writer notification
+// from the pop and the forwarded reader remain independently owned.
+fn release_to_sleeper<T,W>(
+    fifo:&mut VecDeque<PPtr<T>>,limit:usize,sleepers:usize,
+    readers:&mut BTreeMap<u128,PPtr<W>>,writers:&mut BTreeMap<u128,PPtr<W>>,
+    Tracked(rr):Tracked<&mut WakeRights<W>>,Tracked(wr):Tracked<&mut WakeRights<W>>,
+    Tracked(rights):Tracked<&mut Seq<PointsTo<T>>>,next:u128,ticket:&mut Option<u128>,
+    reserved_after:usize,Ghost(live):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>,
+    Ghost(w):Ghost<Set<u128>>)
+    ->(out:(T,bool,Option<W>,Option<W>,Ghost<Option<(u128,PPtr<W>)>>,Ghost<Option<(u128,PPtr<W>)>>))
+    requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
+        witnesses(old(readers)@,*old(rr)),witnesses(old(writers)@,*old(wr)),
+        matches_fifo(old(fifo)@,*old(rights)),old(fifo)@.len()<=limit,
+        old(ticket).is_some(),!old(readers)@.contains_key(old(ticket).unwrap()),
+        overdue.contains(old(ticket).unwrap()),old(fifo)@.len()==overdue.len(),
+        reserved_after==overdue.remove(old(ticket).unwrap()).len(),sleepers>0,
+        pending_map(old(readers)@,live,next,*old(ticket),overdue,false,old(fifo)@.len() as usize,limit),
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+    ensures final(ticket).is_none(),out.1,
+        matches_fifo(final(fifo)@,*final(rights)),final(rights).len()==reserved_after,
+        old(rights).len()>0,out.0==old(rights)[0].value(),*final(rights)==old(rights).drop_first(),
+        witnesses(final(readers)@,*final(rr)),witnesses(final(writers)@,*final(wr)),
+        super::minimum_claim(old(readers)@,final(readers)@,out.4@),
+        super::claim_if(old(writers)@,final(writers)@,out.5@,old(fifo)@.len()==limit),
+        out.2==delivered_value(*old(rr),out.4@),out.3==delivered_value(*old(wr),out.5@),
+        *final(rr)==remaining_rights(*old(rr),out.4@),*final(wr)==remaining_rights(*old(wr),out.5@),
+{
+    let ghost r=readers@;
+    let ghost b=writers@;
+    let used=fifo.len();
+    assert(used==reserved_after+1);
+    let (removed,reader,notify,rest)=withdraw_live(readers,next,ticket,false,used,limit,
+        reserved_after,sleepers,Ghost(live),Ghost(overdue));
+    assert(removed.is_none() && notify);
+    let ghost first=reader;
+    assert(removal(r,readers@,reader));
+    let forward=take_callback(Ghost(r),Ghost(readers@),Tracked(&mut *rr),reader);
+    let (item,writer)=receive_now(fifo,limit,reserved_after,writers,Tracked(&mut *rights),
+        Ghost(w),rest);
+    let ghost second=writer;
+    assert(removal(b,writers@,writer));
+    let returned=take_callback(Ghost(b),Ghost(writers@),Tracked(&mut *wr),writer);
+    (item.unwrap(),notify,forward,returned,Ghost(first),Ghost(second))
+}
+}

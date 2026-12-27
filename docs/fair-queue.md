@@ -788,3 +788,19 @@ independent callback receipts. The [committed transfer test](../crates/ritsu/tes
 refills the slot from the writer callback before panicking. It checks
 the original reader result, the nested input, and the overdue sender's
 eventual priority against a fresh send.
+
+### Returning an overdue reader reservation
+
+When all remaining values are reserved, dropping one selected overdue
+reader frees exactly one item. The [combined cut](../crates/ritsu/proofs/shared/fair_observers.rs)
+checks that a registered sleeper receives a signal, then follows the
+serialization in which it takes the data lock before the forwarded reader.
+One head permission leaves the FIFO. The remaining length equals the
+remaining reservation count. The forwarded reader and the writer selected
+on a full-to-writable transition retain distinct callback permissions.
+
+The existing blocking test exercises actual notification. A [reentrant
+test](../crates/ritsu/tests/committed.rs) forces the same queue transition
+from inside the forwarded callback. Both callbacks panic and the next
+poll recovers the reader's original ticket. The proof does not choose
+which thread runs next or assume that a notification transfers a value.
