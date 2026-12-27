@@ -123,8 +123,8 @@ Use `try_spawn` to keep the future or `reserve` to wait.
 | Measurement | Reject if |
 | --- | --- |
 | Histories, Loom, Miri | Any invariant fails |
-| Allocations per spawn and join | More than 1. Ritsu needs 5 now, Tokio 1 |
-| Memory of a sleeping trivial task | More than 256 bytes |
+| Allocations per spawn and join | More than 1. On Linux, Ritsu needs 3 now and Tokio 1. On macOS, Ritsu needs 5 |
+| Memory of a sleeping trivial task | More than 256 bytes. On Linux, Ritsu needs 185 on a worker now and Tokio 128. On macOS, Ritsu needs 344 |
 | Even load, against Ritsu now | More than 5% worse |
 | All connections on one worker, throughput | Below 90% of Tokio. Ritsu is at about 52% now |
 | p99 of other workers' sockets while one is blocked | More than twice the present value |

@@ -1,17 +1,24 @@
 # Room for optimization
 
-From a review of the code on 2026-12-27. Counts are from a counting allocator in a
-release build on macOS, or from reading the code where marked. **No change here is
+From a review of the code on 2026-12-27. **No change here is
 implemented.** Count first, then measure time.
 
-| Work | Allocations | Bytes |
+Allocations and bytes for each operation, from a release build with Rust 1.101.0.
+CI repeats them on Linux and refuses a [larger number](../perf/baseline/limits.csv).
+
+| Work | Linux x86_64 | macOS arm64 |
 | --- | ---: | ---: |
-| Spawn and join on a worker, Ritsu | 5 | 301 |
-| The same, Tokio 1 multi-thread | 1 | 128 |
-| Spawn and join on a local executor, warm | 1 | 32 |
-| HTTP request with 1 field | 13, 2 grown | 2,177 |
-| HTTP request with 10 fields | 31, 4 grown | 2,518 |
-| Idle HTTP connection, before its first request | 18 | 15,667 |
+| Spawn and join on a worker, Ritsu | 3, 152 bytes | 5, 296 bytes |
+| The same, Tokio 1 multi-thread | 1, 128 bytes | 1, 128 bytes |
+| Spawn and join on a local executor, warm, one at a time | 1, 32 bytes | 1, 32 bytes |
+| The same with 1,000 in flight | 2.5, 97 bytes | 3.2, 151 bytes |
+| HTTP request with 1 field | 15, of which 2 grow a buffer, 2,157 bytes | The same |
+| HTTP request with 10 fields | 35, of which 4 grow a buffer, 3,052 bytes | The same |
+| Idle HTTP connection, before its first request | 14,832 bytes | 15,237 bytes |
+
+macOS has more because its standard library allocates each mutex on first use. The
+ten fields are those of a browser. The numbers come from
+[baseline.py](../perf/baseline.py).
 
 ## Independent of the task core
 
