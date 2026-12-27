@@ -108,6 +108,7 @@ fn large_uploads_echoes_and_early_refusals_do_not_stall() {
         setup_timeout: Duration::from_secs(100),
         ..ServeConfig::default()
     };
+    config.connection.max_body_bytes = Some(SIZE as u64);
     // Closing early would reset the stream under a client that is still
     // reading the refusal. The client ends this wait by closing.
     config.connection.drain_timeout = Duration::from_secs(100);

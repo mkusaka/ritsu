@@ -271,7 +271,6 @@ async fn upload<S: AsyncRead + AsyncWrite>(
     exchange: &mut Exchange<S>,
     name: String,
 ) -> Result<Status, Error> {
-    exchange.limit_body(app.config.max_paste);
     let mut upload = app.store.upload().await?;
     let stored = match receive(app, exchange, &mut upload).await {
         Ok(Ok(())) => upload.commit(name.clone()).await,

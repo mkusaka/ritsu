@@ -38,12 +38,22 @@ pub struct ServerConfig {
     pub idle_timeout: Duration,
     /// Longest time from the first byte of a request to the end of its head.
     pub header_timeout: Duration,
+    /// Largest request body, counted in decoded bytes, so without the sizes
+    /// and extensions of chunks. The default is 1 MiB. A read that finds a
+    /// longer body fails with [Error::BodyTooLarge], before any byte if the
+    /// length is announced, and the client gets 413 if the handler gives up.
+    ///
+    /// The limit holds for every way to read a body, also for
+    /// [Exchange::read_to_end] with a larger argument. A route that expects
+    /// more calls [Exchange::limit_body]. None removes the limit, so that a
+    /// handler reading in pieces must bound the body itself.
+    pub max_body_bytes: Option<u64>,
     /// Longest wait for each piece of a request body.
     pub body_timeout: Duration,
     /// Longest total time spent waiting for one request body. Time between
     /// reads belongs to the handler and does not count. The default sets no
     /// limit, because the right one depends on the size of legitimate bodies.
-    /// The minimum rate already bounds any body of limited size.
+    /// The size limit and the minimum rate together already bound it.
     pub body_total_timeout: Duration,
     /// Slowest acceptable request body, against clients that send just
     /// enough to avoid the other timeouts. The default is
@@ -107,6 +117,7 @@ impl Default for ServerConfig {
             limits: Limits::default(),
             idle_timeout: Duration::from_secs(60),
             header_timeout: Duration::from_secs(10),
+            max_body_bytes: Some(1 << 20),
             body_timeout: Duration::from_secs(30),
             body_total_timeout: Duration::MAX,
             min_body_rate: Some(BodyRate::default()),
@@ -291,7 +302,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     fn prepare(&mut self, head: &RequestHead) {
         self.body = BodyDecoder::new(head.framing, self.config.limits);
         self.io.pace.restart();
-        self.limit = None;
+        self.limit = self.config.max_body_bytes;
         self.received = 0;
         self.waited = Duration::ZERO;
         self.version = head.version;
@@ -705,10 +716,11 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
         self.core().keep_alive = false;
     }
 
-    /// Accept at most this many body bytes in total. A read that finds a
-    /// longer body fails with [Error::BodyTooLarge], before any byte if the
-    /// length is announced. If the handler then gives up, the client gets
-    /// 413. Applies to this request only.
+    /// Accept at most this many body bytes in total, instead of
+    /// [ServerConfig::max_body_bytes]. This can lower or raise the limit, and
+    /// applies to this request only. A read that finds a longer body fails with
+    /// [Error::BodyTooLarge], before any byte if the length is announced. If
+    /// the handler then gives up, the client gets 413.
     pub fn limit_body(&mut self, bytes: u64) {
         self.core().limit = Some(bytes);
     }
@@ -721,7 +733,9 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     }
 
     /// Read the rest of the request body into memory. A longer body fails
-    /// with [Error::BodyTooLarge], before any read if its length is known.
+    /// with [Error::BodyTooLarge], before any read if its length is known. So
+    /// does one beyond [ServerConfig::max_body_bytes] or
+    /// [limit_body](Self::limit_body), whichever applies.
     /// Cancellation loses the bytes already read.
     pub async fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
         let core = self.core();

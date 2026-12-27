@@ -743,3 +743,110 @@ fn a_body_limit_applies_to_reads_in_pieces() {
         }
     }
 }
+
+/// Count the body without setting a limit.
+async fn count(mut exchange: Exchange<Script>) -> Result<(), Error> {
+    if exchange.request().path() == "/large" {
+        exchange.limit_body(6);
+    }
+    let mut total = 0;
+    loop {
+        match exchange.read(&mut [0; 3]).await? {
+            0 => break,
+            n => total += n,
+        }
+    }
+    let text = total.to_string();
+    exchange.respond(Response::new(Status::OK).body(text)).await
+}
+
+#[test]
+fn every_body_has_a_limit_by_default() {
+    let usual = ServerConfig::default().max_body_bytes.unwrap();
+    assert_eq!(usual, 1 << 20);
+    let small = |limit| ServerConfig {
+        max_body_bytes: limit,
+        ..config()
+    };
+    let sized = |path: &str, n: u64| {
+        let body = "x".repeat(n as usize);
+        format!("POST {path} HTTP/1.1\r\nHost: a\r\nContent-Length: {n}\r\n\r\n{body}")
+    };
+    // Extensions and chunk sizes do not count, only the decoded bytes.
+    let chunked = |path: &str, n: u64| {
+        let body = "1;ab=cd\r\nx\r\n".repeat(n as usize);
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n{body}0\r\n\r\n"
+        )
+    };
+    for announced in [true, false] {
+        let request = |path: &str, n| match announced {
+            true => sized(path, n),
+            false => chunked(path, n),
+        };
+        for (config, path, fits) in [
+            (small(Some(4)), "/", 4),
+            (small(Some(0)), "/", 0),
+            // A handler can raise the limit for its route.
+            (small(Some(4)), "/large", 6),
+        ] {
+            let (text, result) = run(
+                Script::text(&(request(path, fits) + &request("/", 0))),
+                config.clone(),
+                count,
+            );
+            result.unwrap();
+            assert_eq!(text, ok(&fits.to_string()) + &ok("0"));
+
+            let input = request(path, fits + 1) + &request("/", 0);
+            let (text, result) = run(Script::text(&input), config, count);
+            assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+            assert_eq!(text.matches("HTTP/1.1").count(), 1);
+            assert!(matches!(result, Err(Error::BodyTooLarge)));
+        }
+    }
+    // Large bodies of both kinds under the default, and without a limit.
+    let large = |n: u64| {
+        let half = "x".repeat(n as usize / 2);
+        let size = half.len();
+        let rest = n - 2 * size as u64;
+        let tail = if rest > 0 { "1\r\nx\r\n" } else { "" };
+        format!(
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+             {size:x}\r\n{half}\r\n{size:x}\r\n{half}\r\n{tail}0\r\n\r\n"
+        )
+    };
+    for input in [sized("/", usual), large(usual)] {
+        let (text, result) = run(Script::text(&input), config(), count);
+        result.unwrap();
+        assert_eq!(text, ok(&usual.to_string()));
+    }
+    for input in [sized("/", usual + 1), large(usual + 1)] {
+        let (text, result) = run(Script::text(&input), config(), count);
+        assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+        assert!(matches!(result, Err(Error::BodyTooLarge)));
+        let (_, result) = run(Script::text(&input), small(None), count);
+        result.unwrap();
+    }
+}
+
+#[test]
+fn a_body_over_the_default_is_refused_before_it_is_requested() {
+    // The announced length decides, so no permission is sent.
+    let input = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048577\r\n\
+         Expect: 100-continue\r\n\r\n";
+    for handler in [true, false] {
+        let read = move |mut exchange: Exchange<Script>| async move {
+            if handler {
+                exchange.read(&mut [0; 9]).await?;
+            } else {
+                // A larger argument does not raise the limit of the server.
+                exchange.read_to_end(1 << 30).await?;
+            }
+            Ok(())
+        };
+        let (text, result) = run(Script::text(input), config(), read);
+        assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+        assert!(matches!(result, Err(Error::BodyTooLarge)));
+    }
+}

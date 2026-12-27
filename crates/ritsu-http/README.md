@@ -83,9 +83,9 @@ whose request was lost sees the connection end without a response, and may repea
 an idempotent one. `Client` does so.
 
 Timeouts cover the wait for a request, the whole head, each body read and
-each write. In addition, a request body must average 240 bytes per second after
-30 seconds of waiting, and a client must take a response at the same rate. Only
-time spent waiting for the client counts.
+each write. A request body is limited to 1 MiB by `max_body_bytes`. It must
+average 240 bytes per second after 30 seconds of waiting, and a client must take
+a response at the same rate. Only time spent waiting for the client counts.
 
 When a handler fails before responding, the last failed read of the body
 decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
@@ -94,13 +94,24 @@ returns.
 
 ### Facing untrusted clients
 
+**Changed:** a request body used to be unlimited unless the handler called
+`limit_body`. Now every read beyond `ServerConfig::max_body_bytes` fails with
+`Error::BodyTooLarge` and the client gets 413, also in `read_to_end` with a larger
+argument. Chunked bodies are counted by their decoded bytes. To accept more:
+
+- Call `exchange.limit_body(bytes)` in the routes that need it
+- Or set `max_body_bytes` to another size for the whole server
+- Set it to `None` to have no limit, for example for endless uploads
+
 The defaults are meant for this case, so there is no separate preset. Set
 `min_body_rate` to `None` for interactive request bodies that pause,
 `min_response_rate` to `None` for clients that pause while receiving, and
 `body_total_timeout` if all legitimate bodies are small. The following remain
 the responsibility of the application:
 
-- Pass a limit that fits the route to `read_to_end`, or set `limit_body` before reading in pieces
+- Choose a smaller limit where a route needs less than `max_body_bytes`, as the
+  argument of `read_to_end` or with `limit_body`. The limit is per request, so
+  the memory for all of them is that times `max_connections`
 - Bound the time of a handler. The timeouts here only cover waiting for the
   client
 - Limit connections and requests per client address. `max_connections` is shared

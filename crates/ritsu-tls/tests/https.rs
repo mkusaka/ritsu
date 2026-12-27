@@ -102,10 +102,12 @@ fn patient() -> ClientConfig {
     }
 }
 fn patient_server() -> ServeConfig {
-    ServeConfig {
+    let mut config = ServeConfig {
         setup_timeout: Duration::from_secs(100),
         ..ServeConfig::default()
-    }
+    };
+    config.connection.max_body_bytes = Some(8 << 20);
+    config
 }
 
 fn client(ca: &Authority) -> Client<HttpsConnector> {

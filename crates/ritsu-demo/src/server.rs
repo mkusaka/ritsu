@@ -114,6 +114,8 @@ fn limits(app: &App) -> ServeConfig {
         grace: config.drain * 7 / 10,
         cleanup: config.drain / 10,
         connection: ServerConfig {
+            // Pastes are the only bodies that the service reads.
+            max_body_bytes: Some(config.max_paste),
             min_body_rate: Some(BodyRate {
                 bytes_per_second: 1024,
                 grace: Duration::from_secs(10),

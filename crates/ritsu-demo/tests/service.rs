@@ -146,6 +146,18 @@ fn pastes_over_both_listeners() {
 }
 
 #[test]
+fn pastes_may_exceed_the_default_body_limit_of_the_library() {
+    let site = Site::new();
+    let server = site.start(&[]);
+    let web = site.web();
+    run(async {
+        let url = server.url(false, "/pastes/large");
+        let stored = send(&web, Method::Put, &url, vec![b'x'; 3 << 20]).await;
+        assert_eq!(stored.status, 201);
+    });
+}
+
+#[test]
 fn hostile_requests_are_refused() {
     let site = Site::new();
     let server = site.start(&[]);
