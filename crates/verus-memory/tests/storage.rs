@@ -550,7 +550,12 @@ mod handoff {
 
     #[test]
     fn last_group_releases_the_arena_before_its_retired_node() {
-        drain_last_group();
+        drain_last_group(true);
+    }
+
+    #[test]
+    fn last_group_releases_an_orphaned_table_before_its_live_node() {
+        drain_last_group(false);
     }
 }
 
@@ -590,5 +595,76 @@ fn arena_mutation_preserves_every_other_key_across_sparse_reuse() {
             assert!(arena.values().copied().eq(model));
             assert_eq!(arena.len(), keys.len());
         }
+    }
+}
+
+#[test]
+fn slab_retired_generations_cannot_touch_a_successor() {
+    let slab = ConcurrentSlab::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let sentinel = slab.insert((usize::MAX, Probe(drops.clone())));
+    let mut stale = Vec::new();
+    for generation in 0..if cfg!(miri) { 8 } else { 32 } {
+        let key = slab.insert((generation, Probe(drops.clone())));
+        assert_eq!(slab.occupied(), 2);
+        for &old in &stale {
+            assert_ne!(old, key);
+            assert!(!slab.retire(old));
+            assert!(slab.acquire(old).is_none());
+            assert!(slab.with(old, |_| ()).is_none());
+        }
+        let lease = slab.acquire(key).unwrap();
+        let sibling = lease.clone();
+        let other = slab.acquire(key).unwrap();
+        assert!(std::ptr::eq(&*lease, &*other));
+        if generation & 1 == 0 {
+            assert!(slab.retire(key));
+            assert!(slab.acquire(key).is_none());
+            assert!(slab.with(key, |_| ()).is_none());
+            drop(lease);
+            let release = std::thread::spawn(move || drop(sibling));
+            release.join().unwrap();
+            assert_eq!(slab.occupied(), 2);
+            assert_eq!((*other).0, generation);
+            drop(other);
+        } else {
+            drop((sibling, lease, other));
+            assert_eq!(slab.with(key, |node| node.0), Some(generation));
+            assert!(slab.retire(key));
+        }
+        assert_eq!(slab.occupied(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), generation + 1);
+        assert_eq!(slab.with(sentinel, |node| node.0), Some(usize::MAX));
+        stale.push(key);
+    }
+    assert!(slab.retire(sentinel));
+    assert_eq!(drops.load(Ordering::Relaxed), stale.len() + 1);
+}
+
+#[test]
+fn orphaned_table_unwind_still_releases_the_last_claim_node() {
+    struct Item(Arc<AtomicUsize>, bool);
+
+    impl Drop for Item {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            assert!(!self.1, "unrelated resident panicked");
+        }
+    }
+
+    for retired in [false, true] {
+        let table = ConcurrentSlab::new();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        table.insert(Item(dropped.clone(), true));
+        let key = table.insert(Item(dropped.clone(), false));
+        let lease = table.acquire(key).unwrap();
+        if retired {
+            assert!(table.retire(key));
+        }
+        drop(table);
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(lease)));
+        assert!(outcome.is_err());
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
     }
 }

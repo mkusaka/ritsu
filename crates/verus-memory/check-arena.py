@@ -277,10 +277,11 @@ impl<T> Arena<T> {
         ->(out:Key)
         requires consistent(old(self),chain,live),old(self).free.is_none() ==> old(self).slots.len()<usize::MAX,
         ensures consistent(final(self),tail(chain),live.insert(out.index)),final(self).id==old(self).id,
-            final(self).len==old(self).len+1,valid_key(final(self),out),
+            final(self).len==old(self).len+1,valid_key(final(self),out),!live.contains(out.index),
             final(self).slots@[out.index as int].value==Some(value),
             old(self).free.is_none() ==> out.index==old(self).slots.len() && out.generation==0,
-            old(self).free.is_some() ==> out.index==old(self).free.unwrap(),
+            old(self).free.is_some() ==> out.index==old(self).free.unwrap() &&
+                out.generation==old(self).slots@[out.index as int].generation,
             forall|i:usize,g:u64| #[trigger] expired(old(self).slots@,chain,i,g) ==>
                 expired(final(self).slots@,tail(chain),i,g),
     {
@@ -296,6 +297,8 @@ impl<T> Arena<T> {
                 &&& consistent(final(self),recycle(chain,key.index,key.generation),live.remove(key.index))
                 &&& expired(final(self).slots@,recycle(chain,key.index,key.generation),key.index,key.generation)
                 &&& final(self).len+1==old(self).len
+                &&& forall|i:usize,g:u64| #[trigger] expired(old(self).slots@,chain,i,g) ==>
+                    expired(final(self).slots@,recycle(chain,key.index,key.generation),i,g)
             } else {out.is_none() && *final(self)==*old(self)},
     {
         proof {
@@ -433,12 +436,28 @@ fn paired_arenas<T>(counter:&PAtomicUsize,Tracked(p):Tracked<&mut PermissionUsiz
 """
 
 
-def verify(directory, verifier, exact):
+def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
     source = project(text, exact)
+    slab = HERE / "proofs/slab.rs"
+    slab.read_text()
+    resident = (HERE / "proofs/support/arena_retire.rs").read_text()
+    combined = source.replace("arena_key.rs", "slab.rs", 1) + resident
+    # Keep the actual counted method projection in its own lexical scope.
+    cut = "fn release_locked<T>"
+    if owner.count(cut) != 1:
+        raise ValueError("review projected Counted method boundary")
+    physical = (HERE / "proofs/support/arena_owner.rs").read_text()
+    history = f'include!("{HERE}/proofs/support/owner_history.rs");\n'
+    combined += "\nmod resident_owner {\n" + owner.split(cut, 1)[0] + "}\n" + history + physical + "}\n"
+    return source, combined
+
+
+def verify(directory, verifier, owner, exact):
+    source, combined = projection(owner, exact)
     target = Path(directory) / "arena_projection.rs"
     command = [verifier, str(target)]
-    target.write_text(source)
+    target.write_text(combined)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = (
         ("free: None,", "free: Some(0usize),"),
@@ -460,4 +479,34 @@ def verify(directory, verifier, exact):
         if (not result.returncode or expected not in result.stdout or
                 "arena_projection.rs" not in result.stdout or "verification results::" not in result.stdout):
             raise RuntimeError(f"unexpected Arena result for {before}: {result.stdout}")
-    print(f"Arena projection matched. {len(cases)} routing and length mutations rejected.")
+    admission = "group_claim!(@steps item.retired,"
+    if combined.count(admission) != 1:
+        raise ValueError("review retired resident claim")
+    target.write_text(combined.replace(admission, "group_claim!(@steps false,"))
+    mutant = subprocess.run([*command, "--verify-root", "--verify-function", "through_public_arena"],
+                            cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(denied.is_none())" not in mutant.stdout):
+        raise RuntimeError(f"unexpected retired resident claim: {mutant.stdout}")
+    release = "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();"
+    if combined.count(release) != 1:
+        raise ValueError("review retired slot debit")
+    target.write_text(combined.replace(release, "let tracked rest=pool;"))
+    mutant = subprocess.run([*command, "--verify-only-module", "resident_owner",
+                             "--verify-function", "retire_node"], cwd=HERE.parents[1], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(rest.count.value()==1)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected slot debit result: {mutant.stdout}")
+    release = "let Tracked(slot_only)=lease.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();"
+    if combined.count(release) != 1:
+        raise ValueError("review claim debit")
+    target.write_text(combined.replace(release, "let tracked slot_only=pool;"))
+    mutant = subprocess.run([*command, "--verify-only-module", "resident_owner",
+                             "--verify-function", "retire_node"], cwd=HERE.parents[1], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(slot_only.count.value()==1)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected claim debit result: {mutant.stdout}")
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, reopened claim and skipped slot or claim debits rejected.")

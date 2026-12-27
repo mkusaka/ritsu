@@ -492,7 +492,12 @@ mod handoff {
 
     #[test]
     fn last_group_releases_the_arena_before_its_retired_node() {
-        loom::model(drain_last_group);
+        loom::model(|| drain_last_group(true));
+    }
+
+    #[test]
+    fn last_group_releases_an_orphaned_table_before_its_live_node() {
+        loom::model(|| drain_last_group(false));
     }
 }
 

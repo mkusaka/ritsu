@@ -5528,3 +5528,138 @@ the expired original key, enumerates the replacement and empties both
 arenas. All three arbitrary inputs return in their original order. If
 issuance exhausts the counter, the explicit proof exit retains the
 untouched inputs before any insertion.
+
+### B484. Feasibility of connecting slab retirement to public storage
+
+The existing slab group proof already verifies claim and release CAS,
+including the last release right. It currently retires a raw slot with
+the retirement flag held outside the vector. The generated Arena client
+can store that flag alongside an arbitrary payload, set it through the
+public mutable getter, then pass the actual final key to public removal.
+The proof can check both release orders. Mutex exclusion remains the
+borrow premise and the physical node allocation is still covered by the
+separate owner projection.
+
+### B485. Store the retirement flag in the checked slot
+
+The generated client now sets the resident retirement flag through
+get_mut and calls the shared retire_once body. Repeated retirement
+cannot reopen admission. The checked group removal branch consumes
+the actual final-release identity at count zero. It removes the
+retired resident through the public Arena method and expires the key.
+
+### B486. Route either group-release order through the public Arena
+
+An arbitrary consistent arena receives one resident. The first group
+acquires through the checked lookup and can run the existing finite
+lease-copy trace. The admission may retire before or after the last
+lease. Repeated retire and new claim are refused, while enumeration
+still counts the closed resident before its pending removal. The
+returned zero-count key removes the original payload and restores the
+earlier live set. A final public lookup must reject the old key.
+
+### B487. Reject reopening a resident pending removal
+
+The owner CI projection mutates the claim guard after logical retirement
+but before the final removal right reaches the arena. Letting a physical
+presence alone grant access must violate the explicit denial assertion.
+
+### B488. Preserve earlier generations through an entire group lifecycle
+
+The public lifecycle now exports the actual retired key and resulting
+free-chain witness. Every prior expiration survives insertion, both
+retirement-flag writes, delayed final release and removal. A reusable
+retired generation must return to the free head. This is the invariant
+needed to connect successive generations instead of treating every
+admission as a new slab.
+
+### B489. Carry retired keys through repeated slab reuse
+
+A finite work vector supplies both release orders and optional lease
+clone histories. The same payload is reinserted into the same arena
+until the vector empties or storage cannot grow. All previously
+retired keys remain expired and pairwise distinct. Every reusable
+predecessor gives the next admission the same index and a strictly
+higher generation. Counter permissions are reissued by the existing
+group initializer for each new admission.
+
+### B490. Check public stale-key rejection across slab generations
+
+The native storage test keeps one unrelated resident alive while
+alternating early retirement and admission-last release. Each round
+rejects acquisition, scoped lookup and retirement for every earlier
+key. Two independent groups and a cloned remote lease exercise both
+physical and logical counts. Every drained resident must drop once.
+Miri runs eight generations and the ordinary suite runs 32.
+
+### B491. Feasibility of attaching the real node credit
+
+The projected public Arena can store a Counted node with the logical
+PAtomicUsize and payload in the same allocation. Its identity can be
+predicted from the free head, then checked against the actual public
+insert result. An independent group can retain the node before
+retirement and borrow through removal, slot debit and stale lookup.
+The existing owner projection checks the final physical allocation
+release. A single held Arena borrow stands for exclusive mutex access.
+Native mutex poisoning, Box conversion and callback unwinding are
+outside this projection.
+
+### B492. Hold the actual counted node across public removal
+
+A generated client predicts the public key from the free head or
+append position and checks the identity returned after inserting the
+physical counter and payload. It acquires an independent counted owner,
+closes the resident in place, and spends both logical group debits.
+The slot's physical release must leave exactly one share. Its borrowed
+payload survives removal and stale lookup, and the last owner consumes
+the allocation. The counter and payload travel together throughout.
+
+### B493. Reject a detached node whose slot debit was skipped
+
+An independent control omits the physical release while retaining
+logical retirement and successful removal. It must fail at the
+one-share assertion before the active claim's final release. Thus
+a stale lookup alone is insufficient to discharge this obligation.
+
+### B494. Inspect the complete generated Arena projection
+
+Run `python3 crates/verus-memory/check-owner.py --show arena` to inspect
+the exact combined root used for the positive check. The owner CI command
+runs that root and its source mutations. The output includes absolute
+paths to the repository proof files and is intended for local review.
+
+### B495. Reverse the physical release order
+
+When the claim finishes before retirement, both its logical credit and
+its physical node share must be spent. The surviving resident carries
+the final counter permission through closure, removal and allocation
+teardown. Only the identity of the counter crosses the mutable Arena
+borrow as ghost state. A second mutation skips this first claim debit.
+
+### B496. Reuse the generation induction with counted payloads
+
+The public history client now runs over plain entries and over actual
+counted node owners. Each step selects either release order and its own
+finite clone history. Prior keys remain expired across all subsequent
+allocations, including exhaustion of a slot generation. The proof still
+takes exclusive access to the table and assumes successful allocation.
+
+### B497. Retain the node and key through lease clone histories
+
+The counted client now transports the generational key, physical node
+owner and logical ticket in one receipt. Scoped access uses that receipt
+directly. An escaping claim runs the checked Strong constructor, indexed
+clone attempts, releases and final recovery through `owner_history.rs`.
+All handles in one lease group consume exactly one node share together.
+Admission reads the counter through the slot. The group uses the recovered
+key to authorize its own debit. The shared table is still borrowed under
+exclusive access and its independent reference count is outside this step.
+
+### B498. Check table destruction without explicit retirement
+
+The shared native and Loom handoff exercises the final cloned lease
+when its table owner disappeared with admission still live. The table
+must drop its unrelated resident before the claim's remaining physical
+node owner. A native unwind case forces that resident to panic for both
+live and explicitly retired claims and checks both destructors ran.
+This supplements the normal-return projection with executable evidence.

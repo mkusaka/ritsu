@@ -758,7 +758,7 @@ def controls(source):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--show", choices=("owner", "slab", "queue"),
+    parser.add_argument("--show", choices=("owner", "slab", "queue", "arena"),
                         help="write one generated Verus root to stdout without running Verus")
     args = parser.parse_args()
     boxes = runpy.run_path(str(HERE / "check-box.py"))
@@ -766,9 +766,12 @@ if __name__ == "__main__":
     report = boxes["check"](compact, exact, HELPERS["ordered"])
     source = checked_source().replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
     source += f'include!("{HERE}/proofs/support/owner_history.rs");\n'
+    arenas = runpy.run_path(str(HERE / "check-arena.py"))
     if args.show:
         if args.show == "slab":
             source = slabs["project"](source, exact)
+        elif args.show == "arena":
+            _, source = arenas["projection"](source, exact)
         elif args.show == "queue":
             source = boxes["projection"](source)
         print(source, end="")
@@ -779,7 +782,7 @@ if __name__ == "__main__":
         target.write_text(source)
         verifier = os.environ.get("VERUS", ".tools/verus-x86-linux/verus")
         subprocess.run([verifier, str(target)], cwd=HERE.parents[1], check=True)
-        runpy.run_path(str(HERE / "check-arena.py"))["verify"](directory, verifier, exact)
+        arenas["verify"](directory, verifier, source, exact)
         slabs["verify"](directory, verifier, source, exact)
         boxes["verify"](directory, verifier, source)
         for function, mutant in controls(source):

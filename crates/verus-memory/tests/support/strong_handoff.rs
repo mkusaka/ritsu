@@ -49,7 +49,7 @@ fn transfer() {
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
-fn drain_last_group() {
+fn drain_last_group(retire: bool) {
     use super::ConcurrentSlab;
 
     struct Item {
@@ -76,13 +76,17 @@ fn drain_last_group() {
     });
     let lease = table.acquire(key).unwrap();
     let peer = lease.clone();
-    let retired = table.with(key, |item| {
-        assert!(table.retire(key));
-        assert!(table.acquire(key).is_none());
+    let observed = table.with(key, |item| {
+        if retire {
+            assert!(table.retire(key));
+            assert!(table.acquire(key).is_none());
+        } else {
+            assert_eq!(table.acquire(key).unwrap().id, 1);
+        }
         assert_eq!(table.occupied(), 2);
         item.id
     });
-    assert_eq!(retired, Some(1));
+    assert_eq!(observed, Some(1));
     assert_eq!(table.occupied(), 2);
     drop(table);
     let worker = thread::spawn(move || drop(peer));
