@@ -8,19 +8,12 @@ on:
       variants:
         description: Current default, candidate and further labels
         default: 'ritsu-thread,ritsu-worker,tokio'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/defaults.yml'
-      - 'perf/defaults.py'
-      - 'perf/src/defaults_support.rs'
-      - 'perf/src/bin/defaults_*.rs'
+# Measurements take turns, so that they do not hold all slots of the account.
+concurrency:
+  group: measurements
+  queue: max
 permissions:
   contents: read
-concurrency:
-  # Requested runs may overlap, because each measures on its own hosts.
-  group: defaults-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: true
 env:
   VARIANTS: ${{ inputs.variants || 'ritsu-thread,ritsu-worker,tokio' }}
 jobs:
@@ -44,6 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
+      max-parallel: 3
       fail-fast: false
       matrix:
         group: [idle, throughput, skew, mixed, tasks]

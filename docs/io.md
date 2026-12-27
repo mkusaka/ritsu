@@ -648,8 +648,8 @@ cover the process during measurement and can include peer teardown.
 Record host load and CPU placement. The CI sample checks operation on
 Linux but cannot certify isolation.
 
-The [Linux sampling job](../.github/workflows/worker-tcp.yml) runs the
-same comparison outside the main build matrix. It flags a sample as low
+The suite worker-tcp of [CI](ci.md) runs the
+same comparison on Linux. It flags a sample as low
 noise only if every allowed CPU was at least 95% idle in the two-second
 windows before and after the run and each reported at most 1% steal
 during measurement. These counters cannot exclude contention inside

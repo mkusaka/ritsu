@@ -1,46 +1,22 @@
 name: Fuzzing
+# Twenty minutes for each target. A push runs them for one minute, see the suite fuzz.
 on:
   workflow_dispatch:
     inputs:
       seconds:
         description: Time for each target
         default: '1200'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/fuzz.yml'
-      - 'scripts/fuzz.sh'
-      - 'fuzz/**'
-      - 'crates/ritsu-http/**'
-      - 'crates/ritsu-http-proto/**'
-      - 'crates/ritsu-ws/**'
   schedule:
     - cron: '41 2 * * *'
 concurrency:
-  group: fuzz-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: fuzz
 permissions:
   contents: read
 jobs:
+  # One job with a target on each processor
   fuzz:
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - http_request
-          - http_response
-          - http_body
-          - http_url
-          - ws_frames
-          - ws_encode
-          - ws_handshake
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      VERSION: 0.13.2
-      TARGET: ${{ matrix.target }}
-      # Short on a push, long on a schedule.
-      SECONDS_EACH: ${{ github.event_name == 'push' && '60' || inputs.seconds || '1200' }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,25 +26,26 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
-          key: cargo-fuzz-${{ env.VERSION }}-${{ runner.os }}
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
       - if: steps.tool.outputs.cache-hit != 'true'
-        run: cargo +nightly install cargo-fuzz --version "$VERSION" --locked
-      # Continue from the inputs that earlier runs found.
+        run: cargo +nightly install cargo-fuzz --version 0.13.2 --locked
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/work
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-${{ matrix.target }}-
-      - run: bash scripts/fuzz.sh "$SECONDS_EACH" "$TARGET"
-      - if: always() && github.event_name != 'push'
+          key: fuzz-work-${{ github.run_id }}
+          restore-keys: fuzz-work-
+      - run: bash scripts/check.sh fuzz
+        env:
+          RITSU_FUZZ_SECONDS: ${{ inputs.seconds || '1200' }}
+      - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/work
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          key: fuzz-work-${{ github.run_id }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-${{ matrix.target }}
+          name: fuzz-artifacts
           path: fuzz/artifacts
           if-no-files-found: ignore
           retention-days: 30

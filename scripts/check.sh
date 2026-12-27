@@ -18,6 +18,34 @@ case "${1:-all}" in
     cargo +ohm check --workspace --all-targets --locked
     cargo +ohm nextest run --workspace --locked
     ;;
+  # These take seconds and need no build. CI runs them for every push in its first job.
+  selection)
+    python3 scripts/test-ci-select.py
+    python3 scripts/test-ci-run.py
+    ;;
+  coverage)
+    python3 scripts/test-proof-coverage.py
+    python3 scripts/test-cached-verus.py
+    result=0
+    python3 scripts/proof-coverage.py --check || result=$?
+    python3 scripts/proof-coverage.py >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit "$result"
+    ;;
+  decisions)
+    # Reads links in every page
+    python3 scripts/test-decisions.py
+    python3 scripts/decisions.py
+    ;;
+  shear)
+    bash scripts/shear.sh
+    ;;
+  similar)
+    python3 scripts/test-similar.py
+    python3 scripts/similar.py
+    ;;
+  deny)
+    bash scripts/deny.sh
+    ;;
   stable)
     python3 scripts/test-run-proofs.py
     python3 scripts/test-mutate.py
@@ -124,6 +152,71 @@ case "${1:-all}" in
     python3 scripts/decisions.py
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
+  stress-thread|stress-worker)
+    # Every suite with fresh seeds. A failure prints its seed.
+    export RITSU_STRESS_IO=${1#stress-} RITSU_STRESS_SECS=5 RITSU_STRESS_BASE="${GITHUB_RUN_ID:-$RANDOM}" RITSU_STRESS_TCP=0
+    cargo +stable test --locked -p ritsu-stress --features test-clock --no-fail-fast
+    ;;
+  worker-stress)
+    export RITSU_STRESS_IO=worker RITSU_STRESS_SECS=3 RITSU_STRESS_BASE="${GITHUB_RUN_ID:-$RANDOM}"
+    cargo +stable nextest run --locked --release -p ritsu-stress --test-threads 2
+    cargo +stable nextest run --locked --release -p ritsu --test io_driver --test io_driver_shutdown
+    ;;
+  demo-reactor|demo-worker)
+    bash scripts/demo.sh "${1#demo-}"
+    ;;
+  weak-even|weak-odd)
+    # storage-controls runs the checks that need no weak memory.
+    RITSU_WEAK_SHARD=${1#weak-} bash scripts/weak-parallel.sh
+    ;;
+  counts)
+    # Allocations, sizes and system calls. They do not depend on the load of the host, so a number
+    # that grew is a change of the code. See docs/baseline.md.
+    (
+      cd perf/baseline
+      cargo +1.101.0 fmt --all -- --check
+      cargo +1.101.0 clippy --locked --release --workspace --all-targets -- -D warnings
+      cd go
+      test -z "$(gofmt -l .)"
+      go vet ./...
+    )
+    python3 perf/baseline.py counts --out "${RITSU_CI_OUT:-.tools/ci-out}/counts" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    ;;
+  fuzz)
+    # A minute for each target. The daily run takes twenty.
+    RITSU_FUZZ_JOBS=${RITSU_FUZZ_JOBS:-$(nproc)} bash scripts/fuzz.sh "${RITSU_FUZZ_SECONDS:-60}"
+    ;;
+  autobahn)
+    bash scripts/autobahn.sh
+    ;;
+  duplex)
+    # A minute for each case. The daily run takes six.
+    bash scripts/duplex.sh "${RITSU_DUPLEX_SECONDS:-60}"
+    ;;
+  worker-tcp)
+    cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
+    python3 scripts/worker-tcp.py perf/target/release/worker_tcp
+    python3 scripts/worker-tcp.py --parked
+    python3 scripts/worker-tcp.py --loaded
+    python3 scripts/worker-tcp.py perf/target/release/worker_tcp --competing
+    ;;
+  ohm)
+    cargo +ohm --version
+    bash "$0" fast
+    ;;
+  windows)
+    cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
+    cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
+    ;;
+  macos)
+    cargo +stable tree --locked -p ritsu --edges normal --prefix none > "${TMPDIR:-/tmp}/graph"
+    if grep -E '^(async-io|tokio|smol) ' "${TMPDIR:-/tmp}/graph"; then exit 1; fi
+    cargo +stable clippy --locked -p ritsu --lib -- -D warnings
+    cargo +stable test --locked -p ritsu --lib io::
+    cargo +stable test --locked -p ritsu --lib --features inline-readiness io::
+    cargo +stable test --locked --workspace --all-features
+    cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
+    ;;
   temporal)
     for suite in liveness runtime-controls io-controls storage-controls; do bash "$0" "$suite"; done
     ;;
@@ -163,5 +256,5 @@ case "${1:-all}" in
   extended)
     for suite in all models temporal comparison features; do bash scripts/check.sh "$suite"; done
     ;;
-  *) echo "Usage: bash scripts/check.sh [miri|miri-memory|miri-tasks|miri-sync|miri-io|fast|stable|features|uring|affected|proofs|runtime-proofs|library-proofs|models|temporal|liveness|runtime-controls|io-controls|storage-controls|comparison|all|extended]" >&2; exit 2 ;;
+  *) echo "Usage: bash scripts/check.sh SUITE. The names are in this file and in scripts/ci-select.py." >&2; exit 2 ;;
 esac

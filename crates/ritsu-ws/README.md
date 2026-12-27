@@ -184,7 +184,7 @@ Not covered: sustained load and performance. Compression is not implemented.
 `bash scripts/autobahn.sh` runs the official
 [test suite](https://github.com/crossbario/autobahn-testsuite) in Docker against
 the echo server and the `autobahn_client` example. It fails unless every case
-ends as OK or informational. A [workflow](../../.github/workflows/autobahn.yml)
+ends as OK or informational. [CI](../../docs/ci.md)
 runs it on Linux when this crate changes and keeps the reports. The compression groups 12 and 13 are
 excluded. Reports go to `target/autobahn`.
 

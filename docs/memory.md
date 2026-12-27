@@ -86,12 +86,11 @@ postcondition. The temporal CI suite runs this check alongside the wake control.
 ### Weak-memory automation
 
 The regular models job checks Loom without building the experimental
-verifier. The [dedicated workflow](../.github/workflows/weak-memory.yml)
-builds the pinned Verus archive with its weak vstd and reuses the same
-Z3 binary as the stock checks. A successful run must execute both
-scripts/memory.sh and crates/verus-memory/check-controls.sh with
-IRC11_VERUS set. The separate queue allows a running check to finish
-while main advances. Verify the actual revision in each result.
+verifier. The suites weak-even and weak-odd of [CI](ci.md) build the pinned
+Verus archive with its weak vstd and reuse the same Z3 binary as the stock
+checks. A successful run must execute both scripts/memory.sh and
+crates/verus-memory/check-controls.sh with IRC11_VERUS set. Verify the
+actual revision in each result.
 
 [First weak-memory job on 1df282db](https://github.com/mkusaka/ritsu/actions/runs/51984835065/job/160729405513)
 passed the pinned build, 44 Loom cases, the worker history checks and

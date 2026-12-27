@@ -6,8 +6,8 @@ without a CI job is not claimed as supported.
 | Target | Level | Checked by |
 | --- | --- | --- |
 | Linux x86-64 | Primary | [Checks](../.github/workflows/ci.yml): Clippy and tests for the workspace, selected Miri tests, Loom models, proofs and a strict io_uring suite |
-| macOS arm64 | Tested | [macOS readiness](../.github/workflows/macos.yml): Clippy for the library and tests for the workspace |
-| Windows x86-64, MSVC | Fallback | [Windows](../.github/workflows/windows.yml): Clippy for `ritsu`, tests for `ritsu`, `verus-async` and `verus-memory` |
+| macOS arm64 | Tested | [macOS readiness](../.github/workflows/macos.yml): Clippy for the library and tests for the workspace, daily and for changes of its own code |
+| Windows x86-64, MSVC | Fallback | [Checks](../.github/workflows/ci.yml): Clippy for `ritsu`, tests for `ritsu`, `verus-async` and `verus-memory` |
 | Other targets | Untested | Nothing. `x86_64-unknown-freebsd` passed `cargo check` once by hand on 2026-12-27 |
 
 [Windows fallback](https://github.com/mkusaka/ritsu/actions/runs/52033956814)

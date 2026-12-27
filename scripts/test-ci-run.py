@@ -1,0 +1,112 @@
+"""Check that one job runs and reports each of its suites, with a stand-in for check.sh."""
+import io
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parent
+# Suites pass, fail, hang or print what they see.
+CHECK = """echo "output of $1"
+case $1 in
+  stable) exit 0 ;;
+  features) exit 3 ;;
+  weak-even|models) echo "$1 sees ${IRC11_VERUS:-nothing}" ;;
+  comparison) echo "token=${GITHUB_TOKEN:-none} fresh=${RITSU_PROOF_FRESH:-no}" ;;
+  miri-*) echo "target=$CARGO_TARGET_DIR"; touch "$RITSU_CI_OUT/$1.started"
+    for _ in $(seq 100); do [ -e "$RITSU_CI_OUT/miri-io.started" ] && [ -e "$RITSU_CI_OUT/miri-sync.started" ] && exit 0; sleep 0.1; done
+    exit 9 ;;
+esac
+"""
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/check.sh").write_text(CHECK)
+        self.run = runpy.run_path(str(SCRIPTS / "ci-run.py"))
+        self.rules = dict(runpy.run_path(str(SCRIPTS / "ci-select.py")))
+        for function in ("main", "run_all"):
+            self.run[function].__globals__["ROOT"] = self.root
+
+    def job(self, *arguments, known=()):
+        rules = self.rules | {
+            "Tree": lambda *a: None, "tree": dict, "keys": lambda source: {s: f"key{n:09}" for n, s in enumerate(self.rules["SUITES"])},
+            "known_passes": lambda wanted: set(known) & wanted.keys()}
+        output, summary = self.root / "output", self.root / "summary"
+        environment = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_TOKEN": "secret",
+                       "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
+        # A suite that runs alone writes to the terminal. Here it writes to a file instead.
+        started = lambda command, env, log=None: real(command, env, log or sink, 1, self.root)
+        real, printed = self.real, io.TextIOWrapper(io.BytesIO(), write_through=True)
+        with open(self.root / "log", "ab") as sink, mock.patch.dict(os.environ, environment), mock.patch("sys.stdout", printed), \
+                mock.patch.dict(self.run["run_all"].__globals__, {"execute": started}), \
+                mock.patch("subprocess.run", return_value=mock.Mock(stdout="c" * 40, returncode=0)):
+            code = self.run["main"](list(arguments), rules)
+        text = printed.buffer.getvalue().decode() + (self.root / "log").read_text()
+        record = output.read_text().split("record=")[-1].strip() if output.exists() else ""
+        return code, text, self.rules["parse_record"](record) if record else None, summary.read_text() if summary.exists() else ""
+
+    @property
+    def real(self):
+        return runpy.run_path(str(SCRIPTS / "ci-run.py"))["execute"]
+
+    def test_all_run_although_one_fails(self):
+        code, text, record, summary = self.job("features", "stable", "comparison")
+        self.assertEqual(code, 1)
+        self.assertEqual({s: ok for s, (ok, _) in record["results"].items()}, {"features": False, "stable": True, "comparison": True})
+        self.assertEqual(record["commit"], "c" * 12)
+        self.assertIn("::error title=features failed::features FAILED (exit 3)", text)
+        self.assertIn("| features | **failed** |", summary)
+        self.assertIn("| stable | passed |", summary)
+
+    def test_together(self):
+        # Each of the two waits for the other one.
+        code, text, record, _ = self.job("miri-io", "miri-sync")
+        self.assertEqual(code, 0, text)
+        self.assertIn("target-miri-io", text)
+        self.assertIn("target-miri-sync", text)
+        self.assertEqual(len(record["results"]), 2)
+
+    def test_known_passes(self):
+        code, text, record, summary = self.job("stable", "features", known=["features"])
+        self.assertEqual((code, list(record["results"])), (0, ["stable"]))
+        self.assertIn("| features | passed before with the same inputs |", summary)
+        # Nothing ran, so there is nothing to record.
+        (self.root / "output").unlink()
+        self.assertEqual(self.job("features", known=["features"])[:1] + self.job("features", known=["features"])[2:3], (0, None))
+
+    def test_complete_run(self):
+        code, text, record, summary = self.job("--full", "features", "comparison", known=["features"])
+        self.assertEqual(code, 1)
+        self.assertIn("Selection would have skipped this failure", text)
+        self.assertIn("fresh=1", text)
+
+    def test_token(self):
+        self.assertIn("token=none fresh=no", self.job("comparison")[1])
+
+    def test_weak_verifier(self):
+        with mock.patch.dict(os.environ, {"IRC11_VERUS": "weak"}):
+            text = self.job("weak-even", "models")[1]
+        self.assertIn("weak-even sees weak", text)
+        self.assertIn("models sees nothing", text)
+
+    def test_unknown_suite(self):
+        code, text, record, _ = self.job("gone")
+        self.assertEqual((code, record), (0, None))
+        self.assertIn("This commit has no suite gone", text)
+
+    def test_hanging_suite(self):
+        with open(os.devnull, "wb") as log:
+            code, seconds = self.real(["bash", "-c", "sleep 60 & sleep 60"], dict(os.environ), log, 0.01, self.root)
+        self.assertEqual(code, "timeout")
+        self.assertLess(seconds, 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

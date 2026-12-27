@@ -1,16 +1,6 @@
 name: Demo service
+# A longer load on request. A push runs the suites demo-reactor and demo-worker.
 on:
-  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
-  workflow_call:
-    inputs:
-      hash:
-        description: Hash of the inputs, for the stored pass
-        type: string
-        required: true
-      legs:
-        description: Matrix legs without a pass
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       seconds:
@@ -32,9 +22,7 @@ on:
 permissions:
   contents: read
 env:
-  # Nothing reads this state in a fresh checkout. A panic names its line without it.
   CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
   load:
     runs-on: ubuntu-24.04
@@ -42,49 +30,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: ${{ fromJSON(inputs.legs || '["reactor", "worker"]') }}
-    env:
-      RITSU_DEMO_DRIVER: ${{ matrix.driver }}
+        driver: [reactor, worker]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A run that was queued behind this one may have passed the same inputs since the decision.
-      # Saved after the last step, and only if every step passed.
-      - id: pass
-        if: inputs.hash != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tools/passed
-          key: passed-demo-${{ matrix.driver }}-${{ inputs.hash }}
-      - if: github.event_name != 'push' || steps.pass.outputs.cache-hit != 'true'
-        shell: bash
-        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
-      - if: env.RUN == 'true'
-        run: cargo +stable test --release --locked -p ritsu-demo --features service --no-run
-      - if: env.RUN == 'true'
-        name: Check each feature
-        run: timeout 600 cargo +stable test --release --locked -p ritsu-demo --features service --lib --test service
-      - if: env.RUN == 'true'
-        name: Verify every byte under load and across restarts
+      - run: bash scripts/check.sh "demo-$DRIVER"
         env:
-          RITSU_DEMO_SECONDS: ${{ inputs.seconds || '300' }}
-          RITSU_DEMO_CLIENTS: ${{ inputs.clients || '4' }}
-          RITSU_DEMO_RESTARTS: ${{ inputs.restarts || '10' }}
-          TMPDIR: ${{ runner.temp }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          ulimit -n 1024
-          cargo +stable test --release --locked -p ritsu-demo --features service --test load -- \
-            --nocapture "with_the_${RITSU_DEMO_DRIVER}_driver" |& tee load.log
-          grep -Fq '1 passed' load.log
-          { echo '```'; grep "^$RITSU_DEMO_DRIVER: " load.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          DRIVER: ${{ matrix.driver }}
+          RITSU_DEMO_SECONDS: ${{ inputs.seconds }}
+          RITSU_DEMO_CLIENTS: ${{ inputs.clients }}
+          RITSU_DEMO_RESTARTS: ${{ inputs.restarts }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && env.RUN == 'true'
+        if: failure()
         with:
           name: demo-${{ matrix.driver }}-${{ github.sha }}
-          path: |
-            load.log
-            ${{ runner.temp }}/ritsu-demo-*/log
+          path: .tools/ci-out
+          include-hidden-files: true
           retention-days: 14

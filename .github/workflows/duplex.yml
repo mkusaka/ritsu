@@ -1,75 +1,31 @@
 name: TLS duplex progress
+# Six minutes for each case. A push repeats the same cases for one minute, see the suite duplex.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/duplex.yml'
-      - 'crates/ritsu-tls/src/transport.rs'
-      - 'crates/ritsu-tls/src/stream.rs'
-      - 'crates/ritsu-tls/src/wire.rs'
-      - 'crates/ritsu-tls/tests/duplex.rs'
-      - 'crates/ritsu-tls/tests/rhythm.rs'
+    inputs:
+      seconds:
+        description: Time for each of the six cases
+        default: '360'
+  schedule:
+    - cron: '53 1 * * *'
 permissions:
   contents: read
 jobs:
   alternate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        test:
-          - alternating_with_an_echo_server_finishes
-          - alternating_with_an_echo_server_finishes_unsplit
-          - alternating_with_an_echo_server_finishes_without_tls
-        driver: [reactor, worker]
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check every rhythm of an unsplit stream with exact timing
-        if: endsWith(matrix.test, 'unsplit') && matrix.driver == 'reactor'
-        run: cargo +stable test --locked -p ritsu-tls --features test-clock --test rhythm
-      - name: Repeat in parallel under CPU load
+      - run: rustup toolchain install stable --profile minimal
+      - run: bash scripts/check.sh duplex
         env:
-          CASE: ${{ matrix.test }}
-          RITSU_TEST_IO_DRIVER: ${{ matrix.driver }}
-        run: |
-          set -euo pipefail
-          uname -a
-          binary=$(cargo +stable test --locked -p ritsu-tls --test duplex --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "duplex") | .executable')
-          for _ in $(seq "$(nproc)"); do
-            (while :; do :; done) &
-            trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
-          done
-          mkdir logs
-          export binary
-          # New copies start for six minutes. A stall reports itself within
-          # about 60 seconds and the test itself ends after 120.
-          export end=$((SECONDS + 360))
-          copies() {
-            local round=0
-            while ((SECONDS < end)); do
-              round=$((round + 1))
-              local log="logs/$1-$round.log"
-              if "$binary" --exact "$CASE" --nocapture >"$log" 2>&1 && grep -Fq '1 passed' "$log"; then
-                rm "$log"
-              else
-                echo "copy $1 failed in round $round" | tee -a failures
-                break
-              fi
-            done
-            echo "copy $1 finished $round rounds"
-          }
-          pids=()
-          for copy in $(seq 16); do
-            copies "$copy" &
-            pids+=("$!")
-          done
-          wait "${pids[@]}"
-          if [[ -e failures ]]; then
-            for log in logs/*.log; do echo "== $log"; cat "$log"; done
-            exit 1
-          fi
+          RITSU_DUPLEX_SECONDS: ${{ inputs.seconds || '360' }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duplex-${{ github.sha }}
+          path: .tools/ci-out
+          include-hidden-files: true
+          retention-days: 14

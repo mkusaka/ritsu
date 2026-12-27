@@ -2,11 +2,16 @@
 name: Timers of the prototype
 on:
   workflow_dispatch:
+# Measurements take turns, so that they do not hold all slots of the account.
+concurrency:
+  group: measurements
+  queue: max
 permissions:
   contents: read
 jobs:
   timers:
     strategy:
+      max-parallel: 3
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]

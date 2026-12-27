@@ -8,6 +8,10 @@ on:
       rounds:
         description: Rounds of all variants for each scenario
         default: '5'
+# Measurements take turns, so that they do not hold all slots of the account.
+concurrency:
+  group: measurements
+  queue: max
 permissions:
   contents: read
 env:
@@ -31,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: State the scenarios and the rule before anything is measured
@@ -51,6 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
+      max-parallel: 3
       fail-fast: false
       matrix:
         group: [plain, tls, distance]
@@ -60,7 +65,7 @@ jobs:
           - { group: distance, host: 2 }
           - { group: distance, host: 3 }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
@@ -73,7 +78,7 @@ jobs:
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
           python3 perf/receive.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" ${VARIANTS:+--variants "$VARIANTS"} --out results
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: receive-${{ matrix.group }}-${{ matrix.host }}
@@ -85,17 +90,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           pattern: receive-*
       - run: |
           set -o pipefail
           python3 perf/receive.py report artifacts --csv receive.csv | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: summary

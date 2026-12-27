@@ -1,53 +1,82 @@
 name: macOS readiness
+# macOS has few slots, so no other check waits for this one. It starts for code that differs on
+# macOS and once a day. The first job of Checks says if macOS has not passed yet. scripts/test-ci-select.py
+# fails if a file with code for macOS is missing here.
 on:
-  # ci.yml calls this for a push, and only if its inputs changed. See docs/ci.md.
-  workflow_call:
-    inputs:
-      hash:
-        description: Hash of the inputs, for the stored pass
-        type: string
-        required: true
   workflow_dispatch:
+  schedule:
+    - cron: '37 17 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'crates/ritsu/src/internal.rs'
+      - 'crates/ritsu/src/io.rs'
+      - 'crates/ritsu/src/io/**'
+      - 'crates/ritsu/src/primitives.rs'
+      - 'crates/ritsu/src/process.rs'
+      - 'crates/ritsu/src/process/**'
+      - 'crates/ritsu/src/signal.rs'
+      - 'crates/ritsu/src/signal/**'
+      - 'crates/ritsu/src/stdio.rs'
+      - 'crates/ritsu/src/timed.rs'
+      - 'crates/ritsu/examples/soak.rs'
+      - 'crates/ritsu/tests/*driver*.rs'
+      - 'crates/ritsu/tests/builder.rs'
+      - 'crates/ritsu/tests/platform.rs'
+      - 'crates/ritsu/tests/process.rs'
+      - 'crates/ritsu/tests/signal.rs'
+      - 'crates/ritsu/tests/sockets.rs'
+      - 'crates/ritsu/tests/stdio.rs'
+      - 'crates/ritsu/tests/test_clock.rs'
+      - 'crates/ritsu/tests/transfer.rs'
+      - 'crates/ritsu/tests/support/**'
+      - 'crates/ritsu-core-proto/src/driver.rs'
+      - 'crates/ritsu-core-proto/src/source.rs'
+      - 'crates/ritsu-core-proto/src/sys.rs'
+      - 'crates/ritsu-core-proto/src/sys/kqueue.rs'
+# Finish the current run, then run the newest pending revision.
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
 permissions:
   contents: read
+  actions: read
 env:
   # Nothing reads this state in a fresh checkout. A panic names its line without it.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  poll:
+  macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      # A run that was queued behind this one may have passed the same inputs since the decision.
-      # Saved after the last step, and only if every step passed.
-      - id: pass
-        if: inputs.hash != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tools/passed
-          key: passed-macos-${{ inputs.hash }}
-      - if: github.event_name != 'push' || steps.pass.outputs.cache-hit != 'true'
+      # This job may have waited long for a slot. Test the newest commit then, unless CI itself changed.
+      - name: Move on to the newest commit
+        if: github.event_name == 'push'
         shell: bash
-        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
-      - if: env.RUN == 'true'
-        run: rustup toolchain install stable --profile minimal --component clippy
-      - if: env.RUN == 'true'
-        name: Inspect native production graph
         run: |
-          cargo +stable tree --locked -p ritsu --edges normal --prefix none > graph
-          cat graph
-          if grep -E '^(async-io|tokio|smol) ' graph; then exit 1; fi
-      - if: env.RUN == 'true'
-        run: cargo +stable clippy --locked -p ritsu --lib -- -D warnings
-      - if: env.RUN == 'true'
-        run: 'cargo +stable test --locked -p ritsu --lib io::'
-      - if: env.RUN == 'true'
-        run: 'cargo +stable test --locked -p ritsu --lib --features inline-readiness io::'
-      - if: env.RUN == 'true'
-        run: cargo +stable test --locked --workspace --all-features
-      - if: env.RUN == 'true'
-        run: cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          if ! git diff --quiet HEAD FETCH_HEAD && git diff --quiet HEAD FETCH_HEAD -- .github scripts/ci-select.py scripts/ci-run.py; then
+            git checkout -q --detach FETCH_HEAD
+            echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
+          fi
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME != push ]]; then set -- --full; fi
+          python3 scripts/ci-run.py --red "$@" macos
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}

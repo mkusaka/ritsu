@@ -1,9 +1,6 @@
 name: Native recovery endurance
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/recovery-soak.yml']
 permissions:
   contents: read
 jobs:

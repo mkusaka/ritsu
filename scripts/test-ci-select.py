@@ -3,6 +3,7 @@ import io
 import itertools
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import unittest
@@ -10,9 +11,12 @@ from unittest import mock
 
 SCRIPT = Path(__file__).with_name("ci-select.py")
 select = runpy.run_path(str(SCRIPT))
-SUITES, FILES = [*select["SUITES"], *select["CALLS"]], select["tree"]()
-NONE, ALL = set(), set(SUITES)
+SUITES, FILES = [*select["SUITES"]], select["tree"]()
 MIRI = {s for s in SUITES if s.startswith("miri-")}
+NIGHTLY = MIRI | {"fuzz"}
+# These suites run for every push. Their keys decide nothing.
+EVERY_TIME = {s for s in SUITES if "always" in select["SUITES"][s]}
+NONE, ALL = set(), set(SUITES) - EVERY_TIME
 
 
 WORDS, SCANNED, COUNTER = {}, {}, itertools.count()
@@ -22,7 +26,7 @@ def keys(files, texts, tools=("stable", "nightly")):
     read = lambda path: texts[path] if path in texts else (select["ROOT"] / path).read_text(errors="replace")
     source = select["Tree"](files, read, WORDS, scanned=SCANNED)
     return {
-        suite: select["key"](suite, source, [tools[0], *([tools[1]] if suite in MIRI else [])])
+        suite: select["key"](suite, source, [tools[0], *([tools[1]] if suite in NIGHTLY else [])])
         for suite in SUITES
     }
 
@@ -39,14 +43,18 @@ def selected(edit=(), add=(), remove=(), texts=None):
     files |= {path: f"100644 {next(COUNTER)}" for path in (*edit, *add)}
     texts = {path: "" for path in add} | (texts or {})
     after = keys(files, texts)
-    return {suite for suite in SUITES if after[suite] != BEFORE[suite]}
+    return {suite for suite in SUITES if after[suite] != BEFORE[suite]} - EVERY_TIME
 
 
 VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
-            "storage-controls", "weak-memory"}
+            "storage-controls", "weak-even", "weak-odd"}
+WEAK = {"weak-even", "weak-odd"}
+DEMO = {"demo-reactor", "demo-worker"}
+# The files of a suite with watches decide. An unknown file does not start it.
+WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
 WHOLE = {"stable", "features", "macos"}
-STRESS = {"stress", "worker-stress"}
-RITSU = {"uring", "comparison", "windows", "demo", "counts"} | MIRI - {"miri-memory"} | WHOLE | STRESS
+STRESS = {"stress-thread", "stress-worker", "worker-stress"}
+RITSU = {"uring", "comparison", "windows", "counts"} | DEMO | MIRI - {"miri-memory"} | WHOLE | STRESS
 
 
 class Table(unittest.TestCase):
@@ -68,20 +76,22 @@ class Table(unittest.TestCase):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
         for crate in ("http", "ws"):
-            self.check(WHOLE | STRESS | {"demo", "counts"}, edit=[f"crates/ritsu-{crate}/README.md"])
-        self.check(WHOLE | STRESS | {"demo"}, edit=["crates/ritsu-tls/README.md"])
+            self.check(WHOLE | STRESS | DEMO | {"counts"}, edit=[f"crates/ritsu-{crate}/README.md"])
+        self.check(WHOLE | STRESS | DEMO, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
     def test_one_crate(self):
         # Nothing below the HTTP crate depends on it.
-        http = WHOLE | STRESS | {"demo", "counts"}
+        http = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
         self.check(http, edit=["crates/ritsu-http/src/serve.rs"])
-        self.check(WHOLE | {"demo"}, edit=["crates/ritsu-demo/src/server.rs"])
+        self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
         self.check(http, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
+        self.check(WHOLE | STRESS | DEMO | {"duplex"}, edit=["crates/ritsu-tls/src/wire.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -99,13 +109,14 @@ class Table(unittest.TestCase):
 
     def test_measurements(self):
         self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/network.rs"])
+        self.check({"comparison", "features", "macos", "worker-tcp"}, edit=["perf/src/bin/worker_tcp.rs"])
         self.check({"counts"}, edit=["perf/baseline/src/bin/bench.rs"])
         self.check({"counts"}, edit=["perf/baseline/limits.csv"])
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
-        self.check({"storage-controls", "weak-memory"}, edit=["crates/verus-memory/check-controls.sh"])
-        self.check({"runtime-proofs", "library-proofs", "storage-controls", "weak-memory"}, edit=["crates/verus-memory/check-owner.py"])
+        self.check({"storage-controls"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
+        self.check({"runtime-proofs", "library-proofs", "storage-controls"} | WEAK, edit=["crates/verus-memory/check-owner.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Two suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "stable"}, edit=["scripts/run-proofs.py"])
@@ -114,63 +125,74 @@ class Table(unittest.TestCase):
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
-        self.check({"weak-memory"}, edit=["scripts/weak-parallel.sh"])
-        self.check({"weak-memory", "models"}, edit=["scripts/memory.sh"])
-        self.check({"macos"}, edit=[".github/workflows/macos.yml"])
-        self.check(NONE, edit=[".github/workflows/fuzz.yml", "scripts/fuzz.sh"])
+        self.check(WEAK, edit=["scripts/weak-parallel.sh"])
+        self.check(WEAK | {"models"}, edit=["scripts/memory.sh"])
+        self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
+        self.check(DEMO, edit=["scripts/demo.sh"])
+        self.check({"deny"}, edit=["scripts/deny.sh"])
+        self.check(NONE, edit=[".github/workflows/fuzz.yml", ".github/workflows/macos.yml", ".github/workflows/native-soak.yml"])
+
+    def test_parts_of_check(self):
+        """A change of check.sh selects the suites whose part changed."""
+        text = (select["ROOT"] / "scripts/check.sh").read_text()
+        self.check({"uring"}, edit=["scripts/check.sh"], texts={"scripts/check.sh": text.replace("RITSU_SOAK_SECONDS=160", "RITSU_SOAK_SECONDS=1")})
+        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/check.sh"], texts={"scripts/check.sh": text.replace("roots=()", "roots=(x)")})
+        self.check(ALL, edit=["scripts/check.sh"], texts={"scripts/check.sh": text.replace("set -euo pipefail", "set -eu")})
 
     def test_everything_that_selects_all(self):
-        for path in (".github/workflows/ci.yml", "scripts/check.sh", "scripts/ci-select.py", "scripts/bootstrap.sh",
+        for path in (".github/workflows/ci.yml", "scripts/ci-select.py", "scripts/ci-run.py", "scripts/bootstrap.sh",
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
-                     "crates/ritsu-http/Cargo.toml", "deny.toml", ".gitignore"):
-            self.check(ALL, edit=[path])
-        self.check(ALL, add=["rust-toolchain.toml"])
-        self.check(ALL, add=["something.unknown"])
-        self.check(ALL, add=["crates/ritsu/build.bin"])
-        self.check(ALL, add=["scripts/nobody-starts-this.py"])
+                     "crates/ritsu/Cargo.toml", "deny.toml", ".gitignore"):
+            self.check(ALL - WATCHING, edit=[path])
+        self.check(ALL - WATCHING | {"fuzz"}, edit=["fuzz/Cargo.lock"])
+        self.check(ALL - WATCHING | {"fuzz"}, edit=["crates/ritsu-http/Cargo.toml"])
+        self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
+        self.check(ALL - WATCHING, add=["something.unknown"])
+        self.check(ALL - WATCHING, add=["crates/ritsu/build.bin"])
+        self.check(ALL - WATCHING, add=["scripts/nobody-starts-this.py"])
 
     def test_compilers(self):
         later = keys(FILES, {}, ("later", "nightly"))
         self.assertTrue(all(later[s] != BEFORE[s] for s in SUITES))
         later = keys(FILES, {}, ("stable", "later"))
-        self.assertEqual({s for s in SUITES if later[s] != BEFORE[s]}, MIRI)
+        self.assertEqual({s for s in SUITES if later[s] != BEFORE[s]}, NIGHTLY)
 
 
 class Reports(unittest.TestCase):
     def test_since_when(self):
-        runs = [{"id": n, "head_sha": f"c{n}"} for n in range(9, 0, -1)]
-        # Run 8 was cancelled, and selection skipped the suite in run 6.
-        results = {9: "failure", 8: "cancelled", 7: "failure", 5: "timed_out", 4: "success", 3: "failure"}
-        jobs = lambda run: {"a": results[run]} if run in results else {}
-        self.assertEqual(select["history"](runs, jobs, {"a"}), ({"a": "c4"}, {"a": "c5"}))
-        self.assertEqual(select["history"](runs[:3], jobs, {"a"}), ({}, {"a": "c7"}))
+        # c8 was cancelled, and selection skipped the suite at c6.
+        commits = [f"c{n}" for n in range(9, 0, -1)]
+        outcome = {"c9": False, "c7": False, "c5": False, "c4": True, "c3": False}
+        results = {c: [{"a": (ok, "k")}] for c, ok in outcome.items()}
+        self.assertEqual(select["since"]("a", commits, results), ("c4", "c5"))
+        self.assertEqual(select["since"]("a", commits[:3], results), (None, "c7"))
+        self.assertEqual(select["since"]("b", commits, results), (None, None))
 
-    def test_newer_runs_do_not_count(self):
-        runs = [{"id": 7}, {"id": 9}, {"id": 8}]
-        self.assertEqual(select["older"](runs, "9"), [{"id": 8}, {"id": 7}])
-        self.assertEqual(len(select["older"](runs, None)), 3)
+    def test_macos(self):
+        def record(commit, ok, value):
+            return {"commit": commit, "time": "2026-12-27T10:00:00Z", "results": {"macos": (ok, value)}}
+        state = select["macos_state"]
+        self.assertEqual(state("k2", [record("b", True, "k2"), record("a", False, "k1")]), ("macOS passed with these files.", True))
+        text, fine = state("k3", [record("b", False, "k2"), record("a", True, "k1")])
+        self.assertFalse(fine)
+        self.assertIn("has not passed", text)
+        self.assertIn("The last pass was a at 2026-12-27T10:00", text)
+        self.assertIn("macOS fails", state("k2", [record("b", False, "k2")])[0])
+        self.assertFalse(state("k", [])[1])
 
-    def test_results_of_a_run(self):
-        jobs = [{"name": n, "conclusion": c} for n, c in (
-            ("check (stable)", "success"), ("stress / linux (thread)", "failure"), ("stress / linux (worker)", "success"),
-            ("demo / load (worker)", "success"), ("demo / load (reactor)", "cancelled"), ("counts", "failure"), ("select", "success"))]
-        self.assertEqual(select["outcomes"](jobs), {"stable": "success", "stress": "failure", "demo": "cancelled", "counts": "failure"})
+    def test_daily(self):
+        def run(name, conclusion, at, branch="main"):
+            return {"name": name, "conclusion": conclusion, "created_at": at, "head_branch": branch}
+        runs = [run("Fuzzing", "failure", "1"), run("Fuzzing", "success", "2"), run("Deep checks", "failure", "3"),
+                run("Deep checks", "cancelled", "4"), run("Checks", "failure", "5", "other"), run("Unknown", "failure", "6")]
+        self.assertEqual([r["name"] for r in select["failed_daily"](runs)], ["Deep checks"])
 
-    def test_legs(self):
-        names = {"demo-reactor": "passed-demo-reactor-12ab", "demo-worker": "passed-demo-worker-12ab", "macos": "passed-macos-34cd"}
-        found = select["calls"](names, ["demo-worker", "macos"])
-        self.assertEqual(found, {"demo": {"legs": '["worker"]', "hash": "12ab"}, "macos": {"legs": '[""]', "hash": "34cd"}})
-        self.assertEqual(select["calls"](names, []), {})
-
-    def test_called_workflows_exist(self):
-        text = (select["ROOT"] / ".github/workflows/ci.yml").read_text()
-        for suite in select["CALLS"]:
-            if suite != "counts":
-                self.assertIn(f"uses: ./.github/workflows/{suite}.yml", text)
-                called = (select["ROOT"] / f".github/workflows/{suite}.yml").read_text()
-                self.assertIn(f"key: passed-{suite}-", called)
-                self.assertNotIn("  push:", called)
-            self.assertIn(f"calls)['{suite}']" if suite != "counts" else "calls).counts", text)
+    def test_daily_workflows_exist(self):
+        names = {}
+        for path in (select["ROOT"] / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            names[re.search(r"(?m)^name: (.*)$", text)[1]] = "  schedule:" in text
+        self.assertEqual({n for n, daily in names.items() if daily}, set(select["DAILY"]))
 
     def test_audit(self):
         read = lambda path: (select["ROOT"] / path).read_text(errors="replace")
@@ -183,40 +205,82 @@ class Reports(unittest.TestCase):
         self.assertEqual(select["audit"](source, "stable", log), ([], 2))
 
 
-class Passes(unittest.TestCase):
-    def test_decision(self):
-        names = {"a": "key-a", "b": "key-b"}
-        known = lambda name: name == "key-a"
-        self.assertEqual(select["decide"](names, known, False), (["b"], ["a"]))
-        # A complete run repeats a known pass and still reports that it was known.
-        self.assertEqual(select["decide"](names, known, True), (["a", "b"], ["a"]))
+class Records(unittest.TestCase):
+    RESULTS = {"stable": (True, "0123456789ab"), "miri-io": (False, "ba9876543210")}
 
-    def answer(self, caches):
+    def test_name(self):
+        name = select["record_name"]("c" * 64, "7-1-stable", self.RESULTS)
+        self.assertEqual(select["parse_record"](name), {"commit": "c" * 12, "results": self.RESULTS})
+        self.assertIsNone(select["parse_record"]("passed-stable-0123"))
+        # Even a job with every suite fits into a name of GitHub.
+        for job in select["pack"]([s for s in SUITES if select["SUITES"][s]["group"] != "quick"], True):
+            select["record_name"]("c" * 64, "9" * 12 + "-10-" + job["suites"].split()[0],
+                                  {s: (False, "0" * 12) for s in job["suites"].split()})
+
+    def answer(self, caches, wanted):
         environment = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_REF": "refs/pull/1/merge"}
         body = io.BytesIO(json.dumps({"actions_caches": caches}).encode())
         with mock.patch.dict(os.environ, environment), mock.patch("urllib.request.urlopen", return_value=body):
-            return select["known_or_run"]("k")
+            return select["known_passes"](wanted)
 
     def test_whose_pass_counts(self):
-        self.assertTrue(self.answer([{"key": "k", "ref": "refs/heads/main"}]))
-        self.assertTrue(self.answer([{"key": "k", "ref": "refs/pull/1/merge"}]))
-        self.assertFalse(self.answer([{"key": "k", "ref": "refs/pull/2/merge"}]))
-        # GitHub matches by prefix.
-        self.assertFalse(self.answer([{"key": "k-longer", "ref": "refs/heads/main"}]))
-        self.assertFalse(self.answer([]))
+        name = select["record_name"]("c" * 64, "7-1-stable", self.RESULTS)
+        wanted = {"stable": "0123456789ab", "miri-io": "ba9876543210", "uring": "0123456789ab"}
+        for ref, known in (("refs/heads/main", {"stable"}), ("refs/pull/1/merge", {"stable"}),
+                           ("refs/pull/2/merge", set()), ("refs/heads/ci-trial", set())):
+            self.assertEqual(self.answer([{"key": name, "ref": ref, "created_at": "1"}], wanted), known, ref)
+        self.assertEqual(self.answer([{"key": name, "ref": "refs/heads/main", "created_at": "1"}], {"stable": "another"}), set())
+        self.assertEqual(self.answer([], wanted), set())
 
     def test_no_answer_means_run(self):
         environment = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}
         with mock.patch.dict(os.environ, environment), \
                 mock.patch("urllib.request.urlopen", side_effect=OSError), mock.patch("sys.stderr", io.StringIO()):
-            self.assertFalse(select["known_or_run"]("k"))
+            self.assertEqual(select["known_passes"]({"stable": "k"}), set())
+
+
+    def test_no_compiler_date(self):
+        answers = [OSError("slow"), io.BytesIO(b"2026-12-24\n"), OSError(), OSError(), OSError()]
+        with mock.patch("urllib.request.urlopen", side_effect=answers), mock.patch("sys.stderr", io.StringIO()):
+            dates = select["toolchains"](pause=0)
+        self.assertEqual(dates["stable"], "2026-12-24")
+        self.assertTrue(dates["nightly"].startswith("unknown at"))
+
+
+class Jobs(unittest.TestCase):
+    def test_every_suite_once(self):
+        linux = [s for s in SUITES if select["SUITES"][s]["group"] not in ("quick", "windows", "macos")]
+        for full in (False, True):
+            jobs = select["pack"](linux, full)
+            self.assertEqual(sorted(s for j in jobs for s in j["suites"].split()), sorted(linux))
+            # Suites that share builds or stored answers stay together.
+            for job in jobs:
+                for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
+                    self.assertLessEqual({s for s in linux if select["SUITES"][s]["group"] == group}, set(job["suites"].split()))
+        self.assertEqual(select["pack"]([]), [])
+
+    def test_needs(self):
+        job, = select["pack"](["weak-even"])
+        self.assertEqual((job["suites"], job["needs"]), ("weak-even", "verus weak"))
 
 
 class Coverage(unittest.TestCase):
     def test_every_suite_exists(self):
         text = (select["ROOT"] / "scripts/check.sh").read_text()
-        for suite in select["SUITES"]:
+        for suite in SUITES:
             self.assertRegex(text, rf"(?m)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$")
+
+    def test_macos_starts_for_its_code(self):
+        text = (select["ROOT"] / ".github/workflows/macos.yml").read_text()
+        patterns = re.findall(r"(?m)^      - '([^']+)'$", text)
+        starts = [re.compile(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$") for p in patterns]
+        for pattern, start in zip(patterns, starts):
+            self.assertTrue("**" in pattern or any(start.match(p) for p in FILES), f"{pattern} matches no file")
+        for path in FILES:
+            if path.startswith("crates/") and path.endswith(".rs") and "/loom/" not in path:
+                code = re.sub(r"(?m)^\s*//.*$", "", (select["ROOT"] / path).read_text(errors="replace"))
+                if 'target_os = "macos"' in code or "kqueue" in path:
+                    self.assertTrue(any(s.match(path) for s in starts), f"{path} is missing in macos.yml")
 
 
 if __name__ == "__main__":

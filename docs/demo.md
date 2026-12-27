@@ -80,8 +80,8 @@ driver.
 | RITSU_DEMO_STEALING | Work stealing of the server |
 | RITSU_DEMO_DRIVER | I/O driver of the server in the service tests |
 
-The [workflow](../.github/workflows/demo.yml) runs five minutes per driver on Linux.
-Start it by hand for a longer run.
+[CI](ci.md) runs five minutes per driver on Linux. Start the
+[workflow](../.github/workflows/demo.yml) by hand for a longer run.
 
 ## Friction log
 

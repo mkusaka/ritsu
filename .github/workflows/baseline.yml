@@ -5,6 +5,10 @@ on:
       rounds:
         description: Rounds of all runtimes for each scenario
         default: '5'
+# Measurements take turns, so that they do not hold all slots of the account.
+concurrency:
+  group: measurements
+  queue: max
 permissions:
   contents: read
 env:
@@ -26,6 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
+      max-parallel: 3
       fail-fast: false
       matrix:
         group: [micro, echo, skew]

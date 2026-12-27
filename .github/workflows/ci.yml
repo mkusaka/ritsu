@@ -8,290 +8,264 @@ on:
     - cron: '7 18 * * *'
   workflow_dispatch:
     inputs:
+      full:
+        description: Run every suite, whatever passed before. Otherwise select like for a push
+        type: boolean
+        default: true
       audit:
-        description: Trace each suite and compare the files it opens with its inputs
+        description: Trace suites and compare the files that they open with their inputs
         type: boolean
         default: false
+# One run at a time for pushes. Only the newest push waits, and GitHub ends the others in between
+# before they take a slot. The newest one covers them, because it runs what has not passed yet.
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
-  # Look up stored passes and the jobs of this run
+  # Look up earlier results
   actions: read
 env:
   # Nothing reads this state in a fresh checkout. A panic names its line without it.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  VERIFIED: runtime-proofs library-proofs liveness models runtime-controls io-controls storage-controls
-  FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
 jobs:
-  select:
+  # The decision and every check that takes seconds. A change that affects nothing ends here.
+  first:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
-      matrix: ${{ steps.decide.outputs.matrix }}
-      calls: ${{ steps.decide.outputs.calls }}
-      same: ${{ steps.decide.outputs.same }}
+      jobs: ${{ steps.decide.outputs.jobs }}
+      windows: ${{ steps.decide.outputs.windows }}
+    env:
+      SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - run: python3 scripts/test-ci-select.py
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
+      - id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/similarity-rs
+          key: similarity-rs-${{ env.SIMILARITY }}-${{ runner.os }}
+      - if: steps.tool.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked --git https://github.com/mizchi/similarity --rev "$SIMILARITY" similarity-rs
+      - name: Install cargo-shear and cargo-deny
+        run: |
+          fetch() {
+            curl --retry 3 -fsSL "https://github.com/$1" -o "$RUNNER_TEMP/tool.tgz"
+            echo "$2  $RUNNER_TEMP/tool.tgz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/tool.tgz" -C ~/.cargo/bin "${@:3}"
+          }
+          fetch Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-x86_64-unknown-linux-gnu.tar.gz \
+            282df08ba38e7fb2156d4e40bfd70bb9269c9c0563431d7865594ffcd422bb91 cargo-shear
+          fetch EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+            f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c --strip-components=1 --wildcards '*/cargo-deny'
+      - id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SUITES: ${{ steps.decide.outputs.quick }}
+        run: |
+          if [[ $FULL == true ]]; then set -- --full; fi
+          read -ra suites <<< "$SUITES"
+          python3 scripts/ci-run.py --red "$@" "${suites[@]}"
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}
+      - name: macOS and the daily runs
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-select.py --status || echo '::warning::No answer about macOS and the daily runs'
 
-  check:
-    needs: select
-    if: needs.select.outputs.matrix != '[]'
-    name: check (${{ matrix.suite }})
-    # A long Miri run must not delay the next independent proof check.
-    # Finish the current main job, then run its newest pending revision.
-    concurrency:
-      group: suite-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ matrix.suite }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # The affected suites, packed into few jobs. Only the decision has to succeed first, not the quick checks.
+  suites:
+    needs: first
+    if: ${{ !cancelled() && needs.first.outputs.jobs != '' && needs.first.outputs.jobs != '[]' }}
+    name: ${{ matrix.suites }}
     runs-on: ubuntu-24.04
-    # A complete run repeats every proof.
-    timeout-minutes: 30
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.select.outputs.matrix) }}
+        include: ${{ fromJSON(needs.first.outputs.jobs) }}
+    env:
+      VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # A run that was queued behind this one may have passed the same inputs since the decision.
-      # Saved after the last step, and only if every step passed.
-      - id: pass
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tools/passed
-          key: ${{ matrix.key }}
-      - if: env.FULL == 'true' || steps.pass.outputs.cache-hit != 'true'
+      # This job may have waited long for a slot. Test the newest commit then, unless CI itself changed.
+      - name: Move on to the newest commit
+        if: github.event_name == 'push'
         shell: bash
-        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
-      - if: env.RUN == 'true' && !startsWith(matrix.suite, 'miri-')
-        run: WITH_OHM=0 bash scripts/bootstrap.sh
-      - if: env.RUN == 'true' && (startsWith(matrix.suite, 'miri-'))
-        run: rustup toolchain install nightly --profile minimal --component miri
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          if ! git diff --quiet HEAD FETCH_HEAD && git diff --quiet HEAD FETCH_HEAD -- .github scripts/ci-select.py scripts/ci-run.py; then
+            git checkout -q --detach FETCH_HEAD
+            echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
+          fi
+      - if: contains(matrix.needs, 'nextest') || contains(matrix.needs, 'verus') || contains(matrix.needs, 'ohm')
+        env:
+          WITH_VERUS: ${{ contains(matrix.needs, 'verus') && '1' || '0' }}
+          WITH_OHM: ${{ contains(matrix.needs, 'ohm') && '1' || '0' }}
+        run: bash scripts/bootstrap.sh
+      - if: contains(matrix.needs, 'miri')
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src && cargo +nightly miri setup
+      - if: contains(matrix.needs, 'weak')
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,rustc-dev,llvm-tools
+      - if: contains(matrix.needs, 'weak')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: verifier
+        with:
+          path: .tools/weak/source/target-verus/debug
+          # It keeps the Z3 that it was built with.
+          key: weak-v2-ubuntu24-${{ runner.arch }}-${{ env.VERUS_REV }}
+      - name: Build pinned Verus with weak memory
+        if: contains(matrix.needs, 'weak') && steps.verifier.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -eo pipefail
+          curl -fsSL --retry 3 "https://codeload.github.com/verus-lang/verus/tar.gz/$VERUS_REV" -o .tools/weak.tgz
+          echo 'ade53cc12c0ea869696ea5dd78afed8fef06ff8cf171903cca372816f6b3840f  .tools/weak.tgz' | sha256sum -c -
+          mkdir -p .tools/weak
+          tar xzf .tools/weak.tgz --strip-components=1 -C .tools/weak
+          cp .tools/verus-x86-linux/z3 .tools/weak/source/
+          cd .tools/weak/source
+          source ../tools/activate
+          vargo build --vstd-weak-memory
       # Answers of the verifier, each under a hash of its input. An old entry is never wrong.
-      - if: env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
+      - if: contains(matrix.needs, 'verus')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/proof-cache
-          key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
-          restore-keys: proofs-v2-${{ matrix.suite }}-
-      - if: env.RUN == 'true'
-        env:
-          RITSU_PROOF_FRESH: ${{ env.FULL == 'true' && '1' || '' }}
-          RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
-          AUDIT: ${{ inputs.audit || github.event_name == 'schedule' }}
-          SUITE: ${{ matrix.suite }}
-        run: |
-          if [[ $AUDIT == true ]]; then
-            command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-            strace -f -y -qq --seccomp-bpf -e trace=open,openat -e status=successful -o "$RUNNER_TEMP/opened" \
-              bash scripts/check.sh "$SUITE"
-            python3 scripts/ci-select.py --audit "$SUITE" "$RUNNER_TEMP/opened"
-          else
-            bash scripts/check.sh "$SUITE"
-          fi
-      - if: always() && env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
-        run: |
-          [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
-            { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always() && env.RUN == 'true' && (contains(env.VERIFIED, matrix.suite))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tools/proof-cache
-          key: proofs-v2-${{ matrix.suite }}-${{ github.sha }}
-
-  macos:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['macos']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: macos-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/macos.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['macos'].hash }}
-
-  windows:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['windows']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: windows-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/windows.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['windows'].hash }}
-
-  stress:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['stress']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: stress-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/stress.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['stress'].hash }}
-      legs: ${{ fromJSON(needs.select.outputs.calls)['stress'].legs }}
-
-  worker-stress:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['worker-stress']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: worker-stress-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/worker-stress.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['worker-stress'].hash }}
-
-  demo:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['demo']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: demo-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/demo.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['demo'].hash }}
-      legs: ${{ fromJSON(needs.select.outputs.calls)['demo'].legs }}
-
-  weak-memory:
-    needs: select
-    if: github.event_name != 'pull_request' && fromJSON(needs.select.outputs.calls)['weak-memory']
-    # Finish the current run, then run the newest pending revision.
-    concurrency:
-      group: weak-memory-${{ github.event_name }}-${{ github.ref }}
-    uses: ./.github/workflows/weak-memory.yml
-    with:
-      hash: ${{ fromJSON(needs.select.outputs.calls)['weak-memory'].hash }}
-      legs: ${{ fromJSON(needs.select.outputs.calls)['weak-memory'].legs }}
-
-  # Say since when a failing suite fails, and whether selection would have skipped it.
-  failures:
-    needs: [select, check, counts, macos, windows, stress, worker-stress, demo, weak-memory]
-    if: failure() && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - env:
-          GITHUB_TOKEN: ${{ github.token }}
-          SAME: ${{ needs.select.outputs.same }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci-select.py --failed > failed
-          mapfile -t suites < failed
-          if ((${#suites[@]} == 0)); then exit 0; fi
-          python3 scripts/ci-select.py --red "${suites[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ $FULL != true ]]; then exit 0; fi
-          result=0
-          for suite in "${suites[@]}"; do
-            if jq -e --arg suite "$suite" 'any(.[]; . == $suite or startswith($suite + "-"))' <<< "$SAME" > /dev/null; then
-              message="$suite failed with inputs that passed before. Add the missing input to scripts/ci-select.py, or fix the unstable check."
-              echo "::error title=Selection would have skipped this failure::$message"
-              echo "- $message" >> "$GITHUB_STEP_SUMMARY"
-              result=1
-            fi
-          done
-          exit "$result"
-
-  shear:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      VERSION: 1.14.1
-      DIGEST: 282df08ba38e7fb2156d4e40bfd70bb9269c9c0563431d7865594ffcd422bb91
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - run: |
-          curl --retry 3 -fsSL "https://github.com/Boshen/cargo-shear/releases/download/v$VERSION/cargo-shear-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/shear.tgz"
-          echo "$DIGEST  $RUNNER_TEMP/shear.tgz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/shear.tgz" -C ~/.cargo/bin cargo-shear
-      - run: bash scripts/shear.sh
-
-  coverage:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - run: python3 scripts/test-proof-coverage.py
-      - run: python3 scripts/test-cached-verus.py
-      # Reads links in every page, so it runs for every change
-      - run: python3 scripts/test-decisions.py && python3 scripts/decisions.py
-      - run: |
-          result=0
-          python3 scripts/proof-coverage.py --check || result=$?
-          python3 scripts/proof-coverage.py >> "$GITHUB_STEP_SUMMARY"
-          exit "$result"
-
-  # Allocations, sizes and system calls. They do not depend on the load of the
-  # host, so a number that grew is a change of the code. See docs/baseline.md.
-  counts:
-    needs: select
-    if: fromJSON(needs.select.outputs.calls).counts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      BASELINE_RUST: 1.101.0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      # A run that was queued behind this one may have passed the same inputs since the decision.
-      # Saved after the last step, and only if every step passed.
-      - id: pass
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .tools/passed
-          key: passed-counts-${{ fromJSON(needs.select.outputs.calls).counts.hash }}
-      - if: env.FULL == 'true' || steps.pass.outputs.cache-hit != 'true'
-        shell: bash
-        run: mkdir -p .tools/passed && echo "$GITHUB_SHA" > .tools/passed/commit && echo RUN=true >> "$GITHUB_ENV"
-      - if: env.RUN == 'true'
+          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: proofs-v3-
+      - if: contains(matrix.needs, 'go')
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.24.3
           cache: false
-      - if: env.RUN == 'true'
-        run: rustup toolchain install "$BASELINE_RUST" --profile minimal --component clippy,rustfmt
-      - if: env.RUN == 'true'
+      - if: contains(matrix.needs, 'go')
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+      - if: contains(matrix.needs, 'go') || inputs.audit || github.event_name == 'schedule'
         run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-      - if: env.RUN == 'true'
-        name: Lint
-        working-directory: perf/baseline
-        run: |
-          cargo "+$BASELINE_RUST" fmt --all -- --check
-          cargo "+$BASELINE_RUST" clippy --locked --release --workspace --all-targets -- -D warnings
-          cd go
-          test -z "$(gofmt -l .)"
-          go vet ./...
-      - if: env.RUN == 'true'
-        name: Count and compare with the limits
-        run: |
-          set -o pipefail
-          python3 perf/baseline.py counts --out results | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && env.RUN == 'true'
+      - if: contains(matrix.needs, 'fuzz')
+        run: rustup toolchain install nightly --profile minimal
+      - if: contains(matrix.needs, 'fuzz')
+        id: fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: baseline-counts
-          path: results
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
+      - if: contains(matrix.needs, 'fuzz') && steps.fuzz.outputs.cache-hit != 'true'
+        run: cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+      # The inputs that the daily run found
+      - if: contains(matrix.needs, 'fuzz')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/work
+          key: fuzz-work-${{ github.run_id }}
+          restore-keys: fuzz-work-
+      - id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AUDIT: ${{ inputs.audit || github.event_name == 'schedule' }}
+          RITSU_VERUS_LOG: ${{ runner.temp }}/verus.log
+          SUITES: ${{ matrix.suites }}
+          NEEDS: ${{ matrix.needs }}
+        run: |
+          if [[ $FULL == true ]]; then set -- "$@" --full; fi
+          if [[ $AUDIT == true ]]; then set -- "$@" --audit; fi
+          if [[ $NEEDS == *weak* ]]; then
+            export IRC11_VERUS=$PWD/.tools/weak/source/target-verus/debug/verus
+          fi
+          read -ra suites <<< "$SUITES"
+          python3 scripts/ci-run.py --red "$@" "${suites[@]}"
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}
+      - if: always() && contains(matrix.needs, 'verus')
+        run: |
+          [[ ! -f "$RUNNER_TEMP/verus.log" ]] ||
+            { echo '```'; cut -f1 "$RUNNER_TEMP/verus.log" | sort | uniq -c; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always() && contains(matrix.needs, 'verus')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/proof-cache
+          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: output-${{ strategy.job-index }}
+          path: |
+            .tools/ci-out
+            target/autobahn
+            fuzz/artifacts
+          include-hidden-files: true
           if-no-files-found: ignore
+          retention-days: 14
+
+  windows:
+    needs: first
+    if: ${{ !cancelled() && needs.first.outputs.windows != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # This job may have waited long for a slot. Test the newest commit then, unless CI itself changed.
+      - name: Move on to the newest commit
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          if ! git diff --quiet HEAD FETCH_HEAD && git diff --quiet HEAD FETCH_HEAD -- .github scripts/ci-select.py scripts/ci-run.py; then
+            git checkout -q --detach FETCH_HEAD
+            echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
+          fi
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - id: run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $FULL == true ]]; then set -- --full; fi
+          python scripts/ci-run.py --red "$@" windows
+      # The name of this entry holds the results. See docs/ci.md.
+      - if: always() && steps.run.outputs.record != ''
+        run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
+        shell: bash
+      - if: always() && steps.run.outputs.record != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/record
+          key: ${{ steps.run.outputs.record }}

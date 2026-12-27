@@ -1,24 +1,26 @@
-"""Decide which CI suites a commit can affect.
+"""Decide which CI suites a commit can affect and pack them into few jobs.
 
-    python3 scripts/ci-select.py [--full]           print the decision for HEAD
+    python3 scripts/ci-select.py                    print the decision for HEAD
     python3 scripts/ci-select.py --explain REV      suites whose inputs differ from REV
+    python3 scripts/ci-select.py --audit SUITE LOG  compare with the files that strace saw
+    python3 scripts/ci-select.py --status           macOS and the daily runs, for the summary
 
 Each suite has a key, a hash of its input files, the compilers and this format.
-CI stores a pass under that key, so a suite runs unless exactly the same inputs
-already passed. A cancelled run stores nothing, and the next one catches up. A
-file that no rule knows is an input of every suite. See docs/ci.md.
-
-    python3 scripts/ci-select.py --audit SUITE LOG  compare with the files that strace saw
-    python3 scripts/ci-select.py --red SUITE...     since when these suites fail on main
+CI records every result under that key, so a suite runs unless exactly the same
+inputs already passed. A cancelled run records nothing, and the next one catches
+up. A file that no rule knows is an input of every suite. scripts/ci-run.py runs
+the suites of one job. See docs/ci.md.
 """
 import argparse
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.parse
 import urllib.request
@@ -27,38 +29,85 @@ from proof_inputs import reached
 
 ROOT = Path(__file__).resolve().parents[1]
 # Change this to forget every stored pass.
-FORMAT = "1"
+FORMAT = "2"
+# The first part of the name of every record.
+RECORD = f"suites-{FORMAT}"
 # The Cargo packages that each suite builds, and the crates whose proofs it verifies.
 WORKSPACE = "workspace"
 CORE = ("ritsu", "verus-async", "verus-memory")
+# How many suites of a group share the processors of one job, and what the job needs first.
+GROUPS = {
+    "quick": (4, ""),
+    # One group, because these suites share the stored answers of the verifier.
+    "proofs": (3, "verus weak"),
+    "miri": (4, "miri"),
+    "cargo": (1, "nextest"),
+    "demo": (2, ""),
+    "stress": (1, "nextest"),
+    "counts": (1, "go"),
+    "uring": (1, "nextest"),
+    "fuzz": (1, "fuzz"),
+    "ohm": (1, "ohm"),
+    "autobahn": (1, ""),
+    "duplex": (1, ""),
+    "worker-tcp": (1, ""),
+    # Not on Linux
+    "windows": (1, ""),
+    "macos": (1, ""),
+}
+# Together the two demo servers take half as many uploads. The complete run gives each the whole machine.
+ALONE_IN_FULL = ("demo",)
+# builds and proves name the packages and proofs that a suite reads. A suite with watches is long and
+# rarely finds anything. Its listed files decide, and the daily complete run covers the rest. minutes are
+# the work without the setup of a job. fresh are the minutes if no answer of the verifier is reused.
 SUITES = {
-    "stable": {"builds": [WORKSPACE]},
-    "runtime-proofs": {"proves": True},
-    "library-proofs": {"proves": True},
-    "models": {"builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True},
-    "liveness": {"proves": True},
-    "runtime-controls": {"proves": True},
-    "io-controls": {"proves": True},
-    "storage-controls": {"proves": True},
-    "comparison": {"builds": ["perf"]},
-    "features": {"builds": [WORKSPACE, "perf"]},
-    "uring": {"builds": ["crates/ritsu"]},
-    "miri-memory": {"builds": ["crates/verus-memory"]},
-    "miri-tasks": {"builds": ["crates/ritsu"]},
-    "miri-sync": {"builds": ["crates/ritsu"]},
-    "miri-io": {"builds": ["crates/ritsu"]},
+    "selection": {"group": "quick", "always": True},
+    "coverage": {"group": "quick", "always": True},
+    "decisions": {"group": "quick", "always": True},
+    "shear": {"group": "quick", "always": True},
+    "similar": {"group": "quick", "always": True},
+    # The complete run repeats it daily, because new advisories appear without a change here.
+    "deny": {"group": "quick"},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 4.2},
+    "features": {"group": "cargo", "builds": [WORKSPACE, "perf"], "minutes": 0.6},
+    "comparison": {"group": "cargo", "builds": ["perf"], "minutes": 1},
+    "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 4.5},
+    "library-proofs": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.5},
+    "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.6},
+    "liveness": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 6},
+    "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.2},
+    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.6, "fresh": 7.5},
+    "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.6, "fresh": 10.5},
+    "weak-even": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
+    "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.4, "fresh": 6},
+    "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
+    "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.2},
+    "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.8},
+    "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.6},
+    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.3},
+    "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.4},
+    "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2},
+    "worker-stress": {"group": "stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.4},
+    "demo-reactor": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
+    "demo-worker": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 7.1},
+    "counts": {"group": "counts", "builds": ["perf/baseline"], "scripts": ["perf/baseline.py"], "minutes": 4},
+    "fuzz": {"group": "fuzz", "watches": ["fuzz/", "crates/ritsu-http/", "crates/ritsu-http-proto/", "crates/ritsu-ws/"], "minutes": 2.6},
+    "autobahn": {"group": "autobahn", "watches": ["crates/ritsu-ws/", "crates/ritsu-http-proto/"], "minutes": 0.8},
+    "duplex": {"group": "duplex", "watches": [
+        "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/wire.rs",
+        "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 7.5},
+    "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
+    # A development compiler. New dependencies break it, not new code.
+    "ohm": {"group": "ohm", "minutes": 3.7},
+    "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/verus-async", "crates/verus-memory"], "minutes": 1.8},
+    "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
 }
-# Workflows that this one calls, with the matrix legs that pass on their own.
-CALLS = {
-    "macos": {"builds": [WORKSPACE, "perf"]},
-    "windows": {"builds": ["crates/ritsu", "crates/verus-async", "crates/verus-memory"]},
-    "stress": {"builds": ["crates/ritsu-stress"], "legs": ["thread", "worker"]},
-    "worker-stress": {"builds": ["crates/ritsu-stress", "crates/ritsu"]},
-    "demo": {"builds": ["crates/ritsu-demo"], "legs": ["reactor", "worker"]},
-    "weak-memory": {"proves": True, "legs": ["even", "odd"]},
-    # A job of this workflow
-    "counts": {"builds": ["perf/baseline"], "scripts": ["perf/baseline.py"]},
-}
+# Suites whose opened files the complete run compares with their inputs.
+AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "uring")]
+# A job gets new suites up to this many minutes. The complete run prefers fewer jobs.
+MINUTES, FULL_MINUTES = 9, 20
+# Workflows with a daily run whose failure every summary repeats.
+DAILY = ("Checks", "Fuzzing", "TLS duplex progress", "macOS readiness", "Deep checks")
 # Directories of a crate that only the verifier or a separate Loom crate reads.
 PROOFS = ("proofs", "temporal", "irc11")
 SEPARATE = (*PROOFS, "loom")
@@ -73,7 +122,9 @@ COMMENT = re.compile(r"^\s*(?://|#(?![!\[])).*$", re.M)
 KNOWN = (".rs", ".go", ".txt", ".jsonl", ".stderr", ".proptest-regressions", *RECORDS)
 RUNNER = "scripts/run-proofs.py"
 WORKFLOW = ".github/workflows/ci.yml"
-ALWAYS = {f"scripts/{name}" for name in ("check.sh", "bootstrap.sh", "ci-select.py", "test-ci-select.py", "cached-verus.py", "proof_inputs.py")}
+# Every suite has a part of its own in this file.
+CHECK = "scripts/check.sh"
+ALWAYS = {f"scripts/{name}" for name in ("bootstrap.sh", "ci-select.py", "ci-run.py", "test-ci-select.py", "cached-verus.py", "proof_inputs.py")}
 CHANNELS = "https://static.rust-lang.org/dist/channel-rust-{}-date.txt"
 
 
@@ -127,9 +178,10 @@ class Tree:
             found = {word.rstrip(".") for word in re.findall(r"[\w.-]+", text)}
             # Python imports a module and lists checks without the suffix, and Bash expands {a,b}.sh.
             stems = re.findall(r"^\s*(?:from|import) (\w+)|[\"']([\w-]+)[\"']", text, re.M)
-            stems = [a or b for a, b in stems] + re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
+            # Benchmarks use names like "memory" for their columns.
+            stems = [a or b for a, b in stems if a or not path.startswith("perf/")] + re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
             self.words[entry] = found | {f"{stem}{end}" for stem in stems for end in (".py", ".sh")} | {
-                f"check-{stem}.py" for stem in stems}
+                f"check-{stem}.py" for stem in stems if not path.startswith("perf/")}
         return self.words[entry]
 
     def under(self, *folders):
@@ -138,8 +190,9 @@ class Tree:
 
     def reach(self, paths):
         """Files that these sources include, from anywhere."""
-        prefix = f"{self.root}/"
-        found = map(str, reached([self.root / path for path in paths if path.endswith(".rs")], self.scanned))
+        # Windows has to compute the same key, so compare paths with slashes.
+        prefix = f"{self.root.as_posix()}/"
+        found = (p.as_posix() for p in reached([self.root / path for path in paths if path.endswith(".rs")], self.scanned))
         return {p[len(prefix):] for p in found if p.startswith(prefix)} & self.files.keys()
 
     def package(self, folder):
@@ -153,7 +206,7 @@ class Tree:
             manifest, near = tomllib.loads(self.read(f"{folder}/Cargo.toml")), []
             for table in (manifest, *manifest.get("target", {}).values()):
                 for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
-                    near += [os.path.normpath(f"{folder}/{entry['path']}") for entry in table.get(kind, {}).values()
+                    near += [posixpath.normpath(f"{folder}/{entry['path']}") for entry in table.get(kind, {}).values()
                              if isinstance(entry, dict) and "path" in entry]
             data = self.under(*DATA[folder]) if folder in DATA else set()
             self.packages[folder] = own | self.reach(own) | data, near
@@ -176,7 +229,7 @@ class Tree:
         found, queue = set(), [words]
         while queue:
             words = queue.pop()
-            for path in {p for p in self.files if p.endswith((".py", ".sh"))} - found - ALWAYS:
+            for path in {p for p in self.files if p.endswith((".py", ".sh"))} - found - ALWAYS - {CHECK}:
                 if path.split("/")[-1] in words:
                     found.add(path)
                     names = self.named(path)
@@ -185,7 +238,7 @@ class Tree:
                         names = {n for n in names if n.endswith(".py")}
                     # A test loads the script under test and names others as examples.
                     if path.startswith("scripts/test-"):
-                        near = {p for p in self.files if p.endswith((".py", ".sh")) and p.split("/")[-1] in names} - ALWAYS
+                        near = {p for p in self.files if p.endswith((".py", ".sh")) and p.split("/")[-1] in names} - ALWAYS - {CHECK}
                         found |= near
                         names = set().union(*(self.named(p) for p in near - {RUNNER}))
                     queue.append(names)
@@ -193,15 +246,16 @@ class Tree:
 
     def commands(self, suite):
         """The part of check.sh that runs a suite."""
-        return re.search(rf"(?ms)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$(.*?)^    ;;$", self.read("scripts/check.sh"))[1]
+        return re.search(rf"(?ms)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$(.*?)^    ;;$", self.read(CHECK))[1]
+
+    def command_text(self, suite):
+        """What check.sh does for a suite, with the lines that every suite shares."""
+        return self.read(CHECK).split("\ncase ", 1)[0] + self.commands(suite)
 
     def called(self, suite):
-        if suite in CALLS:
-            own = f".github/workflows/{suite}.yml"
-            return self.scripts(self.named(own) if own in self.files else set()) | set(CALLS[suite].get("scripts", []))
         text = COMMENT.sub("", self.commands(suite))
         stems = re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
-        return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems})
+        return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems}) | set(SUITES[suite].get("scripts", []))
 
     def known(self):
         """Files that some rule assigns to suites or to another workflow. The rest belongs to every suite."""
@@ -211,15 +265,17 @@ class Tree:
         found |= {p for p in self.files if is_record(p)}
         # A workflow cannot change another one. Its scripts belong to it.
         workflows = {p for p in self.files if re.fullmatch(r"\.github/workflows/[\w-]+\.yml", p)}
-        used = [self.called(suite) for suite in (*SUITES, *CALLS)] + [self.scripts(self.named(p)) for p in workflows]
-        return (found | (workflows - {WORKFLOW})).union(*used) - ALWAYS
+        used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
+        return (found | (workflows - {WORKFLOW}) | {CHECK}).union(*used) - ALWAYS
 
     def inputs(self, suite):
         """The files that can change the result of a suite."""
         if suite not in self.chosen:
-            rule = SUITES.get(suite) or CALLS[suite]
-            scripts = self.called(suite)
-            found = (self.files.keys() - self.assigned) | scripts | ({f".github/workflows/{suite}.yml"} & self.files.keys())
+            rule, scripts = SUITES[suite], self.called(suite)
+            if watches := rule.get("watches"):
+                self.chosen[suite] = scripts | {p for p in self.files if p.startswith(tuple(watches)) and not is_record(p)}
+                return self.chosen[suite]
+            found = (self.files.keys() - self.assigned) | scripts
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
                 found |= self.built(members if folder == WORKSPACE else [folder])
@@ -236,14 +292,25 @@ class Tree:
 
 
 def key(suite, source, tools):
-    lines = [FORMAT, suite, *tools] + [f"{source.files[path]} {path}" for path in sorted(source.inputs(suite))]
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    lines = [FORMAT, suite, *tools, source.command_text(suite)] + [f"{source.files[path]} {path}" for path in sorted(source.inputs(suite))]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
 
 
-def toolchains():
+def toolchains(pause=5):
     """The floating compilers. CI installs whatever these channels name today."""
-    dates = [urllib.request.urlopen(CHANNELS.format(c), timeout=30).read().decode().strip() for c in ("stable", "nightly")]
-    return {"stable": dates[0], "nightly": dates[1]}
+    dates = {}
+    for channel in ("stable", "nightly"):
+        for attempt in range(3):
+            try:
+                dates[channel] = urllib.request.urlopen(CHANNELS.format(channel), timeout=30).read().decode().strip()
+                break
+            except OSError as error:
+                print(f"No date of {channel}: {error}", file=sys.stderr)
+                time.sleep(pause)
+        else:
+            # No earlier result has this date, so every suite runs.
+            dates[channel] = f"unknown at {time.time()}"
+    return dates
 
 
 def ask(path, **query):
@@ -257,100 +324,123 @@ def ask(path, **query):
         return json.load(answer)
 
 
-def passed(name):
-    """Whether GitHub stores this pass for main or for the ref under test."""
-    ref, caches = os.environ.get("GITHUB_REF"), ask("actions/caches", key=name)["actions_caches"]
-    # A pull request can store passes too, but only for itself.
-    return any(c["key"] == name and c["ref"] in ("refs/heads/main", ref) for c in caches)
+def keys(source):
+    """The key of every suite for these files and the compilers of today."""
+    dates = toolchains()
+    return {
+        suite: key(suite, source, [dates["stable"], *([dates["nightly"]] if SUITES[suite]["group"] in ("miri", "fuzz") else [])])
+        for suite in SUITES
+    }
 
 
-def decide(keys, known, full):
-    """Suites to run and suites that already passed with the same inputs."""
-    same = [suite for suite in keys if known(keys[suite])]
-    return [s for s in keys if full or s not in same], same
+def record_name(commit, job, results):
+    """Name the cache entry that holds the results of one job.
+
+    GitHub lists names but no contents, so the name says everything. A failed suite has an
+    exclamation mark in front of it.
+    """
+    name = "/".join([RECORD, commit[:12], job, *(("" if ok else "!") + f"{suite}={value}" for suite, (ok, value) in results.items())])
+    if len(name) > 512 or "," in name:
+        raise ValueError(f"GitHub does not accept this name: {name}")
+    return name
 
 
-def legs(suite):
-    return [(f"{suite}-{leg}", leg) for leg in CALLS[suite].get("legs", [])] or [(suite, "")]
+def parse_record(name):
+    parts = name.split("/")
+    if parts[0] != RECORD or len(parts) < 4:
+        return None
+    return {"commit": parts[1], "results": {
+        part.lstrip("!").split("=")[0]: (not part.startswith("!"), part.split("=")[1]) for part in parts[3:]}}
 
 
-def calls(keys, chosen):
-    """For each called workflow with work left, the legs to run and the hash for their passes."""
-    found = {}
-    for suite in CALLS:
-        if left := [(name, leg) for name, leg in legs(suite) if name in chosen]:
-            found[suite] = {"legs": json.dumps([leg for _, leg in left]), "hash": keys[left[0][0]].rsplit("-", 1)[1]}
+def records(enough=lambda found: False):
+    """Results of earlier jobs, newest first. Those of another branch or pull request do not count."""
+    found, refs = [], ("refs/heads/main", os.environ.get("GITHUB_REF"))
+    for page in range(1, 11):
+        caches = ask("actions/caches", key=RECORD + "/", per_page=100, page=page, sort="created_at", direction="desc")["actions_caches"]
+        found += [{**record, "time": c["created_at"]} for c in caches if c["ref"] in refs and (record := parse_record(c["key"]))]
+        if len(caches) < 100 or enough(found):
+            break
     return found
 
 
-def known_or_run(name):
+def passed(found):
+    return {(suite, value) for record in found for suite, (ok, value) in record["results"].items() if ok}
+
+
+def known_passes(wanted):
+    """Suites that passed with these keys. Without an answer from GitHub every suite runs."""
+    if "GITHUB_TOKEN" not in os.environ:
+        return set()
     try:
-        return passed(name)
+        done = passed(records(lambda found: set(wanted.items()) <= passed(found)))
     except (OSError, KeyError, ValueError) as error:
-        # Without an answer the suite runs.
-        print(f"No answer for {name}: {error}", file=sys.stderr)
-        return False
+        print(f"No answer about earlier results: {error}", file=sys.stderr)
+        return set()
+    return {suite for suite, value in wanted.items() if (suite, value) in done}
+
+
+def width(group, full):
+    """How many suites of a group run at the same time."""
+    return 1 if full and group in ALONE_IN_FULL else GROUPS[group][0]
+
+
+def pack(suites, full=False):
+    """Fill jobs with whole groups, the longest first. The suites of a group share builds and tools."""
+    groups = {}
+    for suite in suites:
+        groups.setdefault(SUITES[suite]["group"], []).append(suite)
+    cost = {}
+    for group, names in groups.items():
+        minutes = [SUITES[n].get("fresh" if full else "minutes", SUITES[n].get("minutes", 0)) for n in names]
+        cost[group] = max(sum(minutes) / width(group, full), max(minutes))
+    jobs, limit = [], FULL_MINUTES if full else MINUTES
+    for group in sorted(groups, key=lambda g: (-cost[g], g)):
+        for job in jobs:
+            if job["minutes"] + cost[group] <= limit:
+                break
+        else:
+            jobs.append(job := {"minutes": 0, "suites": [], "needs": set()})
+        job["minutes"] += cost[group]
+        job["suites"] += groups[group]
+        job["needs"] |= set(GROUPS[group][1].split())
+    return [{"suites": " ".join(j["suites"]), "needs": " ".join(sorted(j["needs"])), "minutes": round(j["minutes"], 1)} for j in jobs]
 
 
 def audit(source, suite, log):
     """Tracked files that a suite opened although they are not among its inputs."""
     opened = {os.path.normpath(p) for p in re.findall(r"= \d+<([^>]+)>", log)}
     tracked = {os.path.relpath(p, source.root) for p in opened if p.startswith(f"{source.root}/")} & source.files.keys()
-    return sorted(tracked - source.inputs(suite) - ALWAYS), len(tracked)
+    return sorted(tracked - source.inputs(suite) - ALWAYS - {CHECK}), len(tracked)
 
 
-def older(runs, current):
-    """Runs before this one. A newer push may already have repaired the suite."""
-    return sorted((r for r in runs if not current or r["id"] < int(current)), key=lambda r: -r["id"])
-
-
-def history(runs, jobs, suites):
-    """For each suite the last commit that passed and the first that failed since. Newest run first."""
-    good, bad = {}, {}
-    for run in runs:
-        if len(good) == len(suites):
-            break
-        results = jobs(run["id"])
-        for suite in suites - good.keys():
-            if results.get(suite) == "success":
-                good[suite] = run["head_sha"]
-            elif results.get(suite) in ("failure", "timed_out"):
-                bad[suite] = run["head_sha"]
-    return good, bad
-
-
-# From best to worst. A job that still runs has no result.
-RESULTS = ["skipped", "success", None, "neutral", "cancelled", "timed_out", "failure"]
-
-
-def outcomes(jobs):
-    """The result of each suite. A called workflow passes only if none of its jobs failed."""
-    found = {}
-    for job in jobs:
-        if match := re.fullmatch(r"check \(([\w-]+)\)|([\w-]+) / .*|(counts)", job["name"]):
-            suite, result = match[1] or match[2] or match[3], job["conclusion"]
-            if suite not in found or RESULTS.index(result) > RESULTS.index(found[suite]):
-                found[suite] = result
-    return found
+def since(suite, commits, results):
+    """The last commit that passed a suite and the first that failed after it. Newest commit first."""
+    bad = None
+    for commit in commits:
+        outcome = [r[suite][0] for r in results.get(commit[:12], []) if suite in r]
+        if any(outcome):
+            return commit, bad
+        if outcome:
+            bad = commit
+    return None, bad
 
 
 def red(source, suites):
     """Say since when suites fail and which commits changed their inputs then."""
-    def jobs(run):
-        found = ask(f"actions/runs/{run}/jobs", per_page=100)["jobs"]
-        return outcomes(found)
-
-    runs = older(ask("actions/workflows/ci.yml/runs", branch="main", per_page=60)["workflow_runs"], os.environ.get("GITHUB_RUN_ID"))
-    good, bad = history(runs, jobs, set(suites))
+    commits, results = git("rev-list", "-n", "400", "HEAD").split(), {}
+    for record in records():
+        results.setdefault(record["commit"], []).append(record["results"])
     lines = []
     for suite in suites:
-        first = bad.get(suite, os.environ["GITHUB_SHA"])
+        good, bad = since(suite, commits, results)
+        first = bad or commits[0]
         lines.append(f"### {suite} fails since {first[:8]}\n")
-        if suite not in good:
-            lines.append("No pass in the last 60 runs.\n")
+        if not good:
+            lines.append("No recorded pass before.\n")
             continue
-        lines.append(f"It last passed at {good[suite][:8]}. These commits changed its inputs in between:\n")
-        for commit in git("log", "--format=%h\t%an: %s", f"{good[suite]}..{first}").splitlines():
+        lines.append(f"It last passed at {good[:8]}. These commits changed its inputs in between:\n")
+        for commit in git("log", "--format=%h\t%an: %s", f"{good}..{first}").splitlines():
             number, text = commit.split("\t", 1)
             changed = git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", number).splitlines()
             if hits := sorted(set(changed) & source.inputs(suite)):
@@ -360,54 +450,82 @@ def red(source, suites):
     return "\n".join(lines)
 
 
+def macos_state(value, found):
+    """What is known about these files on macOS, newest record first."""
+    runs = [(r["commit"], r["time"], *r["results"]["macos"]) for r in found if "macos" in r["results"]]
+    if any(ok and seen == value for _, _, ok, seen in runs):
+        return "macOS passed with these files.", True
+    text = "macOS has not passed with these files. It runs once a day and for changes of its own code."
+    if any(seen == value for *_, seen in runs):
+        text = "macOS fails with these files."
+    last = next((f" The last pass was {commit} at {time[:16]} UTC." for commit, time, ok, _ in runs if ok), "")
+    return text + last, False
+
+
+def failed_daily(runs):
+    """Workflows whose newest finished daily or requested run failed. Newest run first."""
+    latest = {}
+    for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
+        if run["name"] in DAILY and run["head_branch"] == "main" and run["conclusion"] in ("success", "failure", "timed_out"):
+            latest.setdefault(run["name"], run)
+    return [run for run in latest.values() if run["conclusion"] != "success"]
+
+
+def status(value):
+    """Lines for the summary of a commit about everything that this commit does not wait for."""
+    text, fine = macos_state(value, records())
+    lines = [f"- {text}"]
+    print(f"::{'notice' if fine else 'warning'} title=macOS::{text}")
+    runs = [r for event in ("schedule", "workflow_dispatch") for r in ask("actions/runs", event=event, branch="main", per_page=50)["workflow_runs"]]
+    for run in failed_daily(runs):
+        message = f"The daily run of {run['name']} failed at {run['head_sha'][:8]}: {run['html_url']}"
+        print(f"::error title=Daily run failed::{message}")
+        lines.append(f"- {message}")
+    return "\n".join(lines) + "\n"
+
+
 def main(arguments):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--full", action="store_true", help="run every suite, whatever passed before")
     parser.add_argument("--explain", metavar="REV")
     parser.add_argument("--audit", nargs=2, metavar=("SUITE", "LOG"))
-    parser.add_argument("--red", nargs="+", metavar="SUITE")
-    parser.add_argument("--failed", action="store_true", help="print the suites that failed in this run")
+    parser.add_argument("--status", action="store_true")
     options = parser.parse_args(arguments)
-    if options.failed:
-        jobs = ask(f"actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs", per_page=100)["jobs"]
-        print(*(suite for suite, result in outcomes(jobs).items() if result in ("failure", "timed_out")), sep="\n")
-        return 0
-    read = lambda path: (ROOT / path).read_text(errors="replace")
-    source = Tree(tree(), read)
+    source = Tree(tree(), lambda path: (ROOT / path).read_text(errors="replace"))
     if options.audit:
         missing, count = audit(source, options.audit[0], Path(options.audit[1]).read_text(errors="replace"))
         print(f"{options.audit[0]} opened {count} tracked files. Missing in its inputs: {len(missing)}", *missing, sep="\n  ")
         return int(bool(missing) or not count)
-    if options.red:
-        print(red(source, options.red))
-        return 0
     if options.explain:
         files, old = source.files, tree(options.explain)
         gone = Tree(old, contents(old).get)
         moved = {p for p in files.keys() | old.keys() if files.get(p) != old.get(p)}
-        for suite in (*SUITES, *CALLS):
+        for suite in SUITES:
             reads = source.inputs(suite)
             hits = sorted(p for p in moved if p in reads or p in gone.inputs(suite))
+            if source.command_text(suite) != gone.command_text(suite):
+                hits.append(f"its part of {CHECK}")
             print(f"{suite}: {len(hits)} changed inputs" + "".join(f"\n  {p}" for p in hits[:5]))
         return 0
-    dates, keys = toolchains(), {}
-    for suite in (*SUITES, *CALLS):
-        tools = [dates["stable"], os.environ.get("ImageOS", ""), *([dates["nightly"]] if suite.startswith("miri-") else [])]
-        digest = key(suite, source, tools)
-        for name in [suite] if suite in SUITES else [name for name, _ in legs(suite)]:
-            keys[name] = f"passed-{name}-{digest}"
-    known = known_or_run if "GITHUB_TOKEN" in os.environ else lambda name: False
-    chosen, same = decide(keys, known, options.full)
-    rows = [f"| {s} | {'run' if s in chosen else 'skip'} | {'same inputs passed' if s in same else 'no pass with these inputs'} |"
-            for s in keys]
-    summary = "\n".join(["| Suite | Decision | Reason |", "| --- | --- | --- |", *rows]) + "\n"
+    wanted = keys(source)
+    if options.status:
+        summary = status(wanted["macos"])
+    else:
+        same = known_passes(wanted)
+        chosen = [s for s, rule in SUITES.items() if options.full or rule.get("always") or s not in same]
+        jobs = pack([s for s in chosen if SUITES[s]["group"] not in ("quick", "windows", "macos")], options.full)
+        rows = [f"| {s} | {'run' if s in chosen else 'skip'} | {'same inputs passed' if s in same else 'no pass with these inputs'} |"
+                for s in SUITES if s != "macos"]
+        summary = "\n".join(["| Suite | Decision | Reason |", "| --- | --- | --- |", *rows, "", f"Jobs: {len(jobs)}"]) + "\n"
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a") as file:
+                print("jobs=" + json.dumps(jobs), file=file)
+                print("quick=" + " ".join(s for s in chosen if SUITES[s]["group"] == "quick"), file=file)
+                print("windows=" + ("windows" if "windows" in chosen else ""), file=file)
+        print(*(f"{j['minutes']:5} min  {j['suites']}  [{j['needs']}]" for j in jobs), sep="\n")
     print(summary)
-    if output := os.environ.get("GITHUB_OUTPUT"):
-        with open(output, "a") as file:
-            print("matrix=" + json.dumps([{"suite": s, "key": keys[s]} for s in chosen if s in SUITES]), file=file)
-            print("calls=" + json.dumps(calls(keys, chosen)), file=file)
-            print("same=" + json.dumps(same), file=file)
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
+    if page := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(page, "a") as file:
             file.write(summary)
     return 0
 
