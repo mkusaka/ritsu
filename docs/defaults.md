@@ -1,17 +1,154 @@
 # Default I/O driver and worker backend
 
-> [Replay with time-bounded polling](defaults-replay.md) clears the busy-worker
-> limit but misses the periodic timer limit. Both defaults remain unchanged.
+> Two runs with time-bounded polling clear the busy-worker limit. The
+> [replay](defaults-replay.md) misses the periodic timer limit, the
+> [other run](#second-run-of-the-worker-driver) meets it. Both defaults remain
+> unchanged.
 
 Measured on 2026-12-27. Neither default changes.
 
 | Question | Candidate | Decision | Reason |
 | --- | --- | --- | --- |
-| Who waits for sockets | `IoDriver::Worker` | Keep the reactor thread | On a worker with CPU-bound tasks, p99 of its sockets rose 5 to 7 times. Every other limit was met |
+| Who waits for sockets | `IoDriver::Worker` | Keep the reactor thread | First run: p99 of sockets on a worker with CPU-bound tasks rose 5 to 7 times. This is fixed. Now timer p99 rises by more than 10% when no sockets are open, see [the timer limit](#the-timer-limit) |
 | Worker backend | `Embedded` with a size limit | Keep `Mutex` | More CPU, longer tails and slower spawns from a worker |
 
-The worker driver was clearly better everywhere else. It is worth fixing its
-one failure and measuring again. See [what would change this](#what-would-change-this).
+The sections from [Method](#method) on describe the first run, from before the
+time bound.
+
+## Second run of the worker driver
+
+The [run](https://github.com/mkusaka/ritsu/actions/runs/52040750846) used
+`0475dedf` with the same scenarios, limits, rounds and number of hosts. All
+samples completed. It judges only the driver with the mutex backend. The files
+are [defaults-bound-summary.csv](../perf/defaults-bound-summary.csv) and
+[defaults-bound-pairs.csv](../perf/defaults-bound-pairs.csv).
+
+The two hosts of each group had different CPU models: Xeon 6975P-C and EPYC
+7763 for idle and throughput, Xeon 6973P-C and EPYC 9V45 for skew, Xeon 8573C
+and 6975P-C for mixed, Xeon 6975P-C and EPYC 9V74 for tasks. Other guests took
+at most 0.13% of the CPU time in any sample.
+
+Two runs repeated the comparison after the
+[time bound](driver.md#while-the-owner-is-busy). This one met every limit. The
+[replay](defaults-replay.md) broke one: timer p99 with 1,000 periodic timers
+and no connections. A limit that one complete run breaks counts as broken, so
+**the reactor thread stays the default**.
+
+### The timer limit
+
+Each entry is the median of the paired ratios, worker to reactor thread, and
+the number of rounds of 5 that were worse. The limit is 1.10 for p99.
+
+| Run, host | Timer p50 | Timer p99 | CPU time |
+| --- | --- | --- | --- |
+| This run, Xeon 6975P-C | 1.06, 5 | **1.45, 4** | 1.07, 4 |
+| This run, EPYC 7763 | 1.04, 4 | 0.82, 1 | 1.09, 4 |
+| Replay, EPYC 9V45 | 1.04, 4 | **1.28, 4** | 1.14, 5 |
+| Replay, Xeon 8573C | 1.08, 4 | **1.19, 4** | 1.04, 4 |
+
+Three of four hosts are over. p99 of a single round is noisy, but p50 and CPU
+time are also worse on all four. With 5,000 connections
+the limit held in both runs.
+
+**Likely cause: looks at the queue during a burst.** The timers expire
+together, so each worker has about 500 ready tasks. After every 32 turns
+or 50 µs it makes a system call to look for socket events, although it has no
+sockets. The table shows variants of the server on a loaded Mac, in 9 rotating
+rounds of about 4 s. It counts the whole process. Cells are medians with
+quartiles.
+
+| Server | Million instructions | Million cycles |
+| --- | ---: | ---: |
+| Reactor thread | 192 [189-193] | 84 [82-89] |
+| Worker | 214 [207-218] | 106 [103-110] |
+| Worker, no clock read after a turn | 204 [198-209] | 105 [102-107] |
+| Worker, neither clock reads nor looks between turns | 186 [185-202] | 89 [86-97] |
+| Worker, reactor thread not woken as watchdog | 211 [205-212] | 103 [98-105] |
+
+The looks account for most of the difference, the clock and the watchdog for
+little. p99 agreed in direction, but it is not reliable under that load. The
+same test on Linux is missing.
+
+**Proposed fix:** skip the look between turns while no socket is registered
+with the worker's queue. Such a look can find nothing. The worker must still
+count it, or the watchdog takes the worker for stuck. This should remove most
+of the difference in the cell that failed, and change nothing with sockets.
+Then repeat the idle group. It is not implemented.
+
+### Limits applied in this run
+
+Ratios are worker to reactor thread, host 1 / host 2. As before, a limit is
+broken only if both hosts exceed it in at least 4 of 5 rounds.
+
+| Scenario | Metric | Ratio | Limit | Result |
+| --- | --- | --- | --- | --- |
+| Idle, also with far timers | CPU time, switches | Both zero | 1 ms, 20 | Met |
+| 1,000 periodic timers, 0 and 5,000 connections | CPU time | 1.07 / 1.09, 1.03 / 0.92 | 1.10 | Met |
+| | Timer p99 | 1.45 / 0.82, 1.08 / 0.87 | 1.10 | Met. One host over |
+| Fixed rate, 5 cells | p99 | 0.50 to 0.86 | 1.10 | Met |
+| | p99.9 | 0.29 to 0.88 | 1.10 | Met |
+| | CPU per reply without channels | 0.69 to 0.91 | 1.10 | Met |
+| | CPU per reply, mixed | 1.13 / 1.00, 1.12 / 0.96 | 1.10 | Met. One host over |
+| Closed loop, 9 cells | Replies on the slowest connection | 1.06 to 3.41 | 0.90 | Met |
+| Busy worker, polls of 100 µs and 1 ms | p99 of its own sockets | 0.97 / 0.99, 1.00 / 1.00 | 1.25 | Met |
+| Busy or blocked worker | p99 of the other worker's sockets | 0.57 to 0.98 | 1.10 | Met |
+| Gain of 10% in p50 or CPU per reply | Cells | 23 of 24 | Most | Met |
+
+### Main numbers
+
+Medians, host 1 / host 2. Times are in µs.
+
+| Scenario, metric | Reactor thread | Worker | Tokio |
+| --- | ---: | ---: | ---: |
+| 1,000 connections, thousand replies/s | 629 / 292 | 695 / 404 | 842 / 459 |
+| 1,000 connections, p99 | 3,547 / 8,903 | 1,565 / 3,056 | 1,373 / 2,555 |
+| 5,000 connections, p99 | 16,449 / 37,492 | 8,639 / 15,688 | 7,919 / 15,034 |
+| 20,000 requests/s, 1,000 connections, p99 | 204 / 140 | 164 / 71.4 | 186 / 91.5 |
+| 20,000 requests/s, 1,000 connections, CPU per reply | 4.8 / 10.4 | 4.4 / 7.1 | 3.9 / 7.0 |
+| Mixed, 1,000 connections, p99 | 226 / 190 | 187 / 126 | 107 / 161 |
+| Mixed, 1,000 connections, CPU per reply | 17.9 / 11.0 | 20.2 / 10.7 | 12.5 / 8.0 |
+| Busy 100 µs, own p99 | 446 / 421 | 432 / 416 | 293 / 266 |
+| Busy 1 ms, own p99 | 4,079 / 4,053 | 4,088 / 4,058 | 3,035 / 2,437 |
+| Periodic timers, no connections, CPU ms in 2 s | 13.9 / 24.4 | 14.8 / 28.2 | 11.1 / 15.9 |
+
+### Costs of the worker driver
+
+- **Spawning.** A task spawned and joined from a worker takes longer in most
+  cells: 5 to 10% on one host and 16 to 28% on the other for captures of 0 and
+  1,024 bytes, or 26 to 106 ns. In the first run this was at most 5%. The clock
+  read after every poll is the likely cause. The spawn limit was set for the
+  backend and not for the driver. Applied here it would be broken by one noisy
+  cell, 4,096 bytes spawned from outside that yield once, at 1.15 / 1.42.
+- **Mixed load.** On the Xeon 8573C the worker driver used 12 to 13% more CPU
+  per reply in all rounds. The other host of this run and both hosts of the first
+  run showed less or the same.
+- **p50 under full load.** With 1,000 and 5,000 connections it rises by up to
+  28% while p99 falls by half or more.
+- **Descriptors and threads.** Every worker has an epoll instance and an
+  eventfd on Linux, or a kqueue on macOS. The reactor thread starts with the
+  runtime and not with the first socket, and `shutdown_idle_reactor` returns
+  false until the runtime is dropped.
+- **block_on.** Each call of `Runtime::block_on` sets up its own queue. On a
+  loaded Mac an empty call took 1.6 to 4.2 µs in place of 0.2 µs.
+- **Experimental backends.** They would inherit the default. `Embedded` with
+  the worker driver again used 12 to 33%
+  more CPU per reply at a fixed rate in most cells.
+
+### LocalExecutor
+
+`LocalExecutor::new` should keep the reactor thread even if runtimes change:
+
+- It is often created for one call. Each one would open descriptors and start
+  the reactor thread, even if it never uses a socket.
+- `LocalExecutor::tick` does not wait for sockets, so a program that drives its
+  executor that way would gain nothing.
+- The comparison has no scenario with a plain local executor. Older runs with
+  [one connection](driver.md#competition-on-fixed-endpoints) and
+  [128 sockets](driver.md#128-live-sockets-on-linux) favor the worker driver,
+  but they do not cover idle cost or timers.
+
+`Runtime::block_on` follows its runtime already. For `#[ritsu::main]`, which runs on a
+local executor, a measurement like this one could justify a change.
 
 ## Method
 
@@ -203,7 +340,8 @@ The results above contain none of these changes.
 
 Implemented after this run, with a clock read at every poll instead of an
 average. See [the bound](driver.md#while-the-owner-is-busy). The text below
-is the analysis from before. See the [repeat measurement](defaults-replay.md).
+is the analysis from before. See the
+[later runs](#second-run-of-the-worker-driver).
 
 A worker looks at its queue after 32 polls, however long they take. With
 polls of 100 µs an event waits up to 3.2 ms, which is the measured p99. With

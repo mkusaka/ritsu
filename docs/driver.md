@@ -245,8 +245,11 @@ The Linux worker TCP workflow includes both rows.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
 - The ticket backends queue an event behind the task that just yielded.
-- The Linux [comparison](defaults.md) predates the time bound. Repeat it before
-  changing the default.
+- A worker without sockets still looks at its queue during a burst of tasks.
+  This is the likely reason why timers fire later than with the reactor thread,
+  which [keeps the default](defaults.md#the-timer-limit).
+- Reading the clock after every turn makes tasks spawned from a worker
+  [slower](defaults.md#costs-of-the-worker-driver).
 - The bounds of 32 turns and 50 µs and the 10 ms check are not tuned.
 
 ### First Linux run
