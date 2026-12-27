@@ -262,7 +262,15 @@ mod on_proto {
         let every = std::env::var("PROTO_WATCH_US").ok();
         let every = every.map_or(1000, |text| text.parse().unwrap());
         let every = Some(Duration::from_micros(every));
-        let runtime = Builder::new(workers).watch(every).build().unwrap();
+        let size = |name, default| {
+            let text = std::env::var(name).ok();
+            text.map_or(default, |text| text.parse().unwrap())
+        };
+        let runtime = Builder::new(workers)
+            .watch(every)
+            .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
+            .build()
+            .unwrap();
         runtime.spawn(accept(payload)).detach();
         commands(|| match mode {
             "busy" => runtime

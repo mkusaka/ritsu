@@ -91,7 +91,7 @@ impl Bell {
 
     fn wait(&self, _: &AtomicU8, deadline: Option<Instant>) {
         self.0
-            .wait(&mut Queue::buffer(), &mut Vec::new(), false, deadline);
+            .wait(&mut Queue::buffer(1), &mut Vec::new(), false, deadline);
     }
 
     fn ring(&self) {
@@ -135,9 +135,9 @@ pub(crate) struct Scratch {
     wakers: Vec<Waker>,
 }
 impl Scratch {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(events: usize) -> Self {
         Self {
-            raw: Queue::buffer(),
+            raw: Queue::buffer(events),
             events: Vec::new(),
             ready: Vec::new(),
             wakers: Vec::new(),

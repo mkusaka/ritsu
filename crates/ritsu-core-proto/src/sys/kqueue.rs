@@ -12,8 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BATCH: usize = 128;
-
 pub struct Queue(OwnedFd);
 
 /// Memory for the raw events of one thread.
@@ -53,8 +51,9 @@ impl Queue {
         kqueue::Event::new(filter, flags, data(0))
     }
 
-    pub fn buffer() -> Buffer {
-        Vec::with_capacity(BATCH)
+    /// Room for the events that one wait can return.
+    pub fn buffer(events: usize) -> Buffer {
+        Vec::with_capacity(events)
     }
 
     /// Report the edges of a source, starting with its present state. The source leaves

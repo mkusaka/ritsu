@@ -41,6 +41,8 @@ use std::{
 
 /// Tasks taken from another worker at once.
 const HAUL: usize = 32;
+/// Events taken from the kernel at once.
+const BATCH: usize = 128;
 /// Turns after which a worker without sockets and timers reads the clock.
 const READ_CLOCK: u32 = 32;
 /// A busy worker looks for events after this many turns or this time, whichever is
@@ -164,6 +166,8 @@ pub(crate) struct Shared {
     closing: AtomicBool,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: Option<Duration>,
+    haul: usize,
+    batch: usize,
     /// How many sleepers have a limit.
     limited: AtomicUsize,
     /// The sleepers without a limit.
@@ -294,8 +298,8 @@ impl Queue {
     }
 
     // The oldest ones, because they have waited longest.
-    fn take_half(&mut self) -> Vec<Runnable<Header>> {
-        let count = self.movable().div_ceil(2).min(HAUL);
+    fn take_half(&mut self, most: usize) -> Vec<Runnable<Header>> {
+        let count = self.movable().div_ceil(2).min(most);
         let from_queue = count.min(self.movable.len());
         #[allow(unused_mut)]
         let mut taken: Vec<_> = self.movable.drain(..from_queue).collect();
@@ -454,7 +458,7 @@ impl Shared {
         if !(locked.queue.spare() || last && locked.queue.movable() > 0) {
             return false;
         }
-        let taken = locked.queue.take_half();
+        let taken = locked.queue.take_half(self.haul);
         drop(locked);
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
@@ -920,6 +924,8 @@ fn run_limited(current: &Current, task: Runnable<Header>) -> Option<Runnable<Hea
 pub struct Builder {
     workers: usize,
     watch: Option<Duration>,
+    haul: usize,
+    batch: usize,
 }
 
 impl Builder {
@@ -928,6 +934,8 @@ impl Builder {
         Self {
             workers,
             watch: Some(WATCH),
+            haul: HAUL,
+            batch: BATCH,
         }
     }
 
@@ -935,6 +943,14 @@ impl Builder {
     /// cannot hide a lost wake.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
+        self
+    }
+
+    /// The most tasks that move at once and the most events of one look at the kernel. For
+    /// experiments.
+    pub fn sizes(mut self, tasks: usize, events: usize) -> Self {
+        assert!(tasks > 0 && events > 0);
+        (self.haul, self.batch) = (tasks, events);
         self
     }
 
@@ -947,6 +963,8 @@ impl Builder {
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             watch: self.watch,
+            haul: self.haul,
+            batch: self.batch,
             limited: AtomicUsize::new(0),
             deep: AtomicU64::new(0),
             resting: AtomicUsize::new(0),
@@ -1003,7 +1021,7 @@ fn run_worker(home: Arc<Home>, homes: Homes) {
         me: current.home.worker,
         seen: vec![None; shared.workers.len()],
         patrol: sys::time::now(),
-        scratch: Scratch::new(),
+        scratch: Scratch::new(shared.batch),
     };
     shared.work(&current, &mut own);
     shared.retire(&current, &mut own);

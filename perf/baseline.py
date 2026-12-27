@@ -49,9 +49,11 @@ RUNTIMES = ("ritsu", "tokio", "smol", "go")
 RUST_RUNTIMES = RUNTIMES[:3]
 # Variants of the prototype in crates/ritsu-core-proto and their features. Each is the
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
-# proto@2000 sets how often a worker looks at the others, in microseconds.
+# proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
+# events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
 PROTOTYPES = {name: name for name in (
-    "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed")}
+    "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed",
+    "proto-lazy-plain", "proto-lazy-guards")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -85,9 +87,12 @@ def program(kind, runtime, counters=False):
     if runtime == "go":
         return [RELEASE / "baseline-go", kind]
     if is_prototype(runtime):
-        name, _, watch = runtime.partition("@")
+        name, _, options = runtime.partition("@")
+        names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL"}
+        settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
+                    for part in options.split(":") if part]
         command = [HOME / "target" / (name + "-counters" * counters) / "release" / kind, "proto"]
-        return ["env", f"PROTO_WATCH_US={watch}", *command] if watch else command
+        return ["env", *settings, *command] if settings else command
     return [RELEASE / kind, runtime]
 
 
@@ -509,6 +514,60 @@ def prototype_counts(options):
         print("| " + " | ".join(line) + " |")
 
 
+# Waits for events, how many each returned, and how long a woken thread waited for its CPU.
+TRACE = """
+tracepoint:syscalls:sys_exit_epoll_wait, tracepoint:syscalls:sys_exit_epoll_pwait,
+tracepoint:syscalls:sys_exit_epoll_pwait2 /pid == %d && args.ret >= 0/ {
+  @waits = count(); @events = sum(args.ret); @size = hist(args.ret); @most = max(args.ret);
+}
+interval:ms:%d { exit(); }
+"""
+
+
+def dissect(options):
+    """Latency beside events per wait and the spread of replies over the connections."""
+    build()
+    build_prototypes(options.runtimes)
+    run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+    cpus = defaults.cpu_sets()
+    print("| Scenario | Runtime | Round | Replies/s | p50 | p99 | p99.9 | max | Fewest and most replies of a connection "
+          "| Waits/s | Events per wait | Most |\n|" + " --- |" * 2 + " ---: |" * 10)
+    for case in [case for cases in SOCKETS.values() for case in cases if re.fullmatch(options.only, case[0])]:
+        name, conns, payload, load, mode = case
+        for number in range(options.rounds):
+            turn = number % len(options.runtimes)
+            for runtime in options.runtimes[turn:] + options.runtimes[:turn]:
+                children = []
+                try:
+                    children.append(defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode))
+                    address, _ = children[0].expect("listening")
+                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
+                                            conns, payload, load, WARM, WINDOW)
+                    children.append(client)
+                    client.expect("connected")
+                    children[0].send("noise")
+                    # The pid of taskset and env is that of the server.
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", TRACE % (children[0].process.pid, WINDOW)],
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    time.sleep(1.5)
+                    client.send("go")
+                    _, lines = client.expect("done")
+                    text = trace.communicate(timeout=30)[0]
+                finally:
+                    for child in children:
+                        child.close()
+                found = {key: re.search(rf"@{key}: (\d+)", text) for key in ("waits", "events", "most")}
+                waits, events, most = (int(match[1]) if match else 0 for match in found.values())
+                replies = next(line for line in lines if line[0] == "replies")
+                times = next(line for line in lines if line[:2] == ["latency", "all"])[3:]
+                print(f"| {name} | {runtime} | {number} | {int(replies[1]) * 1000 // WINDOW:,} | "
+                      + " | ".join(f"{float(part):,.0f}" for part in times)
+                      + f" | {replies[2]} to {replies[3]} | {waits * 1000 // WINDOW:,} | {events / max(waits, 1):.1f} | {most} |",
+                      flush=True)
+                if number == 0:
+                    print("\n".join("<!-- " + line + " -->" for line in text.splitlines() if "[" in line), file=sys.stderr)
+
+
 def prototype_work(options):
     """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
@@ -633,7 +692,7 @@ def report(options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "compare"])
+                                          "prototype-counts", "prototype-work", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -648,6 +707,8 @@ def main():
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "dissect":
+        return dissect(options)
     if options.group == "prototype-work":
         return prototype_work(options)
     if options.group == "compare":

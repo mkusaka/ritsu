@@ -41,6 +41,7 @@ direct  crates/ritsu-core-proto/src/source.rs clear
 direct  crates/ritsu-core-proto/src/source.rs set
 direct  crates/ritsu-core-proto/src/source.rs wait
 direct  crates/ritsu-core-proto/src/task.rs join
+direct  crates/ritsu-core-proto/src/task_plain.rs join
 direct  crates/ritsu-demo/src/limit.rs sweep
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run

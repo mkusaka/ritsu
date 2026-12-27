@@ -170,10 +170,10 @@ fn a_right_cannot_be_made_outside() {
         "fn f<'a>(c: &'a Text) -> Running<'a, String, u8> { c.begin().0 }",
     );
     refused(
-        "make-side",
-        "E0451",
-        "fn f() -> Side { Side { cells: 0, waiting: false } }",
-        "fn f() -> Side { place(Cells::new(1u8, 0u8), |cells| cells).1 }",
+        "copy-side",
+        "E0507",
+        "fn f(side: &Side) -> Side { *side }",
+        "fn f(side: Side) -> Side { side }",
     );
 }
 

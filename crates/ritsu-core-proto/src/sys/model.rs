@@ -12,7 +12,7 @@ impl Queue {
     pub fn new() -> io::Result<Self> {
         Ok(Self(ritsu_check::sim::Queue::new()))
     }
-    pub fn buffer() -> Buffer {}
+    pub fn buffer(_: usize) -> Buffer {}
     pub fn add(&self, source: &ritsu_check::sim::Socket, key: u64) -> io::Result<()> {
         self.0.add(source, key);
         Ok(())
@@ -52,7 +52,7 @@ impl Queue {
     pub fn new() -> io::Result<Self> {
         Ok(Self::default())
     }
-    pub fn buffer() -> Buffer {}
+    pub fn buffer(_: usize) -> Buffer {}
     pub fn add<T>(&self, _: &T, _: u64) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }

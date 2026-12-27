@@ -14,9 +14,6 @@ use std::{
 };
 
 const NOTIFY: u64 = u64::MAX;
-/// Events taken at once.
-const BATCH: usize = 128;
-
 pub struct Queue {
     epoll: OwnedFd,
     /// Written to and never read. Each write is an edge.
@@ -35,8 +32,9 @@ impl Queue {
         Ok(Self { epoll, bell })
     }
 
-    pub fn buffer() -> Buffer {
-        Vec::with_capacity(BATCH)
+    /// Room for the events that one wait can return.
+    pub fn buffer(events: usize) -> Buffer {
+        Vec::with_capacity(events)
     }
 
     /// Report the edges of a source, starting with its present state. The source leaves

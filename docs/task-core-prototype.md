@@ -89,29 +89,46 @@ driver and the channels, and is examined with them.
 
 ### Unsafe code and its alternatives
 
-All unsafe code is in [task.rs](../crates/ritsu-core-proto/src/task.rs) behind a written
-contract. The variants share the source and are chosen when the crate is built.
+**In use: typed rights.** Who may touch a cell of a task is a value,
+[rights.rs](../crates/ritsu-core-proto/src/task/rights.rs). Three unsafe places remain:
 
-| Variant | Unsafe operations | Allocations on Linux, macOS |
+| Place | What it relies on | Covered by |
 | --- | --- | --- |
-| Cells without a check, the default | 13 blocks and one `Sync` for tasks. One `Send` and 2 blocks for futures that are not Send | 1, 1 |
-| `checked-cells`: a mutex that is only tried, a conflict ends the process | 1, the pin | 1, 3 |
-| `boxed-futures`: also a box for the future | None | 2, 4 |
+| The access in `Owned::with` | No second `Owned` for the cell | Verus for the protocol, not yet for the text of rights.rs |
+| `Sync` for a cell | The same | The same |
+| The projection of the pin in `run` | The future never moves, and nobody makes a shared reference to it | Miri and review. Verus has no model of pinning, aliasing, unwinding or leaks |
 
-**An error that Miri found.** The wrapper for futures that are not Send made a shared
-reference to the whole pinned future to read the thread beside it. That ends the borrows
-that the future keeps into itself, which is undefined behaviour. The first builds used
-this wrapper in every variant, so all of them had the error. The two variants with
-less unsafe code now keep such futures in a safe table of the thread, with 3 allocations
-in place of 1, and cannot have it.
+**Three unsafe places are not three trusted places.** The six functions that make an `Owned`
+are trusted like unsafe code until the proof covers them: `begin`, `finish`, `reclaim`, `arm`,
+`detach` and, for the one side of the handle, `place`. The macro of pin-project-lite contains unsafe
+code as well and belongs to the trusted base. It serves the table of local tasks. The error
+that Miri found was one of aliasing, so no proof would have found it.
 
-macOS allocates each mutex on first use. The kqueue call on macOS is one more unsafe
-operation in every variant. The same call exists in ritsu. The Linux numbers of the last two variants are
-derived and will be measured with the benchmark.
+| Variant | Unsafe places for tasks | Trusted functions | Cost of the check |
+| --- | ---: | ---: | --- |
+| `plain-cells`, the first default | 13 blocks, one `Sync` | | None |
+| Typed rights | 3 | 6 | An exchange in place of an addition, and one comparison |
+| `held-guards`: a right holds the guard of a mutex | 1, the pin | | 4 lock pairs for a spawn and join |
+| `checked-cells`: a mutex at each access | 1, the pin | | 7 lock pairs |
+| `boxed-futures` | 0 | | The same, and a second allocation |
 
-**Rule, fixed on 2026-12-27 before any time was measured.** The variant with one unsafe
-operation wins if it costs less than about 3% in the server load and 10% in spawn and
-join. All three variants stay until then.
+- **What the types rule out** is tested by programs that must not compile, in
+  [tests/rights.rs](../crates/ritsu-core-proto/tests/rights.rs). `pause`, `finish` and `arm` take the right and
+  end the access before they touch the word. The access is in a private field. Otherwise
+  `mem::swap` could exchange the futures of two running tasks, and pausing one would leave access
+  in the other.
+- **What they cannot rule out** ends the process: `begin` in a wrong state, and a side of a handle
+  used on another task. The latter is a comparison of addresses. Only a fault of this crate can
+  cause it, because users never see a side. It can become a debug check once the proof covers it.
+- **Why `begin` is an exchange.** Its loop tries again when a wake, an abort or the handle changed
+  another bit in between, so each retry means that one such operation succeeded. Nobody else can
+  change QUEUED, RUNNING or DONE meanwhile, so a correct program is never stopped. A plain
+  addition would do for a correct program. In a wrong state it would turn QUEUED and RUNNING into
+  DONE, and others could take the output before the old value is checked.
+- Machine code, arm64: 627 instructions for a spawn and join against 598 with plain cells.
+  `finish` is the same, no path runs more atomic operations.
+
+Local tasks keep their future in a table of the thread, with 2 allocations and no unsafe code of ours.
 
 ## Scheduler
 
