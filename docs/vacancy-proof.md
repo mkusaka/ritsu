@@ -997,3 +997,10 @@ unrelated registrations unchanged. The check assumes the competing task
 returns its single credit, the corresponding notifications run normally and
 no other claimant intervenes. A control omits the final credit drain input
 and breaks the acceptance check.
+
+The existing `future-cuts.py` drift checks pin the successful wait, handle
+removal, immediate append into the collected vector and its handoff to
+the caller. They also pin creation of the borrowed wait guard and the
+unregister statement before the observer destructor. Three mutations
+remove the append, guard creation or unregister call. These textual
+checks protect the projection and leave async lowering trusted.

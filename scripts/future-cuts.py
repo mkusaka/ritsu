@@ -269,7 +269,7 @@ if __name__ == "__main__":
     print(f"FutureSet and Shared disposal cuts matched, {len(controls)} source mutations rejected")
 
 
-def check_retirement(runtime, future, stream, supervisor):
+def check_retirement(runtime, future, stream, supervisor, reply):
     """Check the sites that hand completed outputs to the verified loop."""
     submit = body(runtime, "fn submit<F, O: Observer>(")
     ordered(submit.split("foridintargets{")[-1],
@@ -296,6 +296,27 @@ def check_retirement(runtime, future, stream, supervisor):
         Some(result)
     """):
         raise ValueError("review ordered child retirement against the group proof")
+    # The prefix proof assumes no suspension between a successful join and
+    # its insertion into the guard, and removal before observer destruction.
+    exact(group, "fn join_all(", """
+        let mut results=Collected(Vec::with_capacity(self.len()));
+        while let Some(result)=self.join_next().await {
+            results.0.push(result);
+        }
+        results.into_vec()
+    """)
+    exact(reply, "fn wait(&mut self)", """
+        let wait=Borrowed{child:self};
+        (&mut *wait.child).await
+    """)
+    exact(reply, "impl<T> Drop for Borrowed<'_, T>", """
+        fn drop(&mut self) {
+            if let Some(handle)=self.child.0.as_ref() {
+                let observer=verus_async::join::unregister(&mut handle.state().lock().unwrap().result);
+                discard(observer);
+            }
+        }
+    """)
     ordered(body(runtime, "impl<T> Drop for Collected<T>"),
             "retire_collected(take_collected(&mut self.0), discard);")
     ordered(body(runtime, "impl<T> Collected<T>"),
@@ -343,12 +364,15 @@ def check_retirement(runtime, future, stream, supervisor):
 
 if __name__ == "__main__":
     sites = [source(f"crates/ritsu/src/{name}.rs")
-             for name in ("runtime", "future", "stream", "supervisor")]
+             for name in ("runtime", "future", "stream", "supervisor", "runtime/reply")]
     check_retirement(*sites)
     for index, operation in [
         (0, "admit_live(&mutinbox.live);"),
         (0, "self.children.push_back(self.spawner.spawn(future)?);"),
         (0, "self.children.push_back(child);"),
+        (0, "results.0.push(result);"),
+        (4, "letwait=Borrowed{child:self};"),
+        (4, "verus_async::join::unregister"),
         (0, "verus_async::completion_queue::take_ready(&mutself.children,)"),
         (0, "retire_collected(take_collected(&mutself.0),discard);"),
         (1, "results.0[key.0asusize]"),
@@ -366,7 +390,7 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"retirement mutation unexpectedly succeeded: {operation}")
-    print("Output retirement cuts matched, twelve source mutations rejected")
+    print("Output retirement cuts matched, fifteen source mutations rejected")
 
 
 def check_elastic(text):
