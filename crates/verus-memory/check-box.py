@@ -4,6 +4,7 @@ This is a source guard, not a Rust parser or verifier. It maps Box ownership
 to RawBox and checks the expressions against the separately verified
 index_history root. No extra copy of the proof runs.
 """
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -177,3 +178,28 @@ def check(compact, exact, ordered):
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
     print("BoxQueue source sites matched. Fifteen mutations rejected.")
+
+
+def projection(owner):
+    # Keep owner macros in their own module before importing the queue.
+    # This is the same lexical separation used in index_progress.rs.
+    client = (HERE / "proofs/support/owner_queue.rs").read_text()
+    return ("mod counted {\n" + owner.split("fn release_locked<T>", 1)[0] + "}\n"
+              + client + f'}}\ninclude!("{HERE}/proofs/index_overlap.rs");\n')
+
+
+def verify(directory, verifier, owner):
+    source = projection(owner)
+    target = Path(directory) / "queue_projection.rs"
+    command = [verifier, str(target), "--verify-only-module", "counted"]
+    target.write_text(source)
+    subprocess.run(command, cwd=HERE.parents[1], check=True)
+    skipped = source.replace("let Tracked(rest)=first.release(Tracked(pool),|_:T| ()).unwrap_err()",
+                             "let Tracked(rest):Tracked<Pool<T>>=Tracked(pool)")
+    target.write_text(skipped)
+    mutant = subprocess.run([*command, "--verify-function", "queued_owner"], cwd=HERE.parents[1],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+            "assert(rest.count.value()==1)" not in mutant.stdout):
+        raise RuntimeError(f"unexpected queue debit mutation: {mutant.stdout}")
+    print("Queued owner projection matched. Missing debit rejected.")

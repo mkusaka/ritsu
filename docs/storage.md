@@ -4225,3 +4225,15 @@ that retires the node. A missing debit must violate the exact vector
 length invariant. The vector is a proof harness for client-held
 handles. It does not change native storage or promise a bound on
 the length of client histories.
+
+### B352. A borrowed counted owner survives boxed reuse and rollback
+
+The SC queue client uses the native Strong projections for both
+owners of one allocation. The same-word reuse proof delivers them
+through a cell that has been recycled. The second can then pass
+through a stale publication, rollback and disposal of a separate
+empty queue. Its borrow must remain live across release of the first
+owner. The second owner alone recovers the payload. A control omits
+the first debit. This composes existing quiescent queue guarantees,
+including the pinned and thief policies. The exact weak AtomicPtr
+correspondence is still conditional.

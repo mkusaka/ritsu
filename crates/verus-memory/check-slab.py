@@ -101,7 +101,12 @@ def verify(directory, verifier, owner, exact):
         if expanded.count(original) != 1:
             raise ValueError(f"review debit in {function}")
         skipped = "Tracked(s)" if function == "final_drop" else "Tracked(pool)"
-        target.write_text(expanded.replace(original, skipped))
+        payload = "Node<T>" if function == "final_drop" else "T"
+        binding = "let Tracked(rest)=" + original
+        if expanded.count(binding) != 1:
+            raise ValueError(f"review debit binding in {function}")
+        annotated = f"let Tracked(rest):Tracked<Pool<{payload}>>={skipped}"
+        target.write_text(expanded.replace(binding, annotated))
         mutant = subprocess.run([*command, "--verify-function", function], cwd=HERE.parents[1],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
