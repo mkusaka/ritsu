@@ -1,6 +1,6 @@
-include!("slab_node.rs");
 mod arena {
 include!("../proofs/arena.rs");
+include!("../src/group_steps.rs");
 use super::{retire_once,Group,held,debit,Key,Node,Pool,Share,Groups,Allocation,owns,linked,live,ViewSeen,release,drain,Suffix,service,ThreadView};
 
 verus! {
@@ -205,3 +205,4 @@ fn unclaimed<T>(slots:&mut [Cell<Stored<T>>],free:&mut Option<usize>,retired:&mu
 }
 }
 }
+include!("slab_node.rs");
