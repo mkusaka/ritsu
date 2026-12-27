@@ -42,3 +42,19 @@ jobs:
       - if: startsWith(matrix.suite, 'miri-')
         run: rustup toolchain install nightly --profile minimal --component miri
       - run: bash scripts/check.sh ${{ matrix.suite }}
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 scripts/test-proof-coverage.py
+      - run: |
+          result=0
+          python3 scripts/proof-coverage.py --check || result=$?
+          python3 scripts/proof-coverage.py --update
+          git diff --unified=1 -- docs/proof-coverage.md docs/proof-gaps.txt
+          exit "$result"
