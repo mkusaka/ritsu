@@ -5,6 +5,10 @@
 //! workers for stable totals. Concurrent snapshots can mix instants.
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+include!("diagnostic_steps.rs");
+macro_rules! diagnostic_items { ($($item:item)*) => { $($item)* }; }
+poll_event_steps!(diagnostic_items);
+
 pub(crate) static POLLS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static BUDGET_YIELDS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static EXPLICIT_YIELDS: AtomicUsize = AtomicUsize::new(0);

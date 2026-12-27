@@ -406,3 +406,30 @@ mod metered {
         ));
     }
 }
+
+#[cfg(panic = "unwind")]
+#[test]
+fn unwinding_an_unconstrained_poll_restores_the_enclosing_exhausted_budget() {
+    use std::{
+        future::Future,
+        panic::{catch_unwind, AssertUnwindSafe},
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    LocalExecutor::new().run_until(async {
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        let mut cx = Context::from_waker(Waker::noop());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut nested = pin!(ritsu::coop::unconstrained(async {
+                checkpoint().await;
+                panic!("unwind through the budget guard");
+            }));
+            nested.as_mut().poll(&mut cx)
+        }));
+        assert!(result.is_err());
+        assert!(pin!(checkpoint()).as_mut().poll(&mut cx).is_pending());
+    });
+}

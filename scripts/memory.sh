@@ -714,3 +714,13 @@ for weakened in marks_set_relaxed marks_clear_release; do
     fi
     echo "Rejected missing publication or retirement visibility ($weakened)."
 done
+
+model=crates/verus-memory/irc11/poll_meter.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg missing_poll_control "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'frontier(*final(pt),base,last+1' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected a missing cooperative poll counter increment."

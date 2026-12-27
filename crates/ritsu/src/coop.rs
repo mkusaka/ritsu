@@ -36,7 +36,7 @@ fn with_budget<T>(budget: Option<u32>, poll: impl FnOnce() -> T) -> T {
         }
     }
     #[cfg(feature = "diagnostics")]
-    crate::diagnostics::POLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::diagnostics::count_poll_event(&crate::diagnostics::POLLS);
     let _guard = Reset(LEFT.replace(budget));
     poll()
 }
@@ -79,7 +79,7 @@ pub(crate) fn exhausted() -> bool {
 #[inline]
 pub(crate) fn defer<T>(cx: &mut Context<'_>) -> Poll<T> {
     #[cfg(feature = "diagnostics")]
-    crate::diagnostics::BUDGET_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::diagnostics::count_poll_event(&crate::diagnostics::BUDGET_YIELDS);
     cx.waker().wake_by_ref();
     Poll::Pending
 }
@@ -108,7 +108,7 @@ pub async fn yield_now() {
     poll_fn(|cx| {
         if std::mem::take(&mut first) {
             #[cfg(feature = "diagnostics")]
-            crate::diagnostics::EXPLICIT_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::diagnostics::count_poll_event(&crate::diagnostics::EXPLICIT_YIELDS);
             cx.waker().wake_by_ref();
             Poll::Pending
         } else {

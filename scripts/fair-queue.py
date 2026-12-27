@@ -73,6 +73,31 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         if ready{Poll::Ready(commit_lease(&mut delivery.0))}else{Poll::Pending}
     """)
     exact(primitives, "fn contains(&self,ticket:Ticket)", "self.pending.contains_key(&ticket)")
+    exact(coop, "fn with_budget<T>(", """
+        struct Reset(Option<u32>);
+        impl Drop for Reset{fn drop(&mut self){LEFT.set(self.0);}}
+        #[cfg(feature="diagnostics")]
+        crate::diagnostics::count_poll_event(&crate::diagnostics::POLLS);
+        let _guard=Reset(LEFT.replace(budget));
+        poll()
+    """)
+    exact(coop, "fn defer<T>(", """
+        #[cfg(feature="diagnostics")]
+        crate::diagnostics::count_poll_event(&crate::diagnostics::BUDGET_YIELDS);
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    """)
+    exact(coop, "fn yield_now(", """
+        let mut first=true;
+        poll_fn(|cx|{
+            if std::mem::take(&mut first){
+                #[cfg(feature="diagnostics")]
+                crate::diagnostics::count_poll_event(&crate::diagnostics::EXPLICIT_YIELDS);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }else{Poll::Ready(())}
+        }).await
+    """)
     exact(coop, "fn exhausted(", "LEFT.get()==Some(0)")
     exact(coop, "fn poll_available(", "if exhausted(){defer(cx)}else{Poll::Ready(())}")
     exact(coop, "fn spend(", """
@@ -211,6 +236,9 @@ if __name__ == "__main__":
         (2, "ifturn.granted", "if!turn.granted"),
         (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
         (5, "!waiting.contains_key(&id)", "true"),
+        (6, "LEFT.set(self.0);", ""),
+        (6, "diagnostics::EXPLICIT_YIELDS", "diagnostics::BUDGET_YIELDS"),
+        (6, "cx.waker().wake_by_ref();", ""),
         (6, "LEFT.get()==Some(0)", "false"),
         (6, "ifexhausted(){defer(cx)}", "iffalse{defer(cx)}"),
         (7, "std::future::poll_fn(crate::coop::poll_available)", "crate::coop::checkpoint()"),

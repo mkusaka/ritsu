@@ -2971,3 +2971,16 @@ read or disposal input while buffered messages remain. Its terminal
 state excludes pending observer permissions, buffered values and
 private offers from the cutoff. A control rejects crediting a receive
 cancellation as a payload-consuming operation.
+
+## Poll diagnostics
+
+The [iRC11 poll event client](../crates/verus-memory/irc11/poll_meter.rs)
+checks one relaxed increment on an arbitrary dense counter history. The
+latest counter advances by one, wrapping to zero at the pointer-width
+maximum. No ordering between different counters is inferred. Source
+checks distinguish poll entry, budget deferral and explicit yields. The
+[diagnostics test](../crates/ritsu/tests/diagnostics.rs) measures their
+separate totals in an isolated process. The thread-local Cell and guard
+destruction remain Rust assumptions. A cooperative regression unwinds
+through an unconstrained poll with no outer budget left and requires the
+very next checkpoint to yield.
