@@ -45,3 +45,6 @@ async-io = "2"
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
