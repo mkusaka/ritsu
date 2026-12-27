@@ -1019,8 +1019,8 @@ impl Runtime {
     }
 
     /// Number of workers that wait for their own sockets. This is lower than
-    /// the number of workers if [`IoDriver::Worker`] was requested and some
-    /// could not set it up, and zero for the default driver.
+    /// the number of workers if some could not set this up. It is zero with
+    /// [`IoDriver::ReactorThread`] and on targets other than Linux and macOS.
     pub fn polling_workers(&self) -> usize {
         self.polling
     }

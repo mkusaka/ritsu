@@ -185,7 +185,7 @@ fn sample(round: usize, label: &'static str) {
         return tokio_sample(label, echo(server), client(addr, true, round, label));
     }
     let rt = match label {
-        "fixed-native" => ritsu::Runtime::new(2, 8),
+        "fixed-native" => backends::fixed(2, 8),
         "atomic-native" => backends::slots(2, 8),
         "embedded-native" => backends::embedded(2, 8),
         "fixed-worker" => worker(Backend::Mutex),

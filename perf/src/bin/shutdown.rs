@@ -90,7 +90,7 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
         measure(name, workers, round, batch, || rt.shutdown_timeout(LIMIT));
     } else {
         let start: backends::Start = match name {
-            "fixed" => ritsu::Runtime::new,
+            "fixed" => backends::fixed,
             #[cfg(target_has_atomic = "64")]
             "embedded" => backends::embedded,
             #[cfg(target_has_atomic = "64")]

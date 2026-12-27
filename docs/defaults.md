@@ -1,11 +1,35 @@
 # Default I/O driver and worker backend
 
+**Current defaults.** Workers wait for their own sockets and fire their own
+timers, on the mutex inbox backend. The owner chose the worker driver on
+2026-12-27, after [two complete runs without a broken limit](#two-runs-with-plain-sleeps-for-workers-without-sockets).
+With 1,000 connections that are always busy, against the reactor thread:
+
+| Metric | Change, lowest to highest of 8 cells |
+| --- | ---: |
+| Replies per second | +10% to +44% |
+| p99 | -68% to -30% |
+| p50 | -3% to +29% |
+
+**The median reply is often slower under this load.** The rule has no limit for
+it. Replies per second reach 80 to 97% of Tokio. The sections below are the
+record of each run and say what its rule decided then.
+To go back for one runtime:
+
+```rust
+use ritsu::{io::IoDriver, Runtime};
+
+let runtime = Runtime::builder()
+    .io_driver(IoDriver::ReactorThread)
+    .build()?;
+```
+
 > Two runs with time-bounded polling clear the busy-worker limit. The
 > [replay](defaults-replay.md) misses the periodic timer limit, the
-> [other run](#second-run-of-the-worker-driver) meets it. Both defaults remain
-> unchanged.
+> [other run](#second-run-of-the-worker-driver) meets it. Both defaults remained
+> unchanged at that point.
 
-Measured on 2026-12-27. Neither default changes.
+The first evaluation, measured on 2026-12-27, changed neither default.
 
 | Question | Candidate | Decision | Reason |
 | --- | --- | --- | --- |

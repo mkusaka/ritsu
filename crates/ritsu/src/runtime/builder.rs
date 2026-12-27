@@ -81,7 +81,8 @@ impl Default for RuntimeBuilder {
 impl RuntimeBuilder {
     /// Start from the defaults: one worker per unit of
     /// [`available_parallelism`](thread::available_parallelism), 1024
-    /// outstanding tasks per worker and no work stealing.
+    /// outstanding tasks per worker, no work stealing and workers that wait
+    /// for their own sockets.
     pub fn new() -> Self {
         Self {
             workers: thread::available_parallelism().map_or(1, usize::from),
@@ -142,8 +143,9 @@ impl RuntimeBuilder {
 
     /// Choose which thread waits for sockets. With [`IoDriver::Worker`] each
     /// worker does while it is idle, and so does the thread that calls
-    /// [`Runtime::block_on`]. Works with every backend. The default is the
-    /// process-wide reactor thread.
+    /// [`Runtime::block_on`]. This is the default and works with every
+    /// backend. [`IoDriver::ReactorThread`] selects one thread for the whole
+    /// process instead.
     ///
     /// Workers that cannot set this up use the reactor thread without an
     /// error. See [`Runtime::polling_workers`].

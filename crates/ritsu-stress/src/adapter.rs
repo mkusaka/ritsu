@@ -13,20 +13,21 @@ use std::{any::Any, future::Future, io};
 /// A constructor of [`Runtime`] with a name for reports.
 pub type Constructor = (&'static str, fn(usize, usize) -> io::Result<Runtime>);
 
-/// The driver for every runtime and local executor of the suites. Set
-/// RITSU_STRESS_IO to "worker" to let them wait for their own sockets.
-fn driver() -> IoDriver {
+/// The driver for every runtime and local executor of the suites, from
+/// RITSU_STRESS_IO. Without it both use their own default.
+fn driver() -> Option<IoDriver> {
     match std::env::var("RITSU_STRESS_IO").as_deref() {
-        Err(_) | Ok("thread") => IoDriver::ReactorThread,
-        Ok("worker") => IoDriver::Worker,
+        Err(_) => None,
+        Ok("thread") => Some(IoDriver::ReactorThread),
+        Ok("worker") => Some(IoDriver::Worker),
         Ok(other) => panic!("RITSU_STRESS_IO={other} is not valid"),
     }
 }
 
 /// A [`LocalExecutor`] with the selected driver.
 pub fn local_executor() -> LocalExecutor {
-    let executor = LocalExecutor::with_io_driver(driver());
-    assert_eq!(executor.polls_io(), driver() == IoDriver::Worker);
+    let executor = driver().map_or_else(LocalExecutor::new, LocalExecutor::with_io_driver);
+    assert_eq!(executor.polls_io(), driver() == Some(IoDriver::Worker));
     executor
 }
 
@@ -37,12 +38,12 @@ fn start(
     capacity: usize,
     option: impl FnOnce(RuntimeBuilder) -> RuntimeBuilder,
 ) -> io::Result<Runtime> {
-    let builder = Runtime::builder()
-        .workers(workers)
-        .capacity(capacity)
-        .io_driver(driver());
+    let mut builder = Runtime::builder().workers(workers).capacity(capacity);
+    if let Some(driver) = driver() {
+        builder = builder.io_driver(driver);
+    }
     let runtime = option(builder).build()?;
-    let polling = driver() == IoDriver::Worker;
+    let polling = driver().unwrap_or_default() == IoDriver::Worker;
     assert_eq!(runtime.polling_workers() == workers, polling);
     Ok(runtime)
 }

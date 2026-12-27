@@ -1,4 +1,6 @@
-use ritsu::{coop::yield_now, task_local::AccessError, LocalExecutor, Runtime};
+#[path = "support/backends.rs"]
+mod backends;
+use ritsu::{coop::yield_now, task_local::AccessError, LocalExecutor};
 use std::{
     cell::RefCell,
     future::{pending, Future},
@@ -86,7 +88,7 @@ fn values_move_with_the_future() {
 
 #[test]
 fn stealing_runtime_keeps_values_apart() {
-    let rt = Runtime::with_work_stealing(4, 64).unwrap();
+    let rt = backends::with_work_stealing(4, 64).unwrap();
     let (tasks, yields) = if cfg!(miri) { (8, 5) } else { (64, 50) };
     let tasks: Vec<_> = (0..tasks)
         .map(|id| {

@@ -47,7 +47,7 @@ assert_eq!(answer, 42);
 | thread_name | "ritsu", followed by the worker index |
 | max_embedded_size | 2048 bytes, used only by the embedded backend. Provisional |
 | experimental_backend | Mutex, the backend of Runtime::new |
-| io_driver | One reactor thread for the process. See [worker-driven readiness](driver.md) |
+| io_driver | Each worker waits for its own sockets on Linux and macOS, see [worker-driven readiness](driver.md). `IoDriver::ReactorThread` selects one thread for the process |
 
 Runtime::new(workers, capacity) and Runtime::with_work_stealing are
 shorthands. The other worker implementations are variants of

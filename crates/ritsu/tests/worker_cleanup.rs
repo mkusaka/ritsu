@@ -31,7 +31,7 @@ impl Drop for Output {
 
 fn stolen_poll(finish: Finish) {
     for start in [
-        Runtime::with_work_stealing,
+        backends::with_work_stealing,
         #[cfg(target_has_atomic = "64")]
         backends::atomic,
         #[cfg(target_has_atomic = "64")]
@@ -232,8 +232,8 @@ mod isolation {
 
     fn backends(capacity: usize, test: impl Fn(&Runtime)) {
         for start in [
-            Runtime::new,
-            Runtime::with_work_stealing,
+            backends::new,
+            backends::with_work_stealing,
             #[cfg(target_has_atomic = "64")]
             backends::ticket,
             #[cfg(target_has_atomic = "64")]

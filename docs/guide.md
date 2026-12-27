@@ -284,8 +284,10 @@ dropped in a `select!` without losing a message.
 
 ## Current limits
 
-- No release, license or stable API yet.
-- Linux and macOS have native readiness drivers. Other platforms use a fallback
+- No release or stable API yet.
+- Linux and macOS have native readiness drivers. Runtime workers wait for their
+  own sockets there. A worker in a long computation notices its sockets only
+  between polls, so move blocking work to `blocking::spawn`. Other platforms use a fallback
   based on `async-io`.
 - Libraries that require a Tokio runtime or its I/O traits do not work directly.
 - No tracing integration. Metrics are limited to the [diagnostics](diagnostics.md) counters.

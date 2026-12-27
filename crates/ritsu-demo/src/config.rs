@@ -39,7 +39,7 @@ Runtime
   --workers N              Default: available parallelism
   --capacity N             Tasks per worker, default 1024
   --work-stealing          Let idle workers take tasks that have not started
-  --io-driver NAME         reactor (default) or worker
+  --io-driver NAME         worker (default) or reactor
   --backend NAME           mutex (default), ticket, inline, atomic, atomic-slots
                            or embedded
   --drain-ms N             Longest shutdown, default 10000

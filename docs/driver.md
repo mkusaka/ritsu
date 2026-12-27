@@ -1,13 +1,15 @@
 # Worker-driven readiness
 
-Opt in with `RuntimeBuilder::io_driver(IoDriver::Worker)` or
-`LocalExecutor::with_io_driver(IoDriver::Worker)`. A parked thread then waits
-in its own epoll or kqueue instead of a condition variable, so an event for
-its own task needs no second thread. While it has no sockets and no timers it
-keeps to the condition variable. It also sleeps no longer than until its
-next timer, see [timers](#timers). The default stays the process-wide
-reactor thread, with a second thread for timers. Linux and macOS only. Other
-targets keep the threads.
+Every `Runtime` uses this driver by default on Linux and macOS. A parked
+worker waits in its own epoll or kqueue instead of a condition variable, so an
+event for its own task needs no second thread. While it has no sockets and no
+timers it keeps to the condition variable. It also sleeps no longer than until
+its next timer, see [timers](#timers). Select the process-wide reactor thread,
+with a second thread for timers, with
+`RuntimeBuilder::io_driver(IoDriver::ReactorThread)`. A `LocalExecutor` keeps
+those threads unless it is created by
+`LocalExecutor::with_io_driver(IoDriver::Worker)`. Other targets have only the
+threads. The [evaluation](defaults.md) lists what the default gains and costs.
 
 ## Decision
 

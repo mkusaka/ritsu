@@ -22,11 +22,16 @@ fn exchange(executor: &LocalExecutor, pair: &mut (UnixStream, UnixStream)) {
 #[test]
 fn drivers_keep_the_watchdog_and_release_everything() {
     assert!(!shutdown_idle_reactor().unwrap());
-    let runtime = Runtime::builder()
+    // Without drivers a runtime does not start the thread.
+    let plain = Runtime::builder()
         .workers(2)
-        .io_driver(IoDriver::Worker)
+        .io_driver(IoDriver::ReactorThread)
         .build()
         .unwrap();
+    plain.block_on(async {});
+    assert!(!shutdown_idle_reactor().unwrap());
+    drop(plain);
+    let runtime = Runtime::new(2, 4).unwrap();
     assert_eq!(runtime.polling_workers(), 2);
     assert!(!shutdown_idle_reactor().unwrap(), "a driver needs it");
     let mut pair = runtime.block_on(async { UnixStream::pair().unwrap() });

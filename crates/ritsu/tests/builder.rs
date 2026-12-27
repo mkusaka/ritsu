@@ -194,3 +194,10 @@ fn tasks_and_their_destructors_find_their_own_runtime() {
         drop(task);
     }
 }
+
+#[test]
+fn workers_wait_for_their_own_sockets_where_that_exists() {
+    let runtime = Runtime::builder().workers(2).build().unwrap();
+    let native = cfg!(any(target_os = "linux", target_os = "macos"));
+    assert_eq!(runtime.polling_workers(), if native { 2 } else { 0 });
+}

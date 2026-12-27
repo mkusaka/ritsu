@@ -5,10 +5,10 @@ use std::io;
 
 pub type Start = fn(usize, usize) -> io::Result<Runtime>;
 
-/// Every backend. All but the first allow stealing.
+/// Every backend, with the reactor thread. All but the first allow stealing.
 pub const ALL: &[Start] = &[
-    Runtime::new,
-    Runtime::with_work_stealing,
+    fixed,
+    stealing,
     #[cfg(target_has_atomic = "64")]
     ticket,
     #[cfg(target_has_atomic = "64")]
@@ -57,8 +57,43 @@ fn polling(
     Ok(runtime)
 }
 
+/// Every backend with either driver. Miri rejects a process that ends while
+/// the reactor thread runs, and a driver keeps that thread.
+pub fn both() -> impl Iterator<Item = &'static Start> {
+    let polling = if cfg!(miri) { &[] } else { POLLING };
+    ALL.iter().chain(polling)
+}
+
+/// Runtime::new, except under Miri. See [`both`].
+pub fn new(workers: usize, capacity: usize) -> io::Result<Runtime> {
+    if cfg!(miri) {
+        return fixed(workers, capacity);
+    }
+    Runtime::new(workers, capacity)
+}
+/// Runtime::with_work_stealing, except under Miri. See [`both`].
+pub fn with_work_stealing(workers: usize, capacity: usize) -> io::Result<Runtime> {
+    if cfg!(miri) {
+        return stealing(workers, capacity);
+    }
+    Runtime::with_work_stealing(workers, capacity)
+}
+
+/// Runtime::new with the reactor thread.
+pub fn fixed(workers: usize, capacity: usize) -> io::Result<Runtime> {
+    Runtime::builder()
+        .workers(workers)
+        .capacity(capacity)
+        .io_driver(IoDriver::ReactorThread)
+        .build()
+}
+/// Runtime::with_work_stealing with the reactor thread.
+pub fn stealing(workers: usize, capacity: usize) -> io::Result<Runtime> {
+    start(workers, capacity, Backend::Mutex, 0)
+}
 fn start(workers: usize, capacity: usize, backend: Backend, limit: usize) -> io::Result<Runtime> {
     Runtime::builder()
+        .io_driver(IoDriver::ReactorThread)
         .workers(workers)
         .capacity(capacity)
         .work_stealing(true)

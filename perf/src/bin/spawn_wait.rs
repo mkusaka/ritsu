@@ -2,7 +2,7 @@
 //! controller polls both admission futures and joins in submission order.
 #[path = "../../../crates/ritsu/tests/support/backends.rs"]
 mod backends;
-use ritsu::{LocalExecutor, Runtime};
+use ritsu::LocalExecutor;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,
@@ -88,7 +88,7 @@ fn main() {
         for capacity in [1, 32, TASKS] {
             for round in 0..=6 {
                 let mut cases: [(&str, Option<backends::Start>); 4] = [
-                    ("fixed", Some(Runtime::new)),
+                    ("fixed", Some(backends::fixed)),
                     ("inline", Some(backends::inline)),
                     ("bounded", Some(|w, c| backends::bounded(w, c, 512))),
                     ("tokio", None),

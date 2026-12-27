@@ -20,8 +20,8 @@ impl Wake for Counter {
 
 fn pools() -> Vec<Runtime> {
     vec![
-        Runtime::new(2, 8).unwrap(),
-        Runtime::with_work_stealing(2, 8).unwrap(),
+        backends::new(2, 8).unwrap(),
+        backends::with_work_stealing(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
         backends::ticket(2, 8).unwrap(),
         #[cfg(target_has_atomic = "64")]
@@ -109,7 +109,7 @@ fn abort_all_and_shutdown_deliver_each_member_once() {
 
 #[test]
 fn budget_yield_does_not_remove_a_key_before_poll() {
-    let rt = Runtime::new(1, 256).unwrap();
+    let rt = backends::new(1, 256).unwrap();
     let mut set = rt.join_set();
     let mut keys: Vec<_> = (0..193)
         .map(|_| set.spawn(pending::<()>()).unwrap())
@@ -170,7 +170,7 @@ fn abandoned_ordered_wait_keeps_front_and_releases_parent() {
 fn already_completed_ordered_group_yields_before_next_child() {
     use std::{cell::Cell, rc::Rc};
     let count = ritsu::coop::DEFAULT_BUDGET as usize;
-    let rt = Runtime::new(1, count + 2).unwrap();
+    let rt = backends::new(1, count + 2).unwrap();
     let mut group = rt.group();
     for i in 0..=count {
         group.spawn(async move { i }).unwrap();

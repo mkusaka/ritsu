@@ -1,3 +1,5 @@
+#[path = "support/backends.rs"]
+mod backends;
 use ritsu::{
     sim::Clock,
     supervisor::{
@@ -6,7 +8,7 @@ use ritsu::{
     },
     sync::CancellationToken,
     time::{Backoff, Monotonic},
-    LocalExecutor, Runtime,
+    LocalExecutor,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -547,7 +549,7 @@ static REAL_TIME: Mutex<()> = Mutex::new(());
 fn runtime_children_restart_and_drain() {
     let _timer = REAL_TIME.lock().unwrap();
     const CHILDREN: usize = 4;
-    let rt = Runtime::with_work_stealing(2, 16).unwrap();
+    let rt = backends::with_work_stealing(2, 16).unwrap();
     let stop = CancellationToken::new();
     let starts = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
@@ -730,7 +732,7 @@ fn an_explicit_limit_still_stops_the_group() {
 fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
     use std::io;
     let _timer = REAL_TIME.lock().unwrap();
-    let runtime = Runtime::new(2, 8).unwrap();
+    let runtime = backends::new(2, 8).unwrap();
     let stop = CancellationToken::new();
     let failures = Arc::new(Mutex::new(Vec::new()));
     let log = failures.clone();
@@ -790,7 +792,7 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
-    let runtime = Runtime::new(1, 4).unwrap();
+    let runtime = backends::new(1, 4).unwrap();
     let stop = CancellationToken::new();
     let gone = Arc::new(AtomicUsize::new(0));
     let policy = ChildSpec {

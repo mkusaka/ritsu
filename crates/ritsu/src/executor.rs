@@ -448,7 +448,9 @@ pub struct LocalExecutor {
 }
 
 impl LocalExecutor {
-    /// Create an empty executor on the current thread.
+    /// Create an empty executor on the current thread. The reactor thread
+    /// waits for its sockets. See [`Self::with_io_driver`] for the other way,
+    /// which is the default of a [`Runtime`](crate::Runtime).
     pub fn new() -> Self {
         Self::default()
     }

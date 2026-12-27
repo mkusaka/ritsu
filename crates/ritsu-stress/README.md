@@ -23,7 +23,7 @@ the seed and a command that replays it.
 | `RITSU_STRESS_REPEAT` | How often to run that case | 1 |
 | `RITSU_STRESS_STEPS` | Steps of a model case, to replay a shortened one | set by the test |
 | `RITSU_STRESS_HANG_SECS` | Time limit of one case. A hang ends the process with an error | 120 |
-| `RITSU_STRESS_IO` | `worker` lets every runtime and local executor wait for its own sockets, see [driver](../../docs/driver.md) | thread |
+| `RITSU_STRESS_IO` | `worker` or `thread` selects who waits for sockets in every runtime and local executor, see [driver](../../docs/driver.md) | the default of each |
 | `RITSU_STRESS_TCP` | TCP connections that one test process may open. Zero disables TCP | 200 |
 | `RITSU_STRESS_SHOW_INJECTED` | Also print the panics that tests cause on purpose | |
 

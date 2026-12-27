@@ -54,7 +54,7 @@ fn left_behind(result: Result<(), ritsu::runtime::ShutdownTimeout>, worker: usiz
 #[test]
 fn an_abandoned_worker_is_reported_and_cleans_up_after_its_poll() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             let rt = start(3, 4).unwrap();
             let spawner = rt.spawner();
             let ex = LocalExecutor::new();
@@ -111,7 +111,7 @@ fn a_blocking_destructor_counts_as_running() {
         }
     }
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             let rt = start(2, 2).unwrap();
             let (release, gate) = mpsc::channel();
             let slow = Slow(gate);
@@ -133,7 +133,7 @@ fn a_blocking_destructor_counts_as_running() {
 #[test]
 fn a_cooperative_runtime_stops_well_before_the_limit() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             for limit in [LONG * 60, Duration::MAX] {
                 let live = Arc::default();
                 let rt = start(2, 8).unwrap();
@@ -162,7 +162,7 @@ fn a_cooperative_runtime_stops_well_before_the_limit() {
 #[test]
 fn a_runtime_can_be_disposed_of_on_its_own_worker() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             for background in [true, false] {
                 let rt = start(2, 4).unwrap();
                 let spawner = rt.spawner();
@@ -196,7 +196,7 @@ fn a_runtime_can_be_disposed_of_on_its_own_worker() {
 #[test]
 fn a_graceful_shutdown_runs_accepted_tasks_and_refuses_their_children() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             let rt = start(2, 4).unwrap();
             let spawner = rt.spawner();
             let gate = Arc::new(Barrier::new(3));
@@ -240,7 +240,7 @@ fn a_graceful_shutdown_runs_accepted_tasks_and_refuses_their_children() {
 #[test]
 fn the_grace_period_ends_in_cancellation_and_then_abandonment() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             let live = Arc::default();
             let rt = start(2, 4).unwrap();
             let payload = Payload::new(&live);
@@ -278,7 +278,7 @@ fn the_grace_period_ends_in_cancellation_and_then_abandonment() {
 fn a_submission_racing_a_graceful_shutdown_is_run_or_returned() {
     let rounds = if cfg!(miri) { 2 } else { 48 };
     bounded(move || {
-        for start in backends::ALL {
+        for start in backends::both() {
             for round in 0..rounds {
                 let rt = start(2, 2).unwrap();
                 let gate = Arc::new(Barrier::new(4));
@@ -321,7 +321,7 @@ fn a_submission_racing_a_graceful_shutdown_is_run_or_returned() {
 fn a_bounded_shutdown_racing_submissions_drops_every_payload() {
     let rounds = if cfg!(miri) { 2 } else { 48 };
     bounded(move || {
-        for start in backends::ALL {
+        for start in backends::both() {
             for round in 0..rounds {
                 let rt = start(2, 4).unwrap();
                 let gate = Arc::new(Barrier::new(3));
@@ -363,7 +363,7 @@ fn a_bounded_shutdown_racing_submissions_drops_every_payload() {
 #[test]
 fn a_graceful_shutdown_on_its_own_worker_panics() {
     bounded(|| {
-        for start in backends::ALL {
+        for start in backends::both() {
             let rt = start(2, 2).unwrap();
             let spawner = rt.spawner();
             let task = spawner.spawn(async move {

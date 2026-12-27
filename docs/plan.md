@@ -22,7 +22,7 @@ puts shipped behavior ahead of further abstract clients.
 
 | Order | Work | Accept when |
 | --- | --- | --- |
-| 3 | No limit broke in two complete runs with the worker driver, see [defaults](defaults.md) | Fix the reported gap at shutdown (executor.rs, a blocking readiness callback before a poll), then flip the default. Both are in progress |
+| 3 | Done: workers wait for their own sockets and timers by default on Linux and macOS. No limit broke in two complete runs, see [defaults](defaults.md) | Close the distance to Tokio at 1,000 connections |
 | 4 | Decided: the mutex inbox is the only backend. The owner approved deleting Ticket, Inline, Atomic, AtomicSlots and Embedded with their proofs | Group L removes them now. Do not add work to them |
 | 5 | Prepare for publication | A license, documented public items (316 missing_docs warnings at a834982) and a small HTTP service under sustained load |
 
@@ -49,7 +49,7 @@ expected benefit. L marks work group L has started.
 
 | Order | Topic | Tokio and smol | Ritsu now | Direction | State |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Opt-in: each worker waits on its own queue, the reactor thread relieves a stuck owner | Settle priority 3 | Measuring |
+| 1 | Who waits for I/O | A parked Tokio worker drives the reactor. async-io lets block_on callers drive it, with a helper thread as backup | Each worker waits on its own queue, and the reactor thread relieves a stuck owner | None | Done |
 | 2 | Where a woken task runs | Tokio puts a task woken by a worker into that worker's LIFO slot, limited to 3 consecutive polls | The task returns to the FIFO of its owner | Try a bounded LIFO slot, with a fairness bound and tail latency | Open |
 | 3 | Moving started tasks | Both let another worker run a task after it has started | Only unstarted jobs move, so a busy owner delays its tasks | Measure skew first. Moving a started task needs a pinning and wake-route argument | Open |
 | 4 | Timers | Tokio keeps a hierarchical wheel in the runtime driver | A BTreeMap behind one mutex and a separate thread. The verus-memory wheel now supports next-deadline lookup and opt-in overflow storage. The original bounded API is unchanged, see [time](time.md) | Keep the tree. The [long-range sweep](time.md#jump-and-overflow-measurement) loses by 4.6x. Reduce sparse storage and migration overhead before driver integration | Open |
@@ -139,7 +139,6 @@ announced here before they land.
 | --- | --- |
 | Removal of the five experimental backends | crates/ritsu/src/runtime, ticket_*.rs, their proofs, Loom clients and scripts |
 | Shared macros become plain functions with contracts, see [the assessment](verus-layer.md) and [the guide](proof-guide.md). New proofs should use the new form | budget, waiter and join in crates/verus-async first, then one production file per commit |
-| Shutdown gap and the flip of the driver default | crates/ritsu/src/executor.rs, builder and io.rs docs |
 
 ## Implementation milestones
 
