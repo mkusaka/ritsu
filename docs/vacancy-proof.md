@@ -478,3 +478,23 @@ preserve the issued serial and recover the sole live charge. These are
 concrete schedules complementing the general fleet and interference
 proofs. They assume successful production allocation, normally returning
 user destruction, and the lock boundaries described above.
+
+## Allocation custody
+
+`boxed_result` uses the shared raw allocation proof, with an embedded
+cell and an exclusive payload permission. The packet carries the pointer,
+its allocation receipt and its cell permission through actual queue
+operations. Only the selected owner extracts the value after arming.
+The empty cell stays at its original address until reclamation consumes
+the allocation receipt. A control attempts to clear the empty cell again.
+This movable identity-future client checks permission transfer, value
+delivery and storage reclaim. It models the typed heap owner behind the
+separate task. The Rust Box conversion, trait-object erasure, pinned
+destructor and reference-counted control block are still external to
+this allocation proof.
+
+`boxed_cancel` follows the same allocator and queue through a pre-poll
+request. The checked worker plan skips polling. An attached observer
+receives the cancellation wake. A withdrawn observer retires without
+a wake. The caller receives a single token representing destruction
+of the original payload and the empty allocation is reclaimed.

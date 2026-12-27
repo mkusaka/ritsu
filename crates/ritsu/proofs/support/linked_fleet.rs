@@ -259,7 +259,7 @@ fn owner_link<F>(q:&mut AdmissionDeque<(bool,F,u64)>,live:usize,
 // to this worker or a thief. The two choices share the same submit.
 verus! {
 spec fn boot(w:nat,d:nat)->Fleet {
-    let workers=Set::new(|v:nat| v==w || v==d);
+    let workers=Set::<nat>::empty().insert(w).insert(d);
     Fleet{
         workers:Map::new(workers,|k:nat|Inbox{
             worker:k,closed:false,live:0,held:Set::empty(),queued:Set::empty()}),
@@ -290,7 +290,7 @@ fn issue_and_claim<F>(packet:(bool,F,u64),steal:bool,Ghost(w):Ghost<nat>,Ghost(d
     let mut thief=0usize;
     let ghost id=fresh(&q);
     proof {
-        initial(Set::new(|v:nat|v==w || v==d),cap);
+        initial(Set::<nat>::empty().insert(w).insert(d),cap);
         assert(consistent(before,cap));
         assert(queue_ids(w,items(&q,empty_seq)).to_set() =~= Set::<super::Job>::empty());
         assert(carries(&q,empty_seq,empty_seq,empty_seq,before,w,owner,0));
@@ -445,5 +445,150 @@ fn immediate_cancel<T,O>(packet:(bool,T,u64),steal:bool,observer:O,withdrawn:boo
     let (posted,asked)=crate::live::post(false);
     posted.drain(&mut live);
     (body,id,discarded,wake,live)
+}
+}
+
+// RAW_BOX_CLIENT
+use vstd::cell::pcell::{PCell,PointsTo as CellPermit};
+use vstd::raw_ptr::ptr_ref;
+
+verus! {
+// Model the heap owner behind the erased separate task. An initialized
+// payload permission is independent of the containing allocation right.
+struct Storage<T> {
+    ptr:*mut PCell<Option<T>>,
+    block:Tracked<RawBox<PCell<Option<T>>>>,
+    contents:Tracked<CellPermit<Option<T>>>,
+}
+
+impl<T> Storage<T> {
+    spec fn owns(&self,value:Option<T>)->bool {
+        &&& allocated(self.ptr,&self.block@)
+        &&& self.block@.body.value().id()==self.contents@.id()
+        &&& *self.contents@.value()==value
+    }
+
+    fn create(value:T)->(out:Self)
+        ensures out.owns(Some(value)),
+    {
+        let (cell,contents)=PCell::new(Some(value));
+        let (ptr,block)=pack(cell);
+        Self{ptr,block,contents}
+    }
+
+    // This client transfers a movable value. Destruction in place
+    // of a pinned future remains a distinct adapter obligation.
+    fn clear(self,Ghost(value):Ghost<T>)->(out:(T,Self))
+        requires self.owns(Some(value)),
+        ensures out.0==value,out.1.owns(None),out.1.ptr==self.ptr,
+    {
+        let Tracked(block)=self.block;
+        let Tracked(mut contents)=self.contents;
+        let cell=ptr_ref(self.ptr as *const PCell<Option<T>>,Tracked(&block.body));
+        let prior=cell.replace(Tracked(&mut contents),None);
+        (prior.unwrap(),Self{ptr:self.ptr,block:Tracked(block),contents:Tracked(contents)})
+    }
+
+    fn reclaim(self)
+        requires self.owns(None),
+    {
+        let cell=consume(self.ptr,self.block);
+        assert(cell.id()==self.contents@.id());
+    }
+}
+}
+
+// The linear allocation receipt travels through the production queue,
+// while the result slot receives only the extracted value. Reclaiming
+// the empty block consumes the sole deallocation capability.
+verus! {
+#[verifier::spinoff_prover]
+fn boxed_result<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observer:O,
+        requested:bool,Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(u64,Option<B>,Option<B>,Option<O>,Option<T>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+    ensures out.0==serial,out.3==Some(observer),out.4==Some(value),out.5==0,
+        if requested {out.1==Some(wake) && out.2.is_none()}
+        else {out.1.is_none() && out.2==Some(wake)},
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let ghost j=identity(w,packet);
+    let ghost active=installed(w,d,packet);
+    let (entry,join,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    let mut worker=Some(None::<B>);
+    proof {
+        just_installed(packet,w,d);
+        assert(super::follows(seq![active],Seq::empty(),cap));
+    }
+    let started=begin_after_callback(&mut worker,wake,Ghost(seq![active]),Ghost(Seq::empty()),
+        Ghost(cap),Ghost(j),Ghost(d));
+    assert(started.0);
+    let ghost run=began(active,j);
+    let mut lane=crate::Locked::<(),()>{refusing:false,closed:false,
+        live:if steal {thief} else {owner},movable:0,queue:Vec::new(),
+        waiter:None,work:false,idle:false};
+    proof {
+        assert(queue_ids(d,lane.queue@).to_set() =~= Set::<Job>::empty());
+        assert(lane_represents(lane,run.workers[d],0));
+    }
+    let (result,empty)=entry.1.clear(Ghost(value));
+    assert(empty.ptr==address);
+    let (early,retired,parent,output)=ready_with_abort(&mut lane,&mut worker,result,observer,requested,
+        Ghost(run),Ghost(cap),Ghost(j),Ghost(d));
+    empty.reclaim();
+    (join,early,retired,parent,output,lane.live)
+}
+}
+
+// RECEIPT_CLIENT
+use super::{Slot,abort,withdraw_pair,resolve_pair};
+
+verus! {
+// Pre-poll cancellation retires the initialized body without running
+// user code. The caller receives the unique destruction token. The
+// cancellation value is tagged with the original join identity.
+#[verifier::spinoff_prover]
+fn boxed_cancel<T,O>(value:T,serial:u64,movable:bool,steal:bool,observer:O,withdrawn:bool,
+        Ghost(w):Ghost<nat>,Ghost(d):Ghost<nat>,Ghost(cap):Ghost<nat>)
+        ->(out:(T,u64,Option<O>,Option<O>,usize))
+    requires 0<cap<=usize::MAX,steal==(w!=d),steal ==> movable,
+    ensures out.0==value,out.1==serial,out.4==0,
+        if withdrawn {out.2==Some(observer) && out.3.is_none()}
+        else {out.2.is_none() && out.3==Some(observer)},
+{
+    let packet=(movable,Storage::create(value),serial);
+    let ghost address=packet.1.ptr;
+    let ghost j=identity(w,packet);
+    let ghost active=installed(w,d,packet);
+    let (entry,join,owner,thief)=issue_and_claim(packet,steal,Ghost(w),Ghost(d),Ghost(cap));
+    let mut worker=Some(None::<u64>);
+    let mut slot=Slot::<Result<(),u64>,O>::Waiting(Some(observer));
+    proof {
+        just_installed(packet,w,d);
+        cancel_install(active,j,d,cap,withdrawn);
+    }
+    let requested=abort(Ghost(active),Ghost(cap),Ghost(j),&mut worker);
+    assert(requested.is_none());
+    let retired=if withdrawn {
+        let (prior,old_slot)=withdraw_pair(&mut worker,&mut slot);
+        assert(prior.is_none());
+        match old_slot {Slot::Waiting(wake)=>wake,_=>{assert(false);None}}
+    } else {None};
+    let plan=worker_plan(&worker,false);
+    assert(plan==Some(false));
+    let (token,cleared)=entry.1.clear(Ghost(value));
+    assert(cleared.ptr==address);
+    let mut live=if steal {thief} else {owner};
+    let (credit,asked)=crate::live::post(false);
+    let (stale,signal)=resolve_pair(&mut worker,&mut slot,Err(join));
+    assert(stale.is_none());
+    let selected=match signal {
+        Ok(wake)=>{assert(!withdrawn && slot==Slot::Finished(Err(serial)));wake},
+        Err(rejected)=>{assert(withdrawn && rejected==Err(serial));None}
+    };
+    cleared.reclaim();
+    credit.drain(&mut live);
+    (token,join,retired,selected,live)
 }
 }

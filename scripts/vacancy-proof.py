@@ -118,6 +118,10 @@ def fleet_bridge():
 def with_links(code, wrong_serial=False):
     links = ROOT / 'crates/verus-memory/proofs/links.rs'
     client = (CRATE / 'proofs/support/linked_fleet.rs').read_text()
+    allocation = ROOT / 'crates/verus-memory/proofs/support/raw_box.rs'
+    client = change(client, '// RAW_BOX_CLIENT', f'include!("{allocation}");')
+    receipt = ROOT / 'crates/verus-async/proofs/shared/receipt.rs'
+    client = change(client, '// RECEIPT_CLIENT', f'include!("{receipt}");')
     if wrong_serial:
         client = change(client, 'let serial=packet.2;', 'let serial=if packet.2==0 {1u64} else {0u64};')
     return change(code, 'mod execution {',
@@ -288,6 +292,13 @@ if __name__ == '__main__':
         if not run.returncode or 'postcondition not satisfied' not in run.stdout:
             raise RuntimeError(f'unexpected mutation result for issue_link\n{run.stdout}')
         print('Rejected a different join identity for a linked packet')
+        twice = change(with_links(code), 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));')
+        path.write_text(twice)
+        run = subprocess.run([verus, path, '--verify-only-module', physical, '--verify-function', 'boxed_result'],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not run.returncode or 'precondition not satisfied' not in run.stdout:
+            raise RuntimeError(f'unexpected second-clear mutation result\n{run.stdout}')
+        print('Rejected extracting a linked payload twice')
         controls = [
             ('if edit==LaneEdit::Take(0)', 'if edit==LaneEdit::Keep',
              'rank_step', 'assertion failed'),
