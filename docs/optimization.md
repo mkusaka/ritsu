@@ -15,6 +15,10 @@ implemented.** Count first, then measure time.
 
 ## Independent of the task core
 
+Row 3 changes the present driver. The part in accept stays useful, the private
+registration has to fit the driver that is chosen. The others are in the HTTP and
+WebSocket crates.
+
 | Order | Now | Change | Expected | Watch |
 | --- | --- | --- | --- | --- |
 | 1 | A response formats the date, status line and own fields into new strings | Cache the date for each second, write into the output buffer | About 5 fewer allocations per request (read) | Validation stays before the write |

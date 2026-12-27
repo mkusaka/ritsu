@@ -79,12 +79,14 @@ charges and its sockets do not change.
 
 ### Scheduler, first version
 
-- Each worker has one mutex around a FIFO of tasks that can move, one slot for the
-  latest wake, and a FIFO of pinned tasks. A mutex keeps the first version simple and
+- Each worker has one mutex around a FIFO of tasks that can move and a FIFO of pinned
+  tasks. A mutex keeps the first version simple and
   serves later as the reference for a lock-free queue.
-- **The slot can be stolen.** Tokio's is private. A task there waits while its
-  worker is stuck, which breaks invariant 7. At most three polls in a row use it. A
-  task that yields goes to the end of the FIFO.
+- **It starts with a plain FIFO.** An [earlier experiment](../perf/wake-order.md) with
+  a slot for the latest wake cut the p99 of a pair of tasks from 2,794 to 140 ns
+  beside 32 others, but raised that of the others from 2.9 to 37 µs. The slot is a
+  second variant. If it is used, other workers can steal it. Tokio's is private, and
+  a task there waits while its worker is stuck, which breaks invariant 7.
 - An idle worker takes half of a FIFO, at most 32. A busy one looks at one other
   worker every 32 polls. Otherwise the queue of a stuck worker waits for as long as
   all others are busy.
@@ -126,9 +128,10 @@ Use `try_spawn` to keep the future or `reserve` to wait.
 | Even load, against Ritsu now | More than 5% worse |
 | All connections on one worker, throughput | Below 90% of Tokio. Ritsu is at about 52% now |
 | p99 of other workers' sockets while one is blocked | More than twice the present value |
+| Slot for the latest wake against plain FIFO | p99 of background tasks more than twice as high, or less than 10% gain in a server load |
 | Driver B against A | Over 10% less throughput or 15% higher p99 |
 | Spawn without a limit | Any atomic operation for limits |
-| Smallest stripped program | More than 1.5 times that of smol |
+| Smallest stripped program | Larger than that of smol. Ritsu is slightly smaller now, 453 KB to 470 KB |
 
 ## Tests that exist before the first benchmark
 
