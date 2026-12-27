@@ -1026,3 +1026,11 @@ each event boundary before bulk disposal. The source check rejects
 gating complete on accumulated confirmation. The verifier control
 confuses the current marker decision with that accumulated state.
 The result callback and its effects remain outside the slot invariant.
+
+The verifier counts successful data claims across a single window.
+A stale token or replay contributes zero. At each window boundary,
+the number of claims plus the exact return value of retire_prefix
+plus surviving entries equals the initial live count for that window.
+This check uses the production drain count and a proof-client receipt
+counter. It does not add a second counter to the hot path. A mutation
+reports data claims again as drained slots and must fail conservation.

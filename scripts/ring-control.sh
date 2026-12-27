@@ -346,3 +346,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected skipping data after a successful drain marker.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg charge_receipt_twice --verify-root --verify-function reaper_windows >"$tmp/double" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/double" ||
+   ! grep -Fq 'assert(reported+delivered+remaining' "$tmp/double"; then
+    cat "$tmp/double" >&2
+    exit 1
+fi
+echo 'Rejected counting data receipts again as drained slots.'
