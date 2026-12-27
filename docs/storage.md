@@ -6998,3 +6998,82 @@ Swapping the initial two cells violates the position check.
 The vector used to express the scan is proof scaffolding. Native
 drop glue destroys the array in place. This client hands each
 value to the caller and does not model payload destructor code.
+
+### B627. Verify the active admission deque's observations
+
+The mutex inbox checks length after insertion to decide whether
+to clear the idle hint, and checks emptiness before stealing and
+after a local claim. The existing link proof models initialization
+by a separate struct literal. Move the production constructor
+and observers beside the verified link writes and attach their
+contracts directly. The sequence relation then supplies the
+meaning of each observation without assuming the eventual
+worker assignment of an entry. Allocation failure remains
+outside the normal-return proof.
+
+### B628. Tie clearing the idle hint and backlog to the stored length
+
+The active admission client calls the same with_capacity
+constructor and checks the first-insertion branch after push.
+An owner pop observes more work exactly when its starting
+sequence had at least two jobs. An unsuccessful steal may
+still leave pinned jobs, so the destination check must observe
+all entries. A control makes is_empty count only movable jobs.
+These are decisions at the locked queue boundary. Extracting
+the waiting waker does not require a first insertion. Actual
+wake delivery and scheduling remain outside this proof.
+
+### B629. Bound retained admission storage by the occupancy peak
+
+The existing link partition accounts for both occupied and
+vacant indices. Track the maximum queue length across arbitrary
+bounded insertions, owner pops and steals. A returned cell must
+be reused before extending the backing vector. Its initialized
+length should therefore equal the historic peak, including
+unsuccessful steals and churn around pinned entries. Reserved
+capacity and allocator bytes require separate measurements.
+
+### B630. Check bounded churn and the reserved backing pointer
+
+A replay client records the observed depth after each command,
+checks that the physical link count equals its running maximum,
+and returns the samples witnessing that maximum. A negative
+control changes the peak comparison. The native test reserves
+seven cells, tries every initial mobility mask, steals all
+movable entries and fills the holes before draining. Neither
+the vector capacity nor the backing pointer may change.
+
+### B631. Track one live link through finite interference
+
+The fleet service proof reasons over abstract queue edits.
+An executable storage client can instead track the selected
+physical index under the actual push, pop and steal methods.
+At every step its original payload must remain there until the
+matching claim. Count only successful owner turns, bounded by
+the starting position plus one. Appends and steals may occur
+arbitrarily often in a finite prefix, then owner service must
+continue. This gives no wall-clock guarantee.
+
+### B632. Follow one selected payload to its claim
+
+The client exercises submission and both removal policies.
+It tracks the original cell as the live position shifts,
+including when an unrelated hole is immediately recycled.
+A matching claim returns the original payload, marks its
+cell free and places that index at the free-list head.
+The check rejects transferring responsibility to another
+index even if both payloads compare equal. The bound counts
+owner pops before or at the matched claim, including the
+fallback owner service when no interfering commands remain.
+
+### B633. Race claims and reservation movement under Loom
+
+Two tests exercise the active link edits under Loom mutexes.
+The first races theft with an owner removal and the reuse of a
+hole next to a pinned job. The second races a pinned destination
+arrival with theft across paired locks, using the runtime's
+live-count transfer. The destination must either retain the
+pin alone or account for a transferred job outside the queue.
+The lock protocol here is a harness, not a claim that Loom
+ran the full runtime. The admission note above also distinguishes
+clearing an idle hint from extracting a waker.

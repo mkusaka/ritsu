@@ -123,25 +123,29 @@ impl<T> Default for AdmissionDeque<T> {
         Self::with_capacity(0)
     }
 }
-impl<T> AdmissionDeque<T> {
-    /// Create an empty deque with room for this many items before it grows.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            cells: Vec::with_capacity(capacity),
-            head: END,
-            tail: END,
-            newest: END,
-            free: END,
-            movable: 0,
-            len: 0,
+
+#[test]
+fn admission_storage_reuses_holes_before_growing() {
+    let mut queue = AdmissionDeque::with_capacity(7);
+    let base = queue.cells.as_ptr();
+    let capacity = queue.cells.capacity();
+    for mask in 0u8..128 {
+        for id in 0..7 {
+            queue.push_back(id, mask & (1 << id) != 0);
         }
-    }
-    /// Number of stored items, movable or not.
-    pub fn len(&self) -> usize {
-        self.len
-    }
-    /// Whether the deque stores nothing.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
+        for id in (0..7).rev() {
+            if mask & (1 << id) != 0 {
+                assert_eq!(queue.steal(), Some(id));
+            }
+        }
+        assert_eq!(queue.steal(), None);
+        while queue.len() < 7 {
+            queue.push_back(7, true);
+        }
+        assert_eq!(queue.cells.len(), 7);
+        assert_eq!(queue.cells.capacity(), capacity);
+        assert_eq!(queue.cells.as_ptr(), base);
+        while queue.pop_front().is_some() {}
+        assert!(queue.is_empty());
     }
 }

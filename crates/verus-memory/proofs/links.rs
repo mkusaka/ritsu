@@ -429,7 +429,7 @@ spec fn good<T>(q:&AdmissionDeque<T>,s:Seq<usize>,f:Seq<usize>,m:Seq<usize>)->bo
 fn empty<T>()->(out:AdmissionDeque<T>)
     ensures good(&out,Seq::empty(),Seq::empty(),Seq::empty()),
 {
-    AdmissionDeque{cells:Vec::new(),head:END,tail:END,newest:END,free:END,movable:0,len:0}
+    reserved_links(0)
 }
 
 fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
@@ -451,9 +451,11 @@ fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
         assert(can_push(q));
     }
     q.push_back(value,flag);
+    let clear_idle=q.len()==1;
     proof {
         appended_links(old(q),q,s,f,value,flag);
         append_class(old(q),q,s,f,m,value,flag);
+        assert(clear_idle==(s.len()==0));
         assert forall|i:int|0<=i<s.len() implies
             #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
             assert(occupied(old(q),s,i));
@@ -507,15 +509,19 @@ fn receive<T>(q:&mut AdmissionDeque<T>,steal:bool,Ghost(s):Ghost<Seq<usize>>,
         } else {assert(id==END);}
     }
     let out=if steal {q.steal()} else {q.pop_front()};
+    let more=!q.is_empty();
     proof {
         if 0<=k<s.len() {
             removed_links(old(q),q,s,f,k,out);
             remove_class(old(q),q,s,f,m,k,out);
+            assert(more==(s.len()>1));
             assert forall|i:int|0<=i<s.len() && i!=k implies
                 #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
                 assert(occupied(old(q),s,i));
                 assert(s[i]!=s[k]);
             }
+        } else {
+            assert(more==(s.len()>0));
         }
     }
     out
