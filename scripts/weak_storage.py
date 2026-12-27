@@ -44,9 +44,13 @@ def run(case):
         # fixture instead of inheriting mutations from a preceding case.
         if 'cp -r crates/verus-memory/{src,proofs,irc11}' not in body:
             body = 'cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"\n' + body
+        env = dict(os.environ, tmp=tmp)
+        # Debug iRC11 needs a larger compiler thread stack to diagnose
+        # the measured_cycle negative control. Keep the proof limits.
+        env.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
         result = subprocess.run(
             ["bash", "-euo", "pipefail", "-c", body], cwd=ROOT,
-            env=dict(os.environ, tmp=tmp), text=True,
+            env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
     return line, result.returncode, result.stdout, time.monotonic() - start

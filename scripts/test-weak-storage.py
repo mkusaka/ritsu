@@ -27,6 +27,18 @@ class Storage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.cases(source)
 
+    def test_compiler_stack_default_and_override(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(runner, "ROOT", Path(path)):
+            (runner.ROOT / ".tools").mkdir()
+            for sub in ("src", "proofs", "irc11"):
+                (runner.ROOT / "crates/verus-memory" / sub).mkdir(parents=True)
+            with patch.dict(os.environ):
+                os.environ.pop("RUST_MIN_STACK", None)
+                case = (1, 'echo "$RUST_MIN_STACK"')
+                self.assertEqual(runner.run(case)[1:3], (0, "67108864\n"))
+                os.environ["RUST_MIN_STACK"] = "33554432"
+                self.assertEqual(runner.run(case)[1:3], (0, "33554432\n"))
+
     def test_every_case_runs_despite_failure(self):
         with tempfile.TemporaryDirectory() as path, patch.object(runner, "ROOT", Path(path)):
             (runner.ROOT / ".tools").mkdir()
