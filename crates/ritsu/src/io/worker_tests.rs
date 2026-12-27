@@ -485,3 +485,31 @@ fn an_evicted_wrapper_cannot_remove_the_next_owner() {
         assert_eq!(read.await, b'k');
     });
 }
+
+#[test]
+fn failed_fallback_keeps_the_private_wait_and_allows_a_retry() {
+    let first = owner();
+    let other = owner();
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let fd = Async::new(&a).unwrap();
+    let mut wait = Box::pin(fd.readable());
+    drive(&first, start(&mut wait));
+    let private = place(&fd);
+    assert!(private > SETTLED);
+
+    // The first move freed the shared registration. Occupy it while the
+    // second owner tries to settle the socket back on the reactor thread.
+    let alias = Async::new(&a).unwrap();
+    let error = drive(&other, fd.readable()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(place(&fd), private);
+    drop(alias);
+
+    let mut retry = Box::pin(fd.readable());
+    drive(&other, start(&mut retry));
+    assert_eq!(place(&fd), SETTLED);
+    b.write_all(b"x").unwrap();
+    drive(&first, wait).unwrap();
+    drive(&other, retry).unwrap();
+    assert_eq!(place(&fd), SETTLED);
+}
