@@ -139,12 +139,35 @@ Send payloads to move or share the queue, even though AtomicPtr alone
 would not enforce this. Neither Rust pointer provenance nor the memory
 ordering of the complete CAS loop is proved by Verus.
 
+### Source checks for allocation and release
+
+The [owner checker](../crates/verus-memory/check-owner.py) builds
+temporary Verus roots from the native Strong and weak-owner bodies.
+The table distinguishes what the checker verifies from the assumptions
+at each call boundary.
+
+| Caller | Executable checks | Remaining assumptions |
+| --- | --- | --- |
+| Strong and StrongWithWeak | Count observation, successful and failed retain, direct and guarded clone, last debit, empty anchor on reentry, and physical reclamation on normal return | Box conversions, lowering of the shared borrow and panic unwinding |
+| [Slab](../crates/verus-memory/check-slab.py) | [Lease history](../crates/verus-memory/proofs/support/owner_history.rs), callback on the last group member, stale-key rejection and release of both node credits | Ownership of the surrounding arena allocation, mutex behavior and scheduling |
+| [BoxQueue](../crates/verus-memory/check-box.py) | [Counted loan](../crates/verus-memory/proofs/support/owner_queue.rs) across reuse, rejected publication, disposal and predecessor release | AtomicPtr event correspondence, fairness and the actual weak CAS failure value |
+
+The checker first compares source fragments and ordering operands.
+These textual guards detect drift. Verus checks the generated SC
+clients against explicit permissions. Separate iRC11 clients cover
+weak histories. The pinned weak verifier lacks NonNull specifications,
+so its proof starts at the raw pointer cut. Neither layer proves the
+compiler's lowering of the native operations.
+
 ## Reproduction
 
 Run from the repository root. The controls remove a claim, reuse a
 generation or issue reclamation rights on a nonfinal release. CI must see the specific postconditions fail.
 
 ```sh
+# Only the generated SC projections and their controls
+python3 crates/verus-memory/check-owner.py
+# Complete storage suite
 bash crates/verus-memory/check-controls.sh
 cargo +stable nextest run --locked -p verus-memory
 cargo +ohm nextest run --locked -p verus-memory
@@ -4237,3 +4260,22 @@ owner. The second owner alone recovers the payload. A control omits
 the first debit. This composes existing quiescent queue guarantees,
 including the pinned and thief policies. The exact weak AtomicPtr
 correspondence is still conditional.
+
+### B353. Counted ABA and publication loss in native and Loom tests
+
+The native boxed reuse test races another publication with close.
+The returned Box and borrowed allocation addresses must match whether
+the queue accepted or returned ownership. The Loom case forces the
+second publication to stop after placing the counted pointer into the
+reused cell. It seals that queue and rolls back while the old owner
+can retire on another thread. The loan must survive queue destruction
+and the other release. Only the returned owner can destroy the value.
+
+### B354. Public claim and affinity forwarding
+
+The cell checker now follows the BoxQueue API macro to each policy
+and its selected slot. Public pinned publication must pass the local
+flag, a successful claim must release exactly its returned index and
+oldest-steal cannot dispatch to newest-steal. Three mutations exercise
+these forwarding points. The close adapter must pair FIFO closure
+with the mask release.

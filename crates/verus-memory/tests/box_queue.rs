@@ -391,17 +391,37 @@ fn recycled_cell_transfers_distinct_credits_for_one_strong_allocation() {
         } else {
             assert!(q.try_push(Box::new(second)).is_ok());
         }
-        thread::spawn(move || drop(prior)).join().unwrap();
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        let worker = thread::spawn(move || drop(prior));
         let next = if pinned {
             assert!(q.try_steal().is_none());
             q.try_pop().unwrap()
         } else {
             q.try_steal().unwrap()
         };
-        assert_eq!(next.strong_count(), 1);
-        assert_eq!(address, std::ptr::from_ref(&**next));
-        drop(next);
+        // A close may race another publication of the returned credit.
+        // Whether accepted or rolled back, the box must be identical.
+        let inbox = BoxQueue::new();
+        let allocation = std::ptr::from_ref(next.as_ref());
+        let survivor = thread::scope(|scope| {
+            scope.spawn(|| inbox.close());
+            let attempt = if pinned {
+                inbox.try_push_local(next)
+            } else {
+                inbox.try_push(next)
+            };
+            match attempt {
+                Ok(()) => inbox.try_pop().unwrap(),
+                Err(returned) => returned,
+            }
+        });
+        assert_eq!(allocation, std::ptr::from_ref(survivor.as_ref()));
+        let loan = &**survivor;
+        drop(inbox);
+        worker.join().unwrap();
+        assert_eq!(survivor.strong_count(), 1);
+        assert_eq!(address, std::ptr::from_ref(loan));
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(survivor);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }

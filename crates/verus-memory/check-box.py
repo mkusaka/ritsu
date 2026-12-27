@@ -13,14 +13,14 @@ HERE = Path(__file__).resolve().parent
 def check(compact, exact, ordered):
     files = ("src/box_queue.rs", "src/box_extract.rs", "src/queue_orders.rs",
              "proofs/index_history.rs", "irc11/box_physical.rs", "proofs/index_retry.rs",
-             "irc11/transport.rs")
+             "irc11/transport.rs", "src/transport_api.rs")
     sources = [(HERE / path).read_text() for path in files]
 
     def require(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review BoxQueue projection: {fragment}")
 
-    def project(native, swaps, orders, root, weak, retry, parameters):
+    def project(native, swaps, orders, root, weak, retry, parameters, api):
         cell = native.split("impl<T> Cell<T>", 1)[1].split("pub struct IndexQueue", 1)[0]
         adapter = native.split("impl<T> Transfer for Cell<T>", 1)[1]
         transport = native.split("impl<C: Transfer> Transport<C>", 1)[1]
@@ -101,6 +101,17 @@ def check(compact, exact, ordered):
         exact(index, "try_steal", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),false))")
         exact(index, "try_steal_oldest", "self.apply_word(|word|steal_word(word,word.to_le_bytes(),true))")
         exact(index, "close", "self.apply(|b|(seal(b),b[7]<8))")
+        # A public claim must retire exactly the cell identified by its
+        # selected policy. Rejection must return the original box.
+        require(native, "transport_api!(BoxQueue,Box<T>);")
+        exact(api, "try_push", "self.0.push(value,false)")
+        exact(api, "try_push_local", "self.0.push(value,true)")
+        for policy in ("try_pop", "try_steal", "try_steal_oldest"):
+            exact(api, policy, f"self.0.fifo.{policy}().map(|i| self.0.release(i as usize))")
+        exact(api, "close", "self.0.close()")
+        exact(transport, "close", """
+            close_transport!(self.fifo.close(),bit,queue_atomic!(release self.free,bit))
+        """)
         exact(transport, "push", """
             push_transport!(value,self.reserve(),index,self.cells[index].place(value),
                             self.fifo.push(index as u8,local).is_ok(),(),self.release(index),)
@@ -169,6 +180,9 @@ def check(compact, exact, ordered):
         (0, "Ordering::$claim", "Ordering::$load"),
         (2, "COMMIT, REFRESH", "COMMIT, SNAPSHOT"),
         (6, "Ordering::$retire", "Ordering::$claim"),
+        (7, "self.0.push(value, true)", "self.0.push(value, false)"),
+        (7, "self.0.release(i as usize)", "self.0.release(0)"),
+        (7, ".try_steal_oldest()", ".try_steal()"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(before, after, 1)
@@ -177,7 +191,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    print("BoxQueue source sites matched. Fifteen mutations rejected.")
+    print("BoxQueue source sites matched. Eighteen mutations rejected.")
 
 
 def projection(owner):

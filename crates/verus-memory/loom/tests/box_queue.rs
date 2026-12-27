@@ -1,6 +1,9 @@
 #![cfg(target_has_atomic = "64")]
 use loom::{sync, thread};
 use sync::Arc;
+mod strong {
+    include!("../../src/strong.rs");
+}
 mod queue {
     include!("../../src/box_queue.rs");
 
@@ -13,6 +16,44 @@ mod queue {
 
     type PausedCell<T> = Cell<T>;
     include!("support/paused.rs");
+
+    #[test]
+    fn counted_loan_survives_predecessor_release_during_rollback() {
+        use super::{strong::Strong, sync::atomic::AtomicUsize, thread, Arc};
+
+        struct Probe(Arc<AtomicUsize>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        loom::model(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let owner = Strong::new(Probe(drops.clone()));
+            let peer = owner.clone();
+            assert!(peer.clone().release_if_shared().is_ok());
+            let queue = BoxQueue::new();
+            assert!(queue.try_push(Box::new(owner)).is_ok());
+            let prior = queue.try_pop().unwrap();
+            let index = queue.0.reserve().unwrap();
+            assert_eq!(index, 0);
+            queue.0.cells[index].store(Box::new(peer));
+
+            let worker = thread::spawn(move || drop(prior));
+            assert!(queue.close());
+            assert_eq!(queue.0.fifo.try_push(index as u8), Err(index as u8));
+            let returned = queue.0.release(index);
+            let loan = &**returned;
+            assert_eq!(mask(&queue), 255);
+            drop(queue);
+            worker.join().unwrap();
+            assert_eq!(returned.strong_count(), 1);
+            assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+            drop(returned);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        });
+    }
 
     #[test]
     fn helper_seal_races_rollback_of_a_staged_pointer() {
