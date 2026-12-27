@@ -140,7 +140,7 @@ announced here before they land.
 | --- | --- |
 | Time-bounded worker polling | crates/ritsu/src/io/worker.rs, runtime/sleeper.rs, worker loops |
 | Embedded backend idle, memory and spawn cost | crates/ritsu/src/runtime/atomic_pool.rs, seat.rs, ticket_executor.rs |
-| Acceptance application over HTTP, TLS, WebSocket, files and signals | crates/ritsu-demo |
+| Friction found by the [demo service](demo.md): serve error hook, idle shutdown, WebSocket helper and TLS close, command limits, owned RwLock guards, live counts | crates/ritsu-http, ritsu-ws, src/process, src/sync/locks.rs, src/supervisor.rs |
 
 ## Implementation milestones
 
