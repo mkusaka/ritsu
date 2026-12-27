@@ -780,3 +780,55 @@ simulate!(
         clock.stop();
     }
 );
+
+// The same programs, with one thread at a time held up for long.
+simulate!(
+    a_tree_ends_with_stalls,
+    (100, 10),
+    CALM,
+    stalls | world,
+    rng | tree(&world, rng, false)
+);
+simulate!(
+    a_tree_with_blocking_tasks_ends_with_stalls,
+    (100, 10),
+    CALM,
+    stalls | world,
+    rng | tree(&world, rng, true)
+);
+simulate!(
+    nothing_is_left_with_stalls,
+    (150, 10),
+    CALM,
+    stalls | _,
+    rng | closing(rng)
+);
+simulate!(
+    local_tasks_end_with_stalls,
+    (150, 10),
+    CALM,
+    stalls | _,
+    rng | local(rng)
+);
+simulate!(
+    sockets_echo_with_stalls,
+    (150, 10),
+    NOISY,
+    stalls | world,
+    rng | {
+        let mut rng = rng;
+        let inside = rng.below(2) == 0;
+        echo(&world, rng, true, inside)
+    }
+);
+simulate!(
+    timers_fire_with_stalls,
+    (100, 10),
+    CALM,
+    stalls | world,
+    rng | {
+        let mut rng = rng;
+        let inside = rng.below(2) == 0;
+        timers(&world, rng, inside)
+    }
+);
