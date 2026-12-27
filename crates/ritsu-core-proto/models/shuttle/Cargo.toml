@@ -1,0 +1,24 @@
+# The sources of the prototype, compiled with the primitives of shuttle.
+# See docs/checking.md.
+[package]
+name = "ritsu-core-shuttle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+build = "../build.rs"
+
+[lib]
+path = "../../src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+shuttle = "0.9.12"
+
+[features]
+checked-cells = []
+boxed-futures = ["checked-cells"]
+
+[lints.rust]
+unexpected_cfgs = "allow"

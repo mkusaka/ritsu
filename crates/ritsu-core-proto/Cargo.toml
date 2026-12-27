@@ -1,0 +1,24 @@
+[package]
+name = "ritsu-core-proto"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Prototype of a task core whose started tasks can move between workers"
+publish = false
+
+[features]
+# Variants to compare. Each replaces one part and is chosen when the crate is built.
+# The cells of a task check at run time that their access is exclusive.
+checked-cells = []
+# The future of a task lives in a box of its own, without unsafe code.
+boxed-futures = ["checked-cells"]
+
+[dev-dependencies]
+ritsu-core-loom = { path = "models/loom" }
+ritsu-core-shuttle = { path = "models/shuttle" }
+loom = "0.7.3"
+shuttle = "0.9.12"
+
+# Verus sets verus_only while it verifies. The models set ritsu_model, see src/sys.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }

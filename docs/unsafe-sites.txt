@@ -1,12 +1,32 @@
-crates/ritsu-compat/src/lib.rs  #![forbid(unsafe_code)]
-crates/ritsu/src/lib.rs  #![deny(unsafe_code)]
-crates/ritsu/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
 crates/ritsu/src/io/kqueue.rs  #[allow(unsafe_code)]
 crates/ritsu/src/io/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
+crates/ritsu/src/lib.rs  #![deny(unsafe_code)]
+crates/ritsu/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
 crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]
 crates/ritsu/src/uring/owner.rs  unsafe { ring.submission().push(&entry) }
 crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]
 crates/ritsu/src/uring/owner.rs  if unsafe { sq.push(&marker) }.is_err() {
+crates/ritsu-compat/src/lib.rs  #![forbid(unsafe_code)]
+crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_code)]
+crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
+crates/ritsu-core-proto/src/task.rs  #![allow(unsafe_code)]
+crates/ritsu-core-proto/src/task.rs  unsafe impl<T: Send> Sync for Cell<T> {}
+crates/ritsu-core-proto/src/task.rs  pub(super) unsafe fn with<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
+crates/ritsu-core-proto/src/task.rs  self.0.with_mut(|value| access(unsafe { &mut *value }))
+crates/ritsu-core-proto/src/task.rs  let destroyed = catch_unwind(AssertUnwindSafe(|| unsafe {
+crates/ritsu-core-proto/src/task.rs  unsafe { self.stage.with(|stage| *stage = Stage::Output(result)) };
+crates/ritsu-core-proto/src/task.rs  let waker = unsafe { self.waker.with(Option::take) };
+crates/ritsu-core-proto/src/task.rs  discard(unsafe { self.take() });
+crates/ritsu-core-proto/src/task.rs  unsafe fn take(&self) -> Stage<F> {
+crates/ritsu-core-proto/src/task.rs  unsafe { self.stage.with(|stage| mem::replace(stage, Stage::Empty)) }
+crates/ritsu-core-proto/src/task.rs  Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
+crates/ritsu-core-proto/src/task.rs  unsafe { self.stage.with(poll) }
+crates/ritsu-core-proto/src/task.rs  match unsafe { self.take() } {
+crates/ritsu-core-proto/src/task.rs  if !unsafe { self.waker.with(same) } {
+crates/ritsu-core-proto/src/task.rs  let old = unsafe { self.waker.with(|slot| slot.replace(new)) };
+crates/ritsu-core-proto/src/task.rs  discard(unsafe { self.take() });
+crates/ritsu-core-proto/src/task.rs  discard(unsafe { self.waker.with(Option::take) });
+crates/ritsu-http/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-tls/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-ws/src/lib.rs  #![forbid(unsafe_code)]

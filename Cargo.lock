@@ -985,6 +985,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ritsu-core-loom"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
+name = "ritsu-core-proto"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "ritsu-core-loom",
+ "ritsu-core-shuttle",
+ "shuttle",
+]
+
+[[package]]
+name = "ritsu-core-shuttle"
+version = "0.1.0"
+dependencies = [
+ "shuttle",
+]
+
+[[package]]
 name = "ritsu-demo"
 version = "0.1.0"
 dependencies = [
