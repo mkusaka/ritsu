@@ -142,7 +142,7 @@ impl Future for WaitCancelled<'_> {
 }
 impl Drop for WaitCancelled<'_> {
     fn drop(&mut self) {
-        if let Some(ticket) = self.ticket {
+        if let Some(ticket) = verus_async::waiter::claim(&mut self.ticket) {
             let old = self.flag.waiting.lock().unwrap().remove(ticket);
             crate::primitives::retire_observer(old);
         }

@@ -1,4 +1,5 @@
 include!("remote.rs");
+mod withdrawal { include!("shared/withdrawal.rs"); }
 use std::collections::VecDeque;
 include!("../src/completion_queue.rs");
 macro_rules! checked_completion {
@@ -72,7 +73,7 @@ fn two_probes<T>(key:u64, value:T,early:bool,abandon:bool,between:bool)->(out:Op
             let registered=select(&mut q,&mut waiter,1);
             assert(registered==(None::<u64>,None::<u8>));
             if abandon {
-                let old=waiter.take();
+                let old=withdrawal::claim(&mut waiter);
                 assert(old==Some(1u8));
             } else {
                 let replaced=select(&mut q,&mut waiter,2);
@@ -379,5 +380,27 @@ fn unstarted_abort<H,W,R>(receipt:H,parent:W,cancelled:R,abandoned:bool)->(out:(
     assert(stale.is_none());
     (retired.into_inner(Tracked(owner)),observer.into_inner(Tracked(callback)),
         value.into_inner(Tracked(payload)),delivered)
+}
+}
+
+verus! {
+// Dropping an outstanding parent wait races completion publication.
+// The winner owns the registration. Both orders preserve the queued key
+// and a subsequent poll receives its own unused observer.
+fn parent_drop_race<K,W>(key:K,original:W,next:W,early:bool)->(out:(K,W,W))
+    ensures out==(key,original,next),
+{
+    let mut queue=VecDeque::new();
+    let mut waiter=None;
+    let initial=select(&mut queue,&mut waiter,original);
+    assert(initial.0.is_none() && initial.1.is_none());
+    let before=if early {withdrawal::claim(&mut waiter)} else {None};
+    let sent=publish(&mut queue,&mut waiter,key);
+    let after=if early {None} else {withdrawal::claim(&mut waiter)};
+    assert(after.is_none() && waiter.is_none());
+    let prior=if early {assert(sent.is_none());before.unwrap()} else {sent.unwrap()};
+    let (ready,unused)=select(&mut queue,&mut waiter,next);
+    assert(queue@.len()==0 && waiter.is_none());
+    (ready.unwrap(),prior,unused.unwrap())
 }
 }

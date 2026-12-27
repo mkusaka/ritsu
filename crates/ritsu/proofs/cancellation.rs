@@ -2,6 +2,7 @@
 // The winning swap can precede detachment. A registration that already
 // observed false still owns the lock until it finishes installing.
 include!("subscription.rs");
+mod withdrawal { include!("../../verus-async/proofs/shared/withdrawal.rs"); }
 include!("../../verus-async/src/cancellation.rs");
 use vstd::atomic::{PAtomicBool,PermissionBool};
 use vstd::simple_pptr::PPtr;
@@ -66,7 +67,10 @@ fn observer_lifetime<T>(initial:T, replacement:T, late:T, withdrawn:bool)
     let refreshed=poll_token(&flag,Tracked(&state),&mut queue,&mut next,&mut ticket,second);
     let first=refreshed.1.unwrap().into_inner(Tracked(a));
     let id=ticket.unwrap();
-    let removed=if withdrawn {withdraw(&mut queue,id)} else {None};
+    let removed=if withdrawn {
+        let key=withdrawal::claim(&mut ticket).unwrap();
+        withdraw(&mut queue,key)
+    } else {None};
     let mut batch=cancel_once(&flag,Tracked(&mut state),&mut queue).unwrap();
     let duplicate=cancel_once(&flag,Tracked(&mut state),&mut queue);
     assert(duplicate.is_none());
@@ -76,10 +80,12 @@ fn observer_lifetime<T>(initial:T, replacement:T, late:T, withdrawn:bool)
     } else {
         let observer=withdraw(&mut batch,id).unwrap();
         assert(batch@ =~= Map::<u128,PPtr<T>>::empty());
-        let after=withdraw(&mut queue,id);
+        let key=withdrawal::claim(&mut ticket).unwrap();
+        let after=withdraw(&mut queue,key);
         assert(after.is_none());
         observer
     };
+    assert(ticket.is_none());
     let second=current.into_inner(Tracked(b));
     let mut arrived=None;
     assert(fresh(queue@,next));

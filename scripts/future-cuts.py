@@ -400,3 +400,38 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed elastic pool mutation: {cut}")
     print("Elastic worker cuts matched, five mutations rejected")
+
+
+def check_withdrawal(token, group):
+    if body(token, "impl Drop for WaitCancelled<'_>") != compact("""
+        fn drop(&mut self) {
+            if let Some(ticket)=verus_async::waiter::claim(&mut self.ticket) {
+                let old=self.flag.waiting.lock().unwrap().remove(ticket);
+                crate::primitives::retire_observer(old);
+            }
+        }
+    """):
+        raise ValueError("review cancellation ticket disarm")
+    if body(group, "impl Drop for Next<'_>") != compact("""
+        fn drop(&mut self) {
+            if self.registered {
+                let observer=claim(&mut self.ready.0.lock().unwrap().waiter);
+                discard(observer);
+            }
+        }
+    """):
+        raise ValueError("review JoinSet registration release")
+
+
+if __name__ == "__main__":
+    token = source("crates/ritsu/src/sync.rs")
+    group = source("crates/ritsu/src/runtime/join_set.rs")
+    check_withdrawal(token, group)
+    for changed in [(token.replace("claim(&mutself.ticket)", "None"), group),
+                    (token, group.replace("ifself.registered", "iffalse"))]:
+        try:
+            check_withdrawal(*changed)
+        except ValueError:
+            continue
+        raise ValueError("withdrawal mutation not detected")
+    print("Cancellation and join registration withdrawal matched, two mutations rejected")

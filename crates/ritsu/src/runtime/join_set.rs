@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use verus_async::completion_queue::{publish, select, take_ready};
+use verus_async::waiter::claim;
 use verus_memory::{Arena, Key};
 
 #[derive(Default)]
@@ -61,7 +62,7 @@ impl Future for Next<'_> {
 impl Drop for Next<'_> {
     fn drop(&mut self) {
         if self.registered {
-            let observer = self.ready.0.lock().unwrap().waiter.take();
+            let observer = claim(&mut self.ready.0.lock().unwrap().waiter);
             discard(observer);
         }
     }
