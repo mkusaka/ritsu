@@ -478,4 +478,9 @@ mod handoff {
     fn acquired_peer_and_final_debit_publish_both_writes() {
         loom::model(transfer);
     }
+
+    #[test]
+    fn last_group_releases_the_arena_before_its_retired_node() {
+        loom::model(drain_last_group);
+    }
 }

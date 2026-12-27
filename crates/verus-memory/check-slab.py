@@ -7,6 +7,11 @@ HERE = Path(__file__).resolve().parent
 
 def project(owner, exact):
     native = (HERE / "src/slab.rs").read_text()
+    # Rust drops fields in declaration order after Claim::drop returns.
+    # Preserve the modeled order of arena and node releases.
+    shape = "structClaim<T,A:Borrow<Shared<T>>=Shared<T>>{key:Key,arena:A,node:Strong<Node<T>>,}"
+    if "".join(native.split()).count(shape) != 1:
+        raise ValueError("review Claim field drop order")
     exact(native, "update", """
         let mut n=self.count.load(READ);
         loop {
@@ -83,7 +88,44 @@ def project(owner, exact):
         source = source.replace(old, new)
     if source.count("owner::sized::<Lease<T>>()") != 2:
         raise ValueError("review slab lease layout obligations")
-    return source.replace("owner::sized::<Lease<T>>()", "size_of::<Allocation<Lease<T>>>()>0")
+    source = source.replace("owner::sized::<Lease<T>>()",
+                            "size_of::<Allocation<StoredClaim<T>>>()>0,size_of::<Allocation<Table<T>>>()>0")
+    # Move the physical arena handle into the group, then release it
+    # between removal of the retired entry and Drop of Claim.node.
+    for old, new in (
+        ("fn final_drop<T>(slots:Arena<T>,", "fn final_drop<T>(keep:HeldTable<T>,"),
+        ("requires valid(&slots,free,groups,node,r,",
+         "requires holds_table(&keep),valid(keep.2@.value(),free,groups,node,r,"),
+        ("let mut slots=slots;\n    let mut free=free;\n    let Tracked(mut g)=groups;", """
+            let (table,Tracked(roots),Tracked(mut guard))=keep;
+            proof {table.ownership.borrow().agree(&roots.credit);}
+            let cell=table.deref();
+            let ghost expected=*cell;
+            let slots=cell.borrow_mut(Tracked(&mut guard));
+            let mut free=free;
+            let Tracked(mut g)=groups;"""),
+        ("reclaim(&body.0,Tracked(g),&mut slots,", "reclaim(&body.0,Tracked(g),&mut *slots,"),
+        ("reject_stale(&slots,", "reject_stale(&*slots,"),
+        ("let remaining=use_ref(body);", """
+            let ghost after=*guard.value();
+            let slots=table.release(Tracked(roots),|t:Table<T>|->(v:Arena<T>)
+                requires t==expected,
+                ensures v==after,
+            {t.into_inner(Tracked(guard))}).unwrap();
+            let remaining=use_ref(body);"""),
+        ("until_last(receipt,trace,|r:Lease<T>|", """
+            let stored=(receipt,hold_table(slots));
+            until_last(stored,trace,|r:StoredClaim<T>|"""),
+        ("requires r==receipt,", "requires r==stored,"),
+        ("ensures returned(v,node@.credit.resource().value().value.1,r.0,",
+         "ensures returned(v,node@.credit.resource().value().value.1,r.0.0,"),
+        ("final_drop(slots,free,groups,node,r,", "final_drop(r.1,free,groups,node,r.0,"),
+    ):
+        if source.count(old) != 1:
+            raise ValueError(f"review arena substitution: {old}")
+        source = source.replace(old, new)
+    history = f'include!("{HERE}/proofs/support/owner_history.rs");'
+    return source.replace(history, history + f'\ninclude!("{HERE}/proofs/support/owner_arena.rs");')
 
 
 def verify(directory, verifier, owner, exact):
@@ -93,22 +135,22 @@ def verify(directory, verifier, owner, exact):
     target.write_text(source)
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     history = HERE / "proofs/support/owner_history.rs"
-    for function, original, assertion in (
-        ("final_drop", "slot.release(Tracked(s),|_:Node<T>| ()).unwrap_err()", "assert(rest.count.value()==1)"),
-        ("until_last", "removed.release(Tracked(pool),|_:T| ()).unwrap_err()", "assert(pool.count.value()==handles.len())"),
+    arena = HERE / "proofs/support/owner_arena.rs"
+    expanded = source.replace(f'include!("{history}");', history.read_text())
+    expanded = expanded.replace(f'include!("{arena}");', arena.read_text())
+    for function, binding, annotated, assertion in (
+        ("final_drop", "let Tracked(rest)=slot.release(Tracked(s),|_:Node<T>| ()).unwrap_err()",
+         "let Tracked(rest):Tracked<Pool<Node<T>>> = Tracked(s)", "assert(rest.count.value()==1)"),
+        ("hold_table", "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err()",
+         "let rest:Tracked<Pool<Table<T>>> = Tracked(roots)", "assert(rest@.count.value()==1)"),
+        ("until_last", "let Tracked(rest)=removed.release(Tracked(pool),|_:T| ()).unwrap_err()",
+         "let Tracked(rest):Tracked<Pool<T>> = Tracked(pool)", "assert(pool.count.value()==handles.len())"),
     ):
-        expanded = source.replace(f'include!("{history}");', history.read_text())
-        if expanded.count(original) != 1:
-            raise ValueError(f"review debit in {function}")
-        skipped = "Tracked(s)" if function == "final_drop" else "Tracked(pool)"
-        payload = "Node<T>" if function == "final_drop" else "T"
-        binding = "let Tracked(rest)=" + original
         if expanded.count(binding) != 1:
             raise ValueError(f"review debit binding in {function}")
-        annotated = f"let Tracked(rest):Tracked<Pool<{payload}>>={skipped}"
         target.write_text(expanded.replace(binding, annotated))
         mutant = subprocess.run([*command, "--verify-function", function], cwd=HERE.parents[1],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or assertion not in mutant.stdout):
             raise RuntimeError(f"unexpected debit mutation for {function}: {mutant.stdout}")
-    print("Slab projection matched. Both missing ownership debits rejected.")
+    print("Slab projection matched. All three missing ownership debits rejected.")

@@ -48,3 +48,45 @@ fn transfer() {
     receiver.join().unwrap();
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+fn drain_last_group() {
+    use super::ConcurrentSlab;
+
+    struct Item {
+        id: usize,
+        order: Arc<[AtomicUsize; 3]>,
+    }
+
+    impl Drop for Item {
+        fn drop(&mut self) {
+            let rank = self.order[0].fetch_add(1, Ordering::Relaxed) + 1;
+            self.order[self.id].store(rank, Ordering::Relaxed);
+        }
+    }
+
+    let order = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
+    let table = ConcurrentSlab::new();
+    let key = table.insert(Item {
+        id: 1,
+        order: order.clone(),
+    });
+    let _other = table.insert(Item {
+        id: 2,
+        order: order.clone(),
+    });
+    let lease = table.acquire(key).unwrap();
+    let peer = lease.clone();
+    assert!(table.retire(key));
+    drop(table);
+    let worker = thread::spawn(move || drop(peer));
+    assert_eq!(lease.id, 1);
+    assert_eq!(order[0].load(Ordering::Relaxed), 0);
+    drop(lease);
+    worker.join().unwrap();
+
+    // The last claim releases the arena (including unrelated entries)
+    // before it releases its own remaining physical node credit.
+    assert_eq!(order[0].load(Ordering::Relaxed), 2);
+    assert_eq!(order[2].load(Ordering::Relaxed), 1);
+    assert_eq!(order[1].load(Ordering::Relaxed), 2);
+}

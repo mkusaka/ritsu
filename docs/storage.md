@@ -149,7 +149,7 @@ at each call boundary.
 | Caller | Executable checks | Remaining assumptions |
 | --- | --- | --- |
 | Strong and StrongWithWeak | Count observation, successful and failed retain, direct and guarded clone, last debit, empty anchor on reentry, and physical reclamation on normal return | Box conversions, lowering of the shared borrow and panic unwinding |
-| [Slab](../crates/verus-memory/check-slab.py) | [Lease history](../crates/verus-memory/proofs/support/owner_history.rs), callback on the last group member, stale-key rejection and release of both node credits | Ownership of the surrounding arena allocation, mutex behavior and scheduling |
+| [Slab](../crates/verus-memory/check-slab.py) | [Lease history](../crates/verus-memory/proofs/support/owner_history.rs), callback on the last group member, stale-key rejection and [arena retirement](../crates/verus-memory/proofs/support/owner_arena.rs) between node debits | Mutex behavior, destruction of unrelated entries and scheduling |
 | [BoxQueue](../crates/verus-memory/check-box.py) | [Counted loan](../crates/verus-memory/proofs/support/owner_queue.rs) across reuse, rejected publication, disposal and predecessor release | AtomicPtr event correspondence, fairness and the actual weak CAS failure value |
 
 The checker first compares source fragments and ordering operands.
@@ -4279,3 +4279,32 @@ flag, a successful claim must release exactly its returned index and
 oldest-steal cannot dispatch to newest-steal. Three mutations exercise
 these forwarding points. The close adapter must pair FIFO closure
 with the mask release.
+
+### B355. Keep the arena alive until the last claim releases it
+
+The last-group suffix can track the outer allocation as well as the
+group and node. `hold_table` starts at a table with an admitted lease
+and retired key. It clones the counted table for the group and spends
+the public slab handle. The group's last callback borrows the slots
+through an exclusive PCell permission, reclaims the retired key and
+releases the removed node credit. It then spends the arena handle
+before the claim's node credit, matching the guarded Claim field
+order. The node loan must still work. The third mutation omits the
+external slab debit.
+
+This suffix starts with two table owners and no other concurrent
+arena user. It models the table slots as the cell contents and keeps
+the free-list metadata in the existing arena refinement. The
+destructor callback returns the remaining slot state for inspection.
+Destruction of unrelated entries, concurrent mutex behavior, actual
+layout and panic unwinding remain outside this proof.
+
+### B356. Check destruction of an unrelated entry
+
+A shared native and Loom test leaves a second entry in the arena,
+retires the leased entry and drops the public slab handle. Two group
+members race to release the final claim. Neither value can be
+destroyed while a lease remains. The arena's unrelated value must
+then drop first and the retired node second, each exactly once.
+This exercises the native field order and the unrelated destructor
+that the B355 proof leaves outside its returned table state.
