@@ -1,0 +1,8 @@
+[package]
+name = "small-tokio"
+version = "0.1.0"
+publish = false
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

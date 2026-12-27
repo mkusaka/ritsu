@@ -1,0 +1,564 @@
+//! Allocations, live bytes and future sizes. None of them depends on the load
+//! of the machine. perf/baseline.py runs this and applies the limits.
+//!
+//! Prints `metric,runtime,value`. Allocation counts include reallocations,
+//! which `grown` also lists alone. Everything is per operation, after a
+//! warm-up of the same length. The allocator sees the whole process, so
+//! clients of the HTTP server use blocking sockets and fixed buffers.
+#![forbid(unsafe_code)]
+use stats_alloc::{Region, Stats, StatsAlloc, INSTRUMENTED_SYSTEM};
+use std::{
+    alloc::System,
+    future::{pending, poll_fn, Future},
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    task::{Poll, Waker},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[global_allocator]
+static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
+const WORKERS: usize = 2;
+const MILLION: usize = 1_000_000;
+const HOUR: Duration = Duration::from_secs(3600);
+const IN_FLIGHT: usize = 1000;
+const OPS: usize = 10_000;
+
+fn row(metric: &str, runtime: &str, value: f64) {
+    println!("{metric},{runtime},{value:.3}");
+}
+
+/// Report the cost of `ops` operations.
+fn cost(metric: &str, runtime: &str, ops: usize, stats: Stats) {
+    let each = |count: usize| count as f64 / ops as f64;
+    let total = stats.allocations + stats.reallocations;
+    row(&format!("{metric}/allocations"), runtime, each(total));
+    row(
+        &format!("{metric}/bytes"),
+        runtime,
+        each(stats.bytes_allocated),
+    );
+    if metric.starts_with("http") {
+        row(
+            &format!("{metric}/grown"),
+            runtime,
+            each(stats.reallocations),
+        );
+    }
+}
+
+/// Run the work once to warm up and once to count.
+macro_rules! counted {
+    ($metric:expr, $runtime:expr, $ops:expr, $work:expr) => {{
+        $work;
+        let region = Region::new(GLOBAL);
+        $work;
+        cost($metric, $runtime, $ops, region.change());
+    }};
+}
+
+/// Spawn and join with the given expressions, one at a time and in batches.
+macro_rules! spawns {
+    ($place:expr, $runtime:expr, $spawn:expr, $join:expr) => {{
+        let (spawn, join) = ($spawn, $join);
+        let mut tasks = Vec::with_capacity(IN_FLIGHT);
+        counted!(&format!("spawn_join/{}/1", $place), $runtime, OPS, {
+            for id in 0..OPS {
+                assert_eq!(join(spawn(id).await).await, id);
+            }
+        });
+        counted!(
+            &format!("spawn_join/{}/{IN_FLIGHT}", $place),
+            $runtime,
+            OPS,
+            {
+                for _ in 0..OPS / IN_FLIGHT {
+                    for id in 0..IN_FLIGHT {
+                        tasks.push(spawn(id).await);
+                    }
+                    for (id, task) in tasks.drain(..).enumerate() {
+                        assert_eq!(join(task).await, id);
+                    }
+                }
+            }
+        );
+    }};
+}
+
+fn runtime(capacity: usize) -> ritsu::Runtime {
+    ritsu::Runtime::new(WORKERS, capacity).unwrap()
+}
+
+fn tokio_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKERS)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn tokio_local() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn ritsu_spawns(place: &'static str) {
+    let spawner = ritsu::runtime::Spawner::current().unwrap();
+    spawns!(
+        place,
+        "ritsu",
+        async |id: usize| spawner.spawn(async move { id }).ok().unwrap(),
+        async |task: ritsu::runtime::RemoteTask<usize>| task.await.unwrap()
+    );
+}
+
+async fn tokio_spawns(place: &'static str) {
+    spawns!(
+        place,
+        "tokio",
+        async |id: usize| tokio::spawn(async move { id }),
+        async |task: tokio::task::JoinHandle<usize>| task.await.unwrap()
+    );
+}
+
+async fn smol_spawns(place: &'static str) {
+    spawns!(
+        place,
+        "smol",
+        async |id: usize| smol::spawn(async move { id }),
+        async |task: smol::Task<usize>| task.await
+    );
+}
+
+fn spawn_join() {
+    let executor = ritsu::LocalExecutor::new();
+    executor.run_until(async {
+        spawns!(
+            "local",
+            "ritsu",
+            async |id: usize| executor.spawn_local(async move { id }),
+            async |task: ritsu::Task<usize>| task.await.unwrap()
+        );
+    });
+    tokio::task::LocalSet::new().block_on(&tokio_local(), async {
+        spawns!(
+            "local",
+            "tokio",
+            async |id: usize| tokio::task::spawn_local(async move { id }),
+            async |task: tokio::task::JoinHandle<usize>| task.await.unwrap()
+        );
+    });
+    let executor = smol::LocalExecutor::new();
+    smol::block_on(executor.run(async {
+        spawns!(
+            "local",
+            "smol",
+            async |id: usize| executor.spawn(async move { id }),
+            async |task: smol::Task<usize>| task.await
+        );
+    }));
+
+    let workers = runtime(1024);
+    workers.block_on(ritsu_spawns("outside"));
+    let task = workers.spawn(ritsu_spawns("worker")).ok().unwrap();
+    workers.block_on(task).unwrap();
+    let workers = tokio_runtime();
+    workers.block_on(tokio_spawns("outside"));
+    workers
+        .block_on(workers.spawn(tokio_spawns("worker")))
+        .unwrap();
+    smol::block_on(smol_spawns("outside"));
+    smol::block_on(smol::spawn(smol_spawns("worker")));
+}
+
+/// A task that counts its polls and leaves its waker where others find it.
+#[derive(Default)]
+struct Bell {
+    polls: AtomicUsize,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Bell {
+    fn listen(self: Arc<Self>) -> impl Future<Output = ()> + Send {
+        poll_fn(move |cx| {
+            let mut waker = self.waker.lock().unwrap();
+            if waker.is_none() {
+                *waker = Some(cx.waker().clone());
+            }
+            self.polls.fetch_add(1, Ordering::Release);
+            Poll::Pending
+        })
+    }
+
+    /// Wake the task from this thread, one poll for each wake.
+    fn ring(&self, times: usize) {
+        for _ in 0..times {
+            let before = self.polls.load(Ordering::Acquire);
+            self.waker.lock().unwrap().as_ref().unwrap().wake_by_ref();
+            self.wait(before);
+        }
+    }
+
+    fn wait(&self, before: usize) {
+        while self.polls.load(Ordering::Acquire) == before {
+            thread::yield_now();
+        }
+    }
+}
+
+fn wakes() {
+    let count = |name: &str, spawn: &dyn Fn(Arc<Bell>)| {
+        let bell = Arc::<Bell>::default();
+        spawn(bell.clone());
+        bell.wait(0);
+        counted!("wake/other_thread", name, OPS, bell.ring(OPS));
+    };
+    let workers = runtime(1024);
+    count("ritsu", &|bell| {
+        workers.spawn(bell.listen()).ok().unwrap().detach();
+    });
+    let workers = tokio_runtime();
+    count("tokio", &|bell| {
+        workers.spawn(bell.listen());
+    });
+    count("smol", &|bell| smol::spawn(bell.listen()).detach());
+}
+
+/// One task sends to itself, so nobody waits. Then two tasks on one thread
+/// pass a value back and forth, so every receive waits.
+macro_rules! messages {
+    ($runtime:expr, $channel:path, $spawn:expr) => {{
+        let (tx, mut rx) = $channel(128);
+        counted!("message/ready", $runtime, OPS, {
+            for n in 0..OPS {
+                tx.send(n).await.unwrap();
+                assert_eq!(rx.recv().await.unwrap(), n);
+            }
+        });
+        let (tx, mut echo) = $channel(1);
+        let (back, mut rx) = $channel(1);
+        let task = $spawn(async move {
+            // Ends when the other task drops its sender.
+            for _ in 0..OPS {
+                let n: usize = echo.recv().await.unwrap();
+                back.send(n).await.unwrap();
+            }
+        });
+        counted!("message/waiting", $runtime, OPS, {
+            for n in 0..OPS / 2 {
+                tx.send(n).await.unwrap();
+                assert_eq!(rx.recv().await.unwrap(), n);
+            }
+        });
+        drop(task);
+    }};
+}
+
+fn channels() {
+    let executor = ritsu::LocalExecutor::new();
+    executor.run_until(async {
+        messages!("ritsu", ritsu::channel::mpsc::bounded, |job| {
+            executor.spawn_local(job)
+        });
+    });
+    tokio::task::LocalSet::new().block_on(&tokio_local(), async {
+        messages!(
+            "tokio",
+            tokio::sync::mpsc::channel,
+            tokio::task::spawn_local
+        );
+    });
+    let executor = smol::LocalExecutor::new();
+    smol::block_on(executor.run(async {
+        // Its receiver is not mutable, the others need it.
+        #[allow(unused_mut)]
+        {
+            messages!("smol", smol::channel::bounded, |job| executor.spawn(job));
+        }
+    }));
+}
+
+fn live(region: &Region<System>) -> usize {
+    let stats = region.change();
+    stats.bytes_allocated - stats.bytes_deallocated
+}
+
+/// Bytes per task once a million of them have been polled and wait.
+fn sleepers(metric: &str, name: &str, start: impl Fn(Arc<AtomicUsize>), drive: impl Fn()) {
+    let polled = Arc::new(AtomicUsize::new(0));
+    let region = Region::new(GLOBAL);
+    for _ in 0..MILLION {
+        start(polled.clone());
+    }
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while polled.load(Ordering::Acquire) < MILLION {
+        assert!(Instant::now() < deadline, "tasks did not start");
+        drive();
+    }
+    let each = live(&region) as f64 / MILLION as f64;
+    row(&format!("sleeping_task/{metric}/bytes"), name, each);
+}
+
+/// A trivial task. It holds one pointer to report its first poll.
+async fn waits(polled: Arc<AtomicUsize>) {
+    polled.fetch_add(1, Ordering::Release);
+    pending().await
+}
+
+/// The same with a timer that is far away. It is made here, because a future
+/// passed as an argument would be stored twice.
+async fn sleeps<F: Future>(polled: Arc<AtomicUsize>, sleep: impl FnOnce() -> F) {
+    polled.fetch_add(1, Ordering::Release);
+    sleep().await;
+}
+
+fn memory(which: &str) {
+    let nap = || thread::sleep(Duration::from_millis(5));
+    match which {
+        "ritsu" => {
+            let workers = runtime(2 * MILLION);
+            let start = |polled| workers.spawn(waits(polled)).ok().unwrap().detach();
+            sleepers("worker/trivial", "ritsu", start, nap);
+            let start = |polled| {
+                let job = sleeps(polled, || ritsu::io::sleep(HOUR));
+                workers.spawn(job).ok().unwrap().detach();
+            };
+            sleepers("worker/timer", "ritsu", start, nap);
+        }
+        "ritsu-local" => {
+            let executor = ritsu::LocalExecutor::new();
+            let drive = || while executor.tick() {};
+            let start = |polled| executor.spawn_local(waits(polled)).detach();
+            sleepers("local/trivial", "ritsu", start, drive);
+            let start = |polled| {
+                let job = sleeps(polled, || ritsu::io::sleep(HOUR));
+                executor.spawn_local(job).detach();
+            };
+            sleepers("local/timer", "ritsu", start, drive);
+        }
+        "tokio" => {
+            let workers = tokio_runtime();
+            let _context = workers.enter();
+            let start = |polled| drop(workers.spawn(waits(polled)));
+            sleepers("worker/trivial", "tokio", start, nap);
+            let start = |polled| drop(workers.spawn(sleeps(polled, || tokio::time::sleep(HOUR))));
+            sleepers("worker/timer", "tokio", start, nap);
+        }
+        "smol" => {
+            let start = |polled| smol::spawn(waits(polled)).detach();
+            sleepers("worker/trivial", "smol", start, nap);
+            let start = |polled| smol::spawn(sleeps(polled, || smol::Timer::after(HOUR))).detach();
+            sleepers("worker/timer", "smol", start, nap);
+        }
+        other => panic!("unknown runtime {other}"),
+    }
+    // Dropping two million tasks is not part of this.
+    std::process::exit(0);
+}
+
+const ONE_FIELD: &str = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+const TEN_FIELDS: &str = "GET / HTTP/1.1\r\n\
+    Host: localhost\r\n\
+    User-Agent: Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/140.0\r\n\
+    Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n\
+    Accept-Language: en-US,en;q=0.5\r\n\
+    Accept-Encoding: gzip, deflate, br\r\n\
+    Referer: http://localhost/index.html\r\n\
+    Cookie: session=0123456789abcdef0123456789abcdef\r\n\
+    Cache-Control: no-cache\r\n\
+    Pragma: no-cache\r\n\
+    DNT: 1\r\n\r\n";
+const BODY: &str = "Hello from Ritsu\n";
+
+fn exchange(socket: &mut TcpStream, request: &str) {
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut reply = [0; 1024];
+    let mut len = 0;
+    while !reply[..len].ends_with(BODY.as_bytes()) {
+        let n = socket.read(&mut reply[len..]).unwrap();
+        assert!(n > 0, "server closed the connection");
+        len += n;
+    }
+    assert!(reply.starts_with(b"HTTP/1.1 200"));
+}
+
+/// Wait until the process has neither allocated nor freed for a while.
+fn settle() {
+    let mut last = GLOBAL.stats();
+    let mut quiet = 0;
+    while quiet < 10 {
+        thread::sleep(Duration::from_millis(50));
+        let now = GLOBAL.stats();
+        quiet = if now == last { quiet + 1 } else { 0 };
+        last = now;
+    }
+}
+
+fn http() {
+    use ritsu_http::{proto::Status, serve, Exchange, Response, ServeConfig};
+    const CONNECTIONS: usize = 200;
+    const REQUESTS: usize = 2000;
+    let workers = runtime(1024);
+    let listener = ritsu::io::Listener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let address = listener.local_addr().unwrap();
+    let token = ritsu::sync::CancellationToken::new();
+    let handler = |mut exchange: Exchange<ritsu::io::Stream>| async move {
+        exchange.respond(Response::text(Status::OK, BODY)).await
+    };
+    let config = ServeConfig::default();
+    let server = serve(listener, workers.spawner(), config, token, handler);
+    workers.spawn(server).ok().unwrap().detach();
+
+    let mut socket = TcpStream::connect(address).unwrap();
+    for (name, request) in [("1_field", ONE_FIELD), ("10_fields", TEN_FIELDS)] {
+        counted!(&format!("http_request/{name}"), "ritsu", REQUESTS, {
+            for _ in 0..REQUESTS {
+                exchange(&mut socket, request);
+            }
+            settle();
+        });
+    }
+    let mut sockets = Vec::with_capacity(2 * CONNECTIONS);
+    // The first half grows the tables of the runtime.
+    counted!("http_connection/open", "ritsu", CONNECTIONS, {
+        for _ in 0..CONNECTIONS {
+            sockets.push(TcpStream::connect(address).unwrap());
+        }
+        settle();
+    });
+    sockets.truncate(CONNECTIONS);
+    settle();
+    let region = Region::new(GLOBAL);
+    for _ in 0..CONNECTIONS {
+        sockets.push(TcpStream::connect(address).unwrap());
+    }
+    settle();
+    let each = |bytes: usize| bytes as f64 / CONNECTIONS as f64;
+    row(
+        "http_connection/idle_new/bytes",
+        "ritsu",
+        each(live(&region)),
+    );
+    for socket in &mut sockets[CONNECTIONS..] {
+        exchange(socket, TEN_FIELDS);
+    }
+    settle();
+    row(
+        "http_connection/idle_used/bytes",
+        "ritsu",
+        each(live(&region)),
+    );
+}
+
+/// Sizes of futures that programs commonly hold in a task.
+fn sizes() {
+    fn size<F: Future>(metric: &str, runtime: &str, future: F) {
+        row(
+            &format!("future/{metric}/bytes"),
+            runtime,
+            size_of_val(&future) as f64,
+        );
+    }
+    async fn ritsu_echo(mut socket: ritsu::io::Stream) {
+        let mut frame = vec![0; 1024];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+    async fn ritsu_guarded(mut socket: ritsu::io::Stream) {
+        let mut frame = vec![0; 1024];
+        while let Ok(Ok(n)) = ritsu::io::timeout(HOUR, socket.read(&mut frame)).await {
+            if n == 0 || socket.write_all(&frame[..n]).await.is_err() {
+                return;
+            }
+        }
+    }
+    async fn tokio_echo(mut socket: tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut frame = vec![0; 1024];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+    async fn tokio_guarded(mut socket: tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut frame = vec![0; 1024];
+        while let Ok(Ok(n)) = tokio::time::timeout(HOUR, socket.read(&mut frame)).await {
+            if n == 0 || socket.write_all(&frame[..n]).await.is_err() {
+                return;
+            }
+        }
+    }
+    async fn smol_echo(mut socket: smol::net::TcpStream) {
+        use smol::io::{AsyncReadExt, AsyncWriteExt};
+        let mut frame = vec![0; 1024];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+    // A connection for each future that owns one.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let socket = || {
+        let socket = TcpStream::connect(address).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        socket
+    };
+    size("sleep", "ritsu", ritsu::io::sleep(HOUR));
+    size("sleep", "smol", smol::Timer::after(HOUR));
+    let (tx, mut rx) = ritsu::channel::mpsc::bounded::<u64>(1);
+    size("send", "ritsu", tx.send(1));
+    size("recv", "ritsu", rx.recv());
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<u64>(1);
+    size("send", "tokio", tx.send(1));
+    size("recv", "tokio", rx.recv());
+    let (tx, rx) = smol::channel::bounded::<u64>(1);
+    size("send", "smol", tx.send(1));
+    size("recv", "smol", rx.recv());
+    size(
+        "echo",
+        "ritsu",
+        ritsu_echo(ritsu::io::Stream::from_std(socket()).unwrap()),
+    );
+    size(
+        "echo_timeout",
+        "ritsu",
+        ritsu_guarded(ritsu::io::Stream::from_std(socket()).unwrap()),
+    );
+    let workers = tokio_local();
+    let _context = workers.enter();
+    size("sleep", "tokio", tokio::time::sleep(HOUR));
+    let stream = || tokio::net::TcpStream::from_std(socket()).unwrap();
+    size("echo", "tokio", tokio_echo(stream()));
+    size("echo_timeout", "tokio", tokio_guarded(stream()));
+    let stream = smol::net::TcpStream::try_from(socket()).unwrap();
+    size("echo", "smol", smol_echo(stream));
+}
+
+fn main() {
+    std::env::set_var("SMOL_THREADS", WORKERS.to_string());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["spawn"] => spawn_join(),
+        ["wake"] => wakes(),
+        ["message"] => channels(),
+        ["http"] => http(),
+        ["size"] => sizes(),
+        ["memory", which] => memory(which),
+        _ => panic!("usage: spawn|wake|message|http|size|memory RUNTIME"),
+    }
+}

@@ -1,0 +1,258 @@
+//! Does one kind of work a given number of times, for strace. perf/baseline.py
+//! runs it with N and 2N operations and divides the difference by N, so the
+//! start and the end of the process do not count.
+//!
+//!     probe RUNTIME echo|http|accept|sleep|wake N
+//!
+//! The servers print their address and leave when stdin closes. A client in
+//! another process sends one request at a time or opens connections in turn.
+#![forbid(unsafe_code)]
+use std::{
+    future::Future,
+    io::Read,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll, Waker},
+    thread,
+    time::Duration,
+};
+
+const WORKERS: usize = 2;
+const SIZE: usize = 64;
+
+fn any_port() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+fn until_closed() {
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+}
+
+mod on_ritsu {
+    use super::*;
+    use ritsu::{
+        io::{sleep, Listener, Stream},
+        runtime::Spawner,
+        Runtime,
+    };
+    use ritsu_http::{proto::Status, serve, Exchange, Response, ServeConfig};
+
+    async fn echo(mut socket: Stream) {
+        let mut frame = [0; SIZE];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept(listener: Listener) {
+        let spawner = Spawner::current().unwrap();
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            spawner.spawn(echo(socket)).ok().unwrap().detach();
+        }
+    }
+
+    pub fn run(work: &str, count: usize) {
+        let runtime = Runtime::new(WORKERS, 1024).unwrap();
+        match work {
+            "echo" | "accept" => {
+                let listener = Listener::bind(any_port()).unwrap();
+                println!("{}", listener.local_addr().unwrap());
+                runtime.spawn(accept(listener)).ok().unwrap().detach();
+                until_closed();
+            }
+            "http" => {
+                let listener = Listener::bind(any_port()).unwrap();
+                println!("{}", listener.local_addr().unwrap());
+                let handler = |mut exchange: Exchange<Stream>| async move {
+                    exchange.respond(Response::text(Status::OK, "hello")).await
+                };
+                let config = ServeConfig::default();
+                let token = ritsu::sync::CancellationToken::new();
+                let server = serve(listener, runtime.spawner(), config, token, handler);
+                runtime.spawn(server).ok().unwrap().detach();
+                until_closed();
+            }
+            "sleep" => {
+                let task = runtime.spawn(async move {
+                    for _ in 0..count {
+                        sleep(Duration::from_millis(1)).await;
+                    }
+                });
+                runtime.block_on(task.ok().unwrap()).unwrap();
+            }
+            _ => panic!("unknown work {work}"),
+        }
+    }
+
+    pub fn wake(count: usize) {
+        let runtime = Runtime::new(WORKERS, 1024).unwrap();
+        ring(count, |job| runtime.spawn(job).ok().unwrap().detach());
+    }
+}
+
+mod on_tokio {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        runtime::{Builder, Runtime},
+        time::sleep,
+    };
+
+    fn start() -> Runtime {
+        Builder::new_multi_thread()
+            .worker_threads(WORKERS)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    async fn echo(mut socket: TcpStream) {
+        let mut frame = [0; SIZE];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept() {
+        let listener = TcpListener::bind(any_port()).await.unwrap();
+        println!("{}", listener.local_addr().unwrap());
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(echo(socket));
+        }
+    }
+
+    pub fn run(work: &str, count: usize) {
+        let runtime = start();
+        match work {
+            "echo" | "accept" => {
+                runtime.spawn(accept());
+                until_closed();
+            }
+            "sleep" => {
+                let task = runtime.spawn(async move {
+                    for _ in 0..count {
+                        sleep(Duration::from_millis(1)).await;
+                    }
+                });
+                runtime.block_on(task).unwrap();
+            }
+            _ => panic!("unknown work {work}"),
+        }
+    }
+
+    pub fn wake(count: usize) {
+        let runtime = start();
+        ring(count, |job| drop(runtime.spawn(job)));
+    }
+}
+
+mod on_smol {
+    use super::*;
+    use smol::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        Timer,
+    };
+
+    async fn echo(mut socket: TcpStream) {
+        let mut frame = [0; SIZE];
+        while socket.read_exact(&mut frame).await.is_ok() {
+            if socket.write_all(&frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn accept() {
+        let listener = TcpListener::bind(any_port()).await.unwrap();
+        println!("{}", listener.local_addr().unwrap());
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            smol::spawn(echo(socket)).detach();
+        }
+    }
+
+    pub fn run(work: &str, count: usize) {
+        match work {
+            "echo" | "accept" => {
+                smol::spawn(accept()).detach();
+                until_closed();
+            }
+            "sleep" => smol::block_on(smol::spawn(async move {
+                for _ in 0..count {
+                    Timer::after(Duration::from_millis(1)).await;
+                }
+            })),
+            _ => panic!("unknown work {work}"),
+        }
+    }
+
+    pub fn wake(count: usize) {
+        ring(count, |job| smol::spawn(job).detach());
+    }
+}
+
+/// Wake a task on a worker from this thread. The pause lets the worker go to
+/// sleep first, so each wake is one of an idle runtime. The pause is itself one
+/// call of clock_nanosleep, which the script leaves out.
+fn ring(count: usize, spawn: impl Fn(Bell)) {
+    let bell = Bell::default();
+    spawn(bell.clone());
+    for seen in 0..=count {
+        while bell.0.polls.load(Ordering::Acquire) == seen {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Not under the lock, so the task never waits for this thread.
+        let waker = bell.0.waker.lock().unwrap().clone().unwrap();
+        waker.wake();
+    }
+}
+
+#[derive(Clone, Default)]
+struct Bell(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    polls: AtomicUsize,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Future for Bell {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        *self.0.waker.lock().unwrap() = Some(cx.waker().clone());
+        self.0.polls.fetch_add(1, Ordering::Release);
+        Poll::Pending
+    }
+}
+
+fn main() {
+    std::env::set_var("SMOL_THREADS", WORKERS.to_string());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [runtime, work, count] = &args[..] else {
+        panic!("usage: probe RUNTIME echo|http|accept|sleep|wake N");
+    };
+    let count = count.parse().unwrap();
+    match (runtime.as_str(), work.as_str()) {
+        ("ritsu", "wake") => on_ritsu::wake(count),
+        ("tokio", "wake") => on_tokio::wake(count),
+        ("smol", "wake") => on_smol::wake(count),
+        ("ritsu", work) => on_ritsu::run(work, count),
+        ("tokio", work) => on_tokio::run(work, count),
+        ("smol", work) => on_smol::run(work, count),
+        _ => panic!("unknown runtime {runtime}"),
+    }
+    // Shutdown is not part of this comparison.
+    std::process::exit(0);
+}
