@@ -232,3 +232,57 @@ fn detached_channel_values_have_independent_unwind_scopes() {
         assert_eq!(seen.into_inner(), [(1, false), (2, false)]);
     }
 }
+
+#[test]
+fn withdrawing_an_offer_does_not_unwind_through_its_payload() {
+    use ritsu::channel::{bounded, rendezvous};
+    use std::{
+        cell::Cell,
+        future::Future,
+        panic::AssertUnwindSafe,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+
+    struct Observer;
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            panic!("retired observer")
+        }
+    }
+    struct Payload<'a>(Option<&'a Cell<Option<bool>>>);
+    impl Drop for Payload<'_> {
+        fn drop(&mut self) {
+            if let Some(seen) = self.0 {
+                let active = std::thread::panicking();
+                seen.set(Some(active));
+                if !active {
+                    panic!("discarded value");
+                }
+            }
+        }
+    }
+    fn withdraw(future: impl Future) {
+        let mut send = Box::pin(future);
+        let waker = Waker::from(Arc::new(Observer));
+        let mut cx = Context::from_waker(&waker);
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+        drop(waker);
+        let fault = std::panic::catch_unwind(AssertUnwindSafe(|| drop(send))).unwrap_err();
+        assert_eq!(fault.downcast_ref::<&str>(), Some(&"retired observer"));
+    }
+
+    let seen = Cell::new(None);
+    let (tx, _rx) = bounded(1);
+    assert!(tx.try_send(Payload(None)).is_ok());
+    withdraw(tx.send(Payload(Some(&seen))));
+    assert_eq!(seen.take(), Some(false));
+    let (sender, _receiver) = rendezvous::channel();
+    withdraw(sender.send(Payload(Some(&seen))));
+    assert_eq!(seen.take(), Some(false));
+}

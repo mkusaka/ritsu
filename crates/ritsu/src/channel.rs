@@ -500,6 +500,26 @@ impl<T> Future for Subscription<'_, T, (), false> {
     }
 }
 
+// An unpublished input and the last reference to a waker can both run
+// user destructors. Finish each independently, preserving the first failure.
+fn abandon_input<T>(old: Option<Waker>, forward: Option<Waker>, input: &mut Option<T>) {
+    enum Action {
+        Retire(Waker),
+        Wake(Waker),
+        Discard,
+    }
+    let actions = old
+        .map(Action::Retire)
+        .into_iter()
+        .chain(forward.map(Action::Wake))
+        .chain(std::iter::once(Action::Discard));
+    crate::primitives::run_batch(actions, |action| match action {
+        Action::Retire(waker) => drop(waker),
+        Action::Wake(waker) => waker.wake(),
+        Action::Discard => drop(input.take()),
+    });
+}
+
 impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
     #[inline]
     fn drop(&mut self) {
@@ -518,6 +538,10 @@ impl<T, P, const SEND: bool> Drop for Subscription<'_, T, P, SEND> {
         drop(state);
         if sleeping {
             self.shared.available.notify_one();
+        }
+        if SEND && std::mem::needs_drop::<P>() {
+            abandon_input(old, forward, &mut self.pending.payload);
+            return;
         }
         crate::primitives::retire_observer(old);
         if let Some(wake) = forward {

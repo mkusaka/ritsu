@@ -126,9 +126,14 @@ fn peek(bits:u64,lo:usize,hi:usize,j:u64)->(found:Option<usize>)
         consume(selected,j);
         proof {
             mask_select(bits,lo as u64,hi as u64,bit as u64);
+            assert(set(selected,j) ==> bit<=j);
             assert(set(selected,bit as u64));
             assert(lo<=bit<hi && set(bits,bit as u64));
         }
+    } else {
+        assert(selected==0);
+        assert((selected & (1u64<<j))==0u64) by(bit_vector) requires selected==0u64,j<64;
+        assert(!set(selected,j));
     }
     result
 }

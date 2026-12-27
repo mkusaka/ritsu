@@ -583,3 +583,35 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed standard input mutation: {cut}")
     print("Standard input cuts matched, seven mutations rejected")
+
+
+def check_private_drop(fifo, rendezvous):
+    ordered(body(fifo, "fn abandon_input<T>"),
+            "let actions=old.map(Action::Retire).into_iter().chain(forward.map(Action::Wake))",
+            ".chain(std::iter::once(Action::Discard));",
+            "crate::primitives::run_batch(actions,|action|match action{",
+            "Action::Retire(waker)=>drop(waker),Action::Wake(waker)=>waker.wake(),",
+            "Action::Discard=>drop(input.take()),")
+    ordered(body(fifo, "impl<T,P,const SEND:bool> Drop for Subscription"),
+            "if self.pending.role.ticket.is_none(){return;}",
+            "let(old,forward)=cancel_retry!(", "drop(state);",
+            "if SEND && std::mem::needs_drop::<P>(){",
+            "abandon_input(old,forward,&mut self.pending.payload);return;}")
+    ordered(body(rendezvous, "impl<T> Drop for Offer"),
+            "let Some(id)=self.ticket else{return};",
+            "let observer=withdraw(&mut state.writers,id);",
+            "let mut value=withdraw(&mut state.offers,id);",
+            "drop(state);super::abandon_input(observer,None,&mut value);")
+
+
+if __name__ == "__main__":
+    offers = source("crates/ritsu/src/channel/rendezvous.rs")
+    check_private_drop(groups[0], offers)
+    for cut in ("Action::Discard=>drop(input.take())", "run_batch(actions,",
+                "abandon_input(old,forward,", "abandon_input(observer,None,"):
+        try:
+            check_private_drop(groups[0].replace(cut, ""), offers.replace(cut, ""))
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed private input mutation: {cut}")
+    print("Private payload retirement matched, four mutations rejected")

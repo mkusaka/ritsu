@@ -119,10 +119,9 @@ impl<T> Drop for Offer<'_, T> {
         let Some(id) = self.ticket else { return };
         let mut state = self.channel.lock().unwrap();
         let observer = withdraw(&mut state.writers, id);
-        let value = withdraw(&mut state.offers, id);
+        let mut value = withdraw(&mut state.offers, id);
         drop(state);
-        crate::primitives::retire_observer(observer);
-        drop(value);
+        super::abandon_input(observer, None, &mut value);
     }
 }
 

@@ -3036,3 +3036,32 @@ priority and payload pair. This assumes `BTreeMap::into_values`
 follows the same order as repeated minimum removal and transfers each
 value once. The production path does not materialize an intermediate
 vector.
+
+### Cancelling unpublished sends
+
+Cancellation may own both the last waker reference and a private value.
+If destroying the observer unwinds through automatic field cleanup, a
+second failure in the value destructor can abort the process. Withdrawal
+finishes under the queue lock. After unlocking, the sender now visits
+its callback and its value in separate scopes, preserving failure order.
+The same rule covers a selected FIFO sender forwarding capacity, and
+rendezvous offers abandoned before acceptance.
+
+The two-step trace is small enough to instantiate the existing visit proof.
+The correspondence assumes `Wake`, value destruction and catch boundaries
+as for batch disposal. Destroying a never-polled Rust future and a double
+panic within one user callback remain outside this claim.
+
+`cancel_and_retire` composes the suspended FIFO operation with this trace.
+It consumes exactly that writer's tracked private permission, preserves
+the buffered FIFO and other offers, and relates the removed or forwarded
+observer to the first visit. The private payload is the last visit even
+when its observer failed. The returned ghost identities are proof
+witnesses, not live wakers.
+
+For rendezvous, `abandon_offer` checks both production map withdrawals
+on arbitrary valid writer and offer maps. Observer membership can be
+a proper subset after close. A live offer consumes its own tracked
+permission. A previously matched offer has no private permission, so
+the final visit receives an empty option. Every peer retains its own
+registration, value and permission.
