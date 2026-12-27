@@ -78,3 +78,46 @@ fn cancellation<W>(refs:usize, first:W, second:W)->(out:(W,W))
     (cancelled,claim(&mut waiting).unwrap())
 }
 }
+
+verus! {
+// Serialize the final reader report before cancellation, between owners,
+// or after the successor registers. A detached old callback may remain in
+// flight throughout. Each observer leaves once, even if the two values are
+// equal, and only a ready poll can remove the successor's gate credit.
+fn cancelled_writer_race<W,P>(first:W,second:W,retry:W,credit:P,cut:u8)
+    ->(out:(W,W,W,P))
+    ensures out==(first,second,retry,credit),
+{
+    let mut refs=2usize;
+    let mut slot=None;
+    let (early,old)=wait_writer(refs,&mut slot,first);
+    assert(!early && old.is_none());
+    let before=if cut==0 {finish_reader(&mut refs,&mut slot)} else {None};
+    let cancelled=claim(&mut slot);
+    let retired=match before {
+        Some(w)=>{assert(cancelled.is_none());w},
+        None=>cancelled.unwrap(),
+    };
+    assert(retired==first && slot.is_none());
+    if cut==1 {
+        let missed=finish_reader(&mut refs,&mut slot);
+        assert(missed.is_none());
+    }
+    let mut permit=Some(credit);
+    let (ready,unused)=wait_writer(refs,&mut slot,second);
+    let delivered=if ready {
+        unused.unwrap()
+    } else {
+        assert(refs==2 && unused.is_none());
+        let wake=finish_reader(&mut refs,&mut slot).unwrap();
+        let (complete,extra)=wait_writer(refs,&mut slot,retry);
+        assert(complete && extra==Some(retry));
+        let owned=withdraw(&mut permit).unwrap();
+        assert(permit.is_none() && slot.is_none());
+        return (retired,wake,extra.unwrap(),owned);
+    };
+    let owned=withdraw(&mut permit).unwrap();
+    assert(permit.is_none() && slot.is_none());
+    (retired,delivered,retry,owned)
+}
+}

@@ -382,7 +382,7 @@ impl<T> Future for Drain<'_, T> {
         drop(data);
         crate::primitives::retire_observer(old);
         if ready {
-            Poll::Ready(this.permit.take().unwrap())
+            Poll::Ready(lock_steps::withdraw(&mut this.permit).unwrap())
         } else {
             Poll::Pending
         }

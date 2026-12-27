@@ -85,6 +85,7 @@ fn cancellation_retires_only_the_previous_observer() {
             finish_reader(refs, slot)
         });
         let cancelled = claim(&mut shared.lock().unwrap().1);
+        let mut permit = Some(7);
         let (ready, unused) = {
             let mut cell = shared.lock().unwrap();
             let (refs, slot) = &mut *cell;
@@ -92,6 +93,13 @@ fn cancellation_retires_only_the_previous_observer() {
         };
         let wake = reader.join().unwrap();
         assert_eq!(ready, unused == Some(2));
+        if !ready {
+            let mut cell = shared.lock().unwrap();
+            let (refs, slot) = &mut *cell;
+            assert_eq!(wait_writer(*refs, slot, 3), (true, Some(3)));
+        }
+        assert_eq!(lock_steps::withdraw(&mut permit), Some(7));
+        assert!(permit.is_none());
         let mut returned = [cancelled, wake, unused]
             .into_iter()
             .flatten()
