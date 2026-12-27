@@ -111,6 +111,7 @@ fn replace(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,key:u6
         coherent(final(live)@,final(fds)@,*final(high)),final(fds)@==old(fds)@,
         !final(live)@.contains_key(key),final(live)@.contains_key(*final(high)),
         final(live)@[*final(high)]==raw,
+        final(live)@==old(live)@.remove(key).insert(*final(high),raw),
 {
     retire_filter(live,fds,key,raw,|m:&HashMap<u64,i32>,s:&HashSet<i32>,id:u64,fd:i32|
         requires !m@.contains_key(id),s@.contains(fd),
@@ -173,16 +174,14 @@ fn delayed(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,
         invariant i<=count,*high==*old(high)+i,*old(high)+count<=u64::MAX,
             hash_map_wf(live),hash_set_wf(fds),coherent(live@,fds@,*high),fds@==old(fds)@,
             live@.contains_key(current),live@[current]==raw,key<=*old(high),
-            i>0 ==> !live@.contains_key(key),
+            i==0 ==> current==key,i>0 ==> !live@.contains_key(key),
             held.is_some()==upgrade,
             held.is_some() ==> held.unwrap()==(Delivery{token:key,raw,read:r||end,write:w||end}),
         decreases count-i,
     {
         replace(live,fds,high,current,raw);
         current=*high;
-        assert(!live@.contains_key(key)) by {
-            if live@.contains_key(key) {assert(live@[key]!=live@[current]);}
-        }
+        assert(!live@.contains_key(key));
         let stale=prepare_event(live,key,true,r,w,end);
         assert(stale.is_none());
         let recipient=if cfg!(delayed_alias_control) {key} else {current};

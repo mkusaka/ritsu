@@ -2066,3 +2066,23 @@ cross-platform checks are separate gates.
   passed 20 runs per transport. Split elapsed times ranged from 0.19 to
   0.20 seconds, unsplit from 0.21 to 0.26. The earlier combined timeout
   remains unexplained.
+
+### Cross-worker measurements and delayed readiness
+
+- [All 15 suites](https://github.com/mkusaka/ritsu/actions/runs/52026875313)
+  passed at `3b2d735a`. The two native subscription projections checked
+  62 obligations each. The later [registry checks](https://github.com/mkusaka/ritsu/actions/runs/52027394698)
+  also carry embedded counters and overflow registrations through a trace.
+- [Loaded TCP controls](https://github.com/mkusaka/ritsu/actions/runs/52026875283/job/160863802449)
+  measured median latency of 27.74 µs for Ritsu and 11.23 µs for Tokio with
+  one competitor per worker. The private epoll fixture measured 11.65 µs
+  against 28.11 µs shared. These are separate experiments. Keep the default
+  until fairness, fallback and external wakes are tested together.
+- [The native soak](https://github.com/mkusaka/ritsu/actions/runs/52019055408/job/160838842677)
+  recorded 47,676 requests and 15,892 recoveries in 30 minutes. Descriptors
+  and thread counts stayed at six and two. See [limits and evidence](soak.md).
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52027860114/job/160866958173)
+  passed after synchronizing the abandoned-result test with receiver drop.
+  The storage proof suite passed the physical length and claim repairs.
+  Neither check covers weak-memory progress. A separate native test now
+  holds upgraded interests across repeated reuse and delivers in reverse.
