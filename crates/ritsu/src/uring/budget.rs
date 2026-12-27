@@ -123,6 +123,80 @@ mod tests {
     }
 
     #[test]
+    fn exit_and_failed_setup_between_retirement_callbacks() {
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        struct Attempt {
+            budget: RingBudget,
+            exit: Mutex<Option<ExitGuard>>,
+            depth: usize,
+            fail: bool,
+            log: Arc<Mutex<Vec<(usize, bool)>>>,
+            kept: Mutex<Option<Charge>>,
+        }
+
+        impl Wake for Attempt {
+            fn wake(self: Arc<Self>) {
+                let exit = self.exit.lock().unwrap().take();
+                drop(exit);
+                let charge = self.budget.reserve(self.depth).ok();
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push((self.depth, charge.is_some()));
+                if self.fail {
+                    charge.unwrap().refund();
+                    panic!("observer failed after setup rollback");
+                }
+                *self.kept.lock().unwrap() = charge;
+            }
+        }
+
+        let budget = RingBudget::new(4);
+        let other = budget.reserve(1).unwrap();
+        let (recovery, guard, done) = pending(&budget);
+        let mut exit = Some(guard);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut callbacks = Vec::new();
+        let mut waits = Vec::new();
+        for (i, depth) in [3, 3, 2, 2, 1].into_iter().enumerate() {
+            let callback = Arc::new(Attempt {
+                budget: budget.clone(),
+                exit: Mutex::new(if i == 1 { exit.take() } else { None }),
+                depth,
+                fail: i == 1,
+                log: log.clone(),
+                kept: Mutex::new(None),
+            });
+            let waker = Waker::from(callback.clone());
+            let mut cx = Context::from_waker(&waker);
+            let mut wait = Box::pin(recovery.wait_for_retirement());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            callbacks.push(callback);
+            waits.push(wait);
+        }
+        recovery.report(done);
+        recovery.report(done);
+        let expected = [(3, false), (3, true), (2, true), (2, false), (1, true)];
+        assert_eq!(*log.lock().unwrap(), expected);
+        assert_eq!(budget.available(), 0);
+        for wait in &mut waits {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(wait.as_mut().poll(&mut cx).is_ready());
+        }
+        for callback in callbacks {
+            let kept = callback.kept.lock().unwrap().take();
+            if let Some(charge) = kept {
+                charge.refund();
+            }
+        }
+        assert_eq!(budget.available(), 3);
+        other.refund();
+        assert_eq!(budget.available(), 4);
+    }
+
+    #[test]
     fn retirement_callback_can_reuse_only_exited_capacity() {
         use std::future::Future;
         use std::task::{Context, Wake, Waker};
