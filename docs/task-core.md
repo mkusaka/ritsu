@@ -169,3 +169,18 @@ to reduce it later. Ritsu has 453 KB now, smol 470 KB and Tokio 486 KB.
 Generated histories of wake, poll, move, cancel, join, panic and drop, compared with
 a simple model for invariants 1 to 5. The same histories run under Miri. Loom covers
 the short races. Benchmarks count only for a version that passes these.
+
+### Acceptance tests from the present runtime
+
+These use only public behavior that the new core has to keep. They pass today.
+
+| Test | Shows |
+| --- | --- |
+| `shutdown_matches_queued_bodies_to_their_cleanup_receipts` in tests/task_properties.rs | Shutdown with a blocked worker and a full queue drops each body once, also if a destructor panics, and reports each panic to its own handle |
+| `sparse_terminal_members_keep_their_payloads_across_bulk_abort` in tests/join_set.rs | Results that were ready before `abort_all` arrive once, under their key |
+| `finish_during_a_budget_split_scan_keeps_the_exact_generation` in tests/join_set.rs | A key never names a later task, and the other members keep their wakes |
+
+Proofs of the same time stayed behind, because they verify text of the present runtime.
+They are about the storage of `JoinSet` (expired keys, draining in order) and about replies
+during the shutdown of a worker, with their visibility under weak memory. The new core
+needs proofs of its own for these two subjects.
