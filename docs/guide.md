@@ -235,8 +235,8 @@ Timers and sockets work with either executor and need no setup.
 
 ## Files
 
-`fs::FileSystem` runs file operations on the shared blocking pool, or on its own
-threads.
+`fs::FileSystem` uses separate shared pools for file operations and name
+resolution. A private instance runs both on its own threads.
 
 ```rust
 use ritsu::{fs::FileSystem, LocalExecutor};

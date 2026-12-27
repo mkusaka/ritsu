@@ -411,10 +411,15 @@ These limits follow Tokio and smol and have not been tuned here.
   matter, or use a private blocking::Pool, which can drain.
 - Shutting down a runtime does not wait for this pool. A task waiting for a
   result is cancelled at once. Its closure continues.
-- FileSystem::shared runs file operations and name resolution on this pool.
-  The reference is static, so a spawned task can own a File opened through it.
-  Pass it to Stream::connect_host too. A private FileSystem remains useful to
-  keep slow disks or lookups from using up the shared threads.
+- FileSystem::shared has two separate pools. Files have up to 32 threads and
+  256 queued jobs. Name resolution, including Stream::connect_host with this
+  service, has up to 8 threads and 64 queued jobs. Each pool starts workers on
+  demand and retires idle workers after 10 seconds. Neither borrows workers or
+  queue places from general closures. The three default ceilings sum to 552
+  threads. set_max_threads changes only the general limit.
+- Isolation covers queue space and worker capacity. Operating system limits
+  and clients within one class remain shared. Use a private FileSystem for a
+  separate fixed budget and explicit shutdown.
 
 | | Ritsu | Tokio spawn_blocking | smol blocking |
 | --- | --- | --- | --- |

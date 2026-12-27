@@ -1,8 +1,9 @@
 # Bounded filesystem service
 
 `ritsu::fs::FileSystem::new(workers, capacity)` allocates a fixed blocking
-pool. `FileSystem::shared()` uses the [process-wide
-pool](runtime.md#shared-blocking-pool) instead and cannot be drained.
+pool. `FileSystem::shared()` uses separate [process-wide
+pools](runtime.md#shared-blocking-pool) for files and resolution. Neither can
+be drained. Private instances keep both operations on their own fixed pool.
 Keep the service alive while borrowed File handles exist. Shutdown
 drains admitted work and joins the pool outside the executor. The queue
 limit excludes currently executing workers. Operations wait for room in
@@ -32,7 +33,8 @@ side effects.
   input buffer. Submitted position-independent operations can outlive
   this handle and run concurrently with cursor operations. Do not use
   append mode for positioned writes or race conflicting operations.
-- resolve runs the platform resolver through the same bounded pool.
+- resolve runs the platform resolver on the shared resolver pool or the
+  instance's private pool.
   A slow resolver can occupy a worker. Use a separate FileSystem for
   competing classes of blocking work.
 
