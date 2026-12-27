@@ -381,7 +381,7 @@ proof without counting as a gap.
 | verus-memory/strong `rust_items!` | verus-memory/strong | none | verus-memory/storage |
 | verus-memory/strong `rust_orders!` | verus-memory/strong | none | verus-memory/storage |
 | verus-memory/strong_layout `clone_attempt!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 29 more | verus-memory/storage |
-| verus-memory/strong_layout `cloned_owner!` | verus-memory/strong | verus-memory/irc11/strong_lifetime | verus-memory/storage |
+| verus-memory/strong_layout `cloned_owner!` | verus-memory/strong | verus-memory/irc11/strong_lifetime, verus-memory/proofs/index_progress, verus-memory/proofs/slab_node, verus-memory/proofs/strong_borrow and 3 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_cas!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 32 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_count!` | verus-memory/strong | verus-memory/irc11/strong_churn, verus-memory/irc11/strong_clear, verus-memory/irc11/strong_collect, verus-memory/irc11/strong_concurrent and 16 more | verus-memory/storage |
 | verus-memory/strong_layout `owner_init!` | verus-memory/strong | verus-memory/irc11/slab_claim, verus-memory/irc11/slab_node, verus-memory/irc11/slab_retire, verus-memory/irc11/strong_anchor and 32 more | verus-memory/storage |

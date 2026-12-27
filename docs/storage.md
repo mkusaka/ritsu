@@ -3361,3 +3361,22 @@ supplies non-nullness. The projected pointer must equal the original
 with its provenance. The standard library specifications, allocator,
 Box conversions and the correspondence of `as_ref` to a permissioned
 borrow remain trusted. The weak client still uses its raw projection.
+
+### B274. Cloning the wrapped owner across a live borrow
+
+The SC clone client can store each fractional credit in the proof
+counterpart of the production marker. The shared clone expression
+copies the wrapped allocation pointer and pairs it with the newly
+split credit only on a successful retain. The long-borrow client
+uses that projected clone for subsequent speculative retains and
+releases it before the first borrow's final use. Failed CAS attempts
+still return only the observed count.
+
+### B275. Unwinding the final cloned owner
+
+The destructor of an over-aligned outer value observes a second
+physical credit on its nested allocation, then panics on another
+thread. The test checks the panic identity, nested field cleanup,
+a loan held across that cleanup and exactly one final nested drop.
+This exercises unwind behavior in native and Miri storage tests.
+The Verus finalizer contract covers normal return.

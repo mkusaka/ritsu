@@ -368,3 +368,43 @@ fn strong_successor_loan_survives_every_predecessor() {
     drop(current);
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn unwinding_final_owner_releases_its_nested_credit() {
+    use verus_memory::Strong;
+
+    #[repr(align(128))]
+    struct Outer {
+        nested: Strong<Probe>,
+        observed: Arc<AtomicUsize>,
+    }
+
+    impl Drop for Outer {
+        fn drop(&mut self) {
+            self.observed
+                .store(self.nested.strong_count(), Ordering::Relaxed);
+            panic!("outer owner");
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::new(AtomicUsize::new(0));
+    let inner = Strong::new(Probe(drops.clone()));
+    let loan = &*inner;
+    let original = Strong::new(Outer {
+        nested: inner.clone(),
+        observed: observed.clone(),
+    });
+    let last = original.clone();
+    assert!(std::ptr::eq(&*last, &*original));
+    drop(original);
+    assert_eq!(observed.load(Ordering::Relaxed), 0);
+
+    let failure = std::thread::spawn(move || drop(last)).join().unwrap_err();
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"outer owner"));
+    assert_eq!(observed.load(Ordering::Relaxed), 2);
+    assert_eq!(inner.strong_count(), 1);
+    assert_eq!(loan.0.load(Ordering::Relaxed), 0);
+    drop(inner);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}

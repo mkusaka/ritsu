@@ -58,7 +58,7 @@ fn clone_share<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         },
 {
     proof {h.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(h.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(h.borrow()));
     let permission=Tracked(&mut s.count);
     let mut previous=seen;
     clone_attempt!(header.owners,previous,[permission],reply=>reply,
@@ -95,6 +95,33 @@ fn release_share<T,R,F:FnOnce(T)->R>(p:*mut Allocation<T>,Tracked(s):Tracked<Poo
         }),verus_exec_expr!(Err(Tracked(s))))
 }
 
+struct Counted<T> {
+    ptr:core::ptr::NonNull<Allocation<T>>,
+    ownership:Tracked<Share<T>>,
+}
+
+fn counted_clone<T>(source:&Counted<T>,Tracked(s):Tracked<&mut Pool<T>>,seen:usize)
+    ->(out:Result<Option<Counted<T>>,usize>)
+    requires linked(source.ptr.as_ptr(),old(s)),owns(old(s),&source.ownership@),
+    ensures linked(source.ptr.as_ptr(),final(s)),owns(final(s),&source.ownership@),
+        final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
+        match out {
+            Err(winner)=>winner==old(s).count.value() && winner!=seen
+                && final(s).count.value()==winner,
+            Ok(None)=>(seen==usize::MAX || seen==0) && final(s).count.value()==old(s).count.value(),
+            Ok(Some(new))=>seen==old(s).count.value() && owns(final(s),&new.ownership@)
+                && new.ptr.as_ptr()==source.ptr.as_ptr()
+                && final(s).count.value()==old(s).count.value()+1,
+        },
+{
+    let p=owner_pointer!(raw source.ptr);
+    match clone_share(p,Tracked(&mut *s),Tracked(source.ownership.borrow()),seen) {
+        Ok(Some(fresh))=>Ok(Some(cloned_owner!(Counted,source,fresh))),
+        Ok(None)=>Ok(None),
+        Err(actual)=>Err(actual),
+    }
+}
+
 fn use_ref<T>(r:&T)->(out:&T)
     ensures *out==*r,
 { r }
@@ -105,8 +132,13 @@ fn overlap<T,R,F:FnOnce(T)->R>(v:T,trace:Vec<usize>,finish:F)->(out:R)
     requires size_of::<Allocation<T>>()>0,finish.requires((v,)),
     ensures finish.ensures((v,),out),
 {
-    let (p,Tracked(mut s),Tracked(a))=first(v);
-    let Tracked(b)=clone_share(p,Tracked(&mut s),Tracked(&a),1).unwrap().unwrap();
+    let (p,Tracked(mut s),initial)=first(v);
+    let owner=Counted{ptr:owner_pointer!(new p),ownership:initial};
+    let other=counted_clone(&owner,Tracked(&mut s),1).unwrap().unwrap();
+    let cloned=owner_pointer!(raw other.ptr);
+    assert(cloned==p);
+    let Tracked(a)=owner.ownership;
+    let Tracked(b)=other.ownership;
     proof {a.agree(&s.credit);}
     let borrowed=independent(p,Tracked(&a));
     let mut i=0usize;
@@ -115,14 +147,14 @@ fn overlap<T,R,F:FnOnce(T)->R>(v:T,trace:Vec<usize>,finish:F)->(out:R)
             owns(&s,&a),owns(&s,&b),s.credit.resource().value().value==v,*borrowed==v,
         decreases trace.len()-i,
     {
-        let attempt=clone_share(p,Tracked(&mut s),Tracked(&b),trace[i]);
+        let attempt=clone_share(cloned,Tracked(&mut s),Tracked(&b),trace[i]);
         if let Ok(Some(handle))=attempt {
             let Tracked(rest)=release_share(p,Tracked(s),handle,|_:T| ()).unwrap_err();
             proof {s=rest;}
         }
         i+=1;
     }
-    let Tracked(last)=release_share(p,Tracked(s),Tracked(b),|_:T| ()).unwrap_err();
+    let Tracked(last)=release_share(cloned,Tracked(s),Tracked(b),|_:T| ()).unwrap_err();
     let still_live=use_ref(borrowed);
     assert(*still_live==v);
     release_share(p,Tracked(last),Tracked(a),finish).unwrap()
