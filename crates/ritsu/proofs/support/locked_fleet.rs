@@ -3036,3 +3036,285 @@ proof fn balanced_at(book:Ledger,id:nat,cap:nat)
     assert(t.end()==t.states[t.events.len() as int] && t.count()==t.counts[t.events.len() as int]);
 }
 }
+
+// A fixed vector keeps the physical pending permissions. An exclusive
+// pair borrow takes the words out temporarily and restores both before
+// exposing the next cut.
+verus! {
+struct PhysicalCount {
+    live:usize,
+    pending:crate::live::Closing,
+}
+
+spec fn matches_lane(slot:Option<PhysicalCount>,count:(usize,usize))->bool {
+    slot.is_some() && slot.unwrap().live==count.0 && slot.unwrap().pending.holds(count.1)
+}
+
+spec fn indexed(slots:Seq<Option<PhysicalCount>>,book:Ledger,cap:nat)->bool {
+    &&& book.valid(cap)
+    &&& forall|id:nat| #[trigger] book.lanes.contains_key(id)==(id<slots.len())
+    &&& forall|i:int| 0<=i<slots.len() ==>
+        matches_lane(#[trigger] slots[i],book.lanes[i as nat].count())
+}
+
+fn unseat(slots:&mut Vec<Option<PhysicalCount>>,id:usize)->(out:PhysicalCount)
+    requires id<old(slots).len(),old(slots)@[id as int].is_some(),
+    ensures out==old(slots)@[id as int].unwrap(),
+        final(slots)@==old(slots)@.update(id as int,None),
+{
+    slots[id].take().unwrap()
+}
+
+#[verifier::spinoff_prover]
+fn run_lanes(slots:&mut Vec<Option<PhysicalCount>>,dst:usize,src:usize,op:CounterOp,scan:bool,
+        Ghost(book):Ghost<Ledger>,Ghost(e):Ghost<(Job,Action)>,Ghost(cap):Ghost<nat>)
+        ->(out:(bool,Ghost<Ledger>))
+    requires indexed(old(slots)@,book,cap),dst!=src,dst<old(slots).len(),src<old(slots).len(),
+        allowed(book.end(),cap,e.0,e.1),charged_here(book.end(),e.0,e.1,dst as nat,src as nat),
+        implements_effect(op,counter_effect(book.end(),dst as nat,e),e.1),
+    ensures indexed(final(slots)@,out.1@,cap),final(slots).len()==old(slots).len(),
+        out.1@.states==book.states.push(evolve(book.end(),e.0,e.1)),
+        out.1@.events==book.events.push(e),
+        out.0==(op.post && old(slots)@[dst as int].unwrap().pending.armed()),
+        forall|i:int| 0<=i<old(slots).len() && i!=dst && i!=src ==>
+            #[trigger] final(slots)@[i]==old(slots)@[i],
+{
+    let ghost before=slots@;
+    assert(book.lanes.contains_key(dst as nat) && book.lanes.contains_key(src as nat));
+    let a=unseat(slots,dst);
+    let b=unseat(slots,src);
+    let mut live=a.live;
+    let mut peer=b.live;
+    let (left,right,signal,Ghost(next))=step_ledger(&mut live,&mut peer,a.pending,b.pending,
+        op,scan,Ghost(book),Ghost(e),Ghost(dst as nat),Ghost(src as nat),Ghost(cap));
+    slots[dst]=Some(PhysicalCount{live,pending:left});
+    slots[src]=Some(PhysicalCount{live:peer,pending:right});
+    proof {
+        assert forall|id:nat| #[trigger] next.lanes.contains_key(id)==(id<slots.len()) by {
+            assert(book.lanes.contains_key(id)==(id<before.len()));
+        }
+        assert forall|i:int| 0<=i<slots.len() implies
+            matches_lane(#[trigger] slots@[i],next.lanes[i as nat].count()) by {
+            if i!=src && i!=dst {
+                assert(book.lanes.contains_key(i as nat));
+                assert(next.lanes[i as nat].count()==book.lanes[i as nat].count());
+                assert(slots@[i]==before[i]);
+            }
+        }
+    }
+    (signal,Ghost(next))
+}
+}
+
+verus! {
+spec fn lane_ids(n:nat)->Set<nat>
+    decreases n,
+{
+    if n==0 {Set::empty()} else {lane_ids((n-1) as nat).insert((n-1) as nat)}
+}
+
+proof fn id_range(n:nat)
+    ensures forall|id:nat| #[trigger] lane_ids(n).contains(id)==(id<n),
+    decreases n,
+{
+    if n>0 {
+        let last=(n-1) as nat;
+        id_range(last);
+        assert forall|id:nat| #[trigger] lane_ids(n).contains(id)==(id<n) by {
+            assert(lane_ids(last).contains(id)==(id<last));
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+fn start_lanes(armed:&Vec<bool>,Ghost(cap):Ghost<nat>)->(out:Vec<Option<PhysicalCount>>)
+    requires 0<cap<=usize::MAX,
+    ensures indexed(out@,first_book(lane_ids(armed.len() as nat)),cap),out.len()==armed.len(),
+        forall|i:int|0<=i<out.len() ==>
+            (#[trigger] out@[i]).unwrap().pending.armed()==armed@[i],
+{
+    let mut slots=Vec::<Option<PhysicalCount>>::new();
+    while slots.len()<armed.len()
+        invariant slots.len()<=armed.len(),
+            forall|i:int|0<=i<slots.len() ==> (
+                matches_lane(#[trigger] slots@[i],(0usize,0usize)) &&
+                slots@[i].unwrap().pending.armed()==armed@[i]),
+        decreases armed.len()-slots.len(),
+    {
+        let pending=crate::live::Closing::window(0,armed[slots.len()]);
+        slots.push(Some(PhysicalCount{live:0,pending}));
+    }
+    proof {
+        let ids=lane_ids(armed.len() as nat);
+        let book=first_book(ids);
+        id_range(armed.len() as nat);
+        open_book(ids,cap);
+        assert forall|id:nat| #[trigger] book.lanes.contains_key(id)==(id<slots.len()) by {
+            assert(ids.contains(id)==(id<slots.len()));
+        }
+        assert forall|i:int|0<=i<slots.len() implies
+            matches_lane(#[trigger] slots@[i],book.lanes[i as nat].count()) by {
+            assert(ids.contains(i as nat));
+            assert(book.lanes[i as nat].count()==(0usize,0usize));
+        }
+    }
+    slots
+}
+}
+
+verus! {
+struct LaneRun {
+    dst:usize,
+    src:usize,
+    scan:bool,
+    op:CounterOp,
+}
+
+spec fn edit_ready(run:LaneRun,p:Fleet,e:(Job,Action),n:nat)->bool {
+    &&& run.dst<n && run.src<n && run.dst!=run.src
+    &&& charged_here(p,e.0,e.1,run.dst as nat,run.src as nat)
+    &&& implements_effect(run.op,counter_effect(p,run.dst as nat,e),e.1)
+}
+
+spec fn edits_ready(steps:Seq<LaneRun>,states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,cap:nat)->bool {
+    &&& states.len()==events.len()+1 && steps.len()==events.len() && follows(states,events,cap)
+    &&& forall|i:int|0<=i<events.len() ==> edit_ready(#[trigger] steps[i],states[i],events[i],n)
+}
+
+#[verifier::spinoff_prover]
+fn run_order(slots:&mut Vec<Option<PhysicalCount>>,steps:&Vec<LaneRun>,
+        Ghost(book):Ghost<Ledger>,Ghost(states):Ghost<Seq<Fleet>>,
+        Ghost(events):Ghost<Seq<(Job,Action)>>,Ghost(cap):Ghost<nat>)
+        ->(out:(Vec<bool>,Ghost<Ledger>))
+    requires indexed(old(slots)@,book,cap),states[0]==book.end(),
+        edits_ready(steps@,states,events,old(slots).len() as nat,cap),
+    ensures indexed(final(slots)@,out.1@,cap),final(slots).len()==old(slots).len(),
+        out.1@.events==book.events+events,out.1@.end()==states.last(),out.0.len()==steps.len(),
+        forall|i:int|0<=i<out.0.len() && #[trigger] out.0@[i] ==> events[i].1 is Release,
+{
+    let mut signals=Vec::<bool>::new();
+    let ghost n=slots.len() as nat;
+    let ghost mut current=book;
+    assert(book.events+events.take(0) =~= book.events);
+    while signals.len()<steps.len()
+        invariant
+            slots.len()==n,indexed(slots@,current,cap),edits_ready(steps@,states,events,n,cap),
+            signals.len()<=steps.len(),current.end()==states[signals.len() as int],
+            current.events==book.events+events.take(signals.len() as int),
+            forall|i:int|0<=i<signals.len() && #[trigger] signals@[i] ==> events[i].1 is Release,
+        decreases steps.len()-signals.len(),
+    {
+        let k=signals.len();
+        let item=&steps[k];
+        let op=CounterOp{offer:item.op.offer,receive:item.op.receive,send:item.op.send,post:item.op.post};
+        let ghost e=events[k as int];
+        proof {
+            existing_event(states,events,cap,k as int);
+            assert(edit_ready(*item,current.end(),e,n));
+            assert(op==item.op);
+        }
+        let (ask,Ghost(next))=run_lanes(slots,item.dst,item.src,op,item.scan,
+            Ghost(current),Ghost(e),Ghost(cap));
+        assert(ask ==> e.1 is Release);
+        signals.push(ask);
+        proof {
+            assert(events.take(k+1) =~= events.take(k as int).push(e));
+            assert(next.events =~= book.events+events.take(k+1));
+            current=next;
+        }
+    }
+    assert(events.take(signals.len() as int) =~= events);
+    (signals,Ghost(current))
+}
+}
+
+verus! {
+spec fn assignment(p:Fleet,e:(Job,Action),scan:bool)->LaneRun {
+    let owner=p.jobs[e.0].owner;
+    let dst=match e.1 {
+        Action::Admit=>e.0.home,
+        Action::Install(d)=>d,
+        Action::Stop(d)=>d,
+        _=>owner,
+    };
+    let src=if (e.1 is Install) && owner!=dst {owner} else if dst==0 {1nat} else {0nat};
+    LaneRun{dst:dst as usize,src:src as usize,scan,op:cut_op(p,e,dst,scan).2}
+}
+
+#[verifier::spinoff_prover]
+proof fn assigned(p:Fleet,e:(Job,Action),n:nat,cap:nat,scan:bool)
+    requires consistent(p,cap),allowed(p,cap,e.0,e.1),2<=n<=usize::MAX,
+        p.workers.dom()==lane_ids(n),
+    ensures edit_ready(assignment(p,e,scan),p,e,n),
+{
+    id_range(n);
+    if p.jobs.contains_key(e.0) {
+        assert(p.workers.contains_key(p.jobs[e.0].owner));
+        assert(lane_ids(n).contains(p.jobs[e.0].owner));
+        assert(p.jobs[e.0].owner<n);
+    }
+    match e.1 {
+        Action::Install(d)=>{assert(lane_ids(n).contains(d));assert(d<n);}
+        Action::Stop(d)=>{assert(lane_ids(n).contains(d));assert(d<n);}
+        Action::Admit=>{assert(lane_ids(n).contains(e.0.home));assert(e.0.home<n);}
+        _=>{}
+    }
+}
+
+spec fn schedule_lanes(states:Seq<Fleet>,events:Seq<(Job,Action)>,scans:Seq<bool>)->Seq<LaneRun> {
+    Seq::new(events.len(),|i:int|assignment(states[i],events[i],scans[i]))
+}
+
+#[verifier::spinoff_prover]
+proof fn assign_history(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,cap:nat,scans:Seq<bool>)
+    requires 2<=n<=usize::MAX,scans.len()==events.len(),states.len()==events.len()+1,
+        states[0].workers.dom()==lane_ids(n),consistent(states[0],cap),follows(states,events,cap),
+    ensures edits_ready(schedule_lanes(states,events,scans),states,events,n,cap),
+{
+    let steps=schedule_lanes(states,events,scans);
+    assert forall|i:int|0<=i<events.len() implies edit_ready(#[trigger] steps[i],states[i],events[i],n) by {
+        domain_at(states,events,cap,i as nat);
+        existing_event(states,events,cap,i);
+        assigned(states[i],events[i],n,cap,scans[i]);
+        assert(steps[i]==assignment(states[i],events[i],scans[i]));
+    }
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn replay_indexed(armed:&Vec<bool>,steps:&Vec<LaneRun>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(scans):Ghost<Seq<bool>>,Ghost(cap):Ghost<nat>)
+        ->(out:(Vec<Option<PhysicalCount>>,Vec<bool>,Ghost<Ledger>))
+    requires 0<cap<=usize::MAX,armed.len()>=2,
+        states.len()==events.len()+1,states[0]==idle_fleet(lane_ids(armed.len() as nat)),
+        follows(states,events,cap),scans.len()==events.len(),steps@==schedule_lanes(states,events,scans),
+    ensures out.0.len()==armed.len(),out.1.len()==events.len(),indexed(out.0@,out.2@,cap),
+        out.2@.events==events,out.2@.end()==states.last(),
+        forall|i:int|0<=i<out.1.len() && #[trigger] out.1@[i] ==> events[i].1 is Release,
+        forall|i:int|0<=i<out.0.len() ==> (
+            (#[trigger] out.0@[i]).unwrap().live<=cap &&
+            out.0@[i].unwrap().live==states.last().workers[i as nat].live+out.2@.lanes[i as nat].count().1),
+{
+    let mut slots=start_lanes(armed,Ghost(cap));
+    let ghost n=armed.len() as nat;
+    let ghost start=first_book(lane_ids(n));
+    proof {
+        assert(start.end()==states[0]);
+        assign_history(states,events,n,cap,scans);
+    }
+    let (signals,Ghost(book))=run_order(&mut slots,steps,Ghost(start),Ghost(states),Ghost(events),Ghost(cap));
+    proof {
+        assert(book.events =~= events);
+        assert forall|i:int|0<=i<slots.len() implies (
+            (#[trigger] slots@[i]).unwrap().live<=cap &&
+            slots@[i].unwrap().live==states.last().workers[i as nat].live+book.lanes[i as nat].count().1) by {
+            assert(book.lanes.contains_key(i as nat));
+            balanced_at(book,i as nat,cap);
+            assert(matches_lane(slots@[i],book.lanes[i as nat].count()));
+        }
+    }
+    (slots,signals,Ghost(book))
+}
+}

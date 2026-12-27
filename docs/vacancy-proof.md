@@ -1473,3 +1473,15 @@ other worker's history with that same event. For each untouched worker,
 the exact live versus pending relation at any lane after each step.
 The proof accepts an arbitrary worker set. The caller still provides
 the lock pair, the two pending permissions and the event classification.
+
+`replay_indexed` creates a vector of physical SC pending permissions,
+one per worker. It replays any finite enabled history from an empty
+indexed fleet with two or more workers. The vector checks out two lanes
+for a transfer. An unrelated peer serves as an unchanged witness for a
+single-lane action. `assign_history` constructs this assignment from
+worker identities and ownership at the current cut, so the choice of a
+peer does not restrict the legal histories. The replay restores each
+permission, returns a notification bit for each event and checks the
+capacity and pending debt of every worker at the final cut. This client
+executes the serialized counter operations. Mutex linearization, matching
+a production event to the model and host scheduling remain premises.
