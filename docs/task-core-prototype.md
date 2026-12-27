@@ -1,6 +1,6 @@
 # Prototype of the task core
 
-Results of [ritsu-core-proto](../crates/ritsu-core-proto), a separate crate that no
+**[Report for the decision](task-core-report.md).** Results of [ritsu-core-proto](../crates/ritsu-core-proto), a separate crate that no
 other crate uses. The [requirements](task-core.md) and their limits were fixed before.
 The owner decides on these results.
 
@@ -316,4 +316,8 @@ prototype. All look every millisecond.
 | proto-lazy-slot | A slot for the latest wake, which others can steal |
 
 Rule for the lazy role, also fixed before: the wait of a socket just after the waiter left
-stays under 2 ms at p99, for one byte and for the last one of eight.
+stays under 2 ms at p99, for one byte and for the last one of eight. **Met:** 0.48 and 0.52 ms,
+against 0.03 and 0.10 ms if somebody is woken. A first version of this probe let both workers rest
+before, which is the easy case, and showed 0.04 ms for both variants.
+
+The results and the open decisions are in the [report](task-core-report.md).
