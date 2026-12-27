@@ -450,7 +450,7 @@ if "$verus" "${tla_args[@]}" --cfg defer_tail_control --verify-root --verify-fun
     exit 1
 fi
 echo 'Rejected a deferred child restored behind a later publication.'
-for control in poll_removed_control:child_step skip_recheck_control:relay_step; do
+for control in poll_removed_control:child_step skip_transfer_control:relay_step; do
     if "$verus" "${tla_args[@]}" --cfg "${control%:*}" --verify-root --verify-function "${control#*:}" "$future_service" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
         ! grep -Fq "proof fn ${control#*:}(" "$tmp/log"; then
@@ -458,7 +458,7 @@ for control in poll_removed_control:child_step skip_recheck_control:relay_step; 
         exit 1
     fi
 done
-echo "Rejected repolling a removed child and skipping a shared wake recheck."
+echo "Rejected repolling a removed child and dropping a selected shared notification."
 
 "$verus" "${tla_args[@]}" "$root/temporal/worker_idle.rs"
 if "$verus" "${tla_args[@]}" --cfg ignore_visit_control --verify-root --verify-function work_descent "$root/temporal/worker_service.rs" >"$tmp/log" 2>&1 ||

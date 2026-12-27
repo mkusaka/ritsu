@@ -124,9 +124,10 @@ proof fn repoll(model:TempPred<Child>,goal:nat)
 }
 fn main() {}
 
-// Track one surviving clone. A different clone may claim the poll first.
-// A callback detached from the wait map counts as scheduled until the
-// task registers again. Registration precedes inspecting the core.
+// Shared selects one observer. The driver registers before taking a wake,
+// remains registered until selected and cannot withdraw during its own poll.
+// Waiting excludes a detached selection. Done abstracts both terminal states
+// and loss of the final clone. Callback delivery is a fairness premise.
 verus! {
 struct Relay {
     polling:bool,
@@ -134,83 +135,98 @@ struct Relay {
     notified:bool,
     requested:nat,
     covered:nat,
-    registered:bool,
-    scheduled:bool,
-    checking:bool,
-    drain:bool,
-    recheck:bool,
+    waiting:nat,
+    selected:bool,
 }
 enum Turn {
-    Wake, Drain, Register, CheckBusy, CheckIdle, Claim, PeerClaim,
-    Pending, Finish, Review,
+    Wake, Register, Refresh, Claim, ClaimNew, Pending, Finish,
+    Withdraw, Pass, Abandon,
 }
 spec fn relay_ok(s:Relay)->bool {
     &&& s.covered<=s.requested
     &&& s.notified==(s.covered<s.requested)
+    &&& s.waiting<=u64::MAX
     &&& s.done ==> !s.polling
-    &&& !s.done ==> s.registered || s.scheduled
-    &&& !s.done && !s.polling && s.notified ==>
-        s.checking || s.scheduled || s.drain || s.recheck
+    &&& s.selected ==> s.notified
+    &&& s.notified && s.waiting>0 ==> s.selected
+    &&& s.polling && s.notified ==> s.selected
+    &&& s.polling && !s.notified ==> s.waiting>0
 }
-
 spec fn can(s:Relay,a:Turn)->bool {
     !s.done && match a {
         Turn::Wake=>true,
-        Turn::Drain=>s.drain,
-        Turn::Register=>!s.checking,
-        Turn::CheckBusy=>s.checking && s.polling,
-        Turn::CheckIdle=>s.checking && !s.polling && !s.notified,
-        Turn::Claim=>s.checking && !s.polling && s.notified,
-        Turn::PeerClaim=>!s.polling && s.notified,
+        Turn::Register=>(s.polling || !s.notified) && s.waiting<u64::MAX,
+        Turn::Refresh=>(s.polling || !s.notified) && s.waiting>0,
+        Turn::Claim=>!s.polling && s.notified && s.waiting>0,
+        Turn::ClaimNew=>!s.polling && s.notified && s.waiting<u64::MAX,
         Turn::Pending|Turn::Finish=>s.polling,
-        Turn::Review=>s.recheck,
+        Turn::Withdraw=>s.waiting>0 && (!s.polling || s.selected || s.waiting>1),
+        Turn::Pass=>!s.polling && s.selected,
+        Turn::Abandon=>!s.polling,
     }
 }
 spec fn advance(s:Relay,a:Turn)->Relay {
     match a {
-        Turn::Wake=>Relay{notified:true,requested:s.requested+1,drain:true,..s},
-        Turn::Drain=>Relay{registered:false,scheduled:s.scheduled||s.registered,drain:false,..s},
-        Turn::Register=>Relay{registered:true,scheduled:false,checking:true,..s},
-        Turn::CheckBusy|Turn::CheckIdle=>Relay{checking:false,..s},
-        Turn::Claim|Turn::PeerClaim=>Relay{
-            checking:a==Turn::PeerClaim && s.checking,
-            notified:false,polling:true,covered:s.requested,..s},
-        Turn::Pending=>Relay{polling:false,recheck:!cfg!(skip_recheck_control),..s},
-        Turn::Review=>Relay{recheck:false,drain:s.drain || s.notified,..s},
-        Turn::Finish=>Relay{done:true,polling:false,..s},
+        Turn::Wake=>Relay{notified:true,requested:s.requested+1,
+            selected:s.selected || s.waiting>0,
+            waiting:if !s.notified && s.waiting>0 {(s.waiting-1) as nat}else{s.waiting},..s},
+        Turn::Register=>Relay{waiting:s.waiting+1,..s},
+        Turn::Refresh=>s,
+        Turn::Claim|Turn::ClaimNew=>Relay{
+            waiting:if a==Turn::ClaimNew {s.waiting+1}else{s.waiting},
+            notified:false,selected:false,polling:true,covered:s.requested,..s},
+        Turn::Pending=>Relay{polling:false,..s},
+        Turn::Withdraw=>Relay{waiting:(s.waiting-1) as nat,..s},
+        Turn::Pass=>Relay{selected:s.waiting>0 && !cfg!(skip_transfer_control),
+            waiting:(s.waiting-1) as nat,..s},
+        Turn::Finish|Turn::Abandon=>Relay{done:true,polling:false,..s},
     }
 }
-
+spec fn relay_rank(s:Relay)->nat {
+    if s.polling {(u64::MAX as nat)+3}
+    else if s.selected {s.waiting+2}
+    else {1}
+}
+spec fn serves(a:Turn)->bool {
+    match a {
+        Turn::Pending|Turn::Finish|Turn::Abandon|Turn::Claim|Turn::ClaimNew|Turn::Pass=>true,
+        _=>false,
+    }
+}
 proof fn relay_initial()
     ensures relay_ok(Relay{polling:false,done:false,notified:true,requested:1,covered:0,
-        registered:true,scheduled:false,checking:true,drain:false,recheck:false}),
+        waiting:0,selected:false}),
 {}
 proof fn relay_step(s:Relay,a:Turn)
     requires relay_ok(s),can(s,a),
     ensures ({
         let t=advance(s,a);
         &&& relay_ok(t)
-        &&& s.polling ==> a!=Turn::Claim && a!=Turn::PeerClaim
-        &&& a==Turn::Wake && s.polling ==> t.covered<t.requested && t.notified
-        &&& a==Turn::Pending && s.notified ==> t.notified && !t.polling
-        &&& a==Turn::Claim || a==Turn::PeerClaim ==> !t.notified && t.covered==s.requested
+        &&& t.requested>=s.requested
+        &&& s.polling ==> a!=Turn::Claim && a!=Turn::ClaimNew
+        &&& a==Turn::Wake && s.polling ==> t.covered<t.requested && t.selected
+        &&& a==Turn::Pending && s.notified ==> t.selected && !t.polling
+        &&& a==Turn::Pass ==> t.notified && (t.selected==(s.waiting>0))
+        &&& a==Turn::Claim || a==Turn::ClaimNew ==> !t.notified && t.covered==s.requested
+        &&& s.notified && !t.done && t.covered<s.requested ==> relay_rank(t)<=relay_rank(s)
+            && (serves(a) ==> relay_rank(t)<relay_rank(s))
     }),
-{}
+{
+    match a {
+        Turn::Wake=>{}, Turn::Register=>{}, Turn::Refresh=>{},
+        Turn::Claim=>{}, Turn::ClaimNew=>{}, Turn::Pending=>{},
+        Turn::Finish=>{}, Turn::Withdraw=>{}, Turn::Pass=>{}, Turn::Abandon=>{},
+    }
+}
 spec fn relay_next()->ActionPred<Relay> {
     |s:Relay,t:Relay|s==t || exists|a:Turn|can(s,a) && t==#[trigger] advance(s,a)
 }
-spec fn relay_rank(s:Relay)->nat {
-    if s.polling {5} else if s.checking {1} else if s.scheduled {2}
-    else if s.drain {3} else {4}
-}
 spec fn service_turn(s:Relay)->Turn {
-    if s.polling {Turn::Pending} else if s.checking {Turn::Claim}
-    else if s.scheduled {Turn::Register} else if s.drain {Turn::Drain} else {Turn::Review}
+    if s.polling {Turn::Pending} else if s.waiting>0 {Turn::Claim} else {Turn::ClaimNew}
 }
 spec fn relay_service()->ActionPred<Relay> {
-    |s:Relay,t:Relay|relay_ok(s) && !s.done && s.notified && (
-        t==advance(s,service_turn(s)) || (s.polling && t==advance(s,Turn::Finish))
-        || (!s.polling && t==advance(s,Turn::PeerClaim)))
+    |s:Relay,t:Relay|relay_ok(s) && s.notified &&
+        exists|a:Turn|can(s,a) && serves(a) && t==#[trigger] advance(s,a)
 }
 spec fn received(goal:nat)->StatePred<Relay> {
     |s:Relay|s.done || s.covered>=goal
@@ -230,11 +246,15 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
         let active=|s:Relay|within(n)(s) && !b(s);
         assert forall|s:Relay| #[trigger] active(s) implies enabled(relay_service())(s) by {
             assert(can(s,service_turn(s)));
+            assert(serves(service_turn(s)));
             assert(relay_service()(s,advance(s,service_turn(s))));
         }
         assert forall|s:Relay,t:Relay|active(s) && #[trigger] relay_next()(s,t)
             implies (active(t) || b(t)) && (relay_service()(s,t) ==> b(t)) by {
-            if s!=t {
+            if relay_service()(s,t) {
+                let a=choose|a:Turn|can(s,a) && serves(a) && t==#[trigger] advance(s,a);
+                relay_step(s,a);
+            } else if s!=t {
                 let a=choose|a:Turn|can(s,a) && t==#[trigger] advance(s,a);
                 relay_step(s,a);
             }
@@ -247,8 +267,8 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
     }
     leads_to_rank_step_one(model,p);
     let start=lift_state(|s:Relay|relay_ok(s) && s.requested>=goal);
-    entails_implies_leads_to(model,start,p(5));
-    leads_to_trans(model,start,p(5),p(0));
+    entails_implies_leads_to(model,start,p((u64::MAX as nat)+3));
+    leads_to_trans(model,start,p((u64::MAX as nat)+3),p(0));
     entails_implies_leads_to(model,p(0),lift_state(received(goal)));
     leads_to_trans(model,start,p(0),lift_state(received(goal)));
 }

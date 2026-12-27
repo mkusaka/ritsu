@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check the production statements projected by the future set proof.
 
-The relay theorem in future_service.rs describes an earlier version of Shared
-that woke every clone. It does not match shared.rs, so nothing is compared.
-See docs/future-service.md.
+The relay theorem checks a projection of driver and selection state.
+These checks include disposal. See docs/future-service.md.
 """
 import re
 from pathlib import Path
@@ -97,7 +96,7 @@ def check(child, shared, weak):
             "self.queue.retain(|key|registry_live(&self.children,key.0));")
     ordered(body(child, "impl<T> Drop for Member<T>"),
             "if let Some(value)=self.0.take(){let _=crate::blocking::isolated(||drop(value));}")
-    # Disposal only. The wake protocol of Shared has no theorem at present.
+    # Keep the disposal order around publishing a shared completion.
     ordered(shared.split(compact("catch_unwind(AssertUnwindSafe(move || {"), 1)[-1],
             "let mut child=Member(Some(future));retire_observer(old);",
             "Poll::Ready(output)=>{let output=Member(Some(output));",
@@ -109,10 +108,68 @@ def check(child, shared, weak):
             "resume_unwind(payload)")
 
 
+
+def check_relay(shared):
+    expected = {
+        "fn select(": """
+            let id=match self.driver{
+                Some(id) if self.waiting.contains_key(&id)=>id,
+                _=>*self.waiting.first_key_value()?.0,
+            };
+            self.selected=Some(id); self.waiting.remove(&id)
+        """,
+        "fn drive(": """
+            let mut observers=self.0.lock().unwrap();
+            let old=observers.waiting.insert(id,waker);
+            let notified=std::mem::take(&mut observers.notified);
+            if notified{observers.driver=Some(id);observers.selected=None;}
+            (notified,old)
+        """,
+        "fn leave(": """
+            let (old,next)={
+                let mut observers=self.0.lock().unwrap();
+                let old=observers.waiting.remove(&id);
+                let owes=observers.notified&&observers.selected==Some(id);
+                let next=if owes{observers.selected=None;observers.select()}else{None};
+                (old,next)
+            };
+            retire_observer(old);
+            if let Some(next)=next{wake_selected(next);}
+        """,
+        "fn wake_by_ref(": """
+            let next={
+                let mut observers=self.0.lock().unwrap();
+                if std::mem::replace(&mut observers.notified,true){return;}
+                observers.select()
+            };
+            if let Some(next)=next{next.wake();}
+        """,
+    }
+    for signature, code in expected.items():
+        if body(shared, signature) != compact(code):
+            raise ValueError(f"review selected relay at {signature}")
+    poll = body(shared, "fn poll(")
+    for cut in (
+        "let mut state=core.state.lock().unwrap();let(future,old)=match &*state{",
+        "State::Polling=>(None,core.relay.register(self.id,waker)),",
+        "State::Idle(_)=>{let(notified,old)=core.relay.drive(self.id,waker);",
+        "Ok(Err(future))=>{core.publish(State::Idle(future));return Poll::Pending;}",
+    ):
+        if poll.count(compact(cut)) != 1:
+            raise ValueError(f"review relay registration at {cut}")
+
 if __name__ == "__main__":
     child = source("crates/ritsu/src/future/set.rs")
     weak = source("crates/verus-memory/irc11/future_gate.rs")
     shared = source("crates/ritsu/src/future/shared.rs")
+    check_relay(shared)
+    for mutation in ("observers.selected=None;observers.select()", "self.waiting.remove(&id)",
+                     "std::mem::take(&mutobservers.notified)", "core.relay.register(self.id,waker)"):
+        try:
+            check_relay(shared.replace(mutation, "None"))
+        except ValueError:
+            continue
+        raise ValueError(f"accepted relay mutation: {mutation}")
     shared = body(shared, "fn poll(")
     check(child, shared, weak)
     controls = [

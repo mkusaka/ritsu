@@ -11,10 +11,16 @@ may restore it. Explicit removal, Ready and unwind prohibit a later poll
 of this key. Requeueing after a quota miss must preserve the claim.
 
 For a shared future, the state mutex gives one polling owner. Consuming
-the relay flag before polling and rechecking it after Pending must either
-preserve a fresh wake for subscribers or permit another clone to claim
-it first. Waking and draining the waiter list are separate operations.
-A clone that re-registers while busy cannot rely on the first drain alone.
+the relay flag after registering the driver makes that driver selectable
+throughout a poll. The state mutex encloses registration. A busy peer may
+register, but cannot claim or displace the active driver. The driver's
+exclusive mutable borrow excludes a concurrent withdrawal of its own key.
+The proof can count waiting entries and a detached selection separately.
+After Pending, every departure of a selected clone must either reduce the
+waiting population or leave a latched wake for a future arrival. This is
+a finite-rank argument because registering a new idle caller while notified
+claims the turn. Physical map operations and callback delivery need separate
+evidence.
 
 Both protocols require separate assumptions for memory visibility,
 successful mutex operations, monotone keys, waker delivery, finite user
@@ -33,22 +39,25 @@ finishing publication, reaching the child in FIFO order, receiving
 budget and returning from a poll. No claim is made for a permanently
 starved parent.
 
-**The relay theorem below no longer describes production.** It models the
-first version of Shared, where every wake was broadcast to all clones. A wake
-now selects one clone, and dropping a selected clone passes the turn on. The
-theorem and the relay case in the `future_service` Loom test must be adapted
-before they count as evidence for [shared.rs](../crates/ritsu/src/future/shared.rs).
-Until then its evidence is the [Loom test](../crates/ritsu/loom/tests/futures.rs)
-that compiles the production source, and Miri.
+The relay theorem models a single selected observer. An inner wake
+advances a request counter, including coalesced wakes. A claim registers
+its driver, consumes the notification and covers all requests through
+that instant. The driver cannot leave or poll concurrently while it owns
+the child. A wake during this interval selects it, and Pending leaves that
+selection intact. A poll by any clone after publication can claim the turn.
 
-A separate relay theorem follows a surviving observer. Its callback may
-be detached by a broadcast while another clone is polling. Registering
-again and seeing a busy state can consume this notification. The Pending
-path publishes Idle before rechecking notification. A waiting clone
-then has a callback, an outstanding broadcast, an in-progress check or
-a pending review. Another clone may cover the wake instead. The rank
-assumes fair poll completion, relay service and observer scheduling.
-A terminal unwind is projected to Finish if cleanup completes.
+While polling, peers may register up to the identity bound. After Pending,
+the rank counts remaining registrations and the detached selection. A
+selected drop transfers the turn, strictly reducing that rank. Without a
+successor the wake remains latched. Progress assumes completion of an
+active poll and eventual claim, selected withdrawal or abandonment of the
+last handle. Keeping a selected clone forever without service can stall
+the future. The [race projection](../crates/ritsu/loom/tests/future_service.rs)
+checks registration, consumption and transfer competing with Pending.
+[Production Loom tests](../crates/ritsu/loom/tests/futures.rs) exercise
+the real relay. Queue cardinality and exclusive access by clone identity
+are still projection assumptions. The rank does not prove the map
+implementation, callback delivery or address stability.
 
 The [weak-atomic proof](../crates/verus-memory/irc11/future_gate.rs)
 executes Boolean exchanges on a dense iRC11 history. Even a coalesced
