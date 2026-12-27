@@ -925,6 +925,29 @@ the amount owed and the exact cleaned inboxes. Only the current owner can
 return a transferred charge.
 
 This fixed cohort assumes that unrelated work stutters on the projection.
-Readmission, changes to the close flags, OS scheduling, destructor termination
-and the mapping of physical handles to job identities remain outside this
-progress theorem.
+Either worker can close between steps. The close flag stays set, prevents
+further claims and steals on that worker and preserves all charges until
+disposal. The theorem excludes readmission, OS scheduling, destructor
+termination and the mapping of physical handles to job identities.
+
+### Abandoning a partially collected group
+
+The shared vector and withdrawal operations can be composed at a suspended
+`join_all`. In `abandon_join_all` the completed prefix goes to a total
+disposal callback, and the remaining handles yield the tokens described above.
+The proof filters both parts by reservations still held. Both default worker
+layouts return the reservation before publishing a result, so the completed
+prefix contributes no charge. A control incorrectly returns the prefix to
+an absent caller and breaks the disposal log assertion.
+
+The one-worker regression
+`abandoning_join_all_releases_only_the_busy_and_unstarted_charges` pauses
+a busy poll, reuses the completed child's seat, then cancels the wait. Each
+destructor queries capacity and panics. The collected output observes both
+outstanding jobs, the abandoned late output observes only the unstarted job,
+and that future observes its own reservation until its destructor finishes.
+
+The proof takes the prefix, remaining deque and ghost identities at a supplied
+cut. It assumes the async state machine keeps these disjoint, invokes both
+cleanups on cancellation and isolates unwinding user code. It does not verify
+compiler-generated drop glue or impose an order on concurrent callbacks.

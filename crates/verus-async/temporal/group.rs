@@ -106,16 +106,35 @@ proof fn after_dispatch(s:Epoch,t:Epoch,j:Job)
     }
 }
 
+// Closing stops claims and transfers on the affected lane. Reservations
+// stay charged while their worker disposes of the remaining children.
+spec fn same_or_closed(old_lane:Inbox,lane:Inbox)->bool {
+    &&& old_lane.closed ==> lane.closed
+    &&& lane.worker==old_lane.worker && lane.live==old_lane.live
+    &&& lane.held==old_lane.held && lane.queued==old_lane.queued
+}
+
+spec fn stopping(s:Epoch,t:Epoch)->bool {
+    &&& t.cap==s.cap && t.due==s.due
+    &&& same_or_closed(s.a,t.a) && same_or_closed(s.b,t.b)
+}
+
+proof fn preserve_stop(s:Epoch,t:Epoch)
+    requires coherent(s),stopping(s,t),
+    ensures coherent(t),same_or_closed(cleaned(s.a,s.due),cleaned(t.a,t.due)),
+        same_or_closed(cleaned(s.b,s.due),cleaned(t.b,t.due)),
+{}
+
 spec fn group_next()->ActionPred<Epoch> {
-    |s:Epoch,t:Epoch|s==t || paid(s,t) || (exists|j:Job| #[trigger] moved(s,t,j))
+    |s:Epoch,t:Epoch|stopping(s,t) || paid(s,t) || (exists|j:Job| #[trigger] moved(s,t,j))
 }
 spec fn bound(start:Epoch,n:nat)->StatePred<Epoch> {
     |s:Epoch| {
         &&& coherent(s)
         &&& s.cap==start.cap
         &&& s.due.len()<=n
-        &&& cleaned(s.a,s.due)==cleaned(start.a,start.due)
-        &&& cleaned(s.b,s.due)==cleaned(start.b,start.due)
+        &&& same_or_closed(cleaned(start.a,start.due),cleaned(s.a,s.due))
+        &&& same_or_closed(cleaned(start.b,start.due),cleaned(s.b,s.due))
     }
 }
 
@@ -141,7 +160,9 @@ proof fn drain_group(model:TempPred<Epoch>,start:Epoch)
             if paid(s,t) {
                 let j=choose|j:Job| #[trigger] s.due.contains(j) && t==discharge(s,j);
                 pay_group(s,j);
-            } else if s!=t {
+            } else if stopping(s,t) {
+                preserve_stop(s,t);
+            } else {
                 let j=choose|j:Job| #[trigger] moved(s,t,j);
                 after_dispatch(s,t,j);
             }
@@ -157,8 +178,8 @@ proof fn drain_group(model:TempPred<Epoch>,start:Epoch)
 spec fn returned(start:Epoch)->StatePred<Epoch> {
     |s:Epoch| {
         &&& s.due==Set::<Job>::empty()
-        &&& s.a==cleaned(start.a,start.due)
-        &&& s.b==cleaned(start.b,start.due)
+        &&& same_or_closed(cleaned(start.a,start.due),s.a)
+        &&& same_or_closed(cleaned(start.b,start.due),s.b)
         &&& s.a.live+s.b.live+start.due.len()==start.a.live+start.b.live
     }
 }
@@ -170,6 +191,14 @@ proof fn withdrawn_group<H>(model:TempPred<Epoch>,log:Seq<(H,Ghost<Job>)>,start:
     ensures model.entails(lift_state(|s:Epoch|s==start).leads_to(lift_state(returned(start)))),
 {
     only_held(log,start.a.held.union(start.b.held));
+    discharge_epoch(model,start);
+}
+
+proof fn discharge_epoch(model:TempPred<Epoch>,start:Epoch)
+    requires coherent(start),
+        model.entails(always(lift_action(group_next()))),model.entails(weak_fairness(group_service())),
+    ensures model.entails(lift_state(|s:Epoch|s==start).leads_to(lift_state(returned(start)))),
+{
     cleanup(start.a,start.b,start.due,start.cap);
     drain_group(model,start);
     assert forall|s:Epoch|#[trigger] bound(start,0)(s) implies returned(start)(s) by {
@@ -207,5 +236,73 @@ fn withdraw_and_drain<B,R,O>(handles:&mut VecDeque<Member<B,R,O>>,
     let log=retire_members(handles,Ghost(start.a),Ghost(start.b),Ghost(start.cap));
     proof {withdrawn_group(model,log@,start);}
     log
+}
+}
+
+include!("../../ritsu/src/runtime/cleanup_steps.rs");
+include!("../../ritsu/proofs/support/collected.rs");
+
+verus! {
+// Filter both parts at the cut. On the default worker, publication follows
+// release and a completed prefix contributes no further charge.
+spec fn charges<R,H>(items:Seq<(R,Ghost<Job>)>,tail:Seq<(H,Ghost<Job>)>,held:Set<Job>)->Set<Job> {
+    reservations(items,held).union(reservations(tail,held))
+}
+
+spec fn released_prefix<R>(items:Seq<(R,Ghost<Job>)>,held:Set<Job>)->bool {
+    forall|i:int| #![trigger items[i]] 0<=i<items.len() ==> !held.contains(items[i].1@)
+}
+
+proof fn no_prefix_charge<R>(items:Seq<(R,Ghost<Job>)>,held:Set<Job>)
+    requires released_prefix(items,held),
+    ensures reservations(items,held)==Set::<Job>::empty(),
+    decreases items.len(),
+{
+    if items.len()>0 {
+        let rest=items.drop_first();
+        assert(!held.contains(items[0].1@));
+        assert forall|i:int| #![trigger rest[i]] 0<=i<rest.len() implies !held.contains(rest[i].1@) by {
+            assert(rest[i]==items[i+1]);
+            assert(!held.contains(items[i+1].1@));
+        }
+        no_prefix_charge(rest,held);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn abandon_join_all<B,R,O,D:Fn((R,Ghost<Job>))>(items:Vec<(R,Ghost<Job>)>,
+        handles:&mut VecDeque<Member<B,R,O>>,dispose:D,
+        Ghost(model):Ghost<TempPred<Epoch>>,Ghost(start):Ghost<Epoch>)
+        ->(out:(Ghost<Seq<(R,Ghost<Job>)>>,Vec<Retired<B,R,O>>))
+    requires valid(start.a,start.cap),valid(start.b,start.cap),start.a.held.disjoint(start.b.held),
+        start.due==charges(items@,old(handles)@,start.a.held.union(start.b.held)),
+        forall|i:int|0<=i<old(handles)@.len() ==> #[trigger] complete(old(handles)@[i]),
+        forall|v:(R,Ghost<Job>)| #[trigger] dispose.requires((v,)),
+        model.entails(always(lift_action(group_next()))),model.entails(weak_fairness(group_service())),
+    ensures final(handles)@.len()==0,out.1.len()==old(handles)@.len(),
+        out.0@==items@,
+        forall|i:int| #![trigger out.0@[i]] 0<=i<out.0@.len() ==> dispose.ensures((out.0@[i],),()),
+        forall|i:int|0<=i<out.1.len() ==> #[trigger] accounts(old(handles)@[i],out.1@[i]),
+        start.due==charges(out.0@,out.1@,start.a.held.union(start.b.held)),
+        released_prefix(items@,start.a.held.union(start.b.held)) ==>
+            start.due==reservations(out.1@,start.a.held.union(start.b.held)),
+        model.entails(lift_state(|s:Epoch|s==start).leads_to(lift_state(returned(start)))),
+{
+    let prefix=leave_group(items,cfg!(hand_off_abandoned_control),dispose);
+    assert(prefix.1@==items@);
+    let tail=retire_members(handles,Ghost(start.a),Ghost(start.b),Ghost(start.cap));
+    proof {
+        let held=start.a.held.union(start.b.held);
+        assert(start.due==charges(prefix.1@,tail@,held));
+        only_held(prefix.1@,held);
+        only_held(tail@,held);
+        if released_prefix(items@,held) {
+            no_prefix_charge(items@,held);
+            assert(start.due =~= reservations(tail@,held));
+        }
+        assert(start.due.subset_of(held));
+        discharge_epoch(model,start);
+    }
+    (prefix.1,tail)
 }
 }

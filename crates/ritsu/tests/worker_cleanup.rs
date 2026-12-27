@@ -978,3 +978,75 @@ fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
     assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(spawner.outstanding_on(0), Some(0));
 }
+
+#[test]
+fn abandoning_join_all_releases_only_the_busy_and_unstarted_charges() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    struct Probe {
+        name: &'static str,
+        pool: ritsu::runtime::Spawner,
+        log: mpsc::Sender<(&'static str, ThreadId, usize)>,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let live = self.pool.outstanding_tasks();
+            let snapshot = (self.name, thread::current().id(), live);
+            let _ = self.log.send(snapshot);
+            panic!("isolated group disposal");
+        }
+    }
+
+    let rt = Runtime::new(1, 2).unwrap();
+    let (log, disposed) = mpsc::channel();
+    let probe = |name| Probe {
+        name,
+        pool: rt.spawner(),
+        log: log.clone(),
+    };
+    let mut group = rt.group();
+    let prefix = probe("prefix");
+    group.spawn(async move { prefix }).unwrap();
+    let (started, worker) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let busy = probe("busy");
+    group
+        .spawn(async move {
+            started.send(thread::current().id()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+            busy
+        })
+        .unwrap();
+    let owner = worker.recv_timeout(LIMIT).unwrap();
+    // The first result is still unobserved but no longer occupies a seat.
+    assert_eq!(rt.outstanding_tasks(), 1);
+    let queued = probe("queued");
+    let (began, unexpected) = mpsc::channel();
+    group
+        .spawn(async move {
+            began.send(()).unwrap();
+            queued
+        })
+        .unwrap();
+    {
+        let mut wait = std::pin::pin!(group.join_all());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        assert!(disposed.try_recv().is_err());
+    }
+    let first = disposed.recv_timeout(LIMIT).unwrap();
+    assert_eq!(first, ("prefix", thread::current().id(), 2));
+    resume.send(()).unwrap();
+    // Late output is discarded after returning the busy reservation.
+    // The queued future is destroyed before returning its own reservation.
+    assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), ("busy", owner, 1));
+    assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), ("queued", owner, 1));
+    let pool = rt.spawner();
+    rt.shutdown();
+    assert_eq!(pool.outstanding_tasks(), 0);
+    assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(disposed.try_recv().is_err());
+}

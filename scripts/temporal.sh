@@ -583,6 +583,13 @@ if "$verus" "${tla_args[@]}" --cfg keep_group_due_control --verify-root --verify
     exit 1
 fi
 echo 'Rejected retaining a TaskGroup obligation after returning its reservation.'
+if "$verus" "${tla_args[@]}" --cfg hand_off_abandoned_control --verify-root --verify-function abandon_join_all "$root/temporal/group.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(prefix.1@==items@)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected handing a cancelled join_all prefix to an absent caller.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/vacancy.rs"
 if "$verus" "${tla_args[@]}" --cfg repeat_detached_control --verify-root --verify-function pay "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
