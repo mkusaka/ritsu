@@ -115,7 +115,7 @@ own results.
 
 ## Notification and one delayed uniqueness check
 
-The local and compact schedulers now insert under the same signal and
+The local scheduler inserts under the same signal and
 ready locks but return the notification to the caller. A consuming wake
 releases its own Arc before notifying. A borrowed wake cannot release
 the caller's Arc. The signal lock is released before either notification.

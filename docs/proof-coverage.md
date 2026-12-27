@@ -56,18 +56,11 @@ The [ledger](p0.md) distinguishes three boundaries identified in review.
 
 These claims are accurate but easy to overread.
 
-- "recurring fair turns" ([p0.md:116](p0.md)) links to
-  [worker_stop.rs](../crates/verus-async/temporal/worker_stop.rs), a model over
-  `Cycle` without production text. The connection is
-  [irc11/worker_turn.rs](../crates/verus-memory/irc11/worker_turn.rs), which
-  checks selected executions against the same transition relation. It runs only
-  in the weak-memory workflow, because `memory.sh` skips it without
-  `IRC11_VERUS`. The driver loop itself is not checked.
 - "delayed transfer" and "dispatch and payload order" rest on
-  [steal_dispatch.rs:27-72](../crates/ritsu/proofs/steal_dispatch.rs). Its
-  `steal_ready` calls the shared queue and credit steps, but it is a hand-written
-  counterpart of `Spawner::steal` in `runtime.rs`. Lock order, the closed and
-  capacity tests and the retag are kept in step by review only.
+  [steal_dispatch.rs](../crates/ritsu/proofs/steal_dispatch.rs), a hand-written
+  counterpart of `Spawner::steal` in `runtime.rs`. The
+  [vacancy projection](vacancy-proof.md#induction-over-locked-workers) reads the
+  production body and checks its lock order, guards and retag as well.
 - "group" for TaskGroup ([p0.md:112](p0.md)) is an abstract model, as its M
   column says. [group.rs:1-3](../crates/verus-async/proofs/group.rs) states that
   its result holds after the workers discharge every reservation.
@@ -88,20 +81,19 @@ projection checks public affinity arguments against physical inline
 operations. Its matcher also guards method forwarding and snapshot
 routing. It does not verify the compiler's forwarding of Rust calls.
 
-### Wake handshakes
+### Wake handshake
 
-A full worker registers in `Returns` before it parks, and `Rescan` asks a
-worker to scan again. Two kinds of proof expand the production macros.
+A full worker registers in `Returns` before it parks. Two kinds of proof expand
+the production macros.
 
 | Client | Publishers and schedules | Memory model |
 | --- | --- | --- |
-| [return_handshake.rs](../crates/ritsu/proofs/return_handshake.rs), [rescan_handshake.rs](../crates/ritsu/proofs/rescan_handshake.rs) | Any number, every interleaving of atomic steps | Sequential consistency |
-| [worker_returns.rs](../crates/verus-memory/irc11/worker_returns.rs), [worker_rescan.rs](../crates/verus-memory/irc11/worker_rescan.rs) | One publisher in three schedules for returns, a burst of requests for rescan | iRC11 |
+| [return_handshake.rs](../crates/ritsu/proofs/return_handshake.rs) | Any number, every interleaving of atomic steps | Sequential consistency |
+| [worker_returns.rs](../crates/verus-memory/irc11/worker_returns.rs) | One publisher in three schedules | iRC11 |
 
-The first pair keeps an invariant over both atomics. Credits are conserved, and
-a parked worker with a returned credit is owed a wake by some publisher. A
-pending request implies a park token or a publisher that has yet to unpark.
-Assumed are the inbox mutex, the park token of the standard library, one drop
+The first keeps an invariant over both atomics. Credits are conserved, and a
+parked worker with a returned credit is owed a wake by some publisher. Assumed
+are the inbox mutex, one drop
 per reservation, delivery of a requested wake and publishers that finish. The
 worker loops and steals are not covered. No proof combines many publishers with
 the weak memory model. Loom checks two.

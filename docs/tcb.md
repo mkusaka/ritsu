@@ -2,6 +2,8 @@
 
 The [acceptance ledger](p0.md) distinguishes proof and performance
 evidence. This page records what remains trusted when executing each path.
+The runtime uses none of Strong, BoxQueue and AtomicSlot. They are types of the
+verus-memory library.
 The [lexical inventory](unsafe-sites.txt) covers the three production
 source directories. Stable CI compares path, statement and multiplicity.
 It cannot inspect macro expansions, dependency internals, surrounding
@@ -9,7 +11,6 @@ logic or generated code. Inspect safety comments on every change.
 
 | Path | Required contract | Evidence and remaining assumptions |
 | --- | --- | --- |
-| [Inline reply](../crates/ritsu/src/runtime/reply/inline.rs) | The future stays at a stable address from first pin through destruction. Only a successful poll owner can touch it. | [E2E](e2e.md) covers lifecycle and terminal rights. Pin projection, Arc layout and the raw pointer conversion need review. |
 | [Strong](../crates/verus-memory/src/strong.rs) | Every dereference holds a live credit. Only the last release reconstructs the box. Send and Sync require both bounds. | [Queued ownership](../crates/verus-memory/proofs/index_progress.rs) checks equal-address release rights and payload detachment after rollback. [Memory](memory.md) checks release visibility. [Raw ownership](../crates/verus-memory/proofs/strong_raw.rs) uses the production `NonNull::new` and `as_ptr` expressions under vstd specifications. The `as_ref` borrow, Box conversions, allocator, unwinding and correspondence to arbitrary concurrent clones are trusted. |
 | [BoxQueue](../crates/verus-memory/src/box_queue.rs) | A unique successful exchange receives the original box pointer, with matching type, layout and provenance. | [Storage](storage.md) checks the vacancy guard, packed CAS, sealed drain and allocation receipts with SC atomics. The shared release sequence removes the pointer before returning its mask bit. The weak projection uses PCell and supplied exchange events. Mapping native AtomicPtr operations to those events, Box conversion and destructor unwinding remain outside the proof. |
 | [AtomicSlot](atomic-slot.md) | Only the successful BUSY claimant replaces the cell. No references escape. Publication precedes another claim. | SC ghost rights, iRC11 handoff histories, exact transfer, Loom and Miri cover different aspects. The mapping from PCell to UnsafeCell and raw replacement remains trusted. A suspended claimant can delay progress. |

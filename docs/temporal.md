@@ -100,28 +100,6 @@ requested insertion once. The proof covers the decision and modeled accounting.
 It does not check the weak reference upgrade, mutex, physical queue mutation
 or compiled binary.
 
-## Abort after a pending remote poll
-
-The [abort client](../crates/verus-async/temporal/abort.rs) follows a
-retained join whose worker was disarmed after returning Pending. Its
-post-publication state tracks the number of older tickets in that word.
-A peer append cannot increase this count. A successful dequeue removes
-one predecessor or transfers the selected byte to the worker. The model
-then checks that rearming fails, the worker consumes its payload right
-and releases its lease, and the parent consumes the cancelled result.
-The proof uses the packed FIFO CAS and byte gate under SC, shared
-worker registration and slot operations, and a linear pointer marker.
-
-The three weak fairness assumptions cover completion of a captured
-callback and publication, service of the relevant FIFO and worker
-cleanup, and repoll of the retained parent. Other work may continue to
-arrive. The bound of 12 is a count of progress steps, excluding
-stuttering, failed CAS, and service of other words. An observer may also
-join an already published cancellation. Withdrawal, a completing
-in-flight poll and shutdown are covered separately in the
-[finite path checks](e2e.md). Replacing predecessor removal with a
-stutter fails both the rank theorem and dequeue refinement.
-
 ## JoinSet service with continuing arrivals
 
 The [JoinSet client](../crates/verus-async/temporal/join_set.rs)
@@ -171,97 +149,6 @@ even through later swaps. A reader without that view can still see false.
 The mutex or wake handoff establishing the view and the mapping to one
 contiguous per-token RMW history are premises. Reading true alone does
 not certify that callbacks have run.
-
-## From a runnable task to an observed result
-
-[The runnable client](../crates/verus-async/temporal/runnable.rs)
-lifts the packed service proof through an arbitrary finite number of
-Pending returns. It allows the next wake to be outstanding, claimed or
-already queued. Each Pending spends one unit of a ghost bound. Each
-unit covers the entire 12-step ticket rank, so rejoining the back of a
-full word still decreases the combined rank. Earlier completion,
-cancellation and a failed cleanup can all resolve the retained join.
-
-The executable checks use the worker registration decision, poll guard
-take, credit settlement, result selection after cleanup, a physical SC
-lease bit, publication, observation and receipt release. The proof
-imports the single-turn packed FIFO and coalescing checks. A mutation
-that lets Pending retain the full budget fails the rank decrease.
-
-The theorem assumes weak fairness of wake delivery and posting, owner
-service including returning polls and cleanup, and parent repoll. A
-future that never receives another wake, never returns from a poll, or
-returns Pending forever is outside this completion theorem. The ghost
-bound is independent of the runtime's per-poll cooperative budget.
-Shutdown and abandonment can end the observation obligation instead.
-
-## FIFO service on weak-memory histories
-
-`worker_progress.rs` imports the same posting, service and rank
-predicates as `temporal/abort.rs`. For a physical seven-byte FIFO
-history with an initially empty word and a first operation at the latest
-timestamp, each append or close preserves a pending byte's position.
-A successful pop either claims it or reduces its position by one. The
-first matching pop therefore occurs after exactly one more successful
-pop than the number of predecessors at publication, at most seven pops
-including its own. The proof recovers the source publication, unchanged
-generation and acquired gate view, even if the trace later reuses the
-byte. A control that keeps a predecessor on a peer pop breaks the
-service rank decrease.
-
-This bound counts successful removals on the same word. It gives no
-wall-clock bound on waking the owner, visiting a sparse shard, winning a
-CAS or returning from a user poll.
-
-## Repeated service without a completion bound
-
-`temporal/repoll.rs` proves a separate leads-to property for every
-requested turn. A turn reaches a claim, terminal cleanup, or a later
-turn under fair posting and owner service. A new turn can start only
-after a claim. No bound on Pending returns or fairness of the join
-observer is needed for this property. The executable one-step checks
-from the finite proof lift to this model. Reusing a turn number on
-Pending breaks the service invariant. This theorem gives repeated
-service conditional on wakes and returning polls, even for tasks
-that never produce a result.
-
-## Recurring inbox and peer scans
-
-`temporal/idle_scan.rs` counts local and peer scans separately, with
-arbitrary hints, steal results and local arrivals. For either counter,
-each count eventually increases under weak fairness of worker passes.
-The executable projection replays the shared registration, preference,
-scan and turn functions. A full pass won by a local job leaves draining
-set, so after warmup the next turn offers peers first. The proof fails
-if this priority attempt can be skipped. A failed availability recheck
-may stutter. A park always follows both scans in this projection.
-
-The projection assumes a non-closing multi-worker pool with physical
-room at each scan, a consumable ticket on admission and eventual return
-from polls and parks. It allows arbitrary delays between passes without
-guaranteeing service if capacity refresh retries are the only activity.
-The rank starts at most 69 in either case. This counts passes before
-the next scan, not individual victim visits or transfer successes.
-
-## From peer scans to removal
-
-`temporal/victim_service.rs` composes the worker-pass rank with a
-cursor distance and the position of one movable occurrence. A steal
-call advances the victim cursor at least once, even if it skips self.
-At a matching priority visit, a successful oldest claim either removes
-the occurrence or reduces its position. Earlier visits can return on
-other steals. The cursor still advances, and packed lane updates cannot
-move the occurrence right. The checked visit uses the worker's actual
-cursor and first probe and the same row decoder and update predicate as
-the iRC11 worker proof. Removal ends the obligation before byte reuse.
-
-Under the scan assumptions above, and provided matching visits have a
-destination lease and complete an oldest removal while the occurrence
-survives, eventual removal follows. At most seven full cursor circuits
-are needed. This is conditional on successful priority service at that
-pair. It does not establish destination capacity or individual CAS
-fairness. A mutation allowing a peer scan to skip cursor progress fails
-the combined rank proof.
 
 ### Batch credits and stall rank
 

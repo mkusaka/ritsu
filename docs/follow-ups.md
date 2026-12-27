@@ -33,12 +33,7 @@
 
 ## After M5
 
-- Keep compact opt-in. Measure overlapping pending signals and retained
-  registry capacity before promotion. Evaluate storage overlap for large
-  futures and results without weakening pin guarantees.
-- Extend the one-generation ticket witness to all histories and prove
-  preservation of the distinct-peer invariant. Test delayed publication across park and reuse.
-  The mailbox still locks values and broadcasts to all waiting senders.
+- The mailbox still locks values and broadcasts to all waiting senders.
 - Extend the [two-worker group regression](vacancy-proof.md#group-withdrawal-on-two-workers)
   to a proof of grouped terminal releases. The test exercises borrowed
   wait cancellation, busy polls, queued jobs and panicking destructors.

@@ -56,7 +56,7 @@ needs independent regression coverage.
 The regression first reproduced an escaping destructor panic with
 one completed child followed by a pending child. The corrected test
 collects three failures before a suspended wait and cancels the group
-on each worker backend. Each payload reports disposal on the cancelling
+with and without stealing. Each payload reports disposal on the cancelling
 thread before panicking, and the worker accepts another submission.
 
 The collection guard now transfers the complete vector to its caller

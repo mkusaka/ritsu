@@ -110,8 +110,7 @@ async function such as `sleep` creates its timer on its first poll.
   the operation finishes. The clock does not take one by itself, unlike Tokio
   for `spawn_blocking`.
 - Work that finishes before a hold is released runs before the time moves.
-- `Runtime` workers and the ticket and compact executors have no automatic
-  advance. Move their time by hand.
+- `Runtime` workers have no automatic advance. Move their time by hand.
 - A task that always reschedules itself keeps the executor busy, so the time
   does not move.
 - After `resume`, deadlines fire through the process-wide timer thread at

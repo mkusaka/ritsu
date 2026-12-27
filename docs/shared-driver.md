@@ -41,13 +41,6 @@ detached batch at publication. Interleavings after publication and failures duri
 delivery are outside this check. This is bounded model checking and a
 source comparison, independent of the earlier wake-all proof.
 
-The integration case `shared_turn_survives_merged_aborts_a_self_wake_and_tail_reuse`
-in `crates/ritsu/tests/ticket_executor.rs` fills a physical ticket word
-with real Shared observers. Successive aborts suppress polling and
-transfer the pending turn. The survivor self-wakes inside its poll.
-The test counts the exact owner ticks through final publication to a
-second observer and then delivers old wakes after slot reuse.
-
 ## Terminal self-wakes
 
 A final inner wake can select the current driver just before completion

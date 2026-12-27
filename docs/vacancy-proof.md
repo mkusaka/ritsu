@@ -1,18 +1,15 @@
 # Waiting spawn verification
 
-## Backend removal and verification tooling
+## Verification tooling
 
-The default mutex checks share `scripts/vacancy-proof.py` with the
-experimental admission checks. The default clients use
+`scripts/vacancy-proof.py` generates one client from
 `proofs/vacancy.rs`, `proofs/support/locked_fleet.rs`,
 `proofs/support/linked_fleet.rs` and `proofs/support/terminal_reply.rs`
-under `crates/ritsu`. They also import
+under `crates/ritsu`. It also imports
 the fleet, return handshake, admission links and raw allocation proofs.
 Keep the physical and terminal modules and their mutation checks when
-relocating these files. The generic retry loop can take the target scan from
-`Spawner::submit` and the paired notifications from `Reservation::drop`
-when the experimental admission code is removed. Only the separate
-claim, rollback and seat checks depend on that backend.
+relocating these files. The retry loop takes the target scan from `Spawner::submit`
+and the paired notifications from `Reservation::drop`.
 
 ## Feasibility
 
@@ -49,8 +46,8 @@ oldest selection uses a fresh map after arbitrary interference. Closing
 returns all current wakers and empties the map. The proof models
 `pop_first` by the minimum-key contract and removal. The production
 shutdown swap moves the complete map into the callback loop and leaves
-an empty map under the lock. The script checks these call sites, lease
-release, shutdown order and the two fence placements for source drift.
+an empty map under the lock. The script checks these call sites, credit
+return, shutdown order and the two fence placements for source drift.
 
 For the two-atomic handshake `no_double_miss` uses a separate modification
 order per location. A read seeing a value strictly before a write in
@@ -60,7 +57,7 @@ A later removal or capacity claim may change that result. This is a
 conditional coherence argument, not an iRC11 verification of SeqCst
 fences. The Loom tests compile the real vacancy logic. The spawn
 integration suite checks rejected ownership, queue position, shutdown,
-cancellation, concurrent submissions and detach across backends.
+cancellation, concurrent submissions and detach with and without stealing.
 
 ```sh
 python3 scripts/vacancy-proof.py
@@ -71,40 +68,15 @@ cargo nextest run --manifest-path crates/ritsu/loom/Cargo.toml --test vacancy
 The controls remove forwarding after a wake, discard a full submission
 and omit one fence-order constraint. Each must fail its own postcondition.
 
-## Rejected publication decision
-
-A producer can lose a race with close after taking a physical lease.
-The typed cell rollback proof is composable with the inline runner's
-unstarted check and body move. Only successful recovery of an empty
-allocation and a live future should allow the bit to be returned.
-The unused join is never exposed. The subsequent target search can
-retry with the original value. Trait-object dispatch, downcast to the
-type passed at submission, mutex exclusivity and Drop remain Rust
-premises.
-
-`worker_reclaimed.rs` now runs this cut using the original body type
-and an affine permission for the physical cell. The mutation that
-returns the seat while the body is still in the runner fails the
-release precondition. See [producer rollback](e2e.md#producer-rollback-after-closure).
-
 ## Multi-worker retries
 
-The SC client `atomic_fleet::submit_cut` separates producer recovery
-from cancellation after acceptance. On a failed publication the
-producer gets F, this serial leaves the live map, the bit becomes
-free and no Begin or accepted-task cleanup is allowed. It uses the
-same inline recovery bodies as the weak-memory client.
-
-The waiting proof projects the atomic target loop over a finite list
-of attempts. A target may be closed, full, successfully reserved but
-closed at publication, or accepting. The per-target publication outcome
-is the interface to the two separate cell clients. A raced closure
-recovers F and continues. Accepting transfers F once. Exhaustion
-returns exactly F with Full if any capacity attempt failed, otherwise
-Closed. The retry and registration checks use this scan directly.
-The mutation returning immediately after a raced closure must fail.
-This does not verify the scheduling hints, the outer target iterator
-or the implementation behind the locked backend.
+The waiting proof projects the target loop of `Spawner::submit` over a
+finite list of attempts. A target may be closed, full or accepting. The
+future leaves the caller only for an accepting target, which takes F once.
+Exhaustion returns exactly F with Full if any capacity attempt failed,
+otherwise Closed. The retry and registration checks use this scan directly.
+A mutation that continues after an accepting target must fail. The scan does
+not verify the scheduling hints or the outer target iterator.
 
 ## Shutdown delivery decision
 
@@ -172,19 +144,19 @@ the mutex contract.
 
 ## Global and worker-specific queues
 
-One atomic lease release fences once. First it signals the global
+One returned credit fences once. First it signals the global
 admission queue, then it offers the same availability to the pinned
 queue for that worker. A callback between them may change either map
 or even consume the last slot. The shared fence can be reused for
-both count loads. This is checkable with independent waiter histories
-and one physical free mask history.
+both count loads. This is checkable with independent waiter
+histories and one history of returned credits.
 
 The `paired_release` projection extracts both calls. It considers a
-registered waiter on each line that read a full mask. Either the mask
-became empty again after publication, or both queues independently
+registered waiter on each line that saw no returned credit. Either a scan
+drained the credit after publication, or both queues independently
 satisfy the earlier delivery condition. The waiters may have identical
 numeric tickets. A control discards only the pinned selection. The
-source check also guards the locked worker release and the transfer
+source check also guards the order of publication and both offers, and the transfer
 that offers the victim's returned capacity. Neither queue is granted
 the slot by a callback. Continued competition can still cause retries.
 The caller must supply coherent histories, the common fence and
@@ -225,7 +197,7 @@ The production test `graceful_close_allows_synchronous_rescan_inside_the_detache
 fills a worker, registers two submitters and panics the earlier callback.
 The next one polls its own submission from inside close, recovers the
 original future and checks that shutdown never invokes its replacement
-observer. It runs on every worker backend with a wall-clock guard.
+observer. It runs with and without stealing, with a wall-clock guard.
 
 `pending_until_shutdown` carries the registered ticket and exact future
 across both cuts. Given two Full scans followed by a closed observation,
@@ -273,13 +245,12 @@ credit selects the oldest registration, given no intervening delivery,
 and that an accepting retry consumes the original future exactly once.
 The proof should preserve younger observers and distinguish the selected
 observer from the one retired when the successful retry drops its
-ticket. It cannot force a later admission scan to win a competing CAS.
+ticket. It cannot force a later admission scan to win against competitors.
 
 `settle_oldest` uses the actual minimum selection, register, retry
 and cancel projections. At the final registration the caller supplies
-the joint map and mask histories, including the order of both fences.
-No earlier selection of that registration and no later zero mask
-allow the release proof to choose the current oldest observer.
+the joint map and credit histories, including the order of both fences.
+No earlier selection of that registration and no later drain allow the release proof to choose the current oldest observer.
 An accepting scan then retires the replacement and preserves every
 other map entry. A control swaps the released and retired observers.
 
@@ -328,7 +299,7 @@ own entries. The range result remains a standard-library premise.
 
 ## Mutex admission and retained payloads
 
-The default submit path has enough information at one inbox lock to
+The submit path has enough information at one inbox lock to
 check refusal, draining, saturation, reservation, FIFO ownership,
 movable accounting and owner notification. Project those statements
 from `Spawner::submit`, reusing the production live-count operations.
@@ -349,7 +320,7 @@ mobility flag and remove the restoration on a full retry.
 
 For a nonempty queue the owner dispatch projection preserves the live
 charge even on a successful claim. It checks the preexisting worker
-waiter, closed and unavailable branches, exact FIFO head, remaining
+waiter, the closed branch, exact FIFO head, remaining
 work and clearing the final movable hint. The empty scan and cross-worker
 transfer have separate clients in the drive checks.
 

@@ -3,7 +3,7 @@
 The [1,000-connection experiments](polling.md) compare busy polling intervals and socket waiters.
 
 **Current defaults.** Workers wait for their own sockets and fire their own
-timers, on the mutex inbox backend. The owner chose the worker driver on
+timers. The owner chose the worker driver on
 2026-12-27, after [two complete runs without a broken limit](#two-runs-with-plain-sleeps-for-workers-without-sockets).
 With 1,000 connections that are always busy, against the reactor thread:
 
@@ -26,6 +26,12 @@ let runtime = Runtime::builder()
     .build()?;
 ```
 
+> **The owner decided on the backends.** The mutex inbox is the only one left.
+> Ticket, Inline, Atomic, AtomicSlots and Embedded are deleted. The numbers for
+> `Embedded` and `Atomic slots` below are the record behind that decision, and
+> the current code cannot reproduce them. Labels of
+> [defaults.py](../perf/defaults.py) changed from `mutex` to `ritsu`.
+
 > Two runs with time-bounded polling clear the busy-worker limit. The
 > [replay](defaults-replay.md) misses the periodic timer limit, the
 > [other run](#second-run-of-the-worker-driver) meets it. Both defaults remained
@@ -36,7 +42,7 @@ The first evaluation, measured on 2026-12-27, changed neither default.
 | Question | Candidate | Decision | Reason |
 | --- | --- | --- | --- |
 | Who waits for sockets | `IoDriver::Worker` | Keep the reactor thread | First run: p99 of sockets on a worker with CPU-bound tasks rose 5 to 7 times. This is fixed. Now timer p99 rises by more than 10% when no sockets are open, see [the timer limit](#the-timer-limit) |
-| Worker backend | `Embedded` with a size limit | Keep `Mutex` | More CPU, longer tails and slower spawns from a worker |
+| Worker backend, now deleted | `Embedded` with a size limit | Keep `Mutex` | More CPU, longer tails and slower spawns from a worker |
 
 The sections from [Method](#method) on describe the first run, from before the
 time bound.
@@ -298,7 +304,7 @@ that step.
 
 Implemented after these runs, see [the driver](driver.md#timers). It has not
 been measured on Linux, so the decision above stands. Run the whole evaluation
-again with the variants `mutex-thread,mutex-worker,tokio`.
+again with the variants `ritsu-thread,ritsu-worker,tokio`.
 
 The counts below are from an Apple silicon Mac at a load average near 350. They
 cover the whole server process for a window of 4 s after a rest of 1 s, in 9
@@ -528,8 +534,7 @@ embedded backend, whatever the effect of the larger capacity elsewhere.
 
 **Size limit.** The rule was to take the smallest limit within 5% of the
 best. For spawns from a worker that is zero in all four rows above. The data
-supports neither the provisional 2048 nor embedding as such. 2048 stays for users who opt in, because nothing
-depends on it by default.
+supported neither the provisional 2048 nor embedding as such.
 
 ## What would change this
 
@@ -560,74 +565,13 @@ polls after short ones. Reading the clock at every poll avoids that at some
 cost. Measure both. The watchdog and [Loom models](driver.md#what-is-checked)
 need a review, since the owner would look more often.
 
-### Embedded backend
-
-| Problem | Fix | Expected effect |
-| --- | --- | --- |
-| Before each sleep a worker reads one word for every seven seats, on every worker, even without work stealing. That is about 4,700 reads at a capacity of 16,384 and 300 at 1,024 | Keep a summary bitmap of lanes with work, and skip the scan of peers when stealing is off | CPU time at low load no longer grows with capacity |
-| Seats are allocated at startup | Allocate lanes on demand | An idle runtime well below 239 KB |
-| Spawning from a worker is slower at the default capacity | Unknown. Profile first | None claimed |
-
-A local check supports the first row. One connection was echoed on a loaded
-Mac, in 7 rotating rounds. Values are medians of p50 in µs.
-
-| Capacity | mutex, thread | embedded, thread | mutex, worker | embedded, worker |
-| ---: | ---: | ---: | ---: | ---: |
-| 1,024 | 9.1 | 11.9 | 6.6 | 11.0 |
-| 16,384 | 9.1 | 27.8 | 6.5 | 24.1 |
-
-Mutex does not depend on capacity. Embedded does, and was still slower at
-1,024. The next comparison should use the default capacity up to 1,000
-connections.
-
-#### Follow-up on macOS
-
-The first two fixes are in. They were measured with interleaved processes on
-an Apple silicon Mac at a load average above 300. Wall times were useless
-there, so the table counts retired instructions and cycles of the whole
-server process, kernel included. Cells are medians with quartiles.
-
-| Server load | Unit | embedded, before | embedded, after | mutex |
-| --- | --- | ---: | ---: | ---: |
-| 1,000 timers of 100 ms, 3 s | million instructions | 309 [300-323] | 158 [151-167] | 156 [151-160] |
-| Same | million cycles | 139 [131-143] | 92 [86-104] | 68 [65-71] |
-| Mixed, 1,000 connections, 10,000/s | thousand instructions per reply | 221 [210-226] | 60 [60-61] | 61 [61-62] |
-| Same | thousand cycles per reply | 88 [86-89] | 43 [42-43] | 43 [42-44] |
-| Echo, 1,000 connections, 20,000/s | thousand instructions per reply | 69 [68-70] | 32 [31-32] | 32 [32-33] |
-| Same | thousand cycles per reply | 31 [31-32] | 22 [21-23] | 22 [22-22] |
-
-The timer case still takes a third more cycles for the same number of
-instructions. The profile shows no hot spot outside the kernel, so the cause
-is open. An idle runtime with two workers holds 17 KB instead of 239 KB.
-Slots now count toward the tasks that use them: a suspended task without a
-capture takes 421 bytes instead of 280.
-
-**Spawning from a worker.** Reading all lanes was part of the cost. Without
-it a spawn and join takes 500 to 800 fewer instructions, or 9 to 15%. It
-also takes fewer than with mutex in every cell. The Linux result, slower than
-mutex for 1,024 byte captures, does not reproduce here. The counts were about
-equal even before the change, so any remaining cause is unknown. Allocation
-does not explain it. Embedded allocates less often, both free one block per
-task on another thread, and the peaks differ by up to 17%.
-
-**Size limit.** Embedding saves no allocation once a worker is warm. Each slot
-already reuses its separate signal, and both layouts made the same number of
-allocations. Embedding adds 40 bytes, two shared reference counts and one
-initialization per task. With a limit of 2048 a task took 140 to 240 more
-instructions than with 0 in all eight cells, inside and outside of a worker,
-and a leaked waker keeps the whole task. The proposed limit is 0, which is
-`AtomicSlots`.
-
-None of this replaces the Linux run. The limits above have to be applied
-again before the default can change.
-
 ## What stays unproved
 
 - More than two workers, more than one core for the server, and other
   kernels. Physical networks, where wakeups are rarer and latency is higher.
 - Sockets split between workers, which fall back to the reactor thread.
 - macOS. Its default would change too, and no quiet machine was available.
-- The embedded socket results at the default capacity on Linux.
+
 - p99.9 at 5,000 requests/s rests on about 10 samples per round.
 - Idle cost was measured for 2 s after one second of rest. Rare wakeups
   over minutes would not show.

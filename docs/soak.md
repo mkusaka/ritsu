@@ -78,23 +78,27 @@ Descriptors remained at eight. RSS rose from 1,620 to 2,116 KiB. Across
 fitted slope was +2.03 KiB/hour. This short-window estimate cannot predict
 multi-hour behavior. Strict local setup still failed with EPERM.
 
-## Integrated ticket workers
+## Workers under the ring
 
-Set `RITSU_TICKET_STEALING=1` to use the [ticket worker pool](ticket-pool.md).
-The regular Linux CI job requires both tickets and the native ring for
-160 seconds. The [endurance workflow](../.github/workflows/native-soak.yml)
-runs a two-hour strict release workload on manual dispatch or when this
-workflow itself changes on main. Read the final backend, elapsed time,
-counts and RSS fit from the job log. A running job is not a passing result.
+The regular Linux CI job requires the native ring for 160 seconds, and again
+for 30 seconds with bounded waits. The
+[endurance workflow](../.github/workflows/native-soak.yml) runs a two-hour strict
+release workload on manual dispatch or when it changes on main. Read the final
+backend, elapsed time, counts and RSS fit from the job log. A running job is not
+a passing result.
 
-[Strict ticket CI at 7e91617](https://github.com/mkusaka/ritsu/actions/runs/51958064424/job/160644892533)
+**Every completed two-hour run below used a worker scheduler that no longer
+exists**, named ticket or atomic stealing in the text. They support the ring
+driver, its cancellation and its recovery. They say nothing about the current
+workers under two hours of load. Repeat the workflow for that.
+
+[Strict CI at 7e91617](https://github.com/mkusaka/ritsu/actions/runs/51958064424/job/160644892533)
 passed 18 tests and ran 160,002 ms on the native ring. It completed
 1,086,960 file operations with 323,080 queued cancellations and 724,640
 jobs including 362,320 aborts. Descriptor counts were ten before and after.
 RSS was 3,780 KiB before and 4,400 KiB after. The 143 post-warmup samples
 rose from 4,192 to 4,280 KiB with a fitted +3,137 KiB/hour. This short
-debug run does not establish a leak rate. Compare the longer release
-[run](https://github.com/mkusaka/ritsu/actions/runs/51958064456) separately.
+debug run does not establish a leak rate.
 
 ## Recovery endurance
 
@@ -104,10 +108,10 @@ uses f6c6434f and exercises partial submission and late descriptor release
 before starting the two-hour workload. These runs are separate from the
 short strict CI job and from the older adapter run. The newer workload
 does not cover subsequent changes to the thread creation failure fallback
-or atomic capacity return.
+or capacity return.
 
 The workflow retains the raw native log for fourteen days. The summary
-checks backend, scheduler, elapsed time, file operations, cancellation
+checks backend, elapsed time, file operations, cancellation
 counts, final descriptor growth and a finite post-warmup RSS slope.
 No RSS threshold is inferred from a single host. Repeat by dispatching the
 Native endurance workflow on the exact revision being qualified.
@@ -116,11 +120,6 @@ The pooled workload uses eight preallocated buffers and checks zeroing
 before each reuse. Every round must return all eight permits before the
 next group starts. Native loss tests run before and after endurance in
 separate processes. Earlier vector-based runs remain separate baselines.
-
-Set `RITSU_ATOMIC_STEALING=1` instead of `RITSU_TICKET_STEALING` to
-use inline tasks with atomic admission and stealing. The two flags are
-mutually exclusive. The strict suite runs an additional 30-second native
-pass in this mode. The historical two-hour job still selects ticket workers.
 
 ## Completed native release baseline
 
@@ -146,13 +145,6 @@ rounds, 8,284,032 jobs and 12,426,048 file operations with 2,489,928 file
 cancellations and 4,142,016 aborts. Descriptor counts stayed at five.
 RSS started at 1,528 and ended at 1,564 KiB. This workspace build predates
 the latest worker changes and supplies no evidence about kernel rings.
-
-### Integrated pool endurance
-
-The native workflow now defaults to atomic stealing. A manual run can
-select ticket stealing to reproduce the earlier workload. The report
-rejects a different scheduler, duplicate scheduler records and a blocking
-fallback. A successful run applies only to its checked-out revision.
 
 ### Second ticket-stealing baseline
 
@@ -181,9 +173,8 @@ The finite run cannot rule out leaks or cover later revisions.
 Use `RITSU_STALL_MS=3000` with a Linux uring build to require bounded
 completion waits. This selects a native driver explicitly and cannot
 silently select a blocking backend. It is independent of the five-second
-outer batch timeout. Short CI uses it for the atomic scheduler run. The
-ticket-stealing control retains the original wait policy. Before this
-change [strict native tests on 8ba95144](https://github.com/mkusaka/ritsu/actions/runs/51980322900/job/160715055213)
+outer batch timeout. Short CI uses it
+for its second run. Before this change [strict native tests on 8ba95144](https://github.com/mkusaka/ritsu/actions/runs/51980322900/job/160715055213)
 passed 54 cases, including the lost-completion timeout and actual drain.
 
 ### Pooled ticket-stealing run

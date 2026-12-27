@@ -1,11 +1,7 @@
 # Atomic transfer slots
 
-Use `ExperimentalBackend::AtomicSlots` for the experimental
-inline admission cells. Existing constructors retain their storage policy.
-The new backend shares atomic lane words, lease masks and the ticket
-executor with `ExperimentalBackend::Atomic`. It replaces the individual admission
-seat's mutex with a checked in-place transfer. The future body and result
-still have their own synchronization.
+`verus_memory::AtomicSlot<T>` is a library type. InlineQueue is built from the
+same transitions. No part of the runtime uses either.
 
 ## Safety and progress
 
@@ -28,13 +24,6 @@ The final owner drops any remaining initialized value through ordinary
 Rust field destruction. Unwinding outside a transfer cannot interrupt
 a claimed transition.
 
-The worker lease forbids two producers from writing the same seat. A
-producer stages the job before publishing the lane ticket. A failed publish
-leaves that producer responsible for cleanup. A successful ticket claim
-identifies the unique consumer. The bit remains reserved until transfer
-or retirement. The cell independently checks the tag, even if this higher
-level protocol changes.
-
 ## Verification boundary
 
 - [Concurrent proof](../crates/verus-memory/proofs/atomic_slot.rs) uses
@@ -44,8 +33,7 @@ level protocol changes.
   permission with the new content and receives the exact prior content.
 - [Exclusive proof](../crates/verus-memory/proofs/exclusive_slot.rs)
   checks the exact before and after value for the lease holder, including
-  the failed-push result. The [worker proof](../crates/ritsu/proofs/atomic_pool.rs)
-  uses this specialization through slot staging and destructive take.
+  the failed-push result. 
 - Both harnesses match the [production transition](../crates/verus-memory/src/atomic_slot_steps.rs),
   including the orders, and instantiate the same public method bodies.
   They check permissions at SC cuts. The separate
@@ -61,8 +49,7 @@ level protocol changes.
   trusted. A local negative control that made push claim FULL instead of
   EMPTY failed the concurrent proof's exchange postcondition.
 - Loom substitutes its checked UnsafeCell access for the raw replacement.
-  The storage tests race publication and reuse. The worker tests cover
-  closure against publication and competing owner and thief claims. Miri
+  The storage tests race publication and reuse. Miri
   exercises the real replacement under strict provenance and Tree Borrows,
   including Send-only payloads, repeated reuse and destructor accounting.
 
@@ -75,28 +62,6 @@ binary pairs alternate the old SC implementation and the current one.
 median. Cell transfers took 4.50 ns per pair versus 9.71 ns before.
 InlineQueue took 14.23 ns versus 19.25 ns. These local measurements
 exclude contention, wakeups and thread scheduling.
-
-## Earlier measurements
-
-Run the release atomic_workers benchmark pinned to CPU 3. The
-[same-process comparison](../perf/atomic-slot-worker.csv) rotates backend
-order and uses nine warm rounds. Median nanoseconds per joined task follow.
-
-| Workers and placement | Atomic lanes with try_lock | Atomic lanes with AtomicSlot |
-| --- | ---: | ---: |
-| 1 rotating | 293 | 297 |
-| 2 rotating | 343 | 353 |
-| 2 hot | 304 | 317 |
-| 4 rotating | 594 | 626 |
-| 4 hot | 549 | 547 |
-
-Before adding the separate constructor, alternating builds used either
-try_lock or AtomicSlot exclusively in the atomic backend. [Six pairs](../perf/atomic-slot-pairs.csv)
-on CPUs 1–5 measured uncontended submission at 67.81 and 72.18 ns.
-[Eight pairs per affinity](../perf/atomic-slot-isolated.csv) on CPU 3
-and on CPUs 4–5 produced conflicting throughput results. The one-core
-measurements show a small overhead on most placements. The multi-core
-results are too variable for a promotion decision.
 
 ## B56. Exclusive transfers under weak memory
 

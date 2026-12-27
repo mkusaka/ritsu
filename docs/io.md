@@ -630,11 +630,11 @@ delivery and descriptor shutdown remain external.
 
 Run `cargo +stable run --release --locked --manifest-path perf/Cargo.toml --bin worker_tcp`.
 Every row verifies 256 warmup and 4,096 measured eight-byte exchanges on
-one TCP_NODELAY loopback connection. All nine rows rotate through each
-position. Report medians of the nine per-row percentiles. Allocations
+one TCP_NODELAY loopback connection. All rows rotate through each
+position. Report medians of the per-row percentiles. Allocations
 cover the process during measurement and can include peer teardown.
 
-- Fixed, atomic and embedded use Ritsu spawn_on with separate owners.
+- Fixed and stealing use Ritsu spawn_on with separate owners.
 - Split uses two Tokio current-thread runtimes on distinct OS threads.
   Shared uses two workers in one Tokio runtime. Tasks may migrate or
   share a worker. Shared is a deployment comparison, not fixed placement.
@@ -646,8 +646,7 @@ cover the process during measurement and can include peer teardown.
   and write_all. Setup and registration precede warmup.
 
 Record host load and CPU placement. The CI sample checks operation on
-Linux but cannot certify isolation. Do not choose a wake layout based on
-a comparison of fixed placement against freely migrating tasks alone.
+Linux but cannot certify isolation.
 
 The [Linux sampling job](../.github/workflows/worker-tcp.yml) runs the
 same comparison outside the main build matrix. It flags a sample as low
@@ -680,8 +679,6 @@ of per-round percentiles in microseconds.
 | Placement | Readiness | p50 | p99 | p99.9 |
 | --- | --- | ---: | ---: | ---: |
 | Ritsu fixed | epoll thread | 37.26 | 52.22 | 57.12 |
-| Ritsu atomic | epoll thread | 37.50 | 52.58 | 59.00 |
-| Ritsu embedded | epoll thread | 36.84 | 52.29 | 58.79 |
 | Tokio split | on each endpoint | 25.59 | 37.21 | 43.26 |
 | Tokio split | separate Tokio thread | 39.20 | 54.00 | 59.35 |
 | Tokio split | Ritsu epoll thread | 38.41 | 53.82 | 58.25 |
@@ -690,8 +687,8 @@ of per-round percentiles in microseconds.
 | Tokio shared | Ritsu epoll thread | 41.89 | 58.09 | 63.89 |
 
 Moving only Tokio readiness off its endpoint threads costs 13.61 µs
-in the split control and 30.77 µs in the shared control. The three Ritsu
-wake layouts differ by less than 0.7 µs at p50. The next experiment should
+in the split control and 30.77 µs in the shared control. The next experiment
+should
 let a parked worker poll readiness, retaining a fallback for workers busy
 in user polls. Keep owner affinity for started tasks until the cost of
 migration is isolated. Shared Tokio changes placement and scheduler

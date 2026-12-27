@@ -35,19 +35,15 @@ rounds per configuration. The table shows median elapsed milliseconds
 and median per-round p99 yield latency for the largest workload, 4,096
 rotate-and-add operations per turn.
 
-| Backend | Active split | Elapsed ms | Yield p99 µs |
+| Workers | Active split | Elapsed ms | Yield p99 µs |
 | --- | ---: | ---: | ---: |
 | Work stealing | 8/8 | 21.52 | 40.61 |
 | Work stealing | 12/4 | 29.93 | 45.15 |
 | Work stealing | 16/0 | 39.92 | 69.71 |
-| Atomic slots | 8/8 | 20.18 | 41.02 |
-| Atomic slots | 12/4 | 29.93 | 58.78 |
-| Atomic slots | 16/0 | 39.67 | 66.58 |
 
-When all runnable jobs were on one worker, elapsed time rose by 1.85×
-and 1.97× respectively. At zero work, work stealing changed from 1.90 ms
-to 1.99 ms and atomic slots from 1.12 ms to 2.17 ms. Small jobs are
-especially sensitive to the load on this shared host.
+When all runnable jobs were on one worker, elapsed time rose by 1.85×.
+At zero work it changed from 1.90 ms to 1.99 ms. Small jobs are especially
+sensitive to the load on this shared host.
 
 For CPU-heavy jobs whose work becomes known only after admission, try
 splitting off movable units of work before considering migration of a

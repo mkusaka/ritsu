@@ -77,7 +77,7 @@ driver.
 | RITSU_DEMO_SECONDS | Length of the main phase, default 5 |
 | RITSU_DEMO_CLIENTS | Paste and chat clients, default 4 each |
 | RITSU_DEMO_RESTARTS | Repetitions of step 7, default 2 |
-| RITSU_DEMO_BACKEND, RITSU_DEMO_STEALING | Worker backend and work stealing of the server |
+| RITSU_DEMO_STEALING | Work stealing of the server |
 | RITSU_DEMO_DRIVER | I/O driver of the server in the service tests |
 
 The [workflow](../.github/workflows/demo.yml) runs five minutes per driver on Linux.
@@ -109,7 +109,7 @@ likely, medium means a workaround was needed, low means an annoyance.
 | Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | `ServeConfig::abort` now ends the grace period at any time. The runtime still takes durations |
 | Low | `RateLimiter` cannot say whether it is full, which decides if an idle client can be forgotten. `Limited::Queued` has no delay | A timestamp for each client | `available` |
 | Low | `FileSystem` has no file locks and does not say that a directory can be opened and synced, which an atomic replace needs | `std::fs::File::try_lock`, and `open(dir).sync_all()` | Document it, or add `replace` |
-| Low | `IoDriver` and `ExperimentalBackend` cannot be parsed from text, and `RuntimeBuilder` does not reveal its default number of workers | Two matches and `available_parallelism` | `FromStr` |
+| Low | `IoDriver` cannot be parsed from text, and `RuntimeBuilder` does not reveal its default number of workers | A match and `available_parallelism` | `FromStr` |
 
 ### Resolved
 
@@ -168,5 +168,5 @@ noted. Nothing has run on Linux yet. Only Clippy has checked that target.
 | Run | Result |
 | --- | --- |
 | 150 s per driver | Worker driver: 6157 uploads, 4073 downloads, 246114 chat messages and 921 rude disconnects. 18 descriptors before and after, 18960 and 17072 KiB resident. The reactor driver passed too |
-| 8 s for each driver, the five other backends, work stealing off and on | All 20 passed |
+| 8 s for each driver, work stealing off and on | All passed |
 | Release build, 12 shutdowns under load per driver | All 24 exited with 0 within 1.6 s of a 10 s limit. Every acknowledged paste was intact |

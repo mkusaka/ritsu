@@ -426,8 +426,7 @@ The negative control permits stealing a pinned first ticket and must fail.
 thief or closer iteration with arbitrary interference. Closure is assumed monotone,
 and an unpublished slot stays reserved by the publisher. Publication, owner pop and steal feed the
 production packed replacement and reply directly into the shared CAS
-branch. The reference array witnesses the slot partition. This flows into
-[the atomic runtime proof](../crates/ritsu/proofs/atomic_pool.rs).
+branch. The reference array witnesses the slot partition.
 A control that returns the claimed ID but writes back the unchanged word
 must fail. The proof uses vstd's SC atomic and byte conversion contracts. A stale
 CAS must return the competing word with no ticket. An equal-word ABA claims
@@ -528,16 +527,13 @@ the source ticket RMW sequence and two separate mask histories. After
 a successful steal, the next source reservation sees the emptied slot.
 The worker sees the destination's prior release. Its eventual retirement
 carries both task initialization and retirement to the next destination
-reservation. This assumes the runtime's per-thread ordering between
+reservation. This assumes per-thread ordering between
 claim, clearing, source release and retirement. A separate lemma checks a
 producer that discovers close via failed Acquire CAS. Owner drains may
 intervene. Adjacent slot exchanges still recover the producer's pointer.
 
-[Lease Loom checks](../crates/verus-memory/loom/tests/lease_visibility.rs)
-include the actual runtime lease and queue. The observer samples relaxed
-payload and completion flags before either join. A relaxed reservation
-mutation exposes a stale retirement. With the weak-memory verifier from
-[memory.md](memory.md), the matching negative control is
+With the weak-memory verifier from [memory.md](memory.md), the negative control
+is
 
 ```bash
 "$IRC11_VERUS" --cfg lease_relaxed_control crates/verus-memory/irc11/queue.rs
@@ -2518,40 +2514,6 @@ Dropping a share from the map or selecting a missing callback share
 fails verification. The cycle passed 80 obligations. The witness
 does not establish scheduler fairness.
 
-### Capacity notification cost
-
-A diagnostic A/B compared the current per-worker notification swap with
-a disposable build whose `Capacity::signal` body was empty. That control
-cannot serve waiting submitters. Only the nonwaiting `atomic_workers`
-benchmark is valid for this comparison. Both builds used the same sources,
-Rust toolchain, optimization profile and benchmark settings. An older
-binary produced inconsistent differences and was excluded because it also
-predated unrelated runtime changes.
-
-Use two disposable source copies with the same lockfiles. In the control
-copy only, replace the body of `signal` in
-`crates/ritsu/src/runtime/admission/capacity.rs` with an empty block.
-Set `CURRENT` and `CONTROL` to the corresponding absolute directories.
-
-```sh
-for tree in "$CURRENT" "$CONTROL"; do
-    cargo +stable build --locked --release --manifest-path "$tree/perf/Cargo.toml" --bin atomic_workers
-done
-for tree in "$CURRENT" "$CONTROL" "$CONTROL" "$CURRENT" "$CONTROL" "$CURRENT" "$CURRENT" "$CONTROL"; do
-    taskset -c 5-8 "$tree/perf/target/release/atomic_workers" >> "$tree/rotations.csv"
-done
-```
-
-Exclude round zero from each run. Compare median ns/task over 36 rounds
-for each worker count, backend and placement. Across 15 cases, the
-geometric mean of current/control ratios was 1.014. Individual differences
-ranged from −30% to +80% on this loaded host. For a sensitivity check,
-restrict the benchmark to one worker, replace ROUNDS = 64 with 512,
-reverse the order and use `taskset -c 5`. Median control/current ns per
-task were 271/258 (atomic), 306/293 (inline) and 280/266 (slots). These
-samples do not establish a speedup or a regression bound. The benchmark
-never registers a waiter and does not measure broadcast contention.
-
 ### B197. Direct owner rollback
 
 A direct clone now uses the same anchor-first evaluation as upgrade.
@@ -2641,15 +2603,6 @@ debit mutation passed. The input still supplies the failed iRC11 events
 with their actual observed values. The pinned executable wrapper passes
 the expected operand to the failure relation.
 
-### B205. Worker rescan publication
-
-The [rescan client](../crates/verus-memory/irc11/worker_rescan.rs)
-executes both shared swaps against typed weak atomics. The notification
-point carries the post-swap permission. Moving notification before
-publication fails the control. A take after a contiguous burst sees
-every publishing thread's view. All 14 obligations and the shared-token
-Loom case passed. OS unpark and eventual thread service remain external.
-
 ### B206. Worker capacity and return publication
 
 The [returns client](../crates/verus-memory/irc11/worker_returns.rs)
@@ -2662,8 +2615,8 @@ the producer's increment and exchange, from a dense gate frontier.
 It does not establish arbitrary gate history density after the reset
 store, or service of the waiter. The client passed 50 obligations and
 the disarmed-gate mutation. The original arithmetic and dispatch proofs
-passed 33 and 73 obligations. Seven remote and ticket pool Loom cases,
-Clippy and Ohm passed with both worker changes.
+passed 33 and 73 obligations. The
+remote Loom cases passed with the change.
 
 ### B207. Reusable return gate and conditional progress
 

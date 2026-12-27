@@ -24,12 +24,8 @@ assert!(polls >= 1);
 | `polls` | Cooperative poll entries across executors, including driver and root polls |
 | `budget_yields` | Checkpoints that exhausted a poll budget |
 | `explicit_yields` | First polls of `yield_now` |
-| `ticket_posts` | Successful ticket publications, including initial schedules |
-| `signal_reuses` | Retired separate ticket signals reused with exclusive access |
-| `ticket_retirements` | Dispatched ticket jobs retired by completion, cancellation or unwind |
 
-The last three require 64-bit atomic support. Retirement excludes idle
-jobs discarded by teardown. Counters use relaxed atomics, wrap at
+Counters use relaxed atomics, wrap at
 `usize::MAX` and can reflect different instants. Use wrapping differences
 and join workers before comparing final totals. Concurrent unrelated work
 also counts. Enabled builds pay the cost of shared increments.

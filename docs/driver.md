@@ -87,20 +87,17 @@ long turns follow short ones, and then this bound does not hold.
 after turns of length T. The reactor thread queues a ready task during the
 running turn, so it waits for the rest of that turn and three more, at most
 4T. If the owner looks only after the running task is back in the queue, a
-fifth turn comes first. The local executor, and so the default backend, looks
-between the poll and that return. Events then keep their order of arrival. The
-ticket backends publish a task's own wake during its poll and cannot do this.
-They wait for one more turn.
+fifth turn comes first. The local executor, which
+also runs the workers, looks between the poll and that return. Events then keep
+their order of arrival.
 
 The table counts the long turns that start between an event and the poll of
 its reader, in 15 runs. It does not depend on the load of the machine.
 
-| Backends, driver | Without the time bound | With it |
+| Driver | Without the time bound | With it |
 | --- | --- | --- |
-| mutex, reactor thread | 3 | 3 |
-| mutex, worker | 4 to 7 | 3 |
-| ticket backends, reactor thread | 3, once 4 | 3 |
-| ticket backends, worker | 3 to 8 | 4 |
+| Reactor thread | 3 | 3 |
+| Worker | 4 to 7 | 3 |
 
 The turns took 2 ms, so the watchdog cut the numbers without the bound short.
 It no longer matters here. It only acts on a turn of more than 10 ms, and the
@@ -152,10 +149,9 @@ again. If another thread ever takes an interrupt from the queue, it must send
 it again.
 
 The token belongs to the driver, not to the thread. User code that runs on a
-worker between its last scan and the sleep, such as a waker, can consume the
-thread's park token but never this one. Without a driver the worker restores
-the thread token after such a callback. Both modes are in the Loom model of
-the atomic worker.
+worker between its last scan and the sleep, such as a waker, can consume the thread's
+park token but never this one. Without a driver the executor sleeps on a
+condition variable, which no callback can consume either.
 
 A waker holds the token strongly and the queue weakly. Keeping a waker does
 not keep a descriptor open.
@@ -301,21 +297,21 @@ came first, so the notification of 2 reaches it.
 | Sleep until a deadline against a cancellation, a remote wake and the watchdog | Loom, with the production token and [deadline steps](../crates/ritsu/src/io/deadline_steps.rs). The alarm and the clock are modeled |
 | When the timerfd is set | [driver-token.py](../scripts/driver-token.py) projects `Alarm::set` for Verus: it goes off after now and no later than the next deadline |
 | Timers that move, relief, order, hostile wakers, failure | [Unit tests](../crates/ritsu/src/io/deadline_tests.rs) |
-| Timers on every backend, changes from other threads, fallback to the timer thread | [Timer tests](../crates/ritsu/tests/driver_timers.rs) and [thread tests](../crates/ritsu/tests/driver_timer_thread.rs) |
+| Timers with and without stealing, changes from other threads, fallback to the timer thread | [Timer tests](../crates/ritsu/tests/driver_timers.rs) and [thread tests](../crates/ritsu/tests/driver_timer_thread.rs) |
 | Moves, eviction, relief, failure of a queue | [Unit tests](../crates/ritsu/src/io/worker_tests.rs) on private queues |
-| Races with parking on every backend, blocked workers, sockets outside a runtime | [Integration tests](../crates/ritsu/tests/io_driver.rs) |
+| Races with parking with and without stealing, blocked workers, sockets outside a runtime | [Integration tests](../crates/ritsu/tests/io_driver.rs) |
 | Descriptor leaks and reactor shutdown | [Shutdown test](../crates/ritsu/tests/io_driver_shutdown.rs) |
 | All stress suites | `RITSU_STRESS_IO=worker cargo +stable test -p ritsu-stress` |
 
 Nine deliberate faults in the code or the models, such as a skipped interrupt, eviction or relief, each
-failed at least one model or test. A complete Verus proof of the watchdog protocol remains open. `scripts/drive-proof.py` checks that
-without a driver the workers still sleep exactly as in the park proof.
+failed at least one model or test. A complete Verus proof of the watchdog protocol remains open.
+`scripts/drive-proof.py` checks how often a busy owner looks at its queue.
 
 ## Measurement
 
 `worker_tcp` has two rows for this option, `fixed-worker` and
-`embedded-worker`. Everything else in them equals `fixed-native` and
-`embedded-native`. The [samples](../perf/worker-driver-macos.csv) come from
+`stealing-worker`. Everything else in them equals `fixed-native` and
+`stealing-native`. The [samples](../perf/worker-driver-macos.csv) come from
 three runs of eleven rotating rounds on a ten-core Mac with a load average
 near 290. Values are p50 in microseconds over 33 rounds.
 
@@ -323,13 +319,11 @@ near 290. Values are p50 in microseconds over 33 rounds.
 | --- | --- | ---: | ---: |
 | fixed-native | reactor thread | 29.2 | 25.2 |
 | fixed-worker | worker | 22.9 | 20.0 |
-| embedded-native | reactor thread | 27.9 | 24.5 |
-| embedded-worker | worker | 24.6 | 20.4 |
+
 | split-tokio | each endpoint | 22.8 | 19.2 |
 | shared-tokio | workers | 25.5 | 21.1 |
 
-The option beat its own default in 31 of 33 rounds for fixed and in 28 of 33
-for embedded. It won about half of the rounds against split Tokio, so no
+The option beat its own default in 31 of 33 rounds. It won about half of the rounds against split Tokio, so no
 difference to Tokio can be claimed. The first run was much slower for every
 row. Tail latency on this host only reflects the load.
 
@@ -343,7 +337,6 @@ The Linux worker TCP workflow includes both rows.
   once, as for a socket event.
 - A socket that moves between more than two threads stays on the reactor
   thread, even if it later settles on one worker.
-- The ticket backends queue an event behind the task that just yielded.
 - With a registered socket or timer the clock is still read after every turn,
   about 25 ns.
 - The Linux [comparison](defaults.md) predates the skipped looks. Repeat it
@@ -478,27 +471,6 @@ service and resets the count. Removing either trigger must fail.
 The input is the elapsed time at that boundary, rounded down to whole
 microseconds. Clock accuracy, calls to turn, the end of a running poll,
 a healthy queue and successful delivery are separate obligations.
-
-The same check projects the scheduler's queue mark retirement from
-marks.rs. It models a single owner clear and recheck with arbitrary
-producer sets in between. The word retains those sets, preserves other
-lanes and restores its own bit if work was found. No overlapping owner
-clear is allowed in this interval. The mask is arbitrary, so this check
-does not establish the queue index, the scan or visibility of the queue
-payload. The weak-memory argument is separate.
-
-For cyclic lookup the checker takes the two mask branches from
-Marks::next. The intersection of the first and last samples must
-survive their combined filters. Equal samples reconstruct the word
-exactly. A separate distance witness puts each other word strictly
-between those visits before modular reduction. This is conditional on
-the start index and allocation bounds. A bit set after its half was
-read can be missed and still needs a wake token. The proof does not
-cover trailing_zeros or bind the samples to a single snapshot.
-
-[The Loom run](https://github.com/mkusaka/ritsu/actions/runs/52045826849/job/160925052537)
-includes a 65-lane wraparound with an adjacent publication and a
-racing enqueue during a same-lane recheck. Both use production marks.
 
 ### Private driver token visibility
 

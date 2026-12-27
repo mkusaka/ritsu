@@ -3,7 +3,7 @@
 Keep the reactor thread and Mutex. The busy-worker regression no longer
 appears. With no sockets and 1,000 periodic timers, the worker driver
 misses the [10% timer limit](defaults.md#limits) on both machines.
-The embedded backend still costs more CPU under timer and mixed loads.
+The embedded backend, deleted since, cost more CPU under timer and mixed loads.
 
 [Run 52043021369](https://github.com/mkusaka/ritsu/actions/runs/52043021369)
 used 58911b1a on Ubuntu 24.04 with rustc 1.100.1 (20ddd0171), locked

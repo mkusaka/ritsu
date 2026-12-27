@@ -28,14 +28,14 @@ correspondence to an arena allocation, mutex exclusivity, callback
 execution and executor fairness remain assumptions.
 
 Run the [Loom suite](../crates/ritsu/loom/tests/join_set.rs) and the
-[worker tests](../crates/ritsu/tests/join_set.rs). The latter include all
-five constructors on targets with 64-bit atomics, repeated key reuse,
+[worker tests](../crates/ritsu/tests/join_set.rs). The latter run with and without
+stealing and include repeated key reuse,
 shutdown, parent replacement and budget exhaustion.
 
 ## Comparison with scanning
 
 The release binaries join_repoll and join_set in perf run against a
-single inline worker. Medians exclude warmup round zero. The
+single worker. The samples used an earlier worker that has been removed. Medians exclude warmup round zero. The
 [spurious poll sample](../perf/join-repoll.csv) polls each waiting set
 512 times per round after the initial probe. The scan checks every
 pending handle in an arena. The FIFO checks the parent registration.
