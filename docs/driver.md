@@ -237,7 +237,7 @@ came first, so the notification of 2 reaches it.
 | All stress suites | `RITSU_STRESS_IO=worker cargo +stable test -p ritsu-stress` |
 
 Nine deliberate faults in the code or the models, such as a skipped interrupt, eviction or relief, each
-failed at least one model or test. There is no Verus proof of this protocol. `scripts/drive-proof.py` checks that
+failed at least one model or test. A complete Verus proof of the watchdog protocol remains open. `scripts/drive-proof.py` checks that
 without a driver the workers still sleep exactly as in the park proof.
 
 ## Measurement
@@ -427,3 +427,18 @@ cover trailing_zeros or bind the samples to a single snapshot.
 [The Loom run](https://github.com/mkusaka/ritsu/actions/runs/52045826849/job/160925052537)
 includes a 65-lane wraparound with an adjacent publication and a
 racing enqueue during a same-lane recheck. Both use production marks.
+
+### Private driver token visibility
+
+The [iRC11 client](../crates/verus-memory/irc11/driver_token.rs) uses
+the same park CAS and token swaps as the driver and Loom. The owner
+attempts EMPTY to PARKED. A failed CAS leaves the atomic history alone
+and the owner resets by exchange. Each publication sets NOTIFIED and
+owes an interrupt precisely when the previous byte was PARKED.
+
+Given a successful park, a nonempty sequence of publications, and a
+resume on the same uninterrupted modification order, only the first
+publisher owes an interrupt. The reset acquires every publication.
+The history and role ordering are premises. The proof does not derive
+the OS wake, watchdog scan, or eventual owner service. A negative
+control discards the first publisher's interrupt obligation.

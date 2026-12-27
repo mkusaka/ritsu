@@ -266,20 +266,40 @@ def marks_projection(template):
             .replace("// SELECT_MARK", f"Some({pick})").replace("// ADVANCE_MARK", advance))
 
 
+def token_access(text):
+    for signature, operation in [
+        ("macro_rules! token_park", """
+            ($cell:expr $(, $proof:expr)*) => {
+                $cell.compare_exchange(EMPTY, PARKED, Ordering::AcqRel, Ordering::Acquire $(, $proof)*)
+            };
+        """),
+        ("macro_rules! token_swap", """
+            ($cell:expr, $next:expr $(, $proof:expr)*) => {
+                $cell.swap($next, Ordering::AcqRel $(, $proof)*)
+            };
+        """),
+        ("macro_rules! interrupt_due", "($previous:expr) => { $previous == PARKED };"),
+    ]:
+        if body(text, signature) != compact(operation):
+            raise ValueError("review shared token operation at " + signature)
+
+
 def project():
+    token_access(compact((IO / "token_access.rs").read_text()))
     source = (IO / "parker.rs").read_text()
     text = compact(source)
     template = (ROOT / "crates/ritsu/proofs/support/driver_token.rs").read_text()
     fields = re.findall(r"^const (?:EMPTY|PARKED|NOTIFIED): u8 = \d+;", source, re.M)
-    if len(fields) != 3 or "Self(AtomicU8::new(EMPTY))" not in text:
+    if fields != ["const EMPTY: u8 = 0;", "const PARKED: u8 = 1;", "const NOTIFIED: u8 = 2;"] or "Self(AtomicU8::new(EMPTY))" not in text:
         raise ValueError("review token initialization")
     template = template.replace("// CONSTANTS", "\n".join(fields))
     for name in ("prepare", "resume", "notify"):
         code = body(text, f"fn {name}(")
-        code = re.sub(r"self\.0\.swap\((\w+),Ordering::AcqRel\)", r"swap(cell,\1)", code)
+        code = code.replace("interrupt_due!(token_swap!(self.0,NOTIFIED))", "swap(cell,NOTIFIED)==PARKED")
+        code = code.replace("token_swap!(self.0,EMPTY)", "swap(cell,EMPTY)")
         if name == "prepare":
             code = code.replace("letempty=", "let empty=")
-            code = code.replace("self.0.compare_exchange(EMPTY,PARKED,Ordering::AcqRel,Ordering::Acquire).is_ok()",
+            code = code.replace("token_park!(self.0).is_ok()",
                                 "cas(cell,EMPTY,PARKED)")
             code = code.replace("if!empty{", "if !empty {if race {let extra=notify(cell);assert(!extra);}")
         if "self." in code or "Ordering" in code:

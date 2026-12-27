@@ -716,6 +716,16 @@ compact = scope["compact"]
 scope["check_occupancy"](compact((source / "parker.rs").read_text()),
                          compact((source / "worker.rs").read_text()))
 PY
+model=crates/verus-memory/irc11/driver_token.rs
+"$IRC11_VERUS" "$model"
+if "$IRC11_VERUS" --cfg drop_interrupt_control --verify-root --verify-function exchange "$model" >"$log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$log" ||
+    ! grep -Fq 'assert(requested==(publish && value==PARKED))' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected dropping the first interrupt after a successful owner park."
+
 model=crates/verus-memory/irc11/driver_occupancy.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg forget_owner_cut --verify-root --verify-function owner_read "$model" >"$log" 2>&1 ||

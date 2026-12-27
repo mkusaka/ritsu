@@ -2,6 +2,8 @@
 //! file with its own atomics. See docs/driver.md.
 use crate::atomic::{fence, AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
+include!("token_access.rs");
+
 const EMPTY: u8 = 0;
 const PARKED: u8 = 1;
 const NOTIFIED: u8 = 2;
@@ -19,24 +21,21 @@ impl Token {
     /// Owner only. Returns false after consuming an earlier notification. On
     /// true, wait on the queue and then call `resume`.
     pub(crate) fn prepare(&self) -> bool {
-        let empty = self
-            .0
-            .compare_exchange(EMPTY, PARKED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
+        let empty = token_park!(self.0).is_ok();
         if !empty {
-            self.0.swap(EMPTY, Ordering::AcqRel);
+            token_swap!(self.0, EMPTY);
         }
         empty
     }
 
     /// Owner only. Acquires whatever was published before a notification.
     pub(crate) fn resume(&self) {
-        self.0.swap(EMPTY, Ordering::AcqRel);
+        token_swap!(self.0, EMPTY);
     }
 
     /// Publish the work first. The caller must interrupt the queue on true.
     pub(crate) fn notify(&self) -> bool {
-        self.0.swap(NOTIFIED, Ordering::AcqRel) == PARKED
+        interrupt_due!(token_swap!(self.0, NOTIFIED))
     }
 
     pub(crate) fn parked(&self) -> bool {
