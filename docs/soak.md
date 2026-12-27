@@ -569,3 +569,31 @@ loss of all kernel evidence remains outside the claim.
 
 Replay the [records](../perf/uring-recovery-6b1df6bf.txt) with
 `python3 scripts/fault-report.py perf/uring-recovery-6b1df6bf.txt 1800 perf/uring-recovery-6b1df6bf.txt --mixed`.
+
+### One hour of concurrent recovery
+
+[Linux job 161026729653](https://github.com/mkusaka/ritsu/actions/runs/52077674536/job/161026729653)
+ran the strict native preflights on b52a58e8 and then exercised two
+processes concurrently. Both required io_uring. Together they recovered
+158,400 requests.
+
+| Workload | Waves | Recoveries | Elapsed (ms) | Worst wave (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Six lanes | 15,840 | 95,040 | 3,600,028 | 229 |
+| Four rings under descriptor pressure | 15,840 | 63,360 | 3,600,019 | 229 |
+
+The six-lane p50, p95 and p99 were all 227 ms. Double loss peaked at
+229 ms for the reaper and 228 ms for local recovery. The 31,680 delayed
+requests peaked at 108 ms for each owner. All four descriptor pressure
+combinations completed 15,840 times. Peak idle descriptor count was six
+in that process.
+
+Both processes started and ended with six descriptors and two threads.
+Of 61 six-lane checkpoints, wave 8,448 recorded seven descriptors and
+nine threads. The remaining checkpoints recorded six descriptors and
+three or four threads. These samples cannot bound peak usage or prove
+absence of leaks. Progress assumes eventual kernel evidence, and the
+observed times do not provide a deadline.
+
+Replay the [records](../perf/uring-recovery-b52a58e8.txt) with
+`python3 scripts/fault-report.py perf/uring-recovery-b52a58e8.txt 3600 perf/uring-recovery-b52a58e8.txt --mixed`.
