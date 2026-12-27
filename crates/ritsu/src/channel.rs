@@ -519,8 +519,11 @@ pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpi
 pub(crate) use wait_input::SendInput;
 
 impl<T> Drop for SendInput<T> {
+    #[inline]
     fn drop(&mut self) {
-        if std::mem::needs_drop::<T>() && self.0.is_some() {
+        // There is no observer or relay here. Ordinary field drop propagates
+        // a first panic directly. During unwind isolate a secondary panic.
+        if std::mem::needs_drop::<T>() && self.0.is_some() && std::thread::panicking() {
             abandon_input(None, None, &mut self.0);
         }
     }
