@@ -311,3 +311,22 @@ fn retirement_race<T,W>(mut m:Protected<T,W>,head:u128,middle:u128,last:u128,
     (retired.unwrap(),selected.unwrap().1,forward.unwrap().1,unused.unwrap(),m.into_inner())
 }
 }
+
+verus! {
+// The runtime instantiates the slot bodies with Box<T>. Moving the box in
+// and out of the slot preserves the value, including a write through it.
+fn boxed_payload<T>(a:T,b:T)->(out:(T,T))
+    ensures out==(a,b),
+{
+    let mut slot=Some(Box::new(a));
+    let mut guard=take_unreserved(&mut slot,false);
+    assert(slot.is_none());
+    let old={
+        let place:&mut Box<T>=edit_slot(&mut guard);
+        exchange_value(&mut **place,b)
+    };
+    restore_guard(&mut slot,&mut guard);
+    assert(guard.is_none());
+    (old,*take_slot(slot))
+}
+}

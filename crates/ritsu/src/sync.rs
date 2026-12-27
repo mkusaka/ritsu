@@ -29,7 +29,9 @@ mod groups;
 pub(crate) use groups::InlineLatch;
 pub use groups::{Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker};
 mod locks;
-pub use locks::{Lock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+pub use locks::{
+    Lock, Mutex, MutexGuard, OwnedMutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use crate::primitives::{wake_batch, RegisteredTickets, Ticket};
 use std::{

@@ -141,3 +141,155 @@ mod lock_misuse {
         drop(first);
     }
 }
+
+mod mutex_storage {
+    use ritsu::sync::{Mutex, MutexGuard, OwnedMutexGuard};
+    use std::{
+        cell::Cell,
+        future::Future,
+        panic::{catch_unwind, AssertUnwindSafe},
+        pin::pin,
+        sync::Arc,
+        task::{Context, Poll, Waker},
+    };
+
+    fn poll<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    #[test]
+    fn the_value_keeps_its_address_across_owners() {
+        let mut lock = Mutex::new([7u8; 1024]);
+        let first = lock.try_lock().unwrap();
+        let address = first.as_ptr();
+        assert!(size_of_val(&first) <= 2 * size_of::<usize>());
+        let mut wait = Box::pin(lock.lock());
+        assert!(poll(wait.as_mut()).is_pending());
+        drop(first);
+        let Poll::Ready(mut second) = poll(wait.as_mut()) else {
+            panic!("the waiter was not selected")
+        };
+        drop(wait);
+        assert_eq!(second.as_ptr(), address);
+        second[1023] = 8;
+        drop(second);
+        assert_eq!(lock.get_mut().as_ptr(), address);
+        assert_eq!(lock.into_inner()[1022..], [7, 8]);
+    }
+
+    #[test]
+    fn an_owned_guard_outlives_every_other_handle() {
+        let marker = Arc::new(());
+        let lock = Arc::new(Mutex::new(vec![marker.clone()]));
+        let mut guard = lock.clone().try_lock_owned().unwrap();
+        assert!(lock.clone().try_lock_owned().is_none());
+        drop(lock);
+        let added = marker.clone();
+        std::thread::spawn(move || guard.push(added))
+            .join()
+            .unwrap();
+        assert_eq!(Arc::strong_count(&marker), 1);
+    }
+
+    #[test]
+    fn owned_and_borrowing_waiters_share_one_queue() {
+        let lock = Arc::new(Mutex::new(1));
+        let held = lock.clone().try_lock_owned().unwrap();
+        let mut selected = Box::pin(lock.clone().lock_owned());
+        let mut borrowing = pin!(lock.lock());
+        let mut last = pin!(lock.clone().lock_owned());
+        assert!(poll(selected.as_mut()).is_pending());
+        assert!(poll(borrowing.as_mut()).is_pending());
+        assert!(poll(last.as_mut()).is_pending());
+        drop(held);
+        // The lock is reserved, so nobody can overtake.
+        assert!(lock.try_lock().is_none());
+        assert!(lock.clone().try_lock_owned().is_none());
+        assert!(poll(last.as_mut()).is_pending());
+        // Cancelling the selected call forwards the reservation.
+        drop(selected);
+        let Poll::Ready(mut guard) = poll(borrowing.as_mut()) else {
+            panic!("the reservation was lost")
+        };
+        *guard += 1;
+        assert!(poll(last.as_mut()).is_pending());
+        drop(guard);
+        let Poll::Ready(guard) = poll(last.as_mut()) else {
+            panic!("the last waiter was not selected")
+        };
+        assert_eq!(*guard, 2);
+        drop(guard);
+        assert!(lock.try_lock().is_some());
+    }
+
+    #[test]
+    fn a_panicking_value_destructor_releases_the_lock() {
+        struct Loud(u8);
+        impl Drop for Loud {
+            fn drop(&mut self) {
+                if self.0 == 1 {
+                    panic!("loud");
+                }
+            }
+        }
+        let lock = Arc::new(Mutex::new(Loud(1)));
+        let mut wait = pin!(lock.lock());
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            let mut guard = lock.clone().try_lock_owned().unwrap();
+            assert!(poll(wait.as_mut()).is_pending());
+            *guard = Loud(2);
+        }));
+        assert_eq!(failure.unwrap_err().downcast_ref(), Some(&"loud"));
+        let Poll::Ready(guard) = poll(wait) else {
+            panic!("the unwinding guard kept the lock")
+        };
+        assert_eq!(guard.0, 2);
+    }
+
+    // An inherent constant wins over the trait's if its bound holds.
+    trait No {
+        const SEND: bool = false;
+        const SYNC: bool = false;
+    }
+    impl<T: ?Sized> No for T {}
+    struct Sends<T: ?Sized>(std::marker::PhantomData<T>);
+    impl<T: ?Sized + Send> Sends<T> {
+        const SEND: bool = true;
+    }
+    struct Syncs<T: ?Sized>(std::marker::PhantomData<T>);
+    impl<T: ?Sized + Sync> Syncs<T> {
+        const SYNC: bool = true;
+    }
+
+    #[test]
+    fn auto_traits_follow_the_value() {
+        type Local = std::rc::Rc<()>;
+        type Unshared = Cell<u8>;
+        assert_eq!(
+            [
+                Syncs::<Mutex<Unshared>>::SYNC,
+                Syncs::<Mutex<Local>>::SYNC,
+                Sends::<Mutex<Local>>::SEND,
+            ],
+            [true, false, false]
+        );
+        assert_eq!(
+            [
+                Sends::<MutexGuard<'_, Unshared>>::SEND,
+                Syncs::<MutexGuard<'_, Unshared>>::SYNC,
+                Syncs::<MutexGuard<'_, u8>>::SYNC,
+                Sends::<MutexGuard<'_, Local>>::SEND,
+            ],
+            [true, false, true, false]
+        );
+        assert_eq!(
+            [
+                Sends::<OwnedMutexGuard<Unshared>>::SEND,
+                Syncs::<OwnedMutexGuard<Unshared>>::SYNC,
+                Syncs::<OwnedMutexGuard<u8>>::SYNC,
+                Sends::<OwnedMutexGuard<Local>>::SEND,
+            ],
+            [true, false, true, false]
+        );
+    }
+}

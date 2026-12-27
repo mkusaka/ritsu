@@ -29,8 +29,10 @@ use std::{
 // bypass locking have nothing to return then.
 const FORGOTTEN: &str = "a guard of this lock was forgotten";
 
+// The value has its own allocation. A guard takes the box out of the slot, so
+// ownership still moves with the lock while the value stays where it is.
 struct State<T> {
-    data: Option<T>,
+    data: Option<Box<T>>,
     queue: RegisteredTickets,
     reserved: bool,
 }
@@ -40,9 +42,9 @@ struct State<T> {
 /// callers cannot overtake them. There is no poisoning. If a task panics
 /// while holding the guard, the next owner sees the value as it was left.
 ///
-/// The guard holds the value itself, so locking and unlocking move `T`. Put
-/// large values in a `Box`. Forgetting a guard loses the value. Later locks then
-/// wait forever.
+/// The value lives in its own allocation. Locking hands over a pointer to it, so
+/// the cost does not depend on the size of `T` and its address does not change.
+/// Forgetting a guard leaks the value. Later locks then wait forever.
 ///
 /// ```
 /// use ritsu::{future, sync::Mutex, LocalExecutor};
@@ -64,7 +66,7 @@ impl<T> Mutex<T> {
     /// Create an unlocked mutex.
     pub fn new(value: T) -> Self {
         Self(Cell::new(State {
-            data: Some(value),
+            data: Some(Box::new(value)),
             queue: RegisteredTickets::default(),
             reserved: false,
         }))
@@ -89,6 +91,49 @@ impl<T> Mutex<T> {
             value: Some(crate::primitives::try_lock_slot(&mut state.data, reserved)?),
         })
     }
+    /// Like [`Mutex::lock`], but the guard keeps the mutex alive through the
+    /// `Arc` instead of borrowing it, so it can move into a spawned task.
+    ///
+    /// The call joins the queue on its first pending poll. Dropping it leaves the
+    /// queue, or passes on the lock if it was already reserved for the call.
+    ///
+    /// ```
+    /// use ritsu::{sync::Mutex, LocalExecutor};
+    /// use std::sync::Arc;
+    ///
+    /// let log = Arc::new(Mutex::new(Vec::new()));
+    /// let mut guard = LocalExecutor::new().run_until(log.clone().lock_owned());
+    /// std::thread::spawn(move || guard.push("done")).join().unwrap();
+    /// assert_eq!(*log.try_lock().unwrap(), ["done"]);
+    /// ```
+    pub async fn lock_owned(self: Arc<Self>) -> OwnedMutexGuard<T> {
+        let value = self.lock().await.into_value();
+        OwnedMutexGuard { lock: self, value }
+    }
+    /// Take the lock as [`Mutex::lock_owned`] does if it is free and not reserved
+    /// for a waiter. Otherwise the `Arc` is dropped.
+    pub fn try_lock_owned(self: Arc<Self>) -> Option<OwnedMutexGuard<T>> {
+        let value = self.try_lock()?.into_value();
+        Some(OwnedMutexGuard { lock: self, value })
+    }
+    // Return the value of a guard and select the oldest waiter. The waker runs
+    // after the state is unlocked.
+    #[inline(always)]
+    fn release(&self, value: &mut Option<Box<T>>) {
+        let mut state = self.0.lock().unwrap();
+        restore_guard(&mut state.data, value);
+        if state.queue.is_empty() {
+            return;
+        }
+        let State {
+            queue, reserved, ..
+        } = &mut *state;
+        let wake = queue.select_lock(reserved);
+        drop(state);
+        if let Some(waker) = wake {
+            crate::primitives::wake_selected(waker);
+        }
+    }
     /// Consume the mutex and return the value.
     ///
     /// # Panics
@@ -96,7 +141,7 @@ impl<T> Mutex<T> {
     pub fn into_inner(self) -> T {
         let data = self.0.into_inner().unwrap().data;
         assert!(data.is_some(), "{FORGOTTEN}");
-        take_slot(data)
+        *take_slot(data)
     }
     /// Access the value without locking, using the exclusive borrow.
     ///
@@ -105,7 +150,7 @@ impl<T> Mutex<T> {
     pub fn get_mut(&mut self) -> &mut T {
         let data = &mut self.0.get_mut().unwrap().data;
         assert!(data.is_some(), "{FORGOTTEN}");
-        edit_slot(data)
+        edit_slot(data).as_mut()
     }
 }
 impl<T: Default> Default for Mutex<T> {
@@ -215,40 +260,60 @@ impl<T> Drop for Lock<'_, T> {
 #[must_use]
 pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
-    value: Option<T>,
+    value: Option<Box<T>>,
 }
 impl<'a, T> MutexGuard<'a, T> {
     pub(super) fn source(&self) -> &'a Mutex<T> {
         self.lock
     }
+    // The caller now owns the lock. Only a borrow and None are forgotten.
+    fn into_value(mut self) -> Option<Box<T>> {
+        let value = self.value.take();
+        std::mem::forget(self);
+        value
+    }
 }
 impl<T> Deref for MutexGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        view_slot(&self.value)
+        view_slot(&self.value).as_ref()
     }
 }
 impl<T> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        edit_slot(&mut self.value)
+        edit_slot(&mut self.value).as_mut()
     }
 }
 impl<T> Drop for MutexGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
-        let mut state = self.lock.0.lock().unwrap();
-        restore_guard(&mut state.data, &mut self.value);
-        if state.queue.is_empty() {
-            return;
-        }
-        let State {
-            queue, reserved, ..
-        } = &mut *state;
-        let wake = queue.select_lock(reserved);
-        drop(state);
-        if let Some(waker) = wake {
-            crate::primitives::wake_selected(waker);
-        }
+        self.lock.release(&mut self.value);
+    }
+}
+
+/// Exclusive access to the value of a mutex in an `Arc`, returned by
+/// [`Mutex::lock_owned`]. Dropping it unlocks the mutex and wakes the oldest
+/// waiter.
+#[must_use]
+pub struct OwnedMutexGuard<T> {
+    lock: Arc<Mutex<T>>,
+    value: Option<Box<T>>,
+}
+impl<T> Deref for OwnedMutexGuard<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        view_slot(&self.value).as_ref()
+    }
+}
+impl<T> DerefMut for OwnedMutexGuard<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        edit_slot(&mut self.value).as_mut()
+    }
+}
+impl<T> Drop for OwnedMutexGuard<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.release(&mut self.value);
     }
 }
 
