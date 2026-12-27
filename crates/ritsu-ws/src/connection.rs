@@ -10,7 +10,7 @@ use ritsu::{
     io::{read_some, timeout_at, AsyncRead, AsyncWrite, Transfer},
 };
 use std::{
-    fmt,
+    fmt, io,
     time::{Duration, Instant},
 };
 
@@ -132,24 +132,19 @@ async fn open_server<S: AsyncRead + AsyncWrite>(
             Err(error) => {
                 let answer: &[u8] =
                     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                Transfer::new(answer).write_all(&mut stream).await?;
-                stream.flush().await?;
+                send(&mut stream, answer).await?;
                 return Err(Error::Request(error));
             }
         }
     };
     match options.respond(&head.as_request()) {
         Ok(upgrade) => {
-            let answer = upgrade.to_bytes();
-            Transfer::new(&answer[..]).write_all(&mut stream).await?;
-            stream.flush().await?;
+            send(&mut stream, &upgrade.to_bytes()).await?;
             let socket = WebSocket::new(stream, Role::Server, config, rest)?;
             Ok(socket.with_protocol(upgrade.protocol))
         }
         Err(rejection) => {
-            let answer = rejection.to_bytes();
-            Transfer::new(&answer[..]).write_all(&mut stream).await?;
-            stream.flush().await?;
+            send(&mut stream, &rejection.to_bytes()).await?;
             Err(Error::Rejected(rejection))
         }
     }
@@ -177,10 +172,7 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
     config: Config,
 ) -> Result<WebSocket<S>, Error> {
     let mut handshake = request.start()?;
-    Transfer::new(handshake.request())
-        .write_all(&mut stream)
-        .await?;
-    stream.flush().await?;
+    send(&mut stream, handshake.request()).await?;
     let mut buffer = [0; 4096];
     loop {
         let count = fill(&mut stream, &mut buffer).await?;
@@ -194,6 +186,11 @@ async fn open_client<S: AsyncRead + AsyncWrite>(
 
 fn deadline(config: &Config) -> Option<Instant> {
     Instant::now().checked_add(config.handshake_timeout?)
+}
+
+async fn send<S: AsyncWrite>(stream: &mut S, head: &[u8]) -> io::Result<()> {
+    Transfer::new(head).write_all(stream).await?;
+    stream.flush().await
 }
 
 async fn fill<S: AsyncRead>(stream: &mut S, buffer: &mut [u8]) -> Result<usize, Error> {
