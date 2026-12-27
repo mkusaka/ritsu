@@ -21,7 +21,8 @@ def report(path):
         key = ((row["scenario"], int(row["payload"])), variant, int(row["round"]))
         expected.remove(key)
         if (row["path"] != "unix" or row["mode"] != "plain" or int(row["conns"]) != 1000
-                or row["scenario"] != row["load"] or int(row["conn_min"]) <= 0
+                or row["load"] != ("20000" if row["scenario"] == "paced" else "closed")
+                or int(row["conn_min"]) <= 0
                 or int(row["polling"]) != (0 if variant == "tokio" else 2)
                 or int(row["samples"]) != int(row["owner0_samples"]) + int(row["owner1_samples"])):
             raise ValueError(key)
