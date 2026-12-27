@@ -125,6 +125,9 @@ operation_control mutex guard_steps '(permit.take(), value.take())' '(None, valu
 # Point the copied drain client at the original observer operations.
 sed "s|../../verus-async/src/waiter.rs|$PWD/crates/verus-async/src/waiter.rs|" crates/ritsu/proofs/drain.rs >"$tmp/proofs/drain.rs"
 operation_control drain drain_steps 'if exclusive(*references)' 'if false' 'if *final(references) == 1' sync
+operation_control drain drain_steps '(true, Some(next))' '(false, Some(next))' 'out.0 == (references == 1)' sync
+operation_control drain drain_steps 'withdraw(slot)' 'None' 'out == *old(slot) && final(slot).is_none()' sync
+operation_control locks lock_steps 'slot.take()' 'None' '*final(slot) == None::<T>' sync
 
 # Test the post-dispatch ownership obligation with the same queue and
 # publication implementations used by the positive proof.
