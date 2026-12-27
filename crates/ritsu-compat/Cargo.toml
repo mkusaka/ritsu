@@ -22,7 +22,13 @@ bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["io"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2"] }
+pem = "4"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+ritsu-tls = { path = "../ritsu-tls", features = ["platform-verifier"] }
+# "rt" only to ask whether a runtime exists. No test starts one.
+tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }
+tower-service = "0.3"
 
 [[test]]
 name = "futures_io"
@@ -38,4 +44,20 @@ required-features = ["hyper"]
 
 [[test]]
 name = "http2"
+required-features = ["hyper"]
+
+[[test]]
+name = "https2"
+required-features = ["hyper"]
+
+[[test]]
+name = "peers"
+required-features = ["hyper"]
+
+[[test]]
+name = "pool"
+required-features = ["hyper"]
+
+[[example]]
+name = "https_client"
 required-features = ["hyper"]

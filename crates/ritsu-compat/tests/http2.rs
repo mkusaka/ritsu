@@ -1,77 +1,22 @@
 //! HTTP/2 of hyper on Ritsu's sockets, timers and tasks, without TLS.
+mod common;
 use bytes::Bytes;
+use common::*;
 use http_body_util::{BodyExt, Full};
-use hyper::{
-    body::Incoming, client::conn::http2 as client, rt::Executor, server::conn::http2 as server,
-    service::service_fn, Request, Response, Version,
-};
+use hyper::{body::Incoming, rt::Executor, service::service_fn, Request, Version};
 use ritsu::{
-    io::{sleep, timeout, Listener, Stream},
-    LocalExecutor, Runtime,
+    io::{sleep, timeout, Stream},
+    Runtime,
 };
-use ritsu_compat::{Compat, HyperExecutor, HyperTimer};
+use ritsu_compat::{Compat, HyperExecutor};
 use std::{
-    convert::Infallible,
-    future::{pending, Future},
-    net::SocketAddr,
+    future::pending,
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
         Arc,
     },
     time::Duration,
 };
-
-const LIMIT: Duration = Duration::from_secs(20);
-type Sender = client::SendRequest<Full<Bytes>>;
-
-fn within<T>(future: impl Future<Output = T>) -> T {
-    LocalExecutor::new()
-        .run_until(timeout(LIMIT, future))
-        .expect("test timed out")
-}
-fn bind() -> (Listener, SocketAddr) {
-    let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let addr = listener.local_addr().unwrap();
-    (listener, addr)
-}
-async fn echo(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
-    assert_eq!(request.version(), Version::HTTP_2);
-    let body = request.into_body().collect().await.unwrap().to_bytes();
-    Ok(Response::new(Full::new(body)))
-}
-fn builder(executor: &HyperExecutor) -> server::Builder<HyperExecutor> {
-    let mut builder = server::Builder::new(executor.clone());
-    builder.timer(HyperTimer);
-    builder
-}
-/// Connect and drive the connection as a task of the executor.
-async fn connect(addr: SocketAddr, executor: &HyperExecutor) -> Sender {
-    let stream = Compat::new(Stream::connect(addr).await.unwrap());
-    let (sender, connection) = client::Builder::new(executor.clone())
-        .timer(HyperTimer)
-        .handshake(stream)
-        .await
-        .unwrap();
-    executor.execute(async move {
-        let _ = connection.await;
-    });
-    sender
-}
-fn post(body: Bytes) -> Request<Full<Bytes>> {
-    Request::post("http://localhost/")
-        .body(Full::new(body))
-        .unwrap()
-}
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let wait = async {
-        while !done() {
-            sleep(Duration::from_millis(1)).await;
-        }
-    };
-    timeout(LIMIT, wait)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
-}
 
 /// Many requests at once on one connection, with bodies beyond the first flow
 /// control window of 64 KiB in both directions.

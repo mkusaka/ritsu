@@ -9,8 +9,9 @@ depend on any of them. Each integration is a feature, and none is on by default.
 | `tokio-io` | `Compat<T>` implements `tokio::io::AsyncRead` and `AsyncWrite` | `FromTokio<T>` | |
 | `hyper` | `Compat<T>` implements `hyper::rt::Read` and `Write` | | `HyperTimer`, `HyperExecutor` |
 
-`Compat` accepts `ritsu::io::Stream`, `UnixStream`, their split halves and any
-type that implements `ritsu::io::PollRead` or `PollWrite`.
+`Compat` accepts `ritsu::io::Stream`, `UnixStream`, their split halves,
+`ritsu_tls::TlsStream` and any type that implements `ritsu::io::PollRead` or
+`PollWrite`.
 
 ## Serve HTTP with hyper
 
@@ -48,13 +49,58 @@ The [loopback test](tests/hyper.rs) has complete client and server code.
 - `tokio-io` uses Tokio's traits without a runtime. Tokio's own sockets still
   need a Tokio reactor. The hyper crate itself depends on Tokio's `sync` feature.
 
-HTTP/2 of hyper works on the client and the server. The tests cover 50 streams at
-once with bodies beyond the flow control window, a request that is given up, pings,
-a graceful shutdown and a full runtime, all without TLS. hyper spawns a task for each
-stream, so **bound them**: `max_concurrent_streams` of hyper limits a connection, and
-the capacity of the runtime limits all. A refused stream ends with an error at its
-client. TLS with ALPN, server push and other implementations as the peer are not
-tested. ritsu-http itself speaks HTTP/1.1 only.
+## HTTPS client with HTTP/2
+
+[examples/https_client.rs](examples/https_client.rs) is a complete client to copy.
+It trusts the roots of the platform and takes HTTP/2 or HTTP/1.1, as the server
+prefers.
+
+```sh
+cargo run -p ritsu-compat --features hyper --example https_client -- https://example.com/
+```
+
+- **ALPN:** put `h2` and `http/1.1` into `alpn_protocols` of the TLS configuration,
+  then compare `TlsStream::alpn_protocol` with `h2`. Without offers a server speaks
+  HTTP/1.1. If both sides have offers and none in common, the handshake fails.
+- **Pool for one host:** a connection of HTTP/2 is a pool by itself. Clone its
+  `SendRequest` for requests at the same time, and connect again once `ready` fails.
+- **Pool for many hosts:** the legacy client of hyper-util works with `HyperExecutor`,
+  `HyperTimer` and a small connector. [tests/pool.rs](tests/pool.rs) has all of it. Its
+  `HttpConnector` and `TokioExecutor` need a Tokio runtime, so do not use those.
+- **End of a connection:** hyper ends it with `close_notify`. If the peer leaves without
+  one, open streams fail and no body looks complete.
+
+## HTTP/2
+
+The client and the server of hyper work, with and without TLS. hyper spawns a task
+for each stream of a server, so **bound them**: `max_concurrent_streams` of hyper limits a
+connection, and the capacity of the runtime limits all. A refused stream ends with an
+error at its client. ritsu-http itself speaks HTTP/1.1 only.
+
+| Tested | How |
+| --- | --- |
+| 50 streams at once with bodies beyond the flow control window, a request that is given up, a graceful shutdown | [with](tests/https2.rs) and [without TLS](tests/http2.rs) |
+| Pings, a full runtime | without TLS |
+| Selection by ALPN, a connection that is cut, an upload beside a download | with TLS |
+| curl with nghttp2 as the client, nginx as the server | [with TLS](tests/peers.rs) |
+| Server push, trailers, proxies | not tested |
+
+## What comes from Tokio
+
+**No Tokio runtime runs.** No thread, reactor or timer of Tokio exists, and
+[a test](tests/pool.rs) looks for its context and threads. hyper still brings some of
+Tokio's crates, as libraries:
+
+| Used | Tokio crates in the build | What they provide |
+| --- | --- | --- |
+| hyper with HTTP/1.1 | `tokio` with `sync` | Channels |
+| hyper with HTTP/2 | also `io-util` of `tokio`, and `tokio-util` with `codec` and `io` | I/O traits and frames for the h2 crate |
+| the legacy client of hyper-util | also `rt`, `net` and `time` of `tokio`, with `mio` | Compiled because its feature asks for them. Nothing starts them |
+
+`scripts/dependencies.sh` checks the first row for this crate. For your own program use
+`cargo tree -e normal -f '{p} {f}'`.
+
+## Tests
 
 Workspace commands without `--all-features` skip
 these tests. Run them with

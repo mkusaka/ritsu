@@ -51,6 +51,16 @@ for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-ms
     done
 done
 
+# hyper uses channels of Tokio. Its runtime, sockets and timers must not come along.
+graph=$(cargo +stable tree --locked -p ritsu-compat --features hyper --edges normal --prefix none -f '{p} [{f}]')
+echo 'Graph of ritsu-compat with hyper'
+printf '%s\n' "$graph"
+grep -q '^tokio .*\[default,sync\]' <<<"$graph"
+if grep -E '^(mio|tokio-util) ' <<<"$graph"; then
+    echo 'Unexpected part of Tokio' >&2
+    exit 1
+fi
+
 for lib in verus-async verus-memory; do
     graph=$(cargo +stable tree --locked -p "$lib" --all-features --target all \
         --edges normal,build --prefix none | awk 'NF { print $1 }' | sort -u)

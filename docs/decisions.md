@@ -147,6 +147,7 @@ row itself only when new evidence confirms or refines it.
 | 0116 | 2026-12-28 | Simulated orders that hold up one thread for long, as an option | adopted | They find a fault at seed 35 that 150 seeds of the other orders had missed. | [simulation](checking.md#a-whole-scheduler-from-one-seed) |
 | 0117 | 2026-12-28 | Only plain reads and writes of TCP in the prototype treat a short transfer as the end of what is there | adopted | A read of a Unix stream stops at a passed descriptor and an operation of a user can leave anything behind, and no event follows for the rest. | [sockets](task-core-prototype.md#sockets-and-operations-of-a-user) |
 | 0118 | 2026-12-28 | TlsStream has the poll traits itself, on the same functions as its async methods | adopted | hyper needs PollRead and PollWrite, and an adapter that stores a boxed future for each read would allocate each time a read waits. | [code](../crates/ritsu-tls/src/stream/poll.rs), [tests](../crates/ritsu-tls/tests/poll.rs) |
+| 0119 | 2026-12-28 | HTTP/2 for applications comes from hyper through ritsu-compat, and its pool from hyper-util | adopted | Both work on Ritsu's sockets, TLS, timers and tasks without a Tokio runtime, at the price of Tokio's `sync` and `io-util` in the build. | [parts of Tokio](../crates/ritsu-compat/README.md#what-comes-from-tokio), [tests](../crates/ritsu-compat/tests/pool.rs) |
 
 ## Sources that disagree
 
