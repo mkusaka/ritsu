@@ -16,6 +16,40 @@ impl Me {
     }
 }
 
+/// A task was added to the queue of this worker, which may not know it. Whoever adds one gets
+/// this under the lock of the queue, and has to use it up.
+#[must_use = "the worker may sleep and has to be told"]
+pub(crate) struct Queued {
+    worker: usize,
+}
+
+impl Queued {
+    /// Only for the place that adds tasks to a queue.
+    pub(crate) fn at(worker: usize) -> Self {
+        Self { worker }
+    }
+
+    /// The worker itself added the task. It looks into its queue before it sleeps.
+    pub(crate) fn by_itself(self) {}
+}
+
+/// The caller took the bit of this worker, so nobody else will wake it.
+#[must_use = "the worker sleeps, and nobody else will wake it"]
+pub(crate) struct Wake {
+    worker: usize,
+}
+
+impl Wake {
+    /// The one to wake.
+    pub(crate) fn worker(self) -> usize {
+        self.worker
+    }
+}
+
+/// The worker does not sleep, or somebody else wakes it already. Only the look at its bit
+/// makes this value.
+pub(crate) struct Busy(());
+
 pub(crate) struct Marks {
     /// One bit for each worker that sleeps or is about to.
     asleep: AtomicU64,
@@ -52,9 +86,18 @@ impl Marks {
     pub(crate) fn clear_asleep(&self, me: &mut Me) {
         self.asleep.fetch_and(!(1 << me.worker), SeqCst);
     }
-    /// The same for any worker. Returns whether the bit was set.
-    pub(crate) fn take_asleep(&self, worker: usize) -> bool {
-        self.asleep.fetch_and(!(1 << worker), SeqCst) & (1 << worker) != 0
+    /// By the worker itself, right after its sleep.
+    pub(crate) fn stay_awake(&self, me: &mut Me) {
+        self.asleep.fetch_and(!(1 << me.worker), SeqCst);
+    }
+    /// By anyone, after a task was added.
+    pub(crate) fn tell(&self, queued: Queued) -> Result<Wake, Busy> {
+        self.take_asleep(queued.worker).ok_or(Busy(()))
+    }
+    /// By anyone, to call a worker for another reason.
+    pub(crate) fn take_asleep(&self, worker: usize) -> Option<Wake> {
+        let was = self.asleep.fetch_and(!(1 << worker), SeqCst) & (1 << worker) != 0;
+        was.then_some(Wake { worker })
     }
     pub(crate) fn asleep(&self) -> u64 {
         self.asleep.load(SeqCst)

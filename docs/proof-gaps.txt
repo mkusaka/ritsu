@@ -25,6 +25,7 @@ direct  crates/ritsu-core-proto/src/marks.rs set_asleep
 direct  crates/ritsu-core-proto/src/marks.rs set_deep
 direct  crates/ritsu-core-proto/src/marks.rs set_resting
 direct  crates/ritsu-core-proto/src/marks.rs set_searching
+direct  crates/ritsu-core-proto/src/marks.rs stay_awake
 direct  crates/ritsu-core-proto/src/marks.rs take_asleep
 direct  crates/ritsu-core-proto/src/marks.rs take_resting
 direct  crates/ritsu-core-proto/src/marks.rs try_uncount

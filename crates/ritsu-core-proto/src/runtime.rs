@@ -13,7 +13,7 @@
 use crate::{
     driver::{Driver, Scratch},
     duty::{Duty, Sleeper},
-    marks::Me,
+    marks::{Me, Queued, Wake as Call},
     park::Parker,
     scope::Limit,
     slab::Slab,
@@ -181,6 +181,7 @@ struct Queue {
 // Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
 struct Worker {
+    number: usize,
     queue: Mutex<Queue>,
     /// Changes with each turn, so that others can see whether this one is stuck.
     turns: AtomicU32,
@@ -308,26 +309,6 @@ impl Queue {
         self.movable.len()
     }
 
-    fn push(&mut self, task: Runnable<Header>) {
-        if task.header().pinned {
-            self.pinned.push_back(task);
-        } else {
-            self.movable.push_back(task);
-        }
-    }
-
-    /// A task that was woken by this worker.
-    fn push_woken(&mut self, task: Runnable<Header>) {
-        #[cfg(feature = "wake-slot")]
-        if !task.header().pinned {
-            if let Some(before) = self.latest.replace(task) {
-                self.movable.push_back(before);
-            }
-            return;
-        }
-        self.push(task);
-    }
-
     fn pop(&mut self) -> Option<Runnable<Header>> {
         #[cfg(feature = "wake-slot")]
         if self.streak < STREAK || self.movable.is_empty() && self.pinned.is_empty() {
@@ -381,6 +362,34 @@ impl Locked<'_> {
     fn spare(&self) -> bool {
         self.queue.movable() > 0 && self.queue.len() + self.worker.pinned.load(Relaxed) > 1
     }
+
+    // Tasks are added to a queue only here.
+    fn push(&mut self, task: Runnable<Header>) -> Queued {
+        if task.header().pinned {
+            self.queue.pinned.push_back(task);
+        } else {
+            self.queue.movable.push_back(task);
+        }
+        Queued::at(self.worker.number)
+    }
+
+    /// A task that was woken by this worker.
+    fn push_woken(&mut self, task: Runnable<Header>) -> Queued {
+        #[cfg(feature = "wake-slot")]
+        if !task.header().pinned {
+            if let Some(before) = self.queue.latest.replace(task) {
+                self.queue.movable.push_back(before);
+            }
+            return Queued::at(self.worker.number);
+        }
+        self.push(task)
+    }
+
+    /// Movable tasks of another worker.
+    fn extend(&mut self, tasks: Vec<Runnable<Header>>) -> Queued {
+        self.queue.movable.extend(tasks);
+        Queued::at(self.worker.number)
+    }
 }
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
@@ -390,8 +399,9 @@ impl Drop for Locked<'_> {
 }
 
 impl Worker {
-    fn new() -> Self {
+    fn new(number: usize) -> Self {
         Self {
+            number,
             queue: Mutex::default(),
             turns: AtomicU32::new(0),
             movable: AtomicUsize::new(0),
@@ -470,12 +480,12 @@ impl Sleeper for Asleep<'_> {
                 .any(|peer| shared.workers[peer].lock().spare())
     }
 
-    fn sleep(&mut self, _: &mut Me) {
-        self.shared.park(self.own, None);
+    fn sleep(&mut self, me: &mut Me) {
+        self.shared.park(self.own, me, None);
     }
 
-    fn sleep_and_look(&mut self, _: &mut Me) -> bool {
-        self.shared.wait_or_patrol(self.own)
+    fn sleep_and_look(&mut self, me: &mut Me) -> bool {
+        self.shared.wait_or_patrol(self.own, me)
     }
 
     // Work, a call and the end.
@@ -518,7 +528,7 @@ impl Shared {
             drop(locked);
             return self.distribute(task);
         }
-        locked.queue.push_woken(task);
+        locked.push_woken(task).by_itself();
         let spare = locked.spare();
         drop(locked);
         if spare {
@@ -547,22 +557,31 @@ impl Shared {
             return Err(task);
         }
         let pinned = task.header().pinned;
-        locked.queue.push(task);
+        let queued = locked.push(task);
         drop(locked);
-        if self.duty.take(worker) {
-            self.driver.unpark(worker);
-        } else if !pinned {
-            // The worker is busy, and nobody knows for how long.
-            self.call();
-        }
+        self.tell(queued, !pinned);
         Ok(())
+    }
+
+    /// Another thread has queued a task. `movable` tells whether others can take it.
+    fn tell(&self, queued: Queued, movable: bool) {
+        match self.duty.tell(queued) {
+            Ok(call) => self.wake(call),
+            // The worker is busy, and nobody knows for how long.
+            Err(_) if movable => self.call(),
+            Err(_) => {}
+        }
+    }
+
+    fn wake(&self, call: Call) {
+        self.driver.unpark(call.worker());
     }
 
     /// Wake one sleeper to look for spare work, unless one is looking already.
     fn call(&self) {
-        if let Some(worker) = self.duty.call() {
+        if let Some(call) = self.duty.call() {
             count(Count::Calls, 1);
-            self.driver.unpark(worker);
+            self.wake(call);
         }
     }
 
@@ -577,7 +596,7 @@ impl Shared {
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
-        own.queue.movable.extend(taken);
+        own.extend(taken).by_itself();
         true
     }
 
@@ -639,7 +658,7 @@ impl Shared {
         if theirs > 2 * mine + 16 {
             let taken = self.workers[peer].lock().queue.take((theirs - mine) / 2);
             count(Count::Moves, taken.len());
-            self.workers[me].lock().queue.movable.extend(taken);
+            self.workers[me].lock().extend(taken).by_itself();
         }
     }
 
@@ -657,12 +676,12 @@ impl Shared {
         }
     }
 
-    fn park(&self, own: &mut Own, deadline: Option<Instant>) -> bool {
+    fn park(&self, own: &mut Own, place: &mut Me, deadline: Option<Instant>) -> bool {
         let me = own.me;
         count(Count::Sleeps, 1);
         self.driver.park(me, deadline, &mut own.scratch, || {
             // The wakes of the events must not call this worker.
-            self.duty.take(me);
+            self.duty.stay_awake(place);
             if !LAZY_ROLE || self.watch.is_none() {
                 self.attend();
             }
@@ -671,9 +690,10 @@ impl Shared {
 
     /// Sleep until the next look at the others is due, and take it. Returns whether the
     /// sleep is over.
-    fn wait_or_patrol(&self, own: &mut Own) -> bool {
+    fn wait_or_patrol(&self, own: &mut Own, place: &mut Me) -> bool {
         let deadline = Some(own.patrol);
-        if self.park(own, deadline) || self.has_work(own.me) || !self.duty.is_asleep(own.me) {
+        if self.park(own, place, deadline) || self.has_work(own.me) || !self.duty.is_asleep(own.me)
+        {
             return true;
         }
         count(Count::Limits, 1);
@@ -720,7 +740,7 @@ impl Shared {
                 let ended = current.ended.take();
                 _reference = ended.and_then(|place| locked.queue.forget(place));
                 if let Some(task) = again.take() {
-                    locked.queue.push(task);
+                    locked.push(task).by_itself();
                 }
                 if next.is_none() {
                     next = locked.queue.pop();
@@ -925,17 +945,16 @@ impl Spawner {
         }
         let slot = locked.queue.live.insert(reference);
         task.header().slot.store(slot, Relaxed);
-        locked.queue.push(task);
+        let queued = locked.push(task);
         let spare = locked.spare();
         drop(locked);
-        if here {
+        if !here {
+            shared.tell(queued, true);
+        } else {
+            queued.by_itself();
             if spare {
                 shared.call();
             }
-        } else if shared.duty.take(home.worker) {
-            shared.driver.unpark(home.worker);
-        } else {
-            shared.call();
         }
         handle
     }
@@ -1027,7 +1046,7 @@ impl Builder {
     pub fn build(self) -> io::Result<Runtime> {
         let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
-            workers: (0..self.workers).map(|_| Worker::new()).collect(),
+            workers: (0..self.workers).map(Worker::new).collect(),
             driver: Driver::new(self.workers)?,
             duty,
             turn: AtomicUsize::new(0),

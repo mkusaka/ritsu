@@ -307,7 +307,9 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | --- | --- |
 | Order of the steps of a sleeper | Proved on the production text. Each worker has a value that carries its place in the rules, and a step from a wrong place does not verify |
 | Each atomic operation is a step of the rules | Proved for a replacement of [marks.rs](../crates/ritsu-core-proto/src/marks.rs) with the same operations. That each production function is this operation is trusted |
-| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 17 of them into duty.rs. All are refused |
+| No wake is lost: a sleeping worker with a task in its queue has its token set, or somebody still has to look at its bit or to set the token | Proved for every sleep. In duty.rs a worker can only sleep after its bit was set and its queue was empty |
+| Whoever queues a task tells the worker | `Locked::push` returns a value that only `tell`, or the worker itself, uses up. Taking a bit returns one that has to be used to wake. The compiler warns if one is ignored, and CI refuses warnings. An explicit `drop` would pass |
+| Earlier and other wrong rules | [duty-proof.py](../scripts/duty-proof.py) puts 21 of them into duty.rs. All are refused |
 | What runtime.rs does between the steps: look, park, wake | Assumed, as contracts of `Sleeper` |
 | Who waits for events | Proved for the rules only. The model lets every worker that parks take a free role. The code does so only while there are sources or timers |
 | Condition variables, the kernel queue, clocks, fairness of the system | Assumed: a limited sleep ends, and a worker on its way gets the processor |
@@ -318,12 +320,16 @@ step: the token was taken and the bit in `deep` cleared together. The code does 
 worker neither had a limit nor counted as on its way to one. It is on its way, so the code was
 right. But nothing had compared the two, and a fault would have looked the same.
 
+There was a second difference. The transcript never took the token of a sleeper with a limit. A
+stale token could then count as a wake that was on its way, although in the code it was used up.
+The rules now take it, and the claim still holds.
+
 - **A runtime without a watcher** is there for tests, because a watcher would hide a lost wake. It
-  uses the same functions, and its workers sleep outside of the claim.
-- **A worker that ends** waits for its own tasks, without a limit and outside of the claim. It
-  registers, looks, sleeps and hands on its duties in the same order as others, so whoever rests or
-  sleeps without a limit is told by it as well. The end itself is
-  told to every worker.
+  uses the same functions. No wake is lost there either, but nobody helps a long turn. It goes when the prototype is adopted, unless the tests still need it.
+- **A worker that ends** sleeps by the same rules as in a runtime without a watcher. Nobody can be
+  stranded by it. It registers, looks and sleeps in the same order, so the proof that no wake is lost
+  covers its own sleep. And it hands on its duties like any other, so a sleeper that needs a limit or a
+  watcher that rests is told. What it waits for are its pinned tasks, and only their wakes matter.
 
 ### Who helps a long poll
 
@@ -399,7 +405,7 @@ sockets and no diagnostics, so the difference will shrink.
 | New proofs, in order | Assessment |
 | --- | --- |
 | The word, with contracts on the production bodies | The proof exists, moving the contracts was tried on one function |
-| Sleep bit and queue: a worker sleeps without a limit only if its queue is empty or somebody has to wake it | Provable. One lock and one read-modify-write on each side |
+| Sleep bit and queue: a worker sleeps without a limit only if its queue is empty or somebody has to wake it | Done on the production text, with the lock of the queue as one assumed step |
 | At least one sleeper has a limit while a worker is awake | Done on the production text, with the assumptions [above](#a-fault-in-the-first-version) |
 | READY with its counter | Provable. One word and one lock |
 | A short transfer means that nothing is left | An assumption about the kernel. Not provable |

@@ -67,6 +67,17 @@ WRONG = [
         self.enter(me);
         if !found {
 """),
+    ("a worker sleeps although it found work", "if !sleeper.look(me) {\n            if self.watched {", "sleeper.look(me);\n        if true {\n            if self.watched {"),
+    ("a worker sleeps again without a look", "if watched && sleeper.is_over(me) {", "if watched && false {"),
+    ("the watcher sleeps again without a look", """                if sleeper.is_over(me) {
+                    return;
+                }
+""", ""),
+    ("a worker that ends sleeps without a look", """        if !sleeper.look(me) {
+            sleeper.sleep(me);
+        }
+        self.leave""", """        sleeper.sleep(me);
+        self.leave"""),
     ("a worker beyond the last is woken", "let worker = asleep.trailing_zeros() as usize;", "let worker = 1 + asleep.trailing_zeros() as usize;"),
 ]
 
@@ -77,7 +88,19 @@ def verify(folder, text):
     return subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
+def check_pushes():
+    """Tasks are added to a queue in one place, which says so to the caller."""
+    text = (CRATE / "src/runtime.rs").read_text()
+    begin = text.index("impl Locked<'_> {")
+    end = text.index("\n}\n", begin)
+    outside = text[:begin] + text[end:]
+    for adds in ("Queued::at(", "queue.movable.push", "queue.movable.extend", "queue.pinned.push", "queue.latest.replace", "queue.push"):
+        if adds in outside:
+            raise SystemExit(f"runtime.rs adds a task outside of Locked: {adds}")
+
+
 def main():
+    check_pushes()
     source = (CRATE / "src/duty.rs").read_text()
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
         folder = Path(folder)

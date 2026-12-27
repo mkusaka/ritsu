@@ -140,6 +140,7 @@ row itself only when new evidence confirms or refines it.
 | 0109 | 2026-12-28 | Counts and simulation for 4 to 64 workers in place of a measurement of time with eight or more | adopted | No idle machine with that many cores is available, so speed with more than two workers stays unverified. Access to one with eight or more cores would change this. | [conditions](task-core-report.md#conditions-before-the-core-is-replaced) |
 | 0110 | 2026-12-28 | A timerfd for the one event queue of the prototype, and no epoll_pwait2 | adopted | Any thread can set an earlier time without waking the one that waits, which a timeout cannot do. | [timers](task-core-prototype.md#timers) |
 | 0111 | 2026-12-28 | `close_write` on the stdin of a child closes the descriptor | adopted | Generic code over AsyncWrite expects that the reader sees the end, and it got Unsupported, while later writes now fail with BrokenPipe as after a drop. | [code](../crates/ritsu/src/process.rs) |
+| 0112 | 2026-12-28 | The sleep rules of the prototype are functions that take the place of their worker as a value | open | Steps in a wrong order then do not verify, and the older transcript had differed from the code in two places without notice. | [state of the proof](task-core-prototype.md#a-fault-in-the-first-version) |
 
 ## Sources that disagree
 

@@ -9,6 +9,10 @@
 //    free role when it parks. If all of those have a long turn, then a parked worker has a
 //    limit or will get one by 1, and it parks again after the limit. So it takes the role.
 //    This does not need the wake that the eager variant sends.
+// 3. No wake is lost: while a worker sleeps and has a task in its queue, its token is set,
+//    or a named debt exists. Either somebody took its bit and has to set the token, or the
+//    one who added the task has not looked at the bit yet. This holds for every sleep, also
+//    for a worker that ends and in a runtime without a watcher.
 //
 // How the code is connected:
 //
@@ -25,16 +29,20 @@
 // **Assumed, and not proved on the production text:**
 //
 // - The contracts of `duty::Sleeper`, which runtime.rs implements: `sleep` parks and takes
-//   the token when it returns, `wake` sets one. The module `outside` shows that they are
-//   steps of the rules.
+//   the token when it returns, and a look into the queue holds its lock. The module `outside`
+//   takes these steps in the rules and has the same contracts.
+// - Whoever adds a task gets a `Queued` and whoever takes a bit a `Wake`. Only these pay the
+//   debts of 3. The compiler and Clippy refuse to ignore one, but `drop` would pass.
+// - A worker that adds a task to its own queue looks there before it sleeps again
+//   (`Queued::by_itself`).
 // - `Step::Park` and the role in driver.rs. Here every worker that parks takes a free role.
 //   The code does so only while there are sources or timers, see docs/task-core-prototype.md.
 // - A sleep with a limit ends, a worker that is on its way gets the processor, and a token
 //   ends the sleep of its owner. So condition variables, the event queue of the kernel, clocks
 //   and the fairness of the system are outside.
 //
-// Not covered: a worker that ends, or a runtime without a watcher, sleeps outside of the
-// rules (`Pc::Plain`). It breaks nothing for the others, but nobody looks after it.
+// A worker that ends, or one in a runtime without a watcher, sleeps as `Pc::Plain`. For it 3
+// holds, but not 1: nobody looks for a long turn on its behalf.
 #![feature(proc_macro_hygiene)]
 #![allow(unused_imports, dead_code, unused_variables)]
 use vstd::prelude::*;
@@ -82,6 +90,24 @@ pub enum Pc {
     Plain,
 }
 
+// What a worker knows since it last took its token.
+pub ghost struct Seen {
+    // Its bit in asleep was set at some moment.
+    pub bit: bool,
+    // Its queue was empty at some moment after the bit was set for this sleep.
+    pub queue: bool,
+}
+pub open spec fn unseen() -> Seen { Seen { bit: false, queue: false } }
+
+// What a thread owes to a worker.
+pub ghost enum Owed {
+    // It has added a task to the queue, and has to look at the bit.
+    Tell(nat),
+    // It has cleared the bit, and has to set the token.
+    Wake(nat),
+    Done,
+}
+
 pub struct State {
     pub n: nat,
     // False in tests that have to find a lost wake.
@@ -96,6 +122,11 @@ pub struct State {
     // Where the kernel has the worker. Bell and Queue only in a state that sleeps.
     pub place: Map<nat, Place>,
     pub role: Option<nat>,
+    // Whether the queue of the worker has a task.
+    pub waiting: Map<nat, bool>,
+    pub seen: Map<nat, Seen>,
+    pub made: nat,
+    pub owed: Map<nat, Owed>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -109,12 +140,16 @@ pub enum Step {
     Unpark,
     // A busy worker looks into the queue without waiting.
     Look, LookEnds,
-    Enter, FoundWork, Count, LimitOver, SleepDeep, DeepEnds, ClearDeep, PlainSleeps, PlainEnds, WokenStays, WokenLeaves,
+    Enter, FoundWork, Count, LimitOver, SleepDeep, DeepEnds, LimitedEnds, ClearDeep, PlainSleeps, PlainEnds, WokenStays, WokenLeaves,
     StayLimited, GoDirect, DirectSleeps, DirectBack, Establish, WatchEnds, WriteResting, AllAsleep, NotAll, RestEnds,
     ClearResting, Leave, Uncount, ClearBit, SeeResting, SeeNoResting, DoPoke,
     SeeLimited, SeeNoLimited, NoneWatched, SeeDeep(nat), SeeNoDeep, DoWake,
     // Somebody else clears the bit of this worker or sets its token.
-    Called, Told,
+    Told,
+    // The worker looks into its queue and at its bit, or adds a task itself.
+    SeeEmpty, SeeBit, OwnPush, OwnClear,
+    // By any thread. The number names the debt.
+    Push, Settle(nat), Call, DoCall(nat), Emptied,
 }
 
 pub open spec fn counted(pc: Pc) -> bool {
@@ -133,13 +168,14 @@ impl State {
         let pc = self.pc[w];
         // In the kernel nothing else happens.
         &&& w < self.n
-        &&& self.place[w] == Place::Out || step is Unpark || step is LookEnds || step is Called || step is Told
+        &&& self.place[w] == Place::Out || step is Unpark || step is LookEnds || step is Told
+            || step is Push || step is Settle || step is Call || step is DoCall || step is Emptied
         &&& match step {
-            Step::Park => sleeps(pc),
+            Step::Park => sleeps(pc) && self.seen[w].bit && self.seen[w].queue,
             Step::Unpark => self.place[w] == Place::Bell || self.place[w] == Place::Queue,
             Step::Look => pc is Awake && self.role is None,
             Step::LookEnds => self.place[w] == Place::Looking,
-            Step::Enter => pc is Awake,
+            Step::Enter => pc is Awake && !self.seen[w].queue,
             Step::FoundWork => pc is Entering,
             Step::Count => pc is Entering,
             Step::LimitOver => pc is Limited && self.watched,
@@ -153,6 +189,7 @@ impl State {
             Step::WatchEnds => pc is Watch,
             // By a token or an event of its own.
             Step::DeepEnds => pc is Deep,
+            Step::LimitedEnds => pc is Limited || pc is Watch,
             Step::ClearDeep => pc is DeepOver,
             Step::PlainSleeps => pc is Entering,
             Step::PlainEnds => pc is Plain,
@@ -175,8 +212,16 @@ impl State {
             Step::SeeDeep(d) => pc is Exit4 && self.deep.contains(d),
             Step::SeeNoDeep => pc is Exit4 && self.deep =~= Set::empty(),
             Step::DoWake => pc is Wake,
-            Step::Called => true,
             Step::Told => true,
+            Step::SeeEmpty => !self.waiting[w],
+            Step::SeeBit => self.asleep.contains(w),
+            Step::OwnPush => !self.seen[w].queue,
+            Step::OwnClear => !self.seen[w].bit,
+            Step::Push => true,
+            Step::Settle(i) => i < self.made && self.owed[i] == Owed::Tell(w),
+            Step::Call => self.asleep.contains(w),
+            Step::DoCall(i) => i < self.made && self.owed[i] == Owed::Wake(w),
+            Step::Emptied => true,
         }
     }
     pub open spec fn next(self, w: nat, step: Step) -> State {
@@ -185,7 +230,7 @@ impl State {
                 else { State { place: self.place.insert(w, Place::Bell), ..self } },
             Step::Unpark | Step::LookEnds => State { role: if self.role == Some(w) { None } else { self.role }, place: self.place.insert(w, Place::Out), ..self },
             Step::Look => State { role: Some(w), place: self.place.insert(w, Place::Looking), ..self },
-            Step::Enter => State { asleep: self.asleep.insert(w), ..self.go(w, Pc::Entering) },
+            Step::Enter => State { asleep: self.asleep.insert(w), seen: self.seen.insert(w, Seen { bit: true, queue: false }), ..self.go(w, Pc::Entering) },
             Step::FoundWork => self.go(w, Pc::Exit1),
             Step::Count => State { limited: self.limited + 1, ..self.go(w, Pc::Limited) },
             Step::LimitOver => State { deep: self.deep.insert(w), ..self.go(w, Pc::DeepSet) },
@@ -196,20 +241,21 @@ impl State {
             Step::DirectBack => State { deep: self.deep.remove(w), ..self.go(w, Pc::Woken) },
             Step::Establish => State { watcher: Some(w), ..self.go(w, Pc::Watch) },
             Step::WatchEnds => State { watcher: None, ..self.go(w, Pc::ExitCounted) },
-            Step::DeepEnds => State { token: self.token.insert(w, false), ..self.go(w, Pc::DeepOver) },
+            Step::DeepEnds => State { token: self.token.insert(w, false), seen: self.seen.insert(w, unseen()), ..self.go(w, Pc::DeepOver) },
+            Step::LimitedEnds => State { token: self.token.insert(w, false), seen: self.seen.insert(w, unseen()), ..self },
             Step::ClearDeep => State { deep: self.deep.remove(w), ..self.go(w, Pc::Woken) },
             Step::PlainSleeps => self.go(w, Pc::Plain),
-            Step::PlainEnds => State { token: self.token.insert(w, false), ..self.go(w, Pc::Exit1) },
+            Step::PlainEnds => State { token: self.token.insert(w, false), seen: self.seen.insert(w, unseen()), ..self.go(w, Pc::Exit1) },
             Step::WokenStays => State { limited: self.limited + 1, ..self.go(w, Pc::Limited) },
             Step::WokenLeaves => self.go(w, Pc::Exit1),
             Step::WriteResting => State { resting: Some(w), ..self.go(w, Pc::RestSet) },
             Step::AllAsleep => self.go(w, Pc::Rest),
             Step::NotAll => self.go(w, Pc::RestClear),
-            Step::RestEnds => State { token: self.token.insert(w, false), ..self.go(w, Pc::RestClear) },
+            Step::RestEnds => State { token: self.token.insert(w, false), seen: self.seen.insert(w, unseen()), ..self.go(w, Pc::RestClear) },
             Step::ClearResting => State { resting: None, ..self.go(w, Pc::Watch) },
             Step::Leave => self.go(w, Pc::ExitCounted),
             Step::Uncount => State { limited: (self.limited - 1) as nat, ..self.go(w, Pc::Exit1) },
-            Step::ClearBit => State { asleep: self.asleep.remove(w), ..self.go(w, Pc::Exit2) },
+            Step::ClearBit => State { asleep: self.asleep.remove(w), seen: self.seen.insert(w, unseen()), ..self.go(w, Pc::Exit2) },
             Step::SeeResting => State { resting: None, ..self.go(w, Pc::Poke(self.resting->0)) },
             Step::SeeNoResting => self.go(w, Pc::Exit3),
             Step::DoPoke => State { token: self.token.insert(self.pc[w]->Poke_0, true), ..self.go(w, Pc::Exit3) },
@@ -218,7 +264,15 @@ impl State {
             Step::SeeDeep(d) => self.go(w, Pc::Wake(d)),
             Step::SeeNoDeep => self.go(w, Pc::Awake),
             Step::DoWake => State { token: self.token.insert(self.pc[w]->Wake_0, true), ..self.go(w, Pc::Awake) },
-            Step::Called => State { asleep: self.asleep.remove(w), ..self },
+            Step::SeeEmpty => State { seen: self.seen.insert(w, Seen { queue: true, ..self.seen[w] }), ..self },
+            Step::SeeBit => State { seen: self.seen.insert(w, Seen { bit: true, ..self.seen[w] }), ..self },
+            Step::OwnPush => State { waiting: self.waiting.insert(w, true), ..self },
+            Step::OwnClear => State { asleep: self.asleep.remove(w), ..self },
+            Step::Push => State { waiting: self.waiting.insert(w, true), made: self.made + 1, owed: self.owed.insert(self.made, Owed::Tell(w)), ..self },
+            Step::Settle(i) => State { asleep: self.asleep.remove(w), owed: self.owed.insert(i, if self.asleep.contains(w) { Owed::Wake(w) } else { Owed::Done }), ..self },
+            Step::Call => State { asleep: self.asleep.remove(w), made: self.made + 1, owed: self.owed.insert(self.made, Owed::Wake(w)), ..self },
+            Step::DoCall(i) => State { token: self.token.insert(w, true), owed: self.owed.insert(i, Owed::Done), ..self },
+            Step::Emptied => State { waiting: self.waiting.insert(w, false), ..self },
             Step::Told => State { token: self.token.insert(w, true), ..self },
         }
     }
@@ -234,20 +288,40 @@ impl State {
     }
     pub open spec fn somebody_pending(self) -> bool { exists|w: nat| #[trigger] self.pending(w) }
 
+    // Its token is set, or somebody will set it.
+    pub open spec fn helped(self, w: nat) -> bool {
+        self.token[w] || exists|i: nat| i < self.made && #[trigger] self.owed[i] == Owed::Wake(w)
+    }
+    pub open spec fn untold(self, w: nat) -> bool { exists|i: nat| i < self.made && #[trigger] self.owed[i] == Owed::Tell(w) }
+    // No wake is lost. The bit is set before the look into the queue, and a task is added
+    // before the look at the bit.
+    pub open spec fn informed(self) -> bool {
+        &&& forall|w: nat| w < self.n ==> #[trigger] self.seen.dom().contains(w) && self.waiting.dom().contains(w)
+        &&& self.owed.dom() == Set::<nat>::range(0, self.made)
+        &&& forall|w: nat| w < self.n && #[trigger] self.seen[w].bit && !self.asleep.contains(w) ==> self.helped(w)
+        &&& forall|w: nat| w < self.n && (#[trigger] self.seen[w]).queue && self.waiting[w] ==> self.helped(w) || self.untold(w) || !self.asleep.contains(w)
+        &&& forall|w: nat| w < self.n && (#[trigger] self.place[w] == Place::Bell || self.place[w] == Place::Queue) ==> self.seen[w].bit && self.seen[w].queue
+    }
+
     // Free to run a long turn, or past the look at resting.
     pub open spec fn missed_resting(pc: Pc) -> bool {
         pc is Awake || pc is Exit3 || pc is Exit4 || pc is Wake || pc is Poke
     }
 
-    pub open spec fn inv(self) -> bool {
-        &&& forall|w: nat| w < self.n ==> #[trigger] self.pc.dom().contains(w)
-        &&& forall|w: nat| w < self.n ==> #[trigger] self.token.dom().contains(w)
+    // Who waits in the event queue.
+    pub open spec fn served(self) -> bool {
         &&& forall|w: nat| w < self.n ==> #[trigger] self.place.dom().contains(w)
         &&& forall|w: nat| w < self.n && (#[trigger] self.place[w] == Place::Bell || self.place[w] == Place::Queue) ==> sleeps(self.pc[w])
         &&& forall|w: nat| w < self.n && #[trigger] self.place[w] == Place::Looking ==> self.pc[w] is Awake
         &&& forall|w: nat| w < self.n && (#[trigger] self.place[w] == Place::Queue || self.place[w] == Place::Looking) ==> self.role == Some(w)
         &&& self.role is Some ==> self.role->0 < self.n && (self.place[self.role->0] == Place::Queue || self.place[self.role->0] == Place::Looking)
         &&& self.role is None && self.n > 0 ==> exists|w: nat| w < self.n && #[trigger] self.place[w] == Place::Out
+    }
+    pub open spec fn inv(self) -> bool { self.informed() && self.served() && self.watching() }
+    // Who looks after a long turn.
+    pub open spec fn watching(self) -> bool {
+        &&& forall|w: nat| w < self.n ==> #[trigger] self.pc.dom().contains(w)
+        &&& forall|w: nat| w < self.n ==> #[trigger] self.token.dom().contains(w)
         &&& self.limited == members(self.n, self.pc).len()
         &&& forall|w: nat| w < self.n ==> (#[trigger] self.deep.contains(w) <==> (self.pc[w] is DeepSet || self.pc[w] is Deep || self.pc[w] is DeepOver || self.pc[w] is Direct))
         &&& !self.watched ==> forall|w: nat| !#[trigger] self.deep.contains(w)
@@ -285,10 +359,23 @@ pub proof fn preserved(s: State, w: nat, step: Step)
     requires s.inv(), s.can(w, step),
     ensures s.next(w, step).inv(),
 {
+    hide(State::informed);
+    hide(State::served);
+    hide(State::can);
+    hide(State::next);
+    queue(s, w, step);
+    told_or_seen(s, w, step);
+    others_watch(s, w, step);
+}
+
+proof fn others_watch(s: State, w: nat, step: Step)
+    requires s.inv(), s.can(w, step),
+    ensures s.next(w, step).watching(),
+{
+    hide(State::informed);
+    hide(State::served);
     let t = s.next(w, step);
     let to = t.pc[w];
-    assert(s.place.dom().contains(w));
-    queue(s, w, step);
     assert(s.pc.dom().contains(w) && s.token.dom().contains(w));
     moved(s.n, s.pc, w, to);
     assert(t.pc =~= s.pc.insert(w, to));
@@ -303,17 +390,65 @@ pub proof fn preserved(s: State, w: nat, step: Step)
     if exists|d: nat| d < t.n && #[trigger] t.pc[d] is Deep && !t.token[d] { deep(s, w, step); }
 }
 
+// A task in the queue of a worker that sleeps has somebody who knows about it.
+proof fn told_or_seen(s: State, w: nat, step: Step)
+    requires s.inv(), s.can(w, step),
+    ensures s.next(w, step).informed(),
+{
+    let t = s.next(w, step);
+    assert(s.pc.dom().contains(w) && s.token.dom().contains(w) && s.place.dom().contains(w) && s.seen.dom().contains(w) && s.waiting.dom().contains(w));
+    assert(t.owed.dom() =~= Set::<nat>::range(0, t.made));
+    assert forall|v: nat| v < t.n implies #[trigger] t.seen.dom().contains(v) && t.waiting.dom().contains(v) by { assert(s.seen.dom().contains(v)); }
+    assert forall|v: nat| v < t.n && (#[trigger] t.place[v] == Place::Bell || t.place[v] == Place::Queue) implies t.seen[v].bit && t.seen[v].queue by {
+        if v != w { assert(t.place[v] == s.place[v]); assert(t.seen[v] == s.seen[v]); }
+    }
+    assert forall|v: nat| v < t.n && #[trigger] t.seen[v].bit && !t.asleep.contains(v) implies t.helped(v) by {
+        if s.seen[v].bit && !s.asleep.contains(v) { still_helped(s, w, step, v); }
+        else if step is Settle { assert(t.owed[step->Settle_0] == Owed::Wake(v)); }
+        else if step is Call { assert(t.owed[s.made] == Owed::Wake(v)); }
+    }
+    assert forall|v: nat| v < t.n && (#[trigger] t.seen[v]).queue && t.waiting[v] implies t.helped(v) || t.untold(v) || !t.asleep.contains(v) by {
+        if step is Push && v == w { assert(t.owed[s.made] == Owed::Tell(v)); }
+        else if s.seen[v].queue && s.waiting[v] {
+            if s.helped(v) { still_helped(s, w, step, v); }
+            else if s.untold(v) {
+                let i = choose|i: nat| i < s.made && #[trigger] s.owed[i] == Owed::Tell(v);
+                assert(s.owed.dom().contains(i));
+                if !(step == Step::Settle(i)) { assert(t.owed[i] == Owed::Tell(v)); }
+            }
+        }
+    }
+}
+proof fn still_helped(s: State, w: nat, step: Step, v: nat)
+    requires s.inv(), s.can(w, step), v < s.n, s.helped(v), s.next(w, step).seen[v] != unseen(),
+    ensures s.next(w, step).helped(v),
+{
+    let t = s.next(w, step);
+    assert(s.pc.dom().contains(w) && s.token.dom().contains(w) && s.seen.dom().contains(w));
+    if s.token[v] { return; }
+    let i = choose|i: nat| i < s.made && #[trigger] s.owed[i] == Owed::Wake(v);
+    if step == Step::DoCall(i) { assert(t.token[v]); } else { assert(t.owed[i] == Owed::Wake(v)); }
+}
+
+// While a worker sleeps and has a task in its queue: its token is set, somebody has cleared
+// its bit and will set the token, or the one who added the task will still look at the bit.
+pub proof fn no_wake_is_lost(s: State, w: nat)
+    requires s.inv(), w < s.n, s.place[w] == Place::Bell || s.place[w] == Place::Queue, s.waiting[w],
+    ensures s.token[w] || exists|i: nat| i < s.made && (#[trigger] s.owed[i] == Owed::Wake(w) || s.owed[i] == Owed::Tell(w)),
+{
+    assert(s.seen[w].bit && s.seen[w].queue);
+    if s.helped(w) {
+        if !s.token[w] { let i = choose|i: nat| i < s.made && #[trigger] s.owed[i] == Owed::Wake(w); assert(s.owed[i] == Owed::Wake(w)); }
+    } else {
+        assert(s.untold(w));
+        let i = choose|i: nat| i < s.made && #[trigger] s.owed[i] == Owed::Tell(w); assert(s.owed[i] == Owed::Tell(w));
+    }
+}
+
 // The role is free only while somebody is not parked.
 proof fn queue(s: State, w: nat, step: Step)
     requires s.inv(), s.can(w, step),
-    ensures ({
-        let t = s.next(w, step);
-        &&& forall|v: nat| v < t.n && (#[trigger] t.place[v] == Place::Bell || t.place[v] == Place::Queue) ==> sleeps(t.pc[v])
-        &&& forall|v: nat| v < t.n && #[trigger] t.place[v] == Place::Looking ==> t.pc[v] is Awake
-        &&& forall|v: nat| v < t.n && (#[trigger] t.place[v] == Place::Queue || t.place[v] == Place::Looking) ==> t.role == Some(v)
-        &&& t.role is Some ==> t.role->0 < t.n && (t.place[t.role->0] == Place::Queue || t.place[t.role->0] == Place::Looking)
-        &&& t.role is None && t.n > 0 ==> exists|v: nat| v < t.n && #[trigger] t.place[v] == Place::Out
-    }),
+    ensures s.next(w, step).served(),
 {
     let t = s.next(w, step);
     assert(s.place.dom().contains(w) && s.pc.dom().contains(w));
@@ -495,6 +630,8 @@ pub open spec fn first(n: nat, watched: bool) -> State {
         n, watched, pc: Map::new(Set::<nat>::range(0, n), |w: nat| Pc::Awake), token: Map::new(Set::<nat>::range(0, n), |w: nat| false),
         limited: 0, watcher: None, deep: Set::empty(), resting: None, asleep: Set::empty(),
         place: Map::new(Set::<nat>::range(0, n), |w: nat| Place::Out), role: None,
+        waiting: Map::new(Set::<nat>::range(0, n), |w: nat| false), seen: Map::new(Set::<nat>::range(0, n), |w: nat| unseen()),
+        made: 0, owed: Map::empty(),
     }
 }
 pub proof fn start(n: nat, watched: bool)
@@ -503,6 +640,8 @@ pub proof fn start(n: nat, watched: bool)
     let place = first(n, watched).place;
     if n > 0 { assert(place[0] == Place::Out); }
     assert(members(n, first(n, watched).pc) =~= Set::empty());
+    assert(Set::<nat>::range(0, 0) =~= Set::<nat>::empty());
+    assert(first(n, watched).owed.dom() =~= Set::<nat>::range(0, 0));
 }
 
 // One bit of a number.
@@ -577,8 +716,8 @@ mod marks {
 use super::*;
 verus! {
 // What the owner of a place knows for sure. Only it can change this.
-pub type Spot = (Pc, Place);
-pub open spec fn spots(s: State) -> Map<nat, Spot> { Map::new(Set::<nat>::range(0, s.n), |w: nat| (s.pc[w], s.place[w])) }
+pub type Spot = (Pc, Place, Seen);
+pub open spec fn spots(s: State) -> Map<nat, Spot> { Map::new(Set::<nat>::range(0, s.n), |w: nat| (s.pc[w], s.place[w], s.seen[w])) }
 
 pub struct Me { pub index: usize, pub place: Tracked<GhostPointsTo<nat, Spot>> }
 
@@ -587,15 +726,29 @@ impl Me {
     pub open spec fn worker(&self) -> int { self.index as int }
     pub open spec fn moved(&self, before: &Me, to: Pc) -> bool {
         self.index == before.index && self.place@.id() == before.place@.id() && self.place@.key() == before.place@.key() && self.pc() == to
+            && self.place@.value().1 == before.place@.value().1 && self.seen() == before.seen()
+    }
+    // The same, but nothing is said about what it has seen.
+    pub open spec fn went(&self, before: &Me, to: Pc) -> bool {
+        self.index == before.index && self.place@.id() == before.place@.id() && self.place@.key() == before.place@.key() && self.pc() == to
             && self.place@.value().1 == before.place@.value().1
     }
+    pub open spec fn seen(&self) -> Seen { self.place@.value().2 }
+    // It may sleep: its bit was set and its queue empty since it last took its token.
+    pub open spec fn is_ready(&self) -> bool { self.seen().bit && self.seen().queue }
     pub open spec fn may_sleep(&self) -> bool { self.pc() is Deep || self.pc() is Rest || self.pc() is Entering }
     pub open spec fn after_sleep(&self) -> Pc {
         match self.pc() { Pc::Deep => Pc::DeepOver, Pc::Rest => Pc::RestClear, _ => Pc::Exit1 }
     }
 }
 
-pub ghost struct Ids { pub asleep: int, pub deep: int, pub limited: int, pub watcher: int, pub resting: int, pub places: Loc, pub n: nat, pub watched: bool }
+// A task was added to the queue of this worker, which does not know it.
+pub struct Queued { pub worker: usize, pub debt: Tracked<GhostPointsTo<nat, Owed>> }
+// The bit of this worker was taken, and its token has to be set.
+pub struct Wake { pub worker: usize, pub debt: Tracked<GhostPointsTo<nat, Owed>> }
+pub struct Busy { pub debt: Tracked<GhostPointsTo<nat, Owed>> }
+
+pub ghost struct Ids { pub asleep: int, pub deep: int, pub limited: int, pub watcher: int, pub resting: int, pub places: Loc, pub debts: Loc, pub n: nat, pub watched: bool }
 
 pub tracked struct Shared {
     pub asleep: PermissionU64,
@@ -604,6 +757,7 @@ pub tracked struct Shared {
     pub watcher: PermissionUsize,
     pub resting: PermissionUsize,
     pub places: GhostMapAuth<nat, Spot>,
+    pub debts: GhostMapAuth<nat, Owed>,
     pub state: Ghost<State>,
 }
 pub open spec fn number(of: Option<nat>) -> int { match of { Some(w) => w as int + 1, None => 0 } }
@@ -617,13 +771,14 @@ impl Shared {
         &&& self.watcher.value() == number(s.watcher)
         &&& self.resting.value() == number(s.resting)
         &&& self.places@ == spots(s)
+        &&& self.debts@ == s.owed
     }
 }
 pub struct Rules;
 impl InvariantPredicate<Ids, Shared> for Rules {
     open spec fn inv(k: Ids, s: Shared) -> bool {
         &&& s.asleep.id() == k.asleep && s.deep.id() == k.deep && s.limited.id() == k.limited
-        &&& s.watcher.id() == k.watcher && s.resting.id() == k.resting && s.places.id() == k.places
+        &&& s.watcher.id() == k.watcher && s.resting.id() == k.resting && s.places.id() == k.places && s.debts.id() == k.debts
         &&& s.state@.n == k.n && s.state@.watched == k.watched && 1 <= k.n <= 64
         &&& s.state@.inv() && s.matches()
     }
@@ -648,18 +803,19 @@ pub proof fn step(tracked shared: &mut Shared, tracked place: &mut GhostPointsTo
         final(shared).state@ == old(shared).state@.next(old(place).key(), step), final(shared).state@.inv(),
         final(shared).places@ == spots(final(shared).state@), final(shared).places.id() == old(shared).places.id(),
         final(place).id() == old(place).id(), final(place).key() == old(place).key(),
-        final(place).value() == (final(shared).state@.pc[old(place).key()], final(shared).state@.place[old(place).key()]),
+        final(place).value() == (final(shared).state@.pc[old(place).key()], final(shared).state@.place[old(place).key()], final(shared).state@.seen[old(place).key()]),
         final(shared).asleep == old(shared).asleep, final(shared).deep == old(shared).deep, final(shared).limited == old(shared).limited,
         final(shared).watcher == old(shared).watcher, final(shared).resting == old(shared).resting,
+        final(shared).debts == old(shared).debts,
 {
     let w = place.key();
     let s = shared.state@;
     let t = s.next(w, step);
     preserved(s, w, step);
     assert(s.pc.dom().contains(w));
-    assert(s.place.dom().contains(w));
+    assert(s.place.dom().contains(w) && s.seen.dom().contains(w));
     place.agree(&shared.places);
-    place.update(&mut shared.places, (t.pc[w], t.place[w]));
+    place.update(&mut shared.places, (t.pc[w], t.place[w], t.seen[w]));
     assert(shared.places@ =~= spots(t));
     shared.state = Ghost(t);
 }
@@ -690,6 +846,9 @@ impl Marks {
         k.asleep == self.asleep.id() && k.deep == self.deep.id() && k.limited == self.limited.id() && k.watcher == self.watcher.id()
             && k.resting == self.resting.id() && 1 <= k.n <= 64
     }
+    pub open spec fn is_owed(&self, worker: usize, debt: GhostPointsTo<nat, Owed>, what: Owed) -> bool {
+        worker < self.k().n && debt.id() == self.k().debts && debt.value() == what
+    }
     pub open spec fn has(&self, me: &Me) -> bool {
         me.place@.id() == self.k().places && me.place@.key() == me.index && me.index < self.k().n
             && me.place@.value().1 == Place::Out
@@ -699,7 +858,7 @@ impl Marks {
         requires 1 <= workers <= 64,
         ensures
             out.0.is_sound(), out.0.workers() == workers, out.0.watched() == watched, out.1.len() == workers,
-            forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake,
+            forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake && out.1[w].seen() == unseen(),
     {
         let (asleep, Tracked(a)) = PAtomicU64::new(0);
         let (deep, Tracked(d)) = PAtomicU64::new(0);
@@ -710,8 +869,9 @@ impl Marks {
         let ghost state = first(n, watched);
         proof { start(n, watched); no_bits(); }
         let tracked (auth, mut all) = GhostMapAuth::new(spots(state));
-        let ghost ids = Ids { asleep: asleep.id(), deep: deep.id(), limited: limited.id(), watcher: watcher.id(), resting: resting.id(), places: auth.id(), n, watched };
-        let tracked shared = Shared { asleep: a, deep: d, limited: l, watcher: h, resting: r, places: auth, state: Ghost(state) };
+        let tracked (debts, none) = GhostMapAuth::new(state.owed);
+        let ghost ids = Ids { asleep: asleep.id(), deep: deep.id(), limited: limited.id(), watcher: watcher.id(), resting: resting.id(), places: auth.id(), debts: debts.id(), n, watched };
+        let tracked shared = Shared { asleep: a, deep: d, limited: l, watcher: h, resting: r, places: auth, debts, state: Ghost(state) };
         let tracked inv = AtomicInvariant::new(ids, shared, 0);
         let marks = Marks { asleep, deep, limited, watcher, resting, shared: Tracked(inv) };
         let mut places: Vec<Me> = Vec::new();
@@ -719,8 +879,8 @@ impl Marks {
         while index < workers
             invariant
                 index <= workers, workers <= 64, n == workers, marks.is_sound(), marks.k() == ids, ids.n == n, places.len() == index, all.id() == ids.places,
-                forall|v: nat| index <= v < n ==> #[trigger] all@.dom().contains(v) && all@[v] == (Pc::Awake, Place::Out),
-                forall|w: int| 0 <= w < index ==> (#[trigger] places[w]).index == w && marks.has(&places[w]) && places[w].pc() is Awake,
+                forall|v: nat| index <= v < n ==> #[trigger] all@.dom().contains(v) && all@[v] == (Pc::Awake, Place::Out, unseen()),
+                forall|w: int| 0 <= w < index ==> (#[trigger] places[w]).index == w && marks.has(&places[w]) && places[w].pc() is Awake && places[w].seen() == unseen(),
             decreases workers - index,
         {
             assert(all@.dom().contains(index as nat));
@@ -731,8 +891,8 @@ impl Marks {
         (marks, places)
     }
     pub fn set_asleep(&self, me: &mut Me)
-        requires self.is_sound(), self.has(old(me)), old(me).pc() is Awake || old(me).pc() is Exit3 && !self.watched(),
-        ensures final(me).moved(old(me), Pc::Entering),
+        requires self.is_sound(), self.has(old(me)), old(me).pc() is Awake || old(me).pc() is Exit3 && !self.watched(), old(me).seen() == unseen(),
+        ensures final(me).went(old(me), Pc::Entering), final(me).seen() == (Seen { bit: true, queue: false }),
     {
         let mask = 1u64 << (me.index as u64);
         open_atomic_invariant!(self.shared.borrow() => s => {
@@ -742,7 +902,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 bits_set(x, me.index as u64);
                 if pc is Exit3 { step(&mut s, me.place.borrow_mut(), Step::NoneWatched); }
                 step(&mut s, me.place.borrow_mut(), Step::Enter);
@@ -752,7 +912,7 @@ impl Marks {
     }
     pub fn clear_asleep(&self, me: &mut Me)
         requires self.is_sound(), self.has(old(me)), old(me).pc() is Exit1,
-        ensures final(me).moved(old(me), Pc::Exit2),
+        ensures final(me).went(old(me), Pc::Exit2), final(me).seen() == unseen(),
     {
         let mask = 1u64 << (me.index as u64);
         open_atomic_invariant!(self.shared.borrow() => s => {
@@ -762,30 +922,88 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 bits_cleared(x, me.index as u64);
                 step(&mut s, me.place.borrow_mut(), Step::ClearBit);
 
             }
         });
     }
-    pub fn take_asleep(&self, worker: usize) -> (out: bool)
-        requires self.is_sound(), worker < self.workers(),
-        ensures true,
+    // The one who added a task looks at the bit.
+    pub fn tell(&self, queued: Queued) -> (out: Result<Wake, Busy>)
+        requires self.is_sound(), self.is_owed(queued.worker, queued.debt@, Owed::Tell(queued.worker as nat)),
+        ensures match out {
+            Ok(wake) => wake.worker == queued.worker && self.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)),
+            Err(busy) => busy.debt@.id() == self.k().debts && busy.debt@.value() is Done,
+        },
     {
+        let Queued { worker, debt: Tracked(debt) } = queued;
         let mask = 1u64 << (worker as u64);
         let out;
+        let tracked mut debt = debt;
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost x = s.asleep.value();
             out = self.asleep.fetch_and(Tracked(&mut s.asleep), !mask);
             proof {
                 bits_cleared(x, worker as u64);
-                preserved(s.state@, worker as nat, Step::Called);
-                s.state = Ghost(s.state@.next(worker as nat, Step::Called));
-
+                debt.agree(&s.debts);
+                let ghost i = debt.key();
+                assert(s.debts@.dom().contains(i));
+                assert(s.state@.owed.dom().contains(i));
+                let ghost t = s.state@.next(worker as nat, Step::Settle(i));
+                preserved(s.state@, worker as nat, Step::Settle(i));
+                debt.update(&mut s.debts, t.owed[i]);
+                assert(s.debts@ =~= t.owed);
+                assert(spots(t) =~= spots(s.state@));
+                s.state = Ghost(t);
             }
         });
-        out & mask != 0
+        if out & mask != 0 { Ok(Wake { worker, debt: Tracked(debt) }) } else { Err(Busy { debt: Tracked(debt) }) }
+    }
+    pub fn take_asleep(&self, worker: usize) -> (out: Option<Wake>)
+        requires self.is_sound(), worker < self.workers(),
+        ensures out is Some ==> out->0.worker == worker && self.is_owed(worker, out->0.debt@, Owed::Wake(worker as nat)),
+    {
+        let mask = 1u64 << (worker as u64);
+        let out;
+        let tracked mut made = None;
+        open_atomic_invariant!(self.shared.borrow() => s => {
+            let ghost x = s.asleep.value();
+            out = self.asleep.fetch_and(Tracked(&mut s.asleep), !mask);
+            proof {
+                bits_cleared(x, worker as u64);
+                if bit(x, worker as nat) {
+                    let ghost i = s.state@.made;
+                    let ghost t = s.state@.next(worker as nat, Step::Call);
+                    preserved(s.state@, worker as nat, Step::Call);
+                    assert(!s.state@.owed.dom().contains(i));
+                    let tracked debt = s.debts.insert(i, Owed::Wake(worker as nat));
+                    made = Some(debt);
+                    assert(s.debts@ =~= t.owed);
+                    assert(spots(t) =~= spots(s.state@));
+                    s.state = Ghost(t);
+                }
+            }
+        });
+        if out & mask != 0 { Some(Wake { worker, debt: Tracked(made.tracked_unwrap()) }) } else { None }
+    }
+    // By the worker itself, right after its sleep.
+    pub fn stay_awake(&self, me: &mut Me)
+        requires self.is_sound(), self.has(old(me)), !old(me).seen().bit,
+        ensures final(me).moved(old(me), old(me).pc()),
+    {
+        let mask = 1u64 << (me.index as u64);
+        open_atomic_invariant!(self.shared.borrow() => s => {
+            let ghost x = s.asleep.value();
+            let _ = self.asleep.fetch_and(Tracked(&mut s.asleep), !mask);
+            proof {
+                me.place.borrow().agree(&s.places);
+                let ghost w = me.index as nat;
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
+                bits_cleared(x, me.index as u64);
+                step(&mut s, me.place.borrow_mut(), Step::OwnClear);
+            }
+        });
     }
     pub fn asleep(&self) -> (out: u64)
         requires self.is_sound(), 
@@ -814,7 +1032,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 assert(out == x);
                 if x == all {
                     assert forall|v: nat| v < s.state@.n implies s.state@.asleep.contains(v) by { assert(bit(all, v)); }
@@ -837,7 +1055,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 bits_set(x, me.index as u64);
                 if pc is Limited { step(&mut s, me.place.borrow_mut(), Step::LimitOver); } else { step(&mut s, me.place.borrow_mut(), Step::GoDirect); }
 
@@ -856,7 +1074,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 bits_cleared(x, me.index as u64);
                 if pc is DeepSet { step(&mut s, me.place.borrow_mut(), Step::StayLimited); }
                 if pc is Direct { step(&mut s, me.place.borrow_mut(), Step::DirectBack); }
@@ -877,7 +1095,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 assert(out == x);
                 if x == 0 {
                     no_bits();
@@ -907,7 +1125,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 at_most_all(s.state@);
                 if pc is Entering { step(&mut s, me.place.borrow_mut(), Step::Count); } else { step(&mut s, me.place.borrow_mut(), Step::WokenStays); }
 
@@ -925,7 +1143,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 at_most_all(s.state@);
                 counts_me(s.state@, w);
                 if pc is Limited { step(&mut s, me.place.borrow_mut(), Step::Leave); }
@@ -946,7 +1164,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if pc is Exit3 && x == 0 { step(&mut s, me.place.borrow_mut(), Step::SeeNoLimited); }
                 if pc is Exit3 && x > 0 { step(&mut s, me.place.borrow_mut(), Step::SeeLimited); }
 
@@ -967,7 +1185,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if out is Ok { step(&mut s, me.place.borrow_mut(), Step::SleepDeep); }
 
             }
@@ -986,7 +1204,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if pc is Direct && x != 0 { step(&mut s, me.place.borrow_mut(), Step::DirectSleeps); }
 
             }
@@ -1006,7 +1224,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if out is Ok { step(&mut s, me.place.borrow_mut(), Step::Establish); }
 
             }
@@ -1024,7 +1242,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 step(&mut s, me.place.borrow_mut(), Step::WatchEnds);
 
             }
@@ -1042,7 +1260,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 step(&mut s, me.place.borrow_mut(), Step::WriteResting);
 
             }
@@ -1059,7 +1277,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if pc is RestSet { step(&mut s, me.place.borrow_mut(), Step::NotAll); }
                 step(&mut s, me.place.borrow_mut(), Step::ClearResting);
 
@@ -1078,7 +1296,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if x == 0 { step(&mut s, me.place.borrow_mut(), Step::SeeNoResting); }
 
             }
@@ -1097,7 +1315,7 @@ impl Marks {
                 me.place.borrow().agree(&s.places);
                 let ghost pc = me.pc();
                 let ghost w = me.index as nat;
-                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w));
+                assert(s.state@.pc.dom().contains(w) && s.state@.place.dom().contains(w) && s.state@.seen.dom().contains(w));
                 if x == 0 { step(&mut s, me.place.borrow_mut(), Step::SeeNoResting); } else { step(&mut s, me.place.borrow_mut(), Step::SeeResting); }
 
             }
@@ -1132,7 +1350,7 @@ impl marks::Marks {
         requires 1 <= workers <= 64,
         ensures
             out.0.is_sound(), out.0.workers() == workers, out.0.watched() == watched, out.1.len() == workers,
-            forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake)]
+            forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake && out.1[w].seen() == unseen())]
     pub fn new(workers: usize) -> (Self, Vec<marks::Me>) { verus_exec_expr!(Self::make(workers, Ghost(watched))) }
 }
 
@@ -1142,21 +1360,22 @@ mod outside {
 use super::*;
 use super::marks::*;
 verus! {
-// These steps look at nothing but the worker itself.
+// These steps look at nothing but the worker itself, or only at what it may assume.
 pub open spec fn leads(from: Spot, which: Step, to: Spot) -> bool {
     let pc = from.0;
     match which {
-        Step::Park => sleeps(pc) && from.1 == Place::Out && to.0 == pc && (to.1 == Place::Bell || to.1 == Place::Queue),
-        Step::Unpark => (from.1 == Place::Bell || from.1 == Place::Queue) && to == (pc, Place::Out),
+        Step::Park => sleeps(pc) && from.2.bit && from.2.queue && from.1 == Place::Out && to.0 == pc && (to.1 == Place::Bell || to.1 == Place::Queue) && to.2 == from.2,
+        Step::Unpark => (from.1 == Place::Bell || from.1 == Place::Queue) && to == (pc, Place::Out, from.2),
         _ => from.1 == Place::Out && to.1 == Place::Out && match which {
-            Step::PlainSleeps => pc is Entering && to.0 is Plain,
-            Step::PlainEnds => pc is Plain && to.0 is Exit1,
-            Step::DeepEnds => pc is Deep && to.0 is DeepOver,
-            Step::RestEnds => pc is Rest && to.0 is RestClear,
-            Step::FoundWork => pc is Entering && to.0 is Exit1,
-            Step::WokenLeaves => pc is Woken && to.0 is Exit1,
-            Step::DoPoke => pc is Poke && to.0 is Exit3,
-            Step::DoWake => pc is Wake && to.0 is Awake,
+            Step::PlainSleeps => pc is Entering && to.0 is Plain && to.2 == from.2,
+            Step::PlainEnds => pc is Plain && to.0 is Exit1 && to.2 == unseen(),
+            Step::DeepEnds => pc is Deep && to.0 is DeepOver && to.2 == unseen(),
+            Step::LimitedEnds => (pc is Limited || pc is Watch) && to.0 == pc && to.2 == unseen(),
+            Step::RestEnds => pc is Rest && to.0 is RestClear && to.2 == unseen(),
+            Step::FoundWork => pc is Entering && to.0 is Exit1 && to.2 == from.2,
+            Step::WokenLeaves => pc is Woken && to.0 is Exit1 && to.2 == from.2,
+            Step::DoPoke => pc is Poke && to.0 is Exit3 && to.2 == from.2,
+            Step::DoWake => pc is Wake && to.0 is Awake && to.2 == from.2,
             _ => false,
         },
     }
@@ -1173,24 +1392,70 @@ fn take(marks: &Marks, me: &mut Me, Ghost(which): Ghost<Step>)
     open_atomic_invariant!(marks.shared.borrow() => s => {
         proof {
             me.place.borrow().agree(&s.places);
-            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat));
+            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat) && s.state@.seen.dom().contains(me.index as nat));
             step(&mut s, me.place.borrow_mut(), which);
         }
     });
 }
+// Look into the own queue under its lock. Then nobody can add a task at that moment.
+fn has_work(marks: &Marks, me: &mut Me) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)),
+    ensures final(me).went(old(me), old(me).pc()), out ==> final(me).seen() == old(me).seen(),
+        !out ==> final(me).seen() == (Seen { queue: true, ..old(me).seen() }),
+{
+    let out;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        out = lock_and_look(Ghost(s.state@.waiting[me.index as nat]));
+        proof {
+            me.place.borrow().agree(&s.places);
+            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat) && s.state@.seen.dom().contains(me.index as nat));
+            if !out { step(&mut s, me.place.borrow_mut(), Step::SeeEmpty); }
+        }
+    });
+    out
+}
+// The queue itself is not modelled. This is the lock, as one step.
+#[verifier::external_body]
+#[verifier::atomic]
+fn lock_and_look(Ghost(waiting): Ghost<bool>) -> (out: bool)
+    ensures out == waiting,
+    opens_invariants none
+    no_unwind
+{ unimplemented!() }
+fn is_asleep(marks: &Marks, me: &mut Me) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)),
+    ensures final(me).went(old(me), old(me).pc()), !out ==> final(me).seen() == old(me).seen(),
+        out ==> final(me).seen() == (Seen { bit: true, ..old(me).seen() }),
+{
+    let mask = 1u64 << (me.index as u64);
+    let x;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        x = marks.asleep.load(Tracked(&s.asleep));
+        proof {
+            me.place.borrow().agree(&s.places);
+            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat) && s.state@.seen.dom().contains(me.index as nat));
+            bits_cleared(x, me.index as u64);
+            if bit(x, me.index as nat) { step(&mut s, me.place.borrow_mut(), Step::SeeBit); }
+        }
+    });
+    x & mask != 0
+}
 pub fn sleep(marks: &Marks, me: &mut Me)
-    requires marks.is_sound(), marks.has(old(me)), old(me).may_sleep(),
-    ensures final(me).moved(old(me), old(me).after_sleep()),
+    requires marks.is_sound(), marks.has(old(me)), old(me).may_sleep(), old(me).is_ready(),
+    ensures final(me).went(old(me), old(me).after_sleep()),
 {
     let ghost pc = me.pc();
     if_plain(marks, me);
-    assert(leads(me.place@.value(), Step::Park, (me.pc(), Place::Bell)));
+    assert(leads(me.place@.value(), Step::Park, (me.pc(), Place::Bell, me.seen())));
     take(marks, me, Ghost(Step::Park));
-    assert(leads(me.place@.value(), Step::Unpark, (me.pc(), Place::Out)));
+    assert(leads(me.place@.value(), Step::Unpark, (me.pc(), Place::Out, me.seen())));
     take(marks, me, Ghost(Step::Unpark));
-    assert(leads(me.place@.value(), match pc { Pc::Deep => Step::DeepEnds, Pc::Rest => Step::RestEnds, _ => Step::PlainEnds }, (match pc { Pc::Deep => Pc::DeepOver, Pc::Rest => Pc::RestClear, _ => Pc::Exit1 }, Place::Out)));
+    assert(leads(me.place@.value(), match pc { Pc::Deep => Step::DeepEnds, Pc::Rest => Step::RestEnds, _ => Step::PlainEnds }, (match pc { Pc::Deep => Pc::DeepOver, Pc::Rest => Pc::RestClear, _ => Pc::Exit1 }, Place::Out, unseen())));
     take(marks, me, Ghost(match pc { Pc::Deep => Step::DeepEnds, Pc::Rest => Step::RestEnds, _ => Step::PlainEnds }));
+    if is_woken() { marks.stay_awake(me); }
 }
+#[verifier::external_body]
+fn is_woken() -> bool { unimplemented!() }
 fn if_plain(marks: &Marks, me: &mut Me)
     requires marks.is_sound(), marks.has(old(me)), old(me).may_sleep(),
     ensures final(me).moved(old(me), if old(me).pc() is Entering { Pc::Plain } else { old(me).pc() }),
@@ -1198,52 +1463,128 @@ fn if_plain(marks: &Marks, me: &mut Me)
     open_atomic_invariant!(marks.shared.borrow() => s => {
         proof {
             me.place.borrow().agree(&s.places);
-            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat));
+            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat) && s.state@.seen.dom().contains(me.index as nat));
             if me.pc() is Entering { step(&mut s, me.place.borrow_mut(), Step::PlainSleeps); }
         }
     });
 }
-pub fn sleep_and_look(marks: &Marks, me: &mut Me)
-    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Limited || old(me).pc() is Watch,
-    ensures final(me).moved(old(me), old(me).pc()),
+pub fn sleep_and_look(marks: &Marks, me: &mut Me) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Limited || old(me).pc() is Watch, old(me).is_ready(),
+    ensures final(me).went(old(me), old(me).pc()), !out ==> final(me).is_ready(),
 {
-    assert(leads(me.place@.value(), Step::Park, (me.pc(), Place::Bell)));
+    assert(leads(me.place@.value(), Step::Park, (me.pc(), Place::Bell, me.seen())));
     take(marks, me, Ghost(Step::Park));
-    assert(leads(me.place@.value(), Step::Unpark, (me.pc(), Place::Out)));
+    assert(leads(me.place@.value(), Step::Unpark, (me.pc(), Place::Out, me.seen())));
     take(marks, me, Ghost(Step::Unpark));
+    assert(leads(me.place@.value(), Step::LimitedEnds, (me.pc(), Place::Out, unseen())));
+    take(marks, me, Ghost(Step::LimitedEnds));
+    if is_woken() {
+        marks.stay_awake(me);
+        return true;
+    }
+    if has_work(marks, me) { return true; }
+    if !is_asleep(marks, me) { return true; }
+    // The look at the others may add tasks to the own queue, and ends with a look there.
+    has_work(marks, me)
 }
-pub fn look(marks: &Marks, me: &mut Me, out: bool)
-    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Entering,
-    ensures final(me).moved(old(me), if out { Pc::Exit1 } else { Pc::Entering }),
+pub fn look(marks: &Marks, me: &mut Me) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Entering, old(me).seen().bit,
+    ensures final(me).went(old(me), if out { Pc::Exit1 } else { Pc::Entering }), !out ==> final(me).is_ready(),
 {
-    if out { assert(leads(me.place@.value(), Step::FoundWork, (Pc::Exit1, Place::Out))); take(marks, me, Ghost(Step::FoundWork)); }
+    if has_work(marks, me) || is_woken() {
+        assert(leads(me.place@.value(), Step::FoundWork, (Pc::Exit1, Place::Out, me.seen())));
+        take(marks, me, Ghost(Step::FoundWork));
+        return true;
+    }
+    false
 }
-pub fn is_over(marks: &Marks, me: &mut Me, out: bool)
-    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Woken,
-    ensures final(me).moved(old(me), if out { Pc::Exit1 } else { Pc::Woken }),
+pub fn is_over(marks: &Marks, me: &mut Me) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)), old(me).pc() is Woken || old(me).pc() is Watch,
+    ensures final(me).went(old(me), if out && old(me).pc() is Woken { Pc::Exit1 } else { old(me).pc() }), !out ==> final(me).is_ready(),
 {
-    if out { assert(leads(me.place@.value(), Step::WokenLeaves, (Pc::Exit1, Place::Out))); take(marks, me, Ghost(Step::WokenLeaves)); }
+    let ghost pc = me.pc();
+    let out = has_work(marks, me) || !is_asleep(marks, me);
+    if out { if_leaves(marks, me); }
+    out
+}
+fn if_leaves(marks: &Marks, me: &mut Me)
+    requires marks.is_sound(), marks.has(old(me)),
+    ensures final(me).went(old(me), if old(me).pc() is Woken { Pc::Exit1 } else { old(me).pc() }),
+{
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        proof {
+            me.place.borrow().agree(&s.places);
+            assert(s.state@.pc.dom().contains(me.index as nat) && s.state@.place.dom().contains(me.index as nat) && s.state@.seen.dom().contains(me.index as nat));
+            if me.pc() is Woken { step(&mut s, me.place.borrow_mut(), Step::WokenLeaves); }
+        }
+    });
 }
 pub fn end_rest(marks: &Marks, me: &mut Me, resting: usize)
     requires marks.is_sound(), marks.has(old(me)), old(me).pc() == Pc::Poke(resting as nat),
     ensures final(me).moved(old(me), Pc::Exit3),
 {
-    assert(leads(me.place@.value(), Step::DoPoke, (Pc::Exit3, Place::Out))); take(marks, me, Ghost(Step::DoPoke));
+    assert(leads(me.place@.value(), Step::DoPoke, (Pc::Exit3, Place::Out, me.seen())));
+    take(marks, me, Ghost(Step::DoPoke));
 }
 pub fn relieve(marks: &Marks, me: &mut Me, sleeper: usize)
     requires marks.is_sound(), marks.has(old(me)), old(me).pc() == Pc::Wake(sleeper as nat),
     ensures final(me).moved(old(me), Pc::Awake),
 {
-    assert(leads(me.place@.value(), Step::DoWake, (Pc::Awake, Place::Out))); take(marks, me, Ghost(Step::DoWake));
+    assert(leads(me.place@.value(), Step::DoWake, (Pc::Awake, Place::Out, me.seen())));
+    take(marks, me, Ghost(Step::DoWake));
 }
-// Somebody else took the bit of a worker, or wakes one for a task or for the end.
+// Set the token of a worker for no reason in the rules, for example at the end.
 pub fn unpark(marks: &Marks, worker: usize)
     requires marks.is_sound(), worker < marks.workers(),
 {
     open_atomic_invariant!(marks.shared.borrow() => s => {
         proof {
             preserved(s.state@, worker as nat, Step::Told);
-            s.state = Ghost(s.state@.next(worker as nat, Step::Told));
+            let ghost t = s.state@.next(worker as nat, Step::Told);
+            assert(spots(t) =~= spots(s.state@));
+            s.state = Ghost(t);
+        }
+    });
+}
+// Add a task to the queue of another worker, under its lock.
+pub fn push(marks: &Marks, worker: usize) -> (out: Queued)
+    requires marks.is_sound(), worker < marks.workers(),
+    ensures out.worker == worker, marks.is_owed(worker, out.debt@, Owed::Tell(worker as nat)),
+{
+    let tracked mut made = None;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        proof {
+            let ghost i = s.state@.made;
+            let ghost t = s.state@.next(worker as nat, Step::Push);
+            preserved(s.state@, worker as nat, Step::Push);
+            assert(!s.state@.owed.dom().contains(i));
+            let tracked debt = s.debts.insert(i, Owed::Tell(worker as nat));
+            made = Some(debt);
+            assert(s.debts@ =~= t.owed);
+            assert(spots(t) =~= spots(s.state@));
+            s.state = Ghost(t);
+        }
+    });
+    Queued { worker, debt: Tracked(made.tracked_unwrap()) }
+}
+// Set the token of a worker whose bit was taken.
+pub fn wake(marks: &Marks, wake: Wake)
+    requires marks.is_sound(), marks.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)),
+{
+    let Wake { worker, debt: Tracked(debt) } = wake;
+    let tracked mut debt = debt;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        proof {
+            debt.agree(&s.debts);
+            let ghost i = debt.key();
+            assert(s.debts@.dom().contains(i));
+            assert(s.state@.owed.dom().contains(i));
+            let ghost t = s.state@.next(worker as nat, Step::DoCall(i));
+            preserved(s.state@, worker as nat, Step::DoCall(i));
+            debt.update(&mut s.debts, Owed::Done);
+            assert(s.debts@ =~= t.owed);
+            assert(spots(t) =~= spots(s.state@));
+            s.state = Ghost(t);
         }
     });
 }
