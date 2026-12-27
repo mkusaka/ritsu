@@ -766,6 +766,13 @@ if "$IRC11_VERUS" --cfg skip_scan_fence_control --verify-root --verify-function 
     exit 1
 fi
 echo "Rejected omitting the ordering edge from the worker's pending scan."
+if "$IRC11_VERUS" --cfg skip_refill_control --verify-root --verify-function publication_sample crates/verus-memory/irc11/worker_returns.rs >"$log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$log" ||
+    ! grep -Fq 'out.3+total==cap+1' "$log"; then
+    cat "$log" >&2
+    exit 1
+fi
+echo "Rejected failing to charge the replacement while older jobs remain."
 
 model=crates/verus-memory/irc11/channel_hint.rs
 "$IRC11_VERUS" "$model"

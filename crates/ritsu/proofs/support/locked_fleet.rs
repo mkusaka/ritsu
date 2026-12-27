@@ -43,7 +43,7 @@ fn checked_admit<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live<=cap,
         !old(inbox).closed,!old(inbox).refusing,f.workers[w].live<cap,movable ==> directory,
         !f.jobs.contains_key(identity(w,(movable,future,serial))),
-    ensures out==(serial,old(inbox).waiter),({
+    ensures out==(serial,old(inbox).waiter),final(inbox).live+returned==old(inbox).live+1,({
         let j=identity(w,(movable,future,serial));
         let after=evolve(f,j,Action::Admit);
         &&& allowed(f,cap as nat,j,Action::Admit)
@@ -962,7 +962,8 @@ fn admitted_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
         !f.jobs.contains_key(identity(w,(movable,future,serial))),
         lane_history(cuts,edits),head_claims(edits,edits.len())>=cap,
         cuts[0]==queue_ids(w,old(inbox).queue@).push(identity(w,(movable,future,serial))),
-    ensures out==(serial,old(inbox).waiter),cuts[0]==queue_ids(w,final(inbox).queue@),({
+    ensures out==(serial,old(inbox).waiter),final(inbox).live+returned==old(inbox).live+1,
+        cuts[0]==queue_ids(w,final(inbox).queue@),({
         let j=identity(w,(movable,future,out.0));
         let after=evolve(f,j,Action::Admit);
         &&& consistent(after,cap as nat)
@@ -1519,5 +1520,36 @@ fn finish_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>
     let wake=interrupted_poll(worker,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(idx));
     settle_interrupted(dst,worker,job,observer,withdrawn,pending,Ghost(prior),
         wake,Ghost(states[events.len() as int]),Ghost(cap),Ghost(j),Ghost(w))
+}
+}
+
+// Apply the same physical count result produced by scan_after_registration.
+// The queue and waiter stay protected by the inbox lock during this cut.
+verus! {
+#[verifier::spinoff_prover]
+fn refill_service<F,H>(inbox:&mut Locked<F,H>,cap:usize,returned:usize,
+        movable:bool,directory:bool,future:F,serial:u64,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cuts):Ghost<Seq<Seq<Job>>>,Ghost(edits):Ghost<Seq<LaneEdit>>,
+        Ghost(selected):Ghost<usize>,Ghost(scan):Ghost<(usize,nat,nat,usize,bool)>)
+        ->(out:(u64,Option<H>))
+    requires consistent(f,cap as nat),f.workers.contains_key(w),
+        lane_represents(*old(inbox),f.workers[w],returned),old(inbox).live==cap,
+        !old(inbox).closed,!old(inbox).refusing,movable ==> directory,
+        !f.jobs.contains_key(identity(w,(movable,future,serial))),
+        crate::live::credited_cut(cap,returned,selected,scan.0,scan.1,scan.2,scan.3,scan.4),
+        lane_history(cuts,edits),head_claims(edits,edits.len())>=cap,
+        cuts[0]==queue_ids(w,old(inbox).queue@).push(identity(w,(movable,future,serial))),
+    ensures out==(serial,old(inbox).waiter),final(inbox).live==scan.3,
+        cuts[0]==queue_ids(w,final(inbox).queue@),({
+            let j=identity(w,(movable,future,out.0));
+            let after=evolve(f,j,Action::Admit);
+            &&& consistent(after,cap as nat)
+            &&& lane_represents(*final(inbox),after.workers[w],0)
+            &&& exists|i:int|0<=i<edits.len() && #[trigger] grants(cuts[i],edits[i],j)
+        }),
+{
+    assert(f.workers[w].live<cap);
+    admitted_service(inbox,cap,returned,movable,directory,future,serial,
+        Ghost(f),Ghost(w),Ghost(cuts),Ghost(edits))
 }
 }

@@ -3,7 +3,7 @@
 include!("queue.rs");
 include!("../proofs/support/history_dense.rs");
 include!("../../ritsu/src/runtime/return_handshake.rs");
-mod math {
+pub(crate) mod math {
 include!("../../ritsu/proofs/returns.rs");
 verus! {
 pub(super) fn transfer(source:&mut usize,dest:&mut usize)
@@ -490,7 +490,7 @@ pub(crate) fn publication_sample(total:usize,selected:usize,prior_rounds:usize,c
         assert(s.n==0 && live+total==cap);
     }
     let admitted=live!=cap;
-    if admitted {
+    if admitted && (!cfg!(skip_refill_control) || total==cap) {
         math::admit_live(&mut live);
     }
     (value,stamp,Ghost((epoch+selected) as nat),live,admitted)

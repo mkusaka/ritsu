@@ -194,7 +194,8 @@ fn scan_after_registration<W>(next:&mut u64,ticket:&mut Option<u64>,total:usize,
         load_relaxed(q[n].count,reader,seen,acquire,0usize,load,message),
         forall|k:int|i<k<=n ==> #[trigger] q[k].parked.contains_key(assigned(*old(ticket),*old(next))),
     ensures final(ticket).is_some(),load<q[i].at,
-        ordered(waiter,publisher,load,q[i].at,out.1@,out.2@) ==> selected<=out.0<=total && out.4 && out.3+total==cap+1,
+        ordered(waiter,publisher,load,q[i].at,out.1@,out.2@) ==> returns::math::credited_cut(
+            cap,total,selected,out.0,out.1@,out.2@,out.3,out.4),
 {
     let ghost key=assigned(*ticket,*next);
     let id=register_cut(next,ticket,Ghost(wake),Ghost(q),Ghost(i),Ghost(n),

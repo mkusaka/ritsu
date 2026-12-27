@@ -47,3 +47,14 @@ proof fn publication(live:nat, credits:nat, held:nat)
             held > 1 ==> credits+1 <= live-1,
 {}
 }
+
+// Interface between the iRC11 counter witness and the locked fleet.
+// The sample may cover only a prefix. The exchange drains the full batch.
+verus! {
+pub open spec fn credited_cut(cap:usize,total:usize,selected:usize,sample:usize,
+        seen:nat,posted:nat,after:usize,admitted:bool)->bool {
+    &&& 0<selected<=sample<=total<=cap
+    &&& seen>=posted
+    &&& admitted && after+total==cap+1
+}
+}

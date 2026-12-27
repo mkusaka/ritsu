@@ -1328,3 +1328,16 @@ publications preserve that lower bound, so neither an old positive count
 nor a stale zero from before the last exchange can satisfy a load. This
 uses one holder view. Transfer between different holders still depends
 on synchronization through the inbox mutex.
+
+The weak client and the locked fleet share `credited_cut` in
+`proofs/returns.rs`. A successful registration scan supplies the eligible
+timestamp, positive sample, full exchange count and post-admission live
+count. `refill_service` takes that cut with the physically full inbox and
+its matching fleet representation. It derives headroom, executes the
+locked submission projection and returns the same live count together
+with the exact join serial and worker wake. A legal lane history with at
+least one capacity's worth of head claims then contains a grant for that
+job. This remains a conditional service result. The two Verus builds
+share the predicate, while matching the projected histories and supplying
+enough service are explicit obligations. A weak control skips charging
+the newly admitted task when some old tasks survive.
