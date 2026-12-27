@@ -706,3 +706,21 @@ if "$verus" "$tmp/lost_guard.rs" --verify-only-module guard_steps --verify-funct
     exit 1
 fi
 echo 'Rejected clearing a mutex guard without restoring its payload.'
+
+# The last priority serial is usable exactly once. Reaching the empty
+# queue resets the counter but does not change the admission decision.
+cp crates/ritsu/proofs/priority.rs "$tmp/proofs/"
+priority_control() {
+    local helper=$1 mutation=$2 contract=$3
+    sed "$mutation" crates/ritsu/src/channel/priority_steps.rs >"$tmp/src/channel/priority_steps.rs"
+    if "$verus" "$tmp/proofs/priority.rs" --verify-only-module priority_steps \
+        --verify-function "$helper" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$contract" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+priority_control enqueue 's/\*closed = true;/\*closed = false;/' '*final(closed)==seal'
+priority_control reset_after_extract 's/^    if empty {/    if !empty {/' '*final(next)==if empty'
+echo 'Rejected leaving the final priority serial open and resetting a nonempty queue.'

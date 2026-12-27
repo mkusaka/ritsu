@@ -57,10 +57,10 @@ spec fn step<T>()->ActionPred<Ticket<T>>{
     }
 }
 
-fn admitted<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,p:u8,v:T)
+fn admitted<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,closed:&mut bool,p:u8,v:T)
     ->(out:(bool,Ghost<Ticket<T>>))
-    requires btree_map_wf(old(q)),history(old(q)@,*old(next) as int),
-    ensures btree_map_wf(final(q)),out.0==(*old(next)==u64::MAX),
+    requires !*old(closed),btree_map_wf(old(q)),history(old(q)@,*old(next) as int),
+    ensures btree_map_wf(final(q)),*final(closed)==out.0,out.0==(*old(next)==u64::MAX),
         coherent(out.1@),active(out.1@),out.1@.queue==final(q)@,
         final(q)@==old(q)@.insert(key(p,*old(next)) as u128,(p,v)),
         out.0 ==> *final(next)==*old(next),
@@ -69,16 +69,16 @@ fn admitted<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,p:u8,v:T)
 {
     let ghost payload=(p,v);
     let ghost id=key(p,*old(next)) as u128;
-    let sealed=enqueue(q,next,p,v);
+    let sealed=enqueue(q,next,closed,p,v);
     let ghost ticket=Ticket{id,payload,queue:q@,bound:(*old(next) as nat)+1,
         receipt:Receipt::Pending,last:Change::Append(p,id)};
     (sealed,Ghost(ticket))
 }
 
-fn append<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,p:u8,v:T,Ghost(s):Ghost<Ticket<T>>)
+fn append<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,closed:&mut bool,p:u8,v:T,Ghost(s):Ghost<Ticket<T>>)
     ->(out:(bool,Ghost<Ticket<T>>))
-    requires btree_map_wf(old(q)),coherent(s),active(s),s.queue==old(q)@,s.bound==*old(next),
-    ensures btree_map_wf(final(q)),out.0==(*old(next)==u64::MAX),step()(s,out.1@),
+    requires !*old(closed),btree_map_wf(old(q)),coherent(s),active(s),s.queue==old(q)@,s.bound==*old(next),
+    ensures btree_map_wf(final(q)),*final(closed)==out.0,out.0==(*old(next)==u64::MAX),step()(s,out.1@),
         out.1@.queue==final(q)@,!out.0 ==> *final(next)==out.1@.bound,
         out.0 ==> *final(next)==*old(next),
         out.1@.last==Change::Append(p,key(p,*old(next)) as u128),
@@ -87,7 +87,7 @@ fn append<T>(q:&mut BTreeMap<u128,(u8,T)>,next:&mut u64,p:u8,v:T,Ghost(s):Ghost<
         prefix(out.1@).len()==prefix(s).len()+(if p>s.payload.0 {1int} else {0int}),
 {
     let ghost k=key(p,*old(next)) as u128;
-    let sealed=enqueue(q,next,p,v);
+    let sealed=enqueue(q,next,closed,p,v);
     assert(!s.queue.contains_key(k));
     assert(q@.dom() =~= s.queue.dom().insert(k));
     assert(q@.dom().len()==s.queue.dom().len()+1);
@@ -283,12 +283,13 @@ fn final_overtake<T>(earlier:T,later:T,low:u8,high:u8)->(out:(T,T,u64))
     let mut q=BTreeMap::<u128,(u8,T)>::new();
     let mut next=u64::MAX-1;
     assert(history(q@,next as int));
-    let (closed,first)=admitted(&mut q,&mut next,low,earlier);
+    let mut closed=false;
+    let (_,first)=admitted(&mut q,&mut next,&mut closed,low,earlier);
     assert(!closed && next==u64::MAX);
     assert(q@.dom() =~= set![first@.id]);
     assert(prefix(first@) =~= set![first@.id]);
     let ghost second=key(high,next) as u128;
-    let (sealed,both)=append(&mut q,&mut next,high,later,first);
+    let (sealed,both)=append(&mut q,&mut next,&mut closed,high,later,first);
     assert(sealed && next==u64::MAX);
     assert(q@.dom() =~= set![first@.id,second]);
     assert(prefix(both@).len()==2);
@@ -303,6 +304,7 @@ fn final_overtake<T>(earlier:T,later:T,low:u8,high:u8)->(out:(T,T,u64))
     let ((key2,(_,two)),finished)=extract_one(&mut q,&mut next,remaining);
     assert(key2==first@.id);
     assert(q@.dom() =~= Set::empty());
+    assert(closed);
     assert(finished@.receipt==Receipt::Received && rank(finished@)==0);
     (one,two,next)
 }

@@ -162,8 +162,7 @@ impl<T> Sender<T> {
             closed,
         } = &mut *state;
         let first = queue.is_empty();
-        let exhausted = enqueue(queue, next, priority, value);
-        *closed = exhausted;
+        let exhausted = enqueue(queue, next, closed, priority, value);
         drop(state);
         if metered {
             crate::coop::spend();
@@ -268,6 +267,7 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok((0, "old")));
         assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
         assert_eq!(tx.shared().state.lock().unwrap().next, 0);
+        assert_eq!(tx.try_send(255, "late"), Err(TrySendError::Closed("late")));
         assert!(tx.is_closed());
     }
 }

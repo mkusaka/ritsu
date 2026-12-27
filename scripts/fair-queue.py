@@ -615,8 +615,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         if state.queue.len()>=shared.limit{return Err(TrySendError::Full(value));}
         let State{queue,next,closed,}=&mut *state;
         let first=queue.is_empty();
-        let exhausted=enqueue(queue,next,priority,value);
-        *closed=exhausted;
+        let exhausted=enqueue(queue,next,closed,priority,value);
         drop(state);
         if metered{crate::coop::spend();}
         if exhausted{shared.notify_closed();}
@@ -767,7 +766,7 @@ if __name__ == "__main__":
         (3, ".chain(writers.into_values())", ""),
         (1, "isolated(||waker.wake())", "isolated(||drop(waker))"),
         (7, "reset_after_extract(&mutstate.next,empty);", "reset_after_extract(&mutstate.next,true);"),
-        (7, "*closed=exhausted;", "*closed=false;"),
+        (7, "enqueue(queue,next,closed,priority,value);", "enqueue(queue,next,&mutfalse,priority,value);"),
         (7, "discard.then(||detach(&mutstate.queue))", "Some(detach(&mutstate.queue))"),
         (11, "super::wait_for_retry(wait).await", "wait.await"),
         (11, "drop(state);crate::primitives::run_batch(old,drop);", "drop(old);drop(state);"),

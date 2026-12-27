@@ -15,8 +15,9 @@ fn order(priority: u8, sequence: u64) -> u128 {
 
 /// Commit once. The final serial is usable but seals admission.
 #[cfg_attr(verus_only, verus_spec(seal =>
-    requires btree_map_wf(old(queue)),history(old(queue)@,*old(next) as int),
+    requires !*old(closed),btree_map_wf(old(queue)),history(old(queue)@,*old(next) as int),
     ensures
+        *final(closed)==seal,
         btree_map_wf(final(queue)),seal==(*old(next)==u64::MAX),
         *final(next)==if seal {*old(next) as int} else {*old(next)+1},
         final(queue)@==old(queue)@.insert(key(priority,*old(next)) as u128,(priority,value)),
@@ -26,6 +27,7 @@ fn order(priority: u8, sequence: u64) -> u128 {
 pub(super) fn enqueue<T>(
     queue: &mut BTreeMap<u128, (u8, T)>,
     next: &mut u64,
+    closed: &mut bool,
     priority: u8,
     value: T,
 ) -> bool {
@@ -37,6 +39,7 @@ pub(super) fn enqueue<T>(
     let prior = queue.insert(key, (priority, value));
     assert!(prior.is_none());
     if *next == u64::MAX {
+        *closed = true;
         true
     } else {
         *next += 1;

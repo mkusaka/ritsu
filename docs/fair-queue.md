@@ -673,3 +673,11 @@ older observer, if any, goes to the isolated callback before cancellation.
 The drop returns the exact restored observer, removes its reservation
 without a second transfer, and preserves the blocking notification rule.
 This cut assumes no intervening queue operation during that callback.
+
+`withdraw_in_callback` covers a different interleaving. The owner of
+a selected retry cancels while a unit remains available. Its first
+forwarded observer drops the newly selected operation from inside
+`wake`. This second withdrawal cannot retire that observer a second
+time. It notifies the next waiter if the remaining map is nonempty.
+Both steps carry the full reservation and permission maps. An executable
+test drives the nested drop on both sides of a capacity-one channel.

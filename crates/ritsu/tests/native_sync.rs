@@ -2354,3 +2354,64 @@ fn exhausted_reader_restores_its_ticket_before_a_failing_peer_wake() {
     assert_eq!(once(last.as_mut()), Poll::Ready(Ok(6)));
     assert_eq!(older.0.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn forwarded_wake_can_cancel_its_own_selected_channel_request() {
+    use std::sync::{Mutex as Slot, Weak};
+
+    struct Withdraw<F>(Weak<Slot<Option<F>>>);
+    impl<F: Send + 'static> Wake for Withdraw<F> {
+        fn wake(self: Arc<Self>) {
+            let slot = self.0.upgrade().unwrap();
+            let request = slot.lock().unwrap().take().unwrap();
+            drop(request);
+        }
+    }
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn race<F: Future + Send + 'static>(request: F, select: impl FnOnce(&Waker)) {
+        let slot = Arc::new(Slot::new(Some(Box::pin(request))));
+        let waker = Waker::from(Arc::new(Withdraw(Arc::downgrade(&slot))));
+        {
+            let mut guard = slot.lock().unwrap();
+            let request = guard.as_mut().unwrap().as_mut();
+            assert!(request.poll(&mut Context::from_waker(&waker)).is_pending());
+        }
+        let tail = Arc::new(Count(AtomicUsize::new(0)));
+        select(&Waker::from(tail.clone()));
+        assert!(slot.lock().unwrap().is_none());
+        assert_eq!(tail.0.load(Ordering::Relaxed), 1);
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    let mut first = Box::pin(rx.recv());
+    let mut last = std::pin::pin!(rx.recv());
+    assert!(once(first.as_mut()).is_pending());
+    let other = rx.clone();
+    race(async move { other.recv().await }, |tail| {
+        let mut cx = Context::from_waker(tail);
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        tx.try_send(7).unwrap();
+        drop(first);
+    });
+    assert_eq!(once(last.as_mut()), Poll::Ready(Ok(7)));
+
+    tx.try_send(11).unwrap();
+    let mut first = Box::pin(tx.send(12));
+    let mut last = std::pin::pin!(tx.send(14));
+    assert!(once(first.as_mut()).is_pending());
+    let other = tx.clone();
+    race(async move { other.send(13).await }, |tail| {
+        let mut cx = Context::from_waker(tail);
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rx.try_recv(), Ok(11));
+        drop(first);
+    });
+    assert_eq!(once(last.as_mut()), Poll::Ready(Ok(())));
+    assert_eq!(rx.try_recv(), Ok(14));
+}
