@@ -1,4 +1,15 @@
 # Reviewed gaps. See proof-coverage.md. Update with scripts/proof-coverage.py --update
+direct  crates/ritsu-demo/src/limit.rs sweep
+direct  crates/ritsu-demo/src/log.rs event
+direct  crates/ritsu-demo/src/log.rs run
+direct  crates/ritsu-demo/src/metrics.rs add
+direct  crates/ritsu-demo/src/metrics.rs next
+direct  crates/ritsu-demo/src/store.rs drop
+direct  crates/ritsu-demo/src/store.rs fresh_name
+direct  crates/ritsu-demo/src/store.rs publish
+direct  crates/ritsu-demo/src/store.rs upload
+direct  crates/ritsu-demo/src/tracked.rs drop
+direct  crates/ritsu-demo/src/tracked.rs new
 direct  crates/ritsu-http/src/pool.rs acquire
 direct  crates/ritsu-http/src/pool.rs drop
 direct  crates/ritsu-http/src/pool.rs new
