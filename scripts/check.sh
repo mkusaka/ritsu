@@ -10,6 +10,7 @@ case "${1:-all}" in
     cargo +ohm nextest run --workspace --locked
     ;;
   stable)
+    python3 scripts/test-run-proofs.py
     python3 scripts/tcb.py
     python3 scripts/future-cuts.py
     python3 scripts/ordered-set.py
@@ -122,21 +123,16 @@ case "${1:-all}" in
     bash crates/verus-memory/check-controls.sh
     ;;
   proofs|runtime-proofs|library-proofs)
+    roots=()
     for model in crates/*/proofs/*.rs; do
       case "$1:$model" in
         library-proofs:crates/ritsu/proofs/*) continue ;;
         runtime-proofs:crates/ritsu/proofs/*) ;;
         runtime-proofs:*) continue ;;
       esac
-      echo "Checking $model"
-      # These templates receive their executable bodies from Rust source.
-      case "$model" in
-        crates/ritsu/proofs/process.rs) python3 scripts/process-proof.py ;;
-        crates/ritsu/proofs/vacancy.rs) python3 scripts/vacancy-proof.py ;;
-        crates/ritsu/proofs/shutdown.rs) python3 scripts/shutdown-proof.py ;;
-        *) "${VERUS:-.tools/verus-x86-linux/verus}" "$model" ;;
-      esac
+      roots+=("$model")
     done
+    python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)
     bash "$0" stable
