@@ -65,6 +65,71 @@ The runtime cannot know who a client is. The application opens a scope for each 
 | A task-local scope dropped inside `with` of the same key shows its destructors the outer value, see [task_local](../crates/ritsu/src/task_local.rs) | Do not base authorization on task-local values in destructors |
 | A blocking poll or destructor cannot be interrupted | Hostile code needs a process of its own |
 
+## Smallest set of mechanisms
+
+| Mechanism | Holds | Replaces |
+| --- | --- | --- |
+| Task | The allocation and its execution right | Submission box, result pair, signal, recycler |
+| Scheduler | Queues of execution rights and the sleepers | Inbox, worker as a root future, return handshake, vacancy for workers. A local executor is the same with one worker |
+| Driver | Turns events and deadlines into wakes | Reactor thread, timer thread, watchdog, two driver modes |
+| Scope | Ownership, cancellation, charges and joining | Limits per worker, separate rules for groups |
+
+Moving a task passes on its execution right and nothing else. Its owner, its
+charges and its sockets do not change.
+
+### Scheduler, first version
+
+- Each worker has one mutex around a FIFO of tasks that can move, one slot for the
+  latest wake, and a FIFO of pinned tasks. A mutex keeps the first version simple and
+  serves later as the reference for a lock-free queue.
+- **The slot can be stolen.** Tokio's is private. A task there waits while its
+  worker is stuck, which breaks invariant 7. At most three polls in a row use it. A
+  task that yields goes to the end of the FIFO.
+- An idle worker takes half of a FIFO, at most 32. A busy one looks at one other
+  worker every 32 polls. Otherwise the queue of a stuck worker waits for as long as
+  all others are busy.
+- A wake from outside goes to a worker in turn, without a global queue.
+- A sleeper registers, then looks at all queues once more. A wake publishes its work,
+  then looks for sleepers, and wakes at most one.
+
+### Driver, two candidates
+
+| Candidate | For | Against |
+| --- | --- | --- |
+| A: one queue per worker. A socket stays where it was registered | 10 to 44% more throughput than the reactor thread. A stuck worker delays only its own sockets | Someone has to serve the queue of a stuck worker |
+| B: one queue per runtime. One idle worker waits in it and passes the role on before it runs a task | One registration, no watchdog, no second timer store | Contention. In Tokio, which works like this, a blocked worker delayed the sockets of others by about 48 ms |
+
+Both are prototyped. Ring completions enter through the driver as an eventfd and keep
+their own rules for buffers.
+
+### Interface
+
+```rust
+ritsu::spawn(future) -> Task<T>             // inherits the current scope
+ritsu::spawn_local(future) -> LocalTask<T>  // stays on this worker
+let scope = ritsu::scope(limits);
+scope.try_spawn(future) -> Result<Task<T>, Rejected<F>>
+scope.reserve().await -> Result<Permit, Closed>
+```
+
+`spawn` always inherits the scope, so code in a limited scope cannot leave it. If the
+scope is full, the future is dropped and the task ends with a `JoinError` that says so.
+Use `try_spawn` to keep the future or `reserve` to wait.
+
+### Limits for the prototype, fixed in advance
+
+| Measurement | Reject if |
+| --- | --- |
+| Histories, Loom, Miri | Any invariant fails |
+| Allocations per spawn and join | More than 1. Ritsu needs 5 now, Tokio 1 |
+| Memory of a sleeping trivial task | More than 256 bytes |
+| Even load, against Ritsu now | More than 5% worse |
+| All connections on one worker, throughput | Below 90% of Tokio. Ritsu is at about 52% now |
+| p99 of other workers' sockets while one is blocked | More than twice the present value |
+| Driver B against A | Over 10% less throughput or 15% higher p99 |
+| Spawn without a limit | Any atomic operation for limits |
+| Smallest stripped program | More than 1.5 times that of smol |
+
 ## Tests that exist before the first benchmark
 
 Generated histories of wake, poll, move, cancel, join, panic and drop, compared with

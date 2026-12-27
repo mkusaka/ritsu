@@ -1,0 +1,46 @@
+# Room for optimization
+
+From a review of the code on 2026-12-27. Counts are from a counting allocator in a
+release build on macOS, or from reading the code where marked. **No change here is
+implemented.** Count first, then measure time.
+
+| Work | Allocations | Bytes |
+| --- | ---: | ---: |
+| Spawn and join on a worker, Ritsu | 5 | 301 |
+| The same, Tokio 1 multi-thread | 1 | 128 |
+| Spawn and join on a local executor, warm | 1 | 32 |
+| HTTP request with 1 field | 13, 2 grown | 2,177 |
+| HTTP request with 10 fields | 31, 4 grown | 2,518 |
+| Idle HTTP connection, before its first request | 18 | 15,667 |
+
+## Independent of the task core
+
+| Order | Now | Change | Expected | Watch |
+| --- | --- | --- | --- | --- |
+| 1 | A response formats the date, status line and own fields into new strings | Cache the date for each second, write into the output buffer | About 5 fewer allocations per request (read) | Validation stays before the write |
+| 2 | Each request field is two allocations | Keep the bounded head buffer with offsets, and an enum for known names | 2 per field become 1 or 2 per request | Framing proof, retained size of the head |
+| 3 | An accepted Linux socket needs two fcntl calls to become nonblocking (read) | accept4 with NONBLOCK, and a private registration for such sockets | 4 system calls become 2 | A socket from the user still needs the check |
+| 4 | A connection reads into its own 8 KiB buffer and creates defaults that it replaces | Borrow a buffer when input arrives, build only what is used | Less than half the memory per idle connection | Buffers are cleared before reuse |
+| 5 | A response with a large body needs two writes | One vectored write for head and body | 1 write less | Partial writes and cancellation |
+| 6 | WebSocket copies, then masks | Mask while copying | One pass over the data less | Fresh key for each frame |
+
+## With the task core
+
+| Now | Change |
+| --- | --- |
+| A read that has to wait calls read twice before it sleeps | A readiness counter per direction. A short read alone does not prove that the socket is empty |
+| Each event takes the lock of a map and upgrades a weak reference | Slab with generations, looked up in batches |
+| About ten clock reads per small request (read) | One time per turn where the deadline permits it |
+
+## Decisions
+
+- compact_str suits short text that the program builds, such as targets and
+  extension methods. Received fields are better served by offsets. Values are bytes.
+- An arena suits data of one request. Tasks end in any order, so an arena would hold
+  their memory. An arena for a whole connection keeps the peak that a client chose.
+- Rejected for now: MSG_ZEROCOPY, splice and sendfile by default, busy polling,
+  EPOLLEXCLUSIVE, intrusive channel lists, a timer wheel, and weaker atomics without
+  a measurement and a proof.
+- CI should guard allocations per task and request, sizes of typical tasks, system
+  calls per request and the size of the smallest program. These do not depend on the
+  load of the machine.
