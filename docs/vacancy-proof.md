@@ -211,3 +211,10 @@ fills a worker, registers two submitters and panics the earlier callback.
 The next one polls its own submission from inside close, recovers the
 original future and checks that shutdown never invokes its replacement
 observer. It runs on every worker backend with a wall-clock guard.
+
+`pending_until_shutdown` carries the registered ticket and exact future
+across both cuts. Given two Full scans followed by a closed observation,
+it returns the initial parent callback, the retry callback, the unchanged
+user payload in the closed error and exactly the unrelated original
+waiters in the remaining batch. The proof quantifies over those waiters
+and scans. It does not discharge delivery fairness.

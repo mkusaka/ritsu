@@ -548,3 +548,31 @@ fn close_member<W,F>(queue:&mut Queue<W>,id:u64,wake:W,payload:F,offers:&Vec<Off
     (batch,deliver,dispose.unwrap(),done)
 }
 }
+
+verus! {
+// The admission future owns F after both failed scans. On the next poll
+// after shutdown it must yield that same F and release the retry waker.
+fn pending_until_shutdown<F,W>(queue:&mut Queue<W>,future:F,parent:W,replacement:W,
+        initial:&Vec<Offer>,again:&Vec<Offer>,closed:&Vec<Offer>)
+    ->(out:(BTreeMap<u64,W>,W,W,Poll<Result<F,SpawnError<F>>>))
+    requires valid(*old(queue)),old(queue).next<u64::MAX,
+        verdict(initial@)==Some(SpawnErrorKind::Full),
+        verdict(again@)==Some(SpawnErrorKind::Full),
+        forall|i:int|0<=i<closed.len() ==> #[trigger] closed@[i]==Offer::Closed,
+    ensures valid(*final(queue)),final(queue).parked@==Map::<u64,W>::empty(),
+        out.0@==old(queue).parked@,out.1==parent,out.2==replacement,
+        out.3==Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future})),
+{
+    let ghost others=queue.parked@;
+    let admission=begin_wait(queue,parent,future,initial,again);
+    match admission {
+        Admission::Waiting(id,held)=>{
+            assert(queue.parked@.contains_key(id));
+            assert(!others.contains_key(id));
+            assert(queue.parked@.remove(id) =~= others);
+            close_member(queue,id,replacement,held,closed)
+        }
+        Admission::Settled(_)=>{assert(false);unreachable!()},
+    }
+}
+}
