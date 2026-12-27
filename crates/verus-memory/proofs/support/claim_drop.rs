@@ -12,6 +12,9 @@ fn drop_claim<T>(arena:&mut Arena<Resident<T>>,counter:&PAtomicUsize,key:Key,
     ensures live(counter,final(g)),final(g).key==old(g).key,
         final(g).auth.id()==old(g).auth.id(),final(g).count.value()+1==old(g).count.value(),
         admitted(final(g))==admitted(old(g)),final(arena).id==old(arena).id,
+        final(arena).slots.len()==old(arena).slots.len(),
+        forall|i:int| 0<=i<old(arena).slots.len() && i!=key.index ==>
+            #[trigger] final(arena).slots@[i]==old(arena).slots@[i],
         if old(g).count.value()==1 {
             let after=recycle(chain,key.index,key.generation);
             &&& out==Some(old(arena).slots@[key.index as int].value.unwrap().node)

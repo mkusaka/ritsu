@@ -169,6 +169,9 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
         consistent(final(arena),out.2@,active),
         expired(final(arena).slots@,out.2@,out.1.index,out.1.generation),
         !expired(old(arena).slots@,chain,out.1.index,out.1.generation),
+        !active.contains(out.1.index),old(arena).slots.len()<=final(arena).slots.len(),
+        forall|j:int| 0<=j<old(arena).slots.len() && j!=out.1.index ==>
+            #[trigger] final(arena).slots@[j]==old(arena).slots@[j],
         old(arena).free.is_some() ==> out.1.index==old(arena).free.unwrap() &&
             out.1.generation==old(arena).slots@[out.1.index as int].generation,
         out.1.generation<u64::MAX ==> final(arena).free==Some(out.1.index),
@@ -279,8 +282,17 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
             ensures v==node.1,
         {node.1}).unwrap()
     };
+    if key.index!=0 && arena.slots.len()>0 {
+        proof {
+            if old(arena).slots.len()>0 {
+                assert(arena.slots@[0]==old(arena).slots@[0]);
+            }
+        }
+    }
     let ghost after=recycle(free,key.index,key.generation);
     proof {
+        assert forall|j:int| 0<=j<old(arena).slots.len() && j!=key.index implies
+            #[trigger] arena.slots@[j]==old(arena).slots@[j] by {}
         assert(occupied.remove(key.index) =~= active);
         assert(consistent(arena,after,active));
         if key.generation<u64::MAX {assert(after.len()>0 && after[0]==key.index);}

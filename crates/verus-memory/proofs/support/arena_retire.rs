@@ -9,6 +9,9 @@ fn close_resident<T>(arena:&mut Arena<Resident<T>>,key:Key,
     requires consistent(old(arena),chain,active),valid_key(old(arena),key),
     ensures consistent(final(arena),chain,active),valid_key(final(arena),key),
         final(arena).id==old(arena).id,final(arena).len==old(arena).len,
+        final(arena).slots.len()==old(arena).slots.len(),
+        forall|i:int| 0<=i<old(arena).slots.len() && i!=key.index ==>
+            #[trigger] final(arena).slots@[i]==old(arena).slots@[i],
         final(arena).slots@[key.index as int].value.unwrap().retired,
         forall|i:usize,g:u64| #[trigger] expired(old(arena).slots@,chain,i,g) ==>
             expired(final(arena).slots@,chain,i,g),
@@ -35,6 +38,9 @@ fn reclaim_resident<T>(arena:&mut Arena<Resident<T>>,Ghost(counter):Ghost<PAtomi
         old(arena).slots@[groups.key.1 as int].value.unwrap().retired,
     ensures out==old(arena).slots@[groups.key.1 as int].value.unwrap().node,
         final(arena).len+1==old(arena).len,final(arena).id==old(arena).id,
+        final(arena).slots.len()==old(arena).slots.len(),
+        forall|i:int| 0<=i<old(arena).slots.len() && i!=groups.key.1 ==>
+            #[trigger] final(arena).slots@[i]==old(arena).slots@[i],
         consistent(final(arena),recycle(chain,groups.key.1,groups.key.2),active.remove(groups.key.1)),
         expired(final(arena).slots@,recycle(chain,groups.key.1,groups.key.2),groups.key.1,groups.key.2),
         forall|i:usize,g:u64| #[trigger] expired(old(arena).slots@,chain,i,g) ==>
@@ -65,6 +71,9 @@ fn through_public_arena<T>(arena:&mut Arena<Resident<T>>,value:T,early:bool,trac
         consistent(final(arena),out.2@,active),out.1.arena==old(arena).id,
         expired(final(arena).slots@,out.2@,out.1.index,out.1.generation),
         !expired(old(arena).slots@,chain,out.1.index,out.1.generation),
+        !active.contains(out.1.index),old(arena).slots.len()<=final(arena).slots.len(),
+        forall|j:int| 0<=j<old(arena).slots.len() && j!=out.1.index ==>
+            #[trigger] final(arena).slots@[j]==old(arena).slots@[j],
         old(arena).free.is_some() ==> out.1.index==old(arena).free.unwrap() &&
             out.1.generation==old(arena).slots@[out.1.index as int].generation,
         out.1.generation<u64::MAX ==> final(arena).free==Some(out.1.index),
@@ -117,6 +126,8 @@ fn through_public_arena<T>(arena:&mut Arena<Resident<T>>,value:T,early:bool,trac
     let stale=arena.get(key);
     assert(stale.is_none());
     proof {
+        assert forall|j:int| 0<=j<old(arena).slots.len() && j!=key.index implies
+            #[trigger] arena.slots@[j]==old(arena).slots@[j] by {}
         assert(occupied.remove(key.index) =~= active);
         assert(consistent(arena,recycle(free,key.index,key.generation),active));
     }
@@ -154,6 +165,9 @@ fn $name<T>(arena:&mut $arena<T>,input:T,schedule:Vec<(bool,$trace)>,
     requires $ready::<T>(),consistent(old(arena),chain,active),
     ensures out.0==input,final(arena).id==old(arena).id,final(arena).len==old(arena).len,
         consistent(final(arena),out.2@,active),tombstones(final(arena),out.2@,out.1@),
+        old(arena).slots.len()<=final(arena).slots.len(),
+        forall|j:int| 0<=j<old(arena).slots.len() && active.contains(j as usize) ==>
+            #[trigger] final(arena).slots@[j]==old(arena).slots@[j],
         out.1.len()<=schedule.len(),
         out.1.len()<schedule.len() ==> final(arena).free.is_none() && final(arena).slots.len()==usize::MAX,
 {
@@ -165,6 +179,9 @@ fn $name<T>(arena:&mut $arena<T>,input:T,schedule:Vec<(bool,$trace)>,
         invariant $ready::<T>(),consistent(arena,free,active),tombstones(arena,free,keys@),
             arena.id==old(arena).id,arena.len==old(arena).len,current==input,
             keys.len()+work.len()==schedule.len(),
+            old(arena).slots.len()<=arena.slots.len(),
+            forall|j:int| 0<=j<old(arena).slots.len() && active.contains(j as usize) ==>
+                #[trigger] arena.slots@[j]==old(arena).slots@[j],
         decreases work.len(),
     {
         if arena.free.is_none() && arena.slots.len()==usize::MAX {
@@ -175,6 +192,11 @@ fn $name<T>(arena:&mut $arena<T>,input:T,schedule:Vec<(bool,$trace)>,
         let ghost previous=keys@;
         let (returned,key,Ghost(after))= $run(arena,current,early,trace,Ghost(free),Ghost(active));
         proof {
+            assert forall|j:int| 0<=j<old(arena).slots.len() && active.contains(j as usize) implies
+                #[trigger] arena.slots@[j]==old(arena).slots@[j] by {
+                assert(j!=key.index);
+                assert(arena.slots@[j]==before[j]);
+            }
             if previous.contains(key) {
                 let i=choose|j:int| 0<=j<previous.len() && previous[j]==key;
                 assert(expired(before,free,previous[i].index,previous[i].generation));

@@ -608,6 +608,7 @@ fn slab_retired_generations_cannot_touch_a_successor() {
     let slab = ConcurrentSlab::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let sentinel = slab.insert((usize::MAX, Probe(drops.clone())));
+    let neighbor = slab.acquire(sentinel).unwrap();
     let mut stale = Vec::new();
     for generation in 0..if cfg!(miri) { 8 } else { 32 } {
         let key = slab.insert((generation, Probe(drops.clone())));
@@ -640,9 +641,13 @@ fn slab_retired_generations_cannot_touch_a_successor() {
         assert_eq!(slab.occupied(), 1);
         assert_eq!(drops.load(Ordering::Relaxed), generation + 1);
         assert_eq!(slab.with(sentinel, |node| node.0), Some(usize::MAX));
+        let current = slab.acquire(sentinel).unwrap();
+        assert!(std::ptr::eq(&*current, &*neighbor));
         stale.push(key);
     }
     assert!(slab.retire(sentinel));
+    assert_eq!(drops.load(Ordering::Relaxed), stale.len());
+    drop(neighbor);
     assert_eq!(drops.load(Ordering::Relaxed), stale.len() + 1);
 }
 

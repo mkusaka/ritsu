@@ -1027,6 +1027,11 @@ def verify(directory, verifier, owner, exact):
                 expected not in mutant.stdout):
             raise RuntimeError(f"unexpected JoinSet result for {before}: {mutant.stdout}")
     controls = (
+        ("retire_node", "if key.index!=0 && arena.slots.len()>0 {", """
+            if key.index!=0 && arena.slots.len()>0 {
+                let peer=Key{arena:arena.id,index:0,generation:arena.slots[0].generation};
+                if let Some(entry)=arena.get_mut(peer) {entry.retired=!entry.retired;}""",
+         "assert(arena.slots@[0]==old(arena).slots@[0])"),
         ("retire_node",
          "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();",
          "let tracked rest=pool;", "assert(rest.count.value()==1)"),

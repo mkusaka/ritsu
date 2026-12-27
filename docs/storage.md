@@ -6550,3 +6550,35 @@ resident node credit before the claim's final debit. A mutation
 retains the resident credit in this branch alone. The escaping
 lease path keeps its independent mutation. Explicit finalization
 models the same releases performed by unwind in the storage test.
+
+### B585. Feasibility of preserving unrelated live residents
+
+Repeated retirement already keeps tombstones and occupied indices.
+Those facts do not say that a neighbor still has the same node
+credit, generation or retired flag. Arena insertion and removal
+already preserve other cells. Propagate the same equalities through
+claim cleanup, retirement election and reclamation, then compose
+the frame for both repeated histories. It compares the stored
+handle, not mutable atomic contents hidden behind the handle.
+
+### B586. Keep unrelated resident handles stable across slot reuse
+
+Both single-cycle proofs now retain the old vector prefix except
+at the elected slot, including the path that moves the table into
+the escaping claim. The generated Claim destructor and removal
+lemma carry that fact through the last logical release. Induction
+over the public and counted histories preserves every originally
+live cell, including its generation, retirement state and stored
+handle. The statement applies to exhausted histories that stop
+early too. A neighbor's shared payload can still be changed through
+its own authorized operations.
+
+### B587. Reject a retirement bit change in the first neighbor
+
+The Arena control toggles the retirement flag of an unrelated
+resident through get_mut. Its identity assertion must fail even
+though the active count and generation can stay unchanged. The
+storage regression holds a neighbor lease across all cycles and
+checks the address of each fresh acquisition against that loan.
+Retiring the neighbor cannot drop its payload before the saved
+lease is released.
