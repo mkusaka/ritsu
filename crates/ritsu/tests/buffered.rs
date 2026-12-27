@@ -99,7 +99,7 @@ fn bad_length_report_does_not_publish_bytes() {
 #[cfg(unix)]
 #[test]
 fn cancelled_refill_retains_prefix_and_resumes_without_duplicate_bytes() {
-    use ritsu::io::{timeout, UnixStream};
+    use ritsu::{io::UnixStream, time::timeout};
     use std::time::Duration;
     LocalExecutor::new()
         .run_until(timeout(Duration::from_secs(3), async {

@@ -3,8 +3,9 @@
 //! time limit so that a lost wakeup fails instead of hanging.
 use ritsu::{
     coop::yield_now,
-    io::{now, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer},
-    oneshot, LocalExecutor, Runtime,
+    oneshot,
+    time::{now, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer},
+    LocalExecutor, Runtime,
 };
 use std::{
     cell::RefCell,

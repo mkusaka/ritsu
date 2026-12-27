@@ -729,7 +729,7 @@ mod tests {
         assert!(surviving.as_mut().poll(&mut cx).is_pending());
         assert!(rx.is_closed());
         assert!(ex
-            .run_until(crate::io::timeout(
+            .run_until(crate::time::timeout(
                 std::time::Duration::ZERO,
                 driver.drain()
             ))

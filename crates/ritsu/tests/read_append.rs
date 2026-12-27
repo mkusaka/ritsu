@@ -1,7 +1,8 @@
 //! Reads that append to a vector and writes from several buffers, through every
 //! kind of stream half.
 use ritsu::{
-    io::{timeout, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    time::timeout,
     LocalExecutor,
 };
 use std::{

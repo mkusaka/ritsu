@@ -503,12 +503,12 @@ fn pipelined_requests() {
                     // Read while writing, so that neither side blocks.
                     let write = transfer.write_all(&mut stream);
                     let limit = std::time::Duration::from_millis(1);
-                    if let Ok(result) = ritsu::io::timeout(limit, write).await {
+                    if let Ok(result) = ritsu::time::timeout(limit, write).await {
                         break result.unwrap();
                     }
                     let mut buffer = [0; 4096];
                     let read = stream.read(&mut buffer);
-                    if let Ok(count) = ritsu::io::timeout(limit, read).await {
+                    if let Ok(count) = ritsu::time::timeout(limit, read).await {
                         input.extend(&buffer[..count.unwrap()]);
                     }
                 }
@@ -603,7 +603,7 @@ fn closing_response_over_tls_is_complete() {
         let mut buffer = vec![0; 16 << 10];
         loop {
             // Slower than the server, so its socket fills up.
-            ritsu::io::sleep(std::time::Duration::from_micros(200)).await;
+            ritsu::time::sleep(std::time::Duration::from_micros(200)).await;
             match stream.read(&mut buffer).await {
                 Ok(0) | Err(_) => break input,
                 Ok(count) => input.extend(&buffer[..count]),

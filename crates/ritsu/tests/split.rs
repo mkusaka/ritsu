@@ -1,9 +1,10 @@
 #![cfg(unix)]
 use ritsu::{
     io::{
-        timeout, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, PollRead,
-        PollState, PollWrite, Stream, UnixStream,
+        AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, PollRead, PollState,
+        PollWrite, Stream, UnixStream,
     },
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use std::{

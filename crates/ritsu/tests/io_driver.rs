@@ -3,8 +3,10 @@
 use ritsu::{
     channel,
     coop::yield_now,
-    io::{sleep, timeout, IoDriver, Listener, Stream, UnixStream},
-    oneshot, LocalExecutor, Runtime,
+    io::{IoDriver, Listener, Stream, UnixStream},
+    oneshot,
+    time::{sleep, timeout},
+    LocalExecutor, Runtime,
 };
 use std::{
     future::{poll_fn, Future},

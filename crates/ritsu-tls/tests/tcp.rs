@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use ritsu::{
     future::{join, try_join},
-    io::{timeout, Listener, Stream, Transfer},
+    io::{Listener, Stream, Transfer},
+    time::timeout,
 };
 use ritsu_tls::{rustls, Acceptor, Connector, TlsStream};
 use rustls::{pki_types::ServerName, CertificateError, ClientConfig, Error, ServerConfig};

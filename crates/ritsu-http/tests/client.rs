@@ -154,7 +154,7 @@ fn timeouts_and_cancellation_retire_the_connection() {
         let mut c = connection(Script::new([Step::Stall]).0);
         let headers = host();
         let sending = c.send(&Method::Get, "/", &headers, b"");
-        assert!(ritsu::io::timeout(short, sending).await.is_err());
+        assert!(ritsu::time::timeout(short, sending).await.is_err());
         assert!(!c.is_reusable());
     });
 }
@@ -759,7 +759,7 @@ fn limits_hold_under_concurrent_and_cancelled_requests() {
                 if (n + round) % 4 == 0 {
                     // Give up at an arbitrary point.
                     let limit = Duration::from_micros(n * 50);
-                    let _ = ritsu::io::timeout(limit, request).await;
+                    let _ = ritsu::time::timeout(limit, request).await;
                 } else {
                     let mut response = request.await.unwrap();
                     assert_eq!(response.read_to_end(9).await.unwrap(), b"ok");

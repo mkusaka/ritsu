@@ -67,7 +67,7 @@ fn an_echo_larger_than_every_buffer_does_not_stall() {
         };
         let limit = Duration::from_secs(30);
         executor
-            .run_until(ritsu::io::timeout(limit, run))
+            .run_until(ritsu::time::timeout(limit, run))
             .expect("both sides stalled");
     }
 }
@@ -98,7 +98,7 @@ fn a_response_can_drive_its_own_request() {
         assert!(c.is_reusable());
     };
     executor
-        .run_until(ritsu::io::timeout(Duration::from_secs(30), run))
+        .run_until(ritsu::time::timeout(Duration::from_secs(30), run))
         .expect("test timed out");
 }
 
@@ -154,7 +154,9 @@ fn an_early_response_leaves_the_request_unfinished_until_asked() {
         assert!(!c.is_reusable());
         // A cancelled attempt keeps the rest.
         let short = Duration::from_millis(5);
-        assert!(ritsu::io::timeout(short, c.finish_request()).await.is_err());
+        assert!(ritsu::time::timeout(short, c.finish_request())
+            .await
+            .is_err());
         assert!(tx.send(Ok(b"late".to_vec())).await.is_ok());
         drop(tx);
         c.finish_request().await.unwrap();
@@ -182,7 +184,7 @@ fn a_refusal_is_readable_after_the_server_stops_reading() {
         assert!(!c.is_reusable());
     };
     executor
-        .run_until(ritsu::io::timeout(Duration::from_secs(30), run))
+        .run_until(ritsu::time::timeout(Duration::from_secs(30), run))
         .expect("test timed out");
 }
 
@@ -202,7 +204,7 @@ fn blocked_writes_time_out_but_a_slow_source_does_not() {
         let (script, _) = Script::new([Step::After("slow", OK.into())]);
         let mut c = ClientConnection::new(script, config);
         let source = stream::unfold(0, |n| async move {
-            ritsu::io::sleep(Duration::from_millis(100)).await;
+            ritsu::time::sleep(Duration::from_millis(100)).await;
             (n == 0).then(|| (Ok(b"slow".to_vec()), 1))
         });
         let body = Body::stream(None, source);

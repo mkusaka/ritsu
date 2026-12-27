@@ -107,10 +107,10 @@ impl Host for Ritsu {
         task.map_err(|e| e.kind()).unwrap().detach();
     }
     async fn sleep(time: Duration) {
-        ritsu::io::sleep(time).await
+        ritsu::time::sleep(time).await
     }
     async fn within<T: Send>(time: Duration, job: impl Future<Output = T> + Send) -> Option<T> {
-        ritsu::io::timeout(time, job).await.ok()
+        ritsu::time::timeout(time, job).await.ok()
     }
     async fn yield_now() {
         ritsu::coop::yield_now().await

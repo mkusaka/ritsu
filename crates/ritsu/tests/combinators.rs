@@ -200,7 +200,7 @@ fn combinations_of_send_futures_are_send() {
 
 #[test]
 fn wrappers_store_their_futures_once() {
-    use ritsu::{coop::unconstrained, io::timeout};
+    use ritsu::{coop::unconstrained, time::timeout};
     use std::{future::pending, time::Duration};
     const EACH: usize = 1024;
     fn large() -> impl Future<Output = u8> + Send + 'static {

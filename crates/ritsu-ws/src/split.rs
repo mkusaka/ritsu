@@ -5,8 +5,9 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{timeout_at, AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
     primitives::Event,
+    time::timeout_at,
 };
 use std::{
     fmt,

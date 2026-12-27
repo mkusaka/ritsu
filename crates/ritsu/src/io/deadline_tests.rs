@@ -1,6 +1,6 @@
 //! Timers that wait with a driver owner.
 use super::*;
-use crate::io::{sleep, Timer};
+use crate::time::{sleep, Timer};
 use std::{pin::Pin, sync::atomic::AtomicBool};
 const HOUR: Duration = Duration::from_secs(3600);
 

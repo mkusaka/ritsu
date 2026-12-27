@@ -2,7 +2,8 @@
 use ritsu::{
     files::{Backend, Driver, Policy},
     fs::FileSystem,
-    io::{timeout, AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, BufferPool, CopyState, Listener, Stream},
+    time::timeout,
     LocalExecutor,
 };
 use std::{io, net::Shutdown, path::PathBuf, time::Duration};

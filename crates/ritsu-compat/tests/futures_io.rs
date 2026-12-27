@@ -2,7 +2,8 @@ use futures_util::io::{
     copy, AllowStdIo, AsyncReadExt as _, AsyncWriteExt as _, BufWriter, Cursor,
 };
 use ritsu::{
-    io::{timeout, AsyncRead, AsyncWrite, BufReader, Listener, Stream, Transfer},
+    io::{AsyncRead, AsyncWrite, BufReader, Listener, Stream, Transfer},
+    time::timeout,
     LocalExecutor,
 };
 use ritsu_compat::{Compat, FromFutures};

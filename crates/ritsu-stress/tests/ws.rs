@@ -335,6 +335,6 @@ fn accept_delivers_its_answer() {
         ritsu_ws::connect(Lazy(client, Vec::new()), &request, Config::default()),
         ritsu_ws::accept(Lazy(server, Vec::new()), &options, Config::default()),
     );
-    let result = block_on(ritsu::io::timeout(Duration::from_secs(5), both));
+    let result = block_on(ritsu::time::timeout(Duration::from_secs(5), both));
     assert!(result.is_ok(), "the client never got the answer");
 }

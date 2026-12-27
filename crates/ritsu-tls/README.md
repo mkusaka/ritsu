@@ -29,7 +29,7 @@ async fn answer(listener: Listener, config: Arc<rustls::ServerConfig>) -> io::Re
 }
 ```
 
-Wrap handshakes in `ritsu::io::timeout`. A silent peer can delay them forever.
+Wrap handshakes in `ritsu::time::timeout`. A silent peer can delay them forever.
 Run the handshake in the task of its connection, not in the accept loop.
 
 ## Configuration

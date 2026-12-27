@@ -322,7 +322,7 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{future::join, io::timeout, LocalExecutor};
+    use crate::{future::join, time::timeout, LocalExecutor};
     use std::{
         future::Future,
         pin::pin,

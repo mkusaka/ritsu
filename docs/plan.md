@@ -123,7 +123,7 @@ expected benefit.
 | 6 | Blocking work | Pools grow on demand, up to 512 threads in Tokio and 500 in blocking. Tokio also has block_in_place | A shared pool grows to 512 threads and exits when idle. block_in_place is not feasible while started tasks stay put | Tune the limits | Done |
 | 7 | Task layout | Tokio uses one allocation and boxes futures above 16 KiB. async-task also uses one allocation | Two allocations for a remote job, see [worker storage](runtime.md) | One allocation for small futures, behind the same inbox. Measure first. The deleted embedded backend used less memory per task but more CPU, with longer tails, see [defaults](defaults.md) | Open |
 | 8 | Ecosystem | Tokio traits, futures-io, hyper and TLS integrations | ritsu-compat, ritsu-http, ritsu-tls and ritsu-ws | Real applications, then HTTP/2 | Done |
-| 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | io::TestClock is scoped to an executor or future. Counters are opt-in | Auto-advance on worker runtimes | Partly done |
+| 9 | Testing and diagnosis | Tokio can pause and advance its clock and exposes runtime metrics | time::TestClock is scoped to an executor or future. Counters are opt-in | Auto-advance on worker runtimes | Partly done |
 | 10 | Shutdown | Tokio offers shutdown_timeout and shutdown_background | Both, plus a graceful form and a report of stuck workers | None | Done |
 
 Do not copy everything. Limits on accepted work, cancellation when a handle is

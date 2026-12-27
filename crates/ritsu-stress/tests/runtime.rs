@@ -132,7 +132,7 @@ fn job(site: Site, plan: Plan, cargo: Cargo, result: Cargo, boom: Option<Token>)
                     rx.await.expect("the helper answers");
                 }
             }
-            Plan::Timer(micros) => ritsu::io::sleep(Duration::from_micros(micros)).await,
+            Plan::Timer(micros) => ritsu::time::sleep(Duration::from_micros(micros)).await,
             Plan::Escape => {
                 let mut polls = 0;
                 poll_fn(|cx| {
@@ -618,7 +618,7 @@ fn busy_workers_serve_everyone() {
                 if rng.chance(50) {
                     outside = None;
                     let time = Duration::from_micros(rng.below(300) as u64);
-                    timed = Some(ritsu::io::sleep(time));
+                    timed = Some(ritsu::time::sleep(time));
                 }
                 let mut task = None;
                 until(|| {

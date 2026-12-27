@@ -120,7 +120,7 @@ the table lock and actual OS error delivery remain trusted.
 
 ## Periodic deadlines
 
-Use `io::Interval::new(period)?` for an immediate first tick, or
+Use `time::Interval::new(period)?` for an immediate first tick, or
 `Interval::at(first, period)?` for an absolute first deadline. Zero periods
 are rejected. Each tick returns its scheduled instant. A pending tick
 can be cancelled without advancing the schedule. Overflow exhausts the

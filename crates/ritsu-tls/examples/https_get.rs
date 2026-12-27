@@ -1,7 +1,7 @@
 //! Fetch an https URL and print the response body.
 //!
 //! cargo run -p ritsu-tls --features http,webpki-roots --example https_get -- example.com
-use ritsu::{fs::FileSystem, io::timeout, LocalExecutor};
+use ritsu::{fs::FileSystem, time::timeout, LocalExecutor};
 use ritsu_http::{Client, ClientConfig, Error, TcpConnector};
 use ritsu_tls::http::HttpsConnector;
 use std::{

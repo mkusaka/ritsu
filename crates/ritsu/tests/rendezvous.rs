@@ -115,7 +115,7 @@ fn a_receive_cancelled_by_a_timeout_loses_nothing() {
         let ex = LocalExecutor::new();
         let mut seen = Vec::new();
         loop {
-            match ex.run_until(ritsu::io::timeout(Duration::from_micros(5), rx.recv())) {
+            match ex.run_until(ritsu::time::timeout(Duration::from_micros(5), rx.recv())) {
                 Ok(Ok(value)) => seen.push(value),
                 Ok(Err(RecvError)) => break seen,
                 Err(_) => {}

@@ -1,6 +1,6 @@
 use ritsu::{
-    io::{Interval, MissedTick},
     sim::Clock,
+    time::{Interval, MissedTick},
     LocalExecutor,
 };
 use std::{

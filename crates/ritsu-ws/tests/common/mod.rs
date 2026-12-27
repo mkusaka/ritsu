@@ -249,7 +249,10 @@ impl AsyncWrite for End {
 /// Run a test body with a generous bound on hangs.
 pub fn run<F: Future>(body: F) -> F::Output {
     ritsu::LocalExecutor::new()
-        .run_until(ritsu::io::timeout(Duration::from_secs(60), Box::pin(body)))
+        .run_until(ritsu::time::timeout(
+            Duration::from_secs(60),
+            Box::pin(body),
+        ))
         .expect("test timed out")
 }
 

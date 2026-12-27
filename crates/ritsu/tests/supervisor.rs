@@ -730,9 +730,9 @@ fn runtime_children_restart_and_drain() {
     }
     let watched = live.clone();
     let reports = LocalExecutor::new()
-        .run_until(ritsu::io::timeout(Duration::from_secs(30), async move {
+        .run_until(ritsu::time::timeout(Duration::from_secs(30), async move {
             while watched.load(Ordering::SeqCst) < CHILDREN {
-                ritsu::io::sleep(Duration::from_millis(1)).await;
+                ritsu::time::sleep(Duration::from_millis(1)).await;
             }
             stop.cancel();
             manager.await.ok().unwrap()
@@ -749,7 +749,7 @@ fn runtime_children_restart_and_drain() {
     assert_eq!(reports.iter().filter(stuck).count(), 1);
     rt.shutdown();
     // Miri reports a timer thread that outlives the process.
-    ritsu::io::shutdown_idle_timer().unwrap();
+    ritsu::time::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -900,7 +900,7 @@ fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
         }
     });
     let reports = LocalExecutor::new()
-        .run_until(ritsu::io::timeout(Duration::from_secs(60), group.run()))
+        .run_until(ritsu::time::timeout(Duration::from_secs(60), group.run()))
         .unwrap();
     assert_eq!(
         *failures.lock().unwrap(),
@@ -912,7 +912,7 @@ fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
     );
     assert!(matches!(reports[0].1.last, Some(Ok(()))));
     runtime.shutdown();
-    ritsu::io::shutdown_idle_timer().unwrap();
+    ritsu::time::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -945,7 +945,7 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     let ex = LocalExecutor::new();
     let limit = Duration::from_secs(60);
     let reports = ex
-        .run_until(ritsu::io::timeout(limit, group.run()))
+        .run_until(ritsu::time::timeout(limit, group.run()))
         .unwrap();
     assert!(reports[0].1.aborted);
     assert_eq!(gone.load(Ordering::SeqCst), 1);
@@ -956,9 +956,9 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     let group = Supervisor::<io::Error>::new(CancellationToken::new());
     group.add_spawned(ChildSpec::new(Restart::Never), &spawner, |_| ready(Ok(())));
     let reports = ex
-        .run_until(ritsu::io::timeout(limit, group.run()))
+        .run_until(ritsu::time::timeout(limit, group.run()))
         .unwrap();
     assert_eq!(reports[0].1.reason, Reason::Failed);
     assert!(matches!(reports[0].1.last, Some(Err(Failure::Error(_)))));
-    ritsu::io::shutdown_idle_timer().unwrap();
+    ritsu::time::shutdown_idle_timer().unwrap();
 }

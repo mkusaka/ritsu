@@ -299,7 +299,7 @@ nobody has resolved it. See the [decision](decisions/0025-io-uring.md).
 ### Closing admission without blocking a runtime worker
 
 Use `driver.drain().await` for blocking and native owners, or wrap
-that future in `ritsu::io::timeout` to limit caller waiting. The first
+that future in `ritsu::time::timeout` to limit caller waiting. The first
 poll closes admission. Dropping a pending wait does not reopen it or
 discard accepted work. A later wait can resume observation. Native
 owners wait for reported recovery too. Manual drivers return Unsupported

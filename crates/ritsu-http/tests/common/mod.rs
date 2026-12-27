@@ -15,7 +15,7 @@ use std::{
 /// Run on one thread, failing instead of hanging.
 pub fn within<T>(future: impl Future<Output = T>) -> T {
     ritsu::LocalExecutor::new()
-        .run_until(ritsu::io::timeout(Duration::from_secs(30), future))
+        .run_until(ritsu::time::timeout(Duration::from_secs(30), future))
         .expect("test timed out")
 }
 
@@ -78,7 +78,7 @@ impl Script {
 impl AsyncRead for Script {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         if let Some(Step::Drip(delay, bytes)) = self.steps.front_mut() {
-            ritsu::io::sleep(*delay).await;
+            ritsu::time::sleep(*delay).await;
             dst[0] = bytes.remove(0);
             if bytes.is_empty() {
                 self.steps.pop_front();

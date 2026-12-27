@@ -7,7 +7,8 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{append_some, timeout_at, AsyncRead, AsyncWrite, Transfer},
+    io::{append_some, AsyncRead, AsyncWrite, Transfer},
+    time::timeout_at,
 };
 use std::{
     fmt, io,

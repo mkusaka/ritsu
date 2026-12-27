@@ -1,5 +1,5 @@
 //! Two workers, one task that sleeps once, and its join.
-use ritsu::{io::sleep, Runtime};
+use ritsu::{time::sleep, Runtime};
 use std::time::Duration;
 
 fn main() {

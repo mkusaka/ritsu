@@ -1,11 +1,14 @@
 //! Split streams, hand-polled readiness, datagrams and connection setup.
 #![cfg(unix)]
 
-use ritsu::io::{
-    self, Async, AsyncRead, AsyncWrite, Datagram, Listener, OwnedReadHalf, OwnedWriteHalf,
-    PollRead, PollState, PollWrite, Stream, Transfer, UnixDatagram, UnixStream,
-};
 use ritsu::Runtime;
+use ritsu::{
+    io::{
+        Async, AsyncRead, AsyncWrite, Datagram, Listener, OwnedReadHalf, OwnedWriteHalf, PollRead,
+        PollState, PollWrite, Stream, Transfer, UnixDatagram, UnixStream,
+    },
+    time,
+};
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, cut, maybe, until};
 use ritsu_stress::harness::{enough, Tracer};
@@ -481,7 +484,7 @@ fn udp_requests() {
                         }
                     };
                     let limit = Duration::from_millis(rng.range(1, 20) as u64);
-                    if let Ok(size) = io::timeout(limit, answer).await {
+                    if let Ok(size) = time::timeout(limit, answer).await {
                         // An older answer can still be in the queue.
                         if number(&buffer[..size.unwrap()]) == id {
                             break;
@@ -571,7 +574,7 @@ fn vanishing_peers() {
                                 // That also happens without ritsu.
                                 let limit = Duration::from_secs(2);
                                 let read = stream.read(&mut buffer);
-                                let Ok(result) = io::timeout(limit, read).await else {
+                                let Ok(result) = time::timeout(limit, read).await else {
                                     let again = cut(stream.read(&mut buffer), 0).await;
                                     assert!(again.is_none(), "missed wake: the read was ready");
                                     break;
@@ -591,7 +594,7 @@ fn vanishing_peers() {
             for _ in 0..accepted {
                 // Clients may already have finished.
                 let wait = Duration::from_micros(rng.below(400) as u64);
-                let Ok(result) = io::timeout(wait, door.accept()).await else {
+                let Ok(result) = time::timeout(wait, door.accept()).await else {
                     continue;
                 };
                 let mut stream = result.unwrap();

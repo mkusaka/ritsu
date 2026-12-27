@@ -62,8 +62,9 @@ mod on_ritsu {
     use super::*;
     use ritsu::{
         coop::yield_now,
-        io::{sleep, Listener, Stream},
+        io::{Listener, Stream},
         runtime::Spawner,
+        time::sleep,
         Runtime,
     };
 

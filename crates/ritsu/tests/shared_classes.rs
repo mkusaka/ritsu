@@ -1,5 +1,5 @@
 //! Separate test binary because this changes a process-wide thread limit.
-use ritsu::{blocking, fs::FileSystem, io::timeout, LocalExecutor};
+use ritsu::{blocking, fs::FileSystem, time::timeout, LocalExecutor};
 use std::{num::NonZeroUsize, sync::mpsc, thread, time::Duration};
 
 #[test]

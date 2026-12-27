@@ -120,7 +120,7 @@ async fn until(monitor: &Monitor, connections: usize, requests: usize) {
         if (stats.connections, stats.requests) == (connections, requests) {
             return;
         }
-        ritsu::io::sleep(Duration::from_millis(1)).await;
+        ritsu::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
@@ -273,7 +273,7 @@ fn abort_ends_the_grace_period_and_the_server() {
             until(&server.monitor, 1, 1).await;
             if announced {
                 server.stop.cancel();
-                ritsu::io::sleep(Duration::from_millis(5)).await;
+                ritsu::time::sleep(Duration::from_millis(5)).await;
                 assert_eq!(server.monitor.stats().connections, 1);
             }
             abort.cancel();

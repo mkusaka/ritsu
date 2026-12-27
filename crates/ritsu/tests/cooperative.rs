@@ -166,9 +166,9 @@ mod metered {
     use ritsu::{
         coop::DEFAULT_BUDGET,
         future::race,
-        io::{timeout, Elapsed},
         mailbox, oneshot,
         sync::{CancellationToken, Mutex, Notify, RwLock, Semaphore},
+        time::{timeout, Elapsed},
         LocalExecutor,
     };
     use std::{

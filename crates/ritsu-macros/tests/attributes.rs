@@ -17,7 +17,7 @@ async fn local_values_and_explicit_return() {
 async fn question_mark_uses_the_declared_error() -> Result<(), Box<dyn std::error::Error>> {
     let number: i32 = "42".parse()?;
     assert_eq!(number, 42);
-    ritsu::io::sleep(Duration::from_millis(1)).await;
+    ritsu::time::sleep(Duration::from_millis(1)).await;
     Err::<(), _>(io::Error::other("ignored")).or(Ok(()))
 }
 

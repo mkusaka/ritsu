@@ -7,9 +7,10 @@
 mod kv_server;
 use kv_server::{config, handle, Store};
 use ritsu::{
-    io::{timeout, Listener, Stream},
+    io::{Listener, Stream},
     stream,
     sync::CancellationToken,
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use ritsu_http::{

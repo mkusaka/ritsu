@@ -1,10 +1,10 @@
 //! Fixed usability issues that no other suite covers.
 
 use ritsu::{
-    channel, io,
+    channel,
     primitives::{Notify, Semaphore},
     sync::Mutex,
-    LocalExecutor,
+    time, LocalExecutor,
 };
 use ritsu_stress::Probe;
 use std::{
@@ -21,7 +21,7 @@ fn yields(step: impl AsyncFn()) {
             step().await;
         }
     };
-    let result = LocalExecutor::new().run_until(io::timeout(Duration::from_millis(5), endless));
+    let result = LocalExecutor::new().run_until(time::timeout(Duration::from_millis(5), endless));
     assert!(result.is_err(), "the loop never yielded");
 }
 

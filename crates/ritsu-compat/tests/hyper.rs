@@ -9,7 +9,8 @@ use hyper::{
     Request, Response,
 };
 use ritsu::{
-    io::{timeout, Listener, Stream},
+    io::{Listener, Stream},
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};
@@ -38,7 +39,7 @@ async fn echo(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infal
 async fn settled(executor: &HyperExecutor) {
     timeout(LIMIT, async {
         while executor.active() > 0 {
-            ritsu::io::sleep(Duration::from_millis(1)).await;
+            ritsu::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await

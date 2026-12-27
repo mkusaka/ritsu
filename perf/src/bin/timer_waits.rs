@@ -14,7 +14,7 @@ use std::{
 
 fn local(driver: IoDriver) -> impl Fn(Duration) {
     let executor = ritsu::LocalExecutor::with_io_driver(driver);
-    move |wait| executor.run_until(ritsu::io::sleep(wait))
+    move |wait| executor.run_until(ritsu::time::sleep(wait))
 }
 
 fn park(wait: Duration) {

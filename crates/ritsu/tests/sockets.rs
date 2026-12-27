@@ -1,8 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    io::{
-        timeout, Datagram, Listener, SocketBuilder, Stream, UnixDatagram, UnixListener, UnixStream,
-    },
+    io::{Datagram, Listener, SocketBuilder, Stream, UnixDatagram, UnixListener, UnixStream},
+    time::timeout,
     LocalExecutor,
 };
 use std::{

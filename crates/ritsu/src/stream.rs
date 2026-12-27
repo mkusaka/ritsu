@@ -754,7 +754,7 @@ pub fn from_watch<T>(rx: watch::Receiver<T>) -> impl Stream<Item = Arc<T>> {
 
 /// Yield the scheduled instant of every tick. The stream ends only if the
 /// schedule overflows.
-pub fn from_interval(interval: crate::io::Interval) -> impl Stream<Item = Instant> {
+pub fn from_interval(interval: crate::time::Interval) -> impl Stream<Item = Instant> {
     unfold(interval, |mut interval| async move {
         let tick = interval.tick().await?;
         Some((tick, interval))

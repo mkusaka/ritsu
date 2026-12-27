@@ -2,9 +2,9 @@
 use crate::{log, metrics::Guard, server::App};
 use ritsu::{
     channel::mpmc,
-    io::timeout,
     process::{Command, Overflow},
     sync::{CancellationToken, Worker},
+    time::timeout,
 };
 use std::{io, path::PathBuf, process::Stdio, sync::Arc};
 

@@ -44,7 +44,7 @@ impl Connector {
     ///
     /// TLS failures are `InvalidData` errors that wrap a [`rustls::Error`].
     /// The alert is sent before returning. A silent peer can delay this
-    /// forever, so wrap the call in `ritsu::io::timeout`. Dropping the future
+    /// forever, so wrap the call in `ritsu::time::timeout`. Dropping the future
     /// drops the stream.
     pub async fn connect<S: Transport>(
         &self,

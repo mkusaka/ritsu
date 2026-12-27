@@ -1,6 +1,6 @@
 //! Boundary cases of the process-wide timers. Time limits only bound hangs.
 use ritsu::{
-    io::{sleep, timeout, Elapsed, Timer},
+    time::{sleep, timeout, Elapsed, Timer},
     LocalExecutor,
 };
 use std::{

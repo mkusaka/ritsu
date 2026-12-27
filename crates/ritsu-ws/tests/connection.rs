@@ -2,7 +2,8 @@ mod common;
 use common::{pipe, run, End, Rng, Shape, TINY, WIDE};
 use ritsu::{
     future::{join, race},
-    io::{sleep, timeout, AsyncRead, AsyncWrite, Transfer},
+    io::{AsyncRead, AsyncWrite, Transfer},
+    time::{sleep, timeout},
 };
 use ritsu_ws::{
     accept, connect,

@@ -409,7 +409,7 @@ fn cancelled_reads_resume_and_cancelled_writes_close() {
     let (text, result) = run(script, config(), |mut exchange| async move {
         let mut bytes = [0; 4];
         assert_eq!(exchange.read(&mut bytes).await?, 2);
-        let pending = ritsu::io::timeout(short, exchange.read(&mut bytes[2..])).await;
+        let pending = ritsu::time::timeout(short, exchange.read(&mut bytes[2..])).await;
         assert!(pending.is_err());
         exchange.start(Status::OK, Headers::new(), Some(6)).await?;
         exchange.write(b"go").await?;
@@ -423,7 +423,7 @@ fn cancelled_reads_resume_and_cancelled_writes_close() {
     script.write_size = 0;
     let (text, result) = run((script, output), config(), |mut exchange| async move {
         let response = Response::new(Status::OK);
-        assert!(ritsu::io::timeout(short, exchange.respond(response))
+        assert!(ritsu::time::timeout(short, exchange.respond(response))
             .await
             .is_err());
         assert!(exchange.write(b"x").await.is_err());
@@ -447,7 +447,7 @@ fn shutdown_closes_idle_connections_and_finishes_active_ones() {
             ritsu::coop::yield_now().await;
         }
         token.cancel();
-        let result = ritsu::io::timeout(Duration::from_secs(30), served).await;
+        let result = ritsu::time::timeout(Duration::from_secs(30), served).await;
         result.unwrap().unwrap().unwrap();
     });
     assert_eq!(output.text(), ok("ok"));
@@ -486,7 +486,7 @@ fn dropping_the_connection_drops_the_handler() {
     within(async {
         let serving = ServerConnection::new(script, config()).run(&handler);
         let limit = Duration::from_millis(5);
-        assert!(ritsu::io::timeout(limit, serving).await.is_err());
+        assert!(ritsu::time::timeout(limit, serving).await.is_err());
     });
     assert_eq!((drops.load(Ordering::Relaxed), output.text().len()), (1, 0));
 }
@@ -569,7 +569,7 @@ fn a_dropped_read_keeps_the_pending_permission_intact() {
             assert!(text[expected.len()..].starts_with("HTTP/1.1 200 OK"));
         };
         executor
-            .run_until(ritsu::io::timeout(Duration::from_secs(30), client))
+            .run_until(ritsu::time::timeout(Duration::from_secs(30), client))
             .expect("test timed out");
     }
 }
@@ -605,7 +605,7 @@ fn slow_but_steady_bodies_hit_the_total_and_rate_limits() {
                 let mut piece = [0; 8];
                 let read = exchange.read(&mut piece);
                 let short = Duration::from_millis(1);
-                match ritsu::io::timeout(short, read).await {
+                match ritsu::time::timeout(short, read).await {
                     Ok(Ok(0)) => panic!("the body arrived"),
                     Ok(result) => drop(result?),
                     Err(_) => (),
@@ -630,7 +630,7 @@ fn time_spent_by_the_handler_is_not_charged_to_the_client() {
     let (text, result) = run(Script::text(input), limited, |mut exchange| async move {
         let mut byte = [0];
         assert_eq!(exchange.read(&mut byte).await?, 1);
-        ritsu::io::sleep(Duration::from_millis(2100)).await;
+        ritsu::time::sleep(Duration::from_millis(2100)).await;
         exchange.read_to_end(9).await?;
         exchange.respond(Response::new(Status::OK).body("ok")).await
     });
@@ -656,7 +656,10 @@ fn the_default_configuration_rejects_a_trickled_body() {
 
 #[test]
 fn a_reader_that_trickles_loses_its_response() {
-    use ritsu::io::{sleep, AsyncRead, AsyncWrite};
+    use ritsu::{
+        io::{AsyncRead, AsyncWrite},
+        time::sleep,
+    };
     let limited = |rate| ServerConfig {
         min_response_rate: rate,
         ..config()
@@ -698,7 +701,7 @@ fn a_reader_that_trickles_loses_its_response() {
             }
         };
         executor
-            .run_until(ritsu::io::timeout(Duration::from_secs(30), client))
+            .run_until(ritsu::time::timeout(Duration::from_secs(30), client))
             .expect("test timed out");
     }
 }

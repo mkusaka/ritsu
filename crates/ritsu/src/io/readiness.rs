@@ -267,7 +267,7 @@ impl<T: AsFd + fmt::Debug> fmt::Debug for Async<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{io::timeout, LocalExecutor};
+    use crate::{time::timeout, LocalExecutor};
     use std::{
         future::poll_fn,
         io::{Read, Write},

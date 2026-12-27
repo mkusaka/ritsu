@@ -225,7 +225,7 @@ impl FileSystem {
     ///
     /// The shared service uses threads of its own for this. A private one uses its only
     /// queue, so slow lookups delay file operations. Nothing here limits the time. After
-    /// a [timeout](crate::io::timeout) the lookup keeps its thread until the system gives
+    /// a [timeout](crate::time::timeout) the lookup keeps its thread until the system gives
     /// up. The list can be empty.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(file.serial.available_permits(), 0);
         drop(first);
         let (parts, count) = ex
-            .run_until(crate::io::timeout(Duration::from_secs(5), second))
+            .run_until(crate::time::timeout(Duration::from_secs(5), second))
             .unwrap()
             .unwrap();
         let n = count.unwrap();
@@ -699,7 +699,7 @@ mod tests {
             }
         }
         let n = ex
-            .run_until(crate::io::timeout(
+            .run_until(crate::time::timeout(
                 Duration::from_secs(5),
                 AsyncRead::read(&mut file, &mut bytes),
             ))
@@ -792,7 +792,7 @@ mod tests {
         assert!(last.as_mut().poll(&mut cx).is_pending());
         drop(first);
         let (bytes, count) = ex
-            .run_until(crate::io::timeout(Duration::from_secs(5), last))
+            .run_until(crate::time::timeout(Duration::from_secs(5), last))
             .unwrap()
             .unwrap();
         assert_eq!(count.unwrap(), 16);

@@ -1,7 +1,7 @@
 //! Bounded soak across worker admission, file completion and group cancellation.
 use ritsu::{
     files::{Driver, Policy},
-    io::{sleep, timeout},
+    time::{sleep, timeout},
     LocalExecutor, Runtime,
 };
 use std::{

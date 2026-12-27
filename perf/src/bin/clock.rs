@@ -59,7 +59,7 @@ fn main() {
         for round in 0..=12 {
             for i in 0..2 {
                 if (round + i) % 2 == 0 {
-                    sample("ritsu", round, count, ritsu::io::Timer::at);
+                    sample("ritsu", round, count, ritsu::time::Timer::at);
                 } else {
                     sample("smol", round, count, smol::Timer::at);
                 }

@@ -2,7 +2,8 @@
 //! this binary has one test for it, and one that runs in a child process.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    io::{shutdown_idle_timer, sleep, IoDriver},
+    io::IoDriver,
+    time::{shutdown_idle_timer, sleep},
     LocalExecutor, Runtime,
 };
 use std::{fs::File, process::Command, time::Duration};

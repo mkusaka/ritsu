@@ -312,7 +312,7 @@ impl Pool {
     /// A cancelled wait leaves admission closed. Repeated waits are valid.
     /// Polling on a worker returns WouldBlock. Use shutdown for OS joins.
     /// A job cannot be interrupted, so one that never ends blocks this wait.
-    /// Bound it with a [timeout](crate::io::timeout).
+    /// Bound it with a [timeout](crate::time::timeout).
     pub async fn drain(&self) -> io::Result<()> {
         self.group
             .drain(&self.workers, || {

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use ritsu::{
     future::try_join,
-    io::{now, timeout, TestClock},
+    time::{now, timeout, TestClock},
     LocalExecutor,
 };
 use ritsu_tls::{Acceptor, Connector, Unsplit};

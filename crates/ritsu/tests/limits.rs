@@ -1,7 +1,7 @@
 //! What callers may rely on in `timeout`, `timeout_at` and `unconstrained`.
 use ritsu::{
     coop::{unconstrained, yield_now},
-    io::{timeout, timeout_at, Elapsed},
+    time::{timeout, timeout_at, Elapsed},
 };
 use std::{
     future::{pending, poll_fn, ready, Future},

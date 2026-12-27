@@ -35,7 +35,7 @@ pub async fn maybe<F: Future>(rng: &mut Rng, future: F) -> Option<F::Output> {
         0 => cut(future, rng.clone().below(4)).await,
         1 => {
             let limit = Duration::from_micros(rng.below(300) as u64);
-            ritsu::io::timeout(limit, future).await.ok()
+            ritsu::time::timeout(limit, future).await.ok()
         }
         _ => Some(future.await),
     }

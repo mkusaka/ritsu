@@ -1,8 +1,5 @@
 #![cfg(target_os = "linux")]
-use ritsu::{
-    io::{timeout, Async},
-    LocalExecutor,
-};
+use ritsu::{io::Async, time::timeout, LocalExecutor};
 use std::{
     future::Future,
     io::{Read, Write},

@@ -2,7 +2,7 @@
 
 `ritsu::io` provides `Timer`, `sleep`, `timeout`, `timeout_at` (also exported
 as `deadline`) and `Interval`. All deadlines are `std::time::Instant` values.
-Compute absolute deadlines from `io::now()` so that the same code works with
+Compute absolute deadlines from `time::now()` so that the same code works with
 the real clock and with a test clock.
 
 ## Who fires a timer
@@ -63,7 +63,7 @@ then wait forever. A worker's sleep outside the scope still uses real
 time. See the [late registration test](../crates/ritsu/tests/test_clock.rs).
 
 ```rust
-use ritsu::{io::{now, sleep, TestClock}, LocalExecutor};
+use ritsu::{time::{now, sleep, TestClock}, LocalExecutor};
 use std::time::Duration;
 
 let hour = Duration::from_secs(3600);
@@ -83,7 +83,7 @@ assert_eq!(slept, hour);
 | Automatic advance when idle | `clock.run_until(&executor, future)` |
 | Paused without automatic advance | `clock.enter(\|\| executor.run_until(future))` and `clock.advance(d)` |
 | `spawn_blocking` holds the time back | `clock.hold_auto_advance()` |
-| `tokio::time::Instant::now()` | `io::now()` |
+| `tokio::time::Instant::now()` | `time::now()` |
 
 ### Scope
 
@@ -121,7 +121,7 @@ async function such as `sleep` creates its timer on its first poll.
 - `sim::Clock` is separate. It counts abstract ticks and does not affect these
   timers.
 
-Without the feature, a timer has no clock field and `io::now()` is
+Without the feature, a timer has no clock field and `time::now()` is
 `Instant::now()`. With it, every timer stores one extra pointer and creating
 one reads a thread local.
 

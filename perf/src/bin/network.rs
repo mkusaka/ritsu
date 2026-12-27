@@ -21,7 +21,7 @@ fn main() {
     macro_rules! sample {
         ($round:expr,$label:literal,$protocol:literal,$payload:ident,$reply:ident,$setup:expr,$socket:ident,$exchange:block) => {{
             let (remote,peer)=$setup;
-            executor.run_until(ritsu::io::timeout(LIMIT,async {
+            executor.run_until(ritsu::time::timeout(LIMIT,async {
                 let mut client=remote.await; let $socket=&mut client;
                 let mut samples=Vec::with_capacity(N);
                 let mut stats=Region::new(GLOBAL);

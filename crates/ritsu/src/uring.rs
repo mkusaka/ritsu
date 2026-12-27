@@ -571,7 +571,7 @@ impl Driver {
     /// the owner's error kind. Use [Self::shutdown] to join the thread and
     /// retrieve the original error. A panic reports Other.
     ///
-    /// Wrap this in [crate::io::timeout] to bound the caller's wait.
+    /// Wrap this in [crate::time::timeout] to bound the caller's wait.
     /// Cancelling a polled drain keeps admission closed and the owner
     /// running. It neither reclaims storage nor prevents another wait.
     /// A missing terminal witness can leave the wait pending indefinitely.

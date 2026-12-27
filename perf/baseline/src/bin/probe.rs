@@ -35,8 +35,9 @@ fn until_closed() {
 mod on_ritsu {
     use super::*;
     use ritsu::{
-        io::{sleep, Listener, Stream},
+        io::{Listener, Stream},
         runtime::Spawner,
+        time::sleep,
         Runtime,
     };
     use ritsu_http::{proto::Status, serve, Exchange, Response, ServeConfig};

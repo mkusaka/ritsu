@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    io::{timeout, Async, IoDriver, PollState},
+    io::{Async, IoDriver, PollState},
+    time::timeout,
     LocalExecutor,
 };
 #[path = "deadline_tests.rs"]
@@ -591,7 +592,7 @@ fn only_a_sleep_with_sockets_or_timers_takes_an_interrupt() {
         assert!(in_queue(&mut poller));
         drop(a);
         assert!(!in_queue(&mut poller));
-        let mut timer = std::pin::pin!(crate::io::Timer::after(LIMIT));
+        let mut timer = std::pin::pin!(crate::time::Timer::after(LIMIT));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(timer.as_mut().poll(&mut cx).is_pending());
         assert!(in_queue(&mut poller));

@@ -4,7 +4,8 @@ use common::*;
 use ritsu::{
     coop::yield_now,
     future::{join, race, try_join},
-    io::{timeout, AsyncRead, AsyncWrite, Stream, Transfer},
+    io::{AsyncRead, AsyncWrite, Stream, Transfer},
+    time::timeout,
     Runtime,
 };
 use ritsu_tls::{Acceptor, Connector, TlsReadHalf, TlsStream, TlsWriteHalf, Transport, Unsplit};
@@ -97,7 +98,7 @@ async fn alternate_with_echo<S: AsyncRead + AsyncWrite>(
     let watch = async {
         let mut last = String::new();
         loop {
-            ritsu::io::sleep(Duration::from_secs(30)).await;
+            ritsu::time::sleep(Duration::from_secs(30)).await;
             let now = format!("{progress:?}");
             if now == last {
                 return false;

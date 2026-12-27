@@ -100,7 +100,7 @@ fn native_round_trip() -> io::Result<()> {
 // exercises concurrent producers and offset isolation without write races.
 #[test]
 fn native_sharded_file() -> io::Result<()> {
-    use ritsu::{io::timeout, Runtime};
+    use ritsu::{time::timeout, Runtime};
     use std::{os::unix::fs::FileExt, time::Duration};
     let Some(driver) = driver()? else {
         return Ok(());
@@ -301,7 +301,7 @@ fn async_drain_closes_clones_before_join() -> io::Result<()> {
         .write_at(file.try_clone()?, vec![41; 8], 0)
         .map_err(|e| e.error)?;
     let ex = LocalExecutor::new();
-    ex.run_until(ritsu::io::timeout(
+    ex.run_until(ritsu::time::timeout(
         std::time::Duration::from_secs(5),
         driver.drain(),
     ))

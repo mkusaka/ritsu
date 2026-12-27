@@ -2,8 +2,9 @@
 //! stuck in a callback of its own driver.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    io::{Async, IoDriver, PollState, Timer},
+    io::{Async, IoDriver, PollState},
     runtime::{RemoteTask, Spawner},
+    time::Timer,
     LocalExecutor, Runtime,
 };
 use std::{
@@ -118,7 +119,7 @@ fn callback_after_an_admission(socket: bool) -> bool {
     assert_eq!(error.workers().len(), 1);
     release.send(()).unwrap();
     let result = LocalExecutor::new()
-        .run_until(ritsu::io::timeout(LIMIT, task))
+        .run_until(ritsu::time::timeout(LIMIT, task))
         .expect("the worker did not stop");
     assert!(
         result.is_err_and(|e| e.is_cancelled()),

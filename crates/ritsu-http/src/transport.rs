@@ -5,7 +5,8 @@ use crate::{
 };
 use ritsu::{
     coop::{checkpoint, unconstrained},
-    io::{append_some, timeout, AsyncRead, AsyncWrite},
+    io::{append_some, AsyncRead, AsyncWrite},
+    time::timeout,
 };
 use std::{
     future::{poll_fn, Future},

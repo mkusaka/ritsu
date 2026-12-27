@@ -45,7 +45,7 @@ fn write_returns_before_a_blocked_peer_and_flush_drains() {
         assert!(first > 4096 && first <= 64 * 1024, "{first}");
         assert_eq!(tap.buffered(), 4096);
         // No second batch may start before the first is sent.
-        let blocked = ritsu::io::timeout(
+        let blocked = ritsu::time::timeout(
             std::time::Duration::from_millis(1),
             client.write(&sent[first..]),
         );
@@ -246,7 +246,7 @@ fn appended_plaintext_survives_cancelled_reads() {
                     let before = received.len();
                     let read = client.read_append(&mut received, 9000);
                     let limit = std::time::Duration::from_micros(20);
-                    match ritsu::io::timeout(limit, read).await {
+                    match ritsu::time::timeout(limit, read).await {
                         Ok(count) => assert_eq!(received.len(), before + count?),
                         Err(_) => assert_eq!(received.len(), before),
                     }

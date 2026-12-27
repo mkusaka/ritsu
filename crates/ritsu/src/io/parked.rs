@@ -284,7 +284,7 @@ fn parked_root_handles_timer_socket_and_external_wakes() {
         wake
     });
     drive(&driver, async move {
-        crate::io::sleep(Duration::from_millis(2)).await;
+        crate::time::sleep(Duration::from_millis(2)).await;
         let mut first = true;
         std::future::poll_fn(|cx| {
             if std::mem::take(&mut first) {
@@ -426,7 +426,8 @@ fn local_fifo_services_busy_timer_external_and_socket_peers() {
                 })
                 .await
             });
-            let timer = ex.spawn_local(async { crate::io::sleep(Duration::from_millis(5)).await });
+            let timer =
+                ex.spawn_local(async { crate::time::sleep(Duration::from_millis(5)).await });
             let busy = ex.spawn_local(async {
                 for _ in 0..128 {
                     crate::coop::yield_now().await;

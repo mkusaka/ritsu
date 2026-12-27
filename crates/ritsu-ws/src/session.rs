@@ -8,7 +8,8 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{timeout_at, AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
+    time::timeout_at,
 };
 use std::{
     collections::VecDeque,

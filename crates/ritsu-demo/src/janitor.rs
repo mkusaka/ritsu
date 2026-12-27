@@ -1,6 +1,10 @@
 //! Periodic cleanup.
 use crate::{log, server::App};
-use ritsu::{future::either, future::Either, io::sleep, sync::CancellationToken};
+use ritsu::{
+    future::{either, Either},
+    sync::CancellationToken,
+    time::sleep,
+};
 use std::{io, sync::Arc};
 
 /// Compact until the token is cancelled.

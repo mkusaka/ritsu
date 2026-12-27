@@ -1,7 +1,7 @@
 //! Child processes.
 //!
 //! ```
-//! use ritsu::{io::timeout, process::Command, LocalExecutor};
+//! use ritsu::{time::timeout, process::Command, LocalExecutor};
 //! use std::time::Duration;
 //!
 //! let mut command = Command::new("echo");
@@ -214,7 +214,7 @@ impl Command {
     /// `overflow` decides what happens to a child that writes more. The
     /// result says which streams were cut. Memory use is bounded by twice
     /// the limit and a fixed buffer per stream. This does not limit the
-    /// time. Wrap the call in [timeout](crate::io::timeout) for that, with
+    /// time. Wrap the call in [timeout](crate::time::timeout) for that, with
     /// [Command::kill_on_drop] set.
     ///
     /// ```
@@ -792,7 +792,7 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{io::timeout, LocalExecutor};
+    use crate::{time::timeout, LocalExecutor};
     use std::time::Duration;
 
     #[test]

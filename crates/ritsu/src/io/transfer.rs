@@ -45,7 +45,7 @@ pub async fn append_some<R: AsyncRead + ?Sized>(
 /// where a dropped call transfers nothing. A file can still apply a dropped write.
 ///
 /// ```
-/// use ritsu::{channel::pipe, io::{timeout, Transfer}, LocalExecutor};
+/// use ritsu::{channel::pipe, time::timeout, io::Transfer, LocalExecutor};
 /// use std::time::Duration;
 ///
 /// let (mut reader, mut writer) = pipe::pipe(8);

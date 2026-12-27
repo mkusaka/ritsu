@@ -2,8 +2,9 @@
 mod common;
 use common::within;
 use ritsu::{
-    io::{sleep, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
     sync::{CancellationToken, Notify},
+    time::sleep,
     Runtime,
 };
 use ritsu_http::{

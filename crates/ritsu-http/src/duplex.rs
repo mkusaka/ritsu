@@ -8,7 +8,8 @@ use crate::{
 use ritsu::{
     coop::checkpoint,
     future::{either, Either},
-    io::{timeout, AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
+    time::timeout,
 };
 use std::{
     collections::VecDeque,

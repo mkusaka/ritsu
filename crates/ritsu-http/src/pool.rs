@@ -8,9 +8,10 @@ use crate::{
 };
 use ritsu::{
     fs::FileSystem,
-    io::{timeout, AsyncRead, AsyncWrite, Stream},
+    io::{AsyncRead, AsyncWrite, Stream},
     primitives::OwnedPermit,
     sync::Semaphore,
+    time::timeout,
 };
 use std::{
     collections::{HashMap, VecDeque},

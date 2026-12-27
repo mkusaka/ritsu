@@ -70,13 +70,13 @@ impl Clock {
     }
 
     /// Create repeating deadlines, with the same late-tick policies as
-    /// [`crate::io::Interval`].
+    /// [`crate::time::Interval`].
     pub fn interval_at(&self, first: u64, period: std::num::NonZeroU64) -> Interval {
         Interval {
             clock: self.clone(),
             next: Some(first),
             period,
-            policy: crate::io::MissedTick::default(),
+            policy: crate::time::MissedTick::default(),
         }
     }
 
@@ -130,11 +130,11 @@ pub struct Interval {
     clock: Clock,
     next: Option<u64>,
     period: std::num::NonZeroU64,
-    policy: crate::io::MissedTick,
+    policy: crate::time::MissedTick,
 }
 impl Interval {
     /// Choose what happens when a tick is observed late.
-    pub fn set_policy(&mut self, policy: crate::io::MissedTick) {
+    pub fn set_policy(&mut self, policy: crate::time::MissedTick) {
         self.policy = policy;
     }
     /// The next scheduled tick, or None after overflow.

@@ -1,6 +1,6 @@
 //! Timers and intervals under a stopped test clock against exact models.
 
-use ritsu::io::{now, sleep, timeout, Interval, MissedTick, TestClock, Timer};
+use ritsu::time::{now, sleep, timeout, Interval, MissedTick, TestClock, Timer};
 use ritsu_stress::adapter::{join, local_executor, spawn, Place, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, cut};
 use ritsu_stress::{model, note, stress, Probe, Rng};

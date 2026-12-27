@@ -1,6 +1,7 @@
 //! A bounded TCP exchange spanning two workers with a local coordinator.
 use ritsu::{
-    io::{timeout, Listener, Stream},
+    io::{Listener, Stream},
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use std::{io, time::Duration};

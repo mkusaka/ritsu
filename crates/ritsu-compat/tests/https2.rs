@@ -15,7 +15,8 @@ use hyper::{
 };
 use ritsu::{
     future::{either, join, Either},
-    io::{sleep, Stream},
+    io::Stream,
+    time::sleep,
     Runtime,
 };
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};

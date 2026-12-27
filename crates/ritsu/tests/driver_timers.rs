@@ -2,7 +2,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
     coop::yield_now,
-    io::{sleep, timeout, Interval, IoDriver, Timer, UnixStream},
+    io::{IoDriver, UnixStream},
+    time::{sleep, timeout, Interval, Timer},
     LocalExecutor, Runtime,
 };
 use std::{

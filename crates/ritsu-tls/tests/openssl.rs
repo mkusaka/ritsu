@@ -88,7 +88,7 @@ fn openssl_client_verifies_and_talks_to_the_server() {
         // fits in the pipe.
         drop(input);
         while client.0.try_wait().unwrap().is_none() {
-            ritsu::io::sleep(Duration::from_millis(5)).await;
+            ritsu::time::sleep(Duration::from_millis(5)).await;
         }
         stdout.read_to_end(&mut output).unwrap();
         output

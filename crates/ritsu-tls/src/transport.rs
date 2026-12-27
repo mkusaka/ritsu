@@ -1,7 +1,8 @@
 //! How a stream provides its two directions.
 use ritsu::{
     future::race,
-    io::{now, sleep, AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, Stream, Timer},
+    io::{AsyncRead, AsyncWrite, OwnedReadHalf, OwnedWriteHalf, Stream},
+    time::{now, sleep, Timer},
 };
 use std::{
     fmt,

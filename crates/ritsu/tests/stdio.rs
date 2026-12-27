@@ -1,8 +1,8 @@
 //! Real standard streams. Each test runs this binary again as a child, which
 //! then plays the role named by the environment.
 use ritsu::{
-    io::timeout,
     stdio::{stderr, stdin, stdout},
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use std::{

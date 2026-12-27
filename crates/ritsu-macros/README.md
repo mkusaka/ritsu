@@ -5,7 +5,7 @@ Enable the `macros` feature of `ritsu` to use these attributes.
 ```rust
 #[ritsu::main]
 async fn main() -> std::io::Result<()> {
-    ritsu::io::sleep(std::time::Duration::from_millis(10)).await;
+    ritsu::time::sleep(std::time::Duration::from_millis(10)).await;
     Ok(())
 }
 

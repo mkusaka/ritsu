@@ -28,9 +28,9 @@ task runs on. In Ritsu, call `detach` for that. See
 | --- | --- | --- |
 | First of several | `select!`, random order | `select!`, from top to bottom. `future::race` for two |
 | All of them | `join!`, `try_join!` | `join!`, `future::try_join`, `future::try_join_all` |
-| Delay | `time::sleep(d)`, counts from the call | `io::sleep(d)`, counts from the first poll |
-| Time limit | `time::timeout(d, f)` | `io::timeout(d, f)`, counts from the first poll |
-| Regular work | `time::interval(d)` | `io::Interval::new(d)?` |
+| Delay | `time::sleep(d)`, counts from the call | `time::sleep(d)`, counts from the first poll |
+| Time limit | `time::timeout(d, f)` | `time::timeout(d, f)`, counts from the first poll |
+| Regular work | `time::interval(d)` | `time::Interval::new(d)?` |
 | Ask tasks to stop | `CancellationToken` of tokio-util | `sync::CancellationToken`, without child tokens |
 
 ### Channels and locks
@@ -259,7 +259,7 @@ runtime.shutdown();
 ## Timeouts
 
 ```rust
-use ritsu::{io::{sleep, timeout}, LocalExecutor};
+use ritsu::{time::{sleep, timeout}, LocalExecutor};
 use std::time::Duration;
 
 let result = LocalExecutor::new().run_until(timeout(

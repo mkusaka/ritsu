@@ -2,8 +2,8 @@
 //! served carries its id, also from code that knows nothing about requests.
 use ritsu::{
     channel::{self, mpsc},
-    io::timeout,
     stdio,
+    time::timeout,
 };
 use std::{
     fmt::{Display, Write},

@@ -3,9 +3,13 @@
 #![cfg(unix)]
 
 use ritsu::channel::pipe;
-use ritsu::io::{
-    self, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, Stream, Timer,
-    Transfer, UnixStream,
+use ritsu::{
+    io::{
+        self, AsyncRead, AsyncWrite, BufReader, BufferPool, CopyState, Listener, Stream, Transfer,
+        UnixStream,
+    },
+    time,
+    time::Timer,
 };
 use ritsu_stress::adapter::{admit, join, Handle, CONSTRUCTORS};
 use ritsu_stress::chaos::{block_on, maybe, until};
@@ -375,7 +379,7 @@ fn idle_connections_and_driver_restarts() {
             scope.spawn(|| {
                 while !stop.load(Ordering::SeqCst) {
                     io::shutdown_idle_reactor().unwrap();
-                    io::shutdown_idle_timer().unwrap();
+                    time::shutdown_idle_timer().unwrap();
                     std::thread::yield_now();
                 }
             });
@@ -437,7 +441,8 @@ fn idle(rng: &mut Rng) {
                 }
             }
             1 => {
-                let mut timer = Probe::new(io::sleep(Duration::from_micros(rng.below(300) as u64)));
+                let mut timer =
+                    Probe::new(time::sleep(Duration::from_micros(rng.below(300) as u64)));
                 if timer.poll(true).is_pending() {
                     wake(&mut timer, rng.chance(50));
                 }

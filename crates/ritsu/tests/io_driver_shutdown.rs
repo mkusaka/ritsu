@@ -1,7 +1,8 @@
 //! The process-wide thread beside drivers. One test, since it is shared.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{
-    io::{shutdown_idle_reactor, timeout, IoDriver, UnixStream},
+    io::{shutdown_idle_reactor, IoDriver, UnixStream},
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use std::time::{Duration, Instant};

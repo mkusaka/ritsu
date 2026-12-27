@@ -1,7 +1,7 @@
 #![cfg(feature = "test-clock")]
 //! Compare stopped clocks with a list of live registrations after every call.
 use proptest::prelude::*;
-use ritsu::io::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer};
+use ritsu::time::{timeout_at, Elapsed, Interval, MissedTick, TestClock, Timer};
 use std::{
     future::Future,
     pin::{pin, Pin},

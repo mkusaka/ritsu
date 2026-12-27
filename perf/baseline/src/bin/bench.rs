@@ -252,7 +252,7 @@ mod on_ritsu {
         let runtime = Runtime::new(2, MILLION).unwrap();
         resident(|polled| {
             if timer {
-                let job = sleeps(polled, || ritsu::io::sleep(HOUR));
+                let job = sleeps(polled, || ritsu::time::sleep(HOUR));
                 runtime.spawn(job).ok().unwrap().detach();
             } else {
                 runtime.spawn(waits(polled)).ok().unwrap().detach();

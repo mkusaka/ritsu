@@ -1,5 +1,7 @@
 use ritsu::{
-    io::{self, BufferPool, Timer},
+    io::{self, BufferPool},
+    time,
+    time::Timer,
     LocalExecutor,
 };
 use std::{
@@ -36,15 +38,15 @@ fn timer_reset_listener_replacement_and_elapsed_deadline() {
         .is_pending());
     assert_eq!(Arc::strong_count(&counter), 2);
     timer.set_after(Duration::from_millis(1));
-    let fired = ex.run_until(io::timeout(LIMIT, timer)).unwrap();
+    let fired = ex.run_until(time::timeout(LIMIT, timer)).unwrap();
     assert!(fired <= Instant::now());
     assert_eq!(counter.0.load(Ordering::Relaxed), 0);
     assert_eq!(
-        ex.run_until(io::timeout_at(Instant::now(), pending::<()>())),
-        Err(io::Elapsed)
+        ex.run_until(time::timeout_at(Instant::now(), pending::<()>())),
+        Err(time::Elapsed)
     );
     assert_eq!(
-        ex.run_until(io::timeout_at(Instant::now(), async { 7 })),
+        ex.run_until(time::timeout_at(Instant::now(), async { 7 })),
         Ok(7)
     );
 }
@@ -56,12 +58,12 @@ fn cancelled_read_recycles_cleared_allocation_and_preserves_data() {
     let ex = LocalExecutor::new();
     let pool = BufferPool::new(1, 32).unwrap();
     let (mut tx, mut rx) = io::UnixStream::pair().unwrap();
-    ex.run_until(io::timeout(LIMIT, async {
+    ex.run_until(time::timeout(LIMIT, async {
         let mut b = pool.acquire().await;
         b.fill(5);
         let address = b.as_ptr();
         assert!(pool.try_acquire().is_none());
-        assert!(io::timeout(Duration::from_millis(1), rx.read_owned(b))
+        assert!(time::timeout(Duration::from_millis(1), rx.read_owned(b))
             .await
             .is_err());
         assert_eq!(pool.available(), 1);
@@ -104,7 +106,7 @@ fn pool_cancel_after_selection_restores_capacity() {
 fn connected_udp_and_partial_stream_shutdown() {
     use std::net::Shutdown;
     let ex = LocalExecutor::new();
-    ex.run_until(io::timeout(LIMIT, async {
+    ex.run_until(time::timeout(LIMIT, async {
         let a = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let b = io::Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
         a.connect(b.local_addr().unwrap()).unwrap();
@@ -146,7 +148,7 @@ fn readiness_recheck_consumes_edge_before_subscription() {
     let a = io::Async::new(a).unwrap();
     let mut attempts = 0;
     let result = LocalExecutor::new()
-        .run_until(io::timeout(
+        .run_until(time::timeout(
             LIMIT,
             a.read_with(|mut fd| {
                 attempts += 1;
@@ -208,14 +210,14 @@ fn expiration_drops_pending_once_and_ties_return_the_owned_value() {
     let value = Tracked(count.clone());
     let ex = LocalExecutor::new();
     let first = ex
-        .run_until(io::timeout(Duration::ZERO, async move { value }))
+        .run_until(time::timeout(Duration::ZERO, async move { value }))
         .unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 0);
-    let result = ex.run_until(io::timeout_at(Instant::now(), async move {
+    let result = ex.run_until(time::timeout_at(Instant::now(), async move {
         pending::<()>().await;
         first
     }));
-    assert!(matches!(result, Err(io::Elapsed)));
+    assert!(matches!(result, Err(time::Elapsed)));
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
@@ -227,18 +229,18 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
         std::hint::black_box(&bytes);
     }
     let limit = size_of_val(&large()) + 200;
-    assert!(size_of_val(&io::timeout(LIMIT, large())) < limit);
-    assert!(size_of_val(&io::timeout_at(None, large())) < limit);
+    assert!(size_of_val(&time::timeout(LIMIT, large())) < limit);
+    assert!(size_of_val(&time::timeout_at(None, large())) < limit);
     assert!(size_of_val(&ritsu::coop::unconstrained(large())) < limit);
 
     LocalExecutor::new().run_until(async {
         let held = Arc::new(());
         let owner = held.clone();
-        let mut limited = std::pin::pin!(io::timeout(Duration::ZERO, async move {
+        let mut limited = std::pin::pin!(time::timeout(Duration::ZERO, async move {
             pending::<()>().await;
             drop(owner);
         }));
-        assert_eq!(limited.as_mut().await, Err(io::Elapsed));
+        assert_eq!(limited.as_mut().await, Err(time::Elapsed));
         assert_eq!(Arc::strong_count(&held), 1);
 
         let owner = held.clone();
@@ -259,9 +261,9 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
     let b = second.local_addr()?;
     let pool = ritsu::fs::FileSystem::new(1, 4)?;
     local.run_until(async {
-        assert_eq!(io::timeout_at(Instant::now(), async { 7 }).await, Ok(7));
-        assert_eq!(io::timeout_at(None, async { 7 }).await, Ok(7));
-        assert!(io::timeout_at(Instant::now(), pending::<()>())
+        assert_eq!(time::timeout_at(Instant::now(), async { 7 }).await, Ok(7));
+        assert_eq!(time::timeout_at(None, async { 7 }).await, Ok(7));
+        assert!(time::timeout_at(Instant::now(), pending::<()>())
             .await
             .is_err());
         for (list, limit) in [
@@ -294,7 +296,7 @@ fn candidate_order_and_absolute_timeout() -> std::io::Result<()> {
 #[test]
 fn graceful_close_sends_fin_before_draining_the_final_reply() {
     let ex = LocalExecutor::new();
-    ex.run_until(io::timeout(LIMIT, async {
+    ex.run_until(time::timeout(LIMIT, async {
         let listener = io::Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let addr = listener.local_addr().unwrap();
         let peer = ex.spawn_local(async move {
@@ -320,7 +322,7 @@ fn graceful_close_sends_fin_before_draining_the_final_reply() {
 fn graceful_close_detects_overflow_expiry_and_cancellation() {
     use std::io::ErrorKind;
     let ex = LocalExecutor::new();
-    ex.run_until(io::timeout(LIMIT, async {
+    ex.run_until(time::timeout(LIMIT, async {
         for (sent, limit, ok) in [(0, 0, true), (1, 0, false), (3, 2, false), (2, 2, true)] {
             let (a, mut b) = io::UnixStream::pair().unwrap();
             b.write_all(&[1; 3][..sent]).await.unwrap();

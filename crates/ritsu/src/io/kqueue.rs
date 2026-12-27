@@ -537,7 +537,7 @@ mod tests {
     }
     fn within<T>(future: impl Future<Output = T>) -> T {
         LocalExecutor::new()
-            .run_until(crate::io::timeout(Duration::from_secs(10), future))
+            .run_until(crate::time::timeout(Duration::from_secs(10), future))
             .expect("readiness was lost")
     }
 

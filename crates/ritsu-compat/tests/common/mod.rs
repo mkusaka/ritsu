@@ -7,7 +7,8 @@ use hyper::{
     Request, Response, Version,
 };
 use ritsu::{
-    io::{sleep, timeout, Listener, PollRead, PollWrite, Stream},
+    io::{Listener, PollRead, PollWrite, Stream},
+    time::{sleep, timeout},
     LocalExecutor,
 };
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};

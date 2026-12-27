@@ -9,11 +9,11 @@ mod common;
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
     future::{either, join, Either},
-    io::{sleep, timeout, AsyncRead, AsyncWrite, IoDriver, SocketBuilder, Stream},
+    io::{AsyncRead, AsyncWrite, IoDriver, SocketBuilder, Stream},
     runtime::JoinSet,
     stream::unfold,
     sync::CancellationToken,
-    time::{RandomSource, SplitMix64},
+    time::{sleep, timeout, RandomSource, SplitMix64},
     Runtime,
 };
 use ritsu_http::{

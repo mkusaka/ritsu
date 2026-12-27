@@ -1243,7 +1243,7 @@ mod tests {
                     }
                 });
                 owner
-                    .run_until(crate::io::timeout(
+                    .run_until(crate::time::timeout(
                         std::time::Duration::from_secs(5),
                         monitor.wait_for_retirement(),
                     ))
@@ -1559,7 +1559,7 @@ mod tests {
             }
         }
         if let Some(expected) = before {
-            crate::io::shutdown_idle_timer()?;
+            crate::time::shutdown_idle_timer()?;
             let end = Instant::now();
             loop {
                 let observed = resources()?;
@@ -1678,7 +1678,7 @@ mod tests {
                 break;
             }
         }
-        crate::io::shutdown_idle_timer()?;
+        crate::time::shutdown_idle_timer()?;
         let end = Instant::now();
         loop {
             let after = resources()?;
@@ -1869,7 +1869,7 @@ mod tests {
         let ex = LocalExecutor::new();
         assert!(ex.run_until(op).is_err());
         let final_state = ex
-            .run_until(crate::io::timeout(
+            .run_until(crate::time::timeout(
                 Duration::from_secs(5),
                 monitor.wait_for_retirement(),
             ))
@@ -2093,7 +2093,7 @@ mod tests {
         // Owner exit is already visible. A caller deadline must not
         // release the three unconfirmed loans or refund the ring.
         for _ in 0..3 {
-            let wait = crate::io::timeout(Duration::from_millis(2), driver.drain());
+            let wait = crate::time::timeout(Duration::from_millis(2), driver.drain());
             assert!(ex.run_until(wait).is_err());
             assert!(handle.tx.is_closed());
             assert_eq!(monitor.snapshot().unwrap().unresolved, 3);
@@ -2101,7 +2101,7 @@ mod tests {
         }
         for (i, op) in operations.into_iter().enumerate() {
             let result = ex
-                .run_until(crate::io::timeout(Duration::from_secs(5), op))
+                .run_until(crate::time::timeout(Duration::from_secs(5), op))
                 .expect("reply still attached to parked reaper");
             if missing[i] {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
@@ -2116,17 +2116,17 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("retirement lost the first waiter");
         let first = ex
-            .run_until(crate::io::timeout(Duration::from_secs(5), survivor))
+            .run_until(crate::time::timeout(Duration::from_secs(5), survivor))
             .expect("first drain stalled after notification")
             .unwrap_err();
         assert_eq!(first.kind(), io::ErrorKind::TimedOut);
         let error = ex
-            .run_until(crate::io::timeout(Duration::from_secs(5), driver.drain()))
+            .run_until(crate::time::timeout(Duration::from_secs(5), driver.drain()))
             .expect("drain failed to resume")
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let state = ex
-            .run_until(crate::io::timeout(
+            .run_until(crate::time::timeout(
                 Duration::from_secs(5),
                 monitor.wait_for_retirement(),
             ))

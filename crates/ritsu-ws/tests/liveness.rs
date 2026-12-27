@@ -3,7 +3,8 @@ mod common;
 use common::{pipe, run, End, ReadEnd, Shape, WriteEnd, WIDE};
 use ritsu::{
     future::{join, race},
-    io::{sleep, timeout, AsyncRead, Transfer},
+    io::{AsyncRead, Transfer},
+    time::{sleep, timeout},
 };
 use ritsu_ws::{
     frame::{Decoder, Event, Limits, Role},

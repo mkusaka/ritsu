@@ -5,7 +5,7 @@
 //! moves. One seed fixes the order of the threads, the order of the events and
 //! their faults. See `simulate!`.
 //!
-//! `ritsu::sim` and `ritsu::io::TestClock` are for users. They sit on top of the
+//! `ritsu::sim` and `ritsu::time::TestClock` are for users. They sit on top of the
 //! real scheduler, and this replaces what is below it.
 use crate::Rng;
 use shuttle::sync::{Condvar, Mutex, MutexGuard};

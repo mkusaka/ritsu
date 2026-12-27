@@ -2,7 +2,8 @@
 //! kernel more than Ritsu, so they run on every platform in CI.
 use ritsu::{
     future::join,
-    io::{timeout, Datagram, Listener, Stream},
+    io::{Datagram, Listener, Stream},
+    time::timeout,
     LocalExecutor,
 };
 use std::{future::Future, io::ErrorKind, net::SocketAddr, time::Duration};
@@ -73,7 +74,7 @@ fn only_a_graceful_close_spares_the_peer_a_reset() {
         assert!(lost(kind), "{kind:?}");
 
         let (near, far) = unread().await;
-        let end = ritsu::io::now() + Duration::from_secs(10);
+        let end = ritsu::time::now() + Duration::from_secs(10);
         let (closed, received) = join(near.close_gracefully(64, end), rest(far)).await;
         assert_eq!(closed.unwrap(), 6);
         assert_eq!(received, (b"answer".to_vec(), Ok(())));

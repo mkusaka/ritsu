@@ -28,7 +28,7 @@ pub fn run<T>(future: impl Future<Output = T>) -> T {
         _ => LocalExecutor::new(),
     };
     executor
-        .run_until(ritsu::io::timeout(Duration::from_secs(120), future))
+        .run_until(ritsu::time::timeout(Duration::from_secs(120), future))
         .expect("the test made no progress")
 }
 

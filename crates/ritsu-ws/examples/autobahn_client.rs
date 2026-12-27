@@ -1,9 +1,6 @@
 //! Echo client for the fuzzing server of the Autobahn test suite. It runs every
 //! case the server offers. See `scripts/autobahn.sh`.
-use ritsu::{
-    io::{timeout, Stream},
-    LocalExecutor,
-};
+use ritsu::{io::Stream, time::timeout, LocalExecutor};
 use ritsu_ws::{connect, handshake::ClientRequest, Config, Error, Message, WebSocket};
 use std::{net::SocketAddr, time::Duration};
 

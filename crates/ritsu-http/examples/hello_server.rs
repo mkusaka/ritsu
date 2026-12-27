@@ -3,8 +3,9 @@
 //! Serves a greeting at / and returns request bodies at /echo. Runs until
 //! killed, or shuts down gracefully after the given number of seconds.
 use ritsu::{
-    io::{sleep, Listener, Stream},
+    io::{Listener, Stream},
     sync::CancellationToken,
+    time::sleep,
     LocalExecutor, Runtime,
 };
 use ritsu_http::{

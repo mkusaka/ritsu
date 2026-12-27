@@ -1,4 +1,4 @@
-use super::{time::Source, Timer};
+use super::time::{now, Source, Timer};
 use std::{
     io,
     time::{Duration, Instant},
@@ -19,7 +19,7 @@ impl MissedTick {
 /// Like a [Timer], it keeps the clock that was current when it was created.
 ///
 /// ```
-/// use ritsu::{io::Interval, LocalExecutor};
+/// use ritsu::{time::Interval, LocalExecutor};
 /// use std::time::Duration;
 ///
 /// LocalExecutor::new().run_until(async {
@@ -42,7 +42,7 @@ pub struct Interval {
 impl Interval {
     /// Schedule the first tick immediately. The period must be nonzero.
     pub fn new(period: Duration) -> io::Result<Self> {
-        Self::at(super::now(), period)
+        Self::at(now(), period)
     }
     /// Schedule the first tick at an absolute time. The period must be nonzero.
     pub fn at(first: Instant, period: Duration) -> io::Result<Self> {

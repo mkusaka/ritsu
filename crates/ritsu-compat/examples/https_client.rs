@@ -11,11 +11,7 @@ use hyper::{
     rt::Executor,
     Request, Response, Uri,
 };
-use ritsu::{
-    fs::FileSystem,
-    io::{timeout, Stream},
-    Runtime,
-};
+use ritsu::{fs::FileSystem, io::Stream, time::timeout, Runtime};
 use ritsu_compat::{Compat, HyperExecutor, HyperTimer};
 use ritsu_tls::Connector;
 use std::{error::Error, io::Write, sync::Arc, time::Duration};

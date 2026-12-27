@@ -6,10 +6,11 @@ use crate::{
 };
 use ritsu::{
     future::{either, Either},
-    io::{sleep, timeout, timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
     primitives::OwnedPermit,
     runtime::Spawner,
     sync::{CancellationToken, Semaphore},
+    time::{sleep, timeout, timeout_at},
 };
 use std::{
     collections::HashMap,
@@ -328,7 +329,7 @@ where
 
     // Refuse new clients before waiting for the present ones.
     drop(listener);
-    let grace_end = ritsu::io::now().checked_add(config.grace);
+    let grace_end = ritsu::time::now().checked_add(config.grace);
     closing.cancel();
     let finished = timeout(config.grace, async {
         while let Some((key, _)) = tasks.join_next().await {
@@ -341,7 +342,7 @@ where
         tasks.abort_all();
         // An abort can come before the end of the grace period. Being late
         // must not move the deadline.
-        let cut = ritsu::io::now();
+        let cut = ritsu::time::now();
         let cut = grace_end.map_or(cut, |end| end.min(cut));
         let destroyed = async {
             while let Some((key, _)) = tasks.join_next().await {

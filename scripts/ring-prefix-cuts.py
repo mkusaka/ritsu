@@ -8,7 +8,7 @@ body, compact = helpers["body"], helpers["compact"]
 exact = helpers["exact"]
 
 
-def check(driver, budget, owner, io, primitives, blocking):
+def check(driver, budget, owner, limit, primitives, blocking):
     exact(driver, "pub async fn drain(", """
             crate::blocking::guarded_drain(
                 || {
@@ -125,7 +125,7 @@ def check(driver, budget, owner, io, primitives, blocking):
             Some(checked)
         }
     """)
-    exact(io, "fn poll_race<F: Future>(", """
+    exact(limit, "fn poll_race<F: Future>(", """
         let value = match operation.poll(cx) {
             Poll::Ready(v) => Some(v),
             Poll::Pending => None,
@@ -556,7 +556,7 @@ def check(driver, budget, owner, io, primitives, blocking):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs", "primitives.rs", "blocking.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs")]
     check(*files)
     for index, old, new in [
         (0, "progress.drainer==Some(me)", "false"),

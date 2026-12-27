@@ -1,10 +1,9 @@
 use ritsu::{
     channel::{broadcast, mpmc, mpsc, priority, rendezvous, watch},
-    io::Interval,
     oneshot,
     sim::Clock,
     stream::{self, Lagged, Stream},
-    time::Elapsed,
+    time::{Elapsed, Interval},
     LocalExecutor,
 };
 use std::{
@@ -201,7 +200,7 @@ fn timeouts_restart_per_item() {
     let mut never = pin!(stream::poll_fn(|_| Poll::<Option<()>>::Pending).timeout(limit));
     assert_eq!(run(never.next()), Some(Err(Elapsed)));
     // Miri reports a timer thread that outlives the process.
-    ritsu::io::shutdown_idle_timer().unwrap();
+    ritsu::time::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -367,7 +366,7 @@ fn interval_adapters() {
     let real = stream::from_interval(Interval::at(start, period).unwrap());
     assert_eq!(run(real.take(2).collect()), [start, start + period]);
     // Miri reports a timer thread that outlives the process.
-    ritsu::io::shutdown_idle_timer().unwrap();
+    ritsu::time::shutdown_idle_timer().unwrap();
 }
 
 #[test]

@@ -174,7 +174,7 @@ A driver may take a short read for the end of the data and so save a system call
 [tests](../crates/ritsu-check/tests/sim.rs) show the two conditions: it has to look at `closed`,
 and the socket must not have `short` reads.
 
-`ritsu::sim` and `ritsu::io::TestClock` stay. They are for users and sit above the
+`ritsu::sim` and `ritsu::time::TestClock` stay. They are for users and sit above the
 scheduler, so they cannot replace its driver.
 
 ## Gate

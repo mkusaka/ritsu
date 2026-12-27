@@ -10,7 +10,8 @@ use common::*;
 use http_body_util::{BodyExt, Full};
 use hyper::{service::service_fn, Request, StatusCode};
 use ritsu::{
-    io::{sleep, timeout, Stream},
+    io::Stream,
+    time::{sleep, timeout},
     Runtime,
 };
 use ritsu_compat::{Compat, HyperExecutor};

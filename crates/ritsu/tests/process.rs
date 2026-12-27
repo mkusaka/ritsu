@@ -1,9 +1,10 @@
 #![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "process"))]
 use ritsu::{
     future::{join, try_join},
-    io::{shutdown_idle_reactor, timeout, AsyncRead, AsyncWrite, Transfer},
+    io::{shutdown_idle_reactor, AsyncRead, AsyncWrite, Transfer},
     process::{Child, Command, Overflow},
     signal::SignalKind,
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use rustix::process::{test_kill_process, Pid};

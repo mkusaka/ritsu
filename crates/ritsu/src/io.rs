@@ -1,4 +1,4 @@
-//! Sockets, timers and the traits for byte streams.
+//! Sockets and the traits for byte streams. Timers are in [`crate::time`].
 //!
 //! | Use | For |
 //! | --- | --- |
@@ -6,7 +6,6 @@
 //! | [`Datagram`] | UDP |
 //! | `UnixListener`, `UnixStream`, `UnixDatagram` | Local sockets on Unix |
 //! | `SocketBuilder` | Options that must be set before binding, on Linux and macOS |
-//! | [`sleep`], [`timeout`], [`Interval`] | Time. The same items are in [`crate::time`] |
 //! | [`AsyncRead`], [`AsyncWrite`], [`BufReader`] | Code that works with any stream |
 //! | [`Transfer`], [`CopyState`] | Transfers that continue after a cancellation |
 //! | [`Async`] | Another nonblocking descriptor |
@@ -45,17 +44,15 @@ pub use driver::shutdown_idle_reactor;
 pub(crate) use driver::Alert;
 pub use driver::Async;
 pub use polling::{PollRead, PollState, PollWrite};
-mod interval;
-mod time;
-pub use interval::{Interval, MissedTick};
+pub(crate) mod interval;
+pub(crate) mod time;
+use crate::time::{now, timeout_at};
 use std::{
     future::Future,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    task::Poll,
     time::Duration,
 };
-pub use time::{now, shutdown_idle_timer, Timer};
 
 /// Which thread waits for socket readiness.
 ///
@@ -90,160 +87,13 @@ pub enum IoDriver {
     #[default]
     Worker,
 }
-#[cfg(feature = "test-clock")]
-pub use time::{AutoAdvanceHold, TestClock};
-
-/// Wait for a duration, measured from the first poll. A duration too large to
-/// represent never ends. Dropping the future removes the timer.
-///
-/// Use [`Interval`] for regular work, since repeated sleeps drift by the time that
-/// the work takes.
-///
-/// # Panics
-/// The future panics like [`Timer`] if no timer thread can be started.
-///
-/// ```
-/// use ritsu::{io::sleep, LocalExecutor};
-/// use std::time::{Duration, Instant};
-///
-/// let start = Instant::now();
-/// LocalExecutor::new().run_until(sleep(Duration::from_millis(5)));
-/// assert!(start.elapsed() >= Duration::from_millis(5));
-/// ```
-pub async fn sleep(duration: Duration) {
-    let timer = Timer::after(duration);
-    // A zero sleep never waits, so a loop of them would starve other tasks.
-    crate::coop::checkpoint().await;
-    timer.await;
-}
-
-/// The time limit passed before the operation finished. See [timeout].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Elapsed;
-
-impl std::fmt::Display for Elapsed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the deadline elapsed")
-    }
-}
-impl std::error::Error for Elapsed {}
-
-/// Limit the time of an operation. Fails with [`Elapsed`] when the time is up and
-/// drops the operation before it returns.
-///
-/// The time counts from the first poll. The operation is polled first, so it wins
-/// if both are ready, and it gets one poll even with a limit of zero.
-///
-/// What a drop means depends on the operation. Bytes that were written stay
-/// written, and a blocking job that has started runs on. An operation that never
-/// returns from a poll cannot be stopped.
-///
-/// # Panics
-/// The future panics if it is polled after it completed, or like [`Timer`] if no
-/// timer thread can be started.
-///
-/// ```
-/// use ritsu::{io::{timeout, Elapsed}, LocalExecutor};
-/// use std::time::Duration;
-///
-/// LocalExecutor::new().run_until(async {
-///     let limit = Duration::from_millis(5);
-///     assert_eq!(timeout(limit, async { 7 }).await, Ok(7));
-///     assert_eq!(timeout(limit, std::future::pending::<()>()).await, Err(Elapsed));
-/// });
-/// ```
-pub fn timeout<F: Future>(
-    duration: Duration,
-    future: F,
-) -> impl Future<Output = Result<F::Output, Elapsed>> {
-    Limited {
-        limit: Limit::After(duration),
-        operation: Some(future),
-    }
-}
-
-pin_project_lite::pin_project! {
-    // An async function that takes a future by value stores it twice, which
-    // would double the size of the enclosing futures at every level.
-    struct Limited<F> {
-        // Dropped before the operation, like the operation itself as soon as
-        // there is a result.
-        limit: Limit,
-        #[pin]
-        operation: Option<F>,
-    }
-}
-
-/// The timer starts with the first poll and uses the clock current then.
-enum Limit {
-    After(Duration),
-    At(Option<std::time::Instant>),
-    Running(Timer),
-}
-
-impl Limit {
-    fn timer(&mut self) -> &mut Timer {
-        let timer = match self {
-            Self::Running(timer) => return timer,
-            Self::After(duration) => Timer::after(*duration),
-            Self::At(deadline) => deadline.map_or_else(Timer::never, Timer::at),
-        };
-        *self = Self::Running(timer);
-        self.timer()
-    }
-}
-
-impl<F: Future> Future for Limited<F> {
-    type Output = Result<F::Output, Elapsed>;
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let mut this = self.project();
-        let operation = this.operation.as_mut().as_pin_mut();
-        let operation = operation.expect("polled after completion");
-        let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
-        *this.limit = Limit::At(None);
-        this.operation.set(None);
-        Poll::Ready(result)
-    }
-}
-
-include!("io/race_steps.rs");
-macro_rules! race_item {
+include!("io/connect_steps.rs");
+macro_rules! connect_items {
     ($item:item) => {
         $item
     };
 }
-race_steps!(race_item);
-
-fn poll_race<F: Future>(
-    operation: std::pin::Pin<&mut F>,
-    timer: &mut Timer,
-    cx: &mut std::task::Context<'_>,
-) -> Poll<Result<F::Output, Elapsed>> {
-    let value = match operation.poll(cx) {
-        Poll::Ready(v) => Some(v),
-        Poll::Pending => None,
-    };
-    let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
-    match resolve(value, expired, Elapsed) {
-        Some(v) => Poll::Ready(v),
-        None => Poll::Pending,
-    }
-}
-
-/// Like [`timeout`] with a point in time, so that several operations can share one
-/// limit. With `None` there is no limit.
-pub fn timeout_at<F: Future>(
-    deadline: impl Into<Option<std::time::Instant>>,
-    future: F,
-) -> impl Future<Output = Result<F::Output, Elapsed>> {
-    Limited {
-        limit: Limit::At(deadline.into()),
-        operation: Some(future),
-    }
-}
-
-include!("io/connect_steps.rs");
-connect_steps!(race_item);
+connect_steps!(connect_items);
 
 fn attempt_deadline(duration: Duration) -> io::Result<std::time::Instant> {
     if duration.is_zero() {
@@ -881,7 +731,7 @@ mod attempt_tests {
             .run_until(connect_ordered(&addresses, Duration::from_millis(1), open))
             .unwrap();
         assert_eq!((value, attempts.get(), retired.get()), (1, 2, 2));
-        shutdown_idle_timer().unwrap();
+        crate::time::shutdown_idle_timer().unwrap();
     }
 
     #[test]
@@ -900,6 +750,6 @@ mod attempt_tests {
         let result = crate::LocalExecutor::new().run_until(timeout_at(Instant::now(), operation));
         assert!(result.is_err());
         assert_eq!((attempts.get(), retired.get()), (1, 1));
-        shutdown_idle_timer().unwrap();
+        crate::time::shutdown_idle_timer().unwrap();
     }
 }

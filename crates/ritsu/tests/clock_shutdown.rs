@@ -1,5 +1,5 @@
 use ritsu::{
-    io::{shutdown_idle_timer, Timer},
+    time::{shutdown_idle_timer, Timer},
     LocalExecutor,
 };
 use std::{

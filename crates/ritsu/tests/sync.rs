@@ -1,6 +1,6 @@
 use ritsu::{
-    io::timeout,
     sync::{bounded, CancellationToken, Semaphore, TrySendError},
+    time::timeout,
     LocalExecutor,
 };
 use std::{sync::Arc, time::Duration};

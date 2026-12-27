@@ -5,8 +5,9 @@
 //! the hello_server example. Exits with an error on any mismatch. The rate is
 //! an observation of this machine, not a benchmark.
 use ritsu::{
-    io::{timeout, Listener, Stream},
+    io::{Listener, Stream},
     sync::CancellationToken,
+    time::timeout,
     LocalExecutor, Runtime,
 };
 use ritsu_http::{

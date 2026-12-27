@@ -199,7 +199,7 @@ fn a_full_queue_delays_operations_instead_of_failing_them() -> io::Result<()> {
     let root = Scratch::new("full");
     let fs = FileSystem::new(1, 1)?;
     LocalExecutor::new()
-        .run_until(ritsu::io::timeout(Duration::from_secs(30), async {
+        .run_until(ritsu::time::timeout(Duration::from_secs(30), async {
             fs.create_dir_all(&root.0).await?;
             let mut pending: Vec<_> = (0..50)
                 .map(|n| {

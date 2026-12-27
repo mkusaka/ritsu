@@ -76,14 +76,14 @@ impl<T: PollWrite + Unpin> Write for Compat<T> {
     }
 }
 
-/// hyper timer backed by [ritsu::io::Timer]. It works on any executor. Where a
+/// hyper timer backed by [ritsu::time::Timer]. It works on any executor. Where a
 /// sleep waits depends on the thread that polls it, as for any Ritsu timer.
 /// Dropping a sleep cancels it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HyperTimer;
 
 struct TimerSleep {
-    timer: ritsu::io::Timer,
+    timer: ritsu::time::Timer,
     // A Ritsu timer is pending again after it fires. hyper may poll a
     // finished sleep more than once.
     fired: bool,
@@ -100,7 +100,7 @@ impl Future for TimerSleep {
 }
 impl Sleep for TimerSleep {}
 
-fn sleep(timer: ritsu::io::Timer) -> Pin<Box<dyn Sleep>> {
+fn sleep(timer: ritsu::time::Timer) -> Pin<Box<dyn Sleep>> {
     Box::pin(TimerSleep {
         timer,
         fired: false,
@@ -109,10 +109,10 @@ fn sleep(timer: ritsu::io::Timer) -> Pin<Box<dyn Sleep>> {
 
 impl Timer for HyperTimer {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Sleep>> {
-        sleep(ritsu::io::Timer::after(duration))
+        sleep(ritsu::time::Timer::after(duration))
     }
     fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn Sleep>> {
-        sleep(ritsu::io::Timer::at(deadline))
+        sleep(ritsu::time::Timer::at(deadline))
     }
     fn reset(&self, current: &mut Pin<Box<dyn Sleep>>, deadline: Instant) {
         if let Some(sleep) = current.as_mut().downcast_mut_pin::<TimerSleep>() {

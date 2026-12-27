@@ -46,7 +46,7 @@ pub use shared::{shared, Shared};
 /// output types.
 ///
 /// ```
-/// use ritsu::{future::race, io::sleep, LocalExecutor};
+/// use ritsu::{future::race, time::sleep, LocalExecutor};
 /// use std::time::Duration;
 ///
 /// let quick = async { "quick" };

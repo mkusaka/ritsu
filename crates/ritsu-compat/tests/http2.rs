@@ -5,7 +5,8 @@ use common::*;
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, rt::Executor, service::service_fn, Request, Version};
 use ritsu::{
-    io::{sleep, timeout, Stream},
+    io::Stream,
+    time::{sleep, timeout},
     Runtime,
 };
 use ritsu_compat::{Compat, HyperExecutor};

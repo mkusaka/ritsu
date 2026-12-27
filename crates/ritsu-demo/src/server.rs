@@ -13,12 +13,12 @@ use crate::{
 use ritsu::{
     channel::mpmc,
     future::{self, either, Either},
-    io::{timeout_at, AsyncRead, AsyncWrite, Listener, Stream, Timer},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
     runtime::Spawner,
     signal::{SignalKind, Termination},
     supervisor::{ChildSpec, Failure, Restart, Supervisor},
     sync::{CancellationToken, WaitGroup},
-    time::Backoff,
+    time::{timeout_at, Backoff, Timer},
 };
 use ritsu_http::{
     serve_with, BodyRate, Event, Monitor, ServeConfig, ServeReport, ServerConfig, Stage,

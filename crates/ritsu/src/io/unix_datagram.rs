@@ -1,5 +1,6 @@
 //! Local datagrams addressed by filesystem path.
-use super::{timeout, Async};
+use super::Async;
+use crate::time::timeout;
 use std::{
     io,
     net::Shutdown,

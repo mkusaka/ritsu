@@ -1,5 +1,6 @@
 use ritsu::{
-    io::{timeout, AsyncRead, AsyncWrite, Listener, Stream},
+    io::{AsyncRead, AsyncWrite, Listener, Stream},
+    time::timeout,
     LocalExecutor,
 };
 use ritsu_compat::{Compat, FromTokio};

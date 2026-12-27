@@ -23,7 +23,7 @@ use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenSt
 /// ```
 /// #[ritsu::main]
 /// async fn main() -> std::io::Result<()> {
-///     ritsu::io::sleep(std::time::Duration::from_millis(1)).await;
+///     ritsu::time::sleep(std::time::Duration::from_millis(1)).await;
 ///     Ok(())
 /// }
 /// ```
@@ -157,7 +157,7 @@ fn expand(item: TokenStream, is_test: bool, runner: &str, limit: Option<Literal>
             inner.extend([punct(',')]);
             inner.extend(call);
             let mut wrapped: TokenStream = [word("async")].into_iter().collect();
-            let mut block = path("::ritsu::io::timeout");
+            let mut block = path("::ritsu::time::timeout");
             block.extend([group(Delimiter::Parenthesis, inner)]);
             block.extend(path(".await.expect(\"test timed out\")"));
             wrapped.extend([group(Delimiter::Brace, block)]);

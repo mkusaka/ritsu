@@ -216,7 +216,7 @@ impl Wake for Root {
 /// time with [super::now], because `Instant::now()` ignores this clock.
 ///
 /// ```
-/// use ritsu::{io::{now, sleep, TestClock}, LocalExecutor};
+/// use ritsu::{time::{now, sleep, TestClock}, LocalExecutor};
 /// use std::time::Duration;
 ///
 /// let hour = Duration::from_secs(3600);

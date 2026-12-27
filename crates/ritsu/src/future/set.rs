@@ -163,7 +163,7 @@ struct Entry<F> {
 /// in which they were added.
 ///
 /// ```
-/// use ritsu::{future::FutureSet, io::sleep, LocalExecutor};
+/// use ritsu::{future::FutureSet, time::sleep, LocalExecutor};
 /// use std::time::Duration;
 ///
 /// let mut waits = FutureSet::new();

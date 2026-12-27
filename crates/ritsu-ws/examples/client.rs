@@ -1,10 +1,6 @@
 //! Send each argument as a text message and print the answers. See the
 //! `echo_server` example.
-use ritsu::{
-    future::try_join,
-    io::{timeout, Stream},
-    LocalExecutor,
-};
+use ritsu::{future::try_join, io::Stream, time::timeout, LocalExecutor};
 use ritsu_ws::{connect, handshake::ClientRequest, CloseCode, Config, Message};
 use std::{error::Error, net::SocketAddr, time::Duration};
 

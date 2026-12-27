@@ -344,7 +344,7 @@ fn memory(which: &str) {
             let start = |polled| workers.spawn(waits(polled)).ok().unwrap().detach();
             sleepers("worker/trivial", "ritsu", start, nap);
             let start = |polled| {
-                let job = sleeps(polled, || ritsu::io::sleep(HOUR));
+                let job = sleeps(polled, || ritsu::time::sleep(HOUR));
                 workers.spawn(job).ok().unwrap().detach();
             };
             sleepers("worker/timer", "ritsu", start, nap);
@@ -355,7 +355,7 @@ fn memory(which: &str) {
             let start = |polled| executor.spawn_local(waits(polled)).detach();
             sleepers("local/trivial", "ritsu", start, drive);
             let start = |polled| {
-                let job = sleeps(polled, || ritsu::io::sleep(HOUR));
+                let job = sleeps(polled, || ritsu::time::sleep(HOUR));
                 executor.spawn_local(job).detach();
             };
             sleepers("local/timer", "ritsu", start, drive);
@@ -573,7 +573,7 @@ fn sizes() {
     }
     async fn ritsu_guarded(mut socket: ritsu::io::Stream) {
         let mut frame = vec![0; 1024];
-        while let Ok(Ok(n)) = ritsu::io::timeout(HOUR, socket.read(&mut frame)).await {
+        while let Ok(Ok(n)) = ritsu::time::timeout(HOUR, socket.read(&mut frame)).await {
             if n == 0 || socket.write_all(&frame[..n]).await.is_err() {
                 return;
             }
@@ -614,7 +614,7 @@ fn sizes() {
         socket.set_nonblocking(true).unwrap();
         socket
     };
-    size("sleep", "ritsu", ritsu::io::sleep(HOUR));
+    size("sleep", "ritsu", ritsu::time::sleep(HOUR));
     size("sleep", "smol", smol::Timer::after(HOUR));
     let (tx, mut rx) = ritsu::channel::mpsc::bounded::<u64>(1);
     size("send", "ritsu", tx.send(1));
@@ -642,7 +642,7 @@ fn sizes() {
         held[1]
     }
     use ritsu::future::{either, join};
-    size("timeout_1k", "ritsu", ritsu::io::timeout(HOUR, large()));
+    size("timeout_1k", "ritsu", ritsu::time::timeout(HOUR, large()));
     size("either_1k_1k", "ritsu", either(large(), large()));
     size("join_1k_1k", "ritsu", join(large(), large()));
     let selection = async {
@@ -659,7 +659,7 @@ fn sizes() {
     let mut stream = ritsu::io::Stream::from_std(socket()).unwrap();
     let token = ritsu::sync::CancellationToken::new();
     let mut frame = [0; 8];
-    let limited = ritsu::io::timeout(HOUR, stream.read(&mut frame));
+    let limited = ritsu::time::timeout(HOUR, stream.read(&mut frame));
     size(
         "read_timeout_cancel",
         "ritsu",

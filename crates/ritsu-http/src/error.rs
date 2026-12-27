@@ -76,8 +76,8 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for Error {
     }
 }
 /// From a timeout set by the application itself.
-impl From<ritsu::io::Elapsed> for Error {
-    fn from(_: ritsu::io::Elapsed) -> Self {
+impl From<ritsu::time::Elapsed> for Error {
+    fn from(_: ritsu::time::Elapsed) -> Self {
         Self::Timeout("application")
     }
 }

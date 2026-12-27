@@ -5,7 +5,7 @@
 //! buckets for that minute. Both stores jump between deadlines in `sweep`.
 //! Set RITSU_TIMER_LONG to span sixteen minutes with the same wheel size.
 #![forbid(unsafe_code)]
-use ritsu::io::Timer;
+use ritsu::time::Timer;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,

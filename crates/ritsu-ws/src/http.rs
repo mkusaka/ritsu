@@ -22,7 +22,10 @@ use crate::{
     handshake::{ClientRequest, Rejection, ServerOptions, UpgradeRequest},
     Config, Error, WebSocket,
 };
-use ritsu::io::{timeout_at, AsyncRead, AsyncWrite};
+use ritsu::{
+    io::{AsyncRead, AsyncWrite},
+    time::timeout_at,
+};
 use ritsu_http::{
     proto::{Headers, ResponseHead, Status},
     ClientConnection, Error as HttpError, Exchange, Response, Upgrade,

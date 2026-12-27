@@ -4,8 +4,9 @@ mod common;
 
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
-    io::{sleep, timeout, IoDriver, SocketBuilder, Stream},
+    io::{IoDriver, SocketBuilder, Stream},
     stream::unfold,
+    time::{sleep, timeout},
     LocalExecutor,
 };
 use ritsu_http::{

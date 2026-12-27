@@ -8,19 +8,23 @@
 //! | [`Retry`], [`Backoff`] | Repeating what failed, with growing delays |
 //! | [`RateLimiter`] | A limited number of operations per time |
 //!
-//! The first three rows are the items of [`crate::io`] and use the clock of the system.
-//! The policies below take a [`Clock`], so tests can run them with virtual time from
+//! The first three rows use the clock of the system. The policies below them take a [`Clock`], so tests can run them with virtual time from
 //! [`crate::sim`].
+#[cfg(feature = "test-clock")]
+pub use crate::io::time::{AutoAdvanceHold, TestClock};
 pub use crate::io::{
-    shutdown_idle_timer, sleep, timeout, timeout_at, Elapsed, Interval, MissedTick, Timer,
+    interval::{Interval, MissedTick},
+    time::{now, shutdown_idle_timer, Timer},
 };
 use std::{
     future::Future,
     time::{Duration, Instant},
 };
 
+mod limit;
 mod rate;
 mod retry;
+pub use limit::{sleep, timeout, timeout_at, Elapsed};
 pub use rate::{ExceedsCapacity, Limited, RateLimiter};
 pub use retry::{GaveUp, Jitter, RandomSource, Retry, RetryError, SplitMix64};
 
@@ -48,7 +52,7 @@ impl<C: Clock + ?Sized> Clock for &C {
     }
 }
 
-/// The clock of [Timer] and [sleep], read with [now](crate::io::now). The
+/// The clock of [Timer] and [sleep], read with [now](crate::time::now). The
 /// origin is the creation of the value.
 ///
 /// This is the operating system clock. With the `test-clock` feature it is
@@ -62,7 +66,7 @@ impl Monotonic {
     /// Start a clock at zero.
     pub fn new() -> Self {
         Self {
-            origin: crate::io::now(),
+            origin: crate::time::now(),
         }
     }
 }
@@ -74,7 +78,7 @@ impl Default for Monotonic {
 impl Clock for Monotonic {
     type Sleep = Timer;
     fn now(&self) -> Duration {
-        crate::io::now().saturating_duration_since(self.origin)
+        crate::time::now().saturating_duration_since(self.origin)
     }
     fn sleep_until(&self, deadline: Duration) -> Timer {
         match self.origin.checked_add(deadline) {

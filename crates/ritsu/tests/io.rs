@@ -1,8 +1,8 @@
 use ritsu::{
     blocking::Pool,
-    io::{self, Listener, Stream},
+    io::{Listener, Stream},
     sim::{Clock, Driver},
-    LocalExecutor,
+    time, LocalExecutor,
 };
 use std::{
     sync::{mpsc, Arc},
@@ -68,7 +68,7 @@ fn loopback_and_deadlines() {
         let (mut s, _) = listener.accept().await.unwrap();
         s.write_all(b"R").await.unwrap();
     });
-    ex.run_until(io::timeout(Duration::from_secs(5), async {
+    ex.run_until(time::timeout(Duration::from_secs(5), async {
         let mut s = Stream::connect(addr).await.unwrap();
         let mut b = [0];
         assert_eq!(s.read(&mut b).await.unwrap(), 1);
@@ -77,14 +77,14 @@ fn loopback_and_deadlines() {
     }))
     .unwrap();
     assert_eq!(
-        ex.run_until(io::timeout(
+        ex.run_until(time::timeout(
             Duration::from_millis(1),
             std::future::pending::<()>()
         )),
-        Err(io::Elapsed)
+        Err(time::Elapsed)
     );
     assert_eq!(
-        ex.run_until(io::timeout(Duration::ZERO, async { 42 })),
+        ex.run_until(time::timeout(Duration::ZERO, async { 42 })),
         Ok(42)
     );
 }
@@ -116,7 +116,7 @@ fn datagrams_preserve_packet_boundaries_and_peer() {
     let a = Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
     let b = Datagram::bind(([127, 0, 0, 1], 0).into()).unwrap();
     LocalExecutor::new()
-        .run_until(io::timeout(Duration::from_secs(3), async {
+        .run_until(time::timeout(Duration::from_secs(3), async {
             let mut buffer = [0; 8];
             for data in [b"".as_slice(), b"Ritsu"] {
                 assert_eq!(
@@ -134,9 +134,9 @@ fn datagrams_preserve_packet_boundaries_and_peer() {
 #[cfg(unix)]
 #[test]
 fn unix_stream_delivers_data_then_eof() {
-    let (mut a, mut b) = io::UnixStream::pair().unwrap();
+    let (mut a, mut b) = ritsu::io::UnixStream::pair().unwrap();
     LocalExecutor::new()
-        .run_until(io::timeout(Duration::from_secs(3), async {
+        .run_until(time::timeout(Duration::from_secs(3), async {
             assert_eq!(a.write(b"x").await.unwrap(), 1);
             drop(a);
             let mut buf = [0];
@@ -191,7 +191,7 @@ fn ready_socket_yields_within_the_poll_budget() {
     const BYTES: usize = 4 * ritsu::coop::DEFAULT_BUDGET as usize;
     let ex = LocalExecutor::new();
     let (mut client, mut server) = ex
-        .run_until(io::timeout(Duration::from_secs(20), async {
+        .run_until(time::timeout(Duration::from_secs(20), async {
             let listener = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
             let addr = listener.local_addr().unwrap();
             let mut client = Stream::connect(addr).await.unwrap();
@@ -218,7 +218,7 @@ fn ready_socket_yields_within_the_poll_budget() {
     assert!(ex.tick());
     assert!(progress.get() > 0 && progress.get() < BYTES);
     let _server = ex
-        .run_until(io::timeout(Duration::from_secs(20), read))
+        .run_until(time::timeout(Duration::from_secs(20), read))
         .unwrap()
         .unwrap();
     progress.set(0);
@@ -231,7 +231,7 @@ fn ready_socket_yields_within_the_poll_budget() {
     });
     assert!(ex.tick());
     assert!(progress.get() > 0 && progress.get() < BYTES);
-    ex.run_until(io::timeout(Duration::from_secs(20), write))
+    ex.run_until(time::timeout(Duration::from_secs(20), write))
         .unwrap()
         .unwrap();
 }

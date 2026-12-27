@@ -12,7 +12,7 @@
 //! | [`blocking`] | Calls that block |
 //!
 //! ```
-//! use ritsu::{io::sleep, LocalExecutor};
+//! use ritsu::{time::sleep, LocalExecutor};
 //! use std::time::Duration;
 //!
 //! LocalExecutor::new().run_until(async {
