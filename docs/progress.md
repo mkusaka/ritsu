@@ -2381,3 +2381,21 @@ cross-platform checks are separate gates.
   New checks cover stale peer repoll during nested notification and
   the result or pre-poll cancellation of direct and stolen packets.
   Verification and comparative timings remain separate gates.
+
+## 2026-12-27 — Split weak checks and nested callback evidence
+
+- [Even](https://github.com/mkusaka/ritsu/actions/runs/52053696708/job/160951115031)
+  passed 78 guard groups, all 69 Loom tests and the visibility checks.
+  This includes the private reactor count and eight occupancy mutations.
+  [Odd](https://github.com/mkusaka/ritsu/actions/runs/52053696708/job/160951114950)
+  passed 77 groups and SC storage. The former stack failure passed in
+  23.97 seconds. All 155 groups passed on this revision.
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52054376380/job/160952612173)
+  passed 1,089 tests with three skips plus the six and nine case suites.
+  The nested broadcast regression passed [both Miri configurations](https://github.com/mkusaka/ritsu/actions/runs/52054376380/job/160952612152).
+  [I/O controls](https://github.com/mkusaka/ritsu/actions/runs/52054376380/job/160952611440)
+  rejected a substitution of the nested key for the outer key.
+- The first combined backup countdown check lacked an explicit closure
+  contract for failed publication. The revised proof uses advance_marker
+  with both SQ observations and checks the issue contract. Keep this
+  gate open until the positive proof and early countdown mutation pass.
