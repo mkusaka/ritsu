@@ -121,3 +121,50 @@ fn cancelled_writer_race<W,P>(first:W,second:W,retry:W,credit:P,cut:u8)
     (retired,delivered,retry,owned)
 }
 }
+
+verus! {
+// A positive waker comparison means the registration still reaches
+// this task. Otherwise reports can run across the unlocked clone.
+fn probe_writer<T,P,W,F:FnOnce()->W>(slot:&mut Option<T>,permit:&mut Option<P>,
+    waiting:&mut Option<W>,initial:usize,remaining:usize,same:bool,build:F)
+    ->(out:(Option<(T,P)>,Option<W>,Option<W>))
+    requires old(slot).is_some(),old(permit).is_some(),1<=remaining<=initial,
+        initial==1 ==> old(waiting).is_none(),
+        same ==> old(waiting).is_some() && remaining==initial,
+        initial>1 && !same ==> build.requires(()),
+    ensures if remaining==1 {
+            out.0==Some((old(slot).unwrap(),old(permit).unwrap()))
+                && final(slot).is_none() && final(permit).is_none() && final(waiting).is_none()
+        } else {
+            out.0.is_none() && *final(slot)==*old(slot) && *final(permit)==*old(permit)
+        },
+        if initial==1 || same {
+            out.1.is_none() && out.2.is_none() && *final(waiting)==*old(waiting)
+        } else if remaining==1 {
+            out.1.is_some() && build.ensures((),out.1.unwrap()) && out.2==*old(waiting)
+        } else {
+            out.1==*old(waiting) && out.2.is_none()
+                && final(waiting).is_some() && build.ensures((),final(waiting).unwrap())
+        },
+{
+    if let Some(value)=reserve(slot,initial) {
+        return (Some((value,withdraw(permit).unwrap())),None,None);
+    }
+    if same {return (None,None,None);}
+    let next=build();
+    let mut refs=initial;
+    let mut notice=None;
+    while refs>remaining
+        invariant remaining>=1,refs>=remaining,
+            if refs>1 {notice.is_none() && *waiting==*old(waiting)}
+            else {notice==*old(waiting) && waiting.is_none()},
+        decreases refs,
+    {
+        notice=finish_reader(&mut refs,waiting);
+    }
+    let (ready,retired)=wait_writer(refs,waiting,next);
+    if !ready {return (None,retired,notice);}
+    let value=reserve(slot,refs).unwrap();
+    (Some((value,withdraw(permit).unwrap())),retired,notice)
+}
+}

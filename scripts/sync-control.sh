@@ -13,7 +13,7 @@ cp crates/ritsu/proofs/{channel,locks,wait_queue}.rs "$tmp/proofs/"
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
 cp crates/ritsu/src/batch_steps.rs "$tmp/src/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
-sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
+python3 scripts/mutate.py crates/ritsu/src/sync/lock_steps.rs "$tmp/src/sync/lock_steps.rs" 'references == 1' 'references <= 2'
 sed 's/^    !removed$/    removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
 for name in channel locks wait_queue; do
     case "$name" in
@@ -76,15 +76,15 @@ echo 'Rejected retaining a consumed cancellation ticket'
 cp crates/ritsu/src/primitives/grant_steps.rs "$tmp/src/primitives/"
 cp -R crates/ritsu/{proofs,src} "$tmp/"
 operation_control() {
-    local client=$1 file=$2 old=$3 new=$4 expected=$5
-    python3 scripts/mutate.py "crates/ritsu/src/primitives/$file.rs" "$tmp/src/primitives/$file.rs" "$old" "$new"
+    local client=$1 file=$2 old=$3 new=$4 expected=$5 dir=${6:-primitives}
+    python3 scripts/mutate.py "crates/ritsu/src/$dir/$file.rs" "$tmp/src/$dir/$file.rs" "$old" "$new"
     if "$verus" "$tmp/proofs/$client.rs" --verify-only-module "$file" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
         ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log"
         exit 1
     fi
-    cp "crates/ritsu/src/primitives/$file.rs" "$tmp/src/primitives/"
+    cp "crates/ritsu/src/$dir/$file.rs" "$tmp/src/$dir/"
     echo "Rejected a broken operation in $file: $new"
 }
 operation_control credit credit_steps 'if transfer {' 'if false {' 'if old(ticket).is_none() {'
@@ -111,24 +111,20 @@ fi
 echo 'Rejected reporting a successful batch without transferring ownership'
 
 cp -r crates/ritsu/{proofs,src} "$tmp/"
-sed 's/ticket >= broadcast_end/ticket > broadcast_end/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
-if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
-    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'out == (selected && broadcast_end <= ticket)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected skipping the first ticket after a broadcast'
+# Keep the contracts fixed while breaking each ownership or admission step.
+operation_control initialization init_steps 'ticket >= broadcast_end' 'ticket > broadcast_end' 'out == (selected && broadcast_end <= ticket)' sync
+operation_control initialization init_steps 'single.insert(*ticket, ());' 'let _ = *ticket;' 'final(single)@ == match *selected' sync
+operation_control initialization init_steps 'else if owns_turn' 'else if !owns_turn' 'out == Init::Run' sync
+operation_control phaser phaser_steps '*parties += 1;' '*parties += 0;' '*final(parties) == *old(parties) +' sync
+operation_control phaser phaser_steps '*phase += 1;' '*phase += 0;' '*final(phase) == *old(phase) +' sync
+operation_control groups group_steps '!registered && queued' 'queued' 'out == (!registered && queued + 1 == target)' sync
+operation_control groups group_steps '*remaining -= 1;' '*remaining -= 0;' 'out == (*old(remaining) == 1)' sync
+operation_control mutex guard_steps 'restore(slot, guard.take().unwrap());' 'let _ = guard.take().unwrap();' '*final(slot) == *old(guard)' sync
+operation_control mutex guard_steps '(permit.take(), value.take())' '(None, value.take())' 'final(permit).is_none()' sync
 
-sed 's/single.insert(\*ticket, ());/let _ = *ticket;/' crates/ritsu/src/sync/init_steps.rs > "$tmp/src/sync/init_steps.rs"
-if "$verus" "$tmp/proofs/initialization.rs" >"$tmp/log" 2>&1 ||
-    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'final(single)@ == match *selected' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a single selection that forgot its cancellation right'
-cp crates/ritsu/src/sync/init_steps.rs "$tmp/src/sync/init_steps.rs"
+# Point the copied drain client at the original observer operations.
+sed "s|../../verus-async/src/waiter.rs|$PWD/crates/verus-async/src/waiter.rs|" crates/ritsu/proofs/drain.rs >"$tmp/proofs/drain.rs"
+operation_control drain drain_steps 'if exclusive(*references)' 'if false' 'if *final(references) == 1' sync
 
 # Test the post-dispatch ownership obligation with the same queue and
 # publication implementations used by the positive proof.
@@ -711,19 +707,6 @@ if "$verus" "$tmp/free_cell.rs" --verify-only-module mailbox_steps --verify-func
     exit 1
 fi
 echo 'Rejected skipping an earlier free mailbox slot.'
-
-# Emptying the guard without restoring the lock loses the protected value.
-cp crates/ritsu/src/sync/lock_steps.rs "$tmp/"
-sed 's/restore(slot, guard.take().unwrap());/let _ = guard.take().unwrap();/' \
-    crates/ritsu/src/sync/guard_steps.rs >"$tmp/guard_steps.rs"
-printf 'mod lock_steps;\nuse lock_steps::restore;\nmod guard_steps;\nfn main() {}\n' >"$tmp/lost_guard.rs"
-if "$verus" "$tmp/lost_guard.rs" --verify-only-module guard_steps --verify-function restore_guard >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq '*final(slot) == *old(guard)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Rejected clearing a mutex guard without restoring its payload.'
 
 # The last priority serial is usable exactly once. Reaching the empty
 # queue resets the counter but does not change the admission decision.

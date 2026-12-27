@@ -371,21 +371,37 @@ struct Drain<'a, T> {
     permit: Option<OwnedPermit>,
 }
 
-impl<T> Future for Drain<'_, T> {
-    type Output = OwnedPermit;
+impl<'a, T> Future for Drain<'a, T> {
+    type Output = RwLockWriteGuard<'a, T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let next = cx.waker().clone();
         let mut data = this.lock.data.lock().unwrap();
-        let (ready, old) = wait_writer(data.references, &mut data.writer, next);
-        drop(data);
-        crate::primitives::retire_observer(old);
-        if ready {
-            Poll::Ready(lock_steps::withdraw(&mut this.permit).unwrap())
+        let count = data.references;
+        let value = if let Some(value) = reserve(&mut data.value, count) {
+            value
         } else {
-            Poll::Pending
-        }
+            if data.writer.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                return Poll::Pending;
+            }
+            // Cloning can release the last reader. Register only after a
+            // locked recheck and retire the old observer outside the lock.
+            drop(data);
+            let next = cx.waker().clone();
+            let mut data = this.lock.data.lock().unwrap();
+            let (ready, old) = wait_writer(data.references, &mut data.writer, next);
+            drop(data);
+            crate::primitives::retire_observer(old);
+            if !ready {
+                return Poll::Pending;
+            }
+            this.lock.take_exclusive().unwrap()
+        };
+        Poll::Ready(RwLockWriteGuard {
+            lock: this.lock,
+            permit: lock_steps::withdraw(&mut this.permit),
+            value: Some(value),
+        })
     }
 }
 
@@ -459,25 +475,12 @@ impl<T> RwLock<T> {
     /// Wait for exclusive access. While waiting for existing readers to finish it
     /// already holds back new ones. Dropping a pending call lets them continue.
     pub async fn write(&self) -> RwLockWriteGuard<'_, T> {
-        let mut permit = self.gate.acquire().await;
-        let value = match self.take_exclusive() {
-            Some(value) => value,
-            None => {
-                // The gate prevents new readers. The final reader either
-                // already left or will take the registered writer waker.
-                permit = Drain {
-                    lock: self,
-                    permit: Some(permit),
-                }
-                .await;
-                self.take_exclusive().unwrap()
-            }
-        };
-        RwLockWriteGuard {
+        let permit = self.gate.acquire().await;
+        Drain {
             lock: self,
-            value: Some(value),
             permit: Some(permit),
         }
+        .await
     }
     /// Like [`RwLock::read`], but the guard keeps the lock alive through the
     /// `Arc` instead of borrowing it, so it can move into a spawned task.

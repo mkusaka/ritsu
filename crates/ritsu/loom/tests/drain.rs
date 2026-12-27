@@ -109,3 +109,43 @@ fn cancellation_retires_only_the_previous_observer() {
         assert_eq!(*shared.lock().unwrap(), (1, None));
     });
 }
+
+#[test]
+fn final_report_before_during_or_after_a_writer_probe() {
+    loom::model(|| {
+        let shared = Arc::new(Mutex::new((Some(42), 2, Some(1))));
+        let other = shared.clone();
+        let reader = thread::spawn(move || {
+            let mut state = other.lock().unwrap();
+            let (_, refs, observer) = &mut *state;
+            finish_reader(refs, observer)
+        });
+
+        let probe = {
+            let mut state = shared.lock().unwrap();
+            let (slot, refs, _) = &mut *state;
+            reserve(slot, *refs)
+        };
+        let (value, retired) = if let Some(value) = probe {
+            (Some(value), None)
+        } else {
+            let mut state = shared.lock().unwrap();
+            let (slot, refs, observer) = &mut *state;
+            let (ready, old) = wait_writer(*refs, observer, 2);
+            let grant = if ready { reserve(slot, *refs) } else { None };
+            (grant, old)
+        };
+        let wake = reader.join().unwrap();
+        match (value, retired, wake) {
+            (Some(42), None, Some(1)) => assert!(probe.is_some()),
+            (Some(42), Some(2), Some(1)) => assert!(probe.is_none()),
+            (None, Some(1), Some(2)) => {
+                let mut state = shared.lock().unwrap();
+                let (slot, refs, _) = &mut *state;
+                assert_eq!(reserve(slot, *refs), Some(42));
+            }
+            other => panic!("unexpected writer ownership {other:?}"),
+        }
+        assert_eq!(*shared.lock().unwrap(), (None, 1, None));
+    });
+}
