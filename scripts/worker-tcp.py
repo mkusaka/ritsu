@@ -1,5 +1,8 @@
 """Measure fixed and migrating loopback endpoints after sampling host load."""
+from contextlib import ExitStack
 import csv
+import socket
+import selectors
 import io
 import json
 import os
@@ -91,6 +94,64 @@ def loaded(rows):
               *(statistics.median(int(r[k]) for r in group) for k in range(6, 9)), sep=",")
 
 
+def server_ticks(pid):
+    # The command name can contain spaces. Fields 14 and 15 follow state.
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+
+def wave(clients, index):
+    frames = [(index * len(clients) + i).to_bytes(8, "little") for i in range(len(clients))]
+    start = time.monotonic_ns()
+    for client, frame in zip(clients, frames):
+        client.sendall(frame)
+    for client, expected in zip(clients, frames):
+        actual = b""
+        while len(actual) < 8:
+            part = client.recv(8 - len(actual))
+            if not part:
+                raise RuntimeError("truncated echo")
+            actual += part
+        if actual != expected:
+            raise RuntimeError("misrouted echo")
+    return time.monotonic_ns() - start
+
+
+def many(binary, name, number):
+    with subprocess.Popen([binary, f"--many-{name}"], stdout=subprocess.PIPE, text=True) as server:
+        try:
+            with ExitStack() as stack:
+                ready = stack.enter_context(selectors.DefaultSelector())
+                ready.register(server.stdout, selectors.EVENT_READ)
+                if not ready.select(10):
+                    raise TimeoutError("server did not bind")
+                marker, port = server.stdout.readline().strip().split(",")
+                if marker != "listening":
+                    raise ValueError(marker)
+                clients = []
+                for _ in range(128):
+                    client = stack.enter_context(socket.create_connection(("127.0.0.1", int(port)), 5))
+                    client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    clients.append(client)
+                wave(clients, 0)
+                time.sleep(0.05)
+                before = server_ticks(server.pid)
+                start = time.monotonic_ns()
+                time.sleep(1)
+                idle = time.monotonic_ns() - start
+                active = server_ticks(server.pid)
+                samples = sorted(wave(clients, i) for i in range(1, 256))
+                finish = server_ticks(server.pid)
+                wave(clients, 256)
+                if server.wait(timeout=5):
+                    raise RuntimeError("server failed")
+                print("many", name, number, 128, 255, idle, active - before, finish - active,
+                      samples[127], samples[252], sep=",", flush=True)
+        finally:
+            if server.poll() is None:
+                server.kill()
+
+
 def main(binary):
     is_parked = binary in ("--parked", "--loaded")
     competing = sys.argv[2:] == ["--competing"]
@@ -127,6 +188,13 @@ def main(binary):
         labels = {f"{name}-{tx}-{rx}" for name in ("ritsu", "worker", "tokio")
                   for tx, rx in ((1, 1), (8, 0), (0, 8))}
         report(result.stdout, labels)
+        print("server_ticks_per_second", os.sysconf("SC_CLK_TCK"))
+        print("case,name,round,sockets,waves,idle_ns,idle_ticks,busy_ticks,p50_wave_ns,p99_wave_ns")
+        modes = ["worker", "ritsu", "tokio"]
+        for number in range(len(modes)):
+            for name in modes:
+                many(binary, name, number)
+            modes.append(modes.pop(0))
     else:
         {"--parked": parked, "--loaded": loaded}.get(binary, report)(result.stdout)
 

@@ -336,7 +336,55 @@ fn loaded_samples() {
     }
 }
 
+// A separate process drives batches and samples only the server's CPU time.
+// Use the same child set on all three current-thread executors.
+fn many(name: &'static str) {
+    loaded_local(name, 0, async move {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let listener = if name == "tokio" {
+            Server::Tokio(TcpListener::bind(addr).await.unwrap())
+        } else {
+            Server::Native(Listener::bind(addr).unwrap())
+        };
+        let bound = match &listener {
+            Server::Native(s) => s.local_addr().unwrap(),
+            Server::Tokio(s) => s.local_addr().unwrap(),
+        };
+        println!("listening,{}", bound.port());
+        let mut sockets = Vec::new();
+        for _ in 0..128 {
+            let socket = match &listener {
+                Server::Native(l) => {
+                    let s = l.accept().await.unwrap().0;
+                    s.set_nodelay(true).unwrap();
+                    Socket::Native(s)
+                }
+                Server::Tokio(l) => {
+                    let s = l.accept().await.unwrap().0;
+                    s.set_nodelay(true).unwrap();
+                    Socket::Tokio(s)
+                }
+            };
+            sockets.push(socket);
+        }
+        ritsu::future::join_all(sockets.into_iter().map(|mut socket| async move {
+            let mut frame = [0; 8];
+            for _ in 0..=256 {
+                socket.exchange(&mut frame, false).await;
+                socket.exchange(&mut frame, true).await;
+            }
+        }))
+        .await;
+    });
+}
+
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--many-ritsu") => return many("ritsu"),
+        Some("--many-worker") => return many("worker"),
+        Some("--many-tokio") => return many("tokio"),
+        _ => {}
+    }
     println!("scheduler_io,round,trips,p50_ns,p99_ns,p999_ns,allocations,bytes");
     if std::env::args().nth(1).as_deref() == Some("--competing") {
         loaded_samples();
