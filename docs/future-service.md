@@ -34,6 +34,9 @@ owes a repoll.
 The [temporal proof](../crates/verus-async/temporal/future_service.rs)
 tracks the highest notification covered by a Begin. Each requested epoch
 eventually has a covering poll or is superseded by removal or completion.
+The registry client now uses the same generic deque operations to admit
+a child, claim the head and restore a deferred entry. It also shares
+parent replacement and withdrawal with the Rust wait adapter.
 A deferred pop still owns the queued entry. Weak fairness here includes
 finishing publication, reaching the child in FIFO order, receiving
 budget and returning from a poll. No claim is made for a permanently
@@ -84,6 +87,13 @@ dequeue and busy registration against driver withdrawal.
 
 ## Terminal observer ownership
 
+The idle claim client checks that replacing the slot with Polling moves
+the exact child out only when the notification bit was set. The publisher
+uses the current relay state after concurrent peer changes. A pending
+return preserves alignment and completion closes further admission.
+The projection treats pinned futures and cached outputs as opaque handles.
+Rust enforces their types and the locks serialize these operations.
+
 When the owner publishes Done or Panicked, a final self-wake may already
 have removed its registration. No other clone can own that selection.
 The terminal client projects all remaining callbacks onto the map without
@@ -91,8 +101,9 @@ the driver key. Removing the driver leaves this obligation unchanged.
 Withdrawing another clone removes exactly its own obligation. Swapping
 out the map preserves all outstanding observers and leaves an empty
 registry. Each visit removes one entry and dispatches only for non-driver
-keys. The projection models `mem::take` with a swap and a consuming
-iterator with successive key removals. It assumes normal iteration,
+keys. The client runs the same swap, observer insertion and removal
+bodies as Rust and Loom. It models the consuming iterator with successive
+key removals. It assumes normal iteration,
 callback isolation and no new registration after state publication.
 
 The production Loom case races terminal publication with another wake

@@ -11,6 +11,10 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
+include!("shared_steps.rs");
+macro_rules! relay_items { ($($item:item)*) => { $($item)* }; }
+relay_steps!(relay_items);
+
 enum State<F: Future> {
     Idle(Pin<Box<F>>),
     // One clone owns the future outside the lock.
@@ -41,7 +45,7 @@ impl Observers {
             _ => *self.waiting.first_key_value()?.0,
         };
         self.selected = Some(id);
-        self.waiting.remove(&id)
+        relay_remove(&mut self.waiting, id)
     }
 }
 
@@ -57,14 +61,14 @@ impl Relay {
         id
     }
     fn register(&self, id: u64, waker: Waker) -> Option<Waker> {
-        self.0.lock().unwrap().waiting.insert(id, waker)
+        relay_enroll(&mut self.0.lock().unwrap().waiting, id, waker)
     }
     /// Register and take the notification in one step. A wake during the
     /// poll that follows therefore finds this clone waiting.
     fn drive(&self, id: u64, waker: Waker) -> (bool, Option<Waker>) {
         let mut observers = self.0.lock().unwrap();
-        let old = observers.waiting.insert(id, waker);
-        let notified = std::mem::take(&mut observers.notified);
+        let old = relay_enroll(&mut observers.waiting, id, waker);
+        let notified = relay_swap(&mut observers.notified, false);
         if notified {
             observers.driver = Some(id);
             observers.selected = None;
@@ -76,7 +80,7 @@ impl Relay {
     fn leave(&self, id: u64) {
         let (old, next) = {
             let mut observers = self.0.lock().unwrap();
-            let old = observers.waiting.remove(&id);
+            let old = relay_remove(&mut observers.waiting, id);
             let owes = observers.notified && observers.selected == Some(id);
             let next = if owes {
                 observers.selected = None;
@@ -96,7 +100,7 @@ impl Relay {
         // A final self-wake may have selected the driver. There is no
         // next turn to forward. Detach everyone before any callbacks,
         // including the destruction of the driver's registration.
-        let batch = std::mem::take(&mut self.0.lock().unwrap().waiting);
+        let batch = relay_swap(&mut self.0.lock().unwrap().waiting, BTreeMap::new());
         run_batch(batch, |(id, waker)| {
             if id != driver {
                 waker.wake();
@@ -111,7 +115,7 @@ impl Wake for Relay {
     fn wake_by_ref(self: &Arc<Self>) {
         let next = {
             let mut observers = self.0.lock().unwrap();
-            if std::mem::replace(&mut observers.notified, true) {
+            if relay_swap(&mut observers.notified, true) {
                 return; // The selected clone has not polled yet.
             }
             observers.select()
@@ -140,7 +144,7 @@ impl<F: Future> Drop for Core<F> {
 }
 impl<F: Future> Core<F> {
     fn publish(&self, state: State<F>) {
-        let old = std::mem::replace(&mut *self.state.lock().unwrap(), state);
+        let old = relay_swap(&mut *self.state.lock().unwrap(), state);
         debug_assert!(matches!(old, State::Polling));
     }
 }
@@ -243,7 +247,7 @@ where
             State::Idle(_) => {
                 let (notified, old) = core.relay.drive(self.id, waker);
                 let future = if notified {
-                    match std::mem::replace(&mut *state, State::Polling) {
+                    match relay_swap(&mut *state, State::Polling) {
                         State::Idle(future) => Some(future),
                         _ => unreachable!(),
                     }

@@ -46,7 +46,7 @@ def check(child, shared, weak):
         r"ifself\.queued\.swap\((true,Ordering::\w+)\)\{return;\}"
         r"letSome\(queue\)=self\.queue\.upgrade\(\)else\{return;\};"
         r"letparent=\{letmutwoken=queue\.0\.lock\(\)\.unwrap\(\);"
-        r"woken\.children\.push_back\(self\.clone\(\)\);take_parent\(&mutwoken\.parent\)\};"
+        r"queue_child\(&mutwoken\.children,self\.clone\(\)\);take_parent\(&mutwoken\.parent\)\};"
         r"ifletSome\(parent\)=parent\{parent\.wake\(\);\}", wake)
     claim = re.findall(r"child\.queued\.swap\((false,Ordering::\w+)\);", poll)
     if not publish or len(claim) != 1:
@@ -98,12 +98,17 @@ def check(child, shared, weak):
             "let mut wait=ParentWait{owner:Some(owner),queue,};",
             "let result=poll_fn(|cx|poll(wait.owner.as_deref_mut().unwrap(),cx)).await;",
             "wait.owner=None;result")
-    ordered(body(child, "fn pop("), "self.0.lock().unwrap().children.pop_front()")
-    ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
+    ordered(body(child, "fn register("),
+            "if self.0.lock().unwrap().parent.as_ref().is_some_and(current){return;}",
+            "let next=waker.clone();",
+            "let old=register_parent(&mut self.0.lock().unwrap().parent, next);",
+            "crate::primitives::retire_observer(old);")
+    ordered(body(child, "fn pop("), "pop_child(&mut self.0.lock().unwrap().children)")
+    ordered(body(child, "fn unpop("), "restore_child(&mut self.0.lock().unwrap().children,child);")
     ordered(body(child, "fn push("),
             "let key=Key(registry_next(&mut self.next).expect(", "queued:AtomicBool::new(true)",
             "registry_put(&mut self.children,key.0,entry);",
-            "self.queue.0.lock().unwrap().children.push_back(child);")
+            "queue_child(&mut self.queue.0.lock().unwrap().children,child);")
     ordered(body(child, "fn remove("),
             "let Entry{future,child,..}=registry_pull(&mut self.children,key.0)?;self.retire(&child);Some(future.release())")
     ordered(body(child, "fn retire("),
@@ -130,25 +135,29 @@ def check(child, shared, weak):
 
 def check_relay(shared):
     expected = {
+        "fn publish(": """
+            let old=relay_swap(&mut *self.state.lock().unwrap(),state);
+            debug_assert!(matches!(old,State::Polling));
+        """,
         "fn select(": """
             let id=match self.driver{
                 Some(id) if self.waiting.contains_key(&id)=>id,
                 _=>*self.waiting.first_key_value()?.0,
             };
-            self.selected=Some(id); self.waiting.remove(&id)
+            self.selected=Some(id); relay_remove(&mutself.waiting,id)
         """,
-        "fn register(": "self.0.lock().unwrap().waiting.insert(id,waker)",
+        "fn register(": "relay_enroll(&mutself.0.lock().unwrap().waiting,id,waker)",
         "fn drive(": """
             let mut observers=self.0.lock().unwrap();
-            let old=observers.waiting.insert(id,waker);
-            let notified=std::mem::take(&mut observers.notified);
+            let old=relay_enroll(&mutobservers.waiting,id,waker);
+            let notified=relay_swap(&mutobservers.notified,false);
             if notified{observers.driver=Some(id);observers.selected=None;}
             (notified,old)
         """,
         "fn leave(": """
             let (old,next)={
                 let mut observers=self.0.lock().unwrap();
-                let old=observers.waiting.remove(&id);
+                let old=relay_remove(&mutobservers.waiting,id);
                 let owes=observers.notified&&observers.selected==Some(id);
                 let next=if owes{observers.selected=None;observers.select()}else{None};
                 (old,next)
@@ -157,13 +166,13 @@ def check_relay(shared):
             if let Some(next)=next{wake_selected(next);}
         """,
         "fn wake_all(": """
-            let batch=std::mem::take(&mut self.0.lock().unwrap().waiting);
+            let batch=relay_swap(&mutself.0.lock().unwrap().waiting,BTreeMap::new());
             run_batch(batch,|(id,waker)|{if id!=driver{waker.wake();}});
         """,
         "fn wake_by_ref(": """
             let next={
                 let mut observers=self.0.lock().unwrap();
-                if std::mem::replace(&mut observers.notified,true){return;}
+                if relay_swap(&mutobservers.notified,true){return;}
                 observers.select()
             };
             if let Some(next)=next{next.wake();}
@@ -177,6 +186,7 @@ def check_relay(shared):
         "let mut state=core.state.lock().unwrap();let(future,old)=match &*state{",
         "State::Polling=>(None,core.relay.register(self.id,waker)),",
         "State::Idle(_)=>{let(notified,old)=core.relay.drive(self.id,waker);",
+        "match relay_swap(&mut *state,State::Polling){State::Idle(future)=>Some(future),",
         "Ok(Err(future))=>{core.publish(State::Idle(future));return Poll::Pending;}",
     ):
         if poll.count(compact(cut)) != 1:
@@ -187,9 +197,11 @@ if __name__ == "__main__":
     weak = source("crates/verus-memory/irc11/future_gate.rs")
     shared = source("crates/ritsu/src/future/shared.rs")
     check_relay(shared)
-    for mutation in ("ifid!=driver", "self.0.lock().unwrap().waiting.insert(id,waker)",
-                     "observers.selected=None;observers.select()", "self.waiting.remove(&id)",
-                     "std::mem::take(&mutobservers.notified)", "core.relay.register(self.id,waker)"):
+    for mutation in ("relay_swap(&mut*state,State::Polling)",
+                     "relay_swap(&mut*self.state.lock().unwrap(),state)",
+                     "ifid!=driver", "relay_enroll(&mutself.0.lock().unwrap().waiting,id,waker)",
+                     "observers.selected=None;observers.select()", "relay_remove(&mutself.waiting,id)",
+                     "relay_swap(&mutobservers.notified,false)", "core.relay.register(self.id,waker)"):
         try:
             check_relay(shared.replace(mutation, "None"))
         except ValueError:
@@ -210,7 +222,9 @@ if __name__ == "__main__":
         (child.replace("Ordering::AcqRel", "Ordering::Relaxed"), shared),
         (child.replace("if!registry_live", "ifregistry_live"), shared),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), shared),
-        (child.replace("children.pop_front()", "children.pop_back()"), shared),
+        (child.replace("pop_child(&mutself.0.lock().unwrap().children)", "None"), shared),
+        (child.replace("restore_child(", "queue_child("), shared),
+        (child.replace("register_parent(", "take_parent("), shared),
         (child.replace("letchild=probe.child.take().unwrap();", ""), shared),
         (child, shared.replace("letmutchild=Member(Some(future));", "")),
         (child, shared.replace("letoutput=Member(Some(output));", "")),

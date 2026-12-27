@@ -279,6 +279,30 @@ proof fn shared_repoll(model:TempPred<Relay>,goal:nat)
 // unrelated keys and late wakes of removed children. The claim in the
 // budget guard is still the first logical queue entry.
 include!("../../ritsu/proofs/support/future_registry.rs");
+include!("../../ritsu/src/future/shared_steps.rs");
+
+macro_rules! check_relay_steps {
+    (fn relay_swap<T>($slot:ident:&mut T,$next:ident:T)->T $swap:block
+     fn relay_enroll<W>($a:ident:&mut BTreeMap<u64,W>,$i:ident:u64,$w:ident:W)->Option<W> $enroll:block
+     fn relay_remove<W>($b:ident:&mut BTreeMap<u64,W>,$k:ident:u64)->Option<W> $remove:block) => {
+        verus! {
+            fn relay_swap<T>($slot:&mut T,$next:T)->(out:T)
+                ensures out==*old($slot),*final($slot)==$next,
+            $swap
+            fn relay_enroll<W>($a:&mut BTreeMap<u64,W>,$i:u64,$w:W)->(out:Option<W>)
+                requires btree_map_wf(old($a)),
+                ensures btree_map_wf(final($a)),final($a)@==old($a)@.insert($i,$w),
+                    out==if old($a)@.contains_key($i){Some(old($a)@[$i])}else{None},
+            $enroll
+            fn relay_remove<W>($b:&mut BTreeMap<u64,W>,$k:u64)->(out:Option<W>)
+                requires btree_map_wf(old($b)),
+                ensures btree_map_wf(final($b)),final($b)@==old($b)@.remove($k),
+                    out==if old($b)@.contains_key($k){Some(old($b)@[$k])}else{None},
+            $remove
+        }
+    }
+}
+relay_steps!(check_relay_steps);
 use std::collections::VecDeque;
 use vstd::atomic::{PAtomicBool,PermissionBool};
 
@@ -317,7 +341,7 @@ impl ChildQueue {
                 final(self).guard==Some(old(self).ready@[0])
             } else {final(self).guard.is_none()},
     {
-        self.guard=self.ready.pop_front();
+        self.guard=pop_child(&mut self.ready);
         assert(self.logical() =~= old(self).logical());
     }
 
@@ -328,7 +352,7 @@ impl ChildQueue {
     {
         if let Some(child)=self.guard.take() {
             if cfg!(defer_tail_control) {self.ready.push_back(child);}
-            else {self.ready.push_front(child);}
+            else {restore_child(&mut self.ready,child);}
         }
     }
 
@@ -357,7 +381,7 @@ impl ChildQueue {
             final(self).child@==if k==old(self).key {update(old(self).child@,Action::Publish)}
                 else {old(self).child@},
     {
-        self.ready.push_back(k);
+        queue_child(&mut self.ready,k);
         proof {
             let q=old(self).logical();
             assert(self.logical() =~= q.push(k));
@@ -405,7 +429,7 @@ impl ChildQueue {
         let (flag,right)=PAtomicBool::new(true);
         children.insert(key,v);
         assert(children@ =~= Map::<u64,T>::empty().insert(key,v));
-        ready.push_back(key);
+        queue_child(&mut ready,key);
         let child=Ghost(Child{live:true,polling:false,queued:true,entry:Entry::Queued,
             requested:1,covered:0});
         assert(ready@ =~= seq![key]);
@@ -642,8 +666,7 @@ fn relay_detach<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<
         if pass {relay_step(s,Turn::Pass);} else {relay_step(s,Turn::Wake);}
     }
     if pass { *chosen=None; }
-    else if *notified {return None;}
-    *notified=true;
+    else if relay_swap(notified,true) {return None;}
     let id=match driver {
         Some(k) if q.contains_key(&k)=>k,
         _=>match relay_first(q) {
@@ -655,7 +678,7 @@ fn relay_detach<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<
         },
     };
     *chosen=Some(id);
-    let out=q.remove(&id);
+    let out=relay_remove(q,id);
     assert(q@.dom() =~= old(q)@.dom().remove(id));
     out
 }
@@ -681,10 +704,9 @@ fn relay_register<W>(q:&mut BTreeMap<u64,W>,driver:&mut Option<u64>,chosen:&mut 
             &&& aligned(final(q)@,*final(driver),*final(chosen),advance(s,a))
         }),
 {
-    let old_waker=q.insert(id,waker);
-    let began=!busy && *notified;
+    let old_waker=relay_enroll(q,id,waker);
+    let began=!busy && relay_swap(notified,false);
     if began {
-        *notified=false;
         *driver=Some(id);
         *chosen=None;
     }
@@ -716,7 +738,7 @@ fn relay_leave<W>(q:&mut BTreeMap<u64,W>,driver:Option<u64>,chosen:&mut Option<u
                 if old(q)@.contains_key(id) {advance(s,Turn::Withdraw)}else{s})
         },
 {
-    let prior=q.remove(&id);
+    let prior=relay_remove(q,id);
     if *notified && *chosen==Some(id) {
         assert(q@ =~= old(q)@);
         if cfg!(lose_selection_control) {return (prior,None);}
@@ -766,7 +788,7 @@ fn terminal_remove<W>(q:&mut BTreeMap<u64,W>,driver:u64,id:u64,Ghost(owed):Ghost
         id==driver ==> final(q)@.remove(driver)==owed,
         id!=driver ==> old_waker==if owed.contains_key(id){Some(owed[id])}else{None},
 {
-    let old_waker=q.remove(&id);
+    let old_waker=relay_remove(q,id);
     assert(q@.remove(driver) =~= owed.remove(id));
     if id==driver { assert(owed.remove(id) =~= owed); }
     old_waker
@@ -778,9 +800,7 @@ fn terminal_batch<W>(q:&mut BTreeMap<u64,W>,driver:u64,Ghost(owed):Ghost<Map<u64
     ensures btree_map_wf(final(q)),btree_map_wf(&batch),final(q)@==Map::<u64,W>::empty(),
         batch@==old(q)@,batch@.remove(driver)==owed,
 {
-    let mut batch=BTreeMap::new();
-    std::mem::swap(q,&mut batch);
-    batch
+    relay_swap(q,BTreeMap::new())
 }
 
 // Project one visit of the consuming iterator. The driver registration
@@ -859,7 +879,9 @@ fn final_child<T,W>(child:T,waker:W,woke:bool,appended:bool)->(out:(T,W))
     queue.pop();
     let entry=queue.claim_child(&mut registry).unwrap();
     assert(registry@ =~= Map::<u64,T>::empty());
-    let mut parent=Some(waker);
+    let mut parent=None;
+    let prior=register_parent(&mut parent,waker);
+    assert(prior.is_none());
     let mut dispatched=None;
     if woke {
         let prior=queue.request();
@@ -907,6 +929,62 @@ fn cancel_parent_wait<T,W>(child:T,waker:W,first:bool)->(out:(T,W))
     match dispatched {
         Some(w)=>{assert(!first && retired.is_none());(value,w)}
         None=>{assert(first);(value,retired.unwrap())}
+    }
+}
+}
+
+verus! {
+// F and V are the pinned child and cached output handles respectively.
+// The driver can move F out only on a successful notification claim.
+enum DriverSlot<F,V> { Idle(F), Polling, Done(V), Panicked }
+
+fn claim_idle<F,V,W>(slot:&mut DriverSlot<F,V>,q:&mut BTreeMap<u64,W>,
+    driver:&mut Option<u64>,chosen:&mut Option<u64>,id:u64,waker:W,notified:&mut bool,
+    Ghost(s):Ghost<Relay>)->(out:(Option<F>,Option<W>))
+    requires (*old(slot)) is Idle,!s.polling,
+        btree_map_wf(old(q)),aligned(old(q)@,*old(driver),*old(chosen),s),
+        *old(notified)==s.notified,!old(q)@.contains_key(id) ==> s.waiting<u64::MAX,
+    ensures btree_map_wf(final(q)),final(q)@==old(q)@.insert(id,waker),
+        out.1==if old(q)@.contains_key(id){Some(old(q)@[id])}else{None},
+        !*final(notified),out.0.is_some()==s.notified,
+        if s.notified {
+            *old(slot)==DriverSlot::<F,V>::Idle(out.0.unwrap())
+            && *final(slot)==DriverSlot::<F,V>::Polling
+            && *final(driver)==Some(id) && final(chosen).is_none()
+        } else { *final(slot)==*old(slot) },
+{
+    let (began,old_waker)=relay_register(q,driver,chosen,id,waker,false,notified,Ghost(s));
+    let child=if began && !cfg!(skip_driver_claim_control) {
+        match relay_swap(slot,DriverSlot::Polling) {
+            DriverSlot::Idle(f)=>Some(f),
+            _=>{assert(false);None}
+        }
+    } else {None};
+    (child,old_waker)
+}
+
+// Wake, refresh and withdrawal may occur during a poll, so use the
+// current relay alignment at publication rather than the claim snapshot.
+fn publish_driver<F,V,W>(slot:&mut DriverSlot<F,V>,next:DriverSlot<F,V>,
+    q:&BTreeMap<u64,W>,driver:u64,chosen:Option<u64>,Ghost(s):Ghost<Relay>)
+    requires *old(slot)==DriverSlot::<F,V>::Polling,!(next is Polling),
+        aligned(q@,Some(driver),chosen,s),s.polling,
+    ensures *final(slot)==next,
+        if (next is Idle) {
+            aligned(q@,Some(driver),chosen,advance(s,Turn::Pending))
+        } else {
+            advance(s,Turn::Finish).done && relay_ok(advance(s,Turn::Finish))
+            && (chosen.is_some() ==> chosen==Some(driver) && !q@.contains_key(driver))
+        },
+{
+    let prior=relay_swap(slot,next);
+    assert(prior is Polling);
+    proof {
+        if (next is Idle) {
+            relay_step(s,Turn::Pending);
+        } else {
+            publish_relay(q@,driver,chosen,s);
+        }
     }
 }
 }

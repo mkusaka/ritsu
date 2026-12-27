@@ -42,11 +42,11 @@ impl ReadyQueue {
             return;
         }
         let next = waker.clone();
-        let old = self.0.lock().unwrap().parent.replace(next);
+        let old = register_parent(&mut self.0.lock().unwrap().parent, next);
         crate::primitives::retire_observer(old);
     }
     fn pop(&self) -> Option<Arc<Child>> {
-        self.0.lock().unwrap().children.pop_front()
+        pop_child(&mut self.0.lock().unwrap().children)
     }
     /// Forget entries of children that are gone.
     fn retain(&self, live: impl Fn(Key) -> bool) {
@@ -54,7 +54,7 @@ impl ReadyQueue {
         woken.children.retain(|child| live(child.key));
     }
     fn unpop(&self, child: Arc<Child>) {
-        self.0.lock().unwrap().children.push_front(child);
+        restore_child(&mut self.0.lock().unwrap().children, child);
     }
 }
 
@@ -83,7 +83,7 @@ impl Wake for Child {
         };
         let parent = {
             let mut woken = queue.0.lock().unwrap();
-            woken.children.push_back(self.clone());
+            queue_child(&mut woken.children, self.clone());
             take_parent(&mut woken.parent)
         };
         if let Some(parent) = parent {
@@ -205,7 +205,7 @@ impl<F> FutureSet<F> {
             child: child.clone(),
         };
         registry_put(&mut self.children, key.0, entry);
-        self.queue.0.lock().unwrap().children.push_back(child);
+        queue_child(&mut self.queue.0.lock().unwrap().children, child);
         key
     }
     /// Take an unfinished child out of the set. Drop it to cancel it, or

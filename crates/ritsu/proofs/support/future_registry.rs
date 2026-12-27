@@ -2,12 +2,30 @@ use std::collections::BTreeMap;
 use vstd::std_specs::btree::*;
 include!("../../src/future/registry_steps.rs");
 macro_rules! checked_registry {
-    (fn take_parent<W>($slot:ident:&mut Option<W>)->Option<W> $take:block
+    (fn register_parent<W>($parent:ident:&mut Option<W>,$waker:ident:W)->Option<W> $register:block
+     fn pop_child<T>($queue:ident:&mut VecDeque<T>)->Option<T> $pop:block
+     fn restore_child<T>($front:ident:&mut VecDeque<T>,$deferred:ident:T) $restore:block
+     fn queue_child<T>($back:ident:&mut VecDeque<T>,$child:ident:T) $queue_child:block
+     fn take_parent<W>($slot:ident:&mut Option<W>)->Option<W> $take:block
      fn registry_next($n:ident:&mut u64)->Option<u64> $next:block
      fn registry_put<E>($a:ident:&mut BTreeMap<u64,E>,$k:ident:u64,$e:ident:E) $put:block
      fn registry_live<E>($b:ident:&BTreeMap<u64,E>,$l:ident:u64)->bool $live:block
      fn registry_pull<E>($c:ident:&mut BTreeMap<u64,E>,$m:ident:u64)->Option<E> $pull:block) => {
         verus! {
+            fn register_parent<W>($parent:&mut Option<W>,$waker:W)->(out:Option<W>)
+                ensures out==*old($parent),*final($parent)==Some($waker),
+            $register
+            fn pop_child<T>($queue:&mut std::collections::VecDeque<T>)->(out:Option<T>)
+                ensures if old($queue)@.len()>0 {
+                    out==Some(old($queue)@[0]) && final($queue)@==old($queue)@.drop_first()
+                } else {out.is_none() && final($queue)@==old($queue)@},
+            $pop
+            fn restore_child<T>($front:&mut std::collections::VecDeque<T>,$deferred:T)
+                ensures final($front)@==seq![$deferred]+old($front)@,
+            $restore
+            fn queue_child<T>($back:&mut std::collections::VecDeque<T>,$child:T)
+                ensures final($back)@==old($back)@.push($child),
+            $queue_child
             fn take_parent<W>($slot:&mut Option<W>)->(out:Option<W>)
                 ensures out==*old($slot),final($slot).is_none(),
             $take

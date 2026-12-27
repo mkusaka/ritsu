@@ -2,6 +2,22 @@
 macro_rules! future_registry_steps {
     ($wrap:ident) => {
         $wrap! {
+            fn register_parent<W>(slot:&mut Option<W>,next:W) -> Option<W> {
+                slot.replace(next)
+            }
+
+            fn pop_child<T>(ready:&mut VecDeque<T>) -> Option<T> {
+                ready.pop_front()
+            }
+
+            fn restore_child<T>(ready:&mut VecDeque<T>,child:T) {
+                ready.push_front(child);
+            }
+
+            fn queue_child<T>(ready:&mut VecDeque<T>,child:T) {
+                ready.push_back(child);
+            }
+
             fn take_parent<W>(slot:&mut Option<W>) -> Option<W> {
                 slot.take()
             }

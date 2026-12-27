@@ -601,6 +601,7 @@ echo 'Rejected withdrawal that strands a waiting clone of Shared.'
 # Both completion (including unwind) and explicit removal must set the
 # queued bit permanently. A stale publication can already be in flight.
 sed -e 's/let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);//' \
+    -e 's|../../ritsu/src/future/shared_steps.rs|../../crates/ritsu/src/future/shared_steps.rs|' \
     -e 's|../../ritsu/proofs/support/future_registry.rs|../../crates/ritsu/proofs/support/future_registry.rs|' \
     "$future_service" >"$tmp/child_retirement.rs"
 for method in complete_child remove_child; do
@@ -612,3 +613,11 @@ for method in complete_child remove_child; do
     fi
     echo "Rejected $method without sealing the queued flag."
 done
+
+if "$verus" "${tla_args[@]}" --verify-root --cfg skip_driver_claim_control --verify-function claim_idle "$future_service" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.0.is_some()==s.notified' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected consuming a Shared notification without transferring the child.'
