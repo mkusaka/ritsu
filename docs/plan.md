@@ -25,6 +25,7 @@ memory.
 | 1 | Bound the shutdown of HTTP services and the demo | On main. Linux meets the limit with 8 ms at worst. macOS misses it with 270 ms, the cause is examined |
 | 2 | One performance baseline against Tokio, smol and Go | In progress, Group L, in perf/ |
 | 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | After 2, Group L. At the same time the HTTP rows of the [optimization list](optimization.md), except the accept path |
+| 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests. The prototype uses it from the start | In progress, Group L, new crate crates/ritsu-check |
 | 4 | Adopt it with proofs, or keep pinned tasks. Then delete the storage types that neither design uses | Owner decides on the results |
 
 Pinning started tasks was the first step of the [design](design.md), not a final
