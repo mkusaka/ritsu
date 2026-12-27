@@ -172,3 +172,15 @@ mkdir -p .tools
 rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o .tools/chunk-prefix
 .tools/chunk-prefix
 ```
+
+A second [I/O controls run](https://github.com/mkusaka/ritsu/actions/runs/52058362252/job/160965366344)
+at 54733c6 passed with the same compiler and 177,156 decisions on a
+Xeon 6973P-C. All 48 [paired samples](../perf/chunk-prefix-54733c6.csv)
+favored the single pass. Keep the two hosts separate.
+
+| Input | Previous ns/line | Single pass ns/line | Ratio | Paired range |
+| --- | ---: | ---: | ---: | ---: |
+| short | 4.69 | 2.96 | 1.58 | 1.52–1.70 |
+| extension | 5.46 | 2.87 | 1.88 | 1.83–2.03 |
+| wide | 31.01 | 14.54 | 2.15 | 1.29–2.49 |
+| invalid | 8.16 | 3.92 | 2.10 | 1.89–2.30 |
