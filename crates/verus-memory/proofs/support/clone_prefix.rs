@@ -17,7 +17,7 @@ fn clone_prefix<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&mut Pool<T>>,
         },
 {
     proof {owner.agree(&s.credit);}
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(owner.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(owner));
     let mut previous=snapshot(header,Tracked(&*s),Tracked(&mut *vs));
     let mut i=0usize;
     while i<budget
