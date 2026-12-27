@@ -2,26 +2,9 @@
 // delivery guard, and OwnedPermit. A release returns the reference for
 // disposal. Only the credit transfer changes the permit accounting.
 include!("credit.rs");
-include!("../src/primitives/lease_steps.rs");
-macro_rules! checked_lease {
-    (fn free_turn($f:ident:usize)->bool $available:block
-     fn stage_lease<P>($s:ident:&mut Option<P>,$r:ident:bool)->Option<P> $stage:block
-     fn commit_lease<P>($d:ident:&mut Option<P>)->P $commit:block) => {
-        verus! {
-            fn free_turn($f:usize)->(ok:bool) ensures ok==($f>0), $available
-            fn stage_lease<P>($s:&mut Option<P>,$r:bool)->(out:Option<P>)
-                requires old($s).is_some(),
-                ensures if $r {out==*old($s) && final($s).is_none()}
-                    else {out.is_none() && *final($s)==*old($s)},
-            $stage
-            fn commit_lease<P>($d:&mut Option<P>)->(out:P)
-                requires old($d).is_some(),
-                ensures Some(out)==*old($d),final($d).is_none(),
-            $commit
-        }
-    }
-}
-lease_steps!(checked_lease);
+#[path = "../src/primitives/lease_steps.rs"]
+mod lease_steps;
+use lease_steps::{commit_lease, free_turn, stage_lease};
 
 verus! {
 fn acquire_lease<W,P>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,

@@ -46,8 +46,8 @@ use reset_steps::{enter, merge_signal, raise, reset_flag, take_signal};
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 include!("primitives/turn_steps.rs");
-include!("primitives/lease_steps.rs");
-lease_steps!(rust_items);
+mod lease_steps;
+use lease_steps::{commit_lease, free_turn, stage_lease};
 mod mutex_steps;
 use mutex_steps::{cancel_lock, claim_mutex, poll_lock, select_lock, take_unreserved};
 
@@ -142,13 +142,10 @@ impl<W> TicketQueue<W> {
     }
 }
 
-macro_rules! mutex_items {
-    ($($i:item)*) => { $(#[inline] $i)* };
-}
-include!("primitives/inline_event_steps.rs");
-inline_event_steps!(mutex_items);
-include!("primitives/empty_event.rs");
-empty_event_step!(mutex_items);
+mod empty_event;
+mod inline_event_steps;
+use empty_event::empty_event;
+use inline_event_steps::*;
 
 #[derive(Default)]
 struct EventQueue {

@@ -250,7 +250,7 @@ echo 'Rejected cancellation that strands a selected channel retry'
 mkdir -p "$tmp/src/io"
 cp crates/ritsu/src/primitives/inline_event_steps.rs "$tmp/src/primitives/"
 sed 's/ \&\& tail.is_empty()//' crates/ritsu/src/primitives/empty_event.rs >"$tmp/src/primitives/empty_event.rs"
-if "$verus" "$tmp/proofs/inline_event.rs" --verify-root --verify-function empty_event >"$tmp/log" 2>&1 ||
+if "$verus" "$tmp/proofs/inline_event.rs" --verify-only-module empty_event --verify-function empty_event >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
     ! grep -Fq 'skip <==> members' "$tmp/log"; then
     cat "$tmp/log"

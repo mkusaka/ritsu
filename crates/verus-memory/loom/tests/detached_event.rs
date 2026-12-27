@@ -14,12 +14,14 @@ use wait_steps::*;
 #[path = "../../../ritsu/src/primitives/listener_steps.rs"]
 mod listener_steps;
 use listener_steps::{listening, poll_listener};
-include!("../../../ritsu/src/primitives/inline_event_steps.rs");
+#[allow(dead_code)]
+#[path = "../../../ritsu/src/primitives/inline_event_steps.rs"]
+mod inline_event_steps;
+use inline_event_steps::*;
 
 macro_rules! items {
     ($($item:item)*) => { $(#[allow(dead_code)] $item)* };
 }
-inline_event_steps!(items);
 
 #[allow(unused_macros)]
 mod readiness {

@@ -173,8 +173,9 @@ fn combined_inventory_forwards_or_releases_exactly_once() {
     })
 }
 
-include!("../../src/primitives/lease_steps.rs");
-lease_steps!(run);
+#[path = "../../src/primitives/lease_steps.rs"]
+mod lease_steps;
+use lease_steps::{commit_lease, free_turn, stage_lease};
 
 #[test]
 fn staged_rollback_and_cancellation_forward_to_the_last_live_ticket() {

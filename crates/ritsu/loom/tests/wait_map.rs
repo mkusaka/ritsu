@@ -221,8 +221,10 @@ fn cancellation_and_batch_own_disjoint_observers() {
     });
 }
 
-include!("../../src/primitives/inline_event_steps.rs");
-inline_event_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/primitives/inline_event_steps.rs"]
+mod inline_event_steps;
+use inline_event_steps::*;
 
 #[test]
 fn cancelled_head_and_concurrent_selection_preserve_overflow_order() {
