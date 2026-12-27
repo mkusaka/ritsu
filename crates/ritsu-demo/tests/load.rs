@@ -28,7 +28,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -82,7 +82,8 @@ type Model = HashMap<String, Vec<Option<Content>>>;
 
 #[derive(Default)]
 struct Counts {
-    uploads: AtomicU64,
+    /// The server's id of each acknowledged upload.
+    uploads: Mutex<Vec<String>>,
     downloads: AtomicU64,
     messages: AtomicU64,
     disconnects: AtomicU64,
@@ -116,6 +117,11 @@ impl Ctl {
             Err(_) if self.draining.load(SeqCst) => None,
             Err(error) => panic!("{what}: {error:?}"),
         }
+    }
+
+    fn uploaded(&self, headers: &Headers) {
+        let id = headers.get_only("x-request-id").expect("a request id");
+        self.counts.uploads.lock().unwrap().push(id.to_owned());
     }
 
     /// Sleep unless stopped.
@@ -195,12 +201,12 @@ async fn pastes(ctl: Arc<Ctl>, web: Web, id: usize, seed: u64) -> Model {
                     .or_insert_with(|| vec![None])
                     .push(Some(content));
                 let result = request(&web, Method::Put, &url, body).await;
-                let Some((status, ..)) = ctl.accept(result, "put") else {
+                let Some((status, headers, _)) = ctl.accept(result, "put") else {
                     return model;
                 };
                 let expected = [Status::OK, Status::CREATED][usize::from(known.is_none())];
                 assert_eq!(status, expected);
-                ctl.counts.uploads.fetch_add(1, SeqCst);
+                ctl.uploaded(&headers);
                 model.insert(
                     url[url.rfind('/').unwrap() + 1..].into(),
                     vec![Some(content)],
@@ -244,11 +250,11 @@ async fn pastes(ctl: Arc<Ctl>, web: Web, id: usize, seed: u64) -> Model {
             85..90 => {
                 let body = Content::random(&mut random, max).bytes().into();
                 let result = request(&web, Method::Put, &shared, body).await;
-                let Some((status, ..)) = ctl.accept(result, "shared put") else {
+                let Some((status, headers, _)) = ctl.accept(result, "shared put") else {
                     return model;
                 };
                 assert!(status == Status::OK || status == Status::CREATED);
-                ctl.counts.uploads.fetch_add(1, SeqCst);
+                ctl.uploaded(&headers);
             }
             90..97 => {
                 let result = request(&web, Method::Get, &shared, Body::empty()).await;
@@ -289,11 +295,11 @@ async fn slow(ctl: Arc<Ctl>, web: Web, round: usize) -> Model {
         let big = model.entry(name.clone()).or_insert_with(|| vec![None]);
         big.push(Some(content));
         let result = request(&web, Method::Put, &url, body).await;
-        if ctl.accept(result, "slow put").is_none() {
+        let Some((_, headers, _)) = ctl.accept(result, "slow put") else {
             return model;
-        }
+        };
         *big = vec![Some(content)];
-        ctl.counts.uploads.fetch_add(1, SeqCst);
+        ctl.uploaded(&headers);
 
         let download = async {
             let mut response = web.get(&url).await?;
@@ -316,10 +322,10 @@ async fn slow(ctl: Arc<Ctl>, web: Web, round: usize) -> Model {
 
         let hang = ctl.url(true, "hang");
         let result = request(&web, Method::Put, &hang, "x".into()).await;
-        if ctl.accept(result, "hang").is_none() {
+        let Some((_, headers, _)) = ctl.accept(result, "hang") else {
             return model;
-        }
-        ctl.counts.uploads.fetch_add(1, SeqCst);
+        };
+        ctl.uploaded(&headers);
         ctl.pause(300).await;
     }
     model
@@ -612,6 +618,60 @@ async fn settle(web: &Web, server: &Server, site: &Site, base: Option<&Sample>) 
     }
 }
 
+/// A field of a log line. No value in these lines contains a quote.
+fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = line.split_once(&format!("\"{name}\":\""))?;
+    rest.split('"').next()
+}
+
+/// Match the commands in the log with the uploads that clients know about, by
+/// request. Return how many succeeded and were killed for each name.
+fn commands(server: &Server, count: u64, uploads: &[String]) -> HashMap<String, (u64, u64)> {
+    let end = Instant::now() + LIMIT;
+    let log = loop {
+        let log = read(&server.log);
+        let is_command = |line: &&str| field(line, "message") == Some("hook");
+        // The log is written in the background.
+        if log.lines().filter(is_command).count() as u64 >= count {
+            break log;
+        }
+        assert!(Instant::now() < end, "the log lacks commands");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut known: HashMap<_, i64> = HashMap::new();
+    for id in uploads {
+        *known.entry(id.as_str()).or_default() += 1;
+    }
+    let mut outcomes: HashMap<String, (u64, u64)> = HashMap::new();
+    for line in log.lines().filter(|l| field(l, "message") == Some("hook")) {
+        *known.entry(field(line, "request").unwrap()).or_default() -= 1;
+        let counts = outcomes.entry(field(line, "paste").unwrap().to_owned());
+        let (ok, killed) = counts.or_default();
+        if field(line, "outcome").unwrap().starts_with("killed") {
+            *killed += 1;
+        } else {
+            *ok += 1;
+        }
+    }
+    known.retain(|_, balance| *balance != 0);
+    if !known.is_empty() {
+        // Show what else happened on the connections of these requests.
+        let peers: Vec<_> = log
+            .lines()
+            .filter(|l| field(l, "request").is_some_and(|id| known.contains_key(id)))
+            .filter_map(|l| field(l, "peer"))
+            .collect();
+        for line in log.lines() {
+            let concerned = field(line, "request").is_some_and(|id| known.contains_key(id));
+            if concerned || field(line, "peer").is_some_and(|peer| peers.contains(&peer)) {
+                eprintln!("{}{line}", if concerned { "> " } else { "  " });
+            }
+        }
+        panic!("acknowledged uploads minus commands, by request: {known:?}");
+    }
+    outcomes
+}
+
 fn load(driver: IoDriver) {
     let name = if driver == IoDriver::Worker {
         "worker"
@@ -695,7 +755,7 @@ fn load(driver: IoDriver) {
         println!(
             "{name} {backend}: after {after:?}, {} uploads, {} downloads, {} messages, \
              {} disconnects, {} lags",
-            counts.uploads.load(SeqCst),
+            counts.uploads.lock().unwrap().len(),
             counts.downloads.load(SeqCst),
             counts.messages.load(SeqCst),
             counts.disconnects.load(SeqCst),
@@ -706,7 +766,8 @@ fn load(driver: IoDriver) {
             after.memory < base.memory + 48 * 1024,
             "memory grew from {base:?} to {after:?}"
         );
-        let uploads = warm.counts.uploads.load(SeqCst) + counts.uploads.load(SeqCst);
+        let mut uploads = std::mem::take(&mut *warm.counts.uploads.lock().unwrap());
+        uploads.append(&mut counts.uploads.lock().unwrap());
         (model, uploads)
     });
 
@@ -720,10 +781,22 @@ fn load(driver: IoDriver) {
         metric(&page, "demo_hooks_ok_total"),
         metric(&page, "demo_hooks_killed_total"),
     );
-    assert_eq!(ok + killed, uploads);
     assert!(killed > 0);
+    let outcomes = commands(&server, ok + killed, &uploads);
+    // A command that was killed may have written its line before.
     let lines = read(&done);
-    assert_eq!(lines.lines().count() as u64, ok);
+    let mut written: HashMap<_, u64> = HashMap::new();
+    for line in lines.lines() {
+        *written.entry(line.split(' ').next().unwrap()).or_default() += 1;
+    }
+    assert!(written.keys().all(|name| outcomes.contains_key(*name)));
+    for (name, (ok, killed)) in &outcomes {
+        let written = written.get(&**name).copied().unwrap_or(0);
+        assert!(
+            (*ok..=ok + killed).contains(&written),
+            "{name}: {written} lines, {ok} commands succeeded, {killed} were killed"
+        );
+    }
     for line in lines.lines() {
         let words: Vec<_> = line.split(' ').collect();
         assert_eq!(words[0], words[2], "name and path differ: {line}");
