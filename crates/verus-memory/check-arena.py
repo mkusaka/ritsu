@@ -279,6 +279,9 @@ impl<T> Arena<T> {
         ensures consistent(final(self),tail(chain),live.insert(out.index)),final(self).id==old(self).id,
             final(self).len==old(self).len+1,valid_key(final(self),out),!live.contains(out.index),
             final(self).slots@[out.index as int].value==Some(value),
+            old(self).slots.len()<=final(self).slots.len(),
+            forall|i:int| 0<=i<old(self).slots.len() && i!=out.index ==>
+                #[trigger] final(self).slots@[i]==old(self).slots@[i],
             old(self).free.is_none() ==> out.index==old(self).slots.len() && out.generation==0,
             old(self).free.is_some() ==> out.index==old(self).free.unwrap() &&
                 out.generation==old(self).slots@[out.index as int].generation,
@@ -297,6 +300,9 @@ impl<T> Arena<T> {
                 &&& consistent(final(self),recycle(chain,key.index,key.generation),live.remove(key.index))
                 &&& expired(final(self).slots@,recycle(chain,key.index,key.generation),key.index,key.generation)
                 &&& final(self).len+1==old(self).len
+                &&& final(self).slots.len()==old(self).slots.len()
+                &&& forall|i:int| 0<=i<old(self).slots.len() && i!=key.index ==>
+                    #[trigger] final(self).slots@[i]==old(self).slots@[i]
                 &&& forall|i:usize,g:u64| #[trigger] expired(old(self).slots@,chain,i,g) ==>
                     expired(final(self).slots@,recycle(chain,key.index,key.generation),i,g)
             } else {out.is_none() && *final(self)==*old(self)},
@@ -539,6 +545,245 @@ def project_claim(exact):
     return body
 
 
+
+def join_client(exact):
+    # Use the real queue implementation, its established contracts and
+    # the direct-verification Slot. Trace all generated include paths.
+    base = HERE.parent / "verus-async"
+    completion = (base / "proofs/completion_queue.rs").read_text()
+    slot = base / "src/join.rs"
+    slot.read_text()
+    waiter = base / "src/waiter.rs"
+    waiter.read_text()
+    receipt = base / "proofs/shared/receipt.rs"
+    receipt.read_text()
+    start = "use std::collections::VecDeque;"
+    end = "completion_steps!(checked_completion);"
+    if completion.count(start) != 1 or completion.count(end) != 1:
+        raise ValueError("review completion queue contracts")
+    queue = completion[completion.index(start):completion.index(end) + len(end)]
+    queue = queue.replace("../src/completion_queue.rs", str(base / "src/completion_queue.rs"))
+    runtime = HERE.parent / "ritsu/src/runtime"
+    join_set = (runtime / "join_set.rs").read_text()
+    reply = (runtime / "reply.rs").read_text()
+    withdraw = exact(join_set, "drop", """
+        if self.registered {
+            let observer=claim(&mut self.ready.0.lock().unwrap().waiter);
+            discard(observer);
+        }
+    """)
+    register = exact(join_set, "poll", """
+        let next=cx.waker().clone();
+        let (key,retired)={
+            let mut guard=self.ready.0.lock().unwrap();
+            let State{queue,waiter}=&mut *guard;
+            select(queue,waiter,next)
+        };
+        self.registered=key.is_none();
+        discard(retired);
+        match key {
+            Some(key)=>Poll::Ready(key),
+            None=>Poll::Pending,
+        }
+    """)
+    exact(join_set, "abort_handle", "self.tasks.get(key).map(reply::Handle::abort_handle)")
+    exact(join_set, "compact_abort_handle",
+          "self.tasks.get_mut(key).map(reply::Handle::compact_abort_handle)")
+    push = exact(join_set, "push", """
+        let waiter={
+            let mut guard=self.0.lock().unwrap();
+            let State{queue,waiter}=&mut *guard;
+            publish(queue,waiter,key)
+        };
+        if let Some(waiter)=waiter {
+            waiter.wake();
+        }
+    """)
+    exact(join_set, "signal", "self.ready.push(self.key);")
+    immediate = exact(join_set, "spawn<F>", """
+        let key=self.tasks.insert(self.spawner.spawn_observed(future)?);
+        self.ready.push(key);
+        Ok(key)
+    """)
+    delayed = exact(join_set, "spawn_wait<F>", """
+        let key=self.tasks.insert(self.spawner.spawn_observed_wait(future).await?);
+        self.ready.push(key);
+        Ok(key)
+    """)
+    # Compare the synchronous suffix after the worker accepts or rejects
+    # the child. Await and the cancellation of a waiting submission are
+    # verified separately by the worker admission client.
+    if "".join(delayed.split()).replace("spawn_observed_wait(future).await?", "spawn_observed(future)?") != "".join(immediate.split()):
+        raise ValueError("review JoinSet spawn and spawn_wait suffixes")
+    poll = exact(reply, "poll_member", """
+        let Some(handle)=self.0.as_ref() else {return Poll::Ready(Err(JoinError::cancelled()));};
+        let mut pair=handle.state().lock().unwrap();
+        let observer=matches!(pair.result,Slot::Waiting(_)).then(make);
+        let (previous,unused)=observe(&mut pair.result,observer);
+        drop(pair);
+        drop(release_receipt(&mut self.0,&previous));
+        drop(unused);
+        match previous {
+            Slot::Waiting(_)=>Poll::Pending,
+            Slot::Finished(value)=>Poll::Ready(value),
+            Slot::Taken=>unreachable!("one join consumer"),
+        }
+    """)
+    # Project the handle's stored result as the exclusively borrowed
+    # Slot. Preserve the production receipt and observer sequencing.
+    for site, implementation in (
+        ("let Some(handle) = self.0.as_ref() else", "let Some(_handle)=task.0.as_ref() else"),
+        ("return Poll::Ready(Err(JoinError::cancelled()));", "assert(false); return None;"),
+        ("let mut pair = handle.state().lock().unwrap();",
+         "let ghost mut guarded=true; let pair=&mut task.1;"),
+        ("matches!(pair.result, Slot::Waiting(_)).then(make)",
+         "match &*pair {Slot::Waiting(_)=>Some(key),_=>None}"),
+        ("&mut pair.result", "pair"),
+        ("drop(pair);", "proof {guarded=false;}"),
+        ("drop(release_receipt(&mut self.0, &previous));",
+         "assert(!guarded); let handle=release_receipt(&mut task.0,&previous);"),
+        ("drop(unused);", "assert(unused.is_none());"),
+        ("Poll::Pending", "None"),
+        ("Poll::Ready(value)", "Some((handle.unwrap(),value))"),
+        ('unreachable!("one join consumer")', "{assert(false);None}"),
+    ):
+        if poll.count(site) != 1:
+            raise ValueError(f"review poll_member transition {site}")
+        poll = poll.replace(site, implementation)
+    client = (HERE / "proofs/support/join_arena.rs").read_text()
+    if client.count("NATIVE_POLL_MEMBER") != 1:
+        raise ValueError("review poll_member projection")
+    client = client.replace("NATIVE_POLL_MEMBER", poll)
+
+    def project_next(marker, body, substitutions):
+        if client.count(marker) != 1:
+            raise ValueError(f"review JoinSet marker {marker}")
+        for site, replacement in substitutions:
+            if body.count(site) != 1:
+                raise ValueError(f"review {marker} transition {site}")
+            body = body.replace(site, replacement)
+        return client.replace(marker, body)
+
+    client = project_next("NATIVE_ADMIT_BODY", immediate, (
+        ("let key = self.tasks.insert(self.spawner.spawn_observed(future)?);", """
+            let handle=match submission {
+                Ok(handle)=>handle,
+                Err(error)=>{
+                    assert(*waiter==*old(waiter));
+                    return Err(error);
+                },
+            };
+            let key=tasks.insert((Some(handle),Slot::Waiting(None)),Ghost(chain),Ghost(active));
+        """),
+        ("self.ready.push(key);", """
+            proof {
+                if queue_ok(old(tasks),old(queue)@) {
+                    assert forall|j:int| #![trigger old(queue)@[j]] 0<=j<old(queue)@.len()
+                        implies old(queue)@[j].index!=key.index by {
+                        let other=old(queue)@[j];
+                        assert(probeable(old(tasks),other));
+                        assert(active.contains(other.index));
+                    }
+                    preserve_others(old(tasks),tasks,old(queue)@,key.index);
+                    add_probe(tasks,old(queue)@,key);
+                }
+            }
+            let notified=push_key(queue,waiter,key);
+        """),
+        ("Ok(key)", "Ok((key,notified))"),
+    ))
+
+    decomposition = "let State { queue, waiter } = &mut *guard;"
+    client = project_next("NATIVE_NEXT_POLL", register, (
+        ("cx.waker().clone()", "waker"),
+        ("let mut guard = self.ready.0.lock().unwrap();", ""),
+        (decomposition, ""),
+        ("self.registered", "*registered"),
+        ("discard(retired);", ""),
+        ("Poll::Ready(key)", "(Some(key),retired)"),
+        ("Poll::Pending", "(None,retired)"),
+    ))
+    client = project_next("NATIVE_NEXT_DROP", withdraw, (
+        ("self.registered", "registered"),
+        ("&mut self.ready.0.lock().unwrap().waiter", "waiter"),
+        ("discard(observer);", "assert(waiter.is_none()); return observer;"),
+    ))
+    client = project_next("NATIVE_READY_PUSH", push, (
+        ("let mut guard = self.0.lock().unwrap();", ""),
+        (decomposition, "let waiter=&mut *observer;"),
+        ("waiter.wake();", "return Some(waiter);"),
+    ))
+    join_next = exact(join_set, "join_next", """
+        while !self.tasks.is_empty() {
+            crate::coop::checkpoint().await;
+            let available=take_ready(&mut self.ready.0.lock().unwrap().queue);
+            let key=match available {
+                Some(key)=>key,
+                None=>{Next{ready:&self.ready,registered:false,}.await}
+            };
+            let task=self.tasks.get_mut(key).expect("live join key");
+            let result=task.poll_member(||Completion{key,ready:self.ready.clone(),});
+            if let Poll::Ready(result)=result {
+                self.tasks.remove(key);
+                return Some((key,result));
+            }
+        }
+        None
+    """)
+    # One iteration after checkpoint. Rechecking starts just after
+    # publication won a race with an initially empty fast-path pop.
+    start = join_next.index("let available =")
+    stop = join_next.index("}", join_next.index("return Some((key, result));")) + 1
+    probe = join_next[start:stop]
+    client = project_next("NATIVE_JOIN_PROBE", probe, (
+        ("take_ready(&mut self.ready.0.lock().unwrap().queue)",
+         "if recheck {None} else {take_ready(&mut *queue)}"),
+        ("""Next {
+                        ready: &self.ready,
+                        registered: false,
+                    }
+                    .await""", """
+                    let mut waiting=false;
+                    let mut observer=None::<u8>;
+                    let (selected,unused)=next_poll(&mut *queue,&mut observer,&mut waiting,1u8);
+                    assert(!waiting && unused==Some(1u8));
+                    selected.unwrap()
+        """),
+        ('let task = self.tasks.get_mut(key).expect("live join key");', """
+            assert(key==old(queue)@[0]);
+            assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int));
+            proof {
+                assert(active.contains(key.index));
+                assert forall|i:int| #![trigger queue@[i]] 0<=i<queue@.len() implies
+                    queue@[i].index!=key.index by {
+                    assert(queue@[i]==old(queue)@[i+1]);
+                }
+            }
+            let task=tasks.get_mut(key).unwrap();
+        """),
+        ("""task.poll_member(|| Completion {
+                key,
+                ready: self.ready.clone(),
+            });""", """
+            poll_member(task,key);
+            proof {value_frame(old(tasks).slots@,tasks.slots@,tasks.free,chain,active,key.index);}
+        """),
+        ("Poll::Ready(result)", "Some(result)"),
+        ("self.tasks.remove(key);", """
+            let removed=tasks.remove(key,Ghost(chain),Ghost(active)).unwrap();
+            assert(removed.0.is_none() && removed.1==Slot::<T,Key>::Taken);
+            proof {preserve_others(old(tasks),tasks,queue@,key.index);}
+        """),
+        ("return Some((key, result));", "return (key,Some(result));"),
+    ))
+    return ('\nmod join_arena {\nuse vstd::prelude::*;\n'
+            'use super::{Arena,Key,consistent,expired,value_frame,tail,recycle};\n'
+            f'#[path="{waiter}"] mod waiter;\nuse waiter::claim;\n'
+            f'#[path="{slot}"] mod join;\nuse join::{{Slot,finish,observe}};\n'
+            f'include!("{receipt}");\n' + queue
+            + client + '}\n')
+
+
 def projection(owner, exact):
     text = (HERE / "src/storage.rs").read_text()
     frame = HERE / "proofs/support/slot_frame.rs"
@@ -558,6 +803,7 @@ def projection(owner, exact):
     physical = physical.replace("NATIVE_SCOPED_CLAIM", project_claim(exact))
     history = f'include!("{HERE}/proofs/support/owner_history.rs");\n'
     combined += "\nmod resident_owner {\n" + owner.split(cut, 1)[0] + "}\n" + history + physical + "}\n"
+    combined += join_client(exact)
     return source, combined
 
 
@@ -617,6 +863,31 @@ def verify(directory, verifier, owner, exact):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(!locked)" not in mutant.stdout):
         raise RuntimeError(f"unexpected claim guard result: {mutant.stdout}")
+    callback = "let notified=push_key(&mut queue,&mut waiter,callback);"
+    for function, before, after, expected in (
+        ("complete", callback, callback + "\n        let _=push_key(&mut queue,&mut waiter,callback);",
+         "assert(queue@.len()==0 && waiter.is_none())"),
+        ("withdraw_parent", "let observer = claim(waiter);", "let observer=*waiter;",
+         "assert(waiter.is_none())"),
+        ("submit", "assert(*waiter==*old(waiter));",
+         "*waiter=None; assert(*waiter==*old(waiter));", "assert(*waiter==*old(waiter))"),
+        ("poll_member", "proof {guarded=false;}", "proof {guarded=true;}", "assert(!guarded)"),
+        ("consume_front", "selected.unwrap()", "{let _=take_ready(queue); selected.unwrap()}",
+         "assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int))"),
+        ("worker_complete", "let notified=push_key(queue,waiter,callback);",
+         "let notified=None::<u8>;", "assert(queue@.len()==old(queue)@.len()+1)"),
+        ("after_join", "let direct=tasks.get(old_key);", "let direct=tasks.get(current);",
+         "assert(direct.is_none())"),
+    ):
+        if combined.count(before) != 1:
+            raise ValueError(f"review JoinSet transition {before}")
+        target.write_text(combined.replace(before, after))
+        mutant = subprocess.run([*command, "--verify-only-module", "join_arena",
+                                 "--verify-function", function], cwd=HERE.parents[1], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+                expected not in mutant.stdout):
+            raise RuntimeError(f"unexpected JoinSet result for {before}: {mutant.stdout}")
     controls = (
         ("retire_node",
          "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();",
@@ -648,5 +919,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, seven JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

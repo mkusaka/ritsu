@@ -5887,3 +5887,104 @@ node clone precedes the logical credit. On a stale or closed key,
 neither the physical pool nor the group changes. The independent group
 uses this path and repeats the lookup during retirement before finishing
 its callback. The table remains borrowed in this scoped projection.
+
+### B519. Feasibility of joining public Arena and completion keys
+
+JoinSet stores remote handles in the public generational Arena. Its
+`join_next` lookup requires a live key after the ready queue has already
+removed it. The existing completion proof reasons about a generic key,
+and the Arena gate proves lookup and removal separately. They can share
+one concrete key by importing the production completion queue operations
+and `verus-async/src/join.rs` in a generated Arena client. The intended
+check covers publication before observation and callback publication
+after registration, followed by stale lookup after removal and reuse.
+A serialized client cannot establish the executor's scheduling or native
+mutex behavior. Keep those premises explicit and exercise them separately.
+
+### B520. Consume one JoinSet key through the public Arena
+
+The owner gate now imports the native completion queue, receipt and
+checked join Slot into a public Arena client. It binds the source order
+of spawn, notification, member polling and join_next. The completion
+can precede the initial probe or follow parent registration. The receipt
+survives the pending probe and a finished result consumes it. The client
+removes the exact exhausted member, checks the queue is empty, rejects
+its stale key and preserves all older expired keys. An extra callback
+publication must fail at the empty-queue check.
+
+This client serializes a single completion against arbitrary existing
+Arena occupancy. Other tasks, the worker scheduling policy and Waker
+execution remain outside the proof.
+
+### B521. Withdraw the parent before or after child publication
+
+The Arena composition now uses the same observer claim as `Next::drop`.
+Dropping the registered parent first removes its observer and the callback
+publishes a key without a wake. In the other order publication transfers
+the observer and withdrawal sees no remaining registration. Both orders
+leave exactly one consumable child. An omitted withdrawal is rejected.
+
+### B522. Check stale cancellation lookup after actual reuse
+
+After returning one result, the client inserts the next receipt. Both
+shared and mutable abort lookups for the old key must fail without
+changing the successor. Reusable generations force the same index and
+a strictly greater generation. Exhaustion cannot resurrect the old key.
+The control substitutes the current key for the stale one.
+
+### B523. Bind the native reply member polling sequence
+
+The owner checker now projects the actual `Handle::poll_member` body
+rather than only checking its shape. The result guard becomes an
+exclusive Slot borrow, and the generated code keeps the original
+observe call and match on the returned state. The receipt must remain
+owned while pending and its release must follow guard withdrawal.
+The new mutation holds the projected guard through that release.
+
+### B524. Project parent registration, withdrawal and completion publication
+
+The JoinSet client now extracts `Next::poll`, `Next::drop` and
+`Ready::push`. It verifies the registered flag against the selected key
+and the exact disposition of displaced and notified observers. Queue
+access uses an exclusive borrow. Wake and discard return their tokens to
+the checker. No mutable task borrow remains across the simulated wait.
+The completion and resumed consumer each look up the task again by key.
+
+### B525. Preserve rejected submissions before publishing a JoinSet key
+
+The synchronous and waiting spawn methods are checked for a common
+post-admission path. The generated client now verifies that an error
+returns unchanged with no insertion, queue update or parent notification.
+A successful submission inserts its receipt and publishes exactly the
+returned key. The completion client starts with this checked path.
+The additional control clears a registered observer on rejection.
+Worker admission before this point remains a separate proof.
+
+### B526. Keep every other ready child valid while probing one member
+
+The public Arena contracts expose untouched cells on insertion and
+removal. A ready-queue invariant requires distinct live slot indices
+and a pending member without a callback or a finished member at each
+key. Admission preserves that invariant. Removing one arbitrary front
+key now checks that every remaining probe still resolves, a pending
+member keeps its receipt and callback, and a returned result belongs
+to exactly the selected key.
+
+### B527. Complete a child among unrelated ready keys
+
+The finishing worker preserves an already queued probe or spends
+the stored callback to append a new one. The checked `finish` and
+projected ready publication preserve the entire valid queue and
+publish the exact child result. The new control drops the callback
+instead of inserting its key. This is the serialized publication
+step, with fairness and actual wake execution outside the proof.
+
+### B528. Preserve the native join_next selection and removal order
+
+The arbitrary queue probe now projects the production loop iteration
+after its cooperative checkpoint. It covers a fast pop and the case
+where the initial empty observation races a publication before
+`Next::poll`. Both must consume exactly the first key and preserve the
+entire remaining queue. The cancellation-only pending path retains its
+separate registration proof. The new control consumes an extra key
+during the recheck.
