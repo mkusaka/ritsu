@@ -119,7 +119,7 @@ def locked_projection(text):
         )
     """)
     exact(text, "upgrade", "self.upgrade_with(Strong::clone)")
-    exact(text, "upgrade_with", """
+    upgrade = exact(text, "upgrade_with", """
         let slot = self.anchor.lock().unwrap_or_else(|poison| poison.into_inner());
         let (anchor, owner) = upgrade_pair!(slot, payload, self.anchor.clone(), retain(payload))?;
         Some(StrongWithWeak { owner: Some(owner), anchor, })
@@ -141,8 +141,13 @@ def locked_projection(text):
             last => drop(last),
         );
     """)
+    pair = compact(upgrade).split("=", 2)[2].split("?", 1)[0]
+    pair = (pair.replace("self.anchor.clone()",
+                         "verus_exec_expr!(weak.clone_once(Tracked(&mut current)).unwrap())")
+            .replace("retain(payload)",
+                     "verus_exec_expr!(payload.clone_once(Tracked(&mut *owners)))"))
     release = compact(locked).split(";", 1)[1]
-    return (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
+    return pair, (release.replace("drop(owner);", "let Tracked(rest)=nonfinal(p,Tracked(pool),owner.ownership);")
             .replace("detach_then_unlock!(", "let detached=detach_then_unlock!(")
             .replace('observe(slot.as_ref().expect("activeanchor"))',
                      "verus_exec_expr!(slot.as_ref().unwrap().strong_count(Tracked(&rest)))")
@@ -219,6 +224,45 @@ fn release_locked<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Cou
     LOCKED_SOURCE
     (detached,Tracked(rest))
 }
+type Guard<T>=vstd::cell::pcell::PointsTo<Option<Counted<T>>>;
+
+// The surviving weak observer owns the same anchor throughout. A
+// saturated second retain unwinds only its provisional anchor credit.
+fn upgrade_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
+    Tracked(guard):Tracked<&Guard<T>>,Tracked(owners):Tracked<&mut Pool<T>>)
+    ->(out:(Tracked<Pool<Slot<T>>>,Option<(Counted<Slot<T>>,Counted<T>)>))
+    requires linked(weak.ptr.as_ptr(),&roots),owns(&roots,&weak.ownership@),
+        roots.count.value()<usize::MAX,
+        guard.id()==roots.credit.resource().value().value.id(),
+        guard.value().is_some() ==> linked(guard.value().unwrap().ptr.as_ptr(),old(owners))
+            && owns(old(owners),&guard.value().unwrap().ownership@),
+    ensures linked(weak.ptr.as_ptr(),&out.0@),owns(&out.0@,&weak.ownership@),
+        out.0@.credit.resource()==roots.credit.resource(),out.0@.free==roots.free,
+        final(owners).credit.resource()==old(owners).credit.resource(),final(owners).free==old(owners).free,
+        out.1.is_some()==(guard.value().is_some() && old(owners).count.value()<usize::MAX),
+        match out.1 {
+            None=>out.0@.count.value()==roots.count.value() && final(owners).count.value()==old(owners).count.value(),
+            Some((anchor,owner))=>anchor.ptr.as_ptr()==weak.ptr.as_ptr()
+                && owner.ptr.as_ptr()==guard.value().unwrap().ptr.as_ptr()
+                && owns(&out.0@,&anchor.ownership@) && owns(final(owners),&owner.ownership@)
+                && linked(owner.ptr.as_ptr(),final(owners))
+                && out.0@.count.value()==roots.count.value()+1
+                && final(owners).count.value()==old(owners).count.value()+1,
+        },
+{
+    proof {weak.ownership.borrow().agree(&roots.credit);}
+    let slot=weak.deref().borrow(Tracked(guard));
+    let tracked mut current=roots;
+    let pair=UPGRADE_SOURCE;
+    let Some((anchor,retained))=pair else {return (Tracked(current),None);};
+    match retained {
+        Some(owner)=>(Tracked(current),Some((anchor,owner))),
+        None=>{
+            let rest=nonfinal(anchor.as_ptr(),Tracked(current),anchor.ownership);
+            (rest,None)
+        },
+    }
+}
 }
 """
 
@@ -239,7 +283,7 @@ def checked_source():
             continue
         raise ValueError(f"Strong mutation survived: {mutation}")
     weak = (HERE / "src/weak.rs").read_text()
-    locked = locked_projection(weak)
+    pair, locked = locked_projection(weak)
     for old, new in [("drop(owner);", ""), ("drop(slot),", "(),"),
                      ("Strong::strong_count", "|_| 1")]:
         try:
@@ -247,7 +291,21 @@ def checked_source():
         except ValueError:
             continue
         raise ValueError(f"weak ownership mutation survived: {old}")
-    return projection.replace("LOCKED_SOURCE", locked)
+    return projection.replace("LOCKED_SOURCE", locked).replace("UPGRADE_SOURCE", pair)
+
+
+def controls(source):
+    cases = (
+        ("clone_once", "Some(cloned_owner!(Self, self, credit))", "None"),
+        ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
+    )
+    for name, original, replacement in cases:
+        # Ignore spacing, but refuse ambiguous mutations.
+        pattern = r"\s*".join(map(re.escape, original.split()))
+        mutated, changes = re.subn(pattern, replacement, source)
+        if changes != 1:
+            raise ValueError(f"review mutation for {name}")
+        yield name, mutated
 
 
 if __name__ == "__main__":
@@ -256,6 +314,14 @@ if __name__ == "__main__":
         target = Path(directory) / "owner_projection.rs"
         source = projected.replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
         target.write_text(source)
-        subprocess.run([os.environ.get("VERUS", ".tools/verus-x86-linux/verus"), str(target)],
-                       cwd=HERE.parents[1], check=True)
-    print("Strong method projection matched and eight source mutations were rejected.")
+        verifier = os.environ.get("VERUS", ".tools/verus-x86-linux/verus")
+        subprocess.run([verifier, str(target)], cwd=HERE.parents[1], check=True)
+        for function, mutant in controls(source):
+            target.write_text(mutant)
+            run = subprocess.run([verifier, str(target)],
+                                 cwd=HERE.parents[1], text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT)
+            if (not run.returncode or "postcondition not satisfied" not in run.stdout or
+                    "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
+                raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
+    print("Strong projection matched, eight source and two verifier mutations rejected.")

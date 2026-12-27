@@ -3998,3 +3998,26 @@ three mutations for the debit, unlock and count callback.
 The sequential projection does not model poisoning, OS mutex delivery
 or a panic in Drop. The locked-interference and reentrant clients check
 the complementary cases with their own stated premises.
+
+### B332. Negative controls inside the SC projection
+
+The owner checker also mutates the generated verifier input after
+successful source extraction. Discarding a minted share and observing
+a constant zero at locked release must each fail a postcondition in
+the generated client. Compiler errors and mutations that do not target
+exactly one occurrence are rejected.
+
+### B333. Upgrading from a physical anchor permission
+
+The owner checker now extracts the native `upgrade_pair!` call.
+A client holding the physical slot permission borrows the protected
+option through the projected weak anchor. Both retains use the B330
+clone body. Closing rejects the operation without a count change.
+Success returns a pair of distinct credits on the original allocations.
+When the second retain exhausts its count, the client explicitly
+returns the provisional anchor through `nonfinal`.
+
+The proof requires headroom for the first retain. Its absent pair
+represents either a closed slot or completion of cleanup after a
+second-retain failure. Native exhaustion still panics. The match
+between actual panic unwinding and that cleanup remains trusted.
