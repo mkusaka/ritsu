@@ -1297,3 +1297,22 @@ which gives the median of the round-level wave p99s. Each cell covers
 the effect of the claim change or establish cold storage latency.
 Replay the [448 samples](../perf/depth-cdd1a8e6.csv) with
 `python3 perf/depth_report.py`.
+
+### Typed descriptor replay
+
+[Active descriptor verification](../crates/ritsu/proofs/active_descriptor.rs)
+starts with two independently owned descriptors and buffer values.
+The client allocates both typed headers, presents a stale generation,
+fails the second operation, repeats its token with a success status and
+then completes the first operation. Each accepted tag returns its own
+descriptor permission, buffer and status. Rejected tags preserve the
+live neighbor and cannot spend an outstanding credit. The shared claim,
+status adapter and pair thaw are executable production functions. The
+typed descriptor uses a linear pointer permission in place of OS close.
+The witness deliberately invokes the claim function repeatedly. The
+normal driver leaves that loop after the first invalid tag.
+
+[Recovery](../crates/ritsu/proofs/active_prefix.rs) retains the full
+original depth until exit and final retirement. A control that returns
+one credit while reducing the charge by one conserves the sum but fails
+the exact depth condition.
