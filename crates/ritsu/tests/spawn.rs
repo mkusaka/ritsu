@@ -1429,3 +1429,67 @@ fn busy_abort_and_stale_wakes_across_detached_relay_delivery() {
         }
     });
 }
+
+#[test]
+fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
+    struct Retire {
+        called: Arc<Parent>,
+        abort: ritsu::runtime::AbortHandle,
+        release: mpsc::Sender<()>,
+    }
+    impl Wake for Retire {
+        fn wake(self: Arc<Self>) {
+            self.called.clone().wake();
+        }
+    }
+    impl Drop for Retire {
+        fn drop(&mut self) {
+            // This takes the very same receipt lock. Publication may
+            // race the rest of the replacement poll after the gate opens.
+            self.abort.abort();
+            self.release.send(()).unwrap();
+            panic!("retiring the replaced observer");
+        }
+    }
+
+    bounded(|| {
+        let rt = Runtime::new(1, 1).unwrap();
+        for compact in [false, true] {
+            let (started, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let mut task = rt
+                .spawn(std::future::poll_fn(move |cx| {
+                    started.send(cx.waker().clone()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                    Poll::<()>::Pending
+                }))
+                .unwrap();
+            let stale = running.recv_timeout(LIMIT).unwrap();
+            let abort = if compact {
+                task.compact_abort_handle()
+            } else {
+                task.abort_handle()
+            };
+            let retired = Arc::<Parent>::default();
+            let first = Waker::from(Arc::new(Retire {
+                called: retired.clone(),
+                abort,
+                release,
+            }));
+            let mut cx = Context::from_waker(&first);
+            assert!(Pin::new(&mut task).poll(&mut cx).is_pending());
+            assert!(Pin::new(&mut task).poll(&mut cx).is_pending());
+            drop(first);
+
+            let second = Arc::<Parent>::default();
+            assert!(second.poll(Pin::new(&mut task)).is_pending());
+            let next = rt.block_on(rt.spawn_wait(async {})).unwrap();
+            rt.block_on(next).unwrap();
+            stale.wake();
+            assert_eq!(retired.wakes(), 0);
+            assert_eq!(second.wakes(), 1);
+            assert_eq!(Arc::strong_count(&second), 1);
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+        }
+    });
+}

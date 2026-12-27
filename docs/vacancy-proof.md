@@ -678,3 +678,13 @@ the original registration followed by all replacements. The zero-turn
 case retains the direct cancellation contract. The stack describes
 a finite run with a stable owner. A stale or lost external notification
 and progress of arbitrary user code remain outside this claim.
+
+### Reentrant cancellation on observer replacement
+
+The default worker test retires an observer whose destructor calls
+`AbortHandle::abort`, releases a blocked poll and panics. The abort
+reacquires the receipt mutex. Returning from the replacement poll
+and admitting a follow-up job check that the destructor ran outside
+the lock and that its panic stayed isolated. Both direct and compact
+handles must signal the replacement exactly once. This is a bounded
+regression for the callback boundary assumed by the proofs.
