@@ -238,5 +238,33 @@ fn after_token(a:&PAtomicWeakU64,bit:u64,Tracked(p):Tracked<&AtomicPointsTo<u64>
     let (word,_)=inspect_mark(a,Tracked(p),Tracked(vs),Ghost(events),Ghost(i),Ghost(j),bit);
     word
 }
+
+// Marks::next reads its initial word twice when it wraps. The two
+// observations need not be equal. Earlier marks survive the split as
+// long as their own bit has not been cleared between the snapshots.
+proof fn split_scan(events:Seq<Rmw<u64>>,i:int,k:int,j:int,bit:u64,low:u64,
+    first:u64,a:LoadData,start:ThreadView,through:ThreadView,
+    second:u64,b:LoadData,resume:ThreadView,end:ThreadView)
+    requires chain(events,i,j),i<=k<=j,events[i].order==set_order(),
+        events[i].next==events[i].previous|bit,bit!=0,
+        forall|n:int|i<n<=j ==> preserves(#[trigger] events[n],bit),
+        events[i].before.hist().is_max_timestamp(events[i].op.load_timestamp),
+        events[k].after.loc()==events[j].after.loc(),
+        load_acquire(events[k].after,start,through,first,a.timestamp,a.message_view),
+        load_acquire(events[j].after,resume,end,second,b.timestamp,b.message_view),
+        events[i].op.load_timestamp<a.timestamp,resume.contains(through),
+    ensures a.timestamp<=b.timestamp,(first & !low)!=0 || (second & low)!=0,
+        end.contains(events[i].start),
+{
+    reveal(linked);
+    events[j].after.get_timestamp_loc(events[k].after,through);
+    events[j].after.get_timestamp_monotonic(resume,through);
+    assert(a.timestamp<=b.timestamp);
+    retained(events,i,k,bit,a.timestamp,first,a.message_view);
+    retained(events,i,j,bit,b.timestamp,second,b.message_view);
+    ThreadView::contains_trans(end,b.message_view,events[i].start);
+    assert((first & !low)!=0u64 || (second & low)!=0u64) by(bit_vector)
+        requires (first & bit)==bit,(second & bit)==bit,bit!=0u64;
+}
 }
 }

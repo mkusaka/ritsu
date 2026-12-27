@@ -3917,3 +3917,23 @@ the scanner. With no intervening clear of this queue, the physical
 scan can no longer report a word missing the bit. This assumes a
 completed consumer RMW and the matching physical locations. It does
 not prove thread unpark, driver delivery or scheduling fairness.
+
+### B326. Real marked words and a racing producer under Loom
+
+The memory Loom ticket-gate test now includes `Marks` and
+`tickets::Word` together. A producer publishes between a stale
+empty check and a possible clear. Either a positive recheck or a
+consumed AcqRel notification requires the mark and ticket before
+joining. The owner drains and closes the word, clears the stale bit,
+checks the neighboring bit through wraparound and finally observes
+an empty scan. The byte models the token handoff only.
+
+### B327. Two snapshots at the scan boundary
+
+`marks::split_scan` checks the paired reads of the starting word
+when `Marks::next` wraps. The second timestamp cannot precede the
+first, even with unrelated word updates and a delay between reads.
+Once the first snapshot reaches a still-pending publication, either
+the first upper mask or the second lower mask must be nonempty. The
+two snapshots may differ. This addresses the split word only and
+assumes both reads are reached if the intervening scan found nothing.

@@ -1,7 +1,9 @@
 #![cfg(target_has_atomic = "64")]
 #![forbid(unsafe_code)]
 use loom::{sync, thread};
-use sync::atomic::{AtomicU8, Ordering};
+use sync::atomic::{self, AtomicU8, Ordering};
+#[path = "../../../ritsu/src/marks.rs"]
+mod marks;
 include!("../../../ritsu/src/ticket_gate.rs");
 mod tickets {
     include!("../../src/tickets.rs");
@@ -101,5 +103,42 @@ fn a_retired_gate_keeps_an_already_published_ticket_visible() {
         assert!(!lane.is_empty());
         assert_eq!(lane.try_recv(), Ok(0));
         assert!(lane.is_empty());
+    });
+}
+
+#[test]
+fn retiring_stale_mark_cannot_erase_a_racing_ticket() {
+    loom::model(|| {
+        let lane = sync::Arc::new(tickets::Word::new());
+        let posted = sync::Arc::new(marks::Marks::new(66));
+        let token = sync::Arc::new(AtomicU8::new(0));
+        posted.set(64);
+        posted.set(65);
+        assert_eq!(posted.next(65), Some(65));
+        assert!(lane.is_empty());
+
+        let remote = lane.clone();
+        let marks = posted.clone();
+        let wake = token.clone();
+        let sender = thread::spawn(move || {
+            remote.try_send(23).unwrap();
+            marks.set(65);
+            wake.swap(1, Ordering::AcqRel);
+        });
+
+        let repaired = posted.retire(65, || lane.is_empty());
+        let notified = token.swap(0, Ordering::AcqRel) != 0;
+        if repaired || notified {
+            assert_eq!(posted.next(65), Some(65));
+            assert!(!lane.is_empty());
+        }
+        sender.join().unwrap();
+        assert_eq!(posted.next(65), Some(65));
+        assert_eq!(lane.try_recv(), Ok(23));
+        assert!(lane.close());
+        assert!(!posted.retire(65, || lane.is_empty()));
+        assert_eq!(posted.next(65), Some(64));
+        assert!(!posted.retire(64, || true));
+        assert!(!posted.any());
     });
 }
