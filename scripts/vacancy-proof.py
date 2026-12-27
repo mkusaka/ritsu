@@ -15,6 +15,14 @@ SPAWN = RUNTIME.with_suffix('.rs').read_text()
 TEMPLATE = (CRATE / 'proofs/vacancy.rs').read_text()
 
 
+def include(path):
+    # run-proofs.py tracks files opened by Python. The verifier opens
+    # these includes from a generated root outside the static input graph.
+    if not path.read_bytes().strip():
+        raise ValueError(f'empty verification input: {path}')
+    return f'include!("{path}");'
+
+
 def split(text, marker):
     if text.count(marker) != 1:
         raise ValueError(f'expected exactly one {marker}')
@@ -98,7 +106,7 @@ def steal_entry():
 def fleet_bridge():
     proofs = ROOT / 'crates/verus-async/proofs'
     fleet = (proofs / 'fleet.rs').read_text()
-    fleet = change(fleet, 'include!("stealing.rs");', f'include!("{proofs}/stealing.rs");')
+    fleet = change(fleet, 'include!("stealing.rs");', include(proofs / 'stealing.rs'))
     client = (CRATE / 'proofs/support/locked_fleet.rs').read_text()
     client = change(client, '// STEAL_ENTRY', steal_entry())
     stop = body(SPAWN, '\nfn close(shard: &Shard) {', '\n}')
@@ -111,7 +119,7 @@ def fleet_bridge():
     detached = change(detached, 'std::mem::take(&mut self.0.lock().unwrap().queue);',
                       'let mut discarded=Vec::new(); std::mem::swap(&mut inbox.queue,&mut discarded);')
     client = change(client, '// DETACH_ENTRY', detached)
-    fleet = change(fleet, 'include!("remote.rs");', f'include!("{proofs}/remote.rs");\n' + client)
+    fleet = change(fleet, 'include!("remote.rs");', include(proofs / 'remote.rs') + '\n' + client)
     return '\nmod fleet {\n' + fleet + '\n}\n'
 
 
@@ -128,7 +136,7 @@ def terminal_client():
     selected = 'spec fn selected' + body(proof, 'spec fn selected', 'fn evaluate')
     client = (CRATE / 'proofs/support/terminal_reply.rs').read_text()
     client = change(client, '// CLIENT_PANICS',
-                    f'include!("{RUNTIME}/cleanup_steps.rs");\n'
+                    include(RUNTIME / 'cleanup_steps.rs') + '\n'
                     + checked + 'cleanup_steps!(checked_cleanup);\n'
                     + ledger + 'panic_steps!(checked_panics);')
     client = change(client, '// CLIENT_SINK', sink + selected)
@@ -208,14 +216,14 @@ def with_links(code, wrong_serial=False):
     links = ROOT / 'crates/verus-memory/proofs/links.rs'
     client = (CRATE / 'proofs/support/linked_fleet.rs').read_text()
     allocation = ROOT / 'crates/verus-memory/proofs/support/raw_box.rs'
-    client = change(client, '// RAW_BOX_CLIENT', f'include!("{allocation}");')
+    client = change(client, '// RAW_BOX_CLIENT', include(allocation))
     receipt = ROOT / 'crates/verus-async/proofs/shared/receipt.rs'
-    client = change(client, '// RECEIPT_CLIENT', f'include!("{receipt}");')
+    client = change(client, '// RECEIPT_CLIENT', include(receipt))
     client += '\n' + terminal_client()
     if wrong_serial:
         client = change(client, 'let serial=packet.2;', 'let serial=if packet.2==0 {1u64} else {0u64};')
     return change(code, 'mod execution {',
-                  f'mod execution {{\nmod physical {{include!("{links}");\n{client}\n}}')
+                  f'mod execution {{\nmod physical {{{include(links)}\n{client}\n}}')
 
 
 def project():
@@ -320,9 +328,11 @@ def project():
                       ('FULL', body(ERROR, 'pub fn is_full(&self) -> bool {', '\n    }')),
                       ('INNER', body(ERROR, 'pub fn into_inner(self) -> F {', '\n    }'))]:
         code = change(code, '// ' + key, text)
-    code = change(code, '// LIVE_PATH', f'include!("{CRATE}/proofs/returns.rs");\n'
-                  f'include!("{RUNTIME}/return_handshake.rs");\n'
-                  f'include!("{ROOT}/crates/verus-async/proofs/shared/receipt.rs");')
+    code = change(code, '// LIVE_PATH', '\n'.join([
+        include(CRATE / 'proofs/returns.rs'),
+        include(RUNTIME / 'return_handshake.rs'),
+        include(ROOT / 'crates/verus-async/proofs/shared/receipt.rs'),
+    ]))
     reply = (RUNTIME / 'reply.rs').read_text()
     check(reply, 'let waiter=disarm(&mut self.lock().unwrap().worker);',
           'Some(withdraw_pair(worker,result))',
