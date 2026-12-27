@@ -3342,3 +3342,12 @@ claim before `free_slot` can publish its view in the mask. Preserve
 the early error branch and the existing missing-return mutation.
 The view and seat history premises of the lower-level operations
 remain necessary.
+
+### B272. Detached pointer and weak credit release
+
+The boxed client can use the same expression because its detached
+slot token is produced by the exchange. Keep the pointer private
+across the release, carry the token through the mask OR and consume
+the resulting allocation receipt only after the bit is returned.
+This checks the order for both failed publication and a normal
+claim, conditional on the pointer exchange witness.

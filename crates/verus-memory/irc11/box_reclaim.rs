@@ -32,10 +32,20 @@ fn reclaim<T>(q:&Physical<T>,mask:&PAtomicWeakU8,id:u8,Tracked(p):Tracked<&mut P
         out==old(s).b.cells[id].value.unwrap().payload.body.value(),
 {
     proof {token.agree(&s.b.ledger.auth);}
-    let (ptr,receipt)=remove_ptr::<T>(q,id,Tracked(p),Tracked(&mut *s),Tracked(token),Ghost(take));
-    let selected=box_extract!(ptr,receipt).unwrap();
-    let ghost before=*s;
-    let permission=release_slot::<T>(mask,id,Tracked(&mut *s),selected,Tracked(vs));
+    let selected:Tracked<Detached<T>>;
+    let permission:Tracked<RawBox<T>>;
+    let ghost before:Machine<T>;
+    let ptr=release_transport!(
+        verus_exec_expr!({
+            let (ptr,receipt)=remove_ptr::<T>(q,id,Tracked(p),Tracked(&mut *s),Tracked(token),Ghost(take));
+            selected=box_extract!(ptr,receipt).unwrap();
+            proof {before=*s;}
+            ptr
+        }),
+        verus_exec_expr!({
+            permission=release_slot::<T>(mask,id,Tracked(&mut *s),selected,Tracked(vs));
+        })
+    );
     assert forall|k:u8|k<7 implies #[trigger] points(q,*p,&s.b,k) by {
         assert(points(q,*p,&before.b,k));
     }
