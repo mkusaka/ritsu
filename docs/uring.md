@@ -1061,3 +1061,19 @@ handoff, failure fallback on a rejected send or spawn, result decoding
 and descriptor release before waking a disconnected pool waiter.
 Mutation controls remove each fallback independently. They protect
 the projection against source drift without proving channel delivery.
+
+### Finite prefix before a terminal window
+
+The [recovery client](../crates/verus-async/temporal/recovery.rs)
+applies reaper_progress with one consume action per scan. Given a
+finite history containing a matching tag or successful armed marker,
+first_covered chooses the earliest such window for the selected slot.
+project_disconnected_scan checks the head observation against the SQ
+cut and invokes the raw write client. A nonterminal scan preserves
+the permission and shortens the remaining distance by one. At distance
+zero the entry disappears. The control predicts release one scan early.
+
+The history supplies a future witness. This assumes eventual terminal
+evidence, preservation of CQ order and weakly fair local service.
+Missing evidence still permits indefinite retention. The projection
+does not derive those premises from kernel behavior or schedule fairness.

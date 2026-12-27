@@ -172,6 +172,14 @@ if "$verus" "${tla_args[@]}" "$tmp/bad_recovery.rs" >"$tmp/log" 2>&1 ||
 fi
 echo "Rejected consuming a terminal data CQE without retiring the slot."
 
+if "$verus" "${tla_args[@]}" --cfg early_window_control --verify-root --verify-function project_disconnected_scan "$recovery" >"$tmp/window" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/window" ||
+    ! grep -Fq 'assert(retired==ready)' "$tmp/window"; then
+    cat "$tmp/window" >&2
+    exit 1
+fi
+echo 'Rejected releasing a raw write one CQ window before its witness.'
+
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/drain.rs"

@@ -203,3 +203,91 @@ fn project_batch<T,F:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],id:u64,
     }
 }
 }
+
+verus! {
+spec fn covers_slot<T>(entry:Option<Entry<T>>,index:int,w:Window)->bool {
+    (w.armed && drain_seen(w.events@,w.events.len() as int))
+        || received(entry,index,tags(w.events@),w.events.len() as int)
+}
+
+spec fn distance<T>(entry:Option<Entry<T>>,index:int,history:Seq<Window>,n:nat)->bool {
+    &&& n<history.len()
+    &&& covers_slot(entry,index,history[n as int])
+    &&& forall|j:int|0<=j<n ==> !covers_slot(entry,index,#[trigger] history[j])
+}
+
+// The kernel supplies a finite witness, local service consumes the
+// prefix. Reuse the existing weak-fairness theorem at window granularity.
+proof fn finite_visible_prefix<T>(model:TempPred<RecoveryPhase>,entry:Option<Entry<T>>,
+    index:int,history:Seq<Window>)
+    requires model.entails(always(lift_action(reap_next()))),
+        model.entails(weak_fairness(consume_one())),
+        exists|n:int|0<=n<history.len() && covers_slot(entry,index,#[trigger] history[n]),
+    ensures exists|n:nat| #[trigger] distance(entry,index,history,n)
+        && model.entails(lift_state(visible(n)).leads_to(lift_state(freed()))),
+{
+    let witness=choose|n:int|0<=n<history.len() && covers_slot(entry,index,#[trigger] history[n]);
+    let first=first_covered(entry,index,history,witness as nat);
+    reaper_progress(model,first);
+    assert(distance(entry,index,history,first));
+}
+
+proof fn first_covered<T>(entry:Option<Entry<T>>,index:int,history:Seq<Window>,bound:nat)
+    ->(n:nat)
+    requires bound<history.len(),covers_slot(entry,index,history[bound as int]),
+    ensures distance(entry,index,history,n),
+    decreases bound,
+{
+    if exists|j:int|0<=j<bound && covers_slot(entry,index,#[trigger] history[j]) {
+        let j=choose|j:int|0<=j<bound && covers_slot(entry,index,#[trigger] history[j]);
+        first_covered(entry,index,history,j as nat)
+    } else {bound}
+}
+
+// Here the rank counts whole observations before the first window
+// containing a safe terminal event for the chosen slot. Derive the
+// release from CQEs and SQ evidence rather than the output state.
+fn project_disconnected_scan<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+    total:usize,pending:usize,pushed:bool,after_enter:usize,events:&[(u64,i32)],
+    index:usize,Ghost(image):Ghost<Seq<T>>,Ghost(ahead):Ghost<nat>,
+    Ghost(history):Ghost<Seq<Window>>)
+    ->(out:(usize,usize))
+    requires size_of::<T>()>0,image.len()==old(slots).len(),
+        index<old(slots).len(),old(slots)@[index as int].is_some(),
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j].unwrap().token<u64::MAX
+                && holds(old(slots)@[j].unwrap().payload,image[j]),
+        distance(old(slots)@[index as int],index as int,history,ahead),
+        history.len()>0,history[0].events@==events@,
+        history[0].armed==(total==old(slots).len() && pending==0 && pushed && after_enter==0),
+    ensures ahead>0 ==> distance(final(slots)@[index as int],index as int,history.drop_first(),(ahead-1) as nat),
+        final(slots).len()==old(slots).len(),
+        out.0 as int+out.1+remaining(final(slots)@,final(slots)@.len())
+            ==remaining(old(slots)@,old(slots)@.len()),
+        ahead>0 ==> final(slots)@[index as int]==old(slots)@[index as int]
+            && holds(final(slots)@[index as int].unwrap().payload,image[index as int]),
+        final(slots)@[index as int].is_none() <==> ahead==0,
+        consume_one()(RecoveryPhase::Visible(ahead),
+            if final(slots)@[index as int].is_none() {RecoveryPhase::Released}
+            else {RecoveryPhase::Visible((ahead-1) as nat)}),
+{
+    let ghost original=slots@[index as int];
+    assert(covers_slot(original,index as int,history[0])==(ahead==0));
+    let counted=disconnected_window(slots,total,pending,pushed,after_enter,events,Ghost(image));
+    let ghost retired=slots@[index as int].is_none();
+    let ghost ready=if cfg!(early_window_control) {ahead<=1} else {ahead==0};
+    assert(retired==ready);
+    proof {
+        if ahead>0 {
+            let tail=history.drop_first();
+            assert(tail[ahead-1]==history[ahead as int]);
+            assert forall|j:int|0<=j<ahead-1 implies
+                !covers_slot(original,index as int,#[trigger] tail[j]) by {
+                assert(tail[j]==history[j+1]);
+            }
+            assert(distance(original,index as int,tail,(ahead-1) as nat));
+        }
+    }
+    counted
+}
+}
