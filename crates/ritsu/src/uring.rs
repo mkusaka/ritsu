@@ -909,6 +909,117 @@ mod monitor_tests {
     }
 
     #[test]
+    fn cancelling_a_detached_peer_cannot_retract_its_wake() {
+        use std::sync::{mpsc, Mutex};
+
+        struct Pause(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl std::task::Wake for Pause {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+                self.1.lock().unwrap().recv().unwrap();
+                panic!("contained failure after peer cancellation");
+            }
+        }
+        struct Count(mpsc::Sender<()>);
+        impl std::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+            }
+        }
+
+        let monitor = Recovery::default();
+        let mut status = RecoveryStatus {
+            batch: 1,
+            consumed: 1,
+            unresolved: 1,
+            deferred: true,
+            drain_armed: true,
+            retired_by_drain: 0,
+        };
+        monitor.report(status);
+        let (entered, paused) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let (send, received) = mpsc::channel();
+        let first = Waker::from(Arc::new(Pause(entered, Mutex::new(gate))));
+        let second = Waker::from(Arc::new(Count(send)));
+        let mut live = std::pin::pin!(monitor.wait_for_retirement());
+        let mut peer = Box::pin(monitor.wait_for_retirement());
+        assert!(live
+            .as_mut()
+            .poll(&mut Context::from_waker(&first))
+            .is_pending());
+        assert!(peer
+            .as_mut()
+            .poll(&mut Context::from_waker(&second))
+            .is_pending());
+        drop(first);
+        drop(second);
+        status.unresolved = 0;
+        status.retired_by_drain = 1;
+        std::thread::scope(|scope| {
+            scope.spawn(|| monitor.report(status));
+            paused.recv().unwrap();
+            drop(peer);
+            monitor.report(status);
+            assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
+            resume.send(()).unwrap();
+        });
+        assert_eq!(received.try_iter().count(), 1);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(live.as_mut().poll(&mut cx), Poll::Ready(Some(status)));
+    }
+
+    #[test]
+    fn guarded_iteration_matches_ticket_selection_with_holes() {
+        use std::sync::Mutex;
+
+        struct Mark(usize, Arc<Mutex<Vec<usize>>>);
+        impl std::task::Wake for Mark {
+            fn wake(self: Arc<Self>) {
+                self.1.lock().unwrap().push(self.0);
+            }
+        }
+        // Four states per ticket: dropped, unpolled, registered, replaced.
+        // Append a listener after cancellation to exercise head reuse.
+        for mask in 0..256usize {
+            if cfg!(miri) && !matches!(mask, 0 | 1 | 27 | 108 | 177 | 228 | 255) {
+                continue;
+            }
+            let event = crate::primitives::Event::new();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut expected = Vec::new();
+            let mut listeners: Vec<_> = (0..4).map(|_| Some(Box::pin(event.listen()))).collect();
+            for (index, slot) in listeners.iter_mut().enumerate() {
+                let state = (mask >> (2 * index)) & 3;
+                if state == 0 {
+                    *slot = None;
+                } else if state >= 2 {
+                    for generation in 2..=state {
+                        let key = index * 4 + generation;
+                        let waker = Waker::from(Arc::new(Mark(key, seen.clone())));
+                        let mut cx = Context::from_waker(&waker);
+                        assert!(slot.as_mut().unwrap().as_mut().poll(&mut cx).is_pending());
+                    }
+                    expected.push(index * 4 + state);
+                }
+            }
+            let mut last = std::pin::pin!(event.listen());
+            let waker = Waker::from(Arc::new(Mark(16, seen.clone())));
+            let mut cx = Context::from_waker(&waker);
+            assert!(last.as_mut().poll(&mut cx).is_pending());
+            expected.push(16);
+            let count = listeners.iter().flatten().count() + 1;
+            assert_eq!(event.notify_guarded(), count);
+            assert_eq!(event.notify_guarded(), 0);
+            assert_eq!(*seen.lock().unwrap(), expected);
+            for mut listener in listeners.into_iter().flatten() {
+                assert!(listener.as_mut().poll(&mut cx).is_ready());
+            }
+            assert!(last.as_mut().poll(&mut cx).is_ready());
+        }
+    }
+
+    #[test]
     fn retirement_waits_do_not_keep_abandoned_listeners() {
         let monitor = Recovery::default();
         let mut cx = Context::from_waker(Waker::noop());

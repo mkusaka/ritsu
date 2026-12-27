@@ -1174,3 +1174,12 @@ traversal. A nonzero slot count preserves the live map and produces no
 receipts. A zero count empties the live map and returns all receipts. The
 slot slice is stable during the scan. The proof does not establish that
 kernel completions populate that slice faithfully.
+
+The monitor regressions replace 32 registrations before three partial
+reports, cancel a subset and contain callback panics. Another schedule
+pauses the first wake after detach. While paused, the test drops the
+second future and repeats the zero report. Resuming the first callback
+with a panic must still deliver the detached peer once. These cases
+exercise the real head and B-tree value iteration. The proof uses
+repeated minimum selection as the abstract traversal and trusts that
+the standard iterator visits every remaining value in order.
