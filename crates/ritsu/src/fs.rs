@@ -355,22 +355,58 @@ impl File<'_> {
     }
     /// Write once from several buffers. The count can be short.
     pub async fn write_vectored(&self, parts: Vec<Vec<u8>>) -> io::Result<usize> {
-        self.run(move |mut f| {
-            let views: Vec<_> = parts.iter().map(|p| IoSlice::new(p)).collect();
-            f.write_vectored(&views)
-        })
-        .await
+        self.write_vectored_owned(parts).await?.1
     }
     /// Read once into several buffers and return them with the count. An error
     /// does not return the buffers.
-    pub async fn read_vectored(
+    pub async fn read_vectored(&self, parts: Vec<Vec<u8>>) -> io::Result<(usize, Vec<Vec<u8>>)> {
+        let (parts, count) = self.read_vectored_owned(parts).await?;
+        Ok((count?, parts))
+    }
+    /// Write once and recover all original vectors even on a short write or
+    /// syscall error. Dispatch and cancellation follow [Self::write_owned].
+    pub async fn write_vectored_owned(
+        &self,
+        parts: Vec<Vec<u8>>,
+    ) -> io::Result<(Vec<Vec<u8>>, io::Result<usize>)> {
+        self.vectored_owned(parts, true).await
+    }
+    /// Read once and recover all original vectors even on EOF or a syscall
+    /// error. Dispatch and cancellation follow [Self::read_owned]. A successful
+    /// count covers the concatenated prefix, skipping empty vectors.
+    pub async fn read_vectored_owned(
+        &self,
+        parts: Vec<Vec<u8>>,
+    ) -> io::Result<(Vec<Vec<u8>>, io::Result<usize>)> {
+        self.vectored_owned(parts, false).await
+    }
+
+    async fn vectored_owned(
         &self,
         mut parts: Vec<Vec<u8>>,
-    ) -> io::Result<(usize, Vec<Vec<u8>>)> {
+        write: bool,
+    ) -> io::Result<(Vec<Vec<u8>>, io::Result<usize>)> {
         self.run(move |mut f| {
-            let mut views: Vec<_> = parts.iter_mut().map(|p| IoSliceMut::new(p)).collect();
-            let n = f.read_vectored(&mut views)?;
-            Ok((n, parts))
+            let extent = parts.iter().try_fold(0usize, |total, part| {
+                // IoSlice and IoSliceMut use a 32-bit length on Windows.
+                if cfg!(windows) && part.len() > u32::MAX as usize {
+                    return None;
+                }
+                total.checked_add(part.len())
+            });
+            let Some(requested) = extent else {
+                return Ok((parts, Err(io::ErrorKind::InvalidInput.into())));
+            };
+            let result = if write {
+                let views: Vec<_> = parts.iter().map(|p| IoSlice::new(p)).collect();
+                f.write_vectored(&views)
+            } else {
+                let mut views: Vec<_> = parts.iter_mut().map(|p| IoSliceMut::new(p)).collect();
+                f.read_vectored(&mut views)
+            };
+            let (parts, count) = finish_cursor(parts, requested, result);
+            let checked = count.and_then(|v| v.ok_or_else(|| io::ErrorKind::InvalidData.into()));
+            Ok((parts, checked))
         })
         .await
     }

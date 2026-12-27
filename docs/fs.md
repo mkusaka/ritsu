@@ -232,3 +232,18 @@ operand, the file permission is consumed before the permit permission,
 and the caller receives the same output. Passing the permit operand
 to the operation fails its precondition. The unwind path still depends
 on Rust field destruction order and the filesystem driver.
+
+### Vectored cursor ownership
+
+read_vectored_owned and write_vectored_owned submit one serialized
+blocking operation. They retain the outer vector and its inner allocations
+and return both the buffers and the syscall result. A successful count
+is a prefix across the vectors. A short result does not retry. The
+existing read_vectored and write_vectored interfaces keep their original
+result types. An outer error still means no reply, including worker loss.
+Dropping an admitted request relinquishes the reply and cannot undo I/O.
+
+The worker checks the aggregate length before constructing views, rejects
+oversized Windows entries and applies finish_cursor to the complete owner.
+The generic result check assumes the requested extent. View construction,
+the platform syscall and the actual descriptor remain trusted.

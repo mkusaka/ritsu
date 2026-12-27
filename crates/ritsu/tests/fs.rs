@@ -289,3 +289,36 @@ fn concurrent_positional_reads_do_not_move_the_cursor() -> io::Result<()> {
     fs.shutdown();
     result
 }
+
+#[test]
+fn vectored_cursor_returns_allocations_on_eof_and_error() -> io::Result<()> {
+    let root = Scratch::new("vectored-owned");
+    let fs = FileSystem::new(1, 2)?;
+    let result = LocalExecutor::new().run_until(async {
+        fs.create_dir_all(&root.0).await?;
+        let path = root.0.join("data");
+        let file = fs.create(&path).await?;
+        let parts = vec![Vec::new(), vec![42], Vec::new()];
+        let address = parts[1].as_ptr();
+        let (parts, written) = file.write_vectored_owned(parts).await?;
+        assert_eq!(written?, 1);
+        assert_eq!(parts[1].as_ptr(), address);
+        file.close().await?;
+
+        let file = fs.open(&path).await?;
+        let (mut parts, denied) = file.write_vectored_owned(parts).await?;
+        assert!(denied.is_err());
+        assert_eq!(parts[1].as_ptr(), address);
+        parts[1][0] = 0;
+        let (parts, read) = file.read_vectored_owned(parts).await?;
+        assert_eq!(read?, 1);
+        assert_eq!(parts[1], [42]);
+        let (parts, eof) = file.read_vectored_owned(parts).await?;
+        assert_eq!(eof?, 0);
+        assert_eq!(parts[1].as_ptr(), address);
+        assert_eq!(parts, [vec![], vec![42], vec![]]);
+        file.close().await
+    });
+    fs.shutdown();
+    result
+}
