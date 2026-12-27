@@ -218,3 +218,49 @@ fn ticketless_drop<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
     (saved,Ghost(log@[0]))
 }
 }
+
+verus! {
+// Full returns exactly the same private pointer. A retry can install
+// a listener or go straight back to the budget check. A listener that
+// has finished cannot keep the input across the guard reconstruction.
+fn retry_private<T,W>(mut input:wait_input::SendInput<PPtr<T>>,
+    listener:&mut Option<W>,Tracked(own):Tracked<PointsTo<T>>)
+    ->(out:(wait_input::SendInput<PPtr<T>>,Tracked<PointsTo<T>>))
+    requires own.is_init(),input.0==Some(own.pptr()),
+    ensures *final(listener)==*old(listener),out.0.0==input.0,out.1@==own,
+{
+    let raw=input.take();
+    assert(input.0.is_none());
+    if listener.is_some() {
+        let mut waiting=Some(raw);
+        let (returned,right)=resume_wait(listener,&mut waiting,Tracked(own));
+        assert(waiting.is_none());
+        (wait_input::SendInput(Some(returned)),right)
+    } else {
+        (wait_input::SendInput(Some(raw)),Tracked(own))
+    }
+}
+
+// Grant no admission between the last retry and cancellation. There
+// is no second listener or observer in the private guard's destructor.
+fn cancel_private<T,W,F,R:Fn(Withdrawal<W,T>)->Outcome<F>,D:Fn(F)>(
+    value:T,listener:&mut Option<W>,rechecked:bool,run:R,dispose:D)
+    ->(out:(Option<F>,Ghost<Seq<Outcome<F>>>))
+    requires forall|action:Withdrawal<W,T>| #[trigger] run.requires((action,)),
+        forall|failure:F| #[trigger] dispose.requires((failure,)),
+    ensures *final(listener)==*old(listener),out.1@.len()==1,
+        first_failure(out.1@,out.0),disposed(dispose,out.1@),
+        run.ensures((Withdrawal::Discard(Some(value)),),out.1@[0]),
+{
+    let (ptr,own)=PPtr::new(value);
+    let input=wait_input::SendInput(Some(ptr));
+    let (mut held,Tracked(right))=if rechecked {
+        retry_private(input,listener,own)
+    } else {(input,own)};
+    let mut raw=Some(held.take().into_inner(Tracked(right)));
+    let (failure,log)=withdraw_input(None::<W>,None,&mut raw,run,dispose);
+    assert(raw.is_none() && held.0.is_none());
+    assert(log@.last()==log@[0]);
+    (failure,log)
+}
+}

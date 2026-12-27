@@ -109,6 +109,7 @@ include!("../temporal/oneshot_steps.rs");
 include!("../../ritsu/proofs/support/failure.rs");
 include!("../../ritsu/proofs/shared/visits.rs");
 include!("../temporal/oneshot_session.rs");
+include!("../temporal/actor_reply.rs");
 
 verus! {
 // One lock interval implements two abstract cuts. Its intermediate

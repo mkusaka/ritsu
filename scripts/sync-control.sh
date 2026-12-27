@@ -753,3 +753,16 @@ if "$verus" "$tmp/lost_handoff.rs" --verify-only-module withdrawal \
     exit 1
 fi
 echo 'Rejected retiring the successor instead of waking it.'
+
+# A rejected actor message cannot authorize a reply receiver.
+sed 's/^        Err((message, _)) => Err(message),/        Err((_, _)) => Ok(receipt),/' \
+    crates/ritsu/src/channel/actor_steps.rs >"$tmp/actor_steps.rs"
+printf 'mod actor_steps;\nfn main() {}\n' >"$tmp/actor_receipt.rs"
+if "$verus" "$tmp/actor_receipt.rs" --verify-only-module actor_steps \
+    --verify-function admitted >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'actor_steps.rs' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected releasing the reply receiver after failed admission.'

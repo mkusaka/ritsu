@@ -513,7 +513,7 @@ pub(crate) async fn wait_for_retry(mut listener: impl Future<Output = ()> + Unpi
 
 // The future may be cancelled before its first poll or while a budget
 // check is pending. The queued offer or listener replaces this owner.
-pub(crate) struct SendInput<T>(pub(crate) Option<T>);
+pub(crate) use wait_input::SendInput;
 
 impl<T> Drop for SendInput<T> {
     fn drop(&mut self) {

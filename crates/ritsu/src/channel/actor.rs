@@ -2,11 +2,11 @@
 //! task is created. The application owns the actor loop and shutdown.
 use super::{mpsc, RecvError, SendError, TryRecvError, TrySendError};
 use crate::oneshot;
-use std::fmt;
+use std::{fmt, future::Future};
 
-include!("actor_steps.rs");
-macro_rules! run { ($($i:item)*)=>{$($i)*}; }
-actor_steps!(run);
+#[path = "actor_steps.rs"]
+mod actor_steps;
+use actor_steps::admitted;
 
 type Entry<M, R> = (M, Option<oneshot::Sender<R>>);
 /// A cloneable handle for sending messages `M` and awaiting replies `R`.
@@ -97,32 +97,39 @@ impl<M, R> Address<M, R> {
     }
     /// Wait for capacity and send without a reply. Dropping the future before it
     /// completes discards the message.
-    pub async fn tell(&self, message: M) -> Result<(), SendError<M>> {
-        self.0
-            .send((message, None))
-            .await
-            .map_err(|e| SendError(e.0 .0))
+    pub fn tell(&self, message: M) -> impl Future<Output = Result<(), SendError<M>>> + '_ {
+        let send = self.0.send((message, None));
+        async move { send.await.map_err(|e| SendError(e.0 .0)) }
     }
     /// Wait for capacity, send, and return a receiver for the reply.
     ///
     /// Dropping this future before it completes discards the message. Dropping the
     /// returned receiver afterwards does not retract the accepted request.
-    pub async fn request(&self, message: M) -> Result<oneshot::Receiver<R>, SendError<M>> {
-        let (reply, receipt) = oneshot::channel();
-        let result = self.0.send((message, Some(reply))).await.map_err(|e| e.0);
-        admitted(result, receipt).map_err(SendError)
+    pub fn request(
+        &self,
+        message: M,
+    ) -> impl Future<Output = Result<oneshot::Receiver<R>, SendError<M>>> + '_ {
+        // Protect the message immediately but allocate the reply only on poll.
+        let mut input = super::SendInput(Some(message));
+        async move {
+            let (reply, receipt) = oneshot::channel();
+            let send = self.0.send((input.take(), Some(reply)));
+            drop(input);
+            let result = send.await.map_err(|e| e.0);
+            admitted(result, receipt).map_err(SendError)
+        }
     }
     /// Send and wait for the reply.
     ///
     /// Dropping the future while it waits for the reply does not retract the
     /// request. An [`AskError::Abandoned`] or cancelled call may already have
     /// caused side effects in the actor.
-    pub async fn ask(&self, message: M) -> Result<R, AskError<M>> {
-        let receipt = self
-            .request(message)
-            .await
-            .map_err(|e| AskError::Closed(e.0))?;
-        receipt.await.map_err(|_| AskError::Abandoned)
+    pub fn ask(&self, message: M) -> impl Future<Output = Result<R, AskError<M>>> + '_ {
+        let request = self.request(message);
+        async move {
+            let receipt = request.await.map_err(|e| AskError::Closed(e.0))?;
+            receipt.await.map_err(|_| AskError::Abandoned)
+        }
     }
 }
 

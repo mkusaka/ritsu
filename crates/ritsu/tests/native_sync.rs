@@ -2595,3 +2595,77 @@ fn private_sender_mailbox() {
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     }
 }
+
+#[test]
+fn actor_input_tell() {
+    #[cfg(not(miri))]
+    if !drop_child("actor_input_tell") {
+        return;
+    }
+    let (address, mut mailbox) = channel::actor::bounded::<_, ()>(1);
+    for defer in [false, true] {
+        cancel_sender(defer, |message| address.tell(message));
+        assert!(matches!(mailbox.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[test]
+fn actor_input_request() {
+    #[cfg(not(miri))]
+    if !drop_child("actor_input_request") {
+        return;
+    }
+    let (address, mut mailbox) = channel::actor::bounded::<_, ()>(1);
+    for defer in [false, true] {
+        cancel_sender(defer, |message| address.request(message));
+        assert!(matches!(mailbox.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[test]
+fn actor_input_ask() {
+    #[cfg(not(miri))]
+    if !drop_child("actor_input_ask") {
+        return;
+    }
+    let (address, mut mailbox) = channel::actor::bounded::<_, ()>(1);
+    for defer in [false, true] {
+        cancel_sender(defer, |message| address.ask(message));
+        assert!(matches!(mailbox.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[test]
+fn sealed_actor_reply_can_drop_its_receiver_inside_the_wake() {
+    use ritsu::oneshot::Receiver;
+    use std::sync::{Mutex as Slot, Weak};
+
+    struct Cancel(Weak<Slot<Option<Receiver<PanicInput>>>>);
+    impl Wake for Cancel {
+        fn wake(self: Arc<Self>) {
+            let slot = self.0.upgrade().unwrap();
+            let receiver = slot.lock().unwrap().take().unwrap();
+            drop(receiver);
+        }
+    }
+
+    let (address, mut mailbox) = channel::actor::bounded(1);
+    let mut receiver = LocalExecutor::new().run_until(address.request(9)).unwrap();
+    let slot = Arc::new(Slot::new(None));
+    let wake = Waker::from(Arc::new(Cancel(Arc::downgrade(&slot))));
+    let mut cx = Context::from_waker(&wake);
+    assert!(Pin::new(&mut receiver).poll(&mut cx).is_pending());
+    *slot.lock().unwrap() = Some(receiver);
+    drop(wake);
+
+    assert!(mailbox.close());
+    let request = mailbox.try_recv().unwrap();
+    assert_eq!(request.message, 9);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let reply = request.reply.unwrap();
+    assert!(reply.send(PanicInput(drops.clone())).is_ok());
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert_eq!(Arc::weak_count(&slot), 0);
+    assert!(matches!(mailbox.try_recv(), Err(TryRecvError::Closed)));
+}

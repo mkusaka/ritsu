@@ -1217,12 +1217,29 @@ Dropping the mailbox abandons queued requests. Failed admission returns
 the message, whereas a dropped reply after admission reports abandonment.
 Cancelling the caller after admission does not retract the message.
 
+Each send method returns a borrowing future. Constructing it immediately
+puts the message under a cancellation guard. A request allocates its
+reply only on first poll. The checked input transfer moves the message
+into the FIFO send before the first suspension. The source check pins
+this ordering for tell, request and ask. The admission function is shared
+unchanged by the runtime, Verus and Loom.
+
+[Reply cancellation inside the wake](../crates/verus-async/temporal/actor_reply.rs)
+also carries the actual tracked reply endpoint through a capacity-one
+FIFO. The actor drains the admitted request after sealing. Its reply
+detaches the registered callback, which drops the receiver before
+returning. A failed payload destructor can therefore outlive the
+receiver endpoint. The proof retains the callback receipt through
+disposal and checks the failure bit when that receipt retires. It
+assumes the callback propagates the nested failure unchanged. A
+regression checks that a committed send survives this callback and
+releases its final observer reference.
+
 The [proof](../crates/ritsu/proofs/actor.rs) composes the actual queue,
 admission and publication transitions with linear request and response
 payloads. A client checks one accepted or rejected request across a seal,
 early cancellation, late discard, abandonment and successful consumption.
-Returning a receipt for a rejected message fails verification (28 items
-before mutation). [Loom](../crates/ritsu/loom/tests/actor.rs) races
+The negative control rejects returning a receipt for a rejected message. [Loom](../crates/ritsu/loom/tests/actor.rs) races
 reply and caller cancellation. [Miri tests](../crates/ritsu/tests/actor.rs)
 cover independent callers, out-of-order replies, admission cancellation
 and inbox drop. Reply identity across unbounded histories, actor progress
@@ -3166,6 +3183,14 @@ a proper subset after close. A live offer consumes its own tracked
 permission. A previously matched offer has no private permission, so
 the final visit receives an empty option. Every peer retains its own
 registration, value and permission.
+
+Priority, rendezvous and mailbox senders protect the input before first
+poll and across budget checks. The checked input transfer clears the guard
+before handing the message to a send operation. On a full queue, priority
+and mailbox senders rearm the guard with the returned value before the
+next budget check. A rendezvous offer owns its input after publication.
+The retry proof assumes a full queue returns the same value and that no
+user code runs between these transfers.
 
 Priority and mailbox senders retain a value while awaiting a listener.
 That wait owns the listener and the value together. On cancellation

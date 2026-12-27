@@ -162,7 +162,6 @@ impl<T> Sender<T> {
             channel: &self.0 .0,
             ticket: None,
         };
-        let value = &mut input.0;
         poll_fn(|cx| {
             let wake = cx.waker().clone();
             let mut state = offer.channel.lock().unwrap();
@@ -203,7 +202,7 @@ impl<T> Sender<T> {
                 crate::primitives::retire_observer(Some(old));
                 return Poll::Pending;
             }
-            let value = value.take().unwrap();
+            let value = input.take();
             if *closed {
                 drop(state);
                 retire_committed(Some(wake));

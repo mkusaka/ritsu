@@ -719,3 +719,40 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed listener cleanup mutation: {cut}")
     print("Value-bearing waits and mailbox cleanup matched, six mutations rejected")
+
+
+def check_actor_input(actor):
+    exact(actor, "pub fn tell(", """
+        let send=self.0.send((message,None));
+        async move {send.await.map_err(|e|SendError(e.0.0))}
+    """)
+    exact(actor, "pub fn request(", """
+        let mut input=super::SendInput(Some(message));
+        async move {
+            let (reply,receipt)=oneshot::channel();
+            let send=self.0.send((input.take(),Some(reply)));
+            drop(input);
+            let result=send.await.map_err(|e|e.0);
+            admitted(result,receipt).map_err(SendError)
+        }
+    """)
+    exact(actor, "pub fn ask(", """
+        let request=self.request(message);
+        async move {
+            let receipt=request.await.map_err(|e|AskError::Closed(e.0))?;
+            receipt.await.map_err(|_|AskError::Abandoned)
+        }
+    """)
+
+
+if __name__ == "__main__":
+    actor = source("crates/ritsu/src/channel/actor.rs")
+    check_actor_input(actor)
+    for cut in ("letsend=self.0.send((message,None));", "input.take()",
+                "admitted(result,receipt)", "letrequest=self.request(message);"):
+        try:
+            check_actor_input(actor.replace(cut, ""))
+        except Mismatch:
+            continue
+        raise ValueError(f"unnoticed actor message mutation: {cut}")
+    print("Actor message guards and admission matched, four mutations rejected")

@@ -194,7 +194,8 @@ impl<T> Sender<T> {
     ) -> Result<(), SendError<T>> {
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
-            let mut value = input.0.take().unwrap();
+            let mut value = input.take();
+            drop(input);
             value = match self.send_now(priority, value, true) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Closed(value)) => return Err(SendError(value)),
@@ -207,7 +208,7 @@ impl<T> Sender<T> {
                 Err(TrySendError::Full(v)) => value = v,
             }
             value = super::wait_with_input(value, listener).await;
-            input.0 = Some(value);
+            input = super::SendInput(Some(value));
         }
     }
 }

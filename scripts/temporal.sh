@@ -135,6 +135,22 @@ session_control interpretation 's/else if self.failed@ {Cut::Suppressed}/else if
 session_control budget_poll 's/if metered .*Slot::Empty.*exhausted {/if false {/' \
     'out.0.is_none()=='
 
+# A callback that lost the receiver to a panicking destructor must
+# not be counted as successful when the wake returns to the sender.
+sed '/temporal\/actor_reply.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
+    "$registration" >"$tmp/temporal/registration.rs"
+sed -e 's|"../../ritsu/src/|"'"$PWD/crates/ritsu/src/"'|g' \
+    -e 's/s.finish(Tracked(callback),error.is_none());/s.finish(Tracked(callback),true);/' \
+    "$root/temporal/actor_reply.rs" >"$tmp/temporal/actor_reply.rs"
+if "$verus" "${tla_args[@]}" "$tmp/temporal/registration.rs" --verify-only-module publication \
+    --verify-function withdraw_actor_reply >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 's.edge@.in_flight==error.is_some()' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected counting a failed actor callback as a successful wake.'
+
 # Break the production function itself. Its own contract must reject it.
 sed '/temporal\/oneshot_steps.rs/!s|include!("\.\./|include!("'"$PWD/$root/"'|g' \
     "$registration" >"$tmp/temporal/registration.rs"

@@ -24,3 +24,19 @@ pub(super) fn visit<W, T>(
         (None, input.take())
     }
 }
+
+// This guard is live across budget checks. The channel module supplies
+// the Drop implementation, which sees an empty slot after take.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct SendInput<T>(pub(crate) Option<T>);
+
+impl<T> SendInput<T> {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).0.is_some(),
+        ensures Some(out)==old(self).0, final(self).0.is_none(),
+    ))]
+    pub(crate) fn take(&mut self) -> T {
+        self.0.take().unwrap()
+    }
+}

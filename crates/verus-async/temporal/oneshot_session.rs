@@ -394,6 +394,7 @@ fn discard_reply<T,W,F,R:Fn(T)->Outcome<F>,D:Fn(F)>(
         forall|item:T| #[trigger] run.requires((item,)),
         forall|f:F| #[trigger] dispose.requires((f,)),
     ensures final(session).inv(),!final(session).live(false),
+        final(session).live(true)==old(session).live(true),
         final(session).calls==old(session).calls,
         step(old(session).log@,Event::Close,final(session).log@),
         advance()(old(session).cut(),final(session).cut()),

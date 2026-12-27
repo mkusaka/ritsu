@@ -1,20 +1,10 @@
 include!("channel.rs");
-include!("../src/channel/actor_steps.rs");
+#[path = "../src/channel/actor_steps.rs"]
+mod actor_steps;
+#[path = "../src/channel/wait_input.rs"]
+mod wait_input;
+use actor_steps::admitted;
 use vstd::simple_pptr::PPtr;
-
-macro_rules! checked_actor {
-    (fn admitted<M,S,R>($x:ident:Result<(),(M,Option<S>)>,$r:ident:R)->Result<R,M> $body:block) => {
-        verus! {
-            fn admitted<M,S,R>($x:Result<(),(M,Option<S>)>,$r:R)->(out:Result<R,M>)
-                ensures match $x {
-                    Ok(())=>out==Ok::<R,M>($r),
-                    Err((m,_))=>out==Err::<R,M>(m),
-                },
-            $body
-        }
-    }
-}
-actor_steps!(checked_actor);
 
 mod response {
 include!("../../verus-memory/proofs/publication.rs");
@@ -58,7 +48,9 @@ fn request<M,R>(message:M,answer:R,closed:bool,before:bool,after:bool,abandon:bo
 {
     let (payload,Tracked(owner))=PPtr::new(message);
     let mut q=VecDeque::new();
-    let result=commit(&mut q,closed,1,(payload,Some(1u8)));
+    let mut input=wait_input::SendInput(Some(payload));
+    let result=commit(&mut q,closed,1,(input.take(),Some(1u8)));
+    assert(input.0.is_none());
     let admission=match result {
         Ok(())=>Ok(()),
         Err(TrySendError::Closed(entry))=>Err(entry),

@@ -7,12 +7,12 @@ use std::collections::VecDeque;
 #[path = "../../src/channel_steps.rs"]
 mod channel_steps;
 use channel_steps::{commit, consume, seal, TrySendError};
-include!("../../src/channel/actor_steps.rs");
+#[path = "../../src/channel/actor_steps.rs"]
+mod actor_steps;
+use actor_steps::admitted;
 #[path = "../../../verus-memory/src/transitions.rs"]
 mod transitions;
 use transitions::*;
-macro_rules! run { ($($i:item)*)=>{$($i)*}; }
-actor_steps!(run);
 
 #[test]
 fn accepted_call_racing_cancellation_has_one_response_owner() {

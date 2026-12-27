@@ -132,7 +132,8 @@ impl<T> Sender<T> {
         let mut listener = None;
         loop {
             std::future::poll_fn(crate::coop::poll_available).await;
-            let mut value = input.0.take().unwrap();
+            let mut value = input.take();
+            drop(input);
             value = match resolve_send(self.send_now(value, true)) {
                 Ok(done) => {
                     if done.is_err() {
@@ -147,7 +148,7 @@ impl<T> Sender<T> {
             } else {
                 listener = Some(self.0.as_ref().0.writable.listen());
             }
-            input.0 = Some(value);
+            input = crate::channel::SendInput(Some(value));
         }
     }
 }
