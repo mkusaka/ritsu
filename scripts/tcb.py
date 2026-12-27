@@ -24,9 +24,14 @@ def contracts(text):
     code = re.sub(r"//[^\n]*", "", text)
     for match in re.finditer(r"\bverus_\w*(?:only|keep_ghost)\w*", code):
         before, after = code[:match.start()], code[match.end():]
-        contract = before.endswith("cfg_attr(") and re.match(r",\s*verus_(?:spec|verify)\b", after)
+        contract = before.endswith("cfg_attr(") and re.match(
+            r",\s*(?:verus_(?:spec|verify)|verifier::exec_allows_no_decreases_clause)\b", after)
         imported = before.endswith("#[cfg(") and re.match(r"\)\]\s*(?:pub(?:\([^)]*\))?\s+)?use\b", after)
-        ghost = before.endswith("#[cfg(") and re.match(r"\)\]\s*proof(?:_decl)?!", after)
+        ghost = before.endswith("#[cfg(") and re.match(r"\)\]\s*proof(?:_decl|_with)?!", after)
+        # A block of definitions is fine if every function in it is a specification.
+        defined = before.endswith("#[cfg(") and re.match(r"\)\]\s*verus!\s*\{(.*?)\n\}\n", after, re.S)
+        if defined and not re.search(r"(?<!\bspec )\bfn\b", defined[1]):
+            continue
         if not (contract or imported or ghost):
             yield code.count("\n", 0, match.start()) + 1
 

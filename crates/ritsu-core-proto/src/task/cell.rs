@@ -6,14 +6,32 @@ pub(crate) use guarded::{Cell, Owned};
 #[cfg(not(feature = "held-guards"))]
 pub(crate) use raw::{Cell, Owned};
 
+/// The place of a value, to tell tasks apart.
+pub(crate) fn address<T>(of: &T) -> usize {
+    std::ptr::from_ref(of).addr()
+}
+
 /// Made once with each task, for its handle. It is empty, and Verus keeps there what the
 /// handle owns. `W` is the content of the cell with the waker.
 pub(crate) struct Token<W>(std::marker::PhantomData<fn() -> W>);
 
 impl<W> Token<W> {
-    /// Only `rights::place` calls this.
+    /// Only `Cells::new` calls this.
     pub(crate) fn new() -> Self {
         Self(std::marker::PhantomData)
+    }
+
+    /// Verus takes out here what the handle owns, for an operation, and puts the rest back
+    /// in `renew`.
+    #[inline(always)]
+    pub(crate) fn open(self) -> Self {
+        self
+    }
+
+    /// See `open`.
+    #[inline(always)]
+    pub(crate) fn renew(self) -> Self {
+        self
     }
 }
 

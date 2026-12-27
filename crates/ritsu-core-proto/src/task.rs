@@ -114,8 +114,10 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    let cells = Cells::new(Stage::Future(future), None);
-    let (task, side) = rights::place(Task::<F, H> { header, cells }, |task| &task.cells);
+    let (cells, token) = Cells::new(Stage::Future(future), None);
+    let task = Arc::new(Task::<F, H> { header, cells });
+    // The cells stay here until the last reference is gone.
+    let side = task.cells.side(token);
     let handle = Handle {
         task: Some(task.clone()),
         side: Some(side),
@@ -298,8 +300,12 @@ impl<H: Schedule> Reference<H> {
 
 trait Join<T>: Send + Sync {
     /// The side is there before and after each call, until the output goes out.
-    fn join(&self, waker: &Waker, side: &mut Option<Side>) -> Poll<Result<T, JoinError>>;
-    fn detach(&self, side: Side);
+    fn join(
+        &self,
+        waker: &Waker,
+        side: &mut Option<Side<Option<Waker>>>,
+    ) -> Poll<Result<T, JoinError>>;
+    fn detach(&self, side: Side<Option<Waker>>);
     fn abort(self: Arc<Self>);
     fn is_finished(&self) -> bool;
 }
@@ -317,7 +323,11 @@ where
     F::Output: Send + 'static,
     H: Schedule,
 {
-    fn join(&self, waker: &Waker, side: &mut Option<Side>) -> Poll<Result<F::Output, JoinError>> {
+    fn join(
+        &self,
+        waker: &Waker,
+        side: &mut Option<Side<Option<Waker>>>,
+    ) -> Poll<Result<F::Output, JoinError>> {
         let old = side.take().unwrap_or_else(|| broken());
         let mut own = match self.cells.reclaim(old) {
             Ok(own) => own,
@@ -347,7 +357,7 @@ where
         }
     }
 
-    fn detach(&self, side: Side) {
+    fn detach(&self, side: Side<Option<Waker>>) {
         let Finished { waker, stage } = self.cells.detach(side);
         if let Some(stage) = stage {
             discard(take(stage));
@@ -371,7 +381,7 @@ where
 pub struct Handle<T> {
     task: Option<Arc<dyn Join<T>>>,
     /// None after the output went out, and for a task that never started.
-    side: Option<Side>,
+    side: Option<Side<Option<Waker>>>,
 }
 
 impl<T> Handle<T> {
@@ -397,11 +407,15 @@ impl<T> Handle<T> {
     {
         struct Refused(std::sync::Mutex<Option<JoinError>>);
         impl<T> Join<T> for Refused {
-            fn join(&self, _: &Waker, _: &mut Option<Side>) -> Poll<Result<T, JoinError>> {
+            fn join(
+                &self,
+                _: &Waker,
+                _: &mut Option<Side<Option<Waker>>>,
+            ) -> Poll<Result<T, JoinError>> {
                 let error = self.0.lock().unwrap().take();
                 Poll::Ready(Err(error.unwrap_or(JoinError::Cancelled)))
             }
-            fn detach(&self, _: Side) {}
+            fn detach(&self, _: Side<Option<Waker>>) {}
             fn abort(self: Arc<Self>) {}
             fn is_finished(&self) -> bool {
                 true

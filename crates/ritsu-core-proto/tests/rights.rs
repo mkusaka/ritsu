@@ -32,7 +32,7 @@ mod task {
     mod rights;
     use {cell::Owned, rights::*};
     type Text = Cells<String, u8>;
-    fn new() -> std::sync::Arc<Text> { place(Cells::new(String::new(), 0), |cells| cells).0 }
+    fn new() -> Text { Text::new(String::new(), 0).0 }
     PROGRAM
 }
 "#;
@@ -101,8 +101,8 @@ fn a_paused_task_cannot_be_used() {
     refused(
         "after-detach",
         "E0382",
-        "fn f(t: &Text, side: Side) { t.detach(side); let _ = t.reclaim(side); }",
-        "fn f(t: &Text, side: Side) { t.detach(side); }",
+        "fn f(t: &Text, side: Side<u8>) { t.detach(side); let _ = t.reclaim(side); }",
+        "fn f(t: &Text, side: Side<u8>) { t.detach(side); }",
     );
 }
 
@@ -156,8 +156,8 @@ fn there_is_one_right_at_a_time() {
     refused(
         "side-clone",
         "E0599",
-        "fn f(side: Side) { let two = side.clone(); }",
-        "fn f(side: Side) { let one = side; }",
+        "fn f(side: Side<u8>) { let two = side.clone(); }",
+        "fn f(side: Side<u8>) { let one = side; }",
     );
 }
 
@@ -172,8 +172,8 @@ fn a_right_cannot_be_made_outside() {
     refused(
         "copy-side",
         "E0507",
-        "fn f(side: &Side) -> Side { *side }",
-        "fn f(side: Side) -> Side { side }",
+        "fn f(side: &Side<u8>) -> Side<u8> { *side }",
+        "fn f(side: Side<u8>) -> Side<u8> { side }",
     );
 }
 
@@ -241,8 +241,8 @@ fn a_wrong_state_or_a_wrong_task_ends_the_process() {
         ),
         (
             "side-of-another",
-            "let (a, side) = place(Cells::new(1u8, 0u8), |cells| cells);
-             let (b, _) = place(Cells::new(1u8, 0u8), |cells| cells);
+            "let ((a, token), b) = (Text::new(String::new(), 0), new());
+             let side = a.side(token);
              let _ = b.reclaim(side);",
         ),
     ] {
