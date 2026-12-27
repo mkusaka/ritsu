@@ -507,9 +507,9 @@ fn reaper_callback_rejects_only_its_own_live_wait() {
     });
 }
 
-include!("../../src/ring_budget_steps.rs");
-macro_rules! budget_items { ($($item:item)*) => { $($item)* }; }
-ring_budget_steps!(budget_items);
+#[path = "../../src/ring_budget_steps.rs"]
+mod ring_budget_steps;
+use ring_budget_steps::{refund_slots, settle_charge, take_slots};
 
 #[test]
 fn replacement_capacity_requires_exit_and_terminal_retirement() {

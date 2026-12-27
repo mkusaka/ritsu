@@ -5,9 +5,9 @@ use std::{
     time::Duration,
 };
 
-include!("../ring_budget_steps.rs");
-macro_rules! steps { ($($item:item)*) => { $($item)* }; }
-ring_budget_steps!(steps);
+#[path = "../ring_budget_steps.rs"]
+mod ring_budget_steps;
+use ring_budget_steps::{refund_slots, settle_charge, take_slots};
 
 /// A shared ceiling on outstanding request slots across native drivers.
 /// Each driver reserves its full capacity. Closing a handle, timing out

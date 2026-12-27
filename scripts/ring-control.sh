@@ -238,10 +238,10 @@ fi
 echo 'Rejected charging a different owner during duplicate delivery.'
 
 cp crates/ritsu/proofs/ring_budget.rs "$tmp/proofs/"
-sed 's/exited && pending==0/exited || pending==0/' crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
+sed 's/^    if exited && pending == 0/    if exited || pending == 0/' crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'if $exit && $u==0' "$tmp/log"; then
+   ! grep -Fq 'ensures if exited && pending == 0' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -263,11 +263,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/flight_settlemen
 fi
 echo 'Rejected ignoring neighboring live descriptors and buffers at settlement.'
 
-for mutation in 's/Some(n)=>n,None=>0/Some(_)=>0,None=>0/' 's/Some(refund(ticket))/None/'; do
+for mutation in 's/reported.unwrap_or(0)/0/' 's/release_charge(charge, exited, pending).map(refund)/None/'; do
     sed "$mutation" crates/ritsu/src/ring_budget_steps.rs >"$tmp/src/ring_budget_steps.rs"
     if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/ring_budget.rs" >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-       ! grep -Fq '$r.ensures' "$tmp/log"; then
+       ! grep -Fq 'refund.ensures' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
