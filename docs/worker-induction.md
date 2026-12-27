@@ -840,3 +840,24 @@ the initial distance. Selection stops the rank argument. Whether a peer
 has already taken the selected job is a separate question. Negative
 controls replace the first marked bit with the word base, freeze the
 owner cursor and repeatedly read the first word.
+
+Loom also exercises the production mark lookup and cursor advancement
+with 65 and 129 queues. A producer concurrently changes three nearby
+bits while the owner retires stale marks. The pinned target at lane
+zero stays visible, including when the first word is read twice. It is
+reached within four visits from the last three lanes.
+
+`mark_edit` projects the publication OR and the lane offset from
+`Marks::set` and uses the existing checked retirement. Every other bit
+is the union of its previous state and concurrent sets. `replay_marks`
+starts from an empty word and preserves clear padding through arbitrary
+finite edits with at most one publication during each clear/recheck.
+The general single-edit lemma permits any padded peer mask. This
+supplies padding for scans of these histories, without a claim that
+every production history has already been mapped to the replay.
+
+The capacity check pins the constructor's zero initialization and
+`div_ceil` argument. Its quotient projection avoids an overflowing
+addition and derives the scan length and index addition bounds for
+every positive machine-width capacity. A zero count has no word and
+never enters the nonempty owner service client.

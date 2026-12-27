@@ -135,6 +135,17 @@ fn mark_distance(first:usize,target:usize,words:usize)->(out:usize)
     if target>first {target-first} else {words-first+target}
 }
 
+// Projection of usize::div_ceil after checking Marks::new. Avoid a
+// count+63 intermediate so the projection also covers usize::MAX.
+fn mark_size(count:usize)->(words:usize)
+    ensures (words==0)==(count==0),2*words<=usize::MAX,
+        count>0 ==> (words as int-1)*64<count<=words as int*64,
+{
+    if count==0 {return 0;}
+    assert(usize::MAX>=64);
+    1+(count-1)/64
+}
+
 fn mark_word(first:usize,step:usize,words:usize)->(out:usize)
     requires first<words,step<=words,2*words<=usize::MAX,
     ensures out<words,out==if first+step<words {first+step} else {first+step-words},
@@ -343,6 +354,93 @@ fn retire_mark(word:u64,mask:u64,concurrent:u64,empty:bool)->(out:(bool,u64))
     assert(((((word & !mask) | concurrent) | mask) & !mask)==((word | concurrent) & !mask)) by(bit_vector);
     assert(((((word & !mask) | concurrent) | mask) & mask)==mask) by(bit_vector);
     // RETIRE_MARK
+}
+
+fn post_mark(word:u64,mask:u64)->(out:u64)
+    ensures out==word | mask,
+{
+    // POST_MARK
+}
+
+// Only the addressed position can differ from the union of the old
+// marks and those published by peers during a retirement.
+#[verifier::spinoff_prover]
+proof fn frame_bit(word:u64,peers:u64,after:u64,offset:u64,k:u64)
+    requires offset<64,k<64,k!=offset,
+        (after & !(1u64<<offset))==((word | peers) & !(1u64<<offset)),
+    ensures set_bit(after,k)==(set_bit(word,k) || set_bit(peers,k)),
+{
+    assert((((after>>k)&1u64)==1u64) <==>
+        (((word>>k)&1u64)==1u64 || ((peers>>k)&1u64)==1u64)) by(bit_vector)
+        requires offset<64,k<64,k!=offset,
+            (after & !(1u64<<offset))==((word | peers) & !(1u64<<offset));
+}
+
+#[verifier::spinoff_prover]
+fn mark_edit(queue:usize,count:usize,word:u64,peers:u64,retiring:bool,empty:bool)->(after:u64)
+    requires queue<count,padded(word,(queue/64) as int,count),padded(peers,(queue/64) as int,count),
+        !retiring ==> peers==0,
+    ensures padded(after,(queue/64) as int,count),
+        !retiring || !empty ==> set_bit(after,(queue%64) as u64),
+        forall|k:u64| k<64 && k!=queue%64 ==> (#[trigger] set_bit(after,k))
+            ==(set_bit(word,k) || set_bit(peers,k)),
+{
+    // QUEUE_MASK
+    let after=if retiring {retire_mark(word,mask,peers,empty).1} else {post_mark(word,mask)};
+    proof {
+        if !retiring {
+            assert(((word | mask) & !mask)==((word | peers) & !mask)) by(bit_vector) requires peers==0;
+            assert(((word | mask) & mask)==mask) by(bit_vector);
+        }
+        if !retiring || !empty {
+            assert(((after>>offset)&1u64)==1u64) by(bit_vector)
+                requires (after & mask)==mask,mask==1u64<<offset,offset<64;
+        }
+        assert forall|k:u64| k<64 && k!=queue%64 implies (#[trigger] set_bit(after,k))
+            ==(set_bit(word,k) || set_bit(peers,k)) by {
+            frame_bit(word,peers,after,offset,k);
+        }
+        assert forall|k:u64| k<64 && #[trigger] set_bit(after,k) implies queue/64*64+k<count by {
+            if k==offset {assert(queue/64*64+k==queue);}
+            else {assert(set_bit(word,k) || set_bit(peers,k));}
+        }
+    }
+    after
+}
+
+spec fn in_word(item:(usize,bool,bool,Option<usize>),index:usize,count:usize)->bool {
+    &&& item.0<count && item.0/64==index
+    &&& item.3.is_some() ==> item.1 && item.3.unwrap()<count && item.3.unwrap()/64==index
+}
+
+// Every edit starts at an actual lane. One concurrent set can occur in
+// the clear/recheck window. Other sets compose as separate edits.
+fn replay_marks(index:usize,count:usize,trace:&Vec<(usize,bool,bool,Option<usize>)>)->(out:u64)
+    requires index as int*64<count,
+        forall|j:int| 0<=j<trace.len() ==> in_word(#[trigger] trace@[j],index,count),
+    ensures padded(out,index as int,count),
+{
+    proof {
+        assert forall|k:u64| k<64 implies !(#[trigger] set_bit(0u64,k)) by {
+            assert((0u64>>k)&1u64==0u64) by(bit_vector);
+        }
+    }
+    let mut word=0u64;
+    let mut i=0usize;
+    while i<trace.len()
+        invariant i<=trace.len(),padded(word,index as int,count),padded(0u64,index as int,count),
+            forall|j:int| 0<=j<trace.len() ==> in_word(#[trigger] trace@[j],index,count),
+        decreases trace.len()-i,
+    {
+        let (queue,retiring,empty,arrival)=trace[i];
+        let peers=match arrival {
+            Some(peer)=>mark_edit(peer,count,0,0,false,false),
+            None=>0,
+        };
+        word=mark_edit(queue,count,word,peers,retiring,empty);
+        i+=1;
+    }
+    word
 }
 
 // An unsuccessful wait still counts as an attempt. The clock and OS

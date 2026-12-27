@@ -77,6 +77,43 @@ mod protocol {
     }
 
     #[test]
+    fn changing_neighbor_marks_cannot_skip_the_wrapped_target() {
+        for count in [65, 129] {
+            loom::model(move || {
+                let marks = Arc::new(super::marks::Marks::new(count));
+                let ready = IndexQueue::new();
+                ready.try_push_local(0).unwrap();
+                marks.set(0);
+                marks.set(count - 2);
+                let writer = marks.clone();
+                let producer = thread::spawn(move || {
+                    writer.set(count - 3);
+                    writer.set(count - 1);
+                    writer.set(count - 2);
+                });
+
+                // The last partial word has just one lane. For 65 queues
+                // the first probe and target share a split word.
+                let mut cursor = count - 3;
+                let mut visits = 0;
+                loop {
+                    let lane = marks.next(cursor).unwrap();
+                    visits += 1;
+                    assert!(visits <= 4);
+                    if lane == 0 {
+                        assert_eq!(ready.try_pop(), Some(0));
+                        break;
+                    }
+                    assert!((cursor..count).contains(&lane));
+                    cursor = advance(lane, count);
+                    assert!(!marks.retire(lane, || true));
+                }
+                producer.join().unwrap();
+            });
+        }
+    }
+
+    #[test]
     fn destination_close_before_or_after_stolen_install() {
         loom::model(|| {
             let free = Arc::new(vec![Lane::new(1)]);

@@ -126,6 +126,11 @@ def marks_projection(template):
     source = compact((ROOT / "crates/ritsu/src/marks.rs").read_text())
     if "constWIDTH:usize=u64::BITSasusize;" not in source:
         raise ValueError("review mark width")
+    if body(source, "fn new(") != compact("""
+        let words = queues.div_ceil(WIDTH);
+        Self((0..words).map(|_| AtomicU64::new(0)).collect())
+    """):
+        raise ValueError("review mark capacity and zero initialization")
     memory = ROOT / "crates/verus-memory/src"
     orders = compact((memory / "queue_orders.rs").read_text())
     tickets = compact((memory / "tickets.rs").read_text())
@@ -138,6 +143,11 @@ def marks_projection(template):
     mask = "1<<(queue%WIDTH)"
     if body(source, "fn set(") != lane + ".fetch_or(" + mask + ",Ordering::Release);":
         raise ValueError("review marked publication")
+    publication = body(source, "fn set(").replace(lane + ".fetch_or(", "word | ")
+    publication = publication.replace(mask + ",Ordering::Release);", "mask")
+    template = template.replace("// POST_MARK", publication)
+    offset = mask.split("<<", 1)[1].replace("WIDTH", "64")
+    template = template.replace("// QUEUE_MASK", f"let offset={offset} as u64; let mask=1u64<<offset;")
     clear = lane + ".fetch_and(!(" + mask + "),Ordering::AcqRel);"
     retire = body(source, "fn retire(")
     if retire != clear + "ifempty(){returnfalse;}self.set(queue);true":
@@ -256,26 +266,32 @@ def verify():
         path = Path(tmp) / "driver_token.rs"
         path.write_text(code)
         subprocess.run([verus, path], check=True)
-        for before, after in [
-            ("bits=bits & low;", "bits=bits & !low;"),
-            ("Some(index*64+offset as usize)", "Some(index*64)"),
-            ("else{shard+1}", "else{shard}"),
-            ("let index=(first+step)%words;", "let index=first%words;"),
-            ("(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
-            ("(false,cleared | concurrent)", "(false,cleared)"),
-            ("left==0||elapsed_us>=50", "left==0"),
-            ("left==0||elapsed_us>=50", "elapsed_us>=50"),
-            ("swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),
-            ("cas(cell,EMPTY,PARKED)", "cas(cell,EMPTY,NOTIFIED)"),
-            ("*rest=false; was} else", "*rest=true; was} else"),
-            ("*rest=false; !was", "*rest=false; was"),
-            ("let sleep=quiet;", "let sleep=true;"),
-            ("interrupt=interrupt || request;", "interrupt=request;"),
+        for function, before, after in [
+            ("filter_mark", "bits=bits & low;", "bits=bits & !low;"),
+            ("first_mark", "Some(index*64+offset as usize)", "Some(index*64)"),
+            ("post_mark", "    word | mask\n", "    word\n"),
+            ("visit_mark", "else{shard+1}", "else{shard}"),
+            ("mark_size", "1+(count-1)/64", "count/64"),
+            ("mark_word", "let index=(first+step)%words;", "let index=first%words;"),
+            ("retire_mark", "(true,(cleared | concurrent) | mask)", "(true,cleared | concurrent)"),
+            ("retire_mark", "(false,cleared | concurrent)", "(false,cleared)"),
+            ("turn", "left==0||elapsed_us>=50", "left==0"),
+            ("turn", "left==0||elapsed_us>=50", "elapsed_us>=50"),
+            ("notify", "swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),
+            ("prepare", "cas(cell,EMPTY,PARKED)", "cas(cell,EMPTY,NOTIFIED)"),
+            ("claim", "*rest=false; was} else", "*rest=true; was} else"),
+            ("finish_rest", "*rest=false; !was", "*rest=false; was"),
+            ("watchdog", "let sleep=quiet;", "let sleep=true;"),
+            ("run", "interrupt=interrupt || request;", "interrupt=request;"),
         ]:
-            if code.count(before) != 1:
+            owners = re.findall(r"^fn (\w+)\(", code.partition(before)[0], re.M)
+            if code.count(before) != 1 or owners[-1:] != [function]:
                 raise ValueError(f"missing token control {before}")
             path.write_text(code.replace(before, after))
-            run = subprocess.run([verus, path], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            # The unmodified projection above still checks the whole proof.
+            # A mutation must fail in the function containing its source cut.
+            run = subprocess.run([verus, path, "--verify-root", "--verify-function", function],
+                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if not run.returncode or "verification results::" not in run.stdout or not any(
                 reason in run.stdout for reason in ("postcondition not satisfied", "invariant not satisfied")
             ):
