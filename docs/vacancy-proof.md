@@ -234,3 +234,10 @@ and returns observers in retirement order. `refresh_oldest` obtains the
 actual minimum key before selection. The control misclassifies a
 delivered observer as merely displaced. A fresh wake after the final
 scan or closure is a separate transition.
+
+A displaced observer can run code between registration and submission.
+The production regression `replacing_an_observer_can_close_admission_before_the_retry`
+gives its destructor the runtime. The destructor closes and joins the
+workers while the next observer is already registered. On both global
+and pinned queues, closure must wake that observer exactly once, return
+the same unstarted future and leave no accepted payload behind.

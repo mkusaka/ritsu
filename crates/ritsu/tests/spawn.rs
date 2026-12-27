@@ -769,3 +769,56 @@ fn a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job() {
         }
     });
 }
+
+#[test]
+fn replacing_an_observer_can_close_admission_before_the_retry() {
+    struct Close(std::sync::Mutex<Option<Runtime>>);
+    impl Wake for Close {
+        fn wake(self: Arc<Self>) {
+            panic!("the first observer should be displaced");
+        }
+    }
+    impl Drop for Close {
+        fn drop(&mut self) {
+            let runtime = self.0.get_mut().unwrap().take().unwrap();
+            runtime.shutdown();
+        }
+    }
+
+    bounded(|| {
+        for start in backends::ALL {
+            for pinned in [false, true] {
+                let rt = start(1, 1).unwrap();
+                let held = rt.spawn(pending::<()>()).unwrap();
+                let spawner = rt.spawner();
+                let marker = Arc::new(());
+                let payload = job(&marker);
+                let mut wait = Box::pin(async {
+                    if pinned {
+                        spawner.spawn_on_wait(0, payload).await
+                    } else {
+                        spawner.spawn_wait(payload).await
+                    }
+                });
+                let old = Waker::from(Arc::new(Close(std::sync::Mutex::new(Some(rt)))));
+                assert!(wait
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&old))
+                    .is_pending());
+                // The queue has the last reference. Replacing it runs
+                // shutdown inside register, before submit sees Closed.
+                drop(old);
+                let next = Arc::<Parent>::default();
+                let Poll::Ready(Err(error)) = next.poll(wait.as_mut()) else {
+                    panic!("a close during registration must prevent another wait");
+                };
+                assert_eq!(next.wakes(), 1);
+                assert!(error.is_closed());
+                let ex = LocalExecutor::new();
+                let Token(value) = ex.run_until(error.into_inner());
+                assert!(Arc::ptr_eq(&marker, &value));
+                assert!(ex.run_until(held).unwrap_err().is_cancelled());
+            }
+        }
+    });
+}
