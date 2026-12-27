@@ -62,16 +62,18 @@ spec fn update<W>(before:Map<u128,W>,after:Map<u128,W>,selected:Set<u128>,
 // observer unused. Both queues use the same occupancy under the lock.
 fn push<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     writers:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,wake:W,value:T,
-    older:usize,Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
-    ->(out:((),Option<W>,Option<(u128,W)>,Option<(u128,W)>))
+    older:usize,reserved:usize,left:u32,Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(out:((),Option<W>,Option<(u128,W)>,Option<(u128,W)>,u32,Ghost<Set<u128>>))
     requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
         old(fifo)@.len()<=limit,old(ticket).is_some(),w.contains(old(ticket).unwrap()),
-        fresh(old(writers)@,*old(next)),
+        live_ok(old(writers)@,old(writers)@.dom().union(w),*old(next)),
+        overdue.subset_of(old(writers)@.dom().union(w)),reserved==overdue.len(),left>0,
         older==reserved_before(overdue,old(ticket).unwrap()).len(),
         old(fifo)@.len()+older<limit,
         state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        out.4+1==left,out.5@==overdue.remove(old(ticket).unwrap()),
         final(ticket).is_none(),*final(next)==*old(next),out.1==Some(wake),
         final(fifo)@==old(fifo)@.push(value),
         final(fifo)@.len()==old(fifo)@.len()+1,
@@ -83,30 +85,34 @@ fn push<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     let used=fifo.len();
     let id=ticket.unwrap();
     assert(!writers@.dom().contains(id));
-    let ready=admits(limit-used,older);
-    let (granted,retired)=poll_retry(writers,next,ticket,wake,ready);
-    assert(granted);
+    let ghost live=writers@.dom().union(w);
+    assert(live.difference(writers@.dom()) =~= w);
+    let turn=tracked_poll(writers,next,ticket,wake,limit-used,false,reserved,older,left,
+        Ghost(live),Ghost(overdue),Ghost(true));
+    assert(turn.2);
     let result=payload_transfer::send(fifo,false,limit,value);
     assert(result.is_ok());
     let reader=supply(readers,false,used,limit,Ghost(r));
     let writer=finish_turn(writers,true,used,limit,id,Ghost(w));
-    ((),retired,reader,writer)
+    ((),turn.3,reader,writer,turn.0,turn.5)
 }
 
 // A successful selected reader consumes exactly the head and returns the new
 // observer unused. Both queues use the same occupancy under the lock.
 fn pop<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     writers:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,wake:W,
-    older:usize,Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
-    ->(out:(T,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
+    older:usize,reserved:usize,left:u32,Ghost(overdue):Ghost<Set<u128>>,Ghost(r):Ghost<Set<u128>>,Ghost(w):Ghost<Set<u128>>)
+    ->(out:(T,Option<W>,Option<(u128,W)>,Option<(u128,W)>,u32,Ghost<Set<u128>>))
     requires btree_map_wf(old(readers)),btree_map_wf(old(writers)),
         old(fifo)@.len()<=limit,old(ticket).is_some(),r.contains(old(ticket).unwrap()),
-        fresh(old(readers)@,*old(next)),
+        live_ok(old(readers)@,old(readers)@.dom().union(r),*old(next)),
+        overdue.subset_of(old(readers)@.dom().union(r)),reserved==overdue.len(),left>0,
         older==reserved_before(overdue,old(ticket).unwrap()).len(),
         older<old(fifo)@.len(),
         state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
         state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
     ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),
+        out.4+1==left,out.5@==overdue.remove(old(ticket).unwrap()),
         final(ticket).is_none(),*final(next)==*old(next),out.1==Some(wake),
         out.0==old(fifo)@[0],final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int),
         final(fifo)@.len()==old(fifo)@.len()-1,
@@ -118,13 +124,15 @@ fn pop<T,W>(fifo:&mut VecDeque<T>,limit:usize,readers:&mut BTreeMap<u128,W>,
     let used=fifo.len();
     let id=ticket.unwrap();
     assert(!readers@.dom().contains(id));
-    let ready=admits(used,older);
-    let (granted,retired)=poll_retry(readers,next,ticket,wake,ready);
-    assert(granted);
+    let ghost live=readers@.dom().union(r);
+    assert(live.difference(readers@.dom()) =~= r);
+    let turn=tracked_poll(readers,next,ticket,wake,used,false,reserved,older,left,
+        Ghost(live),Ghost(overdue),Ghost(false));
+    assert(turn.2);
     let value=payload_transfer::receive(fifo,false).unwrap();
     let reader=finish_turn(readers,false,used,limit,id,Ghost(r));
     let writer=supply(writers,true,used,limit,Ghost(w));
-    (value,retired,reader,writer)
+    (value,turn.3,reader,writer,turn.0,turn.5)
 }
 
 // A blocking batch consumes every value after passing the unreserved
@@ -261,12 +269,18 @@ fn grantable<W>(waiting:&BTreeMap<u128,W>,ticket:Option<u128>,available:usize,
 // must restore a selected key and forward another owner's callback.
 fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
     wake:W,available:usize,closed:bool,reserved:usize,older:usize,left:u32,
-    Ghost(overdue):Ghost<Set<u128>>)
-    ->(out:(u32,bool,bool,Option<W>,Option<(u128,W)>))
+    Ghost(overdue):Ghost<Set<u128>>,Ghost(selected):Ghost<Set<u128>>,Ghost(writer):Ghost<bool>)
+    ->(out:(u32,bool,bool,Option<W>,Option<(u128,W)>,Ghost<Set<u128>>))
     requires btree_map_wf(old(waiting)),fresh(old(waiting)@,*old(next)),
         old(ticket).is_none() ==> *old(next)<u128::MAX,
         old(ticket).is_some() ==> older==reserved_before(overdue,old(ticket).unwrap()).len(),
         reserved==overdue.len(),
+        old(ticket).is_some() && !old(waiting)@.contains_key(old(ticket).unwrap())
+            ==> selected.contains(old(ticket).unwrap()),
+        forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
+        forall|j:u128| #[trigger] selected.contains(j) ==> j < *old(next),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        covers(old(waiting)@.dom(),selected,demand(writer,available as nat)),
     ensures btree_map_wf(final(waiting)),
         out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
         out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
@@ -281,9 +295,31 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
         old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
         old(ticket).is_some() && old(waiting)@.contains_key(old(ticket).unwrap()) ==>
             out.3==Some(old(waiting)@[old(ticket).unwrap()]),
+        *final(next)==if old(ticket).is_none() && !out.1 && !out.2 {*old(next)+1} else {*old(next) as int},
+        !out.1 && !out.2 ==> ({
+            let id=final(ticket).unwrap();
+            let updated=old(waiting)@.insert(id,wake);
+            &&& id==if old(ticket).is_some() {old(ticket).unwrap()} else {*old(next)}
+            &&& match out.4 {
+                None=>final(waiting)@==updated,
+                Some((k,w))=>k<id && old(waiting)@.contains_key(k) && old(waiting)@[k]==w
+                    && final(waiting)@==updated.remove(k),
+            }
+        }),
+        !out.2 ==> ({
+            let kept=if out.1 {selected} else {remove_ticket(selected,*old(ticket))};
+            covers(final(waiting)@.dom(),match out.4 {
+                None=>kept,Some((k,_))=>kept.insert(k),
+            },demand(writer,available as nat))
+        }),
+        out.5@==if out.2 {remove_ticket(overdue,*old(ticket))}
+            else if !out.1 && old(ticket).is_some() && !old(waiting)@.contains_key(old(ticket).unwrap()) {
+                overdue.insert(old(ticket).unwrap())
+            } else {overdue},
 {
+    let ghost prior=*ticket;
     if left==0 && grantable(waiting,*ticket,available,closed,reserved,older,Ghost(overdue)) {
-        return (left,true,false,Some(wake),None);
+        return (left,true,false,Some(wake),None,Ghost(overdue));
     }
     let ready=match *ticket {
         None=>closed || unreserved(available,reserved)>0,
@@ -291,14 +327,97 @@ fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Optio
             if waiting.contains_key(&id) {false}
             else if closed || admits(available,older) {true}
             else {
-                let (forward,_)=super::restore_retry(waiting,id,wake,available,Ghost(overdue));
-                return (left,false,false,None,forward);
+                let (forward,marked)=super::covered_retry(waiting,id,wake,available,
+                    Ghost(overdue),Ghost(selected),Ghost(writer));
+                return (left,false,false,None,forward,marked);
             }
         },
     };
     let (granted,retired)=poll_retry(waiting,next,ticket,wake,ready);
+    if !granted {
+        proof {
+            let keys=old(waiting)@.dom();
+            if prior.is_none() {
+                let id=*old(next);
+                assert forall|j:u128| #[trigger] overdue.contains(j) implies j<id by {
+                    if !selected.contains(j) {assert(old(waiting)@.contains_key(j));}
+                }
+                assert(reserved_before(overdue,id) =~= overdue);
+                join_waiting(keys,selected,overdue,id,demand(writer,available as nat));
+                assert(waiting@.dom() =~= keys.insert(id));
+            } else {
+                assert(keys.contains(prior.unwrap()));
+                assert(selected.remove(prior.unwrap()) =~= selected);
+                assert(waiting@.dom() =~= keys);
+            }
+        }
+    }
     let remaining=if granted {super::quota::charge(left).0} else {left};
-    (remaining,false,granted,retired,None)
+    let ghost now=if granted {remove_ticket(overdue,prior)} else {overdue};
+    (remaining,false,granted,retired,None,Ghost(now))
+}
+
+// Project executable admission onto the live and selected sets used by
+// fair_queue.rs. A selected peer cannot be silently reinstalled by an
+// unrelated registration, including after the ticket counter advances.
+fn tracked_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
+    wake:W,available:usize,closed:bool,reserved:usize,older:usize,left:u32,
+    Ghost(live):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>,Ghost(writer):Ghost<bool>)
+    ->(out:(u32,bool,bool,Option<W>,Option<(u128,W)>,Ghost<Set<u128>>))
+    requires btree_map_wf(old(waiting)),live_ok(old(waiting)@,live,*old(next)),
+        overdue.subset_of(live),reserved==overdue.len(),
+        covers(old(waiting)@.dom(),live.difference(old(waiting)@.dom()),demand(writer,available as nat)),
+        old(ticket).is_none() ==> *old(next)<u128::MAX,
+        old(ticket).is_some() ==> live.contains(old(ticket).unwrap())
+            && older==reserved_before(overdue,old(ticket).unwrap()).len(),
+    ensures btree_map_wf(final(waiting)),
+        out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
+        out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
+        out.0+(if out.2 {1int} else {0int})==left,
+        out.2 ==> final(ticket).is_none() && final(waiting)@==old(waiting)@
+            && *final(next)==*old(next) && out.3==Some(wake) && out.4.is_none()
+            && out.5@==remove_ticket(overdue,*old(ticket)),
+        ({
+            let now=add_ticket(remove_ticket(live,*old(ticket)),*final(ticket));
+            let selected=live.difference(old(waiting)@.dom());
+            let after=now.difference(final(waiting)@.dom());
+            let kept=if out.1 {selected} else {remove_ticket(selected,*old(ticket))};
+            &&& live_ok(final(waiting)@,now,*final(next))
+            &&& !out.2 ==> covers(final(waiting)@.dom(),after,demand(writer,available as nat))
+            &&& out.5@.subset_of(now)
+            &&& remove_ticket(overdue,*old(ticket)).subset_of(out.5@)
+            &&& after==match out.4 {None=>kept,Some((k,_))=>kept.insert(k)}
+            &&& out.1 ==> now==live && after==selected && out.5@==overdue
+            &&& old(ticket).is_some() && selected.contains(old(ticket).unwrap()) && !out.1 && !out.2 ==>
+                out.5@.contains(old(ticket).unwrap()) && !after.contains(old(ticket).unwrap())
+        }),
+{
+    assert(fresh(waiting@,*next));
+    let ghost prior_selected=live.difference(waiting@.dom());
+    assert(waiting@.dom().union(prior_selected) =~= live);
+    assert forall|j:u128| #[trigger] prior_selected.contains(j) implies j<*next by {
+        assert(live.contains(j));
+    }
+    let out=budget_poll(waiting,next,ticket,wake,available,closed,reserved,older,left,
+        Ghost(overdue),Ghost(prior_selected),Ghost(writer));
+    proof {
+        let now=add_ticket(remove_ticket(live,*old(ticket)),*ticket);
+        let selected=live.difference(old(waiting)@.dom());
+        let kept=if out.1 {selected} else {remove_ticket(selected,*old(ticket))};
+        if old(ticket).is_some() {
+            if out.2 {assert(!old(waiting)@.contains_key(old(ticket).unwrap()));}
+            else {assert(now =~= live);}
+        } else {
+            assert(!live.contains(*old(next)));
+        }
+        assert(waiting@.dom().subset_of(now));
+        assert(out.5@.subset_of(now));
+        match out.4 {
+            None=>{assert(now.difference(waiting@.dom()) =~= kept);},
+            Some((k,_))=>{assert(now.difference(waiting@.dom()) =~= kept.insert(k));},
+        }
+    }
+    out
 }
 }
 }

@@ -107,6 +107,20 @@ cannot refund work performed by a reentrant observer. The proof takes
 the thread-local quota at the lock boundary as input and assumes a
 fresh quota on a later executor poll.
 
+The executable `tracked_poll` proof derives the selected set from live
+tickets minus registered keys. A new registration cannot reclaim an older
+selection. A blocked retry records the owner's reservation and can select
+exactly the older waiter whose callback it forwards. A quota deferral
+preserves all three sets. Every non-grant maintains coverage for the
+same supply, including the forward after an unsuccessful poll.
+
+For a selected reader or writer with positive quota, the same poll feeds
+the actual deque transfer and both callback selections. Its result spends
+exactly one unit and erases only the granted ticket's reservation. These
+are obligations for the temporal projection. The proofs do not establish
+that every caller preserves supply coverage across locks or that a
+callback leads to another poll.
+
 ## Rendezvous ownership
 
 A sender spends one unit to publish an offer. A later acknowledgement
