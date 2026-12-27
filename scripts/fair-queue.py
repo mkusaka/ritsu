@@ -163,6 +163,44 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         drop(state);
         super::abandon_input(observer,None,&mut value);
     """)
+    exact(rendezvous, "fn close(&self,guarded:bool)", """
+        let mut state=self.0.lock().unwrap();
+        if state.closed{return false;}
+        state.closed=true;
+        let readers=state.readers.batch();
+        let writers=detach(&mut state.writers);
+        drop(state);
+        super::close_observers(readers.into_values().chain(writers.into_values()),guarded);
+        true
+    """)
+    exact(rendezvous, "if let Some(id)=offer.ticket", """
+        let accepted=!offers.contains_key(&id);
+        if accepted||*closed{
+            if crate::coop::exhausted(){
+                drop(state);
+                retire_committed(Some(wake));
+                return crate::coop::defer(cx);
+            }
+            crate::coop::spend();
+        }
+        if accepted{
+            offer.ticket=None;
+            drop(state);
+            retire_committed(Some(wake));
+            return Poll::Ready(Ok(()));
+        }
+        if *closed{
+            offer.ticket=None;
+            let value=withdraw(offers,id).unwrap();
+            drop(state);
+            retire_committed(Some(wake));
+            return Poll::Ready(Err(SendError(value)));
+        }
+        let old=refresh(writers,id,wake).unwrap();
+        drop(state);
+        crate::primitives::retire_observer(Some(old));
+        return Poll::Pending;
+    """)
     check_admission(primitives, locks)
     check_withdrawal(primitives, locks)
     exact(hint, "fn publish(", """
@@ -472,7 +510,6 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         (channel, "if start_writer(before,shared.limit){state.writers.select()}else{None}"),
         (channel, "if !detach_batch(&mut state.queue,out){return Err(RecvError);}shared.hint.publish(shared.limit,state.queue.len());"),
         (channel, "let free=state.readers.unreserved(state.queue.len());if !permit_read(state.closed,free){return Err(TryRecvError::Empty);}let(value,writer)=shared.pop(&mut state)?;"),
-        (rendezvous, "let accepted=!offers.contains_key(&id);if accepted||*closed{if crate::coop::exhausted(){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}crate::coop::spend();}if accepted{"),
         (rendezvous, "if crate::coop::exhausted()&&readers.grantable(request.ticket,offers.len(),*closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=readers.poll("),
         (rendezvous, """
             let id=book(writers,next,wake);
@@ -516,6 +553,11 @@ if __name__ == "__main__":
     )]
     check(*inputs)
     changes = [
+        (3, "letwriters=detach(&mutstate.writers);", "letwriters=detach(&mutstate.offers);"),
+        (3, "drop(state);super::close_observers", "super::close_observers"),
+        (3, "ifaccepted{offer.ticket=None;", "if*closed{offer.ticket=None;"),
+        (3, "letvalue=withdraw(offers,id).unwrap();", "letvalue=withdraw(offers,99).unwrap();"),
+        (3, "letold=refresh(writers,id,wake).unwrap();", "letold=wake;"),
         (3, "offer.ticket=Some(id);", ""),
         (3, "deposit(offers,id,value);", ""),
         (3, "letreader=readers.select();", "letreader=None;"),

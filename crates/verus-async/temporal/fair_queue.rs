@@ -36,6 +36,191 @@ mod registrations {
     }
 }
 
+// A whole-queue receive may take an item reserved for a selected
+// reader. A finite interference bound belongs only to the history.
+// The runtime has neither a swap counter nor an extra allocation.
+mod batch_transfer {
+    include!("../../ritsu/proofs/channel.rs");
+    verus! {
+    pub(super) fn swap<T>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>)
+        requires old(fifo)@.len()>0,old(out)@.len()==0,
+        ensures final(out)@==old(fifo)@,final(fifo)@.len()==0,
+    {
+        let ok=detach_batch(fifo,out);
+        assert(ok);
+    }
+    }
+}
+
+// Use the production deposit/accept bodies to connect reader service to
+// writer acknowledgement and the concrete FIFO offer taken at the cut.
+mod live_offer {
+    include!("../../ritsu/proofs/rendezvous.rs");
+    use super::{Claims,claim_table};
+    verus! {
+    // A closed channel has detached writer observers, not private offers.
+    // An exhausted acknowledgement retains both the ticket and all rights.
+    fn acknowledge_owned<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,PPtr<T>>,
+        ticket:&mut Option<u128>,wake:W,closed:bool,exhausted:bool,Tracked(r):Tracked<&mut Claims<T>>)
+        ->(out:(Option<Result<(),T>>,Option<W>,bool))
+        requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+            old(ticket).is_some(),
+            if closed {old(writers)@.is_empty()} else {old(writers)@.dom()==old(offers)@.dom()},
+        ensures claim_table(final(offers)@,*final(r)),btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(ticket).is_none()==out.0.is_some(),
+            ({
+                let id=old(ticket).unwrap();
+                let accepted=!old(r).contains_key(id);
+                &&& out.2==(exhausted && (accepted || closed))
+                &&& out.0.is_some()==(!exhausted && (accepted || closed))
+                &&& out.0.is_none() ==> *final(ticket)==*old(ticket) && *final(r)==*old(r)
+                &&& if accepted || closed {
+                    &&& final(writers)@==old(writers)@ && out.1==Some(wake)
+                    &&& if exhausted {
+                        final(offers)@==old(offers)@
+                    } else if accepted {
+                        out.0==Some(Ok::<(),T>(())) && *final(r)==*old(r) && final(offers)@==old(offers)@
+                    } else {
+                        &&& out.0==Some(Err::<(),T>(old(r)[id].value()))
+                        &&& *final(r)==old(r).remove(id)
+                        &&& final(offers)@==old(offers)@.remove(id)
+                    }
+                } else {
+                    &&& final(writers)@==old(writers)@.insert(id,wake)
+                    &&& final(offers)@==old(offers)@ && out.1==Some(old(writers)@[id])
+                }
+            }),
+    {
+        let id=ticket.unwrap();
+        let (out,observer,deferred)=acknowledge(writers,offers,ticket,wake,closed,exhausted);
+        let result=match out {
+            None=>None,
+            Some(Ok(()))=>Some(Ok(())),
+            Some(Err(ptr))=>{
+                assert(closed && !exhausted && old(offers)@.contains_key(id));
+                assert(r.contains_key(id));
+                let tracked right=r.tracked_remove(id);
+                proof {
+                    assert(r.dom() =~= offers@.dom());
+                    assert forall|k:u128| #[trigger] r.contains_key(k) implies
+                        r[k].is_init() && r[k].pptr()==offers@[k] by {assert(old(r).contains_key(k));}
+                }
+                Some(Err(ptr.into_inner(Tracked(right))))
+            },
+        };
+        (result,observer,deferred)
+    }
+
+    // Keep the detached observer batches outstanding while the original
+    // sender is polled twice. The first acknowledgement has no budget.
+    fn seal_then_acknowledge<T,W>(writers:&mut BTreeMap<u128,W>,readers:&mut BTreeMap<u128,W>,
+        offers:&mut BTreeMap<u128,PPtr<T>>,ticket:&mut Option<u128>,first:W,second:W,
+        Tracked(r):Tracked<&mut Claims<T>>)
+        ->(out:(BTreeMap<u128,W>,BTreeMap<u128,W>,W,W,Result<(),T>))
+        requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),
+            btree_map_wf(old(readers)),btree_map_wf(old(offers)),old(ticket).is_some(),
+            old(writers)@.dom()==old(offers)@.dom(),
+        ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(readers)@.is_empty(),final(writers)@.is_empty(),final(ticket).is_none(),
+            btree_map_wf(&out.0),btree_map_wf(&out.1),
+            out.0@==old(readers)@,out.1@==old(writers)@,out.2==first,out.3==second,
+            claim_table(final(offers)@,*final(r)),({
+                let id=old(ticket).unwrap();
+                &&& if old(r).contains_key(id) {
+                    &&& out.4==Err::<(),T>(old(r)[id].value()) && *final(r)==old(r).remove(id)
+                    &&& final(offers)@==old(offers)@.remove(id)
+                } else {
+                    &&& out.4==Ok::<(),T>(()) && *final(r)==*old(r)
+                    &&& final(offers)@==old(offers)@
+                }
+            }),
+    {
+        let a=detach(readers);
+        let b=detach(writers);
+        let (pending,unused,yielded)=acknowledge_owned(writers,offers,ticket,first,true,true,Tracked(r));
+        assert(yielded && pending.is_none() && *ticket==*old(ticket));
+        assert(*r==*old(r) && offers@==old(offers)@);
+        let (answer,retired,_)=acknowledge_owned(writers,offers,ticket,second,true,false,Tracked(r));
+        (a,b,unused.unwrap(),retired.unwrap(),answer.unwrap())
+    }
+
+    // Both key spaces start at zero. Keep their permissions separate,
+    // even for equivalent observers with the same numeric ticket.
+    fn seal_receipts<T,W>(writers:&mut BTreeMap<u128,PPtr<W>>,readers:&mut BTreeMap<u128,PPtr<W>>,
+        offers:&mut BTreeMap<u128,PPtr<T>>,ticket:&mut Option<u128>,first:W,second:W,
+        Tracked(r):Tracked<&mut Claims<T>>,Tracked(rr):Tracked<Claims<W>>,Tracked(wr):Tracked<Claims<W>>)
+        ->(out:(BTreeMap<u128,PPtr<W>>,BTreeMap<u128,PPtr<W>>,Tracked<Claims<W>>,Tracked<Claims<W>>,
+            W,W,Result<(),T>))
+        requires claim_table(old(offers)@,*old(r)),claim_table(old(readers)@,rr),
+            claim_table(old(writers)@,wr),btree_map_wf(old(writers)),btree_map_wf(old(readers)),
+            btree_map_wf(old(offers)),old(ticket).is_some(),old(writers)@.dom()==old(offers)@.dom(),
+        ensures btree_map_wf(final(readers)),btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(readers)@.is_empty(),final(writers)@.is_empty(),final(ticket).is_none(),
+            btree_map_wf(&out.0),btree_map_wf(&out.1),out.0@==old(readers)@,out.1@==old(writers)@,
+            out.2@==rr,out.3@==wr,claim_table(out.0@,out.2@),claim_table(out.1@,out.3@),
+            out.4==first,out.5==second,claim_table(final(offers)@,*final(r)),
+            ({
+                let id=old(ticket).unwrap();
+                &&& if old(r).contains_key(id) {
+                    &&& out.6==Err::<(),T>(old(r)[id].value()) && *final(r)==old(r).remove(id)
+                    &&& out.3@.contains_key(id) && out.3@[id].value()==wr[id].value()
+                } else {
+                    &&& out.6==Ok::<(),T>(()) && *final(r)==*old(r) && !out.3@.contains_key(id)
+                }
+            }),
+    {
+        let (p,Tracked(g))=PPtr::new(first);
+        let (q,Tracked(h))=PPtr::new(second);
+        let (a,b,u,v,result)=seal_then_acknowledge(writers,readers,offers,ticket,p,q,Tracked(r));
+        let first=u.into_inner(Tracked(g));
+        let second=v.into_inner(Tracked(h));
+        (a,b,Tracked(rr),Tracked(wr),first,second,result)
+    }
+
+    pub(super) fn put<T>(offers:&mut BTreeMap<u128,T>,id:u128,value:T)
+        requires btree_map_wf(old(offers)),!old(offers)@.contains_key(id),
+        ensures btree_map_wf(final(offers)),final(offers)@==old(offers)@.insert(id,value),
+    {
+        deposit(offers,id,value)
+    }
+
+    pub(super) open spec fn taken<T,W>(writers:Map<u128,W>,offers:Map<u128,T>,
+        remaining:Map<u128,W>,values:Map<u128,T>,pair:(W,T))->bool{
+        exists|id:u128| {
+            &&& writers.contains_key(id) && pair==(writers[id],offers[id])
+            &&& remaining==#[trigger] writers.remove(id) && values==offers.remove(id)
+            &&& forall|j:u128| #[trigger] writers.contains_key(j) ==> id<=j
+        }
+    }
+
+    pub(super) fn take<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,T>)
+        ->(pair:(W,T))
+        requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+            old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()>0,
+        ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(writers)@.dom()==final(offers)@.dom(),
+            final(offers)@.dom().len()+1==old(offers)@.dom().len(),
+            taken(old(writers)@,old(offers)@,final(writers)@,final(offers)@,pair),
+    {
+        let result=accept(writers,offers);
+        proof {
+            if result.is_none() {
+                assert(old(writers)@.dom() =~= Set::<u128>::empty());
+                assert(false);
+            }
+            let (observer,value)=result.unwrap();
+            let id=choose|id:u128| head(old(writers)@,id,observer)
+                && writers@==#[trigger] old(writers)@.remove(id)
+                && value==old(offers)@[id] && offers@==old(offers)@.remove(id);
+            assert(offers@.dom() =~= old(offers)@.dom().remove(id));
+            assert(old(offers)@.dom().contains(id));
+            assert(taken(old(writers)@,old(offers)@,writers@,offers@,(observer,value)));
+        }
+        result.unwrap()
+    }
+    }
+}
+
 // Expand the root wait macros after the nested registration client.
 include!("../../ritsu/proofs/fair_channel.rs");
 
@@ -785,22 +970,6 @@ proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
 }
 }
 
-// A whole-queue receive may take an item reserved for a selected
-// reader. A finite interference bound belongs only to the history.
-// The runtime has neither a swap counter nor an extra allocation.
-mod batch_transfer {
-    include!("../../ritsu/proofs/channel.rs");
-    verus! {
-    pub(super) fn swap<T>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>)
-        requires old(fifo)@.len()>0,old(out)@.len()==0,
-        ensures final(out)@==old(fifo)@,final(fifo)@.len()==0,
-    {
-        let ok=detach_batch(fifo,out);
-        assert(ok);
-    }
-    }
-}
-
 verus! {
 struct Window { turn:Turn,allowance:nat }
 
@@ -956,55 +1125,6 @@ proof fn finite_batch_terminal(model:TempPred<Window>,persistent:bool)
     }
     resolve_exit(model,persistent,window_step(),keep,live,finished,exit);
 }
-}
-
-// Use the production deposit/accept bodies to connect reader service to
-// writer acknowledgement and the concrete FIFO offer taken at the cut.
-mod live_offer {
-    include!("../../ritsu/proofs/rendezvous.rs");
-    verus! {
-    pub(super) fn put<T>(offers:&mut BTreeMap<u128,T>,id:u128,value:T)
-        requires btree_map_wf(old(offers)),!old(offers)@.contains_key(id),
-        ensures btree_map_wf(final(offers)),final(offers)@==old(offers)@.insert(id,value),
-    {
-        deposit(offers,id,value)
-    }
-
-    pub(super) open spec fn taken<T,W>(writers:Map<u128,W>,offers:Map<u128,T>,
-        remaining:Map<u128,W>,values:Map<u128,T>,pair:(W,T))->bool{
-        exists|id:u128| {
-            &&& writers.contains_key(id) && pair==(writers[id],offers[id])
-            &&& remaining==#[trigger] writers.remove(id) && values==offers.remove(id)
-            &&& forall|j:u128| #[trigger] writers.contains_key(j) ==> id<=j
-        }
-    }
-
-    pub(super) fn take<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,T>)
-        ->(pair:(W,T))
-        requires btree_map_wf(old(writers)),btree_map_wf(old(offers)),
-            old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()>0,
-        ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),
-            final(writers)@.dom()==final(offers)@.dom(),
-            final(offers)@.dom().len()+1==old(offers)@.dom().len(),
-            taken(old(writers)@,old(offers)@,final(writers)@,final(offers)@,pair),
-    {
-        let result=accept(writers,offers);
-        proof {
-            if result.is_none() {
-                assert(old(writers)@.dom() =~= Set::<u128>::empty());
-                assert(false);
-            }
-            let (observer,value)=result.unwrap();
-            let id=choose|id:u128| head(old(writers)@,id,observer)
-                && writers@==#[trigger] old(writers)@.remove(id)
-                && value==old(offers)@[id] && offers@==old(offers)@.remove(id);
-            assert(offers@.dom() =~= old(offers)@.dom().remove(id));
-            assert(old(offers)@.dom().contains(id));
-            assert(taken(old(writers)@,old(offers)@,writers@,offers@,(observer,value)));
-        }
-        result.unwrap()
-    }
-    }
 }
 
 verus! {

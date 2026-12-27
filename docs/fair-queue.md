@@ -157,6 +157,18 @@ sender cannot consume the same permission twice. Other live offers retain
 their own permissions. The proof pointers represent ownership, without
 imposing any per-offer allocation on the Rust implementation.
 
+The `acknowledge_owned` cut also handles closure after detaching all
+writer observers. A failed send consumes only its own unmatched value.
+A successful send finds no claim left to consume. A quota deferral
+preserves both the ticket and every claim in the map. This covers the
+sender's decision at the mutex boundary. `seal_then_acknowledge`
+holds the two observer batches while the sender first defers and then
+completes. Both unused poll observers are returned separately. Dispatch
+of the detached batches remains an independent obligation. The
+`seal_receipts` client keeps separate reader and writer permissions even
+when their numeric keys coincide. Returning an unmatched payload leaves
+the corresponding detached observer right intact.
+
 ## Cancelling a reservation
 
 The open-queue cancellation proof can follow both kinds of receiver

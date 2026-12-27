@@ -1754,3 +1754,59 @@ fn selected_offer_reclaims_only_unmatched_payloads() {
     drop(value);
     assert!(drops.iter().all(|count| count.load(Ordering::Relaxed) == 1));
 }
+
+#[test]
+fn closed_rendezvous_distinguishes_matches_from_unclaimed_offers_in_any_order() {
+    use channel::SendError;
+
+    for reverse in [false, true] {
+        let (tx, rx) = channel::rendezvous::channel();
+        let mut matched = std::pin::pin!(tx.send(1));
+        let mut left = std::pin::pin!(tx.send(2));
+        let mut right = std::pin::pin!(tx.send(3));
+        assert!(once(matched.as_mut()).is_pending());
+        assert!(once(left.as_mut()).is_pending());
+        assert!(once(right.as_mut()).is_pending());
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert!(rx.close());
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+        if reverse {
+            assert_eq!(once(right.as_mut()), Poll::Ready(Err(SendError(3))));
+        }
+        assert_eq!(once(matched.as_mut()), Poll::Ready(Ok(())));
+        assert_eq!(once(left.as_mut()), Poll::Ready(Err(SendError(2))));
+        if !reverse {
+            assert_eq!(once(right.as_mut()), Poll::Ready(Err(SendError(3))));
+        }
+    }
+}
+
+#[test]
+fn closing_rendezvous_returns_an_offer_while_its_wake_is_detached() {
+    let (tx, rx) = channel::rendezvous::channel();
+    with_delayed_wake(
+        tx.send(String::from("unmatched")),
+        || {
+            assert!(rx.close());
+        },
+        |outcome| {
+            assert_eq!(outcome.unwrap_err().0, "unmatched");
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+        },
+    );
+}
+
+#[test]
+fn matched_rendezvous_reports_success_while_the_reader_wakes_it() {
+    let (tx, rx) = channel::rendezvous::channel();
+    during_delayed_wake(
+        tx.send(String::from("matched")),
+        || {
+            assert_eq!(rx.try_recv().unwrap(), "matched");
+        },
+        |mut waiter| {
+            assert!(tx.close());
+            assert_eq!(once(waiter.as_mut()), Poll::Ready(Ok(())));
+        },
+    );
+}
