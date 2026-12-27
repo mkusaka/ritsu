@@ -372,8 +372,11 @@ fn round_trip<P: Parser>(message: &Received<P::Head>, delivery: &Delivery) {
         // Bytes of the next message must not be touched.
         wire.extend_from_slice(b"X");
     }
-    // Room for the fields that the encoder adds.
+    // Room for the fields that the encoder adds, and for the space that it writes
+    // after the colon of a field that came without one.
+    let trailers = message.trailers.as_ref().map_or(0, Headers::len);
     let limits = Limits {
+        trailer_bytes: delivery.limits.trailer_bytes + trailers,
         head_bytes: delivery.limits.head_bytes + 100,
         header_line: delivery.limits.header_line + 40,
         headers: delivery.limits.headers + 3,
