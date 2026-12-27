@@ -31,7 +31,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: lscpu
+      - name: Record the revision, compiler and CPU topology beside the samples
+        run: |
+          mkdir -p results
+          {
+            git rev-parse HEAD
+            rustc +stable -vV
+            cargo +stable -V
+            uname -srmo
+            lscpu
+          } | tee results/environment.txt
       - run: >
           cargo +stable build --manifest-path perf/Cargo.toml --locked --release
           --bin defaults_server --bin defaults_client --bin defaults_spawn --bin defaults_memory
