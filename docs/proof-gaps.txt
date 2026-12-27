@@ -44,8 +44,6 @@ direct  crates/ritsu-tls/src/wire.rs wake
 direct  crates/ritsu/src/blocking/shared.rs admit
 direct  crates/ritsu/src/blocking/shared.rs serve
 direct  crates/ritsu/src/compact.rs tick
-direct  crates/ritsu/src/coop.rs defer
-direct  crates/ritsu/src/coop.rs with_budget
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/parker.rs disturb
 direct  crates/ritsu/src/io/parker.rs end
