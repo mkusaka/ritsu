@@ -550,3 +550,25 @@ These histories describe finite interference. The worker count at the
 return cut, the final request flag and the two histories are supplied
 as observations. Relating them to arbitrary OS schedules and mapping
 Rust destructor unwinding onto ownership events remain separate tasks.
+
+The complementary cancelled-transfer branch joins the same linked
+allocation to the actual request, worker-plan and retirement operations.
+A witnessed request inside the callback history forbids the first user
+poll. A new job already occupying a seat on the source keeps that seat
+when the thief releases its own. Both withdrawal and an attached observer
+produce one destruction token and leave no allocation. The destination
+queue and live count on callback return are supplied as a matching lane
+observation. The cancellation tests for transfer in `tests/spawn.rs`
+exercise this cut with actual worker threads.
+
+### Constructive refill
+
+`reuse_link` specializes the return window to one worker, a capacity of
+one and two distinct serials. It constructs the initial queue and fleet.
+The old reservation returns and the replacement enters the same freed
+link at index zero before the first observer receives its result. The
+observer receives the old input, then the owner pops the replacement
+unchanged. The queue still has exactly one allocated cell and one
+outstanding seat belonging to that second task. The witness ends at
+the second claim. It uses a concrete schedule and constructs the fleet
+history. Eventual completion of user code remains an assumption.
