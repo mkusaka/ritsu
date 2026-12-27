@@ -14,11 +14,11 @@ cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
 cp crates/ritsu/src/batch_steps.rs "$tmp/src/"
 sed 's/queue.len() >= limit/queue.len() > limit/' crates/ritsu/src/channel_steps.rs > "$tmp/src/channel_steps.rs"
 sed 's/references == 1/references <= 2/' crates/ritsu/src/sync/lock_steps.rs > "$tmp/src/sync/lock_steps.rs"
-sed 's/!removed/removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
+sed 's/^    !removed$/    removed/' crates/ritsu/src/primitives/wait_steps.rs > "$tmp/src/primitives/wait_steps.rs"
 for name in channel locks wait_queue; do
     case "$name" in
-      channel) condition='final($q)@.len() <= $n' ;;
-      wait_queue) condition='out == !$removed' ;;
+      channel) condition='final(queue)@.len() <= limit' ;;
+      wait_queue) condition='out == !removed' ;;
       locks) condition='out <==> $r == 1' ;;
     esac
     if "$verus" "$tmp/proofs/$name.rs" >"$tmp/log" 2>&1; then
@@ -82,10 +82,10 @@ fi
 echo 'Rejected parking without publishing the wrapped waiting state'
 
 cp crates/ritsu/src/writer_steps.rs "$tmp/src/"
-sed 's/std::mem::swap(queue,out);/let _ = queue;/' crates/ritsu/src/batch_steps.rs >"$tmp/src/batch_steps.rs"
+sed 's/std::mem::swap(queue, out);/let _ = queue;/' crates/ritsu/src/batch_steps.rs >"$tmp/src/batch_steps.rs"
 if "$verus" "$tmp/proofs/channel.rs" >"$tmp/log" 2>&1 ||
    ! grep -q 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'final($o)@ == old($q)@' "$tmp/log"; then
+   ! grep -Fq 'final(out)@ == old(queue)@' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
@@ -227,11 +227,11 @@ if "$verus" "$tmp/proofs/inline_event.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected an inline observer jumping ahead of the overflow queue'
 
-sed 's/if SEND { writers } else { readers }/if SEND { readers } else { writers }/' \
+sed 's/^    if SEND {$/    if !SEND {/' \
     crates/ritsu/src/channel/retry_role.rs >"$tmp/src/channel/retry_role.rs"
 if "$verus" "$tmp/proofs/roles.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'ensures if SEND' "$tmp/log"; then
+    ! grep -Fq 'if SEND {' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi

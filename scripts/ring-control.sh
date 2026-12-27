@@ -92,20 +92,20 @@ cp crates/ritsu/proofs/drain_batch.rs "$tmp/proofs/"
 cp crates/ritsu/proofs/support/remaining.rs "$tmp/proofs/support/"
 cp crates/ritsu/src/drain_steps.rs "$tmp/src/"
 cp crates/ritsu/proofs/stall.rs "$tmp/proofs/"
-sed 's/after<before/after<=before/' crates/ritsu/src/stall_steps.rs >"$tmp/src/stall_steps.rs"
+sed 's/&& after < before$/\&\& after <= before/' crates/ritsu/src/stall_steps.rs >"$tmp/src/stall_steps.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/stall.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq '0<$a<$b' "$tmp/log"; then
+   ! grep -Fq '0<after<before' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
 echo 'Rejected renewing the wait deadline without a completion'
 
 cp crates/ritsu/proofs/submission.rs "$tmp/proofs/"
-sed 's/len:len as u32/len:0/' crates/ritsu/src/submission_steps.rs >"$tmp/src/submission_steps.rs"
+sed 's/len: len as u32/len: 0/' crates/ritsu/src/submission_steps.rs >"$tmp/src/submission_steps.rs"
 if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/submission.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'e.len==$l' "$tmp/log"; then
+   ! grep -Fq 'e.len == len' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
