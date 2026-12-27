@@ -178,7 +178,7 @@ spec fn advance(s:Relay,a:Turn)->Relay {
         Turn::Pending=>Relay{polling:false,..s},
         Turn::Withdraw=>Relay{waiting:(s.waiting-1) as nat,..s},
         Turn::Pass=>Relay{selected:s.waiting>0 && !cfg!(skip_transfer_control),
-            waiting:(s.waiting-1) as nat,..s},
+            waiting:if s.waiting>0 {(s.waiting-1) as nat}else{0},..s},
         Turn::Finish|Turn::Abandon=>Relay{done:true,polling:false,..s},
     }
 }
