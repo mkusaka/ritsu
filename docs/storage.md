@@ -3488,3 +3488,21 @@ Loom closes both words before resuming that call. The failed
 publication must return the original allocation, empty the pointer,
 leave no ticket and restore mask 255. Only the test transfer adds
 synchronization.
+
+### B288. Exact capacity across physical offers
+
+The successful reservation CAS can expose its remaining word
+directly from the shared selector. For both quiescent transports
+the selected low bit is the only one removed on acceptance. A
+rejection must leave the entire original mask, including its seal
+when present. This relies on the exact release OR after rollback.
+Concurrent returns from other holders belong to the separate
+overlapping proof.
+
+### B289. Identical interrupted push in both backends
+
+The forced close fixture now wraps each real transfer implementation.
+The inline case moves a boxed sentinel into the leased cell to retain
+an allocation identity that is independent of the queue. The test
+pauses after placement, closes, resumes, and checks the original
+handle, no pending ticket, empty slot and complete sealed mask.

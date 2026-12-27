@@ -9,6 +9,9 @@ mod atomic_slot {
 mod box_queue {
     include!("../../src/box_queue.rs");
 
+    type PausedCell<T> = super::atomic_slot::LeasedSlot<Box<T>>;
+    include!("support/paused.rs");
+
     pub(super) fn free_mask<C>(transport: &Transport<C>) -> u8 {
         transport.free.load(Ordering::Acquire)
     }

@@ -194,7 +194,8 @@ fn reserve_attempt(
                 && final(perm).value()==actual,
             Ok(None) => seen==0 && final(perm).value()==old(perm).value(),
             Ok(Some(id)) => seen!=0 && seen==old(perm).value() && id<7 && slots[id]==Phase::Free
-                && id==choose_slot(seen).0 && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
+                && id==choose_slot(seen).0 && final(perm).value()==choose_slot(seen).1
+                && live_word(final(perm).value(),now,slots.insert(id,Phase::Reserved)),
         },
 {
     if let Some((id,remaining))=reserve_mask(seen) {

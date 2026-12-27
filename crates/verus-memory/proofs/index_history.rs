@@ -87,10 +87,12 @@ fn insert<T>(
             Ok(id) => id<7 && !old(r).owned.dom().contains(id)
                 && final(r).owned==old(r).owned.insert(id,payload)
                 && id==choose_slot(old(r).bits.value()).0
+                && final(r).bits.value()==choose_slot(old(r).bits.value()).1
                 && final(r).word.value()==stamp(old(r).word.value(),if local {(id+128) as u8} else {id})
                 && contents(final(r).bytes)==contents(old(r).bytes).push(if local {(id+128) as u8} else {id})
                 && len(final(r).bytes)==len(old(r).bytes)+1,
             Err(right) => right@==payload && final(r).owned==old(r).owned
+                && final(r).bits.value()==old(r).bits.value()
                 && final(r).bytes==old(r).bytes,
         },
 {
@@ -147,6 +149,7 @@ fn insert<T>(
         verus_exec_expr!({
             let reclaimed=box_swap!(take q.cells[id as usize],T,sc verus_exec_expr!(Tracked(&mut cell)));
             assert(reclaimed==p);
+            proof {selection(bits);}
             proof { r.slots=r.slots.insert(id,Phase::Returned); }
             release_slot(&q.mask,Tracked(&mut r.bits),id,Ghost(b),Ghost(r.slots));
             proof {
@@ -383,9 +386,11 @@ fn offer_box<T>(q:&Pool<T>,Tracked(r):Tracked<&mut Rights<T>>,value:T,local:bool
                 && final(r).owned.dom().contains(id) && final(r).owned[id].body.value()==value
                 && final(r).owned.remove(id)==old(r).owned
                 && id==choose_slot(old(r).bits.value()).0
+                && final(r).bits.value()==choose_slot(old(r).bits.value()).1
                 && final(r).word.value()==stamp(old(r).word.value(),if local {(id+128) as u8} else {id})
                 && contents(final(r).bytes)==contents(old(r).bytes).push(if local {(id+128) as u8} else {id}),
-            Err(v)=>v==value && final(r).owned==old(r).owned && final(r).bytes==old(r).bytes,
+            Err(v)=>v==value && final(r).owned==old(r).owned && final(r).bytes==old(r).bytes
+                && final(r).bits.value()==old(r).bits.value(),
         },
 {
     let (p,token)=pack(value);

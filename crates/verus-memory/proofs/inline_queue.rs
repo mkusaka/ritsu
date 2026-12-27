@@ -71,9 +71,12 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         closed(final(q).bytes@)==closed(old(q).bytes@),
         out.is_ok()==(!closed(old(q).bytes@) && 0<old(q).bits@.value()<128),
         match out {
-            Err(v)=>v==value && final(q).bytes@==old(q).bytes@ &&
+            Err(v)=>v==value && final(q).bytes@==old(q).bytes@
+                && final(q).bits@.value()==old(q).bits@.value() &&
                 (forall|i:int|0<=i<7 ==> #[trigger] final(q).cells@[i].value()==old(q).cells@[i].value()),
             Ok(id)=>id<7 && len(final(q).bytes@)==len(old(q).bytes@)+1
+                && id==choose_slot(old(q).bits@.value()).0
+                && final(q).bits@.value()==choose_slot(old(q).bits@.value()).1
                 && old(q).cells@[id as int].value().is_none()
                 && final(q).cells@[id as int].value()==Some(value)
                 && contents(final(q).bytes@)==contents(old(q).bytes@).push(if local {(id+128) as u8} else {id})
@@ -132,6 +135,7 @@ fn insert<T>(q:&mut Inline<T>,value:T,local:bool)->(out:Result<u8,T>)
         verus_exec_expr!({
             let ghost staged=q.phases@.insert(id,Phase::Reserved).insert(id,Phase::Initialized);
             let Ok(Some(original))=q.cells[id as usize].exchange_held(None) else {assert(false);unreachable!()};
+            proof {selection(bits);}
             let ghost returned=staged.insert(id,Phase::Returned);
             release_slot(&q.mask,Tracked(q.bits.borrow_mut()),id,Ghost(b),Ghost(returned));
             proof {
