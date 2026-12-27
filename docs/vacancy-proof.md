@@ -205,3 +205,9 @@ and the temporal debt drops by two. A mutation exchanging the two callback
 identities must fail. This composition assumes no intervening edit to the
 live queue. Concurrent selection and cancellation use the separate relay
 and issue-history checks above.
+
+The production test `graceful_close_allows_synchronous_rescan_inside_the_detached_batch`
+fills a worker, registers two submitters and panics the earlier callback.
+The next one polls its own submission from inside close, recovers the
+original future and checks that shutdown never invokes its replacement
+observer. It runs on every worker backend with a wall-clock guard.

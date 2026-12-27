@@ -644,3 +644,64 @@ fn a_steal_wakes_a_waiter_for_the_victim() {
         }
     });
 }
+
+// The callback polls its own admission again while the close loop still
+// owns the detached batch. It must be able to register and withdraw under
+// the original key, even if an earlier callback panicked.
+#[test]
+fn graceful_close_allows_synchronous_rescan_inside_the_detached_batch() {
+    struct Panic;
+    impl Wake for Panic {
+        fn wake(self: Arc<Self>) {
+            panic!("earlier admission observer");
+        }
+    }
+
+    struct Repoll(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl Wake for Repoll {
+        fn wake(self: Arc<Self>) {
+            let action = self.0.lock().unwrap().take().unwrap();
+            action();
+        }
+    }
+
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let held = rt.spawn(pending::<()>()).unwrap();
+            let first = rt.spawner();
+            let mut earlier = Box::pin(first.spawn_wait(pending::<()>()));
+            let panic = Waker::from(Arc::new(Panic));
+            assert!(earlier
+                .as_mut()
+                .poll(&mut Context::from_waker(&panic))
+                .is_pending());
+
+            let spawner = rt.spawner();
+            let marker = Arc::new(());
+            let payload = job(&marker);
+            let mut wait = Box::pin(async move { spawner.spawn_wait(payload).await });
+            let repoll = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(repoll.clone());
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            let (done, delivered) = mpsc::channel();
+            *repoll.0.lock().unwrap() = Some(Box::new(move || {
+                let parent = Arc::<Parent>::default();
+                let Poll::Ready(Err(error)) = parent.poll(wait.as_mut()) else {
+                    panic!("a closed retry must return its future");
+                };
+                recover_closed(error);
+                done.send(parent).unwrap();
+            }));
+
+            rt.shutdown_graceful(Duration::ZERO, LIMIT).unwrap();
+            let parent = delivered.try_recv().unwrap();
+            assert_eq!(parent.wakes(), 0);
+            assert_eq!(Arc::strong_count(&marker), 1);
+            drop((held, earlier));
+        }
+    });
+}

@@ -71,7 +71,7 @@ def project():
           'fn answer_waiters(&self) {self.vacancy.closed(); for id in 0..self.worker_count()'
           '{self.pinned(id).expect("worker index").closed();}}')
     admission = split(SPAWN, 'async fn admit_wait<')[1]
-    initial = body(admission, 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
+    initial = body(admission.split('\n}', 1)[0], 'crate::coop::checkpoint().await;', 'let mut ticket = Ticket::new(vacancy.clone());')
     initial = change(initial, 'submit(future)', 'submit(future,initial)')
     initial = change(initial, 'return done', 'return Admission::Settled(done)')
     retry = body(admission.split('\n}', 1)[0], 'poll_fn(|cx| {', '\n    })')
