@@ -37,8 +37,5 @@ sleeping_task/worker/trivial/bytes,190
 sleeping_task/worker/timer/bytes,382
 sleeping_task/local/trivial/bytes,166
 sleeping_task/local/timer/bytes,319
-system_calls/http_request,3.6
-system_calls/echo_request,3.4
-system_calls/accepted_connection,13
 system_calls/sleep_1ms,2.7
 system_calls/wake_from_outside,2.7
