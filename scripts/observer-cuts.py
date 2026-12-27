@@ -253,8 +253,16 @@ def check_writer(locks):
         if let Some(wake)=wake {crate::primitives::wake_selected(wake);}
     """)
     exact(lock, "fn put_back(", "restore_guard(&mut self.data.lock().unwrap().value,value);")
+    exact(locks, "impl<L> Drop for GuardOwner<L>", """
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                let owner=lock_steps::withdraw(&mut self.0);
+                let _=crate::blocking::isolated(||drop(owner));
+            }
+        }
+    """)
     exact(locks, "struct OwnedRwLockWriteGuard<T>", """
-        _permit:Option<OwnedPermit>,lock:Arc<RwLock<T>>,value:Option<Arc<T>>,
+        _permit:Option<OwnedPermit>,lock:GuardOwner<RwLock<T>>,value:Option<Arc<T>>,
     """)
     for guard in ("RwLockWriteGuard<'_, T>", "OwnedRwLockWriteGuard<T>"):
         destructor = body(locks, "impl<T> Drop for " + guard)
@@ -269,10 +277,11 @@ def writer_controls(locks):
         ("drop(data);crate::primitives::retire_observer(old);", "drop(old);"),
         ("lock_steps::withdraw(&mutthis.permit)", "None"),
         ("self.permit.is_some()", "self.permit.is_none()"),
+        ("crate::blocking::isolated(||drop(owner))", "drop(owner)"),
         ("drop(value.take());", ""),
         ("finish_reader(references,writer)", "None"),
         ("restore_guard(&mutself.data.lock().unwrap().value,value);", ""),
-        ("_permit:Option<OwnedPermit>,lock:Arc<RwLock<T>>,", "lock:Arc<RwLock<T>>,_permit:Option<OwnedPermit>,"),
+        ("_permit:Option<OwnedPermit>,lock:GuardOwner<RwLock<T>>,", "lock:GuardOwner<RwLock<T>>,_permit:Option<OwnedPermit>,"),
     ]
     for old, new in controls:
         changed = mutate(locks, old, new)
