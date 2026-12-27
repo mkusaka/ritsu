@@ -6,6 +6,8 @@ include!("../src/channel_steps.rs");
 
 macro_rules! checked {
     ($tx:item $rx:item
+     fn admit_input<P>($closed_in:ident:bool,$free:ident:usize,$input:ident:P)->Result<P,TrySendError<P>> $admit:block
+     fn permit_read($read_closed:ident:bool,$readable:ident:usize)->bool $permit:block
      fn commit<T>($q:ident: &mut VecDeque<T>, $c:ident: bool, $n:ident: usize, $v:ident: T) -> Result<(), TrySendError<T>> $push:block
      fn consume<T>($s:ident: &mut VecDeque<T>, $done:ident: bool) -> Result<T, TryRecvError> $pop:block
      fn seal($closed:ident: &mut bool) -> bool $seal:block) => {
@@ -13,6 +15,16 @@ macro_rules! checked {
             $tx
             $rx
 
+            pub fn admit_input<P>($closed_in:bool,$free:usize,$input:P)->(out:Result<P,TrySendError<P>>)
+                ensures if $closed_in {
+                    out==Err::<P,_>(TrySendError::Closed($input))
+                } else if $free==0 {
+                    out==Err::<P,_>(TrySendError::Full($input))
+                } else {out==Ok::<P,TrySendError<P>>($input)},
+            $admit
+            pub fn permit_read($read_closed:bool,$readable:usize)->(out:bool)
+                ensures out==($read_closed || $readable>0),
+            $permit
             fn commit<T>($q: &mut VecDeque<T>, $c: bool, $n: usize, $v: T) -> (out: Result<(),TrySendError<T>>)
                 requires old($q)@.len() <= $n,
                 ensures
@@ -121,3 +133,29 @@ macro_rules! check_batch {
     }
 }
 batch_steps!(check_batch);
+
+verus! {
+// The capacity check happens before building the payload. The caller
+// retains its original input on closure regardless of reservations.
+// The receive side drains any remaining payloads even when every
+// formerly available unit was reserved.
+fn sealed_direct<P,T>(fifo:&mut VecDeque<T>,input:P,free:usize)
+    ->(out:(TrySendError<P>,Result<T,TryRecvError>))
+    ensures out.0==TrySendError::Closed(input),
+        if old(fifo)@.len()>0 {
+            out.1==Ok::<T,TryRecvError>(old(fifo)@[0])
+            && final(fifo)@==old(fifo)@.drop_first()
+        } else {
+            out.1==Err::<T,_>(TryRecvError::Closed) && final(fifo)@==old(fifo)@
+        },
+{
+    let rejected=match admit_input(true,free,input) {
+        Err(reason)=>reason,
+        Ok(unexpected)=>{assert(false);TrySendError::Full(unexpected)}
+    };
+    let allowed=permit_read(true,free);
+    assert(allowed);
+    let item=consume(fifo,true);
+    (rejected,item)
+}
+}

@@ -601,16 +601,9 @@ impl<T> Producers<T> {
     ) -> Result<(), TrySendError<P>> {
         let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
-        if state.closed {
-            return Err(TrySendError::Closed(input));
-        }
-        if state
-            .writers
-            .unreserved(state.available(true, shared.limit))
-            == 0
-        {
-            return Err(TrySendError::Full(input));
-        }
+        let available = state.available(true, shared.limit);
+        let free = state.writers.unreserved(available);
+        let input = admit_input(state.closed, free, input)?;
         let Ok(wake) = shared.push(&mut state, build(input), false) else {
             unreachable!("capacity was checked under the same lock")
         };
@@ -631,7 +624,8 @@ impl<T> Consumers<T> {
     fn try_recv(&self) -> Result<T, TryRecvError> {
         let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
-        if !state.closed && state.readers.unreserved(state.queue.len()) == 0 {
+        let free = state.readers.unreserved(state.queue.len());
+        if !permit_read(state.closed, free) {
             return Err(TryRecvError::Empty);
         }
         let (value, writer) = shared.pop(&mut state)?;

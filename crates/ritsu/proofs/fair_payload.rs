@@ -199,7 +199,12 @@ fn direct_send<T,W>(fifo:&mut VecDeque<T>,limit:usize,value:T,reserved:usize,
         },
 {
     let used=fifo.len();
-    if unreserved(limit-used,reserved)==0 {return (Err(value),None);}
+    let free=unreserved(limit-used,reserved);
+    let value=match payload_transfer::admit_input(false,free,value) {
+        Ok(v)=>v,
+        Err(payload_transfer::TrySendError::Full(v))=>return (Err(v),None),
+        Err(payload_transfer::TrySendError::Closed(v))=>{assert(false);return (Err(v),None);}
+    };
     let sent=payload_transfer::send(fifo,false,limit,value);
     let reader=supply(readers,false,used,limit,Ghost(r));
     (sent,reader)
@@ -222,7 +227,8 @@ fn direct_receive<T,W>(fifo:&mut VecDeque<T>,limit:usize,reserved:usize,
         },
 {
     let used=fifo.len();
-    if unreserved(used,reserved)==0 {return (None,None);}
+    let free=unreserved(used,reserved);
+    if !payload_transfer::permit_read(false,free) {return (None,None);}
     let item=payload_transfer::receive(fifo,false);
     let writer=supply(writers,true,used,limit,Ghost(w));
     (item,writer)

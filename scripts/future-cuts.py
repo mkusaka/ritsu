@@ -56,7 +56,7 @@ def check(child, shared, weak):
     if swaps != [publish[1], claim[0]] or retirement != [publish[1]]:
         raise ValueError("production and weak-atomic swaps differ")
     ordered(poll,
-            "if self.is_empty() {self.queue.retain(|_|false);self.stale=0;return Poll::Ready(None);}",
+            "if self.is_empty() {self.queue.retain(&self.children);self.stale=0;return Poll::Ready(None);}",
             "self.queue.register(cx.waker()); let mut quota=self.len();",
             "while let Some(child)=self.queue.pop(){",
             "if !registry_live(&self.children,child.key.0){self.stale=self.stale.saturating_sub(1);continue;}",
@@ -103,6 +103,12 @@ def check(child, shared, weak):
             "let next=waker.clone();",
             "let old=register_parent(&mut self.0.lock().unwrap().parent, next);",
             "crate::primitives::retire_observer(old);")
+    if body(child, "fn retain<E>(") != compact("""
+        let mut woken=self.0.lock().unwrap();
+        if active.is_empty(){woken.children.clear();}
+        else{woken.children.retain(|child|registry_live(active,child.key.0));}
+    """):
+        raise ValueError("review the live key projection of deque compaction")
     ordered(body(child, "fn pop("), "pop_child(&mut self.0.lock().unwrap().children)")
     ordered(body(child, "fn unpop("), "restore_child(&mut self.0.lock().unwrap().children,child);")
     ordered(body(child, "fn push("),
@@ -117,7 +123,7 @@ def check(child, shared, weak):
             "woken.children.clear();take_parent(&mutwoken.parent)};",
             "self.stale=0;crate::primitives::retire_committed(old);",
             "}else if queued{self.stale+=1;",
-            "self.queue.retain(|key|registry_live(&self.children,key.0));")
+            "self.queue.retain(&self.children);")
     ordered(body(child, "impl<T> Drop for Member<T>"),
             "if let Some(value)=self.0.take(){let _=crate::blocking::isolated(||drop(value));}")
     # Keep the disposal order around publishing a shared completion.
@@ -223,6 +229,7 @@ if __name__ == "__main__":
         (child.replace("if!registry_live", "ifregistry_live"), shared),
         (child.replace("ifletSome(child)=self.child.take(){self.queue.unpop(child);}", ""), shared),
         (child.replace("pop_child(&mutself.0.lock().unwrap().children)", "None"), shared),
+        (child.replace("registry_live(active,child.key.0)", "false"), shared),
         (child.replace("restore_child(", "queue_child("), shared),
         (child.replace("register_parent(", "take_parent("), shared),
         (child.replace("letchild=probe.child.take().unwrap();", ""), shared),

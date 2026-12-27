@@ -49,9 +49,15 @@ impl ReadyQueue {
         pop_child(&mut self.0.lock().unwrap().children)
     }
     /// Forget entries of children that are gone.
-    fn retain(&self, live: impl Fn(Key) -> bool) {
+    fn retain<E>(&self, active: &BTreeMap<u64, E>) {
         let mut woken = self.0.lock().unwrap();
-        woken.children.retain(|child| live(child.key));
+        if active.is_empty() {
+            woken.children.clear();
+        } else {
+            woken
+                .children
+                .retain(|child| registry_live(active, child.key.0));
+        }
     }
     fn unpop(&self, child: Arc<Child>) {
         restore_child(&mut self.0.lock().unwrap().children, child);
@@ -232,8 +238,7 @@ impl<F> FutureSet<F> {
         } else if queued {
             self.stale += 1;
             if self.stale > self.children.len() {
-                self.queue
-                    .retain(|key| registry_live(&self.children, key.0));
+                self.queue.retain(&self.children);
                 self.stale = 0;
             }
         }
@@ -293,7 +298,7 @@ impl<F: Future> FutureSet<F> {
     pub fn poll_next_with_key(&mut self, cx: &mut Context<'_>) -> Poll<Option<(Key, F::Output)>> {
         if self.is_empty() {
             // A child that panicked can leave an entry behind.
-            self.queue.retain(|_| false);
+            self.queue.retain(&self.children);
             self.stale = 0;
             return Poll::Ready(None);
         }

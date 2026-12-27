@@ -988,3 +988,42 @@ fn publish_driver<F,V,W>(slot:&mut DriverSlot<F,V>,next:DriverSlot<F,V>,
     }
 }
 }
+
+verus! {
+// Stable retain is projected onto the key sequence. Compare the input
+// and output after restricting both to two arbitrary surviving keys.
+// Equality for every pair preserves multiplicity and relative order.
+spec fn restrict_ready(ids:Seq<u64>,live:Set<u64>)->Seq<u64>
+    decreases ids.len(),
+{
+    if ids.len()==0 {Seq::<u64>::empty()}
+    else {
+        let tail=restrict_ready(ids.drop_first(),live);
+        if live.contains(ids[0]) {seq![ids[0]]+tail} else {tail}
+    }
+}
+
+proof fn retain_order(ids:Seq<u64>,live:Set<u64>,keys:Set<u64>)
+    requires keys.subset_of(live),
+    ensures restrict_ready(restrict_ready(ids,live),keys)==restrict_ready(ids,keys),
+        live.is_empty() ==> restrict_ready(ids,live)==Seq::<u64>::empty(),
+    decreases ids.len(),
+{
+    reveal_with_fuel(restrict_ready,2);
+    if ids.len()>0 {
+        let tail=ids.drop_first();
+        retain_order(tail,live,keys);
+        if live.contains(ids[0]) {
+            let rest=restrict_ready(tail,live);
+            let kept=seq![ids[0]]+rest;
+            assert(kept[0]==ids[0]);
+            assert(kept.drop_first() =~= rest);
+            assert(restrict_ready(kept,keys)==if keys.contains(ids[0]) {
+                seq![ids[0]]+restrict_ready(rest,keys)
+            }else{restrict_ready(rest,keys)});
+        } else {
+            assert(!keys.contains(ids[0]));
+        }
+    }
+}
+}

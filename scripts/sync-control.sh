@@ -394,8 +394,8 @@ echo 'Rejected an unpark before the rescan request.'
 # the underlying deque has a free slot or an available payload.
 for operation in direct_send direct_receive; do
     case $operation in
-        direct_send) change='s/if unreserved(limit-used,reserved)==0/if used==limit/' ;;
-        direct_receive) change='s/if unreserved(used,reserved)==0/if used==0/' ;;
+        direct_send) change='s/let free=unreserved(limit-used,reserved);/let free=limit-used;/' ;;
+        direct_receive) change='s/let free=unreserved(used,reserved);/let free=used;/' ;;
     esac
     sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' -e "$change" \
         crates/ritsu/proofs/fair_payload.rs >"$tmp/fair_payload.rs"

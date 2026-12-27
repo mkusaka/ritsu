@@ -624,3 +624,30 @@ fn delayed_signal_can_outlive_close_and_an_empty_wait_set() {
         assert!(state.0.is_empty() && state.1 && state.2 == 0);
     });
 }
+
+#[test]
+fn close_bypasses_read_reservations_and_returns_unbuilt_inputs() {
+    loom::model(|| {
+        let shared = Arc::new(Mutex::new((VecDeque::from([7]), false)));
+        let other = shared.clone();
+        let closer = thread::spawn(move || seal(&mut other.lock().unwrap().1));
+        let rejected = {
+            let mut state = shared.lock().unwrap();
+            let err = admit_input(state.1, 0, 9).unwrap_err();
+            if permit_read(state.1, 0) {
+                assert_eq!(consume(&mut state.0, true), Ok(7));
+                assert_eq!(err, TrySendError::Closed(9));
+            } else {
+                assert_eq!(err, TrySendError::Full(9));
+            }
+            err
+        };
+        assert!(closer.join().unwrap());
+        let mut state = shared.lock().unwrap();
+        assert!(permit_read(state.1, 0));
+        if rejected == TrySendError::Full(9) {
+            assert_eq!(consume(&mut state.0, true), Ok(7));
+        }
+        assert_eq!(consume(&mut state.0, true), Err(TryRecvError::Closed));
+    });
+}

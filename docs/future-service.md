@@ -217,3 +217,14 @@ Tests check reference counts for both set types. Loom races cancellation
 with publication using the production queue, then receives the original
 key. Source checks guard the withdrawal and disarm. Exclusive borrowing,
 destructor execution and callback behavior remain Rust assumptions.
+
+## Retaining ready children
+
+Compaction uses the same registry membership test as polling. The
+`retain_order` proof projects a stable retain onto the sequence of child
+keys. Filtering its result to any subset of still-live keys gives exactly
+the same sequence as filtering the original input to that subset. In
+particular it preserves each live key's multiplicity and the order of
+any pair of live keys. The empty-registry shortcut discards everything.
+This relies on the standard deque's stable retain contract. A late wake
+may still append a removed key, which polling rechecks independently.
