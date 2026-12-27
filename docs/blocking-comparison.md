@@ -1,0 +1,50 @@
+# Blocking worker and shutdown comparison
+
+[Two Linux jobs](https://github.com/mkusaka/ritsu/actions/runs/52088714546)
+compared 8366206c (A) and 021bede1 (B). B includes guarded job inputs,
+the direct dispatch contract and per-poll owner checks, alongside other
+changes. Each job checked identical benchmark sources and Cargo.lock,
+built in separate directories with stable rustc 1.100.1 (20ddd0171),
+and ran on a four-vCPU Xeon Platinum 8573C runner. The process orders
+were ABBA and BAAB. Both used the system allocator with stats_alloc
+and the same Ritsu local executor within a revision.
+
+## Warm single-job offloads
+
+[Raw rounds](../perf/blocking-warm-021bede1.csv) include round zero.
+Discard it in each process, leaving 36 rounds per engine and revision.
+Each round sends 2,048 sequential jobs, rotating the engine order.
+The latency columns show medians of the [benchmark](../perf/src/bin/blocking.rs)
+round p50 and p99 values. The range covers the four process medians.
+
+| Engine | A p50, µs | B p50, µs | B median range, µs | A p99, µs | B p99, µs | B allocations per job | B bytes per job |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ritsu | 26.94 | 26.11 | 25.82–27.59 | 39.63 | 38.70 | 2 | 64 |
+| Tokio | 27.07 | 26.17 | 25.86–26.89 | 43.04 | 39.50 | 1 | 256 |
+| smol | 26.80 | 26.16 | 25.35–27.04 | 43.78 | 43.41 | 1 | 56 |
+
+## Cold one-job lifecycle
+
+[Cold samples](../perf/blocking-cold-021bede1.csv) cover creation,
+submission, awaiting one result and shutdown. The [benchmark](../perf/src/bin/pool_shutdown.rs)
+omits its first iteration, leaving 400 observations per engine and revision.
+The drain variant also awaits the worker group before joining. Tokio
+creates and drops a current-thread runtime. The p99 uses nearest rank.
+
+| Engine | A p50, µs | B p50, µs | B median range, µs | A p99, µs | B p99, µs | B allocations | B bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ritsu | 75.91 | 78.04 | 75.17–82.27 | 137.45 | 124.14 | 13 | 822 |
+| Ritsu with drain | 75.92 | 79.26 | 76.10–83.60 | 137.62 | 137.09 | 14 | 1,190 |
+| Tokio | 78.43 | 80.40 | 77.98–85.42 | 150.08 | 147.87 | 17 | 3,355 |
+
+The median allocation counts and bytes were unchanged across revisions.
+All three warm medians moved together. Cold Ritsu medians rose 2.8%
+and 4.4% respectively while Tokio rose 2.5%. The ranges overlap.
+The four runs per revision share two machines, so they cannot resolve
+small changes or establish a speedup. This benchmark uses submit, not
+the waiting admission path. Saturated submission, a pinned host and a
+matched cancellation workload remain open.
+
+Run `python3 perf/blocking_report.py` to check coverage and reproduce
+the summary in nanoseconds. Allocation counts include the measured
+process activity during each region.
