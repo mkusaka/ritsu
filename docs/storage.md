@@ -3333,3 +3333,12 @@ still occupied. A second attempt races the actual release. Whether
 rejected or stolen back, the replacement box and the original must
 retain distinct allocation identities despite equal values. Closing
 and draining the six pins must restore all credits.
+
+### B271. Inline removal and release with weak visibility
+
+The shared release sequence is also checkable in the weak client.
+`consume_slot` must execute the payload exchange with the current
+claim before `free_slot` can publish its view in the mask. Preserve
+the early error branch and the existing missing-return mutation.
+The view and seat history premises of the lower-level operations
+remain necessary.

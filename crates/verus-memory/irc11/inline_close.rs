@@ -1,7 +1,6 @@
 // Competing closers always finish the mask even after a sealed FIFO
 // observation. Claims and late physical removals can still proceed.
 include!("inline_observe.rs");
-include!("../src/transport_close.rs");
 verus! {
 proof fn forward_views<T>(t:&Table<T>,v:ThreadView,w:ThreadView,p:Phase)
     requires shared(t,v,p),w.contains_strict(v),

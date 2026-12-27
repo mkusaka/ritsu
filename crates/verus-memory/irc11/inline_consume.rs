@@ -1,6 +1,7 @@
 // Extract the payload before returning the mask bit. A rejected
 // exchange retains the claim, never an empty response or free bit.
 include!("inline_release.rs");
+include!("../src/transport_close.rs");
 verus! {
 fn consume_slot<T>(q:&Inline<T>,id:u8,Tracked(s):Tracked<&mut State<T>>,
     Tracked(t):Tracked<Lease>,Tracked(vs):Tracked<&mut ViewSeen>)
@@ -23,11 +24,17 @@ fn consume_slot<T>(q:&Inline<T>,id:u8,Tracked(s):Tracked<&mut State<T>>,
         },
 {
     let tracked mut t=t;
-    let result=payload(q,id,None,Tracked(&mut *s),Tracked(&mut t),Tracked(&mut *vs));
-    let Ok(previous)=result else {return Err(Tracked(t));};
-    let value=previous.unwrap();
-    proof {ThreadView::contains_refl(vs@);}
-    free_slot(q,id,Tracked(&mut *s),Tracked(t),Tracked(vs));
+    let value=release_transport!(
+        verus_exec_expr!({
+            let result=payload(q,id,None,Tracked(&mut *s),Tracked(&mut t),Tracked(&mut *vs));
+            let Ok(previous)=result else {return Err(Tracked(t));};
+            previous.unwrap()
+        }),
+        verus_exec_expr!({
+            proof {ThreadView::contains_refl(vs@);}
+            free_slot(q,id,Tracked(&mut *s),Tracked(t),Tracked(vs));
+        })
+    );
     assert(s.table.ledger.auth@[id]==Phase::Free);
     Ok(value)
 }
