@@ -1,12 +1,16 @@
 // Verify production retry decisions at the actual Err observation.
 // The pinned wrapper's failure-value argument is deliberately unused.
 include!("retry.rs");
+include!("../proofs/support/failed_load.rs");
 include!("../src/strong_steps.rs");
 include!("../src/strong_orders.rs");
 include!("../src/commit.rs");
 macro_rules! retain_order {
     ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {spec fn observe()->Ordering {Ordering::$observe}}
+        verus! {
+            const READ:Ordering=Ordering::$observe;
+            spec fn observe()->Ordering {Ordering::$observe}
+        }
     };
 }
 strong_orders!(retain_order);
@@ -72,5 +76,31 @@ fn won(mut previous:usize,Ghost(c):Ghost<Rmw<usize>>)
     let result=retain_attempt!(previous,_next,success);
     let copied=refresh_word!(previous,result.unwrap());
     assert(copied==Some(c.previous));
+}
+}
+
+verus! {
+fn retry_from_load(counter:&PAtomicWeakUsize,expected:usize,Tracked(p):Tracked<&AtomicPointsTo<usize>>,
+    Tracked(vs):Tracked<&mut ViewSeen>)->(out:(Option<usize>,Ghost<Attempt<usize>>))
+    requires counter.loc()==p.loc(),0<expected<usize::MAX,
+    ensures ({
+        let a=out.1@;
+        &&& a.expected==expected && a.order==observe() && a.points==*p && a.post==*p
+        &&& a.start==old(vs)@ && a.end==final(vs)@
+        &&& p.hist().get(a.op.load_timestamp)==Some((a.actual,a.op.load_message_view))
+        &&& match out.0 {
+            None=>a.actual==expected,
+            Some(n)=>n==a.actual && retry::missed(a)
+                && !update_fail(a.points,a.post,a.start,a.end,a.acquire,expected,a.order,a.op),
+        }
+    }),
+{
+    let (actual,Tracked(acq),Ghost(ld))=counter.load(READ,Tracked(&mut *vs),Tracked(p));
+    let ghost a=read_cut(*p,expected,actual,old(vs)@,vs@,acq@,ld,READ);
+    if actual==expected {return (None,Ghost(a));}
+    assert(retry::missed(a));
+    proof {excludes_expected(a);}
+    let next=miss(expected,actual,Ghost(a));
+    (Some(next),Ghost(a))
 }
 }

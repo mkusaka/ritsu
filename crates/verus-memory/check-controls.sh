@@ -850,6 +850,15 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/strong_retry.rs
+    sed -i 's/read_cut(\*p,expected,actual,/read_cut(*p,expected,expected,/' "$tmp/irc11/strong_retry.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_retry.rs" --verify-root --verify-function retry_from_load >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(retry::missed(a));' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_retry.rs "$tmp/irc11/"
+    echo 'Negative control passed: a failed read must carry the returned value.'
     sed -i 's/\$current = winner;/\$current = 0;/' "$tmp/src/commit.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_retry.rs" --verify-root --verify-function miss >"$tmp/log" 2>&1 ||
        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -1473,6 +1482,15 @@ fi
 
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
+    sed -i '/^fn after_loss/,$ s/reserve_slot::<T>(a,bits,/reserve_slot::<T>(a,expected,/' "$tmp/irc11/box_admit.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/box_admit.rs" --verify-root --verify-function after_loss >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'box_admit.rs' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/box_admit.rs "$tmp/irc11/"
+    echo 'Negative control passed: a reservation must retry with the observed mask.'
     sed -i '/m.bits<128 ==> open_mask/d' "$tmp/irc11/box_machine.rs"
     if "$IRC11_VERUS" "$tmp/irc11/box_admit.rs" --verify-root --verify-function admit >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||

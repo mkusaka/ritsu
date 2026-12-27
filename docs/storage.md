@@ -3740,3 +3740,37 @@ passes the rejected item into the existing transfer loop and checks
 the final sequence after both direct and growing appends. The proof
 generates an empty destination with a loop. Native Vec allocation,
 resize_with and allocation failure remain trusted.
+
+### B312. A checked lower-level observation for strong retries
+
+The pinned Verus [compare-exchange wrappers](https://github.com/verus-lang/verus/blob/d2b273e8d5831a607c144597d57e885f8050d34a/source/vstd/atomic_weak.rs#L864-L920)
+pass `current` (the expected word) to [update_fail](https://github.com/verus-lang/verus/blob/d2b273e8d5831a607c144597d57e885f8050d34a/source/vstd/atomic_weak.rs#L612-L643)
+on `Err(v)`. That relation uses its value argument as the history value at
+the read timestamp. For a mismatch, `excludes_expected` in
+`proofs/support/failed_load.rs` shows that the expected and actual
+relations cannot both hold for one receipt.
+
+`irc11/strong_retry.rs::retry_from_load` uses the unmodified lower-level
+load contract to construct the read-only projection. The points-to
+permission is borrowed throughout. The timestamp, message and thread
+views come from that load. The two unused store fields have no effect
+on failure. A mismatch runs the shared retain and retry decisions on
+the returned word. Equality is inconclusive. The control substitutes
+the expected word and requires the mismatch assertion to fail.
+
+No extra runtime read is introduced. This checks the failure relation
+on a physical load, leaving correspondence of a native CAS error with
+that observation conditional. No verifier fork or new trusted premise
+is used.
+
+### B313. Physical mask observation through a new reservation
+
+`irc11/box_admit.rs::after_loss` applies the B312 read projection to
+the production mask load with the machine's real points-to permission.
+Equality gives no failed receipt. A different zero or closed mask stops
+without changing the ledger. A different open nonempty mask drives
+`reserve_slot` and either returns a tracked lease at the new mask or
+preserves the entire machine on another failure. The control retries
+with the stale expected word. The first observation models a mismatch
+only. It does not equate the read and the subsequent CAS or assert a
+failure value contract for the latter.
