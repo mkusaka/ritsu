@@ -43,7 +43,6 @@ direct  crates/ritsu-tls/src/wire.rs register
 direct  crates/ritsu-tls/src/wire.rs wake
 direct  crates/ritsu/src/blocking/shared.rs admit
 direct  crates/ritsu/src/blocking/shared.rs serve
-direct  crates/ritsu/src/channel_hint.rs publish
 direct  crates/ritsu/src/compact.rs tick
 direct  crates/ritsu/src/coop.rs defer
 direct  crates/ritsu/src/coop.rs with_budget
@@ -95,7 +94,6 @@ model-only  crates/verus-async/temporal/worker_resolution.rs
 model-only  crates/verus-async/temporal/worker_service.rs
 model-only  crates/verus-async/temporal/worker_stop.rs
 model-only  crates/verus-async/temporal/worker_turn.rs
-model-only  crates/verus-memory/irc11/future_gate.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
