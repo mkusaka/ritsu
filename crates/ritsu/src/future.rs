@@ -1,6 +1,23 @@
-//! Structured concurrency for borrowed futures. No child is spawned.
-//! Dropping the parent destroys its unfinished children and buffered results.
-//! Already submitted I/O may still complete on a driver.
+//! Waiting for several futures within one task.
+//!
+//! | Use | To |
+//! | --- | --- |
+//! | [`race`], [`either`], [`select`], [`select!`](crate::select!) | Take the first result |
+//! | [`join`], [`try_join`], [`join!`](crate::join!) | Wait for a fixed number of futures |
+//! | [`join_all`], [`try_join_all`], [`race_all`] | Do the same for a collection |
+//! | [`FutureSet`], [`OrderedSet`], [`buffered`] | Add futures over time or limit their number |
+//! | [`shared`] | Let several tasks wait for one future |
+//!
+//! Nothing here starts a task, so the futures can borrow local values and need not be
+//! `Send`. They take turns on one thread. For work that uses the processor, spawn
+//! tasks instead.
+//!
+//! Dropping one of these futures drops the futures inside and the results that nobody
+//! has received. An operation that has already been handed to the system or to a
+//! blocking thread can still take effect.
+//!
+//! Unless stated otherwise, do not poll a future again after it completed. It then
+//! panics or stays pending.
 use std::{
     convert::Infallible,
     future::{Future, IntoFuture},
@@ -22,7 +39,23 @@ mod sync {
 pub use set::{FutureSet, Key, OrderedSet};
 pub use shared::{shared, Shared};
 
-/// Poll left before right. Drop the losing future before returning.
+/// Return the output of the future that completes first, and drop the other one
+/// before that.
+///
+/// `left` is polled first and wins if both are ready. Use [`either`] for different
+/// output types.
+///
+/// ```
+/// use ritsu::{future::race, io::sleep, LocalExecutor};
+/// use std::time::Duration;
+///
+/// let quick = async { "quick" };
+/// let slow = async {
+///     sleep(Duration::from_secs(60)).await;
+///     "slow"
+/// };
+/// assert_eq!(LocalExecutor::new().run_until(race(slow, quick)), "quick");
+/// ```
 ///
 /// The order is fixed. If the left future never completes but spends the
 /// cooperative budget of every poll, operations on the right that need
@@ -36,6 +69,14 @@ pub fn race<T>(
 
 /// Run both futures until both succeed or one fails.
 ///
+/// ```
+/// use ritsu::{future::try_join, LocalExecutor};
+///
+/// let run = |a, b| LocalExecutor::new().run_until(try_join(async move { a }, async move { b }));
+/// assert_eq!(run(Ok::<_, &str>(1), Ok("two")), Ok((1, "two")));
+/// assert_eq!(run(Ok(1), Err("failed")), Err("failed"));
+/// ```
+///
 /// The side that is polled first alternates, starting with the left, so
 /// neither can use up the cooperative budget of the other. Each future is
 /// dropped as soon as it completes. The first observed error drops the
@@ -47,8 +88,8 @@ pub fn try_join<A, B, E>(
     pair::Join::new(left, right)
 }
 
-/// Poll both futures to completion, returning outputs in argument order.
-/// Polling alternates and futures are dropped early as in [try_join].
+/// Wait for both futures and return their outputs in argument order. They take
+/// turns, and each is dropped as soon as it completes, as in [`try_join`].
 pub fn join<A, B>(
     left: impl Future<Output = A>,
     right: impl Future<Output = B>,
@@ -61,9 +102,12 @@ include!("future_steps.rs");
 macro_rules! items {($($i:item)*)=>{$($i)*};}
 window_steps!(items);
 
-/// Pull at most `limit` active futures from a finite iterator. Admit a
-/// replacement whenever a child completes. Return results in input order.
-/// Only woken children are polled. Output storage grows with input size.
+/// Run all futures of an iterator, at most `limit` at the same time, and return
+/// their outputs in input order.
+///
+/// The next future is taken from the iterator when one completes. All outputs are
+/// kept until the end. For input without an end, use
+/// [`Stream::buffered`](crate::stream::Stream::buffered).
 pub async fn buffered<I, F>(input: I, limit: NonZeroUsize) -> Vec<F::Output>
 where
     I: IntoIterator<Item = F>,
@@ -134,9 +178,18 @@ where
     children.next().await
 }
 
-/// Run a collection concurrently and return outputs in input order.
-/// Dropping the join drops unfinished children and collected outputs.
-/// Each collected output is dropped under separate panic isolation.
+/// Run all futures of a collection at the same time and return their outputs in
+/// input order. Use [`buffered`] to limit how many run at once.
+///
+/// Dropping this drops the unfinished futures and the collected outputs. If one of
+/// them panics while it is dropped, the others are still dropped.
+///
+/// ```
+/// use ritsu::{future::join_all, LocalExecutor};
+///
+/// let squares = join_all((1..=3).map(|n| async move { n * n }));
+/// assert_eq!(LocalExecutor::new().run_until(squares), [1, 4, 9]);
+/// ```
 pub async fn join_all<I>(input: I) -> Vec<<I::Item as Future>::Output>
 where
     I: IntoIterator,
@@ -149,10 +202,8 @@ where
     outputs
 }
 
-/// Run a collection concurrently until all succeed or one fails. Return
-/// successes in input order. The first observed error drops all siblings
-/// and collected values before this returns. Each unreturned collected
-/// value is dropped under separate panic isolation, including on cancellation.
+/// Like [`join_all`] for futures that can fail. The first error drops all other
+/// futures and the collected values, and is then returned.
 pub async fn try_join_all<I, T, E>(input: I) -> Result<Vec<T>, E>
 where
     I: IntoIterator,

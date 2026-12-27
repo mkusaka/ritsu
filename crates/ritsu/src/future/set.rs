@@ -152,13 +152,33 @@ struct Entry<F> {
     waker: Waker,
 }
 
-/// An unordered set that yields outputs as children complete.
+/// A changing set of futures that gives out outputs as they complete.
 ///
-/// Only new and woken children are polled, in wake order. Dropping the set
-/// drops unfinished children in insertion order. If a child panics, that
-/// child is removed and dropped, the panic reaches the caller, and the set
-/// stays usable for its siblings. Each abandoned child is dropped under
-/// separate panic isolation.
+/// The futures only make progress while [`next`](Self::next) is awaited. A wake costs
+/// one poll of the future that was woken, whatever the size of the set. There is no
+/// limit, so check [`len`](Self::len) before you add more.
+///
+/// If a future panics, it is removed, the panic reaches the caller of `next`, and the
+/// set can be used further. Dropping the set drops the remaining futures in the order
+/// in which they were added.
+///
+/// ```
+/// use ritsu::{future::FutureSet, io::sleep, LocalExecutor};
+/// use std::time::Duration;
+///
+/// let mut waits = FutureSet::new();
+/// for ms in [30, 1] {
+///     waits.push(async move {
+///         sleep(Duration::from_millis(ms)).await;
+///         ms
+///     });
+/// }
+/// LocalExecutor::new().run_until(async {
+///     assert_eq!(waits.next().await, Some(1));
+///     assert_eq!(waits.next().await, Some(30));
+///     assert_eq!(waits.next().await, None);
+/// });
+/// ```
 pub struct FutureSet<F> {
     children: BTreeMap<u64, Entry<F>>,
     next: u64,

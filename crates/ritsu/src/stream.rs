@@ -1,12 +1,30 @@
-//! Asynchronous sequences.
+//! Values that arrive one after the other.
 //!
-//! [Stream] is defined here instead of taken from `futures-core`. The
-//! signature is the same, the core crate gains no dependency, and
-//! [poll_fn] converts in either direction with one line. Combinators are
-//! provided methods, so no extension trait needs to be imported.
+//! ```
+//! use ritsu::{channel::mpsc, stream::{self, Stream}, LocalExecutor};
 //!
-//! Streams never spawn. Dropping one drops the work it started. Dropping a
-//! pending [Stream::next] keeps all progress inside the stream.
+//! let (tx, rx) = mpsc::unbounded();
+//! for n in 1..=5 {
+//!     tx.try_send(n).unwrap();
+//! }
+//! // The stream ends once all senders are gone.
+//! drop(tx);
+//!
+//! let odd = stream::from_single_receiver(rx).filter(|n| n % 2 == 1).map(|n| n * 10);
+//! LocalExecutor::new().run_until(async {
+//!     let mut odd = std::pin::pin!(odd);
+//!     while let Some(n) = odd.next().await {
+//!         assert!([10, 30, 50].contains(&n));
+//!     }
+//! });
+//! ```
+//!
+//! Start with [`iter`], [`unfold`] or one of the `from_` functions for channels. No
+//! stream starts a task. Dropping a stream drops the work it has started. Dropping a
+//! pending [`Stream::next`] loses nothing, since the stream keeps its progress.
+//!
+//! [`Stream`] has the same shape as the trait of `futures-core` but is a type of its
+//! own. [`poll_fn`] converts in both directions with one line.
 use crate::{
     channel::{self, broadcast, priority, rendezvous, watch},
     coop::poll_checkpoint,
