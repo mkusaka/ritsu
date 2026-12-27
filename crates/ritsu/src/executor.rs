@@ -410,10 +410,7 @@ impl Drop for Registry {
 
 impl Registry {
     fn reserve(&mut self) -> usize {
-        self.free.pop().unwrap_or_else(|| {
-            self.slots.push(None);
-            self.slots.len() - 1
-        })
+        dispatch_steps::reserve_index(&mut self.slots, &mut self.free)
     }
 }
 

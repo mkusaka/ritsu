@@ -1625,3 +1625,19 @@ Controls force a mismatched claim and an extraction using the
 replacement value. This models movable storage and a distinct signal tag,
 with a callback that does not alter the remote lane. Pin-preserving
 destruction and Arc identity remain adapter obligations.
+
+### Local registry reservation
+
+Feasibility: Verus can check the Vec pop, growth and numeric choice
+in the production method. A caller can establish that every free
+index is in bounds and empty and that the list has no duplicates.
+An empty slot may be under a poll lease and thus need not be free.
+RefCell exclusion and unwinding across arbitrary callbacks remain
+outside this sequential cut.
+
+`Registry::reserve` delegates to `dispatch_steps::reserve_index`.
+`reserve_vacant` checks exclusion from the remaining free list
+and preservation of that invariant for either reuse or growth.
+`reuse_lease` checks the two operations together on a complete
+registry, including all unrelated slots. A control returns an
+out-of-bounds index when the free list has a reusable entry.

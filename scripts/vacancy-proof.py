@@ -146,11 +146,12 @@ def root_publish():
           'drop(discarded);',
           'release_index(&slots[self.index], free, self.index);',
           'Poll::Ready(()) => { job.signal.apply(Event::Ready); }',
-          'self.free.pop().unwrap_or_else(|| { self.slots.push(None); self.slots.len() - 1 })',
+          'fn reserve(&mut self) -> usize { dispatch_steps::reserve_index(&mut self.slots, &mut self.free) }',
           'let mut state = self.signal.state.lock().unwrap(); *state = retire(*state);')
     check(SPAWN, 'match dispatch(&owner, id, pool.as_ref(), cx.waker(), true) {')
     check((CRATE / 'src/dispatch_steps.rs').read_text(),
-          'let turn = self::choose(root, !matches!(tasks.len(), 0));')
+          'let turn = self::choose(root, !matches!(tasks.len(), 0));',
+          'match free.pop() { Some(id) => id, None => { slots.push(None); slots.len() - 1 } }')
     assign = body(wake, 'self.publish(|ready| ', ');')
     update = body(executor, 'fn update(&self, update: impl FnOnce(&mut Ready)) -> bool {', '\n    }')
     update = body(update, 'let mut ready = self.ready.lock().unwrap();', '#[cfg(all(test, target_os')
@@ -556,6 +557,14 @@ if __name__ == '__main__':
                       'let (body,cleared)=retiring.clear(Ghost(replacement));',
                       links, 'boxed_abort_reuse', [], 'precondition not satisfied',
                       'Rejected assigning the replacement payload to the old allocation'))
+        from mutate import mutate
+        dispatch = CRATE / 'src/dispatch_steps.rs'
+        broken = mutate(dispatch.read_text(), 'Some(id) => id,', 'Some(_) => slots.len(),')
+        reservation = change(code, f'#[path = "{dispatch}"] mod dispatch_steps;',
+                             'mod dispatch_steps {\n' + broken + '}')
+        cases.append((reservation, None, None, ['--verify-only-module', 'fleet::execution::dispatch_steps'],
+                      'reserve_index', [], 'postcondition not satisfied',
+                      'Rejected losing a reusable index and returning the end of the registry'))
         handshake = RUNTIME / 'return_handshake.rs'
         handshake_code = change(code, include(handshake), handshake.read_text())
         cases.append((handshake_code, 'parked_full.swap(true, Ordering::AcqRel)',

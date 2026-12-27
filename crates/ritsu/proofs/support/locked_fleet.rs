@@ -4635,3 +4635,84 @@ fn cancel_and_repoll<F,H,O>(ready:&mut ReadyCut,tasks:&mut VecDeque<(usize,u64)>
         observer,withdrawn,pending,Ghost(requeued),Ghost(j),Ghost(w),Ghost(cap))
 }
 }
+
+verus! {
+spec fn registry_free<F>(slots:Seq<Option<F>>,free:Seq<usize>)->bool {
+    &&& free.no_duplicates()
+    &&& forall|i:int| 0<=i<free.len() ==> {
+        &&& (#[trigger] free[i]) < slots.len()
+        &&& slots[free[i] as int].is_none()
+    }
+}
+
+#[verifier::spinoff_prover]
+fn reserve_vacant<F>(slots:&mut Vec<Option<F>>,free:&mut Vec<usize>)->(id:usize)
+    requires registry_free(old(slots)@,old(free)@),
+    ensures registry_free(final(slots)@,final(free)@),
+        id < final(slots)@.len(),final(slots)@[id as int].is_none(),!final(free)@.contains(id),
+        if old(free)@.len()==0 {
+            id==old(slots)@.len() && final(slots)@==old(slots)@.push(None::<F>) && final(free)@==old(free)@
+        } else {
+            id==old(free)@.last() && final(slots)@==old(slots)@ && final(free)@==old(free)@.drop_last()
+        },
+{
+    let id=dispatch_steps::reserve_index(slots,free);
+    proof {
+        let before=old(free)@;
+        let rest=free@;
+        if before.len()>0 {
+            let end=before.len()-1;
+            assert(before[end]==id);
+            assert(id < slots@.len() && slots@[id as int].is_none());
+            assert forall|i:int| 0<=i<rest.len() implies
+                #[trigger] rest[i]==before[i] && rest[i]!=id by {
+                assert(i<end);
+                assert(before[i]!=before[end]);
+            }
+            assert forall|i:int,k:int| 0<=i<rest.len() && 0<=k<rest.len() && i!=k implies
+                #[trigger] rest[i]!=#[trigger] rest[k] by {
+                assert(before[i]!=before[k]);
+            }
+            assert(rest.no_duplicates());
+            assert(!rest.contains(id));
+        }
+        assert forall|i:int| 0<=i<rest.len() implies {
+            &&& (#[trigger] rest[i]) < slots@.len()
+            &&& slots@[rest[i] as int].is_none()
+        } by {
+            assert(rest[i]==before[i]);
+        }
+    }
+    id
+}
+}
+
+verus! {
+// A poll lease owns a vacant index which is absent from the free
+// list. Releasing it and immediately admitting a nested job leaves
+// every other free position and resident intact.
+#[verifier::spinoff_prover]
+fn reuse_lease<F>(slots:&mut Vec<Option<F>>,free:&mut Vec<usize>,index:usize)
+    requires registry_free(old(slots)@,old(free)@),index < old(slots)@.len(),
+        old(slots)@[index as int].is_none(),!old(free)@.contains(index),
+    ensures final(slots)@==old(slots)@,final(free)@==old(free)@,
+{
+    dispatch_steps::release_index(&slots[index],free,index);
+    proof {
+        let prior=old(free)@;
+        assert(free@==prior.push(index));
+        assert(free@.no_duplicates());
+        assert forall|i:int| 0<=i<free@.len() implies {
+            &&& (#[trigger] free@[i]) < slots@.len()
+            &&& slots@[free@[i] as int].is_none()
+        } by {
+            if i<prior.len() { assert(free@[i]==prior[i]); }
+            else { assert(free@[i]==index); }
+        }
+        assert(registry_free(slots@,free@));
+    }
+    let reserved=reserve_vacant(slots,free);
+    assert(reserved==index);
+    assert(free@ =~= old(free)@);
+}
+}
