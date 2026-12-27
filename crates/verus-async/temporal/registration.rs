@@ -106,6 +106,8 @@ use vstd::simple_pptr::PPtr;
 use super::{Handshake,Phase,transition,valid as handshake_valid,preservation,register,claim};
 include!("../../verus-memory/proofs/publication.rs");
 include!("../temporal/oneshot_steps.rs");
+include!("../../ritsu/proofs/support/failure.rs");
+include!("../../ritsu/proofs/shared/visits.rs");
 include!("../temporal/oneshot_session.rs");
 
 verus! {

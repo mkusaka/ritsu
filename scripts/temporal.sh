@@ -172,6 +172,12 @@ critical = (
     "let(result,prior,cleanup)=poll_once(slot,waiting,next);drop(state);"
 )
 assert runtime.count(critical) == 1
+unread = (
+    "let(response,observer)=retire(slot,waiting);drop(state);"
+    "ifletSlot::Full(value)=response{crate::primitives::run_batch(std::iter::once(value),drop);}"
+    "crate::primitives::retire_observer(observer);"
+)
+assert runtime.count(unread) == 1
 assert runtime.count("self.poll_with(cx,true,Waker::clone)") == 1
 assert runtime.count("self.poll_with(cx,false,Waker::clone)") == 1
 guard = guard.replace("(slot,", "(&self.slot,").replace("crate::coop::exhausted()", "exhausted")

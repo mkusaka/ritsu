@@ -380,3 +380,47 @@ proof fn session_progress(model:TempPred<Cut>)
     }
 }
 }
+
+verus! {
+// Read the exact stored response under the receiver token. The
+// single-item visit runs after that token and the slot have retired.
+// Its guard bit records whether the thread was already unwinding.
+fn discard_reply<T,W,F,R:Fn(T)->Outcome<F>,D:Fn(F)>(
+    session:&mut Session<PPtr<T>,W>,Tracked(rx):Tracked<Endpoint>,
+    Tracked(own):Tracked<vstd::simple_pptr::PointsTo<T>>,run:R,dispose:D)
+    ->(out:(Option<F>,Ghost<Outcome<F>>))
+    requires old(session).inv(),old(session).owns(rx,false),own.is_init(),
+        old(session).slot==Slot::Full(own.pptr()),
+        forall|item:T| #[trigger] run.requires((item,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures final(session).inv(),!final(session).live(false),
+        final(session).calls==old(session).calls,
+        step(old(session).log@,Event::Close,final(session).log@),
+        advance()(old(session).cut(),final(session).cut()),
+        run.ensures((own.value(),),out.1@),
+        match out.1@ {
+            Some((f,true))=>out.0.is_none() && dispose.ensures((f,),()),
+            Some((f,false))=>out.0==Some(f),
+            None=>out.0.is_none(),
+        },
+{
+    let (slot,observer)=session.cancel(Tracked(rx));
+    assert(observer.is_none());
+    let ptr=match slot {Slot::Full(p)=>p,_=>unreachable!()};
+    let mut batch=Vec::new();
+    batch.push(ptr.into_inner(Tracked(own)));
+    let (failure,log)=visit_all(batch,run,dispose);
+    proof {
+        reveal_with_fuel(retained,2);
+        assert(log@.len()==1);
+        assert(log@.drop_last().len()==0 && log@.take(0).len()==0);
+        assert(log@.last()==log@[0]);
+        assert(run.ensures((batch@[0],),log@[0]));
+        if let Some((f,true))=log@[0] {
+            assert(secondary(retained(log@.take(0)),log@[0])==Some(f));
+            assert(dispose.ensures((f,),()));
+        }
+    }
+    (failure,Ghost(log@[0]))
+}
+}
