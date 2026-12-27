@@ -5663,3 +5663,44 @@ must drop its unrelated resident before the claim's remaining physical
 node owner. A native unwind case forces that resident to panic for both
 live and explicitly retired claims and checks both destructors ran.
 This supplements the normal-return projection with executable evidence.
+
+### B499. Keep the entire retired public Arena through the last lease
+
+For admission-first teardown the exclusive table now moves into a
+permissioned cell, including its generation and free-list metadata.
+An escaping claim retains a cloned table handle after the external
+owner releases it. The final lease recovers both node and table, removes
+the resident, spends its slot share, checks stale lookup, and consumes
+the table allocation before the last node debit. A scoped claim retains
+the original handle. A control deletes the external table release.
+
+The projection models Mutex exclusivity with a cell permission and
+returns the remaining Arena to the history harness. The temporary
+placeholder never services a lookup. This checks transfer at retirement,
+not the acquisition-time lock implementation or destructor unwinding.
+
+### B500. Detect a mismatched generation on lease recovery
+
+The generated negative cases now include changing the generation in
+the receipt while retaining valid physical owners and ticket. The
+recovered-key assertion must fail. All four physical mutations check
+their intended assertion and require a Verus verification report.
+
+### B501. Force a stale admission debit in the public Arena client
+
+A second independent claim retains both physical and logical ownership
+while the first is still live. It finishes after retirement snapshots
+three rights and before the admission CAS. The failed comparison must
+return the original ticket, refresh to two and retry without disturbing
+the surviving lease. A control substitutes the stale count. This is one
+concrete interleaving under an exclusive table borrow, not arbitrary
+interference during every retry.
+
+### B502. Preserve physical ownership through a failed retain CAS
+
+While the table protects lookup, an independent old group spends its
+logical credit after the incoming owner has reserved its physical node
+share. The candidate's failed retain CAS observes one instead of two
+groups. Only the retried attempt obtains a fresh ticket. Releasing the old
+physical owner leaves two shares covering the resident and the new claim.
+A control refreshes a disposable copy of the observed count.

@@ -63,7 +63,7 @@ fn claim_group(counter:&PAtomicUsize,Tracked(g):Tracked<&mut Groups>,seen:usize)
             Err(actual)=>actual!=seen && actual==old(g).count.value()
                 && final(g).auth@==old(g).auth@,
             Ok(None)=>(seen==0 || seen==usize::MAX) && final(g).auth@==old(g).auth@,
-            Ok(Some(t))=>held(final(g),&t@) && t@.key()!=0
+            Ok(Some(t))=>seen==old(g).count.value() && held(final(g),&t@) && t@.key()!=0
                 && final(g).count.value()==old(g).count.value()+1
                 && final(g).auth@==old(g).auth@.insert(t@.key(),old(g).key),
         },

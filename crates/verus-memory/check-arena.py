@@ -489,24 +489,36 @@ def verify(directory, verifier, owner, exact):
     if (not mutant.returncode or "assertion failed" not in mutant.stdout or
             "assert(denied.is_none())" not in mutant.stdout):
         raise RuntimeError(f"unexpected retired resident claim: {mutant.stdout}")
-    release = "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();"
-    if combined.count(release) != 1:
-        raise ValueError("review retired slot debit")
-    target.write_text(combined.replace(release, "let tracked rest=pool;"))
-    mutant = subprocess.run([*command, "--verify-only-module", "resident_owner",
-                             "--verify-function", "retire_node"], cwd=HERE.parents[1], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(rest.count.value()==1)" not in mutant.stdout):
-        raise RuntimeError(f"unexpected slot debit result: {mutant.stdout}")
-    release = "let Tracked(slot_only)=lease.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();"
-    if combined.count(release) != 1:
-        raise ValueError("review claim debit")
-    target.write_text(combined.replace(release, "let tracked slot_only=pool;"))
-    mutant = subprocess.run([*command, "--verify-only-module", "resident_owner",
-                             "--verify-function", "retire_node"], cwd=HERE.parents[1], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if (not mutant.returncode or "assertion failed" not in mutant.stdout or
-            "assert(slot_only.count.value()==1)" not in mutant.stdout):
-        raise RuntimeError(f"unexpected claim debit result: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, reopened claim and skipped slot or claim debits rejected.")
+    controls = (
+        ("retire_node",
+         "let Tracked(rest)=detached.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();",
+         "let tracked rest=pool;", "assert(rest.count.value()==1)"),
+        ("retire_node",
+         "let Tracked(slot_only)=lease.release(Tracked(pool),|_:ResidentNode<T>| ()).unwrap_err();",
+         "let tracked slot_only=pool;", "assert(slot_only.count.value()==1)"),
+        ("retire_node",
+         "let miss:Result<usize,usize>=Err(actual);",
+         "let miss:Result<usize,usize>=Err(seen);", "assert(pending.is_none() && seen==2)"),
+        ("competing_claim",
+         "let trial=refresh_word!(seen,miss);",
+         "let mut stale=seen; let trial=refresh_word!(stale,miss);", "assert(trial.is_none() && seen==1)"),
+        ("carry_table",
+         "let rest=root.release(Tracked(roots),|_:Table<T>| ()).unwrap_err();",
+         "let rest:Tracked<Pool<Table<T>>> = Tracked(roots);", "assert(rest@.count.value()==1)"),
+        ("retire_node",
+         "carry_table(state,(key,lease,ticket),trace)",
+         "carry_table(state,(Key{arena:key.arena,index:key.index,generation:!key.generation},lease,ticket),trace)",
+         "assert(held==key)"),
+    )
+    for function, before, after, expected in controls:
+        if combined.count(before) != 1:
+            raise ValueError(f"review {function} mutation {before}")
+        target.write_text(combined.replace(before, after))
+        mutant = subprocess.run([*command, "--verify-only-module", "resident_owner",
+                                 "--verify-function", function], cwd=HERE.parents[1], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if (not mutant.returncode or "assertion failed" not in mutant.stdout or
+                expected not in mutant.stdout or "verification results::" not in mutant.stdout):
+            raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, reopened claim "
+          f"and {len(controls)} physical owner mutations rejected.")
