@@ -103,3 +103,13 @@ a single valid chunked token, no length and a non-legacy version.
 Absent framing requires both lists empty. Rejections collapse to one
 outcome in the proof. The wire corpus separately checks error precedence
 at every split, including empty transfer fields and conflicting lengths.
+
+### A nonempty chunk and an arbitrary suffix
+
+The chunk_roundtrip client feeds write_chunk output to scan_line and
+number in base sixteen. It then invokes payload_split with the decoded
+length and a split strictly before the last payload boundary. The
+postcondition identifies the original data range and every untouched
+byte after the closing CRLF. A mutation advances into the suffix.
+This covers an individual nonempty chunk without extensions. The zero
+chunk, trailer handling and transport remain separate obligations.

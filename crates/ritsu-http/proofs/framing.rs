@@ -722,5 +722,43 @@ fn declared(fields:&Vec<Vec<u8>>,tokens:&[(bool,bool)],legacy:bool)->(out:Declar
         },
     }
 }
+
+// Feed the emitted chunk to the production scanner and chunk reader.
+// The following bytes may themselves resemble a size line or delimiter.
+fn chunk_roundtrip(data:&[u8],at:usize,suffix:&[u8])->(out:(Vec<u8>,usize,usize))
+    requires at<data.len(),
+    ensures out.1+data.len()+2==out.2, out.2<=out.0.len(),
+        out.0@.subrange(out.1 as int,(out.1+data.len()) as int)==data@,
+        out.0@.skip(out.2 as int)==suffix@,
+{
+    let mut wire=Vec::new();
+    write_chunk(&mut wire,data);
+    let end=wire.len();
+    wire.extend_from_slice(suffix);
+    let mut line=Vec::new();
+    let mut cr=false;
+    let (offset,status)=scan_line(&mut line,&mut cr,wire.as_slice(),usize::MAX);
+    let ghost digits=render(data.len() as u64,16);
+    proof {
+        roundtrip(data.len() as u64,16);
+        let tail=data@+b"\r\n"@+suffix@;
+        assert(digits.push(13).push(10)+tail =~= wire@);
+        assert(digits.len()<=usize::MAX);
+        line_boundary(digits,tail,usize::MAX);
+        assert(status==LineStep::Complete && line@==digits);
+        assert(offset==digits.len()+2);
+    }
+    let size=number(line.as_slice(),16).unwrap();
+    assert(size==data.len());
+    let input=&wire[offset..];
+    assert(input@ =~= data@+b"\r\n"@+suffix@);
+    let consumed=payload_split(input,size as usize,at);
+    let stop=offset+consumed;
+    let limit=if cfg!(overread_chunk_control) && stop<wire.len() {stop+1} else {stop};
+    assert(limit==end);
+    assert(wire@.subrange(offset as int,(offset+data.len()) as int) =~= data@);
+    assert(wire@.skip(limit as int) =~= suffix@);
+    (wire,offset,limit)
+}
 }
 }

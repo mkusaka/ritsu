@@ -537,3 +537,12 @@ if "$verus" crates/ritsu-http/proofs/framing.rs --cfg ignore_transfer_control \
     exit 1
 fi
 echo 'Rejected ignoring the presence of a transfer coding field.'
+
+if "$verus" crates/ritsu-http/proofs/framing.rs --cfg overread_chunk_control \
+    --verify-only-module checked --verify-function chunk_roundtrip >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(limit==end)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected consuming the first byte after an encoded HTTP chunk.'
