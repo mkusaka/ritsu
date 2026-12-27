@@ -513,3 +513,31 @@ for a kernel that never supplies a safe reclamation witness.
 
 Replay the [records](../perf/uring-recovery-b4d4298e.txt) with
 `python3 scripts/fault-report.py perf/uring-recovery-b4d4298e.txt 1800 perf/uring-recovery-b4d4298e.txt --mixed`.
+
+### Ordered reaper recovery replay
+
+[Linux job 160932084390](https://github.com/mkusaka/ritsu/actions/runs/52048003724/job/160932084390)
+at 39692a19 passed all five preflights including sticky confirmation,
+data after a marker and slot 255. Two processes then ran concurrently
+for 30 minutes using native rings and injected notification failures.
+
+| Workload | Waves | Recoveries | Elapsed (ms) | Worst wave (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Six lanes | 7,932 | 47,592 | 1,800,005 | 330 |
+| Four rings under descriptor pressure | 7,932 | 31,728 | 1,800,003 | 329 |
+
+Six-lane p50, p95 and p99 were 226, 227 and 227 ms. The maximum grew
+from 229 to 330 ms compared with b4d4298e. No wave reached ten seconds.
+The 31,728 double losses peaked at 329 ms for both recovery owners.
+The 15,864 delayed receipts peaked at 122 ms for each. Each pressure
+combination completed 7,932 times under the 64-descriptor limit.
+
+Each process started and ended with six descriptors and two threads.
+The 30 six-lane checkpoints sampled six descriptors and three or four
+threads. Pressure peaked at six idle descriptors. Sampling cannot bound
+transient peaks. This run does not simulate permanent kernel loss of
+all reclamation evidence. The observed maximum is not a deadline.
+
+The mixed report now rejects even a completely missing checkpoint
+series once the wave count reaches 256. Replay the [records](../perf/uring-recovery-39692a19.txt)
+with `python3 scripts/fault-report.py perf/uring-recovery-39692a19.txt 1800 perf/uring-recovery-39692a19.txt --mixed`.

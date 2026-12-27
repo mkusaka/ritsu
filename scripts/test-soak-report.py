@@ -34,6 +34,13 @@ class Summary(unittest.TestCase):
         with self.assertRaises(ValueError):
             check["report"](records.split("\n", 1)[1], 1800)
 
+    def test_ordered_reaper_archive(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        check = runpy.run_path(str(root / "scripts/fault-report.py"))
+        records = (root / "perf/uring-recovery-39692a19.txt").read_text()
+        self.assertIn("7,932 six-lane waves", check["report"](records, 1800, checkpoints=True))
+        self.assertIn("31,728 recoveries", check["pressure_report"](records, 1800, mixed=True))
+
     def test_scheduler(self):
         self.assertIn("ticket-stealing", report(SAMPLE, 7200))
         atomic = SAMPLE.replace("ticket", "atomic")

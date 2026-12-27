@@ -2300,3 +2300,19 @@ cross-platform checks are separate gates.
   The proof client required a registry reconstruction after moving its
   tail. The ordered reaper projection and this repair await verification.
   All nineteen ring source mutations were rejected locally.
+
+## 2026-12-27 — Reaper replay and parallel checks
+
+- [Ordered reaper replay](soak.md#ordered-reaper-recovery-replay)
+  passed five preflights, both 30-minute processes and the stricter
+  archive check. The six-lane maximum rose to 330 ms with unchanged
+  p99. Keep monitoring it on later runs. This covers 39692a19 only.
+- Added five source mutations covering reply withdrawal, completion,
+  pool disposal and both failure handoffs. The raw ownership projection
+  is a separate verifier check. It cannot certify the kernel.
+- The [development toolchain](../.github/workflows/ohm-iteration.yml)
+  now has its own check. Stable, Clippy, nextest, Miri and Loom remain
+  independent gates. Timer lookup passed library checks on 6b31df5c.
+- Check first-registration service, locked fleet movement and peer
+  release ordering separately. These projections and the new storage
+  controls await CI.
