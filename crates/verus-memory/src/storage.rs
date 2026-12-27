@@ -46,15 +46,6 @@ impl<T> Arena<T> {
             generation,
         }
     }
-    /// Look up a value. None for a removed value or a key of another arena.
-    pub fn get(&self, key: Key) -> Option<&T> {
-        self.slots[self.index(key)?].value.as_ref()
-    }
-    /// Look up a value for modification, like [`Arena::get`].
-    pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
-        let index = self.index(key)?;
-        self.slots[index].value.as_mut()
-    }
     /// Remove a value. Its key never becomes valid again.
     pub fn remove(&mut self, key: Key) -> Option<T> {
         let index = self.index(key)?;

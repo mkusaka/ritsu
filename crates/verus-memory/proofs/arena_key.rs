@@ -76,9 +76,17 @@ impl<T> Arena<T> {
     pub closed spec fn occupied_count(&self)->usize { self.len }
 }
 
-spec fn valid_key<T>(a:&Arena<T>,key:Key)->bool {
+pub closed spec fn valid_key<T>(a:&Arena<T>,key:Key)->bool {
     &&& key.arena==a.id && key.index<a.slots.len()
     &&& a.slots@[key.index as int].generation==key.generation
     &&& a.slots@[key.index as int].value.is_some()
+}
+pub closed spec fn resident<T>(a:&Arena<T>,key:Key)->Option<T> {
+    a.slots@[key.index as int].value
+}
+pub closed spec fn edited<T>(a:&Arena<T>,b:&Arena<T>,key:Key,value:T)->bool {
+    &&& b.id==a.id && b.len==a.len && b.free==a.free
+    &&& b.slots@==a.slots@.update(key.index as int,Cell{
+        generation:key.generation,next:a.slots@[key.index as int].next,value:Some(value)})
 }
 }

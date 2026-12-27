@@ -17,11 +17,6 @@ def project(text, exact):
     values = exact(text, "values", "self.slots.iter().filter_map(|slot| slot.value.as_ref())")
     if text.count('include!("arena_layout.rs");') != 1:
         raise ValueError("review native Arena declaration and lookup")
-    lookup = exact(text, "get", "self.slots[self.index(key)?].value.as_ref()")
-    mutable = exact(text, "get_mut", """
-        let index = self.index(key)?;
-        self.slots[index].value.as_mut()
-    """)
     add = exact(text, "insert", """
         let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
         self.len += 1;
@@ -48,11 +43,7 @@ def project(text, exact):
             ensures out.is_some()==slot.value.is_some(),
                 out.is_some() ==> Some(*out.unwrap())==slot.value,
         { slot.value.as_ref() }""")
-    lookup = substitute(lookup, "self.index(key)?", "index")
     guard = "let Some(index)=self.index(key) else { return None; };"
-    mutable = substitute(mutable, "let index = self.index(key)?;", guard)
-    mutable = substitute(mutable, "self.slots[index]",
-                         "vstd::std_specs::vec::vec_index_mut(&mut self.slots,index)")
     take = substitute(take, "let index = self.index(key)?;", guard)
     take = substitute(take, "retire_cell(&mut self.slots[index], index, &mut self.free)",
                       "retire(self.slots.as_mut_slice(),index,&mut self.free,Ghost(chain),Ghost(live))")
@@ -63,8 +54,7 @@ def project(text, exact):
     root.read_text()
     return (f'include!("{root}");\n' + CONTRACTS
             .replace("VALUES_BODY", values)
-            .replace("NEW_BODY", new).replace("MUTABLE_BODY", mutable)
-            .replace("GET_BODY", guard + "\n" + lookup)
+            .replace("NEW_BODY", new)
             .replace("INSERT_BODY", add).replace("REMOVE_BODY", take))
 
 
@@ -239,20 +229,6 @@ impl<T> Arena<T> {
         proof {count_live(self.slots@,self.slots.len() as int,live);}
         self.collect_values()
     }
-    fn get(&self,key:Key)->(out:Option<&T>)
-        ensures out.is_some()==valid_key(self,key),
-            out.is_some() ==> Some(*out.unwrap())==self.slots@[key.index as int].value,
-    {GET_BODY}
-    fn get_mut(&mut self,key:Key)->(out:Option<&mut T>)
-        ensures out.is_some()==valid_key(old(self),key),
-            final(self).id==old(self).id,final(self).len==old(self).len,final(self).free==old(self).free,
-            if out.is_some() {
-                &&& Some(*out.unwrap())==old(self).slots@[key.index as int].value
-                &&& final(self).slots@==old(self).slots@.update(key.index as int,Cell{
-                    generation:key.generation,next:old(self).slots@[key.index as int].next,
-                    value:Some(*final(out.unwrap()))})
-            } else {*final(self)==*old(self)},
-    {MUTABLE_BODY}
     fn insert(&mut self,value:T,Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
         ->(out:Key)
         requires consistent(old(self),chain,live),old(self).free.is_none() ==> old(self).slots.len()<usize::MAX,
@@ -916,10 +892,6 @@ def verify(directory, verifier, owner, exact):
     cases = (
         ("free: None,", "free: Some(0usize),"),
         ("arena: self.id,", "arena: 0,"),
-        ("self.index(key) else { return None; };\nself.slots[index].value.as_ref()",
-         "self.index(Key{arena:self.id,..key}) else { return None; };\nself.slots[index].value.as_ref()"),
-        ("self.slots[index].value.as_ref()", "self.slots[0].value.as_ref()"),
-        ("vec_index_mut(&mut self.slots,index)", "vec_index_mut(&mut self.slots,0usize)"),
         ("{ slot.value.as_ref() }", "{ None }"),
         ("self.len -= 1;", "self.len -= 0;"),
     )

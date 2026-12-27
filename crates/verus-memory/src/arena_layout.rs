@@ -40,4 +40,31 @@ impl<T> Arena<T> {
             key.generation,
         )
     }
+
+    /// Look up a value. None for a removed value or a key of another arena.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out.is_some() == valid_key(self, key),
+            out.is_some() ==> Some(*out.unwrap()) == resident(self, key),
+    ))]
+    pub fn get(&self, key: Key) -> Option<&T> {
+        match self.index(key) {
+            Some(index) => self.slots[index].value.as_ref(),
+            None => None,
+        }
+    }
+
+    /// Look up a value for modification, like [`Arena::get`].
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out.is_some() == valid_key(old(self), key),
+            if out.is_some() {
+                &&& Some(*out.unwrap()) == resident(old(self), key)
+                &&& edited(old(self), final(self), key, *final(out.unwrap()))
+            } else { *final(self) == *old(self) },
+    ))]
+    pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
+        match self.index(key) {
+            Some(index) => self.slots[index].value.as_mut(),
+            None => None,
+        }
+    }
 }

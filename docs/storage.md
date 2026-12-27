@@ -7201,3 +7201,23 @@ fields, length, emptiness or index operation. One control
 replaces the key's arena at native lookup. Another redirects
 the generated get wrapper before dispatching to that lookup.
 Both operations must reject cross-arena access.
+
+### B646. Check borrows at the public Arena methods
+
+The generated Arena methods lower the optional index and replace
+mutable vector indexing with a verifier adapter. Move both borrows
+into the existing shared declaration file. Express the mutable frame
+using the value at the end of the loan, so a valid edit changes only
+the selected payload. A rejected borrow must preserve the whole table.
+Keep the generation and owner checks in the existing lookup.
+
+### B647. Check both Arena accessors on native vectors
+
+The public borrow methods now use a match on the checked key and
+direct indexing in both builds. The generated owner client consumes
+these contracts without substituting a vector adapter. Three negative
+controls move to the production declaration file. They forge the key's
+identity, redirect an immutable borrow to slot zero or redirect an
+exclusive borrow to slot zero. Construction, filtered iteration,
+insertion and retirement still use the owner projection. Thread
+synchronization around the table remains a caller obligation.
