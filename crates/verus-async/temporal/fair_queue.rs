@@ -1,6 +1,5 @@
 // Open bounded queue from first registration. Count live keys up to
 // the target and follow the selection phase of the oldest live ticket.
-include!("../../ritsu/proofs/fair_channel.rs");
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 mod progress { include!("role_progress.rs"); }
@@ -36,6 +35,9 @@ mod registrations {
     }
     }
 }
+
+// Expand the root wait macros after the nested registration client.
+include!("../../ritsu/proofs/fair_channel.rs");
 
 verus! {
 struct Prefix {
