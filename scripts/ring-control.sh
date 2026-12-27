@@ -442,3 +442,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected losing setup credit inside a retirement callback.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_delivery.rs --cfg early_reopen_control --verify-root --verify-function replace_from_batch >"$tmp/setup" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/setup" ||
+   ! grep -Fq 'assert(*free+retained==*old(free))' "$tmp/setup"; then
+    cat "$tmp/setup" >&2
+    exit 1
+fi
+echo 'Rejected spending the old ring charge before exit.'

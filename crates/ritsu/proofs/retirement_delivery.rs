@@ -154,6 +154,9 @@ fn replace_from_batch(mut h:Head<Option<(usize,bool,bool)>>,
     requires btree_map_wf(&t),fifo(h,t@),
         *old(free)+held(*old(old_ring))+other<=usize::MAX,
     ensures final(old_ring).is_none(),
+        !exited && (forall|k:u128| #[trigger] members(h,t@).contains_key(k)
+            ==> (members(h,t@)[k].is_some() ==> !members(h,t@)[k].unwrap().2))
+            ==> kept<=*old(free),
         *final(free)+kept==*old(free)+held(*old(old_ring)),
     decreases members(h,t@).dom().len(),
 {
@@ -169,7 +172,7 @@ fn replace_from_batch(mut h:Head<Option<(usize,bool,bool)>>,
             let mut retained=0usize;
             if let Some((n,failed,observed))=slot {
                 seen=seen || observed;
-                settle(free,old_ring,seen,0,Ghost(other));
+                settle(free,old_ring,seen || cfg!(early_reopen_control),0,Ghost(other));
                 let prior=*free;
                 if n<=256 && capacity::take_slots(free,n) {
                     if failed {
@@ -182,9 +185,52 @@ fn replace_from_batch(mut h:Head<Option<(usize,bool,bool)>>,
                     }
                 }
             }
+            proof { if !exited && (forall|k:u128| #[trigger] before.contains_key(k)
+                    ==> (before[k].is_some() ==> !before[k].unwrap().2)) {
+                assert(!seen);
+                assert(*free+retained==*old(free));
+                assert forall|k:u128| #[trigger] members(h,t@).contains_key(k)
+                    implies (members(h,t@)[k].is_some() ==> !members(h,t@)[k].unwrap().2) by {
+                    assert(before.contains_key(k));
+                }
+            } }
             let rest=replace_from_batch(h,t,free,old_ring,seen,Ghost(other+retained as nat));
             retained+rest
         },
     }
+}
+}
+
+verus! {
+// Compose a concrete outstanding scan with queue transfer and the
+// replacement history. The terminal case includes eventual exit.
+fn scan_replacements<T>(slots:&[Option<T>],h:&mut Head<Option<(usize,bool,bool)>>,
+    t:&mut Tail<Option<(usize,bool,bool)>>,free:&mut usize,charge:&mut Option<usize>,
+    exited:bool,Ghost(other):Ghost<nat>)->(out:(usize,usize))
+    requires btree_map_wf(old(t)),fifo(*old(h),old(t)@),
+        *old(free)+held(*old(charge))+other<=usize::MAX,
+    ensures btree_map_wf(final(t)),fifo(*final(h),final(t)@),
+        out.0==remaining(slots@,slots@.len()),
+        out.0==0 <==> forall|i:int| 0<=i<slots.len() ==> (#[trigger] slots@[i]).is_none(),
+        *final(free)+held(*final(charge))+out.1==*old(free)+held(*old(charge)),
+        if out.0>0 {
+            &&& members(*final(h),final(t)@)==members(*old(h),old(t)@)
+            &&& *final(charge)==*old(charge)
+            &&& out.1==0
+        } else {
+            &&& members(*final(h),final(t)@).dom().is_empty()
+            &&& final(charge).is_none()
+        },
+        !exited && (forall|k:u128| #[trigger] members(*old(h),old(t)@).contains_key(k)
+            ==> (members(*old(h),old(t)@)[k].is_some()
+                ==> !members(*old(h),old(t)@)[k].unwrap().2)) ==> out.1<=*old(free),
+{
+    let count=outstanding(slots);
+    settle(free,charge,exited,count,Ghost(other));
+    if count!=0 {return (count,0);}
+    let (head,tail)=detach_event(h,t);
+    let seen=exited;
+    let retained=replace_from_batch(head,tail,free,charge,seen,Ghost(other));
+    (count,retained)
 }
 }
