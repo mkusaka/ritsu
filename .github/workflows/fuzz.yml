@@ -33,6 +33,7 @@ jobs:
           - ws_frames
           - ws_encode
           - ws_handshake
+          - ws_heads
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d071b078b706bfb331f3e3d7ad8241bd85bd858a8418fdd2aaf562ba47150c4e # shrinks to start = "HTTP/1.1 101 Switching Protocols\r\n", needed = "Host: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", lines = [], at = Index(0), rest = "\r\n", changes = [(Index(1517770082014077032), 128)]
+cc dfb03760c2e2b474da99e1aada3fc23339a72208df4bce7a9239020405b562ac # shrinks to start = "GET * HTTP/1.1\r\n", needed = "Host: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", lines = [], at = Index(0), rest = "\r\n", changes = []
+cc 64f99ea3312af89553775053ce87fdc2d73b374a86c650b92696396fb4d2d7b8 # shrinks to start = "HTTP/1.1 000\r\n", needed = "", lines = [], at = Index(0), rest = "", changes = []

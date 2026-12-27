@@ -159,6 +159,9 @@ cargo run -p ritsu-ws --example http_server -- 8080
 - Frames: every split point of the corpus, malformed input and generated
   streams compared with a separate one-shot decoder. `PROPTEST_CASES` sets their
   number. `scripts/fuzz.sh` runs the same properties under libFuzzer.
+- Heads: the parsers of this crate and of `ritsu-http` get the same bytes. They
+  must agree on the end, the fields and the acceptance of a head, except for the
+  differences that `tests/common/heads.rs` lists with their reasons.
 - Connections: futures dropped after each small number of polls over one-byte
   streams, seeded random cancellation of divided connections, blocked peers,
   timeouts, 48 concurrent TCP connections and divided TCP and Unix sockets.
