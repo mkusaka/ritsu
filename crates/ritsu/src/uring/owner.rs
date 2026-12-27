@@ -1995,6 +1995,21 @@ mod tests {
             recovery: monitor.clone(),
             worker: None,
         };
+        // Keep the first registration through every later cancellation.
+        struct Survivor(std::sync::mpsc::Sender<()>);
+        impl std::task::Wake for Survivor {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.send(());
+            }
+        }
+        let (signal, received) = std::sync::mpsc::channel();
+        let waker = std::task::Waker::from(Arc::new(Survivor(signal)));
+        let mut survivor = std::pin::pin!(driver.drain());
+        assert!(survivor
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+
         // Owner exit is already visible. A caller deadline must not
         // release the three unconfirmed loans or refund the ring.
         for _ in 0..3 {
@@ -2015,7 +2030,16 @@ mod tests {
             }
         }
         assert_eq!(pool.available(), 5);
+        assert!(received.try_recv().is_err());
         resume.send(()).unwrap();
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("retirement lost the first waiter");
+        let first = ex
+            .run_until(crate::io::timeout(Duration::from_secs(5), survivor))
+            .expect("first drain stalled after notification")
+            .unwrap_err();
+        assert_eq!(first.kind(), io::ErrorKind::TimedOut);
         let error = ex
             .run_until(crate::io::timeout(Duration::from_secs(5), driver.drain()))
             .expect("drain failed to resume")

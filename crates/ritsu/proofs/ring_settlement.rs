@@ -22,7 +22,7 @@ race_steps!(monitor_race);
 verus! {
 // A suspended reaper cannot change the status between these polls.
 // Expiry disposes a callback, never the storage behind the monitor.
-pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize)->(n:usize)
+pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize,terminal:bool)->(n:usize)
     requires exists|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some(),
     ensures n>0,
 {
@@ -31,10 +31,16 @@ pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize)->(n:usize)
     let mut head=None;
     let mut q=BTreeMap::<u128,Option<PPtr<usize>>>::new();
     let mut next=0u128;
+    assert(fresh(members(head,q@),next));
+    let mut first=enroll_monitor(&mut head,&mut q,&mut next);
+    let (peer,Tracked(right))=PPtr::new(calls);
+    let old_peer=refresh_event(&mut head,&mut q,&mut first,Some(peer));
+    assert(old_peer==Ok::<Option<PPtr<usize>>,Option<PPtr<usize>>>(None));
+    let ghost kept=Map::<u128,Option<PPtr<usize>>>::empty().insert(first,Some(peer));
     let mut i=0usize;
     while i<calls
-        invariant i<=calls,next==i,pending>0,btree_map_wf(&q),fifo(head,q@),
-            members(head,q@)==Map::<u128,Option<PPtr<usize>>>::empty(),
+        invariant i<=calls,next==i+1,first==0,pending>0,btree_map_wf(&q),fifo(head,q@),
+            members(head,q@)==kept,
         decreases calls-i,
     {
         assert(fresh(members(head,q@),next));
@@ -45,12 +51,27 @@ pub(super) fn deadlines<T>(slots:&[Option<T>],calls:usize)->(n:usize)
         assert(prior==Ok::<Option<PPtr<usize>>,Option<PPtr<usize>>>(None));
         let result=resolve(None::<usize>,true,i);
         assert(result==Some(Err::<usize,usize>(i)));
-        let removed=cancel_event(&mut head,&mut q,key).unwrap().unwrap();
+        let target=if cfg!(cancel_peer_control) {first} else {key};
+        let removed=cancel_event(&mut head,&mut q,target).unwrap().unwrap();
+        assert(members(head,q@).contains_key(first));
         let label=removed.into_inner(Tracked(permit));
         assert(label==i);
-        assert(members(head,q@) =~= Map::<u128,Option<PPtr<usize>>>::empty());
+        assert(members(head,q@) =~= kept);
         i+=1;
     }
+    let original=if terminal {
+        let (mut h,mut t)=detach_event(&mut head,&mut q);
+        let stale=cancel_event(&mut head,&mut q,first);
+        assert(stale.is_none());
+        let (id,callback)=select_event(&mut h,&mut t).unwrap();
+        assert(id==first);
+        callback.unwrap()
+    } else {
+        // Without retirement the peer may independently leave.
+        cancel_event(&mut head,&mut q,first).unwrap().unwrap()
+    };
+    let tag=original.into_inner(Tracked(right));
+    assert(tag==calls);
     pending
 }
 }
@@ -142,7 +163,8 @@ fn suspended_deadlines<T>(capacity:usize,depth:usize,live:&[Option<T>],
 {
     let mut free=capacity-depth;
     let mut charge=Some(depth);
-    let n=observed::deadlines(live,calls);
+    let after=observed::count(later);
+    let n=observed::deadlines(live,calls,after==0);
     let report=if cfg!(timeout_refund_control) && calls>0 {0} else {n};
     settle(&mut free,&mut charge,true,report,Ghost(0));
     assert(charge==Some(depth));

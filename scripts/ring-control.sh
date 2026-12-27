@@ -386,3 +386,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.
     exit 1
 fi
 echo 'Rejected refunding live ring capacity after a caller deadline.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_settlement.rs --cfg cancel_peer_control --verify-only-module observed >"$tmp/peer" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/peer" ||
+   ! grep -Fq 'assert(members(head,q@).contains_key(first))' "$tmp/peer"; then
+    cat "$tmp/peer" >&2
+    exit 1
+fi
+echo 'Rejected cancelling the surviving monitor on another caller deadline.'

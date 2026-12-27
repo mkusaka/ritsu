@@ -1127,13 +1127,19 @@ inventory invariant.
 The mixed loss test pauses the reaper with three unresolved loans.
 Three outer deadlines expire. The five delivered buffers can return
 to the pool, but the full ring reservation remains unavailable.
-After the gate opens the original owner error reaches a fresh drain
+A first drain stays registered throughout all three deadlines.
+After the gate opens both that drain and a fresh one see the original owner error
 and all eight buffers and admission units can be reused.
 
 The suspended_deadlines client takes a stable live array by reference.
 It enrolls, refreshes and cancels one monitor ticket per elapsed wait,
 recovers its callback permission, and checks the outstanding charge
 before another scan. This covers arbitrary finite repetitions while
-the drainer is paused. It assumes elapsed timer polls, an otherwise
-empty monitor queue and the owner's published exit. It gives no
+the drainer is paused. It assumes elapsed timer polls, one persistent
+peer and the owner's published exit. Every expiry must leave exactly the
+first callback in the map. A terminal next scan detaches the batch and
+recovers that exact callback despite a stale cancellation. With more
+loans outstanding, the first caller can instead leave independently.
+The native case checks actual wake delivery. The proof ends at callback
+ownership. It gives no
 deadline for kernel recovery or synchronous shutdown.
