@@ -1,25 +1,8 @@
 use vstd::prelude::*;
-include!("../src/sync/lock_steps.rs");
+#[path = "../src/sync/lock_steps.rs"]
+mod lock_steps;
+use lock_steps::{exclusive, restore, withdraw};
 
-macro_rules! checked {
-    (fn withdraw<T>($s:ident: &mut Option<T>) -> Option<T> $take:block
-     fn restore<T>($a:ident: &mut Option<T>, $v:ident: T) $put:block
-     fn exclusive($r:ident: usize) -> bool $test:block) => {
-        verus! {
-            fn withdraw<T>($s: &mut Option<T>) -> (out: Option<T>)
-                ensures *final($s) == None::<T>, out == *old($s),
-            $take
-            fn restore<T>($a: &mut Option<T>, $v: T)
-                requires *old($a) == None::<T>,
-                ensures *final($a) == Some($v),
-            $put
-            fn exclusive($r: usize) -> (out: bool)
-                ensures out <==> $r == 1,
-            $test
-        }
-    }
-}
-lock_steps!(checked);
 verus! {
 // Count is sampled after acquiring the turnstile. There are no externally
 // cloneable Arc handles. Each live reader owns one extra reference.

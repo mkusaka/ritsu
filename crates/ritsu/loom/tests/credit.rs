@@ -305,14 +305,16 @@ fn notify_rollback_races_publication_after_selection() {
     }
 }
 
+#[allow(dead_code)]
+#[path = "../../src/sync/drain_steps.rs"]
+mod drain_steps;
+#[path = "../../src/sync/lock_steps.rs"]
+mod lock_steps;
 mod conditional {
-    use super::waiter::{claim, register};
+    use super::drain_steps::{finish_reader, reserve};
+    use super::lock_steps::restore;
     use super::{free_turn, take_signal, thread, Arc, Mutex, State};
     include!("../../src/primitives/turn_steps.rs");
-    include!("../../src/sync/lock_steps.rs");
-    include!("../../src/sync/drain_steps.rs");
-    lock_steps!(run);
-    drain_steps!(run);
 
     #[test]
     fn conditional_writer_charges_only_after_the_final_reader_reports() {

@@ -14,15 +14,14 @@ macro_rules! run {
 }
 grant_steps!(run);
 mutex_steps!(run);
-include!("../../src/sync/lock_steps.rs");
-include!("../../src/sync/guard_steps.rs");
-macro_rules! restore_only {
-    ($take:item $restore:item $exclusive:item) => {
-        $restore
-    };
-}
-lock_steps!(restore_only);
-guard_steps!(run);
+#[allow(dead_code)]
+#[path = "../../src/sync/lock_steps.rs"]
+mod lock_steps;
+use lock_steps::restore;
+#[allow(dead_code)]
+#[path = "../../src/sync/guard_steps.rs"]
+mod guard_steps;
+use guard_steps::restore_guard;
 
 #[derive(Default)]
 struct State {

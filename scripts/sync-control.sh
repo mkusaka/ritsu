@@ -19,7 +19,7 @@ for name in channel locks wait_queue; do
     case "$name" in
       channel) condition='final(queue)@.len() <= limit' ;;
       wait_queue) condition='out == !removed' ;;
-      locks) condition='out <==> $r == 1' ;;
+      locks) condition='out <==> 1 == references' ;;
     esac
     if "$verus" "$tmp/proofs/$name.rs" >"$tmp/log" 2>&1; then
         echo "Mutation in $name unexpectedly verified" >&2
@@ -693,3 +693,16 @@ if "$verus" "$tmp/free_cell.rs" --verify-only-module mailbox_steps --verify-func
     exit 1
 fi
 echo 'Rejected skipping an earlier free mailbox slot.'
+
+# Emptying the guard without restoring the lock loses the protected value.
+cp crates/ritsu/src/sync/lock_steps.rs "$tmp/"
+sed 's/restore(slot, guard.take().unwrap());/let _ = guard.take().unwrap();/' \
+    crates/ritsu/src/sync/guard_steps.rs >"$tmp/guard_steps.rs"
+printf 'mod lock_steps;\nuse lock_steps::restore;\nmod guard_steps;\nfn main() {}\n' >"$tmp/lost_guard.rs"
+if "$verus" "$tmp/lost_guard.rs" --verify-only-module guard_steps --verify-function restore_guard >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq '*final(slot) == *old(guard)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected clearing a mutex guard without restoring its payload.'

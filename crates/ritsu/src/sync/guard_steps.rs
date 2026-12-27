@@ -1,25 +1,39 @@
-// Guard destruction must empty the guard before transferring the payload
-// back to the mutex. Selection is performed after this transfer.
-macro_rules! guard_steps {
-    ($emit:ident) => {
-        $emit! {
-            fn restore_guard<T>(slot:&mut Option<T>,guard:&mut Option<T>) {
-                restore(slot,guard.take().unwrap());
-            }
-        }
-    };
+//! Guard ownership and direct lock access under exclusive access.
+use super::restore;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+/// Move the payload out of the guard before selecting a successor.
+#[cfg_attr(verus_only, verus_spec(
+    requires old(slot).is_none(), old(guard).is_some(),
+    ensures *final(slot) == *old(guard), final(guard).is_none(),
+))]
+pub(super) fn restore_guard<T>(slot: &mut Option<T>, guard: &mut Option<T>) {
+    restore(slot, guard.take().unwrap());
 }
 
-// Guard access and direct lock access require an occupied slot.
-// The public exclusive accessors retain their normal panic behavior
-// if a forgotten guard permanently removed the value.
-#[allow(unused_macros)]
-macro_rules! guard_access {
-    ($emit:ident) => {
-        $emit! {
-            fn view_slot<T>(slot:&Option<T>)->&T {slot.as_ref().unwrap()}
-            fn edit_slot<T>(slot:&mut Option<T>)->&mut T {slot.as_mut().unwrap()}
-            fn take_slot<T>(slot:Option<T>)->T {slot.unwrap()}
-        }
-    };
+// A forgotten guard can permanently empty the slot. These accessors
+// retain the public panic behavior in that case.
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires slot.is_some(),
+    ensures Some(*out) == *slot,
+))]
+pub(super) fn view_slot<T>(slot: &Option<T>) -> &T {
+    slot.as_ref().unwrap()
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires old(slot).is_some(),
+    ensures Some(*out) == *old(slot), Some(*final(out)) == *final(slot),
+))]
+pub(super) fn edit_slot<T>(slot: &mut Option<T>) -> &mut T {
+    slot.as_mut().unwrap()
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires slot.is_some(),
+    ensures Some(out) == slot,
+))]
+pub(super) fn take_slot<T>(slot: Option<T>) -> T {
+    slot.unwrap()
 }

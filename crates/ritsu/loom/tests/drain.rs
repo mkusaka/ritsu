@@ -4,16 +4,17 @@ use loom::{
 };
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
-use waiter::{claim, register};
-include!("../../src/sync/lock_steps.rs");
-include!("../../src/sync/drain_steps.rs");
-macro_rules! run {
-    ($($i:item)*) => { $($i)* };
-}
-lock_steps!(run);
-drain_steps!(run);
-include!("../../src/sync/guard_steps.rs");
-guard_steps!(run);
+use waiter::claim;
+#[path = "../../src/sync/lock_steps.rs"]
+mod lock_steps;
+use lock_steps::restore;
+#[path = "../../src/sync/drain_steps.rs"]
+mod drain_steps;
+use drain_steps::{add_reader, finish_reader, reserve, wait_writer};
+#[allow(dead_code)]
+#[path = "../../src/sync/guard_steps.rs"]
+mod guard_steps;
+use guard_steps::restore_guard;
 
 #[test]
 fn releasing_arc_before_reporting_cannot_admit_writer_early() {

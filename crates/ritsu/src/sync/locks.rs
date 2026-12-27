@@ -6,17 +6,16 @@ use std::{
     sync::{Arc, Mutex as Cell},
 };
 
-include!("lock_steps.rs");
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
-lock_steps!(rust_items);
-include!("guard_steps.rs");
-guard_steps!(rust_items);
-guard_access!(rust_items);
-use verus_async::waiter::{claim, register};
-include!("drain_steps.rs");
-drain_steps!(rust_items);
+#[path = "lock_steps.rs"]
+mod lock_steps;
+use lock_steps::restore;
+#[path = "guard_steps.rs"]
+mod guard_steps;
+use guard_steps::{edit_slot, restore_guard, take_slot, view_slot};
+use verus_async::waiter::{self, claim};
+#[path = "drain_steps.rs"]
+mod drain_steps;
+use drain_steps::{add_reader, finish_reader, reserve, wait_writer};
 
 use crate::primitives::{RegisteredTickets, Ticket};
 use std::{

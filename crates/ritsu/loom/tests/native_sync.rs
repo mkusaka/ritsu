@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 #[path = "../../src/channel_steps.rs"]
 mod channel_steps;
 use channel_steps::{commit, consume, seal, TryRecvError, TrySendError};
-include!("../../src/sync/lock_steps.rs");
+#[path = "../../src/sync/lock_steps.rs"]
+mod lock_steps;
+use lock_steps::{exclusive, restore, withdraw};
 #[path = "../../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim, register};
@@ -17,7 +19,6 @@ include!("../../src/permit_steps.rs");
 macro_rules! run {
     ($($i:item)*) => { $($i)* };
 }
-lock_steps!(run);
 permit_steps!(run);
 
 #[test]

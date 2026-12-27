@@ -2,41 +2,11 @@ include!("locks.rs");
 #[path = "../../verus-async/src/waiter.rs"]
 mod waiter;
 use waiter::{claim,register};
-include!("../src/sync/drain_steps.rs");
+#[path = "../src/sync/drain_steps.rs"]
+mod drain_steps;
+use drain_steps::{add_reader, finish_reader, reserve, wait_writer};
 use vstd::atomic::PAtomicUsize;
 use vstd::simple_pptr::PPtr;
-
-macro_rules! checked_drain {
-    (fn add_reader($r:ident:&mut usize) $add:block
-     fn finish_reader<W>($n:ident:&mut usize, $w:ident:&mut Option<W>)->Option<W> $finish:block
-     fn wait_writer<W>($c:ident:usize,$a:ident:&mut Option<W>,$x:ident:W)->(bool,Option<W>) $wait:block
-     fn reserve<T>($s:ident:&mut Option<T>, $m:ident:usize)->Option<T> $reserve:block) => {
-        verus! {
-            fn add_reader($r:&mut usize)
-                requires *old($r)<usize::MAX,
-                ensures *final($r)==*old($r)+1,
-            $add
-            fn finish_reader<W>($n:&mut usize,$w:&mut Option<W>)->(out:Option<W>)
-                requires *old($n)>1,
-                ensures *final($n)+1==*old($n),
-                    if *final($n)==1 {out==*old($w) && final($w).is_none()}
-                    else {out.is_none() && *final($w)==*old($w)},
-            $finish
-            fn wait_writer<W>($c:usize,$a:&mut Option<W>,$x:W)->(out:(bool,Option<W>))
-                requires $c>=1, $c==1 ==> old($a).is_none(),
-                ensures out.0==($c==1),
-                    if out.0 {out.1==Some($x) && final($a).is_none()}
-                    else {out.1==*old($a) && *final($a)==Some($x)},
-            $wait
-            fn reserve<T>($s:&mut Option<T>,$m:usize)->(out:Option<T>)
-                requires $m>=1,
-                ensures if $m==1 {out==*old($s) && final($s).is_none()}
-                    else {out.is_none() && *final($s)==*old($s)},
-            $reserve
-        }
-    }
-}
-drain_steps!(checked_drain);
 
 verus! {
 // The base reference remains live. Readers can retire the physical

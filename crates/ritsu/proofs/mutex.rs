@@ -259,18 +259,9 @@ fn drop_future<W>(q:&mut BTreeMap<u128,W>,reserved:&mut bool,ticket:&mut Option<
 }
 }
 
-include!("../src/sync/lock_steps.rs");
-macro_rules! restore_client {
-    ($take:item fn restore<T>($slot:ident:&mut Option<T>,$value:ident:T) $put:block $exclusive:item) => {
-        verus! {
-            fn restore<T>($slot:&mut Option<T>,$value:T)
-                requires old($slot).is_none(),
-                ensures *final($slot)==Some($value),
-            $put
-        }
-    }
-}
-lock_steps!(restore_client);
+#[path = "../src/sync/lock_steps.rs"]
+mod lock_steps;
+use lock_steps::restore;
 include!("shared/guard_restore.rs");
 
 verus! {
