@@ -1,0 +1,8 @@
+//! Select the model named by the package.
+fn main() {
+    println!("cargo:rerun-if-changed=../build.rs");
+    let package = std::env::var("CARGO_PKG_NAME").unwrap();
+    let model = package.strip_prefix("ritsu-").unwrap();
+    println!("cargo:rustc-cfg=ritsu_model");
+    println!("cargo:rustc-cfg=ritsu_model=\"{model}\"");
+}

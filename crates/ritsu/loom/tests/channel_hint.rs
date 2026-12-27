@@ -10,6 +10,13 @@ use loom::{
 use std::collections::BTreeMap;
 #[path = "../../src/hint_steps.rs"]
 mod hint_steps;
+mod hint {
+    pub use loom::hint::spin_loop;
+    // The miss counter below already cuts the loop to one sample.
+    pub fn spins(wanted: u16) -> u16 {
+        wanted
+    }
+}
 include!("../../src/channel_hint.rs");
 #[allow(dead_code)]
 #[path = "../../src/primitives/wait_steps.rs"]

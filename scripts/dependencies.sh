@@ -36,6 +36,8 @@ for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-ms
         if [[ $target != *windows* ]]; then
             forbidden+='|async-io|async-channel|async-lock|concurrent-queue|event-listener'
         fi
+        # Checkers belong to ritsu-check, which compiles these sources itself.
+        forbidden+='|loom|shuttle|proptest'
         if grep -Ex "($forbidden)" <<<"$graph"; then
             echo "Unexpected runtime in $target $mode" >&2
             exit 1

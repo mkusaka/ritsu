@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
 exclude = [".tools"]
-members = ["crates/*"]
+members = ["crates/*", "crates/ritsu-check/models/loom", "crates/ritsu-check/models/shuttle"]

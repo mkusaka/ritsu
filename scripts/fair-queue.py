@@ -390,7 +390,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(hint, "fn probe(", """
         let misses=self.misses.load(Ordering::Relaxed);
-        let mut left=probe_limit(misses);
+        let mut left=hint::spins(probe_limit(misses));
         loop{
             let occupied=load_hint(&self.occupied);
             left=probe_again(left,sending,occupied);
@@ -399,7 +399,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
                 else if misses!=0{self.misses.store(0,Ordering::Relaxed);}
                 break;
             }
-            std::hint::spin_loop();
+            hint::spin_loop();
         }
     """)
     if channel.count(".hint.publish(") != 3 or channel.count(".hint.probe(") != 1:

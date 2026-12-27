@@ -28,17 +28,18 @@ mod wait_input;
 mod wake_pair;
 mod withdrawal;
 use crate::primitives::{retire_committed, wake_batch, wake_committed};
+use crate::sys::{
+    hint,
+    sync::{
+        atomic::{AtomicBool, AtomicU16, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
+};
 use fair::FairQueue;
 pub use fanout::{broadcast, watch};
 use std::{
     collections::VecDeque,
     fmt,
-    sync::{
-        atomic::{AtomicBool, AtomicU16, Ordering},
-        Arc, Condvar, Mutex,
-    },
-};
-use std::{
     future::Future,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -151,7 +152,7 @@ struct Shared<T> {
     hint: Hint,
 }
 impl<T> Shared<T> {
-    fn wait_readable(&self) -> std::sync::MutexGuard<'_, State<T>> {
+    fn wait_readable(&self) -> MutexGuard<'_, State<T>> {
         let mut state = self.state.lock().unwrap();
         loop {
             let State {
@@ -1024,7 +1025,11 @@ mod budget_tests {
     use super::*;
     use crate::coop;
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        // Wakers need this Arc in every build, see sys.rs.
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
         task::Wake,
     };
 

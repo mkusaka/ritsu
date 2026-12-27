@@ -43,8 +43,12 @@ wildcards = "deny"
 # Crates of this repository depend on each other by path.
 allow-wildcard-paths = true
 skip = [
+    { crate = "rand@0.8.8", reason = "shuttle 0.9, only in ritsu-check" },
+    { crate = "rand_core@0.6.4", reason = "shuttle 0.9, only in ritsu-check" },
+    { crate = "windows-sys@0.59.0", reason = "corosensei 0.3 of shuttle on Windows, only in ritsu-check" },
+    { crate = "windows-link@0.101.0", reason = "generator 0.8 of loom on Windows, only in ritsu-check" },
     { crate = "bitflags@1.3.2", reason = "io-uring 0.6, only with the uring feature on Linux" },
-    { crate = "getrandom@0.2.17", reason = "ring 0.17, only with the ring feature of ritsu-tls" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 in ritsu-tls and shuttle 0.9 in ritsu-check" },
     { crate = "syn@2.0.119", reason = "jni-sys-macros 0.4, only while compiling the platform verifier for Android" },
     { crate = "windows-sys@0.52.0", reason = "ring 0.17 on Windows" },
     { crate = "windows-sys@0.61.2", reason = "errno, mio and rustls-platform-verifier on Windows. rustix and async-io have moved on" },

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Show that a change leaves the machine code of a normal build alone.
+#   bash scripts/same-code.sh BASE
+# builds one small release program with the sources of BASE and with the working
+# tree, at the same path, and compares symbols and instructions. Addresses are
+# masked and constants are kept. Moved source lines only change the panic
+# locations in the data, which are not compared.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+base=${1:?usage: same-code.sh BASE}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/app/src"
+cp Cargo.lock "$work/app/"
+cat >"$work/app/Cargo.toml" <<'EOF'
+[workspace]
+[package]
+name = "app"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+ritsu = { path = "../repo/crates/ritsu" }
+[profile.release]
+codegen-units = 1
+EOF
+cat >"$work/app/src/main.rs" <<'EOF'
+use ritsu::{channel, LocalExecutor};
+fn main() {
+    let (tx, rx) = channel::bounded::<u64>(1);
+    let (big, mut out) = channel::mpsc::bounded::<String>(8);
+    let worker = std::thread::spawn(move || {
+        while let Ok(n) = rx.recv_blocking() {
+            println!("{n}");
+        }
+    });
+    LocalExecutor::new().run_until(async move {
+        for n in 0..9 {
+            tx.send(n).await.unwrap();
+            let _ = big.try_send(n.to_string());
+        }
+        drop(big);
+        while let Ok(text) = out.recv().await {
+            println!("{text}");
+        }
+    });
+    worker.join().unwrap();
+}
+EOF
+build() {
+    find "$work/repo/crates" -name '*.rs' -exec touch {} +
+    (cd "$work/app" && cargo +stable build --release --quiet)
+    local program="$work/app/target/release/app"
+    nm "$program" | awk '{ print $NF }' | sort >"$work/$1.symbols"
+    objdump -d --no-show-raw-insn "$program" | sed -E '/file format/d
+        s/^ *[0-9a-f]+:?//; s/([^#])0x[0-9a-f]+/\1ADDRESS/g
+        s/<[^>]*\+ADDRESS>/<RELATIVE>/g; s/; .*//' >"$work/$1.instructions"
+}
+mkdir "$work/repo"
+git archive "$base" | tar x -C "$work/repo"
+build before
+rm -rf "$work/repo"
+mkdir "$work/repo"
+git ls-files -co --exclude-standard | tar c -T - | tar x -C "$work/repo"
+build after
+result=0
+for kind in symbols instructions; do
+    if diff "$work/before.$kind" "$work/after.$kind" >"$work/diff"; then
+        echo "$kind: $(wc -l <"$work/after.$kind") lines, identical"
+    else
+        echo "$kind: $(grep -c '^[<>]' "$work/diff") lines differ"
+        head -20 "$work/diff"
+        result=1
+    fi
+done
+exit "$result"

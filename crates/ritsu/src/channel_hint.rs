@@ -24,7 +24,7 @@ impl Hint {
     // poll. Back off after repeated misses and sample again later.
     fn probe(&self, sending: bool) {
         let misses = self.misses.load(Ordering::Relaxed);
-        let mut left = probe_limit(misses);
+        let mut left = hint::spins(probe_limit(misses));
         loop {
             let occupied = load_hint(&self.occupied);
             left = probe_again(left, sending, occupied);
@@ -36,7 +36,7 @@ impl Hint {
                 }
                 break;
             }
-            std::hint::spin_loop();
+            hint::spin_loop();
         }
     }
 }

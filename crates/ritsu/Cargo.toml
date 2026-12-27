@@ -41,9 +41,10 @@ rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 [target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
 async-io = "2"
 
-# Verus sets this while it verifies. Contracts are attached under it.
+# Verus sets verus_only while it verifies. Contracts are attached under it.
+# The models of ritsu-check set ritsu_model, see src/sys.rs.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

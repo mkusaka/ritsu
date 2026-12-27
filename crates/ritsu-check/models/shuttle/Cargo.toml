@@ -1,0 +1,36 @@
+# The sources of ritsu, compiled with the primitives of shuttle. Selecting the model here
+# and not in ritsu keeps shuttle out of the manifest that users see, and one test
+# binary can hold all versions without RUSTFLAGS.
+[package]
+name = "ritsu-shuttle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+build = "../build.rs"
+
+[lib]
+path = "../../../ritsu/src/lib.rs"
+# Unit tests and examples of these sources belong to ritsu itself.
+test = false
+doctest = false
+
+[dependencies]
+shuttle = "0.9.12"
+pin-project-lite = "0.2"
+verus-async = { path = "../../../verus-async" }
+verus-memory = { path = "../../../verus-memory" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "net", "time"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
+async-io = "2"
+
+# Features of ritsu are unknown here and stay off.
+[lints.rust]
+unexpected_cfgs = "allow"
+
+[package.metadata.cargo-shear]
+# Reported for the sources of ritsu as well if they are seen from here.
+ignored-paths = ["../../../ritsu/src/**"]
