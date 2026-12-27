@@ -32,7 +32,8 @@ fn publish_two<T,W,F,R:Fn(W)->Outcome<F>,D:Fn(F)>(
     *slot=Some(value);
     let published=publish_observers(&mut signals);
     assert(published==Some(1u64) && first_token==published && second_token==published);
-    let detached=sticky_broadcast!(publish flag.swap(Tracked(&mut state),true),
+    let permission=Tracked(&mut state);
+    let detached=sticky_broadcast!(publish flag.swap(permission,true),
         detach(&mut observers));
     assert(observers@ =~= Map::empty());
     let mut batch=detached.unwrap();
