@@ -12,7 +12,52 @@ def exact(text, signature, statements):
         raise ValueError(f"review ring prefix projection in {signature}")
 
 
-def check(driver, budget, owner):
+def check(driver, budget, owner, io):
+    exact(driver, "fn drain_inner(", """
+        self.handle.tx.close();
+        let exit = &self.recovery.0.exit;
+        let result = loop {
+            let listener = {
+                let mut state = exit.lock().unwrap();
+                if let Some(result) = state.result {
+                    break result;
+                }
+                state
+                    .waiters
+                    .get_or_insert_with(crate::primitives::Event::new)
+                    .listen()
+            };
+            listener.await;
+        };
+        self.recovery.wait_for_retirement().await;
+        result.map_err(io::Error::from)
+    """)
+    exact(driver, "fn wait_for_retirement(", """
+        let current = self.snapshot()?;
+        if current.unresolved == 0 {
+            return Some(current);
+        }
+        let event = self.0.retired.get_or_init(crate::primitives::Event::new);
+        let listener = event.listen();
+        let checked = self.snapshot()?;
+        if let Some(wait) = pending_report(checked.unresolved, listener) {
+            wait.await;
+            self.snapshot()
+        } else {
+            Some(checked)
+        }
+    """)
+    exact(io, "fn poll_race<F: Future>(", """
+        let value = match operation.poll(cx) {
+            Poll::Ready(v) => Some(v),
+            Poll::Pending => None,
+        };
+        let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
+        match resolve(value, expired, Elapsed) {
+            Some(v) => Poll::Ready(v),
+            None => Poll::Pending,
+        }
+    """)
     exact(owner, "fn complete(", """
         finish_slot(claim_batch(batch, token, |flight| flight.token), rc)
     """)
@@ -314,9 +359,15 @@ def check(driver, budget, owner):
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "io.rs")]
     check(*files)
     for index, old, new in [
+        (0, "self.recovery.wait_for_retirement().await;", ""),
+        (0, "letlistener=event.listen();letchecked=self.snapshot()?;", "letchecked=self.snapshot()?;letlistener=event.listen();"),
+        (0, "pending_report(checked.unresolved,listener)", "pending_report(current.unresolved,listener)"),
+        (0, "wait.await;self.snapshot()", "wait.await;Some(checked)"),
+        (3, "value.is_none()&&std::pin::Pin::new(timer)", "value.is_some()&&std::pin::Pin::new(timer)"),
+        (3, "resolve(value,expired,Elapsed)", "resolve(None,expired,Elapsed)"),
         (2, "scans:5,marker:Marker::Absent", "scans:4,marker:Marker::Absent"),
         (2, "backup_step(first,self.marker,", "backup_step(self.marker,first,"),
         (2, "matches!(prior,Marker::Absent)", "matches!(prior,Marker::Queued)"),
@@ -358,7 +409,7 @@ def verify():
                 raise
         else:
             raise ValueError(f"accepted ring mutation: {old}")
-    print("Checked ring settlement order and rejected twenty-nine source mutations.")
+    print("Checked ring settlement order and rejected thirty-five source mutations.")
 
 
 if __name__ == "__main__":
