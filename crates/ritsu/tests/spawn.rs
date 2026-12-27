@@ -964,3 +964,54 @@ fn a_release_during_registration_forwards_the_selected_retry() {
         }
     });
 }
+
+#[test]
+fn stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat() {
+    use std::future::poll_fn;
+
+    bounded(|| {
+        for start in backends::ALL {
+            let rt = start(1, 1).unwrap();
+            let (started, wait) = mpsc::channel();
+            let mut signal = Some(started);
+            let mut old = rt
+                .spawn(poll_fn(move |cx| {
+                    if let Some(tx) = signal.take() {
+                        tx.send(cx.waker().clone()).unwrap();
+                    }
+                    Poll::<()>::Pending
+                }))
+                .unwrap();
+            let stale = wait.recv_timeout(LIMIT).unwrap();
+            let abort = old.abort_handle();
+            let compact = old.compact_abort_handle();
+            old.abort();
+            assert!(rt.block_on(old).unwrap_err().is_cancelled());
+
+            // One worker, one seat. The new job must occupy that exact seat.
+            let (resume, mut value) = ritsu::oneshot::channel();
+            let (started, wait) = mpsc::channel();
+            let mut signal = Some(started);
+            let new = rt
+                .spawn(poll_fn(move |cx| {
+                    let result = Pin::new(&mut value).poll(cx);
+                    if let Some(tx) = signal.take() {
+                        tx.send(()).unwrap();
+                    }
+                    result
+                }))
+                .unwrap();
+            wait.recv_timeout(LIMIT).unwrap();
+            stale.wake_by_ref();
+            abort.abort();
+            compact.abort();
+            stale.wake();
+            drop((abort, compact));
+            let marker = Arc::new(());
+            recover(rt.spawn(job(&marker)).err().unwrap(), SpawnErrorKind::Full);
+            resume.send(17).unwrap();
+            assert_eq!(rt.block_on(new).unwrap().unwrap(), 17);
+            Held::new(&rt).finish();
+        }
+    });
+}

@@ -745,3 +745,17 @@ mask and the production selection lemma. If still open, the lane now
 holds a different serial at the same physical position. If sealed,
 the new body is returned and only that one bit remains available.
 This composition excludes an intervening producer during reuse.
+
+The one-seat runtime regression keeps both forms of abort handle and a
+cloned worker waker past cancellation. It consumes those capabilities
+with the new job live. A third submission must still report full. The
+new job then completes normally and capacity admits one further job.
+This exercises the public lifetime boundary on every worker backend.
+
+The replacement proof now exports the resulting pool witness through
+the physical stage and reservation calls. Its mask and queue word
+are constrained by the returned permissions. `exclude_retired` applies
+the finite-history induction to that witness. No modeled later worker
+operation, including abort, is authorized for the previous serial,
+even after further transfers or reuse. Matching Rust wake capabilities
+to those abstract serials remains a separate obligation.
