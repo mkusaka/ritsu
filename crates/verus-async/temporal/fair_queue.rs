@@ -1090,6 +1090,21 @@ proof fn selected_step(q:Prefix,id:u128,granted:bool,live:Set<u128>,
     }
 }
 
+// The next cancellation or poll needs full coverage, including tickets
+// beyond the prefix tracked by the temporal proof.
+spec fn after_loss<W>(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,
+    id:u128,q:Prefix,forward:Option<(u128,W)>)->bool {
+    let chosen=match forward {
+        None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+    };
+    &&& forall|k:u128| #[trigger] waiting.contains(k) ==> !chosen.contains(k)
+    &&& covers(waiting,chosen,demand(q.writer,q.available as nat))
+    &&& overdue.insert(id).subset_of(waiting.union(chosen))
+    &&& q.live==through(waiting.union(chosen),q.target)
+    &&& q.selected==through(chosen,q.target)
+    &&& q.overdue==through(overdue.insert(id),q.target)
+}
+
 fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usize,
     id:u128,wake:W,available:usize,older:usize,
     Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
@@ -1105,6 +1120,7 @@ fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,lim
         q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
     ensures btree_map_wf(final(waiting)),out.0==(available>older),
         step(q,out.3@,poll_event(q,id,out.0)),
+        !out.0 ==> after_loss(final(waiting)@.dom(),selected,overdue,id,out.3@,out.2),
         out.0 ==> removal(old(waiting)@,final(waiting)@,out.2),
         !out.0 ==> poll_change(old(waiting)@,final(waiting)@,Some(id),wake,out.1,out.2)
             && out.2.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
@@ -1145,6 +1161,12 @@ fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,lim
             assert(waiting@.dom().union(chosen) =~= live);
         }
         if !granted {
+            assert forall|j:u128| #[trigger] waiting@.dom().contains(j) implies !chosen.contains(j) by {
+                if j!=id {assert(old(waiting)@.dom().contains(j));}
+                if let Some((k,_))=forward {assert(!waiting@.contains_key(k));}
+            }
+            assert(marked@.subset_of(waiting@.dom().union(chosen)));
+            assert(covers(waiting@.dom(),chosen,demand(writer,available as nat)));
             let middle=old(waiting)@.insert(id,wake);
             if let Some((k,_))=forward {
                 assert forall|j:u128| #[trigger] middle.contains_key(j) implies k<=j by {
@@ -1174,6 +1196,7 @@ fn service_with_owner<W>(waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Track
         q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
     ensures btree_map_wf(final(waiting)),out.0==(available>older),
         step(q,out.3@,poll_event(q,id,out.0)),
+        !out.0 ==> after_loss(final(waiting)@.dom(),selected,overdue,id,out.3@,out.4@),
         out.5+(if out.0 {1int} else {0int})==left,
         ({
             let s=Turn{q,last:Event::Other};
@@ -2171,5 +2194,68 @@ fn recover_after_loss<T,W,F,A:Fn(W)->Option<F> + Copy,R:Fn(W) + Copy,D:Fn(F) + C
         descent(held@,turn@);
     }
     (result.unwrap(),turn,read_fault,write_fault,Ghost(Recovery{waiting,supplied,deferred:held@}))
+}
+}
+
+verus! {
+// Selected send or receive loses at exhausted quota. Dispatch the
+// displaced older observer before the target is immediately dropped.
+// The isolated callback is assumed to return without changing this queue.
+fn withdraw_after_loss<W,A:FnOnce(W)>(
+    waiting:&mut BTreeMap<u128,PPtr<W>>,Tracked(book):Tracked<&mut WakeRights<W>>,
+    writer:bool,used:usize,limit:usize,id:u128,wake:W,available:usize,older:usize,
+    reserved_after:usize,sleepers:usize,dispatch:A,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(W,bool,Ghost<Prefix>,Ghost<Prefix>,Ghost<Option<W>>))
+    requires witnesses(old(waiting)@,*old(book)),btree_map_wf(old(waiting)),
+        valid(q),q.live.contains(q.target),id==q.target,
+        writer==q.writer,used<=limit,available==q.available,available<=older,
+        if writer {available==limit-used} else {available==used},
+        older==ahead(overdue,id).len(),selected.contains(id),
+        forall|k:u128| #[trigger] old(waiting)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
+        overdue.subset_of(old(waiting)@.dom().union(selected)),
+        reserved_after==overdue.remove(id).len(),
+        q.live==through(old(waiting)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+        forall|w:W| #[trigger] dispatch.requires((w,)),
+    ensures witnesses(final(waiting)@,*final(book)),btree_map_wf(final(waiting)),
+        out.0==wake && !final(book).contains_key(id),
+        out.1==(!writer && sleepers>0 && used>reserved_after),
+        out.4@.is_some()==(available>0 && earlier(old(waiting)@.dom(),id)),
+        out.4@.is_some() ==> dispatch.ensures((out.4@.unwrap(),),()),
+        step(q,out.2@,Event::Poll(id)),step(out.2@,out.3@,Event::Cancel(id)),
+        out.3@.live==q.live.remove(id),out.3@.available==available,
+        ({
+            let s=Turn{q,last:Event::Other};
+            let t=Turn{q:out.2@,last:Event::Poll(id)};
+            let u=Turn{q:out.3@,last:Event::Cancel(id)};
+            &&& remaining(u)<remaining(s)
+            &&& terminal(false)(t,u) && !terminal(true)(t,u)
+        }),
+{
+    let (granted,unused,peer,middle,forward,balance)=service_with_owner(waiting,
+        Tracked(&mut *book),writer,used,limit,id,wake,available,older,0,
+        Ghost(q),Ghost(selected),Ghost(overdue));
+    let ghost before=*book;
+    let ghost sent=peer;
+    let ghost chosen=match forward@ {
+        None=>selected.remove(id),Some((k,_))=>selected.remove(id).insert(k),
+    };
+    proof {
+        assert(!granted && unused.is_none() && balance==0);
+        assert(before.contains_key(id) && before[id].value()==wake);
+        assert(ahead(q.overdue,id) =~= ahead(overdue,id));
+        assert(middle@.available==available && middle@.live==q.live);
+        assert(overdue.insert(id).remove(id) =~= overdue.remove(id));
+    }
+    if let Some(w)=peer {dispatch(w);}
+    let mut ticket=Some(id);
+    let (retired,next,notify,end,_)=cancel_with_owner(waiting,Tracked(&mut *book),
+        writer,used,limit,&mut ticket,reserved_after,sleepers,middle,
+        Ghost(chosen),Ghost(overdue.insert(id)));
+    assert(next.is_none() && retired==Some(wake));
+    assert(*book==before.remove(id));
+    (retired.unwrap(),notify,middle,end,Ghost(sent))
 }
 }

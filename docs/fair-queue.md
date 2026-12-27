@@ -665,3 +665,11 @@ advances once. The replacement stutters and the withdrawal is a terminal
 cancellation. For both physical clients, the exit predicate distinguishes
 target cancellation from a grant even when other tickets also disappear
 from the prefix in the surrounding execution.
+
+`withdraw_after_loss` composes the exhausted retry with an immediate
+drop for either bounded role. The first step keeps coverage of the
+whole queue, including tickets after the tracked prefix. The selected
+older observer, if any, goes to the isolated callback before cancellation.
+The drop returns the exact restored observer, removes its reservation
+without a second transfer, and preserves the blocking notification rule.
+This cut assumes no intervening queue operation during that callback.

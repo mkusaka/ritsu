@@ -2303,3 +2303,54 @@ fn exhausted_retry_hands_off_before_immediate_sender_withdrawal() {
     assert_eq!(once(last.as_mut()), Poll::Ready(Ok(())));
     assert_eq!(*rx.try_recv().unwrap(), 4);
 }
+
+#[test]
+fn exhausted_reader_restores_its_ticket_before_a_failing_peer_wake() {
+    use ritsu::coop::{checkpoint, DEFAULT_BUDGET};
+
+    struct Peer(AtomicUsize);
+    impl Wake for Peer {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("older reader");
+        }
+    }
+
+    let (tx, rx) = channel::bounded(1);
+    let mut first = std::pin::pin!(rx.recv());
+    let mut second = std::pin::pin!(rx.recv());
+    let mut third = Box::pin(rx.recv());
+    let mut last = std::pin::pin!(rx.recv());
+    assert!(once(first.as_mut()).is_pending());
+    assert!(once(second.as_mut()).is_pending());
+    assert!(once(third.as_mut()).is_pending());
+    assert!(once(last.as_mut()).is_pending());
+    for value in 1..=3 {
+        tx.try_send(value).unwrap();
+        assert_eq!(rx.try_recv(), Ok(value));
+    }
+
+    // Two older requests lose their race first. A single new value
+    // selects the oldest and leaves the second asleep until the retry.
+    assert!(once(first.as_mut()).is_pending());
+    let older = Arc::new(Peer(AtomicUsize::new(0)));
+    let observer = Waker::from(older.clone());
+    let mut cx = Context::from_waker(&observer);
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(4).unwrap();
+    assert_eq!(older.0.load(Ordering::Relaxed), 0);
+    LocalExecutor::new().run_until(async {
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        assert!(once(third.as_mut()).is_pending());
+        assert_eq!(older.0.load(Ordering::Relaxed), 1);
+        drop(third);
+    });
+    assert_eq!(once(first.as_mut()), Poll::Ready(Ok(4)));
+    tx.try_send(5).unwrap();
+    assert_eq!(once(second.as_mut()), Poll::Ready(Ok(5)));
+    tx.try_send(6).unwrap();
+    assert_eq!(once(last.as_mut()), Poll::Ready(Ok(6)));
+    assert_eq!(older.0.load(Ordering::Relaxed), 1);
+}
