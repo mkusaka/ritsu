@@ -48,3 +48,48 @@ fn deliver_pair<T,W,F:Fn(W,usize)->bool>(slots:&[Option<T>],a:W,b:W,invoke:F)
     (failed,fault)
 }
 }
+
+verus! {
+// A detached batch can include unpolled tickets and isolated callback faults.
+// The ghost map records the result at each original identity, including None.
+fn deliver_batch<W,F:Fn(W,usize)->bool>(mut h:Head<Option<W>>,mut t:Tail<Option<W>>,invoke:F)
+    ->(receipts:Ghost<Map<u128,Option<bool>>>)
+    requires btree_map_wf(&t),fifo(h,t@),members(h,t@).dom().finite(),
+        forall|w:W| #[trigger] invoke.requires((w,0usize)),
+    ensures receipts@.dom()==members(h,t@).dom(),
+        forall|id:u128| #[trigger] receipts@.contains_key(id) ==> (
+            match members(h,t@)[id] {
+                None=>receipts@[id].is_none(),
+                Some(w)=>receipts@[id].is_some() && invoke.ensures((w,0usize),receipts@[id].unwrap()),
+            }),
+    decreases members(h,t@).dom().len(),
+{
+    let ghost before=members(h,t@);
+    match select_event(&mut h,&mut t) {
+        None=>Ghost(Map::empty()),
+        Some((id,slot))=>{
+            let ghost remaining=members(h,t@);
+            assert(remaining.dom() =~= before.dom().remove(id));
+            let result=match slot {
+                None=>None,
+                Some(w)=>Some(invoke(w,0usize)),
+            };
+            let Ghost(rest)=deliver_batch(h,t,invoke);
+            assert(!rest.contains_key(id));
+            let ghost all=rest.insert(id,result);
+            assert(all.dom() =~= before.dom());
+            assert forall|k:u128| #[trigger] all.contains_key(k) implies (
+                match before[k] {
+                    None=>all[k].is_none(),
+                    Some(w)=>all[k].is_some() && invoke.ensures((w,0usize),all[k].unwrap()),
+                }) by {
+                if k!=id {
+                    assert(rest.contains_key(k));
+                    assert(remaining[k]==before[k]);
+                }
+            }
+            Ghost(all)
+        },
+    }
+}
+}
