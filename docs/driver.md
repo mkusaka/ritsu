@@ -226,3 +226,21 @@ sides stay on fixed threads. The remaining gap to a shared Tokio runtime
 comes with tasks that may run on the same worker, which Ritsu does not do
 after a task has started. One loopback connection says nothing about many
 connections, idle CPU or fairness.
+
+### Competition on fixed endpoints
+
+[Linux run](https://github.com/mkusaka/ritsu/actions/runs/52029637198/job/160872715815)
+on `99562680` passed the idle and steal checks. All nine cases ran in
+each of nine rotating positions, 4,096 measured round trips per case per
+round. The entries below are medians of round p50 / p99 in microseconds.
+[Raw rows](../perf/competing-99562680.csv) use nanoseconds.
+
+| Yielding tasks on client / server | Reactor thread | Worker | Tokio |
+| --- | ---: | ---: | ---: |
+| 1 / 1 | 25.00 / 33.78 | 12.72 / 18.72 | 10.55 / 16.11 |
+| 8 / 0 | 32.46 / 43.19 | 17.27 / 25.72 | 16.86 / 23.35 |
+| 0 / 8 | 32.08 / 42.36 | 17.32 / 24.50 | 16.61 / 23.13 |
+
+Both Ritsu endpoints check that worker polling is active when requested.
+Every competitor must complete a turn. This measures a single connection
+on local executors. It cannot establish starvation freedom or idle cost.
