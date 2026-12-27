@@ -572,3 +572,18 @@ for change in steal_overdue ignore_retry; do
     fi
     echo "Rejected fair queue mutation $change"
 done
+
+# Restore loans.rs after the negative allocation-transfer control. Both
+# clients must permit a selected waiter's repoll, even at zero budget.
+sed "s|../../ritsu/|$PWD/crates/ritsu/|g" "$root/temporal/loans.rs" >"$tmp/credits/loans.rs"
+for change in 's/if empty && needs_budget(.*) {/if empty {/' 's/if empty && needs_budget(.*) {/if false {/'; do
+    sed -e "s|../../ritsu/|$PWD/crates/ritsu/|g" -e "$change" \
+        "$root/temporal/ownership.rs" >"$tmp/credits/ownership.rs"
+    if "$verus" "${tla_args[@]}" --verify-only-module credits "$tmp/credits/ownership.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq 'out.0' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected acquisition budget mutation $change"
+done

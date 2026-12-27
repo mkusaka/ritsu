@@ -150,16 +150,27 @@ fn release<W>(q:&mut BTreeMap<u128,W>,free:&mut usize,next:u128,cap:usize,
     wake
 }
 
+// A fresh take can yield without changing any existing waiter's rank.
+// At zero budget, a queued request still refreshes and a selected one
+// completes. The unused observer on the deferred path is retired outside
+// the queue lock, before the self-wake.
 fn poll<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,free:&mut usize,
-    wake:W,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,cap:usize,target:u128)->(out:(bool,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,live.contains(target),
+    wake:W,empty:bool,Ghost(live):Ghost<Set<u128>>,Ghost(held):Ghost<nat>,cap:usize,target:u128)->(out:(bool,Option<W>))
+    requires btree_map_wf(old(q)),live.contains(target),
+        *old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,
         balanced(old(q)@,live,*old(next),*old(free),held,cap),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures balanced(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
             *final(free),if out.0 {held+1} else {held},cap),
         step()(position(old(q)@.dom(),target),after_poll(final(q)@.dom(),target,*old(ticket),out.0)),
         *old(ticket)==Some(target) && !old(q)@.contains_key(target) ==> out.0,
+        old(ticket).is_some() ==> out.0==!old(q)@.contains_key(old(ticket).unwrap()),
+        old(ticket).is_none() ==> out.0==(!empty && *old(free)>0),
+        empty && old(ticket).is_none() && *old(free)>0 ==>
+            out==(false,Some(wake)) && final(ticket).is_none() && *final(free)==*old(free)
+            && *final(next)==*old(next) && final(q)@==old(q)@,
 {
+    if empty && needs_budget(*ticket,*free) { return (false,Some(wake)); }
     let out=attempt(q,next,ticket,free,wake,Ghost(live),Ghost(held),cap);
     proof {poll_step(old(q)@.dom(),q@.dom(),target,*old(ticket),*old(next),out.0);}
     out
@@ -224,16 +235,23 @@ fn redirect<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,free:&mut usize,
 }
 
 fn poll_signal<W>(q:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,free:&mut usize,
-    wake:W,target:u128,Ghost(live):Ghost<Set<u128>>,Ghost(p):Ghost<nat>,Ghost(c):Ghost<nat>,Ghost(m):Ghost<nat>)
+    wake:W,empty:bool,target:u128,Ghost(live):Ghost<Set<u128>>,Ghost(p):Ghost<nat>,Ghost(c):Ghost<nat>,Ghost(m):Ghost<nat>)
     ->(out:(bool,Option<W>))
-    requires btree_map_wf(old(q)),*old(next)<u128::MAX,live.contains(target),
+    requires btree_map_wf(old(q)),live.contains(target),
+        *old(next)<u128::MAX || old(ticket).is_some() || *old(free)>0,
         accounted(old(q)@,live,*old(next),*old(free),p,c,m),
         old(ticket).is_some() ==> live.contains(old(ticket).unwrap()),
     ensures accounted(final(q)@,advance(live,*old(ticket),*final(ticket)),*final(next),
             *final(free),p,if out.0 {c+1} else {c},m),
         step()(position(old(q)@.dom(),target),after_poll(final(q)@.dom(),target,*old(ticket),out.0)),
         *old(ticket)==Some(target) && !old(q)@.contains_key(target) ==> out.0,
+        old(ticket).is_some() ==> out.0==!old(q)@.contains_key(old(ticket).unwrap()),
+        old(ticket).is_none() ==> out.0==(!empty && *old(free)>0),
+        empty && old(ticket).is_none() && *old(free)>0 ==>
+            out==(false,Some(wake)) && final(ticket).is_none() && *final(free)==*old(free)
+            && *final(next)==*old(next) && final(q)@==old(q)@,
 {
+    if empty && needs_budget(*ticket,*free) { return (false,Some(wake)); }
     let out=wait_signal(q,next,ticket,free,wake,Ghost(live),Ghost(p),Ghost(c),Ghost(m));
     proof {poll_step(old(q)@.dom(),q@.dom(),target,*old(ticket),*old(next),out.0);}
     out

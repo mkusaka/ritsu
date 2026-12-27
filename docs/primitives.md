@@ -31,7 +31,36 @@ under the mutex. A future whose ticket has disappeared exclusively owns the
 grant, even if its callback has yet to run. A concurrent new caller cannot
 steal that grant. Waker clone, wake and destruction occur outside the mutex.
 The callbacks are assumed to complete normally. Progress requires polling
-or dropping selected waiters.
+or dropping selected waiters. Exhaustion postpones taking a free credit.
+It does not skip registration or replacement of the observer on a blocked
+poll. A selected waiter already owns its grant and completes even when
+the budget is exhausted. Cancelling it before observation transfers or
+returns the same credit.
+
+The [credit client](../crates/ritsu/proofs/credit.rs) composes the
+production `needs_budget` test with the admission proof for the locked
+retry. Deferral returns the unused observer with the map, next ticket,
+free count and live rights unchanged. [Loom](../crates/ritsu/loom/tests/credit.rs)
+races a release against this retry, then checks both returning an observed
+credit and cancelling the refreshed waiter.
+[Source checks](../scripts/fair-queue.py) check the first lookup, the
+decision after cloning and the unlock before waking. The thread-local
+accounting and the callbacks remain outside this proof.
+
+Priority channels and the bounded mailbox check the budget before
+attempting the operation. They charge completion before notifying peers,
+because a wake can poll other work synchronously. A blocked attempt leaves
+the budget for a ready sibling. Nonblocking calls remain unmetered.
+
+[Ownership progress](../crates/verus-async/temporal/ownership.rs) checks both
+admission branches. Deferring a fresh take preserves every enrolled waiter's
+position. Selection still implies completion on the next poll, including
+a poll at zero budget. This preserves the conditional FIFO proof for queued
+tickets. It gives no service guarantee for fresh callers that are always
+polled without budget. The [budget proof](../crates/verus-async/proofs/budget.rs)
+bounds charged completions in a finite poll trace, including reentrant calls
+that see the updated balance. Blocked probes can occur without a charge.
+The trace excludes unmetered calls and delivery of existing reservations.
 
 ## Verification boundary
 
@@ -752,7 +781,13 @@ The slot bodies are generic over the payload, so the proofs of tickets,
 handoff and guard return hold for a box without changes. The
 [lock handle proof](../crates/ritsu/proofs/lock_handles.rs) already stores a
 pointer with a linear permission. Its `boxed_payload` client runs the slot
-bodies with `Box<T>` and writes through the box. The cell would keep them
+bodies with `Box<T>` and writes through the box. The `boxed_owner_handoff`
+client checks the move out of each borrowed shell, a release with a queued
+successor, rejection of a competing take and an update through the successor's
+box. [Source checks](../scripts/sync-control.sh) guard both owned constructors,
+the disarm and the two guard destructors. Stable allocation addresses,
+`Arc` lifetimes, forgetting the empty shell and invocation of `Drop` remain
+Rust assumptions. The cell would keep the ticket and payload proofs
 too, with a key as the payload, but relating the key to the cell would add a
 trusted boundary.
 
