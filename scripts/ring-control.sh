@@ -362,3 +362,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected freeing disconnected write storage just because the marker was armed.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg scan_equals_exit_control --verify-root --verify-function disconnected_history >"$tmp/scan" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/scan" ||
+   ! grep -Fq 'assert(result.1.is_some() || exited)' "$tmp/scan"; then
+    cat "$tmp/scan" >&2
+    exit 1
+fi
+echo 'Rejected refunding an empty write history before owner exit.'

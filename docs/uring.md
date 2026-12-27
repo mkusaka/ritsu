@@ -1053,8 +1053,8 @@ marker_state. Kernel observations, token provenance and the kernel's
 promise not to modify the submitted write image are assumed.
 It checks allocation rights in the Verus raw
 memory client, not Linux DMA, File drop, the actual Vec allocator
-or callback unwinding. The multi-window slot history still uses a
-no-op callback and records ownership separately.
+or callback unwinding. The generic multi-window history uses a no-op callback. A separate
+write-specific history carries allocation rights.
 
 The source guard also fixes the order of observer withdrawal before
 handoff, failure fallback on a rejected send or spawn, result decoding
@@ -1077,3 +1077,19 @@ The history supplies a future witness. This assumes eventual terminal
 evidence, preservation of CQ order and weakly fair local service.
 Missing evidence still permits indefinite retention. The projection
 does not derive those premises from kernel behavior or schedule fairness.
+
+### Write history through replacement capacity
+
+disconnected_history starts at the consumed prefix and keeps one
+allocation permission per live write across a vector of CQ windows.
+An interrupted entry can leave the original marker queued. An armed
+marker remains armed, including when a later SQ observation is nonzero.
+Each window invokes disconnected_window with the original permit to
+fence and effective depth. The accumulated release count plus live
+entries stays constant. Each survivor retains its original payload.
+
+The final scan borrows the same array for the outstanding count and
+settles the reservation with the observed owner exit. No second array
+of allocation rights is required. A mutation treats scanning as exit.
+The original push decision, acquired depths and authentic events are
+inputs. The client does not derive the redundant NOP countdown.

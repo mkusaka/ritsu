@@ -418,6 +418,20 @@ fn no_tag_no_prepare<T,P:FnOnce(u64)->Option<T>>(
 mod recovery_budget {
     include!("ring_settlement.rs");
     verus! {
+    // Count the live array in place. No second copy of a raw permission.
+    pub(super) fn finish_scan<T>(capacity:usize,depth:usize,slots:&[Option<T>],exited:bool)
+        ->(out:(usize,Option<usize>))
+        requires 0<depth<=capacity,slots.len()<=depth,
+        ensures out.0+(if out.1.is_some() {out.1.unwrap() as int} else {0int})==capacity,
+            out.1.is_none() <==> exited &&
+                (forall|j:int|0<=j<slots.len() ==> (#[trigger] slots@[j]).is_none()),
+    {
+        let mut free=capacity-depth;
+        let mut charge=Some(depth);
+        batch(&mut free,&mut charge,exited,slots,Ghost(0));
+        (free,charge)
+    }
+
     pub(super) fn settle_survivors<T>(capacity:usize,depth:usize,prev:&[Option<T>],
         live:&[Option<T>],exited:bool)->(out:(usize,Option<usize>))
         requires 0<depth<=capacity,prev.len()<=depth,live.len()==prev.len(),
@@ -812,5 +826,69 @@ fn disconnected_window<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
     let retired=retire_prefix(slots,confirmed,drain);
     proof { no_hidden(slots@,slots@.len()); }
     (delivered,retired)
+}
+}
+
+verus! {
+struct PhysicalScan {
+    sq_depth:usize,
+    events:Vec<(u64,i32)>,
+}
+
+// One queued drain, possibly interrupted across several scans.
+// Once armed, further SQ observations cannot revoke the original fence.
+fn disconnected_history<T>(slots:&mut [Option<Entry<FlightRight<T>>>],
+    total:usize,pending:usize,pushed:bool,passes:&Vec<PhysicalScan>,
+    capacity:usize,depth:usize,exited:bool,Ghost(image):Ghost<Seq<T>>)
+    ->(out:(usize,Option<usize>))
+    requires size_of::<T>()>0,image.len()==old(slots).len(),
+        old(slots).len()<=total<=depth,0<depth<=capacity,
+        forall|j:int|0<=j<old(slots).len() && (#[trigger] old(slots)@[j]).is_some()
+            ==> old(slots)@[j].unwrap().token<u64::MAX
+                && holds(old(slots)@[j].unwrap().payload,image[j]),
+    ensures final(slots).len()==old(slots).len(),
+        forall|j:int|0<=j<final(slots).len() && (#[trigger] final(slots)@[j]).is_some()
+            ==> final(slots)@[j]==old(slots)@[j]
+                && holds(final(slots)@[j].unwrap().payload,image[j]),
+        out.0+(if out.1.is_some() {out.1.unwrap() as int} else {0int})==capacity,
+        out.1.is_none() <==> exited &&
+            (forall|j:int|0<=j<final(slots).len() ==> (#[trigger] final(slots)@[j]).is_none()),
+{
+    let eligible=can_fence(total,slots.len(),pending) && pushed;
+    let mut state=if eligible {Marker::Queued} else {Marker::Absent};
+    let mut i=0usize;
+    let ghost mut released=0nat;
+    while i<passes.len()
+        invariant i<=passes.len(),slots.len()==old(slots).len(),
+            size_of::<T>()>0,image.len()==slots.len(),
+            state!=Marker::Absent ==> total==slots.len() && pending==0 && pushed,
+            released+remaining(slots@,slots@.len())==remaining(old(slots)@,old(slots)@.len()),
+            forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+                ==> slots@[j]==old(slots)@[j] && slots@[j].unwrap().token<u64::MAX
+                    && holds(slots@[j].unwrap().payload,image[j]),
+        decreases passes.len()-i,
+    {
+        let w=&passes[i];
+        let prior=state;
+        let live=!matches!(prior,Marker::Absent);
+        let depth_seen=if matches!(prior,Marker::Armed) {0usize} else {w.sq_depth};
+        state=marker_state(prior,w.sq_depth);
+        assert((state==Marker::Armed)==(live && depth_seen==0));
+        let ghost prev=slots@;
+        let (data,bulk)=disconnected_window(slots,total,pending,live,depth_seen,
+            w.events.as_slice(),Ghost(image));
+        proof {
+            released=released+data as nat+bulk as nat;
+            assert forall|j:int|0<=j<slots.len() && (#[trigger] slots@[j]).is_some()
+                implies slots@[j]==old(slots)@[j] && slots@[j].unwrap().token<u64::MAX by {
+                assert(slots@[j]==prev[j]);
+            }
+        }
+        i+=1;
+    }
+    let done=if cfg!(scan_equals_exit_control) {true} else {exited};
+    let result=recovery_budget::finish_scan(capacity,depth,slots,done);
+    assert(result.1.is_some() || exited);
+    result
 }
 }
