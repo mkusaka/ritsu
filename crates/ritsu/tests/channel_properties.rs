@@ -369,3 +369,166 @@ proptest! {
         broadcast(capacity, &steps, close);
     }
 }
+
+// A second oracle deliberately does not track tickets or reservations.
+// At a checkpoint, run only the calls whose real observers were signalled.
+// Any remaining writer then requires a full FIFO and any remaining reader
+// requires an empty one. After close no call may remain asleep.
+mod progress {
+    use super::*;
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::Wake,
+    };
+
+    const SLOTS: usize = 8;
+    const WRITERS: usize = SLOTS / 2;
+
+    struct Bell(AtomicBool);
+
+    impl Wake for Bell {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    struct Call<'a> {
+        future: Pin<Box<dyn Future<Output = Option<usize>> + 'a>>,
+        bell: Arc<Bell>,
+    }
+
+    struct Model<'a> {
+        live: [Option<Call<'a>>; SLOTS],
+        fifo: VecDeque<usize>,
+        capacity: usize,
+        closed: bool,
+    }
+
+    impl Model<'_> {
+        fn poll(&mut self, i: usize) {
+            let call = self.live[i].as_mut().unwrap();
+            call.bell = Arc::new(Bell(AtomicBool::new(false)));
+            let waker = Waker::from(call.bell.clone());
+            let mut cx = Context::from_waker(&waker);
+            if let Poll::Ready(result) = call.future.as_mut().poll(&mut cx) {
+                if i < WRITERS {
+                    assert_eq!(result.is_none(), self.closed);
+                    if let Some(id) = result {
+                        assert!(self.fifo.len() < self.capacity);
+                        self.fifo.push_back(id);
+                    }
+                } else {
+                    assert!(self.closed || !self.fifo.is_empty());
+                    assert_eq!(result, self.fifo.pop_front());
+                }
+                self.live[i] = None;
+            }
+        }
+
+        fn settle(&mut self, start: usize) {
+            let mut cursor = start;
+            for _ in 0..SLOTS * SLOTS {
+                let mut order = (cursor..cursor + SLOTS).map(|i| i % SLOTS);
+                let next = order.find(|&i| {
+                    self.live[i]
+                        .as_ref()
+                        .is_some_and(|call| call.bell.0.load(Ordering::Relaxed))
+                });
+                let Some(i) = next else {
+                    for (j, slot) in self.live.iter().enumerate() {
+                        if slot.is_some() {
+                            assert!(!self.closed);
+                            let required = if j < WRITERS { self.capacity } else { 0 };
+                            assert_eq!(self.fifo.len(), required);
+                        }
+                    }
+                    return;
+                };
+                self.poll(i);
+                cursor = i + 1;
+            }
+            panic!("a fixed set of calls failed to settle");
+        }
+    }
+
+    fn run(capacity: usize, steps: &[(u8, usize)], close: usize) {
+        let (tx, rx) = channel::bounded(capacity);
+        let mut model = Model {
+            live: std::array::from_fn(|_| None),
+            fifo: VecDeque::new(),
+            capacity,
+            closed: false,
+        };
+        for (id, &(op, i)) in steps.iter().enumerate() {
+            if id == close {
+                assert!(tx.close());
+                model.closed = true;
+            }
+            match op {
+                0..=3 => {
+                    let send = &tx;
+                    let recv = &rx;
+                    model.live[i].get_or_insert_with(|| Call {
+                        future: Box::pin(async move {
+                            if i < WRITERS {
+                                match send.send(id).await {
+                                    Ok(()) => Some(id),
+                                    Err(SendError(value)) => {
+                                        assert_eq!(value, id);
+                                        None
+                                    }
+                                }
+                            } else {
+                                recv.recv().await.ok()
+                            }
+                        }),
+                        bell: Arc::new(Bell(AtomicBool::new(false))),
+                    });
+                    model.poll(i);
+                }
+                4 => model.live[i] = None,
+                5 => match tx.try_send(id) {
+                    Ok(()) => {
+                        assert!(!model.closed);
+                        model.fifo.push_back(id);
+                    }
+                    Err(TrySendError::Full(value)) => {
+                        assert!(!model.closed);
+                        assert_eq!(value, id);
+                    }
+                    Err(TrySendError::Closed(value)) => {
+                        assert!(model.closed);
+                        assert_eq!(value, id);
+                    }
+                },
+                6 => match rx.try_recv() {
+                    Ok(value) => assert_eq!(Some(value), model.fifo.pop_front()),
+                    Err(TryRecvError::Empty) => assert!(!model.closed),
+                    Err(TryRecvError::Closed) => assert!(model.closed && model.fifo.is_empty()),
+                },
+                _ => model.settle(i),
+            }
+            assert_eq!(tx.len(), model.fifo.len());
+            assert!(tx.len() <= capacity);
+        }
+        model.settle(0);
+        tx.close();
+        model.closed = true;
+        model.settle(0);
+        for expected in model.fifo {
+            assert_eq!(rx.try_recv(), Ok(expected));
+        }
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    proptest! {
+        #[test]
+        fn pending_calls_settle_from_real_wakes_alone(
+            capacity in 1usize..=4, close in 0usize..200,
+            steps in prop::collection::vec((0u8..8, 0usize..SLOTS), 1..160),
+        ) {
+            run(capacity, &steps, close);
+        }
+    }
+}

@@ -37,6 +37,24 @@ The tests `old_wakers_cannot_schedule_recycled_slots` and
 `remote_wake_reaches_owner_and_stale_wake_is_inert` exercise the same-index and
 cross-thread cases. Unit tests in the executor check the cache contents.
 
+## Generated schedules
+
+[Task properties](../crates/ritsu/tests/task_properties.rs) drive
+the real local executor with shrinkable histories. One oracle tracks
+task disposal, output ownership and the latest join observer after
+each public step. It covers cancellation and withdrawal during a
+poll on either side of a self-wake, plus detach and later delivery.
+The other compares each owner tick with a FIFO of four live tasks.
+Cancelling a resident triggers an immediate replacement once its
+cleanup turn completes. Wakers from retired occupants remain usable
+throughout the run. These checks cover sequential owner operations
+and explicit callback interleavings. They do not explore all
+cross-thread schedules.
+
+```sh
+PROPTEST_CASES=10000 cargo +stable test --locked -p ritsu --test task_properties
+```
+
 ## Reentrant receipt consumption
 
 The local Sender may wake the joining task before returning from

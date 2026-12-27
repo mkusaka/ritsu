@@ -5,6 +5,7 @@ use proptest::prelude::*;
 use ritsu::{Cancelled, LocalExecutor, Task};
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     future::{poll_fn, Future},
     pin::Pin,
     rc::Rc,
@@ -282,7 +283,116 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
     stale.extend(actual.waker.take());
 }
 
+#[derive(Debug)]
+enum Action {
+    Wake(usize),
+    Abort(usize),
+    Stale,
+    Tick(bool),
+}
+
+const WORKING_SET: usize = 4;
+
+fn action() -> impl Strategy<Value = Action> {
+    prop_oneof![
+        3 => (0..WORKING_SET).prop_map(Action::Wake),
+        2 => (0..WORKING_SET).prop_map(Action::Abort),
+        1 => Just(Action::Stale),
+        4 => any::<bool>().prop_map(Action::Tick),
+    ]
+}
+
+fn resident(owner: &LocalExecutor, id: usize) -> Rc<Actual> {
+    let task = Rc::new(Actual::default());
+    task.spawn(owner, id);
+    task
+}
+
+fn check_fifo(actions: Vec<Action>) {
+    let owner = LocalExecutor::new();
+    let mut jobs: Vec<_> = (0..WORKING_SET).map(|id| resident(&owner, id)).collect();
+    let mut ready: VecDeque<_> = (0..WORKING_SET).collect();
+    let mut aborted = [false; WORKING_SET];
+    let mut stale = Vec::<Waker>::new();
+    for action in actions {
+        match action {
+            Action::Wake(id) => {
+                if let Some(waker) = jobs[id].waker.borrow().as_ref() {
+                    waker.wake_by_ref();
+                }
+                if !ready.contains(&id) {
+                    ready.push_back(id);
+                }
+            }
+            Action::Abort(id) => {
+                jobs[id].control(Control::Abort);
+                aborted[id] = true;
+                if !ready.contains(&id) {
+                    ready.push_back(id);
+                }
+            }
+            Action::Stale => {
+                for old in &stale {
+                    old.wake_by_ref();
+                }
+            }
+            Action::Tick(wake) => {
+                let Some(id) = ready.pop_front() else {
+                    assert!(!owner.tick());
+                    continue;
+                };
+                let job = &jobs[id];
+                let before = job.polls.get();
+                job.turn.set(Some(Turn {
+                    ready: false,
+                    wake,
+                    before: false,
+                    control: Control::Keep,
+                }));
+                assert!(owner.tick());
+                if aborted[id] {
+                    assert_eq!(job.polls.get(), before);
+                    assert_eq!(job.bodies.get(), 1);
+                    let seen = job.observe(Waker::noop());
+                    assert_eq!(seen, Some(Poll::Ready(Err(Cancelled))));
+                    stale.extend(job.waker.take());
+                    jobs[id] = resident(&owner, id);
+                    aborted[id] = false;
+                    ready.push_back(id);
+                } else {
+                    assert_eq!(job.polls.get(), before + 1);
+                    assert_eq!(job.bodies.get(), 0);
+                    if wake {
+                        ready.push_back(id);
+                    }
+                }
+            }
+        }
+    }
+
+    // Every pending resident now owes exactly one cancellation turn,
+    // regardless of previous wakes and aborts.
+    for job in &jobs {
+        job.control(Control::Abort);
+    }
+    for _ in 0..WORKING_SET {
+        assert!(owner.tick());
+    }
+    assert!(!owner.tick());
+    for job in jobs {
+        assert_eq!(job.bodies.get(), 1);
+        assert_eq!(job.observe(Waker::noop()), Some(Poll::Ready(Err(Cancelled))));
+    }
+}
+
 proptest! {
+    #[test]
+    fn fifo_service_survives_repeated_slot_reuse(
+        actions in prop::collection::vec(action(), 0..96)
+    ) {
+        check_fifo(actions);
+    }
+
     #[test]
     fn wake_poll_abort_and_drop_keep_a_single_owner(
         rounds in prop::collection::vec(prop::collection::vec(step(), 0..32), 1..5)
