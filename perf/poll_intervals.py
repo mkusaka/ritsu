@@ -1,6 +1,7 @@
 """Compare busy-worker polling intervals on disposable Linux release builds."""
 import json
 import shutil
+import sys
 import subprocess
 import tempfile
 from pathlib import Path
@@ -8,10 +9,11 @@ from pathlib import Path
 import defaults
 
 
-def build(root, target):
+def build(root, target, inline):
     subprocess.run([
         "cargo", "+stable", "build", "--locked", "--release",
         "--manifest-path", "perf/Cargo.toml", "--target-dir", str(target),
+        *(["--features", "inline-readiness"] if inline else []),
         "--bin", "defaults_server", "--bin", "defaults_client",
     ], cwd=root, check=True)
 
@@ -25,15 +27,20 @@ def run(root):
     if source.count(original) != 1:
         raise ValueError("review default polling interval")
     target = root / "poll-build"
-    for micros in (50, 25, 100):
-        worker.write_text(source.replace(original, original.replace("50", str(micros))))
-        build(root, target)
+    edges = sys.argv[1:] == ["edges"]
+    if sys.argv[1:] and not edges:
+        raise ValueError("expected no arguments or edges")
+    intervals = [50, "inline"] if edges else [50, 25, 100]
+    for micros in intervals:
+        value = 50 if micros == "inline" else micros
+        worker.write_text(source.replace(original, original.replace("50", str(value))))
+        build(root, target, micros == "inline")
         directory = root / str(micros)
         directory.mkdir()
         for binary in ("defaults_server", "defaults_client"):
             shutil.copy2(target / "release" / binary, directory / binary)
-    variants = [50, 25, 100, "tokio"]
-    for n in range(8):
+    variants = [*intervals, "tokio"]
+    for n in range(9 if edges else 8):
         cases = [c for c in defaults.GROUPS["throughput"] if c["conns"] == 1000]
         if n % 2:
             cases.reverse()
