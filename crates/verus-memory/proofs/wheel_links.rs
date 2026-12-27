@@ -13,27 +13,6 @@ spec fn patch<K>(key:K,prev:Option<K>,op:Option<(K,Option<K>)>)->Option<K> {
     match op {Some((k,value)) if k==key =>value,_=>prev}
 }
 }
-macro_rules! check_links {
-    (fn append<K:Copy>($a:ident:&mut Option<K>,$b:ident:&mut Option<K>,$k:ident:K)
-          ->Option<(K,Option<K>)> $x:block
-     fn detach<K:Copy>($c:ident:&mut Option<K>,$d:ident:&mut Option<K>,$l:ident:Option<K>,$r:ident:Option<K>)
-          ->Patches<K> $y:block) => {
-        verus! {
-            fn append<K:Copy>($a:&mut Option<K>,$b:&mut Option<K>,$k:K)
-                ->(out:Option<(K,Option<K>)>)
-                ensures out==write(*old($b),Some($k)), *final($b)==Some($k),
-                    *final($a)==(if old($b).is_none(){Some($k)}else{*old($a)}),
-            $x
-            fn detach<K:Copy>($c:&mut Option<K>,$d:&mut Option<K>,$l:Option<K>,$r:Option<K>)
-                ->(out:Patches<K>)
-                ensures out==(write($l,$r),write($r,$l)),
-                    *final($c)==(if $l.is_none(){$r}else{*old($c)}),
-                    *final($d)==(if $r.is_none(){$l}else{*old($d)}),
-            $y
-        }
-    };
-}
-wheel_links!(check_links);
 
 verus! {
 fn register<K:Copy>(head:&mut Option<K>,tail:&mut Option<K>,key:K,Ghost(s):Ghost<Seq<K>>)

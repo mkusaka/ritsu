@@ -5,16 +5,6 @@ use super::sync::atomic::{AtomicUsize, Ordering};
 use std::{marker::PhantomData, ops::Deref, ptr::NonNull};
 
 include!("strong_orders.rs");
-macro_rules! rust_orders {
-    ($retain:ident, $release:ident, $observe:ident, $read:ident) => {
-        const RETAIN: Ordering = Ordering::$retain;
-        const RELEASE: Ordering = Ordering::$release;
-        const OBSERVE: Ordering = Ordering::$observe;
-        const COUNT_READ: Ordering = Ordering::$read;
-    };
-}
-strong_orders!(rust_orders);
-
 include!("strong_steps.rs");
 include!("commit.rs");
 include!("anchor_steps.rs");

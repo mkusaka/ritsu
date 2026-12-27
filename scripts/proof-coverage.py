@@ -311,8 +311,8 @@ class Coverage:
         for path in self.shared:
             source = self.tree.source(path)
             names |= {f[0] for f in source.functions if f[4] or source.macros == {}}
-        # Arc::downgrade must not count as a call to a shared weak owner.
-        names -= {"downgrade", "new", "drop", "poll", "get", "clone", "wake", "next", "len", "is_empty"}
+        # Arc::strong_count and Arc::downgrade must not count as a call to a shared weak owner.
+        names -= {"strong_count", "downgrade", "new", "drop", "poll", "get", "clone", "wake", "next", "len", "is_empty"}
         call = re.compile(r"(?<![.\w])(\w+)(?:::<[^>]*>)?\s*\(")
         found = {}
         for path in sorted(set(self.production) - self.proved()):

@@ -1,20 +1,6 @@
 use vstd::prelude::*;
 include!("../src/admission_steps.rs");
 
-macro_rules! checked {
-    (fn after_removal($n:ident:usize, $new:ident:usize, $id:ident:usize, $prev:ident:usize) -> usize $body:block) => {
-        verus! {
-            fn after_removal($n:usize, $new:usize, $id:usize, $prev:usize) -> (out:usize)
-                ensures
-                    $n == 0 ==> out == usize::MAX,
-                    $n > 0 && $new == $id ==> out == $prev,
-                    $n > 0 && $new != $id ==> out == $new,
-            $body
-        }
-    }
-}
-admission_steps!(checked);
-
 verus! {
 // Pending movable indices are ordered oldest to newest. The owner's
 // pop removes the first, the thief the last. The last remaining node

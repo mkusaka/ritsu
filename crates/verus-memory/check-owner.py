@@ -44,27 +44,32 @@ def exact(text, name, wanted):
 
 
 def check_orders(native):
-    """Match native emitter slots to the three weak executable clients."""
+    """Pin the common order constants and the native and weak use sites."""
     files = ("src/strong_orders.rs", "src/strong_layout.rs", "irc11/strong_create.rs",
-             "irc11/strong_drop.rs", "irc11/strong_detach.rs")
+             "irc11/strong_drop.rs", "irc11/strong_detach.rs", "irc11/reclaim.rs",
+             "irc11/strong_retry.rs")
     sources = [native] + [(HERE / path).read_text() for path in files]
 
     def unique(text, fragment):
         if compact(text).count(compact(fragment)) != 1:
             raise ValueError(f"review Strong ordering: {fragment}")
 
-    def validate(rust, table, layout, create, release, detach):
-        unique(table, "$emit!(Relaxed,AcqRel,Relaxed,Acquire);")
-        signature = "($retain:ident,$release:ident,$observe:ident,$read:ident)"
-        for client, emitter in ((rust, "rust_orders"), (create, "clone_orders"),
-                                (release, "production"), (detach, "count_order")):
-            unique(client, f"macro_rules! {emitter} {{ {signature}=>")
-            unique(client, f"strong_orders!({emitter});")
-        for name, parameter, client in (("RETAIN", "retain", create), ("OBSERVE", "observe", create),
-                                        ("RELEASE", "release", release), ("COUNT_READ", "read", detach)):
-            binding = f"const {name}:Ordering=Ordering::${parameter};"
-            unique(rust, binding)
-            unique(client, binding)
+    def validate(rust, table, layout, create, release, detach, history, retry):
+        unique(rust, 'include!("strong_orders.rs");')
+        for client in (history, retry):
+            unique(client, 'include!("../src/strong_orders.rs");')
+        for name, ordering, operation in (
+            ("RETAIN", "Relaxed", "retain_order"),
+            ("RELEASE", "AcqRel", "release_order"),
+            ("OBSERVE", "Relaxed", "observe_order"),
+            ("COUNT_READ", "Acquire", "count_order"),
+        ):
+            unique(table, f"const {name}:Ordering=Ordering::{ordering};")
+            unique(history, f"spec fn {operation}()->Ordering {{{name}}}")
+        unique(create, "header.owners.load(OBSERVE,Tracked(vs),Tracked(&s.count))")
+        unique(release, "release_owner!(wrap_owner(p),p,")
+        unique(detach, "owner_count!(wrap_owner(p),")
+        unique(retry, "let (actual,Tracked(acq),Ghost(ld))=counter.load(OBSERVE,")
         for operation in (
             "struct Allocation<T> { owners: AtomicUsize, value: T, }",
             "release_owner!(@debit owner.allocation($($loan),*).owners,1,RELEASE,[$($permission),*])",
@@ -79,13 +84,15 @@ def check_orders(native):
 
     validate(*sources)
     for index, old, new in (
-        (0, "Ordering::$read", "Ordering::$observe"),
+        (0, 'include!("strong_orders.rs");', ""),
         (1, "AcqRel", "Release"),
         (2, "$order, OBSERVE", "$order, RETAIN"),
         (2, "owners: AtomicUsize,", "owners: AtomicU32,"),
-        (3, "Ordering::$retain", "Ordering::$read"),
-        (4, "Ordering::$release", "Ordering::$retain"),
-        (5, "Ordering::$read", "Ordering::$observe"),
+        (3, "header.owners.load(OBSERVE", "header.owners.load(COUNT_READ"),
+        (4, "release_owner!(wrap_owner", "skip!(wrap_owner"),
+        (5, "owner_count!(wrap_owner", "skip!(wrap_owner"),
+        (6, "{COUNT_READ}", "{OBSERVE}"),
+        (7, "counter.load(OBSERVE", "counter.load(COUNT_READ"),
     ):
         changed = sources.copy()
         changed[index] = changed[index].replace(old, new, 1)
@@ -855,4 +862,4 @@ if __name__ == "__main__":
         (boxes["verify"],),
         (verify_owner_controls,),
     ))
-    print("Strong projection matched, eighteen source and eight verifier mutations rejected.")
+    print("Strong projection matched, twenty source and eight verifier mutations rejected.")

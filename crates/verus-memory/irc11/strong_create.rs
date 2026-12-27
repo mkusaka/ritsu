@@ -4,15 +4,6 @@ include!("strong_drop.rs");
 include!("../src/commit.rs");
 use vstd::raw_ptr::{allocate,ptr_mut_write};
 use vstd::layout::layout_for_type_is_valid;
-macro_rules! clone_orders {
-    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {
-            const RETAIN:Ordering=Ordering::$retain;
-            const OBSERVE:Ordering=Ordering::$observe;
-        }
-    };
-}
-strong_orders!(clone_orders);
 
 verus! {
 fn create<T>(value:T)->(out:(*mut Allocation<T>,Tracked<Pool<T>>,Tracked<Share<T>>,Tracked<ViewSeen>))

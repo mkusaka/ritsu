@@ -6,18 +6,11 @@ use vstd::thread_view::ThreadView;
 use core::sync::atomic::Ordering;
 
 include!("../src/strong_orders.rs");
-macro_rules! checked_orders {
-    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {
-            spec fn retain_order()->Ordering {Ordering::$retain}
-            spec fn release_order()->Ordering {Ordering::$release}
-            spec fn observe_order()->Ordering {Ordering::$observe}
-            spec fn count_order()->Ordering {Ordering::$read}
-        }
-    };
-}
-strong_orders!(checked_orders);
 verus! {
+spec fn retain_order()->Ordering {RETAIN}
+spec fn release_order()->Ordering {RELEASE}
+spec fn observe_order()->Ordering {OBSERVE}
+spec fn count_order()->Ordering {COUNT_READ}
 
 struct Cut {
     before: AtomicPointsTo<usize>,

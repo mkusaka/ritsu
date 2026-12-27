@@ -6,19 +6,10 @@ include!("../proofs/support/failed_load.rs");
 include!("../src/strong_steps.rs");
 include!("../src/strong_orders.rs");
 include!("../src/commit.rs");
-macro_rules! retain_order {
-    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {
-            const READ:Ordering=Ordering::$observe;
-            spec fn observe()->Ordering {Ordering::$observe}
-        }
-    };
-}
-strong_orders!(retain_order);
 verus! {
 use retry::Attempt;
 fn miss(mut previous:usize,actual:usize,Ghost(a):Ghost<Attempt<usize>>)->(out:usize)
-    requires retry::missed(a),a.order==observe(),previous==a.expected,actual==a.actual,
+    requires retry::missed(a),a.order==OBSERVE,previous==a.expected,actual==a.actual,
         0<previous<usize::MAX,
     ensures out==a.actual,out!=a.expected,a.post==a.points,
 {
@@ -42,7 +33,7 @@ proof fn progress(xs:Seq<Attempt<usize>>,points:AtomicPointsTo<usize>,before:Thr
     loaded:ThreadView,acquire:ThreadView,time:nat,msg:ThreadView,last:nat)
     requires xs.len()>0,retry::losses(xs,0,xs.len()-1),
         initial(xs[0],points,before,loaded,acquire,time,msg),
-        forall|i:int|0<=i<xs.len() ==> #[trigger] xs[i].order==observe(),
+        forall|i:int|0<=i<xs.len() ==> #[trigger] xs[i].order==OBSERVE,
         xs.last().points.hist().is_max_timestamp(last),
     ensures xs.len()<=last-time,xs.last().end.contains(loaded),
         xs.last().post==xs.last().points,
@@ -74,7 +65,7 @@ fn retry_from_load(counter:&PAtomicWeakUsize,expected:usize,Tracked(p):Tracked<&
     requires counter.loc()==p.loc(),0<expected<usize::MAX,
     ensures ({
         let a=out.1@;
-        &&& a.expected==expected && a.order==observe() && a.points==*p && a.post==*p
+        &&& a.expected==expected && a.order==OBSERVE && a.points==*p && a.post==*p
         &&& a.start==old(vs)@ && a.end==final(vs)@
         &&& load_relaxed(a.points,a.start,a.end,a.acquire,a.actual,a.op.load_timestamp,a.op.load_message_view)
         &&& p.hist().get(a.op.load_timestamp)==Some((a.actual,a.op.load_message_view))
@@ -85,8 +76,8 @@ fn retry_from_load(counter:&PAtomicWeakUsize,expected:usize,Tracked(p):Tracked<&
         }
     }),
 {
-    let (actual,Tracked(acq),Ghost(ld))=counter.load(READ,Tracked(&mut *vs),Tracked(p));
-    let ghost a=read_cut(*p,expected,actual,old(vs)@,vs@,acq@,ld,READ);
+    let (actual,Tracked(acq),Ghost(ld))=counter.load(OBSERVE,Tracked(&mut *vs),Tracked(p));
+    let ghost a=read_cut(*p,expected,actual,old(vs)@,vs@,acq@,ld,OBSERVE);
     if actual==expected {return (None,Ghost(a));}
     assert(retry::missed(a));
     proof {excludes_expected(a);}
@@ -108,7 +99,7 @@ fn read_until_match(counter:&PAtomicWeakUsize,Tracked(p):Tracked<&AtomicPointsTo
         p.get_timestamp(final(vs)@).is_some(),p.get_timestamp(final(vs)@).unwrap()>=out.2@,
         final(vs)@.contains(old(vs)@),
 {
-    let (mut current,_,Ghost(ld))=counter.load(READ,Tracked(&mut *vs),Tracked(p));
+    let (mut current,_,Ghost(ld))=counter.load(OBSERVE,Tracked(&mut *vs),Tracked(p));
     let ghost first=ld.timestamp;
     let ghost mut at=first;
     let ghost mut misses=0nat;

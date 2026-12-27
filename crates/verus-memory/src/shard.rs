@@ -2,10 +2,6 @@ use super::{ConcurrentSlab, Key, Lease};
 use std::num::NonZeroUsize;
 
 include!("shard_steps.rs");
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
-shard_steps!(rust_items);
 
 /// Opaque generational key routed to one shard. Arena identity also
 /// distinguishes different pools, even with the same shard count.

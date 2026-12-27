@@ -1,12 +1,6 @@
 // Critical section after the fast path returns its physical share.
 // The acquire count load must follow our own successful release RMW.
 include!("strong_anchor.rs");
-macro_rules! count_order {
-    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {const COUNT_READ:Ordering=Ordering::$read;}
-    };
-}
-strong_orders!(count_order);
 
 verus! {
 fn locked_count<T>(p:*mut Allocation<T>,Tracked(s):Tracked<&Pool<T>>,

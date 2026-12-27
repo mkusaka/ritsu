@@ -2,15 +2,9 @@ use super::{Arena, Key};
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
 include!("wheel_steps.rs");
-macro_rules! rust_items {
-    ($($i:item)*) => { $($i)* };
-}
-wheel_steps!(rust_items);
 include!("wheel_bits.rs");
-wheel_bits!(rust_items);
 type Patches<K> = (Option<(K, Option<K>)>, Option<(K, Option<K>)>);
 include!("wheel_links.rs");
-wheel_links!(rust_items);
 
 #[derive(Default, Clone)]
 struct Bucket {

@@ -572,10 +572,10 @@ echo 'Negative control passed: close must stop new reservations.'
 
 # A key can originate in a pool with more shards.
 "$verus" crates/verus-memory/proofs/shard.rs
-sed -i 's/index < count/index <= count/' "$tmp/src/shard_steps.rs"
+sed -i 's/^    if index < count/    if index <= count/' "$tmp/src/shard_steps.rs"
 if "$verus" "$tmp/proofs/shard.rs" --verify-root --verify-function route >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out==if $i<$m' "$tmp/log"; then
+   ! grep -Fq 'out == if index < count' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -586,7 +586,7 @@ echo 'Negative control passed: shard lookup rejects the one-past-end index.'
 sed -i 's/deadline - now > width/deadline - now >= width/' "$tmp/src/wheel_steps.rs"
 if "$verus" "$tmp/proofs/wheel.rs" --verify-root --verify-function schedule >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'r.is_some()==admitted' "$tmp/log"; then
+   ! grep -Fq 'r.is_some() == admitted(now, deadline, width)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -598,7 +598,7 @@ cp -r crates/verus-memory/{src,proofs} "$tmp"
 sed -i 's/Some((k, next))/Some((k, prev))/' "$tmp/src/wheel_links.rs"
 if "$verus" "$tmp/proofs/wheel_links.rs" --verify-root --verify-function detach >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out==(write($l,$r),write($r,$l))' "$tmp/log"; then
+   ! grep -Fq 'out == (write(prev, next), write(next, prev))' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -609,7 +609,7 @@ echo 'Negative control passed: cancellation preserves the successor.'
 sed -i 's/bits \& (bits - 1)/bits/' "$tmp/src/wheel_bits.rs"
 if "$verus" "$tmp/proofs/wheel_bits.rs" --verify-root --verify-function take_low >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'r.1==($b & sub($b,1u64))' "$tmp/log"; then
+   ! grep -Fq 'r.1 == (bits & sub(bits, 1u64))' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -1000,7 +1000,7 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/slab_node.rs
-    sed -i 's/Relaxed, Relaxed, AcqRel/Relaxed, Relaxed, Release/' "$tmp/src/slab_header.rs"
+    sed -i 's/DEBIT: Ordering = Ordering::AcqRel/DEBIT: Ordering = Ordering::Release/' "$tmp/src/slab_header.rs"
     if "$IRC11_VERUS" "$tmp/irc11/slab_node.rs" --verify-root --verify-function debit >"$tmp/log" 2>&1 ||
        ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
        ! grep -Fq 'contiguous(c,g.base,g.last,g.n,release_order())' "$tmp/log"; then

@@ -20,40 +20,6 @@ proof fn decrease(bits:u64,i:u64,j:u64)
         by(bit_vector) requires i<64,j<64,(bits>>i)&1u64==1u64,bits<<sub(64u64,i)==0u64;
 }
 }
-macro_rules! check_bits {
-    (fn take_low($b:ident:u64)->(usize,u64) $x:block
-     fn first_bit($src:ident:u64,$lo:ident:usize,$hi:ident:usize)->Option<usize> $peek:block
-     fn take_range($a:ident:&mut u64,$l:ident:usize,$h:ident:usize)->u64 $y:block
-     fn mark($m:ident:u64,$k:ident:usize,$live:ident:bool)->u64 $z:block) => {
-        verus! {
-            fn take_low($b:u64)->(r:(usize,u64))
-                requires $b>0,
-                ensures r.0<64,r.0==u64_trailing_zeros($b),r.1==($b & sub($b,1u64)),
-            {
-                proof {axiom_u64_trailing_zeros($b);}
-                $x
-            }
-            fn first_bit($src:u64,$lo:usize,$hi:usize)->(out:Option<usize>)
-                requires $lo<64,0<$hi<=64,
-                ensures ({
-                    let selected=$src & (u64::MAX << $lo) & (u64::MAX >> (64 - $hi));
-                    out.is_none()==(selected==0) &&
-                        (out.is_some() ==> out.unwrap()<64 && out.unwrap()==u64_trailing_zeros(selected))
-                }),
-            $peek
-            fn take_range($a:&mut u64,$l:usize,$h:usize)->(r:u64)
-                requires $l<64,0<$h<=64,
-                ensures r==*old($a) & (u64::MAX << $l) & (u64::MAX >> (64 - $h)),
-                    *final($a)==*old($a)^r,
-            $y
-            fn mark($m:u64,$k:usize,$live:bool)->(r:u64)
-                requires $k<64,
-                ensures r==if $live {$m | (1u64 << $k)} else {$m & !(1u64 << $k)},
-            $z
-        }
-    };
-}
-wheel_bits!(check_bits);
 verus! {
 fn consume(bits:u64,j:u64)
     requires bits>0,j<64,

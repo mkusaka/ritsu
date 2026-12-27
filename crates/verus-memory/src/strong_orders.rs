@@ -1,7 +1,10 @@
-// Shared with the iRC11 client. Retention borrows an existing owner.
-// Physical release acquires preceding owners' views before destruction.
-macro_rules! strong_orders {
-    ($emit:ident) => {
-        $emit!(Relaxed, AcqRel, Relaxed, Acquire);
-    };
-}
+// Retention borrows an existing owner. Physical release acquires the
+// preceding owners' views before destruction.
+#[cfg_attr(verus_only, verus_verify)]
+const RETAIN: Ordering = Ordering::Relaxed;
+#[cfg_attr(verus_only, verus_verify)]
+const RELEASE: Ordering = Ordering::AcqRel;
+#[cfg_attr(verus_only, verus_verify)]
+const OBSERVE: Ordering = Ordering::Relaxed;
+#[cfg_attr(verus_only, verus_verify)]
+const COUNT_READ: Ordering = Ordering::Acquire;

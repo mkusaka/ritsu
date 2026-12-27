@@ -7,12 +7,6 @@ use vstd::thread_view::{ViewSeen,ReleaseViewSeen};
 use vstd::raw_ptr::{ptr_mut_read,ptr_ref,deallocate,PointsTo,Dealloc};
 use vstd::resource::frac_opt::Frac;
 use vstd::layout::{size_of,align_of};
-macro_rules! production {
-    ($retain:ident,$release:ident,$observe:ident,$read:ident) => {
-        verus! {const RELEASE:Ordering=Ordering::$release;}
-    };
-}
-strong_orders!(production);
 
 verus! {
 type Share<T>=Frac<PointsTo<Allocation<T>>>;

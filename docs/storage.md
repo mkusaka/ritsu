@@ -6349,3 +6349,68 @@ attribute replaces the three structural emitters and their invoking
 macro. The source check now rejects an accidental change to the
 counter type. This checks declaration correspondence, not the ABI
 or compiler field offsets. Raw pointer operations remain unchanged.
+
+### B567. Use the actual slab header and order constants
+
+The native and weak clients can share one node declaration and
+three independently checkable order constants. The weak clients
+substitute a permissioned atomic type. Both consume the actual
+READ and DEBIT constants without re-emitting a table. The release
+control now changes only DEBIT from AcqRel to Release and checks
+the same failed visibility obligation. The static source inventory
+may now report slab.rs as a whole-file gap because Loom includes
+it and its local emitter disappeared. The operational projections
+in check-slab.py and check-arena.py remain separate evidence.
+
+### B568. Share the four Strong ordering constants
+
+The native module, iRC11 history and failed-load client now include
+the same RETAIN, RELEASE, OBSERVE and COUNT_READ constants directly.
+The other weak clients inherit the declaration through the history.
+The source checks pin the four values, their relation functions, and
+the actual read, release and count sites. The native release RMW is
+still AcqRel and the final count read is still Acquire. Removing the
+last local emitter in strong.rs can expose its whole-file Loom
+include in the static inventory. check-owner.py separately projects
+selected production methods and leaves the raw boundaries explicit.
+
+### B569. Check timer linkage directly on the native edits
+
+The timer linkage functions need no ghost arguments. The append
+and detach contracts now sit on the Rust functions that compute
+the neighbor patches and update both endpoints. The existing
+sequence proof still checks cancellation at every position. Its
+wrong-neighbor regression now names the native parameters.
+
+### B570. Move timer positioning contracts to production
+
+All seven scheduling, overflow migration and range functions and the
+Migration enum now have direct annotations. The verifier still uses
+the admitted and at relations for timing and exact wrapped positions.
+The boundary control rejects losing the final valid tick. The
+runtime's existing timer backend selection is unchanged.
+
+### B571. Direct timer occupancy contracts
+
+The four word operations use the existing trailing-zero lemma under
+verus_only. The executable paths still mask the same ranges and
+clear exactly the lowest selected bit. The timer module now has no
+local emission macro. Its negative control requires the bit-clear
+equation to fail when the original word is returned unchanged.
+
+### B572. Check the live admission cursor on its native branch
+
+The physical admission deque uses one pure decision after owner
+pop or thief removal. Its native contract now preserves the newest
+movable index, selects its predecessor on removal and clears the
+index when the lane empties. The ordered-index refinement still
+calls this exact function. The remaining linked operations reuse the
+module's existing Rust item emitter.
+
+### B573. Attach routing bounds to ShardedSlab's actual helpers
+
+The affinity lane uses the same remainder lemmas under verus_only.
+A separate key lookup checks the presented index against the current
+shard count before validating the Arena identity and generation.
+The one-past-end mutation is anchored to the executable comparison
+so it cannot weaken its own specification.

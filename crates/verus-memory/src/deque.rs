@@ -115,13 +115,8 @@ impl<T> StealDeque<T> {
 // No allocated vector can have this index for a nonzero-sized Link.
 const END: usize = usize::MAX;
 include!("admission_steps.rs");
-macro_rules! admission_rust {
-    ($($i:item)*) => { $($i)* };
-}
-admission_steps!(admission_rust);
-
 include!("admission_links.rs");
-admission_links!(admission_rust);
+admission_links!(ring_rust);
 
 impl<T> Default for AdmissionDeque<T> {
     fn default() -> Self {

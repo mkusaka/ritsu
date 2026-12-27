@@ -100,23 +100,15 @@ proof fn node_destruction(
 }
 
 include!("../src/commit.rs");
+use vstd::atomic_weak::PAtomicWeakUsize as AtomicUsize;
 include!("../src/slab_header.rs");
 #[allow(unused_macros)]
 mod production {
 use super::*;
 include!("../src/group_steps.rs");
-macro_rules! orders {
-    ($read:ident,$claim:ident,$release:ident,$node:item) => {
-        verus! {
-            spec fn read()->Ordering {Ordering::$read}
-            spec fn debit()->Ordering {Ordering::$release}
-        }
-    };
-}
-slab_header!(orders);
 verus! {
 fn refresh(mut seen:usize,actual:usize,Ghost(a):Ghost<retry::Attempt<usize>>)->(out:usize)
-    requires retry::missed(a),a.order==read(),seen==a.expected,actual==a.actual,
+    requires retry::missed(a),a.order==READ,seen==a.expected,actual==a.actual,
         seen>0,a.points.hist().get(a.op.load_timestamp).unwrap().0>0,
     ensures out==a.actual,out>0,out!=a.expected,a.points==a.post,
 {
@@ -128,7 +120,7 @@ fn refresh(mut seen:usize,actual:usize,Ghost(a):Ghost<retry::Attempt<usize>>)->(
 }
 
 fn release<K>(mut seen:usize,key:K,Ghost(c):Ghost<Rmw<usize>>)->(out:Option<K>)
-    requires valid(c),c.previous==seen,c.previous==c.next+1,c.order==debit(),
+    requires valid(c),c.previous==seen,c.previous==c.next+1,c.order==DEBIT,
     ensures out==if c.next==0 {Some(key)} else {None},c.end.contains(c.start),
 {
     let won:Result<usize,usize>=Ok(seen);

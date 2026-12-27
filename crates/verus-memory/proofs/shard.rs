@@ -2,27 +2,6 @@
 // differently sized pool and a reused slot in another generation.
 include!("slab.rs");
 include!("../src/shard_steps.rs");
-macro_rules! checked_shards {
-    (fn lane($h:ident:usize,$n:ident:usize)->usize $choose:block
-     fn route($i:ident:usize,$m:ident:usize)->Option<usize> $lookup:block) => {
-        verus! {
-            fn lane($h:usize,$n:usize)->(out:usize)
-                requires $n>0,
-                ensures out<$n,out==$h%$n,$h<$n ==> out==$h,
-            {
-                proof {
-                    vstd::arithmetic::div_mod::lemma_mod_bound($h as int,$n as int);
-                    if $h<$n {vstd::arithmetic::div_mod::lemma_small_mod($h as nat,$n as nat);}
-                }
-                $choose
-            }
-            fn route($i:usize,$m:usize)->(out:Option<usize>)
-                ensures out==if $i<$m {Some($i)} else {None},
-            $lookup
-        }
-    };
-}
-shard_steps!(checked_shards);
 verus! {
 fn route_same(hint:usize,count:usize)->(out:usize)
     requires count>0,

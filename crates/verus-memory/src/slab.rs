@@ -11,15 +11,6 @@ include!("group_steps.rs");
 // critical section. The final decrement owns removal from the arena.
 include!("slab_header.rs");
 include!("commit.rs");
-macro_rules! header {
-    ($read:ident, $claim:ident, $release:ident, $item:item) => {
-        const READ: Ordering = Ordering::$read;
-        const CLAIM: Ordering = Ordering::$claim;
-        const DEBIT: Ordering = Ordering::$release;
-        $item
-    };
-}
-slab_header!(header);
 impl<T> Node<T> {
     fn update(&self, f: fn(usize) -> Option<usize>, order: Ordering) -> usize {
         let mut n = self.count.load(READ);

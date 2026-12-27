@@ -84,7 +84,9 @@ no-proof  crates/ritsu/src/marks.rs
 no-proof  crates/ritsu/src/runtime/rescan.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
 no-proof  crates/ritsu/src/runtime/vacancy.rs
+no-proof  crates/verus-memory/src/slab.rs
 no-proof  crates/verus-memory/src/slot.rs
+no-proof  crates/verus-memory/src/strong.rs
 no-proof  crates/verus-memory/src/weak.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs

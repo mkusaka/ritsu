@@ -9,17 +9,6 @@ mod group_count {
 use self::group_count::{decrement as down,increment,release_right};
 include!("../src/group_steps.rs");
 use vstd::resource::map::{GhostMapAuth,GhostPointsTo};
-macro_rules! header {
-    ($read:ident,$claim:ident,$debit:ident,$node:item) => {
-        verus! {
-            const READ:Ordering=Ordering::$read;
-            const CLAIM:Ordering=Ordering::$claim;
-            const DEBIT:Ordering=Ordering::$debit;
-            $node
-        }
-    };
-}
-slab_header!(header);
 verus! {
 type Key=(usize,usize,u64);
 type Group=GhostPointsTo<nat,Key>;

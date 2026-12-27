@@ -1,12 +1,13 @@
 // The logical count is distinct from Strong's physical header.
-macro_rules! slab_header {
-    ($emit:ident) => {
-        $emit! {
-            Relaxed, Relaxed, AcqRel,
-            struct Node<T> {
-                count: AtomicUsize,
-                value: T,
-            }
-        }
-    };
+#[cfg_attr(verus_only, verus_verify)]
+const READ: Ordering = Ordering::Relaxed;
+#[cfg_attr(verus_only, verus_verify)]
+const CLAIM: Ordering = Ordering::Relaxed;
+#[cfg_attr(verus_only, verus_verify)]
+const DEBIT: Ordering = Ordering::AcqRel;
+
+#[cfg_attr(verus_only, verus_verify)]
+struct Node<T> {
+    count: AtomicUsize,
+    value: T,
 }
