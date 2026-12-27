@@ -2416,3 +2416,21 @@ cross-platform checks are separate gates.
   [Task checks](https://github.com/mkusaka/ritsu/actions/runs/52055538884/job/160956363696)
   covered stale seat reuse, busy abort and pinned cancellation. The
   executor callback environment and unconditional OS progress remain open.
+
+## 2026-12-27 — Visibility partition and terminal listeners
+
+- [Even](https://github.com/mkusaka/ritsu/actions/runs/52056593491/job/160960060909)
+  ran 78 weak storage groups and 71 Loom cases. [Odd](https://github.com/mkusaka/ritsu/actions/runs/52056593491/job/160960061136)
+  ran 77 groups and the ordinary storage controls. Both passed.
+  From the first log timestamp to final group reporting the jobs took
+  about 545 and 537 seconds, versus 883 seconds for the previous
+  [longer job](https://github.com/mkusaka/ritsu/actions/runs/52055022649/job/160955176396).
+  These runs span revisions and hosts. They measure CI latency only.
+- [Loom](https://github.com/mkusaka/ritsu/actions/runs/52056770764/job/160960303706)
+  passed 72 memory and 226 runtime tests including both detached-event
+  schedules. The terminal writer model substitutes release/acquire
+  for one-way error publication.
+- [I/O controls](https://github.com/mkusaka/ritsu/actions/runs/52055950764/job/160957698916)
+  rejected a timeout refund before retirement. [Library proofs](https://github.com/mkusaka/ritsu/actions/runs/52057320132/job/160962029462)
+  passed 69 roots including both encoded chunk boundaries before the
+  single-pass decoder change. Recheck the new decoder separately.
