@@ -804,3 +804,13 @@ test](../crates/ritsu/tests/committed.rs) forces the same queue transition
 from inside the forwarded callback. Both callbacks panic and the next
 poll recovers the reader's original ticket. The proof does not choose
 which thread runs next or assume that a notification transfers a value.
+
+The same cut now checks the condition-variable counter for both orders
+of enrollment and reservation release. A receiver that joins first
+increments the count, receives a notification opportunity and decrements
+it after reacquiring the mutex. One arriving later observes the released
+unit without enrolling. Given that it next holds the mutex, either path
+takes the same head value and leaves the other sleepers counted. A
+[Loom race](../crates/ritsu/loom/tests/retry.rs) also lets the forwarded
+reader win, in which case a writer can supply the next value. The proof
+assumes notification delivery and does not choose among sleeping threads.
