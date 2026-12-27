@@ -1112,3 +1112,36 @@ A final abort can precede release or arrive during a refill, when another
 job already holds the returned capacity. The requester or the resolver
 takes the last route, while each earlier replaced route has its own log
 entry. The initial borrow and every repeated borrow read the same value.
+
+### Stale wake during refill
+
+The release interval permits the old worker signal to arrive any number
+of times while other jobs claim its capacity. The first wake can change
+Running to Notified. Further wakes leave that state unchanged. The result
+therefore resolves from the actual final polling rights, with no new ticket
+or claim on the replacement. The single-cell linked witness issues two
+wakes after reusing index zero, and the busy abort regression now replays
+the old waker synchronously inside the release callback.
+
+This check assumes a serialized fleet history for the interval after the
+credit is returned and before result publication. Receipt locking, physical
+waker dispatch and the mapping of stale routes to job identities are still
+external obligations.
+
+The same witness claims the replacement after the old receipt has been
+consumed. `complete_after_refill` checks Ready from either Running or
+Notified, cleanup and result consumption. Each preserves every worker and
+the replacement's record. The boxed path connects both receipt reads to
+these rights, including the second read after the old value is taken.
+This witness orders cleanup before observation. It covers one legal order.
+
+### Synchronous consumption
+
+`reuse_link` now exercises the other order. The old join observes the
+result before Ready and cleanup. The three legal actions reach the same
+fleet as cleanup followed by observation. In the runtime test
+`busy_abort_and_stale_wakes_consume_join_inside_publication`, a join
+callback refills the worker, polls the completed task and fires the old
+wake and abort handles again before returning. A subsequent offer must
+still find the lane full. This test covers actual callback reentry. The
+proof treats delivery and locking as caller obligations.

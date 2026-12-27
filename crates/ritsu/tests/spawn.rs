@@ -1204,6 +1204,7 @@ fn ready_with_abort(during_refill: bool) {
             assert!(parent.poll(Pin::new(&mut old)).is_pending());
 
             let owner = spawner.clone();
+            let inside = stale.clone();
             let (entered, active) = mpsc::channel();
             let (sent, delivered) = mpsc::channel();
             let action = move || {
@@ -1214,6 +1215,10 @@ fn ready_with_abort(during_refill: bool) {
                         pending::<()>().await;
                     })
                     .unwrap();
+                // The cell is occupied again, but the previous poll
+                // has not published its result to the old handle yet.
+                inside.wake_by_ref();
+                inside.wake();
                 if during_refill {
                     // The worker has returned its credit, but the original
                     // join has not yet observed Ready. Only the old wake
@@ -1813,5 +1818,57 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
         let result = rt.block_on(group.join_next()).unwrap();
         assert!(result.unwrap_err().is_cancelled());
         assert!(group.is_empty());
+    });
+}
+
+#[test]
+fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
+    bounded(|| {
+        for start in [backends::new, backends::with_work_stealing] {
+            let rt = start(1, 1).unwrap();
+            let spawner = rt.spawner();
+            let (started, running) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let mut task = spawner
+                .spawn_on(
+                    0,
+                    std::future::poll_fn(move |cx| {
+                        started.send(cx.waker().clone()).unwrap();
+                        gate.recv_timeout(LIMIT).unwrap();
+                        Poll::Ready(37)
+                    }),
+                )
+                .unwrap();
+            let stale = running.recv_timeout(LIMIT).unwrap();
+            let abort = task.abort_handle();
+            abort.abort();
+            let callback = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(callback.clone());
+            assert!(Pin::new(&mut task)
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            let (send, returned) = mpsc::channel();
+            let owner = spawner.clone();
+            *callback.0.lock().unwrap() = Some(Box::new(move || {
+                // The old poll still owns the worker stack. Both the
+                // receipt lock and the admission credit must be available.
+                let next = owner.spawn_on(0, pending::<()>()).unwrap();
+                let observer = Arc::<Parent>::default();
+                let Poll::Ready(Ok(value)) = observer.poll(Pin::new(&mut task)) else {
+                    panic!("old result missing inside its publication callback");
+                };
+                stale.wake_by_ref();
+                abort.abort();
+                stale.wake();
+                send.send((value, next)).unwrap();
+            }));
+            release.send(()).unwrap();
+            let (value, next) = returned.recv_timeout(LIMIT).unwrap();
+            assert_eq!(value, 37);
+            let rejected = spawner.spawn_on(0, async {}).unwrap_err();
+            assert_eq!(rejected.kind(), SpawnErrorKind::Full);
+            next.abort();
+            assert!(rt.block_on(next).unwrap_err().is_cancelled());
+        }
     });
 }

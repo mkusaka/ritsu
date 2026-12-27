@@ -688,6 +688,15 @@ spec fn requested_during(events:Seq<(Job,Action)>,n:nat,j:Job)->bool
     n>0 && (requested_during(events,(n-1) as nat,j) || events[n-1]==(j,Action::Request))
 }
 
+// A stale local wake in the gap after release can mark the running
+// poll as notified. It cannot publish another queue item for this job.
+spec fn release_action(s:Fleet,j:Job,edit:(Job,Action))->bool {
+    concurrent(j,edit) || (edit.0==j && match edit.1 {
+        Action::Local(Event::Wake,t)=>dispatch(s.jobs[j].rights,Event::Wake,t),
+        _=>false,
+    })
+}
+
 #[verifier::spinoff_prover]
 proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
     requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
@@ -722,40 +731,157 @@ proof fn release_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job
 }
 
 #[verifier::spinoff_prover]
+proof fn wake_interval(states:Seq<Fleet>,events:Seq<(Job,Action)>,n:nat,j:Job,w:nat,cap:nat)
+    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
+        follows(states,events,cap),owes_result(states[0],j,w),
+        forall|i:int|0<=i<n ==> #[trigger] release_action(states[i],j,events[i]),
+    ensures consistent(states[n as int],cap),released_local(states[n as int],j,w),
+        states[n as int].jobs[j].rights==polling_right() || states[n as int].jobs[j].rights==notified_right(),
+        states[n as int].jobs[j].aborted==(states[0].jobs[j].aborted || requested_during(events,n,j)),
+        !allowed(states[n as int],cap,j,Action::Release),
+        !states[n as int].workers[w].held.contains(j),
+    decreases n,
+{
+    if n>0 {
+        wake_interval(states,events,(n-1) as nat,j,w,cap);
+        let i=n-1;
+        let (k,a)=events[i];
+        let pre=states[i];
+        assert(states[i+1]==evolve(pre,k,a));
+        preserve(pre,cap,k,a);
+        no_reuse(pre,cap,k,a,j);
+        assert(release_action(pre,j,events[i]));
+        assert(requested_during(events,n,j)==(requested_during(events,(n-1) as nat,j)
+            || events[i]==(j,Action::Request)));
+        match a {
+            Action::Stop(_)=>{},
+            Action::Request=>{},
+            Action::Local(e,t)=>{
+                if k==j {
+                    assert(e==Event::Wake && dispatch(pre.jobs[j].rights,e,t));
+                    assert(t==notified_right());
+                }
+            },
+            _=>{assert(j!=k);}
+        }
+        assert(states[i+1].jobs[j].aborted==(pre.jobs[j].aborted || events[i]==(j,Action::Request)));
+    }
+    assert(ties(states[n as int],w,j));
+}
+
+#[verifier::spinoff_prover]
 fn resolve_after_refill<R,O,B>(worker:&mut Option<Option<B>>,value:R,observer:O,
         Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
         Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(other):Ghost<Job>)
         ->(out:(Option<B>,Option<O>,Slot<R,O>))
     requires states.len()==events.len()+1,consistent(states[0],cap),
         follows(states,events,cap),owes_result(states[0],j,w),
-        forall|i:int|0<=i<events.len() ==> concurrent(j,events[i]),
+        forall|i:int|0<=i<events.len() ==> #[trigger] release_action(states[i],j,events[i]),
         states[events.len() as int].workers[w].held.contains(other),
     ensures final(worker).is_none(),out.0==match *old(worker) {Some(prior)=>prior,None=>None},
         out.1==Some(observer),out.2==Slot::Finished(value),({
             let end=states[events.len() as int];
-            let published=evolve(end,j,Action::Local(Event::Wake,resolution(polling_right())));
+            let published=evolve(end,j,Action::Local(Event::Wake,resolution(end.jobs[j].rights)));
             &&& consistent(published,cap) && published.workers==end.workers
+            &&& published.jobs.contains_key(j) && published.jobs[j].released && j!=other
+            &&& (published.jobs[j].rights==resolution(polling_right())
+                 || published.jobs[j].rights==resolution(notified_right()))
             &&& published.jobs[other]==end.jobs[other] && published.workers[w].held.contains(other)
             &&& !allowed(published,cap,j,Action::Release)
             &&& represents(published.jobs[j].rights,out.2)
         }),
 {
     proof {
-        release_interval(states,events,events.len(),j,w,cap);
+        wake_interval(states,events,events.len(),j,w,cap);
         let end=states[events.len() as int];
         assert(j!=other);
-        assert(queue_or_join(polling_right(),resolution(polling_right())));
-        preserve(end,cap,j,Action::Local(Event::Wake,resolution(polling_right())));
+        assert(queue_or_join(end.jobs[j].rights,resolution(end.jobs[j].rights)));
+        preserve(end,cap,j,Action::Local(Event::Wake,resolution(end.jobs[j].rights)));
     }
     let mut slot=Slot::<R,O>::Waiting(Some(observer));
     let ghost pre=slot;
     let (wake,result)=resolve_pair(worker,&mut slot,value);
     proof {
-        let right=finish_refines_resolution(polling_right(),pre,value,slot,result);
-        assert(right==resolution(polling_right()));
+        let end=states[events.len() as int];
+        assert(represents(end.jobs[j].rights,pre));
+        let right=finish_refines_resolution(end.jobs[j].rights,pre,value,slot,result);
+        assert(right==resolution(end.jobs[j].rights));
     }
     let signal=match result {Ok(w)=>w,Err(_)=>{assert(false);None}};
     (wake,signal,slot)
+}
+}
+
+// Complete the original job after its callback has already reused a seat.
+// These three local actions cannot change the replacement's admission.
+verus! {
+spec fn joined_after_refill(p:Fleet,j:Job)->Fleet {
+    let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
+    let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
+    evolve(cleared,j,Action::Local(Event::Wake,taken_right()))
+}
+
+#[verifier::spinoff_prover]
+proof fn complete_after_refill(p:Fleet,j:Job,other:Job,cap:nat)
+    requires consistent(p,cap),p.jobs.contains_key(j),p.jobs[j].released,j!=other,
+        p.jobs[j].rights==resolution(polling_right()) || p.jobs[j].rights==resolution(notified_right()),
+    ensures valid(cleared_right()),({
+        let done=joined_after_refill(p,j);
+        &&& consistent(done,cap) && done.workers==p.workers && done.jobs[other]==p.jobs[other]
+        &&& done.jobs[j].released && done.jobs[j].rights==taken_right()
+        &&& !allowed(done,cap,j,Action::Release)
+        &&& !allowed(done,cap,j,Action::Local(Event::Begin,polling_right()))
+    }),
+{
+    let ready=evolve(p,j,Action::Local(Event::Ready,ready_right()));
+    let cleared=evolve(ready,j,Action::Local(Event::Wake,cleared_right()));
+    assert(dispatch(p.jobs[j].rights,Event::Ready,ready_right()));
+    preserve(p,cap,j,Action::Local(Event::Ready,ready_right()));
+    assert(queue_or_join(ready_right(),cleared_right()));
+    preserve(ready,cap,j,Action::Local(Event::Wake,cleared_right()));
+    assert(queue_or_join(cleared_right(),taken_right()));
+    preserve(cleared,cap,j,Action::Local(Event::Wake,taken_right()));
+    assert(cleared.jobs.contains_key(j));
+    assert(valid(cleared.jobs[j].rights));
+}
+}
+
+// A synchronous receipt observer can consume while Submitted::poll is
+// still on the stack. Check the same terminal state in that order.
+verus! {
+spec fn early_consumption(r:Rights)->Rights {
+    Rights{available:0,consumed:1,..r}
+}
+
+#[verifier::spinoff_prover]
+proof fn early_join(p:Fleet,j:Job,cap:nat,read:Rights)
+    requires consistent(p,cap),p.jobs.contains_key(j),p.jobs[j].released,
+        p.jobs[j].rights==resolution(polling_right()) || p.jobs[j].rights==resolution(notified_right()),
+        read==early_consumption(p.jobs[j].rights),
+    ensures ({
+        let observed=evolve(p,j,Action::Local(Event::Wake,read));
+        let resume=Action::Local(Event::Ready,early_consumption(ready_right()));
+        let ready=evolve(observed,j,resume);
+        let clear=Action::Local(Event::Wake,taken_right());
+        &&& allowed(p,cap,j,Action::Local(Event::Wake,read))
+        &&& allowed(observed,cap,j,resume)
+        &&& allowed(ready,cap,j,clear)
+        &&& evolve(ready,j,clear)==joined_after_refill(p,j)
+        &&& consistent(joined_after_refill(p,j),cap)
+    }),
+{
+    let r=p.jobs[j].rights;
+    let observed=evolve(p,j,Action::Local(Event::Wake,read));
+    let resume=Action::Local(Event::Ready,early_consumption(ready_right()));
+    let ready=evolve(observed,j,resume);
+    let clear=Action::Local(Event::Wake,taken_right());
+    assert(queue_or_join(r,read));
+    preserve(p,cap,j,Action::Local(Event::Wake,read));
+    assert(dispatch(read,Event::Ready,early_consumption(ready_right())));
+    preserve(observed,cap,j,resume);
+    assert(queue_or_join(early_consumption(ready_right()),taken_right()));
+    preserve(ready,cap,j,clear);
+    assert(evolve(ready,j,clear).jobs =~= joined_after_refill(p,j).jobs);
 }
 }
 

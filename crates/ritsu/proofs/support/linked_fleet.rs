@@ -770,7 +770,7 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
         c.len()==e.len()+1,c[0]==evolve(if busy {
             evolve(began(a.last(),j),j,Action::Request)
         } else {began(a.last(),j)},j,Action::Release),
-        follows(c,e,cap),forall|i:int|0<=i<e.len() ==> concurrent(j,e[i]),
+        follows(c,e,cap),forall|i:int|0<=i<e.len() ==> #[trigger] super::release_action(c[i],j,e[i]),
         c.last().workers[d].held.contains(other),requested==c.last().jobs[j].aborted,
     ensures requested==(busy || super::requested_during(e,e.len(),j)),
         out.0==serial,out.3==Some(observer),out.4==Some(value),out.5+1==count,
@@ -778,10 +778,18 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
         forall|i:int|0<=i<turns.len() ==> #[trigger] out.6@[i]==displaced_route(wake,turns@,i),
         if requested {out.1==Some(last_route(wake,turns@,turns@.len())) && out.2.is_none()}
         else {out.1.is_none() && out.2==Some(last_route(wake,turns@,turns@.len()))},({
-            let published=evolve(c.last(),j,Action::Local(Event::Wake,resolution(polling_right())));
+            let published=evolve(c.last(),j,Action::Local(Event::Wake,resolution(c.last().jobs[j].rights)));
             &&& consistent(published,cap) && !allowed(published,cap,j,Action::Release)
             &&& published.jobs[other]==c.last().jobs[other]
             &&& published.workers[d].held.contains(other)
+            &&& ({
+                let done=super::joined_after_refill(published,j);
+                &&& consistent(done,cap) && done.workers==c.last().workers
+                &&& done.jobs[other]==c.last().jobs[other]
+                &&& done.jobs[j].rights==taken_right() && done.jobs[j].released
+                &&& !allowed(done,cap,j,Action::Release)
+                &&& !allowed(done,cap,j,Action::Local(Event::Begin,polling_right()))
+            })
         }),
 {
     let packet=(movable,Storage::create(value),serial);
@@ -806,7 +814,7 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
         release_to_result(run,cap,j,d);
         assert(c[0].workers[d].live+1==count);
         assert(c.last()==c[e.len() as int]);
-        super::release_interval(c,e,e.len(),j,d,cap);
+        super::wake_interval(c,e,e.len(),j,d,cap);
         assert(requested==(busy || super::requested_during(e,e.len(),j)));
     }
     let mut live=count;
@@ -816,8 +824,20 @@ fn boxed_overlap<T,B,O>(value:T,serial:u64,movable:bool,steal:bool,wake:B,observ
     let (retired,parent,mut slot)=resolve_after_refill(&mut worker,output,observer,
         Ghost(c),Ghost(e),Ghost(cap),Ghost(j),Ghost(d),Ghost(other));
     cleared.reclaim();
+    let ghost published=evolve(c.last(),j,Action::Local(Event::Wake,resolution(c.last().jobs[j].rights)));
+    proof { super::complete_after_refill(published,j,other,cap); }
+    let ghost completed=slot;
     let (taken,extra)=observe(&mut slot,None);
+    proof {
+        let consumed=super::observe_refines_consumption(cleared_right(),completed,None,slot,(taken,extra));
+        assert(consumed==super::joined_after_refill(published,j).jobs[j].rights);
+    }
+    let ghost spent=slot;
     let (again,unused)=observe(&mut slot,None);
+    proof {
+        let repeated=super::observe_refines_consumption(taken_right(),spent,None,slot,(again,unused));
+        assert(repeated==taken_right());
+    }
     assert(again==Slot::<T,O>::Taken && slot==Slot::<T,O>::Taken);
     let Slot::Finished(result)=taken else {assert(false);unreachable!()};
     (join,signal,retired,parent,Some(result),live,log)
@@ -999,23 +1019,45 @@ fn reuse_link<T,B,O>(value:T,replacement:T,serial:u64,next:u64,wake:B,observer:O
     credit.drain(&mut live);
     let second=offer_unit(&mut q,&mut live,replacement,next,Ghost(released),Ghost(w),Ghost(id));
     let ghost refilled=evolve(released,other,Action::Admit);
-    let ghost states=seq![released,refilled];
-    let ghost steps=seq![(other,Action::Admit)];
+    let ghost stale=Action::Local(Event::Wake,notified_right());
+    let ghost marked=evolve(refilled,j,stale);
+    let ghost states=seq![released,refilled,marked,marked];
+    let ghost steps=seq![(other,Action::Admit),(j,stale),(j,stale)];
     proof {
-        assert forall|i:int|0<=i<steps.len() implies concurrent(j,steps[i]) by {assert(i==0);}
+        assert(dispatch(polling_right(),Event::Wake,notified_right()));
+        assert(dispatch(notified_right(),Event::Wake,notified_right()));
+        assert(refilled.jobs[j].rights==polling_right());
+        preserve(refilled,cap,j,stale);
+        assert(evolve(marked,j,stale).jobs =~= marked.jobs);
+        assert(evolve(marked,j,stale)==marked);
+        assert forall|i:int|0<=i<steps.len() implies
+            #[trigger] super::release_action(states[i],j,steps[i]) by {
+            assert(i==0 || i==1 || i==2);
+        }
         assert(follows(states,steps,cap)) by {
             assert forall|i:int|0<=i<steps.len() implies
                 allowed(states[i],cap,steps[i].0,steps[i].1)
-                && #[trigger] states[i+1]==evolve(states[i],steps[i].0,steps[i].1) by {assert(i==0);}
+                && #[trigger] states[i+1]==evolve(states[i],steps[i].0,steps[i].1) by {
+                assert(i==0 || i==1 || i==2);
+            }
         }
-        assert(refilled.workers[w].held.contains(other));
+        assert(marked.workers[w].held.contains(other));
     }
     let (retired,parent,mut slot)=resolve_after_refill(&mut worker,first.1,observer,
         Ghost(states),Ghost(steps),Ghost(cap),Ghost(j),Ghost(w),Ghost(other));
-    let ghost published=evolve(refilled,j,Action::Local(Event::Wake,resolution(polling_right())));
+    let ghost published=evolve(marked,j,Action::Local(Event::Wake,resolution(notified_right())));
+    proof { super::complete_after_refill(published,j,other,cap); }
+    let ghost completed=slot;
     let (taken,extra)=observe(&mut slot,None);
+    proof {
+        let r=published.jobs[j].rights;
+        let read=super::observe_refines_consumption(r,completed,None,slot,(taken,extra));
+        assert(read==super::early_consumption(r));
+        super::early_join(published,j,cap,read);
+    }
+    let ghost done=super::joined_after_refill(published,j);
     let Slot::Finished(result)=taken else {assert(false);unreachable!()};
-    let later=pop_unit(&mut q,live,Ghost(published),Ghost(w));
+    let later=pop_unit(&mut q,live,Ghost(done),Ghost(w));
     assert(q.cells.len()==1 && q.len==0);
     (result,later.1,join,second,retired,parent,live)
 }
