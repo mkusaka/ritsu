@@ -16,13 +16,13 @@ use wait_steps::*;
 #[path = "../../src/primitives/grant_steps.rs"]
 mod grant_steps;
 use grant_steps::*;
-#[path = "../../src/primitives/subscription_steps.rs"]
-mod subscription_steps;
 #[path = "../../src/sync/init_steps.rs"]
 mod init_steps;
 #[allow(dead_code)]
 #[path = "../../src/primitives/mutex_steps.rs"]
 mod mutex_steps;
+#[path = "../../src/primitives/subscription_steps.rs"]
+mod subscription_steps;
 use init_steps::*;
 
 #[test]
