@@ -51,7 +51,7 @@ fn after_read<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>>,
         old(g).base<=out.1@<=old(g).last,final(g).key==key,
         final(g).auth.id()==old(g).auth.id(),
         match out.2 {
-            Err(right)=>right==ticket && *final(g)==*old(g),
+            Err(right)=>right@==ticket@ && *final(g)==*old(g),
             Ok(removed)=>out.0==expected && expected==old(g).n && final(g).n+1==old(g).n
                 && final(g).auth@==old(g).auth@.remove(ticket@.key())
                 && removed==if final(g).n==0 {Some(key)} else {None},
@@ -194,7 +194,7 @@ fn bounded_debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>
     ensures live(s,final(g)),final(g).auth.id()==old(g).auth.id(),final(g).key==key,
         final(view)@.contains(old(view)@),old(g).base+out.1@<=old(g).last,
         match out.0 {
-            Err(retained)=>retained==ticket && *final(g)==*old(g),
+            Err(retained)=>retained@==ticket@ && *final(g)==*old(g),
             Ok(removed)=>final(g).n+1==old(g).n &&
                 final(g).auth@==old(g).auth@.remove(ticket@.key()) &&
                 removed==if final(g).n==0 {Some(key)} else {None},
@@ -214,5 +214,115 @@ fn bounded_debit<T>(p:*mut Allocation<Node<T>>,Tracked(s):Tracked<&Pool<Node<T>>
     let result=debit(p,Tracked(s),Tracked(owner),Tracked(&mut *g),ticket,Tracked(&mut *view),key,seen);
     proof {ThreadView::contains_trans(view@,prior,old(view)@);}
     (result,Ghost(misses))
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn unwind_pending<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<Pool<Node<T>>>,
+    Tracked(entry):Tracked<&Share<Node<T>>>,Tracked(g):Tracked<&mut Groups>,
+    Tracked(view):Tracked<&mut ViewSeen>,Ghost(id):Ghost<nat>,candidate:usize)
+    ->(out:(Tracked<Pool<Node<T>>>,Option<(Tracked<Share<Node<T>>>,Tracked<Group>)>))
+    requires linked(p,&s),owns(&s,entry),live(&s,old(g)),admission(old(g)),
+        !old(g).auth@.dom().contains(id),old(g).n<=s.n,0<candidate<usize::MAX,
+    ensures linked(p,&out.0@),owns(&out.0@,entry),out.0@.free==s.free,
+        out.0@.credit.resource()==s.credit.resource(),live(&out.0@,final(g)),
+        admission(final(g)),final(g).n<=out.0@.n,retired ==> out.1.is_none(),
+        final(g).key==old(g).key,final(g).auth.id()==old(g).auth.id(),
+        final(view)@.contains(old(view)@),
+        match out.1 {
+            None=>*final(g)==*old(g) && out.0@.n==s.n,
+            Some(pair)=>owns(&out.0@,&pair.0@) && out.0@.n==s.n+1 &&
+                held(final(g),&pair.1@) && pair.1@.key()==id && id!=0 &&
+                final(g).n==old(g).n+1 && final(g).auth@==old(g).auth@.insert(id,old(g).key),
+        },
+{
+    let tracked mut current=s;
+    let result=acquire_and_refresh(p,retired,Tracked(&mut current),Tracked(entry),
+        Tracked(&mut *g),Tracked(&mut *view),Ghost(id),candidate);
+    let Some((fresh,logical))=result else {return (Tracked(current),None);};
+    if let Some(ticket)=logical {return (Tracked(current),Some((fresh,ticket)));}
+    let ghost retained=view@;
+    let Tracked(rest)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_:Node<T>| ()).unwrap_err();
+    assert(rest.n==s.n);
+    proof {ThreadView::contains_trans(view@,retained,old(view)@);}
+    (Tracked(rest),None)
+}
+}
+
+verus! {
+#[verifier::spinoff_prover]
+fn cancel_group<T>(p:*mut Allocation<Node<T>>,retired:bool,Tracked(s):Tracked<Pool<Node<T>>>,
+    Tracked(entry):Tracked<&Share<Node<T>>>,Tracked(g):Tracked<&mut Groups>,
+    Tracked(view):Tracked<&mut ViewSeen>,Ghost(id):Ghost<nat>,candidate:usize,key:Key)
+    ->(out:(Tracked<Pool<Node<T>>>,Option<(Tracked<Share<Node<T>>>,Tracked<Group>)>))
+    requires key==old(g).key,linked(p,&s),owns(&s,entry),live(&s,old(g)),admission(old(g)),
+        !old(g).auth@.dom().contains(id),old(g).n<=s.n,0<candidate<usize::MAX,
+    ensures linked(p,&out.0@),owns(&out.0@,entry),out.0@.free==s.free,
+        out.0@.credit.resource()==s.credit.resource(),live(&out.0@,final(g)),
+        admission(final(g)),final(g).n<=out.0@.n,retired ==> out.1.is_none(),
+        final(g).key==old(g).key,final(g).auth.id()==old(g).auth.id(),
+        final(view)@.contains(old(view)@),
+        match out.1 {
+            None=>final(g).auth@==old(g).auth@ && final(g).n==old(g).n && out.0@.n==s.n,
+            Some(pair)=>owns(&out.0@,&pair.0@) && out.0@.n==s.n+1 &&
+                held(final(g),&pair.1@) && pair.1@.key()==id && id!=0 &&
+                final(g).n==old(g).n+1 && final(g).auth@==old(g).auth@.insert(id,old(g).key),
+        },
+{
+    let (Tracked(current),pending)=unwind_pending(p,retired,Tracked(s),Tracked(entry),
+        Tracked(&mut *g),Tracked(&mut *view),Ghost(id),candidate);
+    let Some((fresh,ticket))=pending else {return (Tracked(current),None);};
+    let ghost admitted_view=view@;
+    let (attempt,_)=bounded_debit(p,Tracked(&current),Tracked(fresh.borrow()),
+        Tracked(&mut *g),ticket,Tracked(&mut *view),key);
+    proof {ThreadView::contains_trans(view@,admitted_view,old(view)@);}
+    let removed=match attempt {
+        Err(right)=>return (Tracked(current),Some((fresh,right))),
+        Ok(removed)=>removed,
+    };
+    assert(g.auth@ =~= old(g).auth@);
+    assert(g.n==old(g).n);
+    assert(old(g).auth@.dom().len()>0);
+    assert(removed.is_none());
+    let ghost before=view@;
+    let Tracked(done)=release(p,Tracked(current),fresh,Tracked(&mut *view),|_:Node<T>| ()).unwrap_err();
+    assert(done.n==s.n);
+    proof {ThreadView::contains_trans(view@,before,old(view)@);}
+    (Tracked(done),None)
+}
+}
+
+verus! {
+type Sole<T>=(Tracked<Pool<Node<T>>>,Tracked<Share<Node<T>>>,
+    Tracked<Groups>,Tracked<Group>,Tracked<ViewSeen>);
+
+spec fn sole<T>(p:*mut Allocation<Node<T>>,h:&Sole<T>,key:Key)->bool {
+    &&& linked(p,&h.0@) && owns(&h.0@,&h.1@) && h.0@.n==1
+    &&& live(&h.0@,&h.2@) && held(&h.2@,&h.3@)
+    &&& h.2@.key==key && h.2@.n==1 && h.3@.key()==0
+}
+
+#[verifier::spinoff_prover]
+fn release_admission<T>(p:*mut Allocation<Node<T>>,h:Sole<T>,key:Key)
+    ->(out:Result<T,Sole<T>>)
+    requires sole(p,&h,key),
+    ensures match out {
+        Ok(value)=>value==h.0@.credit.resource().value().value.value,
+        Err(rest)=>sole(p,&rest,key) && rest.0==h.0 && rest.1==h.1 &&
+            rest.2@==h.2@ && rest.3@==h.3@ && rest.4@@.contains(h.4@@),
+    },
+{
+    let (pool,entry,Tracked(mut g),ticket,Tracked(mut view))=h;
+    let (result,_)=bounded_debit(p,Tracked(pool.borrow()),Tracked(entry.borrow()),
+        Tracked(&mut g),ticket,Tracked(&mut view),key);
+    let removed=match result {
+        Err(back)=>return Err((pool,entry,Tracked(g),back,Tracked(view))),
+        Ok(elected)=>elected,
+    };
+    assert(removed==Some(key) && g.n==0);
+    let value=release(p,pool,entry,Tracked(&mut view),
+        |node:Node<T>|->(x:T) ensures x==node.value, {node.value}).unwrap();
+    Ok(value)
 }
 }

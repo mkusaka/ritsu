@@ -4765,3 +4765,33 @@ ledger. A win removes its identity once and elects removal only at
 zero. An overcount mutation must violate the read bound. This is
 conditional progress through one CAS, with no fairness claim about
 a subsequent retry.
+
+### B401. Reclaim an unmatched physical node on interrupted admission
+
+A projected unwind can return the provisional Strong share when
+logical admission has not succeeded. This debit uses the real
+weak release adapter. The original arena credit keeps the node live
+and the logical ledger remains unchanged. A successful admission
+must return both rights. Ordinary native contention keeps retrying.
+The interruption is an explicit branch in this client, not a new
+cancellation feature or a proof of Rust's unwinder.
+
+### B402. Cancel after a logical ticket was issued
+
+The interruption client can now take one cancellation step even
+after both credits were acquired. A failed logical debit must return
+both rights for retry. A winner removes only the inserted group and
+then releases the spare physical node credit. The original admission
+remains live, so this cancellation cannot elect entry recycling.
+A completed cancellation restores both counts and the exact original
+logical membership. This suffix assumes no intervening retirement.
+
+### B403. Spend the sole admission and recover the node payload
+
+Under exclusive retirement with no remaining leases, the last
+admission is the only logical group and the arena is the only
+physical owner. The bounded read and debit either return the exact
+live rights for retry or elect the supplied key. In the latter case
+the physical Strong release must invoke its callback and return the
+original payload. The caller supplies the removed node's physical
+share. This helper does not implement the free-list unlink.

@@ -3116,4 +3116,22 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
         exit 1
     fi
     echo 'Negative control passed: the first node read cannot count as a mismatch.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i '/let Tracked(rest)=release(p,Tracked(current),fresh,/c\    let tracked rest=current;' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function unwind_pending >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(rest.n==s.n)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: interruption must return the provisional node credit.'
+    cp crates/verus-memory/irc11/slab_observe.rs "$tmp/irc11/"
+    sed -i 's/Err(right)=>return (Tracked(current),Some((fresh,right)))/Err(_)=>return (Tracked(current),None)/' "$tmp/irc11/slab_observe.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/slab_observe.rs" --verify-root --verify-function cancel_group >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'None=>final(g).auth@==old(g).auth@' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo 'Negative control passed: a failed logical cancellation keeps both rights.'
 fi
