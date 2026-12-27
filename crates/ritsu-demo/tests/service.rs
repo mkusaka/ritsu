@@ -596,11 +596,12 @@ fn failures_before_a_request_are_logged_and_counted() {
         stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         reaches(&web, &server, "demo_bad_heads_total", 1).await;
         reaches(&web, &server, "demo_handshakes_failed_total", 1).await;
-        // The log has its own task.
+        // The log has its own task, and the two connections end in any order.
         let line = format!("\"message\":\"handshake failed\",\"peer\":\"{peer}\"");
-        while !read(&server.log).contains(&line) {
-            sleep(Duration::from_millis(20)).await;
+        for text in [&*line, "InvalidRequestLine"] {
+            while !read(&server.log).contains(text) {
+                sleep(Duration::from_millis(20)).await;
+            }
         }
-        assert!(read(&server.log).contains("InvalidRequestLine"));
     });
 }
