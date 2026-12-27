@@ -41,6 +41,21 @@ impl<T> Arena<T> {
         )
     }
 
+    /// Store a value and return its key.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires insert_ready(old(self)),
+        ensures inserted(old(self), final(self), value, out),
+    ))]
+    pub fn insert(&mut self, value: T) -> Key {
+        let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
+        self.len += 1;
+        Key {
+            arena: self.id,
+            index,
+            generation,
+        }
+    }
+
     /// Look up a value. None for a removed value or a key of another arena.
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out.is_some() == valid_key(self, key),

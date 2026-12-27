@@ -82,7 +82,7 @@ fn through_public_arena<T>(arena:&mut Arena<Resident<T>>,value:T,early:bool,trac
 {
     let key=group_insert!(@steps initial,node=value,retired,verus_exec_expr!({
         assert(initial==1);
-        arena.insert(Resident{node,retired},Ghost(chain),Ghost(active))
+        arena.insert_live(Resident{node,retired},Ghost(chain),Ghost(active))
     }));
     let ghost occupied=active.insert(key.index);
     let ghost free=tail(chain);

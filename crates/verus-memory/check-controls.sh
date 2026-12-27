@@ -201,7 +201,7 @@ if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Negative control passed: a foreign key cannot borrow the local identity.'
 # The public Arena borrows must check the owner and return only the selected cell.
-arena_borrow_control() {
+arena_access_control() {
     python3 scripts/mutate.py crates/verus-memory/src/arena_layout.rs "$tmp/src/arena_layout.rs" "$1" "$2"
     if "$verus" "$tmp/proofs/arena_key.rs" >"$tmp/log" 2>&1 ||
         ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
@@ -209,13 +209,15 @@ arena_borrow_control() {
         cat "$tmp/log" >&2
         exit 1
     fi
-    echo "Negative control passed: rejected Arena borrow mutation in $1"
+    echo "Negative control passed: rejected Arena mutation in $1"
 }
-arena_borrow_control 'match self.index(key) {
+arena_access_control 'match self.index(key) {
             Some(index) => self.slots[index].value.as_ref()' 'match self.index(Key { arena: self.id, ..key }) {
             Some(index) => self.slots[index].value.as_ref()' 'valid_key(self, key)'
-arena_borrow_control 'self.slots[index].value.as_ref()' 'self.slots[0].value.as_ref()' 'resident(self, key)'
-arena_borrow_control 'self.slots[index].value.as_mut()' 'self.slots[0].value.as_mut()' 'resident(old(self), key)'
+arena_access_control 'self.slots[index].value.as_ref()' 'self.slots[0].value.as_ref()' 'resident(self, key)'
+arena_access_control 'self.slots[index].value.as_mut()' 'self.slots[0].value.as_mut()' 'resident(old(self), key)'
+arena_access_control 'arena: self.id,' 'arena: 0,' 'ensures inserted(old(self), final(self), value, out)'
+arena_access_control 'self.len += 1;' 'self.len += 0;' 'ensures inserted(old(self), final(self), value, out)'
 cp crates/verus-memory/src/arena_layout.rs "$tmp/src/"
 
 # A successful CAS must make the allocated ID unavailable immediately.

@@ -7221,3 +7221,21 @@ identity, redirect an immutable borrow to slot zero or redirect an
 exclusive borrow to slot zero. Construction, filtered iteration,
 insertion and retirement still use the owner projection. Thread
 synchronization around the table remains a caller obligation.
+
+### B648. Refine insertion without replacing the allocator call
+
+The production allocator already has a cell-level contract.
+Lift that effect through the public insertion method and reuse
+one proof of its free-chain and live-set consequences for both
+the standalone allocator and the JoinSet client. The proof can
+cover a vacant slot or a vector append on normal return. Resource
+exhaustion and unwinding remain outside the contract.
+
+### B649. Connect JoinSet admissions to the returned production key
+
+The public method checks the length change, exact key, free-list head
+and physical vector effect in one contract. A common lemma derives
+preservation of stale generations, unrelated slots and occupancy from
+that effect. JoinSet now passes its handle through the native method,
+then applies the lemma. The two direct mutations return a key with
+the wrong owner or omit the length increment.

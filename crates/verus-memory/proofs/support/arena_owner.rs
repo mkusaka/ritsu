@@ -185,7 +185,7 @@ fn retire_node<T>(arena:&mut Entries<T>,value:T,early:bool,trace:NodeTrace,
     let (counter,Tracked(mut groups),admission)=new_groups(Ghost(planned));
     let (slot,Tracked(pool))=Counted::start((counter,value));
     let p=slot.as_ptr();
-    let key=arena.insert(Resident{node:slot,retired:false},Ghost(chain),Ghost(active));
+    let key=arena.insert_live(Resident{node:slot,retired:false},Ghost(chain),Ghost(active));
     let identity=(key.arena,key.index,key.generation);
     assert(identity==planned);
     let ghost occupied=active.insert(key.index);

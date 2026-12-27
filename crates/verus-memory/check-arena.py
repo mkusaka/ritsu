@@ -17,11 +17,6 @@ def project(text, exact):
     values = exact(text, "values", "self.slots.iter().filter_map(|slot| slot.value.as_ref())")
     if text.count('include!("arena_layout.rs");') != 1:
         raise ValueError("review native Arena declaration and lookup")
-    add = exact(text, "insert", """
-        let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
-        self.len += 1;
-        Key { arena: self.id, index, generation, }
-    """)
     take = exact(text, "remove", """
         let index = self.index(key)?;
         let old = retire_cell(&mut self.slots[index], index, &mut self.free);
@@ -47,15 +42,13 @@ def project(text, exact):
     take = substitute(take, "let index = self.index(key)?;", guard)
     take = substitute(take, "retire_cell(&mut self.slots[index], index, &mut self.free)",
                       "retire(self.slots.as_mut_slice(),index,&mut self.free,Ghost(chain),Ghost(live))")
-    add = substitute(add, "allocate_cell(&mut self.slots, &mut self.free, value)",
-                     "insert(&mut self.slots,&mut self.free,value,Ghost(chain),Ghost(live))")
     # Register this transitive input with the CI script dependency tracer.
     root = HERE / "proofs/arena_key.rs"
     root.read_text()
     return (f'include!("{root}");\n' + CONTRACTS
             .replace("VALUES_BODY", values)
             .replace("NEW_BODY", new)
-            .replace("INSERT_BODY", add).replace("REMOVE_BODY", take))
+            .replace("REMOVE_BODY", take))
 
 
 CONTRACTS = """
@@ -229,7 +222,7 @@ impl<T> Arena<T> {
         proof {count_live(self.slots@,self.slots.len() as int,live);}
         self.collect_values()
     }
-    fn insert(&mut self,value:T,Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
+    fn insert_live(&mut self,value:T,Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
         ->(out:Key)
         requires consistent(old(self),chain,live),old(self).free.is_none() ==> old(self).slots.len()<usize::MAX,
         ensures consistent(final(self),tail(chain),live.insert(out.index)),final(self).id==old(self).id,
@@ -244,8 +237,19 @@ impl<T> Arena<T> {
             forall|i:usize,g:u64| #[trigger] expired(old(self).slots@,chain,i,g) ==>
                 expired(final(self).slots@,tail(chain),i,g),
     {
-        proof {has_space(self,chain,live);}
-        INSERT_BODY
+        proof {
+            has_space(self,chain,live);
+            if let Some(i)=self.free {
+                assert(chain.len()>0 && chain[0]==i);
+                assert(linked_cell(self.slots@,chain,0));
+            }
+        }
+        let key=self.insert(value);
+        proof {
+            allocation_refines(old(self).slots@,self.slots@,old(self).free,self.free,
+                value,(key.index,key.generation),chain,live);
+        }
+        key
     }
     fn remove(&mut self,key:Key,Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
         ->(out:Option<T>)
@@ -308,7 +312,7 @@ fn recycle_first<T>(a:&mut Arena<T>,foreign:usize,x:T,y:T)->(out:(T,Key))
 {
     let ghost empty=Seq::<usize>::empty();
     let ghost vacant=Set::<usize>::empty();
-    let first=a.insert(x,Ghost(empty),Ghost(vacant));
+    let first=a.insert_live(x,Ghost(empty),Ghost(vacant));
     let ghost full=vacant.insert(first.index);
     let wrong=Key{arena:foreign,index:first.index,generation:first.generation};
     assert(first.index==0 && first.generation==0);
@@ -319,7 +323,7 @@ fn recycle_first<T>(a:&mut Arena<T>,foreign:usize,x:T,y:T)->(out:(T,Key))
     assert(after.len()==1 && after[0]==0);
     assert(a.free==Some(0usize));
     assert(full.remove(first.index) =~= vacant);
-    let next=a.insert(y,Ghost(after),Ghost(vacant));
+    let next=a.insert_live(y,Ghost(after),Ghost(vacant));
     assert(expired(a.slots@,tail(after),first.index,first.generation));
     assert(tail(after) =~= empty);
     assert(!valid_key(a,first));
@@ -343,7 +347,7 @@ fn paired_arenas<T>(counter:&PAtomicUsize,Tracked(p):Tracked<&mut PermissionUsiz
     let ghost vacant=Set::<usize>::empty();
     let ghost live=vacant.insert(0usize);
     let (removed,current)=recycle_first(&mut a,b.id,x,y);
-    let other=b.insert(z,Ghost(empty),Ghost(vacant));
+    let other=b.insert_live(z,Ghost(empty),Ghost(vacant));
     assert(other.index==0);
     let payload=b.remove(other,Ghost(empty),Ghost(live)).unwrap();
     let Err(refused)=replace_in_place(&mut a,other,payload,Ghost(empty),Ghost(live)) else {
@@ -649,7 +653,7 @@ def join_client(exact):
                     return Err(error);
                 },
             };
-            let key=tasks.insert((Some(handle),Slot::Waiting(None)),Ghost(chain),Ghost(active));
+            let key=tasks.insert_live((Some(handle),Slot::Waiting(None)),Ghost(chain),Ghost(active));
         """),
         ("self.ready.push(key);", """
             proof {
@@ -891,7 +895,6 @@ def verify(directory, verifier, owner, exact):
     subprocess.run(command, cwd=HERE.parents[1], check=True)
     cases = (
         ("free: None,", "free: Some(0usize),"),
-        ("arena: self.id,", "arena: 0,"),
         ("{ slot.value.as_ref() }", "{ None }"),
         ("self.len -= 1;", "self.len -= 0;"),
     )

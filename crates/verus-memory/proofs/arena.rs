@@ -34,6 +34,71 @@ proof fn in_chain<T>(v:Seq<Cell<T>>,free:Option<usize>,chain:Seq<usize>,live:Set
 spec fn tail(chain:Seq<usize>)->Seq<usize> {
     if chain.len()>0 {chain.skip(1)} else {chain}
 }
+spec fn allocation_effect<T>(before:Seq<Cell<T>>,after:Seq<Cell<T>>,
+    head:Option<usize>,remaining:Option<usize>,x:T,out:(usize,u64))->bool {
+    match head {
+        Some(i)=>out==(i,before[i as int].generation) && remaining==before[i as int].next
+            && after==before.update(i as int,Cell{generation:out.1,value:Some(x),next:None}),
+        None=>out==(before.len() as usize,0u64) && remaining.is_none()
+            && after==before.push(Cell{generation:0,value:Some(x),next:None}),
+    }
+}
+
+proof fn allocation_refines<T>(before:Seq<Cell<T>>,after:Seq<Cell<T>>,
+    head:Option<usize>,remaining:Option<usize>,x:T,out:(usize,u64),chain:Seq<usize>,live:Set<usize>)
+    requires state(before,head,chain,live),before.len()<=usize::MAX,
+        allocation_effect(before,after,head,remaining,x,out),
+    ensures state(after,remaining,tail(chain),live.insert(out.0)),
+        before.len()<=after.len()<=before.len()+1,
+        head.is_none() ==> out.0==before.len() && out.1==0,
+        head.is_some() ==> out.0==head.unwrap() && out.1==before[out.0 as int].generation,
+        forall|i:usize,g:u64| #[trigger] expired(before,chain,i,g) ==>
+            expired(after,tail(chain),i,g),
+        !live.contains(out.0),live.insert(out.0).len()==live.len()+1,
+        out.0<after.len(),after[out.0 as int].value==Some(x),
+        after[out.0 as int].generation==out.1,
+        forall|i:int|0<=i<before.len() && i!=out.0 ==> #[trigger] after[i]==before[i],
+{
+    let id=out.0;
+    let rest=tail(chain);
+    if chain.len()>0 {
+        assert(linked_cell(before,chain,0));
+        assert(id==chain[0]);
+        assert(rest.no_duplicates());
+        assert(!rest.contains(id));
+        assert forall|j:int| 0<=j<rest.len() implies #[trigger] linked_cell(after,rest,j) by {
+            assert(linked_cell(before,chain,j+1));
+            assert(rest[j]==chain[j+1] && rest[j]!=id);
+        }
+    }
+    assert forall|i:usize,t:u64| #[trigger] expired(before,chain,i,t) implies
+        expired(after,rest,i,t) by {
+        if i==id {
+            assert(chain[0]==i);
+            assert(chain.contains(i));
+        } else if rest.contains(i) {
+            let j=choose|j:int| 0<=j<rest.len() && rest[j]==i;
+            assert(chain[j+1]==i);
+        }
+    }
+    assert forall|i:usize| #[trigger] live.insert(id).contains(i) ==
+        (i<after.len() && after[i as int].value.is_some()) by {
+        assert(live.contains(i)==(i<before.len() && before[i as int].value.is_some()));
+    }
+    assert forall|i:usize| i<after.len() && !rest.contains(i) implies (
+        #[trigger] after[i as int].next.is_none()
+        && (after[i as int].value.is_none() ==> after[i as int].generation==u64::MAX)) by {
+        if i!=id {
+            if chain.contains(i) {
+                let j=choose|j:int| 0<=j<chain.len() && chain[j]==i;
+                assert(j>0);
+                assert(rest[j-1]==i);
+            }
+            assert(before[i as int].next.is_none());
+        }
+    }
+}
+
 fn insert<T>(v:&mut Vec<Cell<T>>,free:&mut Option<usize>,x:T,
     Ghost(chain):Ghost<Seq<usize>>,Ghost(live):Ghost<Set<usize>>)
     ->(out:(usize,u64))
@@ -56,43 +121,7 @@ fn insert<T>(v:&mut Vec<Cell<T>>,free:&mut Option<usize>,x:T,
     }
     let (id,g)=allocate_cell(v,free,x);
     proof {
-        let rest=tail(chain);
-        if chain.len()>0 {
-            assert(linked_cell(before,chain,0));
-            assert(id==chain[0]);
-            assert(rest.no_duplicates());
-            assert(!rest.contains(id));
-            assert forall|j:int| 0<=j<rest.len() implies #[trigger] linked_cell(v@,rest,j) by {
-                assert(linked_cell(before,chain,j+1));
-                assert(rest[j]==chain[j+1] && rest[j]!=id);
-            }
-        }
-        assert forall|i:usize,t:u64| #[trigger] expired(before,chain,i,t) implies
-            expired(v@,rest,i,t) by {
-            if i==id {
-                assert(chain[0]==i);
-                assert(chain.contains(i));
-            } else if rest.contains(i) {
-                let j=choose|j:int| 0<=j<rest.len() && rest[j]==i;
-                assert(chain[j+1]==i);
-            }
-        }
-        assert forall|i:usize| #[trigger] live.insert(id).contains(i) ==
-            (i<v.len() && v@[i as int].value.is_some()) by {
-            assert(live.contains(i)==(i<before.len() && before[i as int].value.is_some()));
-        }
-        assert forall|i:usize| i<v.len() && !rest.contains(i) implies (
-            #[trigger] v@[i as int].next.is_none()
-            && (v@[i as int].value.is_none() ==> v@[i as int].generation==u64::MAX)) by {
-            if i!=id {
-                if chain.contains(i) {
-                    let j=choose|j:int| 0<=j<chain.len() && chain[j]==i;
-                    assert(j>0);
-                    assert(rest[j-1]==i);
-                }
-                assert(before[i as int].next.is_none());
-            }
-        }
+        allocation_refines(before,v@,*old(free),*free,x,(id,g),chain,live);
     }
     (id,g)
 }

@@ -36,16 +36,6 @@ impl<T> Arena<T> {
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.slots.iter().filter_map(|slot| slot.value.as_ref())
     }
-    /// Store a value and return its key.
-    pub fn insert(&mut self, value: T) -> Key {
-        let (index, generation) = allocate_cell(&mut self.slots, &mut self.free, value);
-        self.len += 1;
-        Key {
-            arena: self.id,
-            index,
-            generation,
-        }
-    }
     /// Remove a value. Its key never becomes valid again.
     pub fn remove(&mut self, key: Key) -> Option<T> {
         let index = self.index(key)?;

@@ -197,7 +197,7 @@ fn after_join<H,T>(tasks:&mut Arena<Member<H,T>>,first:H,next:H,value:T,
     if tasks.free.is_none() && tasks.slots.len()==usize::MAX {
         return (old_key,prior,answer,Err(next),Ghost(after));
     }
-    let current=tasks.insert((Some(next),Slot::Waiting(None)),Ghost(after),Ghost(active));
+    let current=tasks.insert_live((Some(next),Slot::Waiting(None)),Ghost(after),Ghost(active));
     let ghost rest=tail(after);
     let direct=tasks.get(old_key);
     assert(direct.is_none());

@@ -81,6 +81,17 @@ pub closed spec fn valid_key<T>(a:&Arena<T>,key:Key)->bool {
     &&& a.slots@[key.index as int].generation==key.generation
     &&& a.slots@[key.index as int].value.is_some()
 }
+pub closed spec fn insert_ready<T>(a:&Arena<T>)->bool {
+    &&& a.len<usize::MAX
+    &&& match a.free {
+        Some(i)=>i<a.slots.len() && a.slots@[i as int].value.is_none(),
+        None=>a.slots.len()<usize::MAX,
+    }
+}
+pub closed spec fn inserted<T>(a:&Arena<T>,b:&Arena<T>,x:T,key:Key)->bool {
+    &&& b.id==a.id && b.len==a.len+1 && key.arena==a.id
+    &&& allocation_effect(a.slots@,b.slots@,a.free,b.free,x,(key.index,key.generation))
+}
 pub closed spec fn resident<T>(a:&Arena<T>,key:Key)->Option<T> {
     a.slots@[key.index as int].value
 }
