@@ -18,6 +18,7 @@ pub(crate) mod redact;
 
 pub use body::{BodyDecoder, BodyEvent, ChunkedDecoder};
 pub use date::http_date;
+pub(crate) use encode::encode_dated_response;
 pub use encode::{
     encode_chunk, encode_interim, encode_last_chunk, encode_request, encode_response,
 };

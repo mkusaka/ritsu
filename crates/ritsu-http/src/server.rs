@@ -2,9 +2,9 @@
 use crate::{
     monitor::{Monitor, Stage},
     proto::{
-        encode_chunk, encode_interim, encode_last_chunk, encode_response, http_date, BodyDecoder,
-        BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method, ParseError,
-        RequestHead, RequestParser, Status, Version,
+        encode_chunk, encode_dated_response, encode_interim, encode_last_chunk, encode_response,
+        BodyDecoder, BodyEvent, BodyLength, Framing, Headers, InvalidHeader, Limits, Method,
+        ParseError, RequestHead, RequestParser, Status, Version,
     },
     transport::{guarded, now, race, Either, Stopwatch, Transport},
     upgrade::Upgraded,
@@ -20,7 +20,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 /// Limits for one server connection. Durations too long to represent as a
@@ -402,7 +402,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     fn begin(
         &mut self,
         status: Status,
-        mut headers: Headers,
+        headers: Headers,
         length: Option<u64>,
         streamed: bool,
     ) -> Result<(), Error> {
@@ -431,10 +431,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             (true, Version::Http10) => Some("keep-alive"),
             (true, Version::Http11) => None,
         };
-        if !headers.contains("date") {
-            headers.append("Date", http_date(SystemTime::now()))?;
-        }
-        encode_response(&mut self.io.out, status, &headers, framing, connection)?;
+        encode_dated_response(&mut self.io.out, status, &headers, framing, connection)?;
         self.keep_alive = keep_alive;
         self.until_close = sending == Sending::UntilClose;
         self.sending = match self.head_only {

@@ -1,6 +1,9 @@
 //! Message encoding. Names, values, methods and targets are validated, so
 //! application data cannot add a line or change the framing.
-use super::{message::valid_target, parse::valid_host, Headers, InvalidHeader, Method, Status};
+use super::{
+    date::write_date, message::valid_target, parse::valid_host, Headers, InvalidHeader, Method,
+    Status,
+};
 
 use super::framing::{write_chunk, write_length, write_terminator, BodyLength};
 
@@ -50,10 +53,12 @@ fn fields(out: &mut Vec<u8>, headers: &Headers) {
     }
 }
 
-/// Everything after the start line. Checks before writing anything.
-fn finish_head(
+/// The reused output buffer receives each part directly. Checks before writing
+/// anything.
+fn write_head(
     out: &mut Vec<u8>,
-    start: &str,
+    start: [&[u8]; 5],
+    dated: bool,
     headers: &Headers,
     length: BodyLength,
     connection: Option<&'static str>,
@@ -67,10 +72,19 @@ fn finish_head(
     if connection.is_some_and(|value| !value.bytes().all(super::framing::is_text)) {
         return Err(InvalidHeader::Value);
     }
-    out.extend_from_slice(start.as_bytes());
+    for part in start {
+        out.extend_from_slice(part);
+    }
     fields(out, headers);
+    if dated && !headers.contains("date") {
+        out.extend_from_slice(b"Date: ");
+        write_date(out);
+        out.extend_from_slice(b"\r\n");
+    }
     if let Some(value) = connection {
-        out.extend_from_slice(format!("Connection: {value}\r\n").as_bytes());
+        out.extend_from_slice(b"Connection: ");
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(b"\r\n");
     }
     write_length(out, length);
     Ok(())
@@ -86,15 +100,36 @@ pub fn encode_response(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
-    let start = format!("HTTP/1.1 {} {}\r\n", status.code(), status.reason());
-    finish_head(out, &start, headers, length, connection)
+    let digits = status.digits();
+    let start = status_line(status, &digits);
+    write_head(out, start, false, headers, length, connection)
+}
+
+/// As [encode_response], with the current Date unless the list has one.
+pub(crate) fn encode_dated_response(
+    out: &mut Vec<u8>,
+    status: Status,
+    headers: &Headers,
+    length: BodyLength,
+    connection: Option<&'static str>,
+) -> Result<(), InvalidHeader> {
+    let digits = status.digits();
+    let start = status_line(status, &digits);
+    write_head(out, start, true, headers, length, connection)
+}
+
+fn status_line(status: Status, digits: &[u8; 3]) -> [&[u8]; 5] {
+    let reason = status.reason().as_bytes();
+    [b"HTTP/1.1 ", digits, b" ", reason, b"\r\n"]
 }
 
 /// Append an informational response without header fields.
 pub fn encode_interim(out: &mut Vec<u8>, status: Status) {
     debug_assert!(status.is_informational());
-    let line = format!("HTTP/1.1 {} {}\r\n\r\n", status.code(), status.reason());
-    out.extend_from_slice(line.as_bytes());
+    for part in status_line(status, &status.digits()) {
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(b"\r\n");
 }
 
 /// Append a request head. In addition to the rules of [encode_response],
@@ -108,12 +143,14 @@ pub fn encode_request(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
-    let hosts: Vec<_> = headers.get_all("host").collect();
-    if !matches!(hosts[..], [host] if valid_host(host)) || !valid_target(method, target) {
+    let mut hosts = headers.get_all("host");
+    let host = matches!((hosts.next(), hosts.next()), (Some(host), None) if valid_host(host));
+    if !host || !valid_target(method, target) {
         return Err(InvalidHeader::Value);
     }
-    let start = format!("{} {target} HTTP/1.1\r\n", method.as_str());
-    finish_head(out, &start, headers, length, connection)
+    let method = method.as_str().as_bytes();
+    let start = [method, b" ", target.as_bytes(), b" HTTP/1.1", b"\r\n"];
+    write_head(out, start, false, headers, length, connection)
 }
 
 /// Append one chunk. Empty data is ignored, since an empty chunk would end

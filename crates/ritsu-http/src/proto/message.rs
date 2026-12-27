@@ -181,6 +181,11 @@ impl Status {
         }
     }
 
+    /// The code as sent. It always has three digits.
+    pub(super) fn digits(self) -> [u8; 3] {
+        [self.0 / 100, self.0 / 10 % 10, self.0 % 10].map(|digit| b'0' + digit as u8)
+    }
+
     /// The numeric code.
     pub fn code(self) -> u16 {
         self.0
