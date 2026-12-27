@@ -288,7 +288,8 @@ fn cancel_permit_target<P,W>(s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut Wake
         ({
             let t=withdrawn(a,*final(r),out.1,out.2);
             &&& valid_grant(t) && !t.queue.contains_key(id) && t.debt==a.debt
-            &&& grant_done()(t) || pending_receipt()(t)
+            &&& (grant_done()(t) || pending_receipt()(t))
+            &&& interrupt_grant()(a,t)
         }),
 {
     let out=cancel_permit(s,Tracked(r),pool,id,Tracked(h));
@@ -312,11 +313,59 @@ fn cancel_signal_observer_target<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Track
         ({
             let t=withdrawn(a,*final(r),out.0,out.1);
             &&& valid_grant(t) && !t.queue.contains_key(id) && t.debt==a.debt
-            &&& grant_done()(t) || pending_receipt()(t)
+            &&& (grant_done()(t) || pending_receipt()(t))
+            &&& interrupt_grant()(a,t)
         }),
 {
     let out=cancel_signal_observer(s,Tracked(r),id,Tracked(h));
     proof {withdrawal_frame(a,*r,out.0,out.1);}
     out
+}
+}
+
+// Withdrawal is a separate terminal choice while the future is still
+// waiting. A staged charge must use the ordinary return path instead.
+verus! {
+spec fn interrupt_grant<P,W>()->ActionPred<Grant<P,W>>{
+    |s:Grant<P,W>,t:Grant<P,W>| {
+        &&& valid_grant(s) && s.transfer==Transfer::Waiting
+        &&& if let Change::Withdraw(id,old,forward)=t.last {
+            &&& id==s.key && cancelled_observer(s.queue,t.queue,id,old,forward)
+            &&& t==withdrawn(s,t.queue,old,forward)
+        } else {false}
+    }
+}
+
+proof fn interruptible_credit<P,W>(model:TempPred<Grant<P,W>>)
+    requires model.entails(always(lift_action(|s:Grant<P,W>,t:Grant<P,W>|
+            grant_step()(s,t) || interrupt_grant()(s,t)))),
+        forall|r:GrantRole| #[trigger] model.entails(weak_fairness(protocol().duty(r))),
+    ensures model.entails(lift_state(active_grant()).leads_to(always(lift_state(grant_done())))),
+{
+    let next=|s:Grant<P,W>,t:Grant<P,W>|grant_step()(s,t) || interrupt_grant()(s,t);
+    let d=Duties{next,..protocol::<P,W>()};
+    obligations::<P,W>();
+    assert forall|s:Grant<P,W>,t:Grant<P,W>| #[trigger] next(s,t) implies {
+        &&& grant_work(t)<=grant_work(s)
+        &&& grant_input()(s,t) && grant_work(s)>0 ==> grant_work(t)<grant_work(s)
+        &&& !grant_input()(s,t) && grant_work(t)==grant_work(s) ==> grant_role(s)==grant_role(t)
+    } by {
+        if grant_step()(s,t) {service_step(s,t);}
+        else if let Change::Withdraw(id,old,forward)=t.last {
+            withdrawal_frame(s,t.queue,old,forward);
+            assert(t.debt==s.debt && !t.queue.contains_key(t.key));
+            assert(phase(t)==Phase::Complete(false));
+            assert(grant_work(t)<grant_work(s));
+        } else {assert(false);}
+    }
+    assert(d.valid());
+    assert forall|r:GrantRole| #[trigger] model.entails(weak_fairness(d.duty(r))) by {
+        assert(d.duty(r) =~= protocol::<P,W>().duty(r));
+        assert(model.entails(weak_fairness(protocol::<P,W>().duty(r))));
+    }
+    let done=grant_done::<P,W>();
+    assert forall|s:Grant<P,W>,t:Grant<P,W>| #[trigger] next(s,t) implies
+        (done(s)==(grant_work(s)==0)) && (done(t)==(grant_work(t)==0)) by {}
+    d.settle(model,active_grant(),done);
 }
 }

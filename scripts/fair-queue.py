@@ -11,7 +11,131 @@ def exact(text, signature, expected):
         raise ValueError(f"review reservation projection at {signature}")
 
 
-def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint):
+def check_admission(primitives, locks):
+    # The selected fast path may bypass budget, but an immediate grant
+    # must check it again after the user-provided Waker clone.
+    exact(body(primitives, "impl Future for Acquire"), "fn poll(", """
+        self.poll_grant(cx).map(OwnedPermit)
+    """)
+    exact(locks, "fn try_lock(", """
+        let mut state=self.0.lock().unwrap();
+        let reserved=state.reserved;
+        Some(MutexGuard{lock:self,value:Some(crate::primitives::try_lock_slot(&mut state.data,reserved)?),})
+    """)
+    exact(body(locks, "impl<'a,T> Future for Lock<"), "fn poll(", """
+        let this=self.get_mut();
+        assert!(!this.done,"lock future polled after completion");
+        if this.ticket.is_none() && !crate::coop::exhausted(){
+            if let Some(guard)=this.lock.try_lock(){
+                this.done=true;
+                crate::coop::spend();
+                return Poll::Ready(guard);
+            }
+        }
+        let result=this.contended(cx);
+        if result.is_ready(){this.done=true;}
+        result
+    """)
+    exact(locks, "fn contended(", """
+        let this=self;
+        if this.ticket.is_some(){
+            let mut state=this.lock.0.lock().unwrap();
+            let State{data,reserved,queue,}=&mut *state;
+            let(value,prior)=queue.claim_lock(data,reserved,&mut this.ticket);
+            if prior.is_some_and(|old|old.will_wake(cx.waker())){return Poll::Pending;}
+            if let Some(value)=value{
+                crate::coop::spend();
+                return Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),});
+            }
+        }
+        let next=cx.waker().clone();
+        let mut state=this.lock.0.lock().unwrap();
+        let State{data,reserved,queue,}=&mut *state;
+        let available=data.is_some()&&!*reserved;
+        if this.ticket.is_none()&&available&&crate::coop::exhausted(){
+            drop(state);
+            crate::primitives::retire_committed(Some(next));
+            return crate::coop::defer(cx);
+        }
+        let(value,old)=queue.poll_lock(data,reserved,&mut this.ticket,next);
+        drop(state);
+        let result=match value{
+            None=>Poll::Pending,
+            Some(value)=>Poll::Ready(MutexGuard{lock:this.lock,value:Some(value),}),
+        };
+        if result.is_ready(){crate::coop::spend();}
+        crate::primitives::retire_observer(old);
+        result
+    """)
+    exact(primitives, "fn claim_lock<T>(", "claim_mutex(slot,reserved,&self.pending,ticket)")
+    exact(primitives, "fn poll_lock<T>(", """
+        poll_lock(slot,reserved,&mut self.pending,&mut self.next,ticket,wake,)
+    """)
+
+
+def check_withdrawal(primitives, locks):
+    # An undelivered permit and a selected waiter use different rollback
+    # paths. The latter may forward a second callback, never the first.
+    exact(body(primitives, "impl Drop for Delivery"), "fn drop(", """
+        if let Some(pool)=&self.0 {release(pool);}
+    """)
+    exact(body(primitives, "impl Drop for OwnedPermit"), "fn drop(", "release(&self.0);")
+    exact(primitives, "fn release(pool:", """
+        let mut state=pool.lock().unwrap();
+        let Pool{coalesce,free,queue,}=&mut *state;
+        let wake=give(&mut queue.pending,free,*coalesce);
+        drop(state);
+        if let Some((_,w))=wake{wake_selected(w);}
+    """)
+    exact(body(primitives, "impl Drop for Acquire"), "fn drop(", """
+        if let (Some(pool),Some(_))=(&self.pool,self.ticket){
+            let mut state=pool.lock().unwrap();
+            let Pool{coalesce,free,queue,}=&mut *state;
+            let(old,wake)=cancel_credit(&mut queue.pending,&mut self.ticket,free,*coalesce);
+            drop(state);
+            retire_observer(old);
+            if let Some((_,w))=wake{wake_selected(w);}
+        }
+    """)
+
+    exact(locks, "fn release(", """
+        let mut state=self.0.lock().unwrap();
+        restore_guard(&mut state.data,value);
+        if state.queue.is_empty(){return;}
+        let State{queue,reserved,..}=&mut *state;
+        let wake=queue.select_lock(reserved);
+        drop(state);
+        if let Some(waker)=wake{crate::primitives::wake_selected(waker);}
+    """)
+    for guard in ("MutexGuard", "OwnedMutexGuard"):
+        exact(body(locks, "impl<T> Drop for " + guard), "fn drop(", "self.lock.release(&mut self.value);")
+    exact(body(locks, "impl<T> Drop for Lock<"), "fn drop(", """
+        if self.ticket.is_some(){
+            let mut state=self.lock.0.lock().unwrap();
+            let State{queue,reserved,..}=&mut *state;
+            let(removed,wake)=queue.cancel_lock(reserved,&mut self.ticket);
+            drop(state);
+            crate::primitives::retire_observer(removed);
+            if let Some(waker)=wake{crate::primitives::wake_selected(waker);}
+        }
+    """)
+    exact(primitives, "fn cancel_lock(", """
+        let(removed,next)=cancel_lock(&mut self.pending,reserved,ticket);
+        (removed,next.map(|(_,w)|w))
+    """)
+    exact(primitives, "fn select_lock(", "select_lock(&mut self.pending,reserved).map(|(_,w)|w)")
+    exact(primitives, "fn wake_selected(", "finish_observer(waker,Waker::wake);")
+    exact(primitives, "fn retire_observer(", "if let Some(waker)=waker{finish_observer(waker,drop);}")
+    exact(primitives, "fn finish_observer(", """
+        finish_one((waker,finish),std::thread::panicking(),
+            |(waker,finish)|{let _=crate::blocking::isolated(||finish(waker));},
+            |(waker,finish)|finish(waker),);
+    """)
+
+
+def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority, mailbox, hint, locks):
+    check_admission(primitives, locks)
+    check_withdrawal(primitives, locks)
     exact(hint, "fn publish(", """
         if let Some(occupied)=sample_occupancy(limit,used){
             store_hint(&self.occupied,occupied);
@@ -337,10 +461,30 @@ if __name__ == "__main__":
     inputs = [source("crates/ritsu/" + path) for path in (
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
         "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
-        "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs",
+        "src/channel/priority.rs", "src/mailbox.rs", "src/channel_hint.rs", "src/sync/locks.rs",
     )]
     check(*inputs)
     changes = [
+        (10, "data.is_some()&&!*reserved", "data.is_some()"),
+        (10, "this.ticket.is_none()&&available", "available"),
+        (10, "letreserved=state.reserved;", "letreserved=false;"),
+        (10, "ifresult.is_ready(){crate::coop::spend();}", "crate::coop::spend();"),
+        (10, "drop(state);letresult=matchvalue", "crate::primitives::retire_observer(old);drop(state);letresult=matchvalue"),
+        (10, "old.will_wake(cx.waker())", "true"),
+        (1, "claim_mutex(slot,reserved,&self.pending,ticket)", "claim_mutex(slot,reserved,&self.pending,&mutNone)"),
+        (1, "release(pool);", ""),
+        (1, "release(&self.0);", ""),
+        (1, "free,*coalesce);drop(state);retire_observer(old);", "free,false);drop(state);retire_observer(old);"),
+        (1, "drop(state);retire_observer(old);", "retire_observer(old);drop(state);"),
+        (1, "wake_selected(w);", "drop(w);"),
+        (1, "(removed,next.map(|(_,w)|w))", "(next.map(|(_,w)|w),removed)"),
+        (1, "finish_observer(waker,Waker::wake)", "finish_observer(waker,drop)"),
+        (1, "crate::blocking::isolated(||finish(waker))", "finish(waker)"),
+        (10, "self.lock.release(&mutself.value);", ""),
+        (10, "restore_guard(&mutstate.data,value);", ""),
+        (10, "queue.select_lock(reserved)", "None"),
+        (10, "let(removed,wake)=queue.cancel_lock", "let(wake,removed)=queue.cancel_lock"),
+        (10, "drop(state);crate::primitives::retire_observer(removed);", "crate::primitives::retire_observer(removed);drop(state);"),
         (2, ".hint.publish(self.limit,state.queue.len())", ".hint.publish(self.limit,0)"),
         (2, "self.shared.hint.probe(SEND);", "self.shared.hint.probe(SEND);returnPoll::Pending;"),
         (9, "load_hint(&self.occupied)", "true"),

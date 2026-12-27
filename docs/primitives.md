@@ -2634,11 +2634,22 @@ returns its own observer. Withdrawing a selected one leaves any earlier
 detached callback outstanding. In the same step it reserves the payload
 for the oldest successor and returns that successor's callback, or clears
 the reservation when nobody remains. Neither case creates a guard or
-changes payload ownership. The non-cancelling service theorem ends at
-this boundary. The `after_withdrawal` theorem separately checks that the
-old callback obligation eventually clears and stays cleared, assuming
+changes payload ownership. The `interruptible_service` theorem permits this
+withdrawal at any point after enrollment under the same role fairness
+as uninterrupted service. Cancellation strictly reduces the work left
+even when the dispatcher still holds a receipt. In this theorem a settled
+ticket may have acquired or withdrawn. The `after_withdrawal` theorem
+separately checks that the old callback obligation eventually clears
+and stays cleared, assuming
 only fair service of the callback. Later guard owners need not release
 for this result. The actual Waker vtable and executor repoll remain trusted.
+
+[Source checks](../scripts/fair-queue.py) compare the Rust mutex and
+permit adapters with the order assumed at these boundaries. They check
+reservation tests, budget rechecks after cloning, rollback on failed
+delivery, unlock before callback and the direction of observer transfer.
+They catch source drift. They assume the locking and Waker contracts
+and do not establish semantic equivalence of Rust and Verus.
 
 ### Grant callback ownership
 
@@ -2823,7 +2834,10 @@ a charge. A callback already detached for the cancelled waiter has its
 own outstanding obligation, even if a successor was notified during
 withdrawal. For a legal continuation, `withdrawal_settles` requires fair
 service only for this callback. It does not assume another permit return
-or signal publication.
+or signal publication. The `interruptible_credit` theorem admits withdrawal
+at any waiting step in the full history under the original role fairness.
+The rank drops on withdrawal even when a callback remains outstanding.
+Once a charge is staged, only its normal delivery or rollback can settle it.
 
 ### Credit delivery with detached notifications
 
