@@ -188,7 +188,9 @@ impl<T> Shared<T> {
             self.available.notify_all();
             close_observers(readers.into_values().chain(writers.into_values()), guarded);
         }
-        drop(discarded);
+        if let Some(values) = discarded {
+            crate::primitives::run_batch(values, drop);
+        }
         changed
     }
 }

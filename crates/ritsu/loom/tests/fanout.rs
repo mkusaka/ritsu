@@ -117,3 +117,32 @@ fn last_read_and_lagging_drop_release_once_across_eviction() {
         assert_eq!(retired, [1, 2]);
     });
 }
+
+#[test]
+fn leaving_successive_boundaries_releases_the_same_prefix_once() {
+    loom::model(|| {
+        let history = VecDeque::from([(10, 0usize), (20, 1), (30, 0), (40, 1), (50, 0)]);
+        let state = Arc::new(Mutex::new((history, 1usize)));
+        let jobs = [0, 2].map(|seen| {
+            let state = state.clone();
+            thread::spawn(move || {
+                let mut guard = state.lock().unwrap();
+                let (history, first) = &mut *guard;
+                let at = frontier(5, history.len(), seen);
+                if at == 0 {
+                    leave(first);
+                } else {
+                    leave(&mut history[at - 1].1);
+                }
+                release_prefix(history, first)
+            })
+        });
+        let results = jobs.map(|job| job.join().unwrap());
+        let mut retired: Vec<_> = results.into_iter().flatten().collect();
+        retired.sort_unstable();
+        assert_eq!(retired, [10, 20, 30, 40]);
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.0, [(50, 0)]);
+        assert_eq!(guard.1, 1);
+    });
+}

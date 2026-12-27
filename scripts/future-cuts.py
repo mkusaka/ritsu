@@ -518,3 +518,36 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed virtual clock mutation: {cut}")
     print("Virtual timer cuts matched, seven mutations rejected")
+
+
+def check_detached_values(fifo, priority, fanout):
+    ordered(body(fifo, "fn close(&self,kind:CloseKind)"),
+            "let(batch,discarded)=close_channel!(", "drop(state);",
+            "close_observers(readers.into_values().chain(writers.into_values()),guarded);",
+            "if let Some(values)=discarded{crate::primitives::run_batch(values,drop);}")
+    ordered(body(priority, "fn close(&self,discard:bool)"),
+            "let retired=discard.then(||detach(&mut state.queue));",
+            "drop(state);", "if changed{self.notify_closed();}",
+            "if let Some(values)=retired{crate::primitives::run_batch(values.into_values(),drop);}")
+    cursor = body(fanout, "impl<T> Drop for Cursor<T>")
+    ordered(cursor, "if self.shared.watch{return;}", "if state.receivers==0{", "let old=std::mem::take(&mut state.history);",
+            "drop(state);crate::primitives::run_batch(old,drop);return;}")
+    ordered(cursor.split("return;}", 2)[-1],
+            "let State{history,first,..}=&mut *state;let retired=release_prefix(history,first);",
+            "drop(state);crate::primitives::run_batch(retired,drop);")
+
+
+if __name__ == "__main__":
+    groups = [source(f"crates/ritsu/src/{name}.rs")
+              for name in ("channel", "channel/priority", "channel/fanout")]
+    check_detached_values(*groups)
+    for i, cut in [(0, "run_batch(values,"), (1, "run_batch(values.into_values(),"),
+                   (2, "run_batch(old,"), (2, "run_batch(retired,")]:
+        changed = groups.copy()
+        changed[i] = changed[i].replace(cut, "")
+        try:
+            check_detached_values(*changed)
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed value retirement mutation: {cut}")
+    print("Detached channel retirement matched, four mutations rejected")

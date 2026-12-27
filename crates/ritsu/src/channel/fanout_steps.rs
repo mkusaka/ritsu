@@ -49,6 +49,14 @@ macro_rules! fanout_steps {
                 }
             }
 
+            fn release_prefix<T>(history:&mut VecDeque<(T,usize)>,waiting:&mut usize)->Vec<T> {
+                let mut retired=Vec::new();
+                while *waiting==0 && !history.is_empty() {
+                    retired.push(release_front(history,waiting).unwrap());
+                }
+                retired
+            }
+
             fn append<T>(history:&mut VecDeque<T>,limit:usize,value:T)->Option<T> {
                 let old=if history.len()==limit {history.pop_front()} else {None};
                 history.push_back(value);

@@ -2993,3 +2993,37 @@ separate totals in an isolated process. The thread-local Cell and guard
 destruction remain Rust assumptions. A cooperative regression unwinds
 through an unconstrained poll with no outer budget left and requires the
 very next checkpoint to yield.
+
+### Detaching buffered values with failing destructors
+
+The same checked visit and failure selection loop used for callbacks
+can process payloads after the last receiver detaches its batch.
+It preserves the first failure and continues with independent unwind
+scopes. On an existing unwind, every secondary failure is isolated.
+This reasoning assumes Rust's standard consuming iterators visit each
+item once and no single destructor aborts or double-panics internally.
+The queue lock is released before any of those destructors run.
+
+The channel test uses two failing values. Each destructor records whether
+it entered on an active unwind and raises a new failure only on normal
+entry. That makes an unguarded collection drop observable without
+aborting the test process. Cases cover previously sealed FIFO, priority,
+final broadcast reader and a slow broadcast reader leaving behind a
+subscriber with no interest in its prefix.
+
+For FIFO, `fifo_rights.rs::final_receiver` joins the tracked seal and
+pointer reclamation to the production visit body. Its outcome log
+corresponds position by position to the pre-close values, including
+the case where a producer sealed the channel earlier. It proves
+selection of the earliest reportable failure and disposal obligations
+for the rest. This composition takes callback results as inputs and
+returns the detached observer maps to their separate dispatch client.
+Priority and broadcast use the same loop with source checks and tests,
+without this FIFO payload-rights theorem.
+
+The slow-reader path also checks the maximal released prefix against
+the actual deque. The loop can be verified directly because the count
+immediately after an item is the next boundary. A nonempty suffix has
+a nonzero head count. Each removed boundary had zero interested
+readers, and the returned values appear in their original order.
+The Loom race covers simultaneous departure at distinct boundaries.

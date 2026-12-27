@@ -184,3 +184,51 @@ fn the_mailbox_shares_the_channel_error_types() {
     assert_eq!(ex.run_until(rx.recv()), Err(RecvError));
     assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
 }
+
+#[test]
+fn detached_channel_values_have_independent_unwind_scopes() {
+    use ritsu::channel::{bounded, broadcast, priority};
+    use std::{cell::RefCell, panic::AssertUnwindSafe};
+
+    struct Fault<'a>(&'a RefCell<Vec<(usize, bool)>>, usize);
+    impl Drop for Fault<'_> {
+        fn drop(&mut self) {
+            let active = std::thread::panicking();
+            self.0.borrow_mut().push((self.1, active));
+            // Record a nested drop without aborting an unpatched test binary.
+            if !active {
+                std::panic::panic_any(self.1);
+            }
+        }
+    }
+
+    for case in 0..4 {
+        let seen = RefCell::new(Vec::new());
+        let first = std::panic::catch_unwind(AssertUnwindSafe(|| match case {
+            0 => {
+                let (tx, rx) = bounded(2);
+                assert!(tx.try_send(Fault(&seen, 1)).is_ok());
+                assert!(tx.try_send(Fault(&seen, 2)).is_ok());
+                tx.close();
+                drop(rx);
+            }
+            1 => {
+                let (tx, rx) = priority::bounded(2);
+                assert!(tx.try_send(7, Fault(&seen, 1)).is_ok());
+                assert!(tx.try_send(7, Fault(&seen, 2)).is_ok());
+                drop(rx);
+            }
+            _ => {
+                let (tx, rx) = broadcast::channel(2);
+                assert!(tx.send(Fault(&seen, 1)).is_ok());
+                assert!(tx.send(Fault(&seen, 2)).is_ok());
+                // A new subscriber starts after the buffered prefix.
+                let _later = (case == 3).then(|| tx.subscribe());
+                drop(rx);
+            }
+        }))
+        .unwrap_err();
+        assert_eq!(first.downcast_ref::<usize>(), Some(&1));
+        assert_eq!(seen.into_inner(), [(1, false), (2, false)]);
+    }
+}

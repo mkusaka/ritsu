@@ -43,7 +43,9 @@ impl<T> Shared<T> {
         if changed {
             self.notify_closed();
         }
-        drop(retired);
+        if let Some(values) = retired {
+            crate::primitives::run_batch(values.into_values(), drop);
+        }
         changed
     }
 }

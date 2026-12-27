@@ -183,19 +183,17 @@ impl<T> Drop for Cursor<T> {
             state.first = 0;
             let old = std::mem::take(&mut state.history);
             drop(state);
-            drop(old);
+            crate::primitives::run_batch(old, drop);
             return;
         }
         let index = frontier(state.revision, state.history.len(), self.seen);
         leave(state.boundary(index));
         // The slowest cursor can be many items behind its successor.
         // Run all payload destructors after unlocking, including on reentry.
-        let mut retired = Vec::new();
-        while let Some(value) = state.retire() {
-            retired.push(value);
-        }
+        let State { history, first, .. } = &mut *state;
+        let retired = release_prefix(history, first);
         drop(state);
-        drop(retired);
+        crate::primitives::run_batch(retired, drop);
     }
 }
 

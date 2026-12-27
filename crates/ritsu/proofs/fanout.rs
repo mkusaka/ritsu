@@ -10,6 +10,11 @@ macro_rules! client {
      fn add_readers($dst:ident:&mut usize,$nread:ident:usize) $add:block
      fn leave($src:ident:&mut usize) $leave:block
      fn release_front<T>($hist:ident:&mut VecDeque<(T,usize)>,$waiting:ident:&mut usize)->Option<T> $release:block
+     fn release_prefix<T>($h:ident:&mut VecDeque<(T,usize)>,$w:ident:&mut usize)->Vec<T> {
+         let mut $vout:ident=Vec::new();
+         while *$head:ident==0 && !$list:ident.is_empty() $step:block
+         $result:ident
+     }
      fn append<T>($q:ident:&mut VecDeque<T>,$l:ident:usize,$v:ident:T)->Option<T> $append:block) => {
         verus! {
             $view
@@ -51,6 +56,40 @@ macro_rules! client {
                 } else {out.is_none() && *final($waiting)==*old($waiting) && final($hist)@==old($hist)@},
             $release
 
+            fn release_prefix<T>($h:&mut VecDeque<(T,usize)>,$w:&mut usize)->(out:Vec<T>)
+                ensures
+                    out@.len()+final($h)@.len()==old($h)@.len(),
+                    final($h)@==old($h)@.skip(out@.len() as int),
+                    *final($w)==boundary(old($h)@,*old($w),out@.len() as int),
+                    *final($w)>0 || final($h)@.len()==0,
+                    forall|i:int| #![trigger out@[i]] 0<=i<out@.len() ==>
+                        out@[i]==old($h)@[i].0 && boundary(old($h)@,*old($w),i)==0,
+            {
+                let mut $vout=Vec::<T>::new();
+                assert($h@ =~= old($h)@.skip(0));
+                while *$head==0 && !$list.is_empty()
+                    invariant
+                        $vout@.len()+$h@.len()==old($h)@.len(),
+                        $h@==old($h)@.skip($vout@.len() as int),
+                        *$w==boundary(old($h)@,*old($w),$vout@.len() as int),
+                        forall|i:int| #![trigger $vout@[i]] 0<=i<$vout@.len() ==>
+                            $vout@[i]==old($h)@[i].0 && boundary(old($h)@,*old($w),i)==0,
+                    decreases $h@.len(),
+                {
+                    let ghost before=$vout@;
+                    assert($h@[0]==old($h)@[before.len() as int]);
+                    $step
+                    proof {
+                        assert($h@ =~= old($h)@.skip($vout@.len() as int));
+                        assert forall|i:int| #![trigger $vout@[i]] 0<=i<$vout@.len() implies
+                            $vout@[i]==old($h)@[i].0 && boundary(old($h)@,*old($w),i)==0 by {
+                            if i<before.len() { assert(before[i]==$vout@[i]); }
+                        }
+                    }
+                }
+                $result
+            }
+
             fn append<T>($q:&mut VecDeque<T>,$l:usize,$v:T)->(out:Option<T>)
                 requires 0<$l,old($q)@.len()<=$l,
                 ensures 1<=final($q)@.len()<=$l,
@@ -63,6 +102,10 @@ macro_rules! client {
     }
 }
 verus! {
+spec fn boundary<T>(history:Seq<(T,usize)>,first:usize,i:int)->usize {
+    if i==0 {first} else {history[i-1].1}
+}
+
 spec fn bucket(revision:u64,retained:usize,seen:u64)->int {
     if seen<=revision-retained {0} else {seen-(revision-retained)}
 }
