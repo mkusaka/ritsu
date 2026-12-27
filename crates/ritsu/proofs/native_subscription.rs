@@ -264,12 +264,18 @@ verus! {
 // A second projection follows one hand-polled ticket through every pending
 // return. Peers can subscribe before it and between successive refreshes.
 pub struct Hand {
-    pub selected:bool,
+    selected:bool,
     queue:Registry,
     active:Option<(usize,u128,Option<usize>)>,
 }
 
 impl Hand {
+    pub closed spec fn notified(&self)->bool {self.selected}
+    pub closed spec fn issued(&self)->u128 {self.queue.next}
+    pub fn was_notified(&self)->(out:bool)
+        ensures out==self.notified(),
+    {self.selected}
+
     pub closed spec fn agrees(&self,at:usize,origin:Option<usize>)->bool {
         let live=members(self.queue.head,self.queue.tail@);
         &&& btree_map_wf(&self.queue.tail)
@@ -309,7 +315,7 @@ pub fn enroll(h:Hand,at:usize,peer:bool)->(out:Hand)
 }
 
 pub fn resume(h:Hand,origin:usize,at:usize,peer:bool,pending:bool,retire:bool,edits:&Vec<Edit>)->(out:Hand)
-    requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),pending ==> !h.selected,
+    requires h.agrees(at,Some(origin)),at<usize::MAX,!(pending && retire),pending ==> !h.notified(),
     ensures out.agrees((at+1) as usize,if pending {Some(origin)} else {None}),
 {
     let Registry{mut head,mut tail,mut next}=h.queue;
@@ -384,8 +390,8 @@ verus! {
 // ticket invalidates it. Subsequent polls take the ready fast path.
 pub fn delivered(h:Hand,at:usize,origin:Option<usize>,offer:Option<usize>)->(out:Hand)
     requires h.agrees(at,origin),
-    ensures out.agrees(at,origin),out.queue.next==h.queue.next,
-        out.selected==(h.selected || (origin.is_some() && offer.is_some())),
+    ensures out.agrees(at,origin),out.issued()==h.issued(),
+        out.notified()==(h.notified() || (origin.is_some() && offer.is_some())),
 {
     let Some(stamp)=offer else {return h;};
     if h.selected {return h;}

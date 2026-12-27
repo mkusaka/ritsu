@@ -94,7 +94,7 @@ def project(code, poll=False):
         code = once(code, "let attempt=trace[index];", """let attempt=trace[index];
             hand=physical::defer_hand(hand,cursor,listener,attempt.deferred);
             hand=physical::delivered(hand,cursor,listener,attempt.delivered);
-            let pending=attempt.pending && !hand.selected;
+            let pending=attempt.pending && !hand.was_notified();
             proof { hand.idle(index,listener); }""")
         code = once(code, "listener = Some(index);",
                     "hand=physical::enroll(hand,index,attempt.peer); listener = Some(index);")
