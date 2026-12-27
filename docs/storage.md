@@ -3961,3 +3961,25 @@ bounded by the life of that share. This leaves the conversion to
 `ptr_ref` at one point in the weak owner implementation. The B328
 mutation checks the common raw extraction. No new unsafe operation
 or trusted primitive is introduced.
+
+### B330. Source projection for the native Strong methods
+
+The SC permissions support a quiescent first attempt. The available
+pointer contracts do not cover native Box conversion or an arbitrary
+unsafe borrow. `crates/verus-memory/check-owner.py` checks the exact
+constructor, destructor, fast-release, allocation and trait bounds
+before extracting the pointer, dereference, count and clone bodies.
+It emits a client of `strong_borrow.rs`, replacing the native
+`as_ref` boundary with a permissioned borrow and injecting the count
+permission. It projects one loop iteration, maps rejection and retry
+to explicit exits, and transfers a fresh fractional credit only on
+successful CAS. Under exclusive SC access only saturation can prevent
+the clone. The iRC11 clients separately check interference.
+
+Run `python3 crates/verus-memory/check-owner.py` with the same `VERUS`
+as the storage suite. Five source mutations cover cross-thread bounds,
+mutable aliasing, raw reconstruction, retry and dropping a spent
+credit. The extractor compares tokens after removing whitespace and
+line comments. This guards against source drift, with expansion,
+unsafe borrow semantics, Box conversion and unwinding still in the
+trusted boundary.

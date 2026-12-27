@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 verus=${VERUS:-.tools/verus-x86-linux/verus}
+VERUS="$verus" python3 crates/verus-memory/check-owner.py
 mkdir -p .tools
 tmp=$(mktemp -d .tools/storage.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
