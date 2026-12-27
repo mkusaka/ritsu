@@ -34,6 +34,11 @@ fn push_key(queue:&mut VecDeque<Key>,observer:&mut Option<u8>,key:Key)->(out:Opt
 
 type Member<H,T>=(Option<H>,Slot<T,Key>);
 
+spec fn peers<H,T>(a:&Arena<Member<H,T>>,b:&Arena<Member<H,T>>,changed:usize)->bool {
+    &&& a.id==b.id && a.slots.len()<=b.slots.len()
+    &&& forall|i:int| 0<=i<a.slots.len() && i!=changed ==> #[trigger] b.slots@[i]==a.slots@[i]
+}
+
 #[verifier::spinoff_prover]
 fn submit<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
     waiter:&mut Option<u8>,submission:Result<H,E>,
@@ -48,6 +53,8 @@ fn submit<H,T,E>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         Ok(owner)=>match out {
             Err(_)=>false,
             Ok((key,notified))=>{
+            &&& peers(old(tasks),final(tasks),key.index)
+            &&& final(tasks).slots.len()<=old(tasks).slots.len()+1
             &&& notified==*old(waiter) && final(waiter).is_none()
             &&& final(queue)@==old(queue)@.push(key)
             &&& key.arena==old(tasks).id && final(tasks).id==old(tasks).id
@@ -271,11 +278,12 @@ fn consume_front<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,rec
     ->(out:(Key,Option<(H,T)>))
     requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
         old(queue)@.len()>0,
-    ensures out.0==old(queue)@[0],
+    ensures out.0==old(queue)@[0],peers(old(tasks),final(tasks),out.0.index),
         final(queue)@==old(queue)@.subrange(1,old(queue)@.len() as int),
         queue_ok(final(tasks),final(queue)@),
         match out.1 {
             None=>{
+                &&& old(tasks).slots@[out.0.index as int].value.unwrap().1==Slot::<T,Key>::Waiting(None)
                 &&& consistent(final(tasks),chain,active)
                 &&& super::valid_key(final(tasks),out.0)
                 &&& final(tasks).slots@[out.0.index as int].value.unwrap().1==Slot::<T,Key>::Waiting(Some(out.0))
@@ -316,6 +324,7 @@ fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         },
     ensures consistent(final(tasks),chain,active),queue_ok(final(tasks),final(queue)@),
         super::valid_key(final(tasks),key),final(queue)@.contains(key),
+        peers(old(tasks),final(tasks),key.index),
         final(tasks).slots@[key.index as int].value.unwrap().1==Slot::<T,Key>::Finished(value),
         final(tasks).slots@[key.index as int].value.unwrap().0==
             old(tasks).slots@[key.index as int].value.unwrap().0,
@@ -363,5 +372,135 @@ fn worker_complete<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
         Ok(None)=>None,
         Err(_)=>{assert(false);None},
     }
+}
+}
+
+verus! {
+// Obtain both queue entries from accepted children. The first poll
+// installs a callback and leaves the other child's probe in place.
+#[verifier::spinoff_prover]
+fn enroll_pair<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,
+    first:H,second:H)->(out:(Key,Key))
+    requires consistent(old(tasks),Seq::empty(),Set::empty()),
+        old(tasks).slots.len()==0,old(queue)@.len()==0,
+    ensures ({
+        let (left,right)=out;
+        &&& left.index!=right.index
+        &&& consistent(final(tasks),Seq::empty(),Set::empty().insert(left.index).insert(right.index))
+        &&& queue_ok(final(tasks),final(queue)@) && final(queue)@==seq![right]
+        &&& super::valid_key(final(tasks),left) && super::valid_key(final(tasks),right)
+        &&& final(tasks).slots@[left.index as int].value==
+            Some((Some(first),Slot::<T,Key>::Waiting(Some(left))))
+        &&& final(tasks).slots@[right.index as int].value==
+            Some((Some(second),Slot::<T,Key>::Waiting(None)))
+    }),
+{
+    let ghost empty=Seq::<usize>::empty();
+    let ghost no_live=Set::<usize>::empty();
+    assert(tail(empty) =~= empty);
+    let mut waiter=None::<u8>;
+    assert(queue_ok(tasks,queue@));
+    let (left,_)=submit(tasks,queue,&mut waiter,Ok::<H,()>(first),
+        Ghost(empty),Ghost(no_live)).unwrap();
+    let ghost one=no_live.insert(left.index);
+    let ghost held=tasks.slots@[left.index as int];
+    let (right,_)=submit(tasks,queue,&mut waiter,Ok::<H,()>(second),
+        Ghost(empty),Ghost(one)).unwrap();
+    assert(tasks.slots@[left.index as int]==held);
+    assert(queue@ =~= seq![left,right]);
+    let ghost queued=tasks.slots@[right.index as int];
+    let (key,pending)=consume_front(tasks,queue,false,Ghost(empty),Ghost(one.insert(right.index)));
+    assert(key==left && pending.is_none());
+    assert(tasks.slots@[right.index as int]==queued);
+    assert(queue@ =~= seq![right]);
+    (left,right)
+}
+}
+
+verus! {
+// The worker reports cancellation for the registered child. A peer
+// succeeds while its original ready key is still in the deque.
+#[verifier::spinoff_prover]
+fn cancel_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque<Key>,
+    first:H,second:H,cancel:E,value:T)->(out:(Key,Key))
+    requires consistent(old(tasks),Seq::empty(),Set::empty()),
+        old(tasks).slots.len()==0,old(queue)@.len()==0,
+    ensures ({
+        let (left,right)=out;
+        &&& left.index!=right.index
+        &&& consistent(final(tasks),Seq::empty(),Set::empty().insert(left.index).insert(right.index))
+        &&& queue_ok(final(tasks),final(queue)@) && final(queue)@==seq![right,left]
+        &&& super::valid_key(final(tasks),left) && super::valid_key(final(tasks),right)
+        &&& final(tasks).slots@[left.index as int].value==
+            Some((Some(first),Slot::<Result<T,E>,Key>::Finished(Err(cancel))))
+        &&& final(tasks).slots@[right.index as int].value==
+            Some((Some(second),Slot::<Result<T,E>,Key>::Finished(Ok(value))))
+    }),
+{
+    let (left,right)=enroll_pair(tasks,queue,first,second);
+    let ghost empty=Seq::<usize>::empty();
+    let ghost live=Set::<usize>::empty().insert(left.index).insert(right.index);
+    let mut waiter=None::<u8>;
+    let target=tasks.get(left).unwrap();
+    assert(target.0==Some(first));
+    assert(target.1==Slot::<Result<T,E>,Key>::Waiting(Some(left)));
+    assert(!queue@.contains(left));
+    let ghost peer=tasks.slots@[right.index as int];
+    let wake=worker_complete(tasks,queue,&mut waiter,left,Err(cancel),Ghost(empty),Ghost(live));
+    assert(wake.is_none());
+    assert(tasks.slots@[right.index as int]==peer);
+    assert(queue@ =~= seq![right,left]);
+    assert(queue@[0]==right && queue@.contains(right));
+    let ghost cancelled=tasks.slots@[left.index as int];
+    let duplicate=worker_complete(tasks,queue,&mut waiter,right,Ok(value),Ghost(empty),Ghost(live));
+    assert(duplicate.is_none());
+    assert(tasks.slots@[left.index as int]==cancelled);
+    (left,right)
+}
+}
+
+verus! {
+// Execute both projected join iterations. Neither key may still name
+// an abort target after both owners have been returned.
+#[verifier::spinoff_prover]
+fn drain_pair<H,T,E>(tasks:&mut Arena<Member<H,Result<T,E>>>,queue:&mut VecDeque<Key>,
+    first:H,second:H,cancel:E,value:T)
+    ->(out:((Key,H,Result<T,E>),(Key,H,Result<T,E>),Ghost<Seq<usize>>))
+    requires consistent(old(tasks),Seq::empty(),Set::empty()),
+        old(tasks).slots.len()==0,old(queue)@.len()==0,
+    ensures out.0.0.index!=out.1.0.index,
+        out.0.1==second,out.0.2==Ok(value),out.1.1==first,out.1.2==Err(cancel),
+        !super::valid_key(final(tasks),out.0.0),!super::valid_key(final(tasks),out.1.0),
+        consistent(final(tasks),out.2@,Set::empty()),final(tasks).len==0,
+        final(queue)@.len()==0,
+{
+    let (left,right)=cancel_pair(tasks,queue,first,second,cancel,value);
+    let ghost empty=Seq::<usize>::empty();
+    let ghost live=Set::<usize>::empty().insert(left.index).insert(right.index);
+    let ghost cancelled=tasks.slots@[left.index as int];
+    let (a,ready)=consume_front(tasks,queue,false,Ghost(empty),Ghost(live));
+    assert(a==right && ready.is_some());
+    let (peer,success)=ready.unwrap();
+    assert(success==Ok(value));
+    assert(tasks.slots@[left.index as int]==cancelled);
+    assert(queue@ =~= seq![left]);
+    let ghost rest=live.remove(right.index);
+    let ghost free=recycle(empty,right.index,right.generation);
+    let (b,error)=consume_front(tasks,queue,false,Ghost(free),Ghost(rest));
+    assert(b==left && error.is_some());
+    let (held,failure)=error.unwrap();
+    assert(failure==Err(cancel));
+    let ghost after=recycle(free,left.index,left.generation);
+    proof {
+        assert(rest.remove(left.index) =~= Set::<usize>::empty());
+        assert(consistent(tasks,after,Set::empty()));
+        assert(!super::valid_key(tasks,right));
+        assert(!super::valid_key(tasks,left));
+    }
+    let stale=tasks.get(right);
+    assert(stale.is_none());
+    let retired=tasks.get(left);
+    assert(retired.is_none());
+    ((a,peer,success),(b,held,failure),Ghost(after))
 }
 }

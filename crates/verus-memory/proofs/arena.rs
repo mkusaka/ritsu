@@ -79,7 +79,7 @@ fn insert<T>(v:&mut Vec<Cell<T>>,free:&mut Option<usize>,x:T,
     requires state(old(v)@,*old(free),chain,live),
         old(free).is_none() ==> old(v).len()<usize::MAX,
     ensures state(final(v)@,*final(free),tail(chain),live.insert(out.0)),
-        old(v).len()<=final(v).len(),
+        old(v).len()<=final(v).len()<=old(v).len()+1,
         old(free).is_none() ==> out.0==old(v).len() && out.1==0,
         old(free).is_some() ==> out.0==old(free).unwrap() && out.1==old(v)@[out.0 as int].generation,
         forall|i:usize,g:u64| #[trigger] expired(old(v)@,chain,i,g) ==>

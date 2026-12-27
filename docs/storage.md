@@ -6000,3 +6000,34 @@ the default. Without it the checker stays serial so the outer proof
 runner can control its own parallelism. Run
 `python3 crates/verus-memory/tests/owner_workers.py` to test colliding
 filenames, cleanup and failure propagation without a verifier.
+
+### B530. Derive a pending child beside an unpolled peer
+
+The Arena client starts with empty storage and an empty ready deque.
+Two accepted submissions create distinct live keys, then the projected
+join loop consumes the first probe. Its observer names the first key
+and the second receipt remains unobserved at the only queued key.
+Admission, completion and dequeue expose a frame for every other
+physical slot. Insertion grows storage by at most one, establishing
+space for the second admission. Worker acceptance is still an input.
+
+### B531. Targeted cancellation with a ready peer
+
+The new client uses both admissions, selects the pending child's
+actual Arena receipt and applies an error reported by its worker.
+The callback appends exactly one probe behind the peer. Successful
+peer settlement preserves that order and both owners, with the error
+and success stored in their respective slots. A control redirects
+the cancellation lookup to the unpolled peer. Cancellation winning
+the worker race is conditional. An abort request can lose to a
+running poll, and the lookup does not prove weak upgrade or dispatch.
+
+### B532. Deliver each peer's own outcome and retire both keys
+
+Two projected join iterations consume the queue derived by B531.
+The queued peer returns its successful result with its own receipt,
+then the registered child returns the error with its own receipt.
+The deque and live set are empty. Neither key resolves through Arena
+lookup, and the caller receives the post-removal free-chain witness.
+The client verifies this serialized interleaving, including concrete
+queue and storage operations. General worker liveness remains separate.

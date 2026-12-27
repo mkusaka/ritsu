@@ -228,3 +228,44 @@ fn compact_abort_handles_cancel_only_their_original_generation() {
         rt.shutdown();
     }
 }
+
+#[test]
+fn targeted_abort_preserves_an_unpolled_peer() {
+    for rt in pools() {
+        let ex = LocalExecutor::new();
+        for compact in [false, true] {
+            let mut set = rt.join_set();
+            let waiting = set.spawn(pending::<usize>()).unwrap();
+            {
+                let mut next = std::pin::pin!(set.join_next());
+                assert!(next
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+            }
+            let peer = set.spawn(async { 42 }).unwrap();
+            let abort = if compact {
+                set.compact_abort_handle(waiting).unwrap()
+            } else {
+                set.abort_handle(waiting).unwrap()
+            };
+            abort.abort();
+            let (first, outcome) = ex.run_until(set.join_next()).unwrap();
+            assert_eq!(set.len(), 1);
+            assert!(set.abort_handle(first).is_none());
+            abort.abort();
+            let last = ex.run_until(set.join_next()).unwrap();
+            if first == waiting {
+                assert_eq!(outcome, Err(Cancelled.into()));
+                assert_eq!(last, (peer, Ok(42)));
+            } else {
+                assert_eq!((first, outcome), (peer, Ok(42)));
+                assert_eq!(last, (waiting, Err(Cancelled.into())));
+            }
+            assert!(set.abort_handle(waiting).is_none());
+            assert!(set.compact_abort_handle(peer).is_none());
+            assert!(ex.run_until(set.join_next()).is_none());
+        }
+        rt.shutdown();
+    }
+}

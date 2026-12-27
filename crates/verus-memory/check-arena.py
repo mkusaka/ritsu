@@ -279,7 +279,7 @@ impl<T> Arena<T> {
         ensures consistent(final(self),tail(chain),live.insert(out.index)),final(self).id==old(self).id,
             final(self).len==old(self).len+1,valid_key(final(self),out),!live.contains(out.index),
             final(self).slots@[out.index as int].value==Some(value),
-            old(self).slots.len()<=final(self).slots.len(),
+            old(self).slots.len()<=final(self).slots.len()<=old(self).slots.len()+1,
             forall|i:int| 0<=i<old(self).slots.len() && i!=out.index ==>
                 #[trigger] final(self).slots@[i]==old(self).slots@[i],
             old(self).free.is_none() ==> out.index==old(self).slots.len() && out.generation==0,
@@ -876,6 +876,8 @@ def verify(directory, verifier, owner, exact):
          "assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int))"),
         ("worker_complete", "let notified=push_key(queue,waiter,callback);",
          "let notified=None::<u8>;", "assert(queue@.len()==old(queue)@.len()+1)"),
+        ("cancel_pair", "let target=tasks.get(left).unwrap();", "let target=tasks.get(right).unwrap();",
+         "assert(target.1==Slot::<Result<T,E>,Key>::Waiting(Some(left)))"),
         ("after_join", "let direct=tasks.get(old_key);", "let direct=tasks.get(current);",
          "assert(direct.is_none())"),
     ):
@@ -919,5 +921,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, seven JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, eight JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")
