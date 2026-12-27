@@ -8,14 +8,6 @@ publish = false
 
 [features]
 # Variants to compare. Each replaces one part and is chosen when the crate is built.
-# The cells of a task check at run time that their access is exclusive.
-checked-cells = ["plain-cells"]
-# The task module with an unsafe call at each access.
-plain-cells = []
-# A right to a cell holds the guard of a mutex, so that a second one is noticed.
-held-guards = []
-# The future of a task lives in a box of its own, without unsafe code.
-boxed-futures = ["checked-cells"]
 # The latest task that a worker woke runs before the others, three times in a row at most.
 wake-slot = []
 # No wake when the worker in the event queue leaves it.

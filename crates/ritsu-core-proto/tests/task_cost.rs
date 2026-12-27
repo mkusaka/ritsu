@@ -54,20 +54,8 @@ fn spawn_and_join_costs() {
     drop(handle);
     let (calls, bytes) = (COUNT.get().0 - before.0, COUNT.get().1 - before.1);
     println!("{calls} allocations, {bytes} bytes");
-    // The standard library of macOS allocates each mutex when it is first locked.
-    let guarded = cfg!(any(feature = "checked-cells", feature = "held-guards"));
-    let mutexes = if !guarded || cfg!(target_os = "linux") {
-        0
-    } else {
-        2
-    };
-    assert_eq!(
-        calls - mutexes,
-        1 + usize::from(cfg!(feature = "boxed-futures"))
-    );
-    if mutexes == 0 {
-        assert!(bytes <= 128, "{bytes} bytes");
-    }
+    assert_eq!(calls, 1);
+    assert!(bytes <= 128, "{bytes} bytes");
 }
 
 /// A future that keeps `N` bytes across its await and hands its waker out.

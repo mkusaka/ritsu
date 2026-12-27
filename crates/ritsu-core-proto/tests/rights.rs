@@ -59,9 +59,6 @@ fn build(name: &str, program: &str, kind: &[&str]) -> Result<PathBuf, String> {
         .arg(&directory)
         .args(kind)
         .arg(&file);
-    if cfg!(feature = "held-guards") {
-        command.args(["--cfg", "feature=\"held-guards\""]);
-    }
     let output = command.output().unwrap();
     if output.status.success() {
         Ok(directory)
@@ -195,9 +192,7 @@ fn a_right_belongs_to_its_task() {
     );
 }
 
-// The guard of a mutex never leaves its thread, so with it the twin does not compile either.
 #[test]
-#[cfg(not(feature = "held-guards"))]
 fn a_right_to_a_value_of_this_thread_stays_here() {
     let program = |value: &str| {
         format!(

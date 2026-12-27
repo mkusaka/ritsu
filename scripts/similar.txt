@@ -40,11 +40,5 @@ ritsu/runtime.rs:spawn_wait ~ ritsu/runtime/join_set.rs:spawn_wait
 # Trait methods of different streams, each a call to append_from in its own wait.
 ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
 
-# The task module of the prototype before its rights were values. It is kept for one
-# comparison of times and then removed, together with these lines.
-ritsu-core-proto/task.rs:poll ~ ritsu-core-proto/task_plain.rs:poll
-ritsu-core-proto/task.rs:refused ~ ritsu-core-proto/task_plain.rs:refused
-ritsu-core-proto/task.rs:run ~ ritsu-core-proto/task_plain.rs:run
-
 # The model has to offer the interface of the real queue, and that is the larger part.
 ritsu-core-proto/sys/epoll.rs:wait ~ ritsu-core-proto/sys/model.rs:wait

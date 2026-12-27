@@ -17,9 +17,4 @@ mod slab;
 pub mod source;
 pub mod state;
 mod sys;
-#[cfg(not(feature = "plain-cells"))]
-pub mod task;
-/// The version before the rights were values. For one comparison, then it goes.
-#[cfg(feature = "plain-cells")]
-#[path = "task_plain.rs"]
 pub mod task;

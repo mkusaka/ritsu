@@ -108,6 +108,8 @@ Creators of an `Owned`, the value that allows access: `begin`, `finish`, `reclai
 `place` for the side of the handle. **All six are covered by the proof on their production text.**
 The error that Miri found was one of aliasing, so no proof would have found it.
 
+All but the typed rights were built, measured and [removed](#results).
+
 | Variant | Unsafe places for tasks | Cost of the check |
 | --- | ---: | --- |
 | `plain-cells`, the first default | 13 blocks, one `Sync` | None |
@@ -557,5 +559,42 @@ System calls: 8.0 for a lone request (9.0 before, Ritsu 6.2) and 4.2 for a wake 
 Ritsu 2.1). Two of the 8 are a futex call on each side, because the first worker that leaves its sleep wakes the
 one that watches.
 
+**A fault in the measured version**, found later: a sleeper could stay marked as searching, and then
+nobody was called any more. The simulation needs a widened window to show it. The runs show no sign of it, but
+they did not look for it.
+
 **Evening out busy queues, seen afterwards and not part of the rules:** with `@l1` the p99 to Ritsu is 1.00 and 0.88
 with 1,000 connections in the latency run, and it does not change that with 64.
+
+## Third round
+
+**Fixed on 2026-12-28, before any of these runs started.** A host counts with the median of the ratios within
+its rounds, a scenario with the median of its hosts. No round is added or left out.
+
+| Run | Runtimes | Scenarios | Size |
+| --- | --- | --- | --- |
+| Threads, traced | ritsu, tokio, proto-lazy, with `@2000` and `@1000000` | One lone connection, 5,000 requests/s, 20,000 with 1,000 connections and with all on one worker | 3 hosts, 3 rounds |
+| Price of the watch, not traced | The same | Everything paced, and 64 busy connections | 6 hosts, 5 rounds |
+| Four cells, not traced | tokio, proto-lazy with `@h32:l0`, `@h32`, `@l0` and as it is | 1,000 busy connections, all skew scenarios | 8 hosts, 6 rounds |
+
+**Attribution. These explain, and change nothing.**
+
+- **The promise of a millisecond** costs what `@1000000` saves, a look once in a second. It explains the CPU at 5,000
+  requests/s if that arm is at most 1.05 of Ritsu. The reading to refute: a timed wake costs about 5 µs, so
+  1,000 a second are 1 µs or 7% for each reply.
+- **A second reading:** the watcher rests after two looks that find all asleep, even if requests ran between
+  them. Then each request wakes it. The futex calls of the second thread for each reply show that.
+- **All connections on one worker:** the reading is that Ritsu is cheap because its second worker never wakes. It is
+  refuted if the second thread of the prototype has less than a tenth of the sleeps of both threads, or if
+  both runtimes have the same number of sleeps for each reply within 10%.
+- **64 connections:** the p99 depends on the EPYC 7763 if all hosts of that type are above 1.05 and the median of the
+  others is not. Without at least two hosts of each kind there is no answer.
+
+**Four cells.** The value is p99 with 1,000 connections, for each payload.
+
+- **No limit wins** over 32, both with even queues, if it is at most 0.97 in one payload and at most 1.02 in the other.
+- **If both are within 0.97 and 1.03,** the limit does not matter and goes, because that is less code.
+- **Otherwise the limit is 32.**
+- Even queues stay by the same first rule against `l0`, with the limit that was chosen.
+- Whatever wins keeps at least 90% of Tokio's replies/s with all connections on one worker, and is at most
+  1.05 of `@h32:l0` in the p99 of the other skew scenarios.

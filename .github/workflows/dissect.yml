@@ -9,7 +9,7 @@ on:
         description: Regular expression for the scenarios
         default: closed-1000-64
       group:
-        description: dissect, or prototype-scaling for counts with 4 to 64 workers
+        description: dissect, threads for the work of each thread, or prototype-scaling for counts with 4 to 64 workers
         default: dissect
       rounds:
         description: Rounds of all runtimes

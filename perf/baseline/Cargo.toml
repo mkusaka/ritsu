@@ -26,10 +26,6 @@ ritsu-core-proto = { path = "../../crates/ritsu-core-proto", optional = true }
 proto = ["dep:ritsu-core-proto"]
 proto-lazy = ["proto", "ritsu-core-proto/lazy-role"]
 proto-lazy-slot = ["proto-lazy", "ritsu-core-proto/wake-slot"]
-proto-lazy-checked = ["proto-lazy", "ritsu-core-proto/checked-cells"]
-proto-lazy-boxed = ["proto-lazy", "ritsu-core-proto/boxed-futures"]
-proto-lazy-plain = ["proto-lazy", "ritsu-core-proto/plain-cells"]
-proto-lazy-guards = ["proto-lazy", "ritsu-core-proto/held-guards"]
 proto-counters = ["proto", "ritsu-core-proto/counters"]
 
 # For the size of the smallest program only. Everything else uses release.

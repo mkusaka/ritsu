@@ -54,8 +54,7 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # events of one wait and h8 the most tasks that move at once, as in proto-lazy@b64:h8.
 # l0 leaves the queues of busy workers uneven.
 PROTOTYPES = {name: name for name in (
-    "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-checked", "proto-lazy-boxed",
-    "proto-lazy-plain", "proto-lazy-guards")}
+    "proto", "proto-lazy", "proto-lazy-slot")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -629,6 +628,82 @@ def prototype_scaling(options):
     WORKERS = before
 
 
+# What each thread of a server did, the same for every runtime. The tracing costs time, so
+# the CPU times of such a run are only good to compare the threads.
+THREADS = """
+tracepoint:raw_syscalls:sys_enter /pid == %d/ { @calls[tid, args.id] = count(); }
+tracepoint:sched:sched_switch /pid == %d && args.prev_state != 0/ { @sleeps[tid] = count(); }
+tracepoint:syscalls:sys_exit_epoll_wait, tracepoint:syscalls:sys_exit_epoll_pwait,
+tracepoint:syscalls:sys_exit_epoll_pwait2 /pid == %d/ {
+  if (args.ret > 0) { @full[tid] = count(); @events[tid] = sum(args.ret); } else { @empty[tid] = count(); }
+}
+interval:ms:%d { exit(); }
+"""
+CALLS = {0: "read", 1: "write", 35: "nanosleep", 44: "sendto", 45: "recvfrom", 202: "futex", 230: "clock_nanosleep",
+         232: "epoll_wait", 281: "epoll_pwait", 286: "timerfd_settime", 441: "epoll_pwait2"}
+LONE = [("lone", 1, SMALL, "closed", "plain")]
+
+
+def ran(pid):
+    """Nanoseconds on a CPU of each thread."""
+    return {int(path.parent.name): int(path.read_text().split()[0]) for path in Path(f"/proc/{pid}/task").glob("*/schedstat")}
+
+
+def threads(options):
+    """Sleeps, waits, events and system calls of each thread for each reply."""
+    build()
+    build_prototypes(options.runtimes)
+    run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+    cpus = defaults.cpu_sets()
+    print("| Scenario | Runtime | Round | Thread | CPU us | Sleeps | Waits with events | Events of such a wait | Empty waits | Calls |\n|"
+          + " --- |" * 2 + " ---: |" * 7 + " --- |")
+    for case in [case for cases in (*SOCKETS.values(), LONE) for case in cases if re.fullmatch(options.only, case[0])]:
+        name, conns, payload, load, mode = case
+        for number in range(options.rounds):
+            turn = number % len(options.runtimes)
+            for runtime in options.runtimes[turn:] + options.runtimes[:turn]:
+                children = []
+                try:
+                    server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
+                    children.append(server)
+                    address, _ = server.expect("listening")
+                    client = defaults.Child(cpus[1], defaults.BIN / "defaults_client", f"tcp:{address[0]}",
+                                            conns, payload, load, WARM, WINDOW)
+                    children.append(client)
+                    client.expect("connected")
+                    server.send("noise")
+                    pid = server.process.pid
+                    client.send("go")
+                    # Attaching takes about a second. So it counts for a quarter of the window, in its middle.
+                    trace = subprocess.Popen(["sudo", "bpftrace", "-e", THREADS % (pid, pid, pid, WINDOW // 4)],
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    client.expect("begin")
+                    before = ran(pid)
+                    client.expect("end")
+                    after = ran(pid)
+                    _, lines = client.expect("done")
+                    text = trace.communicate(timeout=30)[0]
+                finally:
+                    for child in children:
+                        child.close()
+                replies = next(int(line[1]) for line in lines if line[0] == "replies")
+                counted = replies / 4
+                found = {key: {int(tid): int(value) for tid, value in re.findall(rf"@{key}\[(\d+)\]: (\d+)", text)}
+                         for key in ("sleeps", "full", "events", "empty")}
+                calls = {}
+                for tid, call, value in re.findall(r"@calls\[(\d+), (\d+)\]: (\d+)", text):
+                    calls.setdefault(int(tid), {})[CALLS.get(int(call), call)] = int(value) / counted
+                order = sorted(after, key=lambda tid: before.get(tid, 0) - after[tid])
+                for place, tid in enumerate(order, 1):
+                    if tid not in calls:
+                        continue
+                    sleeps, full, events, empty = (found[key].get(tid, 0) for key in ("sleeps", "full", "events", "empty"))
+                    listed = ", ".join(f"{call} {value:.3f}" for call, value in sorted(calls[tid].items(), key=lambda part: -part[1])
+                                       if value >= 0.001)
+                    print(f"| {name} | {runtime} | {number} | {place} | {(after[tid] - before.get(tid, 0)) / 1000 / replies:.2f} "
+                          f"| {sleeps / counted:.3f} | {full / counted:.3f} | {events / max(full, 1):.2f} | {empty / counted:.3f} | {listed} |", flush=True)
+
+
 def prototype_work(options):
     """What a worker did for each reply: moves, calls, handovers, sleeps and looks."""
     run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
@@ -763,7 +838,7 @@ def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "dissect", "compare"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "dissect", "compare"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -782,6 +857,8 @@ def main():
         return prototype_scaling(options)
     if options.group == "prototype-counts":
         return prototype_counts(options)
+    if options.group == "threads":
+        return threads(options)
     if options.group == "dissect":
         return dissect(options)
     if options.group == "prototype-work":
