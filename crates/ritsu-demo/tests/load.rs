@@ -595,6 +595,8 @@ async fn settle(web: &Web, server: &Server, site: &Site, base: Option<&Sample>) 
             && metric(&page, "demo_chat_members") == 0
             && metric(&page, "demo_hooks_pending") == 0
             && metric(&page, "demo_hooks_running") == 0
+            // This connection, the log, the janitor and four hook runners.
+            && metric(&page, "ritsu_tasks") <= 7
             && std::fs::read_dir(site.data().join("tmp")).unwrap().count() == 0;
         if quiet && base.is_none_or(|base| fds <= base.fds) {
             assert_eq!(metric(&page, "demo_hooks_failed_total"), 0);

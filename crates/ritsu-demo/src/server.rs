@@ -15,7 +15,7 @@ use ritsu::{
     future::{self, either, Either},
     io::{timeout_at, AsyncRead, AsyncWrite, Listener, Stream},
     runtime::Spawner,
-    signal::{Signal, SignalKind},
+    signal::{SignalKind, Termination},
     supervisor::{ChildSpec, Failure, Restart, Supervisor},
     sync::{CancellationToken, WaitGroup},
     time::Backoff,
@@ -51,6 +51,8 @@ pub struct App {
     pub pending: WaitGroup,
     pub stop: CancellationToken,
     pub polling: usize,
+    /// Counts the tasks of the runtime.
+    pub spawner: Spawner,
 }
 
 /// How the service ended.
@@ -124,8 +126,7 @@ async fn serve(
     polling: usize,
 ) -> Result<(Outcome, Instant), Box<dyn Error>> {
     // Listen before anything is announced, so that no signal is missed.
-    let mut interrupt = Signal::new(SignalKind::INTERRUPT)?;
-    let mut terminate = Signal::new(SignalKind::TERMINATE)?;
+    let mut requests = Termination::new()?;
     let quota = Quota {
         paste: config.max_paste,
         bytes: config.max_store,
@@ -158,6 +159,7 @@ async fn serve(
         pending: WaitGroup::new(),
         stop: stop.clone(),
         polling,
+        spawner: spawner.clone(),
         config,
     });
 
@@ -170,16 +172,16 @@ async fn serve(
     let signals = async {
         loop {
             // Ends the process at the second signal.
-            let kind = ritsu::select! {
-                result = interrupt.recv() => result.map(|()| "SIGINT"),
-                result = terminate.recv() => result.map(|()| "SIGTERM"),
-            };
-            match kind {
+            match requests.recv().await {
                 Ok(_) if stop.is_cancelled() => {
                     eprintln!("Second signal, exiting without draining");
                     std::process::exit(130);
                 }
                 Ok(kind) => {
+                    let kind = match kind {
+                        SignalKind::INTERRUPT => "SIGINT",
+                        _ => "SIGTERM",
+                    };
                     log::event("info", "stopping", &[("signal", &kind)]);
                     let _ = deadline.set(Instant::now() + drain);
                     stop.cancel();
@@ -301,35 +303,36 @@ async fn background(
     stop: CancellationToken,
 ) {
     let spec = ChildSpec {
-        // Exhausting a limit would stop every other child too.
-        limit: None,
         backoff: Backoff::exponential(Duration::from_millis(50), Duration::from_secs(10)),
         grace: Some(Duration::from_secs(1)),
         ..ChildSpec::new(Restart::OnFailure)
     };
-    let supervisor = Supervisor::new(stop);
-    let (shared, workers) = (app.clone(), spawner.clone());
-    supervisor.add(spec, move |stop| {
-        owned(&workers, janitor::work(shared.clone(), stop))
+    let supervisor = Supervisor::<io::Error>::new(stop).on_restart(|id, event| {
+        let fields: [(&str, &dyn Display); 3] = [
+            ("child", &format!("{id:?}")),
+            ("restarts", &event.restarts),
+            ("last", &describe(event.last)),
+        ];
+        log::event("error", "background task restarts", &fields);
+    });
+    let shared = app.clone();
+    supervisor.add_spawned(spec, spawner, move |stop| {
+        janitor::work(shared.clone(), stop)
     });
     for _ in 0..app.config.hook.as_ref().map_or(0, |_| app.config.hook_jobs) {
-        let (shared, workers, jobs) = (app.clone(), spawner.clone(), jobs.clone());
-        supervisor.add(spec, move |stop| {
+        let (shared, jobs) = (app.clone(), jobs.clone());
+        supervisor.add_spawned(spec, spawner, move |stop| {
             let work = hook::work(shared.clone(), jobs.clone(), stop);
-            owned(&workers, async move {
+            async move {
                 work.await;
                 Ok(())
-            })
+            }
         });
     }
     drop(jobs);
     supervisor
         .run_with(|id, report| {
-            let last = match &report.last {
-                Some(Err(Failure::Error(error))) => error.as_str(),
-                Some(Err(_)) => "lost",
-                _ => "ok",
-            };
+            let last = report.last.as_ref().map_or("never ran".into(), describe);
             let end = format!("{:?}", report.reason);
             let fields: [(&str, &dyn Display); 4] = [
                 ("child", &format!("{id:?}")),
@@ -342,23 +345,13 @@ async fn background(
         .await;
 }
 
-/// Run a child on a worker instead of inside the supervisor. Dropping the
-/// future cancels the task.
-fn owned(
-    spawner: &Spawner,
-    work: impl Future<Output = io::Result<()>> + Send + 'static,
-) -> impl Future<Output = Result<(), String>> + Send {
-    let task = spawner.spawn(work).map_err(|error| error.to_string());
-    async move {
-        let result = match task?.await {
-            Ok(result) => result.map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
-        // The supervisor reports only the last failure, so tell each one.
-        if let Err(error) = &result {
-            log::event("error", "background task failed", &[("error", error)]);
-        }
-        result
+/// How a run ended. The panic hook has already logged the text of a panic.
+fn describe(result: &Result<(), Failure<io::Error>>) -> String {
+    match result {
+        Ok(()) => "ok".into(),
+        Err(Failure::Error(error)) => error.to_string(),
+        Err(Failure::Panic(_)) => "panicked".into(),
+        Err(Failure::Aborted) => "aborted".into(),
     }
 }
 

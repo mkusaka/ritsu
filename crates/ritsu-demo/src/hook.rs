@@ -3,10 +3,13 @@ use crate::{log, metrics::Guard, server::App};
 use ritsu::{
     channel::mpmc,
     io::timeout,
-    process::Command,
+    process::{Command, Overflow},
     sync::{CancellationToken, Worker},
 };
-use std::{io, os::unix::process::CommandExt, path::PathBuf, process::Stdio, sync::Arc};
+use std::{io, path::PathBuf, process::Stdio, sync::Arc};
+
+/// Bytes of the error output that a log line may contain.
+const COMPLAINT: usize = 512;
 
 /// One command to run.
 pub struct Job {
@@ -53,14 +56,20 @@ async fn run(app: &App, job: Job) {
         .env("PASTE_SIZE", job.size.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    // Ctrl-C on a terminal reaches the whole foreground group.
-    command.as_std_mut().process_group(0);
-    let outcome = timeout(app.config.hook_timeout, command.status()).await;
+        .kill_on_drop(true)
+        // The timeout then also kills what the command started, and Ctrl-C on
+        // a terminal does not reach it before the drain.
+        .new_process_group();
+    // Ends when the command and everyone who shares its stderr has finished.
+    let run = command.output_limited(COMPLAINT, Overflow::Discard);
+    let outcome = timeout(app.config.hook_timeout, run).await;
+    let complaint = match &outcome {
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stderr),
+        _ => "".into(),
+    };
     let (counter, outcome): (_, &dyn std::fmt::Display) = match &outcome {
-        Ok(Ok(status)) if status.success() => (&app.metrics.hooks_ok, status),
-        Ok(Ok(status)) => (&app.metrics.hooks_failed, status),
+        Ok(Ok(output)) if output.status.success() => (&app.metrics.hooks_ok, &output.status),
+        Ok(Ok(output)) => (&app.metrics.hooks_failed, &output.status),
         Ok(Err(error)) => (&app.metrics.hooks_failed, error),
         Err(_) => (&app.metrics.hooks_killed, &"killed after the timeout"),
     };
@@ -68,7 +77,11 @@ async fn run(app: &App, job: Job) {
     log::event(
         "info",
         "hook",
-        &[("paste", &job.name), ("outcome", outcome)],
+        &[
+            ("paste", &job.name),
+            ("outcome", outcome),
+            ("stderr", &complaint.trim_end()),
+        ],
     );
 }
 

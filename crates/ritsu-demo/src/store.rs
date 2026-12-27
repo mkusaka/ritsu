@@ -6,9 +6,8 @@
 use ritsu::{
     fs::{File, FileSystem},
     io::AsyncWrite,
-    oneshot,
     runtime::Spawner,
-    sync::{OwnedPermit, RwLock, Semaphore},
+    sync::{OwnedPermit, OwnedRwLockWriteGuard, RwLock, Semaphore},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -79,7 +78,7 @@ pub struct Store {
     pastes: PathBuf,
     temporary: PathBuf,
     quota: Quota,
-    index: RwLock<Index>,
+    index: Arc<RwLock<Index>>,
     uploads: Semaphore,
     /// Temporary files that belong to a live upload.
     active: Mutex<HashSet<PathBuf>>,
@@ -137,7 +136,7 @@ impl Store {
             pastes,
             temporary,
             quota,
-            index: RwLock::new(index),
+            index: Arc::new(RwLock::new(index)),
             uploads: Semaphore::new(MAX_UPLOADS),
             active: Mutex::default(),
             next: AtomicU64::new(next),
@@ -210,9 +209,10 @@ impl Store {
         condition: impl Fn(&Entry) -> bool + Send + 'static,
     ) -> io::Result<bool> {
         let (store, name) = (self.clone(), name.to_owned());
+        let index = self.index.clone().write_owned().await;
         uninterrupted(async move {
             {
-                let mut index = store.index.write().await;
+                let mut index = index;
                 if !index.entries.get(&name).is_some_and(condition) {
                     return Ok(false);
                 }
@@ -261,19 +261,14 @@ impl Store {
 
 /// Run a section to its end even if the caller is dropped. A cancelled file
 /// operation can still take effect, so releasing the lock before that would
-/// let an old rename overtake a new one.
+/// let an old rename overtake a new one. Callers take the lock first and move
+/// the guard into the section, so those still waiting for it can leave and do
+/// not occupy a task.
 async fn uninterrupted<T: Send + 'static>(
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> io::Result<T> {
-    let (tx, rx) = oneshot::channel();
-    let task = async move {
-        let _ = tx.send(section.await);
-    };
     let spawner = Spawner::current().map_err(io::Error::other)?;
-    let task = spawner.spawn_wait(task).await;
-    task.map_err(|_| io::Error::other("the runtime is closed"))?
-        .detach();
-    rx.await.map_err(io::Error::other)
+    Ok(spawner.shield(section).await?)
 }
 
 /// Marks a temporary file as used until dropped.
@@ -320,12 +315,16 @@ impl Upload {
     pub async fn commit(self, name: String) -> Result<(Entry, bool), Refused> {
         // The slow part, outside the lock.
         self.file.sync_all().await?;
-        uninterrupted(self.publish(name)).await?
+        let index = self.mark.store.index.clone().write_owned().await;
+        uninterrupted(self.publish(name, index)).await?
     }
 
-    async fn publish(self, name: String) -> Result<(Entry, bool), Refused> {
+    async fn publish(
+        self,
+        name: String,
+        mut index: OwnedRwLockWriteGuard<Index>,
+    ) -> Result<(Entry, bool), Refused> {
         let store = &self.mark.store;
-        let mut index = store.index.write().await;
         let old = index.entries.get(&name).copied();
         let bytes = index.bytes - old.map_or(0, |old| old.size) + self.size;
         let count = index.entries.len() + usize::from(old.is_none());

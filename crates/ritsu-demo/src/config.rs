@@ -231,8 +231,10 @@ impl Config {
         if self.hosts.is_empty() && (public(self.http) || public(self.https)) {
             return Err("binding to a public address needs --allow-host".into());
         }
-        // Each connection is a task, and so is the end of each upload. A
-        // connection keeps its place while it waits for that one.
+        // Each connection is a task, and so is the end of each upload and of
+        // each removal. A connection keeps its place while it waits for that
+        // one. If the end cannot start, it holds the lock and all others wait
+        // for it, so one free place is enough and the rest is reserve.
         // The log and the janitor run all the time.
         let listeners = usize::from(self.http.is_some()) + usize::from(self.https.is_some());
         let tasks = listeners

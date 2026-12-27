@@ -218,6 +218,7 @@ async fn metrics(app: &App) -> String {
         ("demo_chat_members", app.room.members() as u64),
         ("demo_hooks_pending", app.pending.remaining() as u64),
         ("demo_polling_workers", app.polling as u64),
+        ("ritsu_tasks", app.spawner.outstanding_tasks() as u64),
     ];
     // Both supported systems list the descriptors of the caller here.
     let fds = ritsu::fs::FileSystem::shared().read_dir("/dev/fd").await;

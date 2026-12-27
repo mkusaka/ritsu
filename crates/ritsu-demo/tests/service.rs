@@ -289,6 +289,47 @@ fn commands_get_literal_arguments_and_the_request_id() {
 }
 
 #[test]
+fn a_hanging_command_is_killed_with_everything_it_started() {
+    let site = Site::new();
+    let (script, pids) = (site.root.join("hook.sh"), site.root.join("pid"));
+    let text = "case $PASTE_NAME in\nbad) echo no such paste >&2; exit 4;;\nesac\nsleep 1000 &\necho $! >\"$0.tmp\"\nmv \"$0.tmp\" \"$(dirname \"$0\")/pid\"\nwait\n";
+    std::fs::write(&script, text).unwrap();
+    let server = site.start(&[
+        "--hook",
+        "/bin/sh",
+        "--hook-arg",
+        script.to_str().unwrap(),
+        "--hook-timeout-ms",
+        "2000",
+    ]);
+    let web = site.web();
+    run(async {
+        for name in ["bad", "hang"] {
+            let url = server.url(false, &format!("/pastes/{name}"));
+            assert_eq!(send(&web, Method::Put, &url, "x").await.status, 201);
+        }
+        reaches(&web, &server, "demo_hooks_failed_total", 1).await;
+        reaches(&web, &server, "demo_hooks_killed_total", 1).await;
+    });
+    let start = Instant::now();
+    while !read(&server.log).contains("\"stderr\":\"no such paste\"") {
+        assert!(start.elapsed() < LIMIT, "{}", read(&server.log));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A signal of zero only asks whether the process exists.
+    let pid = read(&pids).trim().to_owned();
+    let alive = || {
+        let mut kill = std::process::Command::new("kill");
+        kill.args(["-0", &pid]).stderr(std::process::Stdio::null());
+        kill.status().unwrap().success()
+    };
+    while alive() {
+        assert!(start.elapsed() < LIMIT, "descendant {pid} survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn old_pastes_expire() {
     let site = Site::new();
     let server = site.start(&["--ttl-seconds", "1", "--compact-ms", "50"]);
