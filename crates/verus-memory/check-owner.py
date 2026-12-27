@@ -143,7 +143,12 @@ def locked_projection(text):
     """)
     pair = compact(upgrade).split("=", 2)[2].split("?", 1)[0]
     pair = (pair.replace("self.anchor.clone()",
-                         "verus_exec_expr!(weak.clone_once(Tracked(&mut current)).unwrap())")
+                         """verus_exec_expr!({
+                             match weak.clone_once(Tracked(&mut current)) {
+                                 Some(anchor)=>anchor,
+                                 None=>return (Tracked(current),Upgrade::AnchorFull),
+                             }
+                         })""")
             .replace("retain(payload)",
                      "verus_exec_expr!(payload.clone_once(Tracked(&mut *owners)))"))
     release = compact(locked).split(";", 1)[1]
@@ -225,24 +230,33 @@ fn release_locked<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Cou
     (detached,Tracked(rest))
 }
 type Guard<T>=vstd::cell::pcell::PointsTo<Option<Counted<T>>>;
+enum Upgrade<T> { Closed, AnchorFull, PayloadFull, Active(Counted<Slot<T>>,Counted<T>) }
 
 // The surviving weak observer owns the same anchor throughout. A
 // saturated second retain unwinds only its provisional anchor credit.
 fn upgrade_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
     Tracked(guard):Tracked<&Guard<T>>,Tracked(owners):Tracked<&mut Pool<T>>)
-    ->(out:(Tracked<Pool<Slot<T>>>,Option<(Counted<Slot<T>>,Counted<T>)>))
+    ->(out:(Tracked<Pool<Slot<T>>>,Upgrade<T>))
     requires linked(weak.ptr.as_ptr(),&roots),owns(&roots,&weak.ownership@),
-        roots.count.value()<usize::MAX,
         guard.id()==roots.credit.resource().value().value.id(),
         guard.value().is_some() ==> linked(guard.value().unwrap().ptr.as_ptr(),old(owners))
             && owns(old(owners),&guard.value().unwrap().ownership@),
     ensures linked(weak.ptr.as_ptr(),&out.0@),owns(&out.0@,&weak.ownership@),
         out.0@.credit.resource()==roots.credit.resource(),out.0@.free==roots.free,
         final(owners).credit.resource()==old(owners).credit.resource(),final(owners).free==old(owners).free,
-        out.1.is_some()==(guard.value().is_some() && old(owners).count.value()<usize::MAX),
+        guard.value().is_some() ==> linked(guard.value().unwrap().ptr.as_ptr(),final(owners))
+            && owns(final(owners),&guard.value().unwrap().ownership@),
+        !(out.1 is Active) ==> out.0@.count.value()==roots.count.value()
+            && final(owners).count.value()==old(owners).count.value(),
         match out.1 {
-            None=>out.0@.count.value()==roots.count.value() && final(owners).count.value()==old(owners).count.value(),
-            Some((anchor,owner))=>anchor.ptr.as_ptr()==weak.ptr.as_ptr()
+            Upgrade::Closed=>guard.value().is_none() && out.0@==roots && *final(owners)==*old(owners),
+            Upgrade::AnchorFull=>guard.value().is_some() && roots.count.value()==usize::MAX
+                && *final(owners)==*old(owners),
+            Upgrade::PayloadFull=>guard.value().is_some() && roots.count.value()<usize::MAX
+                && old(owners).count.value()==usize::MAX,
+            Upgrade::Active(anchor,owner)=>guard.value().is_some()
+                && roots.count.value()<usize::MAX && old(owners).count.value()<usize::MAX
+                && anchor.ptr.as_ptr()==weak.ptr.as_ptr()
                 && owner.ptr.as_ptr()==guard.value().unwrap().ptr.as_ptr()
                 && owns(&out.0@,&anchor.ownership@) && owns(final(owners),&owner.ownership@)
                 && linked(owner.ptr.as_ptr(),final(owners))
@@ -254,13 +268,44 @@ fn upgrade_guarded<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>
     let slot=weak.deref().borrow(Tracked(guard));
     let tracked mut current=roots;
     let pair=UPGRADE_SOURCE;
-    let Some((anchor,retained))=pair else {return (Tracked(current),None);};
+    let Some((anchor,retained))=pair else {return (Tracked(current),Upgrade::Closed);};
     match retained {
-        Some(owner)=>(Tracked(current),Some((anchor,owner))),
+        Some(owner)=>(Tracked(current),Upgrade::Active(anchor,owner)),
         None=>{
             let rest=nonfinal(anchor.as_ptr(),Tracked(current),anchor.ownership);
-            (rest,None)
+            (rest,Upgrade::PayloadFull)
         },
+    }
+}
+// A still-live predecessor permits fast cancellation of an acquired
+// successor. This path neither detaches nor destroys the saved owner.
+fn cancel_upgrade<T>(weak:&Counted<Slot<T>>,Tracked(roots):Tracked<Pool<Slot<T>>>,
+    Tracked(guard):Tracked<&Guard<T>>,Tracked(owners):Tracked<&mut Pool<T>>)
+    ->(out:(Tracked<Pool<Slot<T>>>,bool))
+    requires linked(weak.ptr.as_ptr(),&roots),owns(&roots,&weak.ownership@),
+        guard.id()==roots.credit.resource().value().value.id(),
+        guard.value().is_some(),old(owners).count.value()>=2,
+        linked(guard.value().unwrap().ptr.as_ptr(),old(owners)),
+        owns(old(owners),&guard.value().unwrap().ownership@),
+    ensures linked(weak.ptr.as_ptr(),&out.0@),owns(&out.0@,&weak.ownership@),
+        out.0@.credit.resource()==roots.credit.resource(),out.0@.free==roots.free,
+        out.0@.count.value()==roots.count.value(),final(owners).count.value()==old(owners).count.value(),
+        final(owners).credit.resource()==old(owners).credit.resource(),final(owners).free==old(owners).free,
+        linked(guard.value().unwrap().ptr.as_ptr(),final(owners)),
+        owns(final(owners),&guard.value().unwrap().ownership@),
+        out.1==(roots.count.value()<usize::MAX && old(owners).count.value()<usize::MAX),
+{
+    let (current,result)=upgrade_guarded(weak,Tracked(roots),Tracked(guard),Tracked(&mut *owners));
+    match result {
+        Upgrade::Active(anchor,owner)=>{
+            let p=owner.as_ptr();
+            let seen=owner.strong_count(Tracked(&*owners));
+            let retained=fast(p,Tracked(&mut *owners),owner.ownership,seen);
+            assert(retained.is_none());
+            let rest=nonfinal(anchor.as_ptr(),current,anchor.ownership);
+            (rest,true)
+        },
+        _=>(current,false),
     }
 }
 }
@@ -298,6 +343,7 @@ def controls(source):
     cases = (
         ("clone_once", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
+        ("upgrade_guarded", "nonfinal(anchor.as_ptr(),Tracked(current),anchor.ownership)", "Tracked(current)"),
     )
     for name, original, replacement in cases:
         # Ignore spacing, but refuse ambiguous mutations.
@@ -324,4 +370,4 @@ if __name__ == "__main__":
             if (not run.returncode or "postcondition not satisfied" not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, eight source and two verifier mutations rejected.")
+    print("Strong projection matched, eight source and three verifier mutations rejected.")

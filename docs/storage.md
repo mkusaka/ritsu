@@ -4021,3 +4021,23 @@ The proof requires headroom for the first retain. Its absent pair
 represents either a closed slot or completion of cleanup after a
 second-retain failure. Native exhaustion still panics. The match
 between actual panic unwinding and that cleanup remains trusted.
+
+### B334. Both exhaustion paths at weak upgrade
+
+The guarded upgrade projection removes B333's first-retain headroom
+condition. Its result now distinguishes closure, anchor exhaustion,
+payload exhaustion and a live pair. Anchor exhaustion returns before
+the payload can be touched. Exhaustion of the payload discharges the
+extra anchor. Only the live pair increases either count. The two
+exhaustion tags model exceptional exits, not public return values.
+
+### B335. Cancelling an upgraded owner with a live predecessor
+
+`cancel_upgrade` runs the guarded source projection with at least one
+other active share besides the protected one. A successful upgrade
+reads the successor's count, executes the SC fast debit and releases
+the provisional anchor. Both counts, allocation receipts, the weak
+observer and the protected credit survive the round trip. The new
+negative control skips the provisional release after payload exhaustion.
+This is the quiescent cancellation path. Concurrent last releases still
+need the interleaving clients and their mutex assumptions.
