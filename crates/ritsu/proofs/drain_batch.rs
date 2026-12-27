@@ -460,24 +460,53 @@ fn scan_marker(queued:bool,sq_depth:usize,events:&[(u64,i32)])->(confirmed:bool)
     confirmed
 }
 
+// Verification-only buffer. Feed the same CQE sequence to the data
+// matcher and drain scan. The reserved marker tag cannot match a flight.
+spec fn tags(events:Seq<(u64,i32)>)->Seq<u64> {
+    Seq::new(events.len(),|i:int|events[i].0)
+}
+
+fn project_tags(events:&[(u64,i32)])->(out:Vec<u64>)
+    ensures out@==tags(events@),
+{
+    let mut out=Vec::new();
+    let mut i=0usize;
+    while i<events.len()
+        invariant i==out.len(),i<=events.len(),
+            forall|j:int|0<=j<i ==> #[trigger] out@[j]==events@[j].0,
+        decreases events.len()-i,
+    {
+        let (tag,_)=events[i];
+        let value=if cfg!(forget_tag_control) {u64::MAX} else {tag};
+        out.push(value);
+        assert(out@[i as int]==events@[i as int].0);
+        i+=1;
+    }
+    assert(out@ =~= tags(events@));
+    out
+}
+
 // A prior snapshot is a verification witness. Derive its relation to
 // the final scan from the actual frozen cut, claims and drain.
 fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
-    entered:bool,pending:usize,early:&[u64],late:&[u64],queued:bool,sq_depth:usize,
+    entered:bool,pending:usize,early:&[u64],queued:bool,sq_depth:usize,
     events:&[(u64,i32)],tail:F,dispose:G,
     capacity:usize,depth:usize,exited:bool,prev:&[Option<Entry<T>>])->(refunded:bool)
     requires forall|x:Entry<T>| #[trigger] tail.requires((x,)),
         forall|x:Entry<T>| #[trigger] dispose.requires((x,)),
+        forall|j:int|0<=j<prev.len() && (#[trigger] prev@[j]).is_some()
+            ==> prev@[j].unwrap().token<u64::MAX,
         old(slots)@==prev@,prev.len()<=depth,0<depth<=capacity,
     ensures refunded <==> exited && (forall|i:int|0<=i<prev.len() ==>
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+            received(prev@[i],i,tags(events@),events.len() as int) || (queued && sq_depth==0 && pending==0 &&
                 drain_seen(events@,events.len() as int))),
 {
+    let late=project_tags(events);
     let marker=scan_marker(queued,sq_depth,events);
-    frozen_batch(slots,entered,pending,early,late,marker,tail,dispose);
+    frozen_batch(slots,entered,pending,early,late.as_slice(),marker,tail,dispose);
     assert forall|i:int|0<=i<slots.len() && (#[trigger] slots@[i]).is_some()
         implies prev@[i]==slots@[i] by {}
     let (_free,charge)=recovery_budget::settle_survivors(capacity,depth,prev,slots,exited);
@@ -489,7 +518,7 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+            received(prev@[i],i,tags(events@),events.len() as int) || (queued && sq_depth==0 && pending==0 &&
                 drain_seen(events@,events.len() as int)) by {
             assert(slots@[i].is_none());
         }
@@ -497,14 +526,14 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
             (#[trigger] prev@[i]).is_none() || !entered ||
             i>=consumed_prefix_spec(prev.len(),pending) ||
             received(prev@[i],i,early@,early.len() as int) ||
-            received(prev@[i],i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+            received(prev@[i],i,tags(events@),events.len() as int) || (queued && sq_depth==0 && pending==0 &&
                 drain_seen(events@,events.len() as int))) {
         assert forall|i:int|0<=i<slots.len() implies (#[trigger] slots@[i]).is_none() by {
             let original=prev@[i];
             assert(original.is_none() || !entered ||
                 i>=consumed_prefix_spec(prev.len(),pending) ||
                 received(original,i,early@,early.len() as int) ||
-                received(original,i,late@,late.len() as int) || (queued && sq_depth==0 && pending==0 &&
+                received(original,i,tags(events@),events.len() as int) || (queued && sq_depth==0 && pending==0 &&
                 drain_seen(events@,events.len() as int)));
         }
         assert(false);

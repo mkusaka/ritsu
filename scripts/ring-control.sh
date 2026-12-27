@@ -314,3 +314,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected treating a failed marker as proof of a drained prefix.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg forget_tag_control --verify-root --verify-function project_tags >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" ||
+   ! grep -Fq 'assert(out@[i as int]==events@[i as int].0)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected replacing a late data tag by the reserved marker.'
