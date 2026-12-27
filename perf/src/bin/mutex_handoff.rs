@@ -142,9 +142,85 @@ fn writer_handoff() {
     }
 }
 
+// Acquisition of an owned guard includes retaining the lock, polling
+// once and retiring the guard. No queue contention or scheduler is used.
+fn owned_sample<F, G>(name: &str, kind: &str, round: usize, mut start: impl FnMut() -> F)
+where
+    F: Future<Output = G>,
+    G: std::ops::Deref<Target = usize>,
+{
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut total = 0usize;
+    let mut times = Vec::with_capacity(ITERATIONS);
+    let region = Region::new(GLOBAL);
+    let begin = Instant::now();
+    for _ in 0..ITERATIONS {
+        let instant = Instant::now();
+        {
+            let mut pending = pin!(start());
+            let Poll::Ready(guard) = pending.as_mut().poll(&mut cx) else {
+                panic!("uncontended {kind} did not acquire");
+            };
+            total += std::hint::black_box(*guard);
+        }
+        times.push(instant.elapsed().as_nanos() as u64);
+    }
+    let elapsed = begin.elapsed().as_nanos();
+    let stats = region.change();
+    assert_eq!(total, ITERATIONS);
+    times.sort_unstable();
+    println!(
+        "{name},{kind},{round},{ITERATIONS},{elapsed},{},{},{},{},{},{}",
+        times[ITERATIONS / 2],
+        times[ITERATIONS * 99 / 100],
+        stats.allocations,
+        stats.bytes_allocated,
+        std::mem::size_of::<F>(),
+        std::mem::size_of::<G>()
+    );
+}
+
+fn owned_guards(native_only: bool) {
+    println!(
+        "engine,kind,round,n,elapsed_ns,p50_ns,p99_ns,allocations,bytes,future_bytes,guard_bytes"
+    );
+    let native = Arc::new(ritsu::sync::Mutex::new(1usize));
+    let native_rw = Arc::new(ritsu::sync::RwLock::new(1usize));
+    let tokio = Arc::new(tokio::sync::Mutex::new(1usize));
+    let tokio_rw = Arc::new(tokio::sync::RwLock::new(1usize));
+    let other = Arc::new(async_lock::Mutex::new(1usize));
+    let other_rw = Arc::new(async_lock::RwLock::new(1usize));
+    for round in 0..=8 {
+        for i in 0..3 {
+            match (round + i) % 3 {
+                0 => {
+                    owned_sample("ritsu", "mutex", round, || native.clone().lock_owned());
+                    owned_sample("ritsu", "read", round, || native_rw.clone().read_owned());
+                    owned_sample("ritsu", "write", round, || native_rw.clone().write_owned());
+                }
+                _ if native_only => continue,
+                1 => {
+                    owned_sample("tokio", "mutex", round, || tokio.clone().lock_owned());
+                    owned_sample("tokio", "read", round, || tokio_rw.clone().read_owned());
+                    owned_sample("tokio", "write", round, || tokio_rw.clone().write_owned());
+                }
+                _ => {
+                    owned_sample("async-lock", "mutex", round, || other.lock_arc());
+                    owned_sample("async-lock", "read", round, || other_rw.read_arc());
+                    owned_sample("async-lock", "write", round, || other_rw.write_arc());
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     use ritsu::sync;
     use tokio::sync as tokio_sync;
+    if std::env::args().any(|arg| arg == "--owned") {
+        owned_guards(std::env::args().any(|arg| arg == "--native-only"));
+        return;
+    }
     if std::env::args().any(|arg| arg == "--writer") {
         writer_handoff();
         return;

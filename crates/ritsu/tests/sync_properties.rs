@@ -1,7 +1,7 @@
 //! Compare independently polled owned lock and semaphore calls with
 //! a FIFO of waiting callers and grants reserved for repoll.
 use proptest::prelude::*;
-use ritsu::sync::{Mutex, Semaphore};
+use ritsu::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -144,5 +144,206 @@ proptest! {
         let pool = Semaphore::new(capacity);
         trace(capacity, || pool.acquire(), || pool.try_acquire(), || pool.available_permits(),
             |_| {}, &steps);
+    }
+}
+
+// A blocked writer remains at the front while old readers leave. New
+// readers cannot bypass it, even after the last reader reports and
+// before the selected writer runs again.
+enum Guard {
+    Read(OwnedRwLockReadGuard<usize>),
+    Write(OwnedRwLockWriteGuard<usize>),
+}
+
+async fn acquire(lock: Arc<RwLock<usize>>, writing: bool) -> Guard {
+    if writing {
+        Guard::Write(lock.write_owned().await)
+    } else {
+        Guard::Read(lock.read_owned().await)
+    }
+}
+
+fn rw_trace(steps: &[(u8, usize)]) {
+    let lock = Arc::new(RwLock::new(0usize));
+    let mut calls = [const { None }; CLIENTS];
+    let mut held: [Option<Guard>; CLIENTS] = std::array::from_fn(|_| None);
+    let mut queue = VecDeque::new();
+    let mut readers = 0usize;
+    let mut writer = None;
+    let mut value = 0usize;
+    let mut cx = Context::from_waker(Waker::noop());
+    for &(op, id) in steps {
+        if op == 2 {
+            queue.retain(|&entry| entry != id);
+            calls[id] = None;
+            match held[id].take() {
+                Some(Guard::Read(guard)) => {
+                    assert_eq!(*guard, value);
+                    readers -= 1;
+                }
+                Some(Guard::Write(guard)) => {
+                    assert_eq!(*guard, value);
+                    assert_eq!(writer.take(), Some(id));
+                }
+                None => {}
+            }
+        } else if held[id].is_none() {
+            let (writing, call) = calls[id].get_or_insert_with(|| {
+                queue.push_back(id);
+                (op == 1, Box::pin(acquire(lock.clone(), op == 1)))
+            });
+            let first = queue.front() == Some(&id);
+            let ready = first && writer.is_none() && (!*writing || readers == 0);
+            let result = call.as_mut().poll(&mut cx);
+            assert_eq!(result.is_ready(), ready);
+            if let Poll::Ready(mut grant) = result {
+                match &mut grant {
+                    Guard::Read(guard) => {
+                        assert!(!*writing);
+                        assert_eq!(**guard, value);
+                        readers += 1;
+                    }
+                    Guard::Write(guard) => {
+                        assert!(*writing);
+                        assert_eq!(**guard, value);
+                        value += 1;
+                        **guard = value;
+                        writer = Some(id);
+                    }
+                }
+                assert_eq!(queue.pop_front(), Some(id));
+                calls[id] = None;
+                held[id] = Some(grant);
+            }
+        }
+        let free = queue.is_empty() && writer.is_none();
+        assert_eq!(lock.try_read().is_some(), free);
+        assert_eq!(lock.try_write().is_some(), free && readers == 0);
+    }
+    drop(calls);
+    drop(held);
+    assert_eq!(Arc::strong_count(&lock), 1);
+    assert_eq!(*lock.try_write().unwrap(), value);
+}
+
+proptest! {
+    #[test]
+    fn rwlock_matches_fifo(steps in prop::collection::vec((0u8..3, 0usize..CLIENTS), 1..160)) {
+        rw_trace(&steps);
+    }
+}
+
+// Listener selection is remembered until poll, but unlike a permit,
+// cancelling a selected registration never transfers it to a peer.
+fn listener_trace(steps: &[(u8, usize, usize)]) {
+    let queue = ritsu::sync::WaitQueue::new();
+    let mut calls = [const { None }; CLIENTS];
+    let mut fifo = VecDeque::new();
+    let mut observers = [None; CLIENTS];
+    let counters: [Arc<Count>; CLIENTS] = std::array::from_fn(|_| Arc::default());
+    let mut expected = [0usize; CLIENTS];
+    for &(op, id, observer) in steps {
+        match op {
+            0 | 1 => {
+                calls[id] = None;
+                fifo.retain(|&k| k != id);
+                observers[id] = None;
+                if op == 0 {
+                    calls[id] = Some(queue.register());
+                    fifo.push_back(id);
+                }
+            }
+            2 | 3 => {
+                if let Some(call) = calls[id].as_mut() {
+                    let waker = Waker::from(counters[observer].clone());
+                    let ready = Pin::new(call).poll(&mut Context::from_waker(&waker));
+                    assert_eq!(ready.is_ready(), !fifo.contains(&id));
+                    if ready.is_ready() {
+                        calls[id] = None;
+                    } else {
+                        observers[id] = Some(observer);
+                    }
+                }
+            }
+            _ => {
+                let count = if op == 4 {
+                    assert_eq!(queue.wake_one(), !fifo.is_empty());
+                    usize::from(!fifo.is_empty())
+                } else {
+                    assert_eq!(queue.wake_all(), fifo.len());
+                    fifo.len()
+                };
+                for id in fifo.drain(..count) {
+                    if let Some(i) = observers[id].take() {
+                        expected[i] += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(queue.len(), fifo.len());
+        assert_eq!(queue.is_empty(), fifo.is_empty());
+        for (counter, hits) in counters.iter().zip(expected) {
+            assert_eq!(counter.0.load(Ordering::Relaxed), hits);
+        }
+    }
+    drop(calls);
+    assert!(queue.is_empty());
+    assert!(counters.iter().all(|w| Arc::strong_count(w) == 1));
+}
+
+fn observer_trace(steps: &[(u8, usize)]) {
+    let counters: [Arc<Count>; CLIENTS] = std::array::from_fn(|_| Arc::default());
+    let wakers = counters.each_ref().map(|c| Waker::from(c.clone()));
+    let mut expected = [0usize; CLIENTS];
+    let mut slot = ritsu::sync::AtomicWaker::new();
+    let mut current = None;
+    for &(op, id) in steps {
+        match op {
+            0 | 1 => {
+                slot.register(&wakers[id]);
+                current = Some(id);
+            }
+            2 => {
+                slot.wake();
+                if let Some(i) = current.take() {
+                    expected[i] += 1;
+                }
+            }
+            3 => {
+                let taken = slot.take();
+                assert_eq!(taken.is_some(), current.is_some());
+                if let Some(i) = current.take() {
+                    assert!(taken.unwrap().will_wake(&wakers[i]));
+                }
+            }
+            _ => {
+                slot = ritsu::sync::AtomicWaker::new();
+                current = None;
+            }
+        }
+        for (i, counter) in counters.iter().enumerate() {
+            assert_eq!(counter.0.load(Ordering::Relaxed), expected[i]);
+            let references = 2 + usize::from(current == Some(i));
+            assert_eq!(Arc::strong_count(counter), references);
+        }
+    }
+    drop(slot);
+    drop(wakers);
+    assert!(counters.iter().all(|w| Arc::strong_count(w) == 1));
+}
+
+proptest! {
+    #[test]
+    fn registered_listeners_follow_fifo(
+        steps in prop::collection::vec((0u8..6, 0usize..CLIENTS, 0usize..CLIENTS), 1..160)
+    ) {
+        listener_trace(&steps);
+    }
+
+    #[test]
+    fn observer_owns_one_registration(
+        steps in prop::collection::vec((0u8..5, 0usize..CLIENTS), 1..160)
+    ) {
+        observer_trace(&steps);
     }
 }

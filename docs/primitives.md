@@ -2630,6 +2630,15 @@ uses a panicking mutex callback while the condition recipient is still
 waiting. Rust unwind cleanup and actual callback execution are tested
 assumptions. The proof checks the transfers themselves.
 
+On successful reacquisition the selected ticket claims the exact mutex
+payload before the condition right is disarmed. The waiter removes only
+its own single notification. A broadcast recipient returns the same
+payload without removing a different waiter's selection. The successful
+cut checks this for any current notification map, including a later
+broadcast. Loom races completion against another selection. The runtime
+test checks the late waiter remains blocked through guard release and
+observes the updated value after its own notification.
+
 ### Reentrant observer retirement
 
 A mutex waiter refresh can drop an old observer that owns the selected
@@ -3400,3 +3409,90 @@ They check the original failure and exactly one destructor call for each
 owned guard and for cancellation before and after polling. Miri runs the
 same cases directly. No additional reference count increment or heap
 allocation is required.
+
+The last notification may also trigger the original failure. A
+selected callback cancels its own pending call and then panics, leaving
+the releasing guard as the sole owner. The mutex and turnstile witnesses
+check the cancellation of that exact successor and the absence of a
+second notification. The reader and writer cases use separate branches
+because a draining writer already holds the permit. The runtime
+regression checks all three with a failing payload destructor.
+
+### Generated synchronization histories
+
+The [synchronization properties](../crates/ritsu/tests/sync_properties.rs)
+compare live calls with five-client models after every operation.
+The mutex and semaphore model distinguishes unpolled, queued, selected
+and held calls. It checks permit availability, changes of observer,
+exact wake counts, transfer on cancellation and the protected value.
+The reader/writer model keeps a blocked writer at the head until old
+readers leave. It checks both immediate admission paths after each step.
+The listener model treats notification as an edge. A selected listener
+can be cancelled without forwarding a permit. The atomic waker model
+checks the number of live observer references after every replacement,
+take, wake and drop.
+
+The [channel properties](../crates/ritsu/tests/channel_properties.rs)
+compare bounded sends and receives to a deque. One outstanding call per
+direction can lose to an immediate operation and then reserve its next
+unit. The oracle counts references to each input, including unpolled
+sends, and checks cancellation, close and the accepted suffix. Exclusive
+endpoint traces cancel every pending poll and drain after dropping all
+producers. Rendezvous traces keep separate records for private, offered
+and accepted messages through withdrawal and acknowledgement.
+
+Run `PROPTEST_CASES=10000 cargo test --locked -p ritsu --test sync_properties --test channel_properties`
+to increase the sample count. Preserve shrunk failures as regression
+tests. The traces are sequential and exclude executor scheduling,
+callback reentry and thread races. The Loom tests cover separate
+concurrent cases. The generator is a development dependency only.
+
+### Cost of owned lock cleanup
+
+[ABBA](https://github.com/mkusaka/ritsu/actions/runs/52095579585/job/161084269022)
+ran on AMD EPYC 9V74 and
+[BAAB](https://github.com/mkusaka/ritsu/actions/runs/52095579585/job/161084268734)
+on Intel Xeon 6975P-C, each pinned to the lowest available logical CPU.
+Both Linux runners used release builds with Rust 1.100.1. Baseline A
+was `cdd1a8e6`, B was `21e226e0` with protected owner disposal.
+Both used the [same driver](../perf/src/bin/mutex_handoff.rs) with
+`--owned`. Each operation retains a lock reference, polls once, reads
+one word and drops the guard and future. The times include clock reads.
+There is no scheduling or queue contention.
+
+The [raw batches](../perf/owned-guards.csv) have 100,000 operations
+each. Discard round zero of every process and pair adjacent processes
+by round and operation, 16 pairs per row. Times are medians of batch
+means and p99s in ns. Changes are median matched percentages. The last
+two columns are means from the same B runs.
+
+| Host | Guard | Mean A | Mean B | Change | p99 A | p99 B | Tokio | async-lock |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AMD | Mutex | 60.10 | 62.73 | +4.21% | 41 | 60 | 76.17 | 62.95 |
+| AMD | Read | 67.61 | 69.70 | +3.40% | 51 | 51 | 75.95 | 62.57 |
+| AMD | Write | 80.81 | 82.32 | +1.91% | 70 | 61 | 74.31 | 99.20 |
+| Intel | Mutex | 84.49 | 83.22 | -1.61% | 59 | 58 | 97.13 | 94.93 |
+| Intel | Read | 106.50 | 108.77 | +2.24% | 81 | 86 | 93.24 | 87.78 |
+| Intel | Write | 123.73 | 126.56 | +1.95% | 99 | 101 | 92.98 | 175.12 |
+
+Native acquisitions allocated nothing. The mutex future shrank from
+80 to 64 bytes and both reader and writer futures from 112 to 96 bytes.
+Guard sizes were unchanged at 16, 16 and 24 bytes. The reader and writer
+means increased on both hosts. The mutex p99 increase was visible only
+on AMD. The orders ran on different machines, so order and hardware
+effects cannot be separated here. Per-operation samples stop before
+recording the sample, whereas elapsed time includes the whole loop.
+
+### Rejected out-of-line panic adapter
+
+A second [paired run](../perf/owned-cold.csv) used `21e226e0` as A.
+Candidate B `c02333f` moved isolation into a cold, non-inlined helper
+and marked the outer destructor inline. Both
+[ABBA](https://github.com/mkusaka/ritsu/actions/runs/52095952055/job/161085459387)
+and [BAAB](https://github.com/mkusaka/ritsu/actions/runs/52095952055/job/161085459708)
+used Xeon 6975P-C hosts with the same driver, compiler, affinity
+selection and pairing rules. Across 32 pairs per operation, median
+matched mean time increased 1.22% for mutex, 0.15% for read and 0.60%
+for write. Mutex p99 rose from 58 to 59 ns and write p99 from 98 to
+99 ns. Frame sizes and allocation counts did not change. Keep the
+simpler version. This run does not resolve the AMD tail measurement.

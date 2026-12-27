@@ -237,7 +237,52 @@ if "$verus" "$tmp/proofs/slab_progress.rs" --verify-root --verify-function compl
 fi
 echo 'Negative control passed: group retries must refresh the observed count.'
 
+# A stale peak loses the first backing cell.
+python3 scripts/mutate.py crates/verus-memory/proofs/admission_progress.rs "$tmp/proofs/admission_progress.rs" \
+    'if depth>peak {peak=depth;}' 'if depth<peak {peak=depth;}'
+"$verus" crates/verus-memory/proofs/admission_progress.rs
+if "$verus" "$tmp/proofs/admission_progress.rs" --verify-root --verify-function peak_usage >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(peak==q.cells.len())' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: admission storage accounts for each new peak.'
+
+python3 scripts/mutate.py crates/verus-memory/proofs/admission_progress.rs "$tmp/proofs/admission_progress.rs" \
+    'if id==target {' 'if id!=target {'
+if "$verus" "$tmp/proofs/admission_progress.rs" --verify-root --verify-function serve_link >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(k==pos)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: service cannot discharge another physical link.'
+
+python3 scripts/mutate.py crates/verus-memory/proofs/admission_progress.rs "$tmp/proofs/admission_progress.rs" \
+    'append_job(q,value,movable,Ghost(rest),Ghost(free),Ghost(mobile));' \
+    'append_job(q,value,false,Ghost(rest),Ghost(free),Ghost(mobile));'
+if "$verus" "$tmp/proofs/admission_progress.rs" --verify-root --verify-function refill_job >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" ||
+    ! grep -Fq 'assert(q.newest==id)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: a reused link takes the replacement mobility.'
+
+# The destination may steal only if it has no queued work of either kind.
+python3 scripts/mutate.py crates/verus-memory/src/admission_links.rs "$tmp/src/admission_links.rs" \
+    'self.len == 0' 'self.movable == 0'
+if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'ensures out == (self.stored() == 0)' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Negative control passed: pinned jobs also make the destination nonempty.'
+
 # Removing the final node must repair the tail, including after reuse.
+cp crates/verus-memory/src/admission_links.rs "$tmp/src/"
 sed -i 's/self.tail = left;//' "$tmp/src/admission_links.rs"
 "$verus" crates/verus-memory/proofs/links.rs
 if "$verus" "$tmp/proofs/links.rs" >"$tmp/log" 2>&1 ||

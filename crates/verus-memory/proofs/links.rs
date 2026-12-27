@@ -24,8 +24,9 @@ macro_rules! check_links {
      }) => {
         verus! {
             struct Link<T> $fields
-            struct AdmissionDeque<T> $queue
+            pub struct AdmissionDeque<T> $queue
             impl<T> AdmissionDeque<T> {
+                pub closed spec fn stored(&self)->usize { self.len }
                 fn push_back(&mut $s,$v:T,$m:bool)
                     requires can_push(old($s)),
                     ensures appended(old($s),final($s),$v,$m),
@@ -348,6 +349,25 @@ proof fn shift_offset(s:Seq<usize>,out:Seq<usize>,id:usize,k:int)
     assert(out[j]==id);
     at_id(out,j);
 }
+// Keep set cardinality out of the quantified link-repair query.
+#[verifier::spinoff_prover]
+proof fn mobile_cardinality<T>(b:&AdmissionDeque<T>,out:Seq<usize>,next:Seq<usize>)
+    requires out.no_duplicates(),next.no_duplicates(),
+        forall|i:int| 0<=i<next.len() ==> #[trigger] mobile(b,out,next,i),
+    ensures next.len()<=out.len(),
+{
+    assert(next.to_set().subset_of(out.to_set())) by {
+        assert forall|z:usize| next.to_set().contains(z) implies #[trigger] out.to_set().contains(z) by {
+            let p=next.index_of(z);
+            assert(mobile(b,out,next,p));
+        }
+    }
+    next.unique_seq_to_set();
+    out.unique_seq_to_set();
+    vstd::set_lib::lemma_len_subset(next.to_set(),out.to_set());
+}
+
+#[verifier::spinoff_prover]
 proof fn remove_class<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,s:Seq<usize>,
     f:Seq<usize>,m:Seq<usize>,k:int,v:Option<T>)
     requires linked(a,s,f),classified(a,s,m),0<=k<s.len(),
@@ -409,15 +429,7 @@ proof fn remove_class<T>(a:&AdmissionDeque<T>,b:&AdmissionDeque<T>,s:Seq<usize>,
     if k!=0 { assert(mobile(a,s,m,m.len()-1)); }
     assert(b.newest==edge(next,next.len()-1));
     assert(b.movable==next.len());
-    assert(next.to_set().subset_of(out.to_set())) by {
-        assert forall|z:usize| next.to_set().contains(z) implies #[trigger] out.to_set().contains(z) by {
-            let p=next.index_of(z);
-            assert(mobile(b,out,next,p));
-        }
-    }
-    next.unique_seq_to_set();
-    out.unique_seq_to_set();
-    vstd::set_lib::lemma_len_subset(next.to_set(),out.to_set());
+    mobile_cardinality(b,out,next);
 }
 }
 
@@ -429,7 +441,7 @@ spec fn good<T>(q:&AdmissionDeque<T>,s:Seq<usize>,f:Seq<usize>,m:Seq<usize>)->bo
 fn empty<T>()->(out:AdmissionDeque<T>)
     ensures good(&out,Seq::empty(),Seq::empty(),Seq::empty()),
 {
-    AdmissionDeque{cells:Vec::new(),head:END,tail:END,newest:END,free:END,movable:0,len:0}
+    reserved_links(0)
 }
 
 fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
@@ -451,9 +463,11 @@ fn submit<T>(q:&mut AdmissionDeque<T>,value:T,flag:bool,
         assert(can_push(q));
     }
     q.push_back(value,flag);
+    let clear_idle=q.len()==1;
     proof {
         appended_links(old(q),q,s,f,value,flag);
         append_class(old(q),q,s,f,m,value,flag);
+        assert(clear_idle==(s.len()==0));
         assert forall|i:int|0<=i<s.len() implies
             #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
             assert(occupied(old(q),s,i));
@@ -507,15 +521,19 @@ fn receive<T>(q:&mut AdmissionDeque<T>,steal:bool,Ghost(s):Ghost<Seq<usize>>,
         } else {assert(id==END);}
     }
     let out=if steal {q.steal()} else {q.pop_front()};
+    let more=!q.is_empty();
     proof {
         if 0<=k<s.len() {
             removed_links(old(q),q,s,f,k,out);
             remove_class(old(q),q,s,f,m,k,out);
+            assert(more==(s.len()>1));
             assert forall|i:int|0<=i<s.len() && i!=k implies
                 #[trigger] q.cells[s[i] as int].movable==old(q).cells[s[i] as int].movable by {
                 assert(occupied(old(q),s,i));
                 assert(s[i]!=s[k]);
             }
+        } else {
+            assert(more==(s.len()>0));
         }
     }
     out

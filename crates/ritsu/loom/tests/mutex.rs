@@ -158,3 +158,71 @@ fn grant_before_probe_or_while_preparing_observer() {
         assert_eq!(state.queue, BTreeMap::from([(1, 2)]));
     });
 }
+
+#[test]
+fn final_lock_reference_can_leave_on_either_side_of_cancellation() {
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Owned {
+        state: Mutex<State>,
+        drops: Arc<AtomicUsize>,
+    }
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let state = self.state.lock().unwrap();
+            assert_eq!(state.value, Some(9));
+            assert!(state.queue.is_empty() && !state.reserved);
+            assert_eq!(self.drops.fetch_add(1, Ordering::Relaxed), 0);
+        }
+    }
+
+    fn dispose(lock: Arc<Owned>, unwinding: bool) {
+        let mut field = Some(lock);
+        let guarded = guard_steps::take_on_panic(&mut field, unwinding);
+        assert_eq!(guarded.is_some(), unwinding);
+        assert_ne!(guarded.is_some(), field.is_some());
+        drop(guarded);
+    }
+
+    loom::model(|| {
+        let mut state = State::default();
+        let mut key = None;
+        assert_eq!(state.poll(&mut key, 7), (None, None));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let held = Arc::new(Owned {
+            state: Mutex::new(state),
+            drops: drops.clone(),
+        });
+        let call = held.clone();
+        let cancel = thread::spawn(move || {
+            let mut state = call.state.lock().unwrap();
+            let State {
+                queue, reserved, ..
+            } = &mut *state;
+            let (old, forward) = cancel_lock(queue, reserved, &mut key);
+            assert!(forward.is_none() && key.is_none());
+            drop(state);
+            // Retirement can fail only if it owns the queued observer.
+            dispose(call, old.is_some());
+            old
+        });
+
+        let selected = {
+            let mut state = held.state.lock().unwrap();
+            let State {
+                value,
+                queue,
+                reserved,
+                ..
+            } = &mut *state;
+            restore_guard(value, &mut Some(9));
+            select_lock(queue, reserved)
+        };
+        // The complementary case is failure while delivering the grant.
+        dispose(held, selected.is_some());
+        let retired = cancel.join().unwrap();
+        assert_eq!(selected.is_some(), retired.is_none());
+        assert_eq!(selected.map(|(_, id)| id).or(retired), Some(7));
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    });
+}

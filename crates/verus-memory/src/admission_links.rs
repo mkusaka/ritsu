@@ -95,3 +95,36 @@ macro_rules! admission_links {
         }
     };
 }
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out.cells.len() == 0, out.head == END, out.tail == END, out.newest == END,
+        out.free == END, out.movable == 0, out.len == 0,
+))]
+fn reserved_links<T>(capacity: usize) -> AdmissionDeque<T> {
+    AdmissionDeque {
+        cells: Vec::with_capacity(capacity),
+        head: END,
+        tail: END,
+        newest: END,
+        free: END,
+        movable: 0,
+        len: 0,
+    }
+}
+
+impl<T> AdmissionDeque<T> {
+    /// Create an empty deque with room for this many items before it grows.
+    pub fn with_capacity(capacity: usize) -> Self {
+        reserved_links(capacity)
+    }
+    /// Number of stored items, movable or not.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == self.stored()))]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// Whether the deque stores nothing.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.stored() == 0)))]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}

@@ -62,12 +62,16 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 ///     .unwrap();
 /// assert_eq!(sum, 500500);
 /// ```
-pub async fn spawn<T, F>(job: F) -> Result<T, JobError>
+pub fn spawn<T, F>(job: F) -> impl std::future::Future<Output = Result<T, JobError>>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    pool().run(job).await
+    // Guard the closure before the first poll and throughout admission.
+    // Only the worker takes it. Dropping an unstarted job during unwind
+    // cannot replace the caller's panic with a captured destructor panic.
+    let mut input = crate::channel::SendInput(Some(job));
+    async move { pool().run(move || input.take()()).await }
 }
 
 /// Change how many threads the shared pool may use. The default is 512.

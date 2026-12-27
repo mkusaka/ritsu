@@ -279,3 +279,37 @@ fn try_acquire<T,W>(slot:&mut Option<T>,reserved:bool, next:u128,
     take_unreserved(slot,reserved)
 }
 }
+
+verus! {
+// The selected observer drops its own last waiting future and fails.
+// The registration cannot be claimed twice, and no live successor
+// remains to receive the cancelled reservation.
+fn cancel_in_last_notification<T>(value:T,wake:u128)->(out:(T,u128))
+    ensures out==(value,wake),
+{
+    let (ptr,Tracked(access))=PPtr::new(value);
+    let mut q=BTreeMap::<u128,u128>::new();
+    let mut busy=false;
+    let mut next=0u128;
+    let mut slot=None;
+    let mut guard=Some(ptr);
+    let mut key=None;
+    assert(fresh(q@,next));
+    let _=poll_lock(&mut slot,&mut busy,&mut q,&mut next,&mut key,wake);
+    let ghost waiting=q@;
+    assert(waiting.contains_pair(0u128,wake));
+    assert(valid(q@,waiting.dom(),next,false,busy));
+    let selected=return_owned_guard(&mut slot,&mut guard,&mut q,&mut busy,next,
+        Ghost(waiting.dom())).unwrap();
+    assert(waiting.contains_key(selected.0));
+    assert(selected==(0u128,wake));
+    assert(q@ =~= Map::empty());
+    assert(busy);
+    let (retired,forward)=cancel_lock(&mut q,&mut busy,&mut key);
+    assert(retired.is_none() && forward.is_none() && !busy);
+    assert(guard.is_none() && key.is_none() && slot==Some(ptr));
+    let (stored,guarded)=dispose_last_owner(slot,true);
+    assert(guarded);
+    (stored.into_inner(Tracked(access)),selected.1)
+}
+}

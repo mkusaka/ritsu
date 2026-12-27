@@ -114,6 +114,7 @@ cp -r crates/ritsu/{proofs,src} "$tmp/"
 # Keep the contracts fixed while breaking each ownership or admission step.
 operation_control initialization init_steps 'ticket >= broadcast_end' 'ticket > broadcast_end' 'out == (selected && broadcast_end <= ticket)' sync
 operation_control initialization init_steps 'single.insert(*ticket, ());' 'let _ = *ticket;' 'final(single)@ == match *selected' sync
+operation_control initialization init_steps 'if single.remove(&id).is_some() {' 'if single.contains_key(&id) {' 'final(single)@ == old(single)@.remove(id)' sync
 operation_control initialization init_steps 'else if owns_turn' 'else if !owns_turn' 'out == Init::Run' sync
 operation_control phaser phaser_steps '*parties += 1;' '*parties += 0;' '*final(parties) == *old(parties) +' sync
 operation_control phaser phaser_steps '*phase += 1;' '*phase += 0;' '*final(phase) == *old(phase) +' sync

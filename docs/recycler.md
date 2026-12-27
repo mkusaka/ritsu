@@ -37,6 +37,25 @@ The tests `old_wakers_cannot_schedule_recycled_slots` and
 `remote_wake_reaches_owner_and_stale_wake_is_inert` exercise the same-index and
 cross-thread cases. Unit tests in the executor check the cache contents.
 
+## Reentrant receipt consumption
+
+The local Sender may wake the joining task before returning from
+publication. This is a finite operation on the real join slot. Verus
+checks its result and callback selection under the assumption that a
+live Sender blocks exclusive access to the Rc. Arbitrary callback code
+and the standard library's reference counts remain outside the proof.
+
+`publish_reply` follows success and cancellation through `join::finish`,
+the `join::observe` call from Task polling and the recycler's checked
+return path. The successful sender later offers a fallback cancellation
+from Drop. The slot rejects this fallback whether it still holds the
+result or the observer already took it. A nested observer receives the
+result and leaves both recycler stores untouched. A control removes
+the sender's exclusion. The Miri test
+`deferred_observer_consumes_join_inside_sender_callback` consumes both
+kinds of result from the callback and spawns a replacement before it
+returns.
+
 ## Notification and one delayed uniqueness check
 
 The local and compact schedulers now insert under the same signal and
@@ -59,7 +78,19 @@ that a still-shared signal stays out. The proof above assumes the
 exclusivity answer is correct at each of the three checks. The unit
 test `deferred_observer_last_cache_place_rechecks_signal_before_reuse`
 fills the cache to 255, retains or releases a real alias and acquires
-the winning signal with a different join type.
+the winning signal with a different join type. The test includes
+an oversized join and a nonexclusive return between the two eligible
+returns. The `last_place` proof allows any finite number of such
+skips and covers both outcomes of the final exclusivity check.
+
+`guarded_return` and `guarded_acquire` preserve one exclusion invariant
+over arbitrary owner operations. A signal held by an escaped waker
+may be deferred, but cannot enter the available list or reach the
+next resident. This depends on fresh allocation and on the two
+return checks rejecting a signal with an outstanding alias. The test
+`deferred_observer_remote_alias_cannot_reach_later_residents` keeps a
+waker on another thread through repeated same-index cancellation and
+reuse, checking that each pending resident stays asleep.
 
 ### Remote publication through join
 

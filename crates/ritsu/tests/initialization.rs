@@ -230,3 +230,35 @@ fn cancelling_a_reserved_reacquisition_transfers_both_rights_on_unwind() {
     };
     assert_eq!(*successor, 6);
 }
+
+#[test]
+fn reserved_reacquisition_consumes_only_its_original_notification() {
+    for single in [false, true] {
+        let lock = Mutex::new(0);
+        let changed = Condvar::new();
+        let mut wait = Box::pin(changed.wait(lock.try_lock().unwrap()));
+        assert!(poll(wait.as_mut()).is_pending());
+        if single {
+            assert!(changed.notify_one());
+        }
+        assert_eq!(changed.notify_all(), usize::from(!single));
+        let mut late = std::pin::pin!(changed.wait(lock.try_lock().unwrap()));
+        assert!(poll(late.as_mut()).is_pending());
+        let mut holder = lock.try_lock().unwrap();
+        *holder = 7;
+        assert!(poll(wait.as_mut()).is_pending());
+        drop(holder);
+        assert!(lock.try_lock().is_none());
+        let Poll::Ready(mut guard) = poll(wait.as_mut()) else {
+            panic!("reserved reacquisition blocked");
+        };
+        assert_eq!(*guard, 7);
+        *guard += 1;
+        drop(wait);
+        drop(guard);
+        assert!(poll(late.as_mut()).is_pending());
+        assert!(changed.notify_one());
+        assert_eq!(*LocalExecutor::new().run_until(late), 8);
+        assert!(!changed.notify_one());
+    }
+}
