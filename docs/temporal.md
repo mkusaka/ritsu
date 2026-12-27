@@ -64,6 +64,14 @@ ticket's own dequeue. Service alone cannot prevent a stalled publisher
 from delaying an unqueued wake forever. The theorem about an already queued
 ticket uses only pop fairness.
 
+The same file ties publication and service to the
+[queue functions](../crates/ritsu/src/dispatch_steps.rs) of the local executor.
+Each queue entry stands for one ticket. Queuing the tracked task is the
+publication step, a turn without a ready root is a service step, and the turn
+that passes the tracked ticket returns the tracked task. A ready root takes a
+turn without serving the queue. That the owner keeps taking turns, and that
+the root does not stay ready forever, are part of the fairness assumption.
+
 The model assumes that the tracked obligation survives until publication.
 A coalesced wake may instead reuse a ticket, and shutdown or completion can
 remove the need for insertion. Those cases require a different projection.

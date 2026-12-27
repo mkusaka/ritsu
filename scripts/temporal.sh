@@ -42,6 +42,19 @@ tar -xzf "$archive" --strip-components=1 -C "$tmp/upstream"
     --export "$tmp/tla.vir" --compile --out-dir "$tmp" "$tmp/upstream/src/lib.rs"
 "$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
     --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/fifo.rs"
+# Serve the newest task instead. The queue function's own contract must fail.
+sed 's/tasks.pop_front()/tasks.pop_back()/' crates/ritsu/src/dispatch_steps.rs >"$tmp/dispatch_steps.rs"
+sed -e 's|"../../ritsu/src/dispatch_steps.rs"|"dispatch_steps.rs"|' \
+    -e "s|\"../../ritsu/|\"$PWD/crates/ritsu/|" -e "s|\"../src/|\"$PWD/$root/src/|" \
+    "$root/temporal/fifo.rs" >"$tmp/fifo.rs"
+if "$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
+    --import "verus_temporal_logic=$tmp/tla.vir" "$tmp/fifo.rs" >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+    ! grep -Fq 'out.1 == Some(old(tasks)@[0])' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected a task queue that serves the newest wake first.'
 "$verus" --extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" \
     --import "verus_temporal_logic=$tmp/tla.vir" "$root/temporal/permit.rs"
 

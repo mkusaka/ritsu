@@ -35,7 +35,7 @@ if "$verus" "$tmp/$model" >"$tmp/log" 2>&1; then
     echo "Lost pending job was accepted" >&2
     exit 1
 fi
-if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn finish_pending<T>' "$tmp/log"; then
+if ! grep -q 'postcondition not satisfied' "$tmp/log" || ! grep -Fq "*final(slot) == Some(job)" "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

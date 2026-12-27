@@ -2,6 +2,15 @@
 use verus_temporal_logic::defs::*;
 use verus_temporal_logic::rules::*;
 use vstd::prelude::*;
+use std::collections::VecDeque;
+include!("../src/machine.rs");
+define_machine!(verus, [open spec]);
+#[path = "../../ritsu/src/turn.rs"]
+mod turn;
+use turn::{choose, Turn};
+#[path = "../../ritsu/src/dispatch_steps.rs"]
+mod dispatch_steps;
+use dispatch_steps::{enqueue_task, next_turn};
 
 verus! {
 enum Phase { Pending, Delivered, Published(nat) }
@@ -140,6 +149,52 @@ proof fn wake_progress(model: TempPred<Fifo>)
     queued_progress(model);
     leads_to_trans(model, lift_state(pending()), lift_state(delivered()), lift_state(queued()));
     leads_to_trans(model, lift_state(pending()), lift_state(queued()), lift_state(served()));
+}
+}
+
+verus! {
+// The ready queue of a local executor holds the tickets from head to tail.
+// The tracked wake is the entry at its own ticket.
+spec fn represents(queue: Seq<u64>, s: Fifo, id: u64) -> bool {
+    &&& s.tail == s.head + queue.len()
+    &&& match s.phase {
+        Phase::Published(ticket) => {
+            &&& ticket < s.tail
+            &&& s.head <= ticket ==> queue[ticket - s.head] == id
+        },
+        _ => true,
+    }
+}
+
+fn publish_wake(queue: &mut VecDeque<u64>, id: u64, Ghost(s): Ghost<Fifo>) -> (t: Ghost<Fifo>)
+    requires represents(old(queue)@, s, id), s.phase == Phase::Delivered,
+    ensures publish()(s, t@), represents(final(queue)@, t@, id), queued()(t@),
+{
+    enqueue_task(queue, id);
+    Ghost(Fifo { phase: Phase::Published(s.tail), tail: s.tail + 1, ..s })
+}
+
+// Another arrival keeps the position of the tracked wake.
+fn arrive_after(queue: &mut VecDeque<u64>, other: u64, id: u64, Ghost(s): Ghost<Fifo>) -> (t: Ghost<Fifo>)
+    requires represents(old(queue)@, s, id),
+    ensures next()(s, t@), represents(final(queue)@, t@, id), t@.phase == s.phase, t@.head == s.head,
+{
+    enqueue_task(queue, other);
+    Ghost(Fifo { tail: s.tail + 1, ..s })
+}
+
+// A turn without a ready root serves the queue. The turn that passes the
+// tracked ticket returns the tracked task.
+fn serve_turn(queue: &mut VecDeque<u64>, id: u64, Ghost(s): Ghost<Fifo>) -> (out: (Option<u64>, Ghost<Fifo>))
+    requires represents(old(queue)@, s, id), old(queue)@.len() > 0,
+    ensures
+        service()(s, out.1@),
+        represents(final(queue)@, out.1@, id),
+        queued()(s) && served()(out.1@) ==> out.0 == Some(id),
+        queued()(s) && !served()(out.1@) ==> queued()(out.1@),
+{
+    let (_, task) = next_turn(false, queue);
+    (task, Ghost(Fifo { head: s.head + 1, ..s }))
 }
 }
 
