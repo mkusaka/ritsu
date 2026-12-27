@@ -18,7 +18,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: defaults-${{ github.ref }}
+  # Requested runs may overlap, because each measures on its own hosts.
+  group: defaults-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 env:
   VARIANTS: ${{ inputs.variants || 'mutex,atomic-slots,tokio' }}
