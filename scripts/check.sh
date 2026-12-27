@@ -15,6 +15,7 @@ case "${1:-all}" in
     python3 scripts/ordered-set.py
     python3 scripts/shared-driver.py
     python3 scripts/observer-cuts.py
+    python3 scripts/fair-queue.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     cargo +stable nextest run --workspace --locked
