@@ -6,6 +6,10 @@ on:
     paths:
       - '.github/workflows/stress.yml'
       - 'crates/ritsu/src/io/**'
+      - 'crates/ritsu/src/channel.rs'
+      - 'crates/ritsu/src/channel/**'
+      - 'crates/ritsu/src/oneshot.rs'
+      - 'crates/ritsu/src/coop.rs'
       - 'crates/ritsu/src/runtime/**'
       - 'crates/ritsu/src/executor.rs'
       - 'crates/ritsu-stress/**'

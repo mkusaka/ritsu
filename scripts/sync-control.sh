@@ -375,3 +375,22 @@ if "$verus" "$tmp/wake/proofs/rescan_handshake.rs" >"$tmp/log" 2>&1 ||
     exit 1
 fi
 echo 'Rejected an unpark before the rescan request.'
+
+# Both direct operations must honor existing reservations even when
+# the underlying deque has a free slot or an available payload.
+for operation in direct_send direct_receive; do
+    case $operation in
+        direct_send) change='s/if unreserved(limit-used,reserved)==0/if used==limit/' ;;
+        direct_receive) change='s/if unreserved(used,reserved)==0/if used==0/' ;;
+    esac
+    sed -e 's|include!("|include!("'"$PWD"'/crates/ritsu/proofs/|g' -e "$change" \
+        crates/ritsu/proofs/fair_payload.rs >"$tmp/fair_payload.rs"
+    if "$verus" "$tmp/fair_payload.rs" --verify-only-module transaction \
+        --verify-function "*$operation*" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq 'overdue.len()' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected $operation stealing a reserved unit."
+done

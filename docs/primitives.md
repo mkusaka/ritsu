@@ -99,7 +99,8 @@ by address space. There is no rendezvous mode.
   oldest accepted item. Producers can race, so FIFO refers to commit order.
 - Try errors preserve the value on full or closed. Dropping a pending
   send drops its value. A pending receive has consumed nothing. Both async
-  operations check the cooperative budget before their first side effect.
+  operations check the cooperative budget before granting a turn. Pending
+  registrations refresh the current observer without spending a unit.
 - Explicit close or final sender drop rejects further sends and allows
   draining. Final receiver drop discards the remaining items outside the
   lock. Dedicated workers use recv_blocking. Cooperative tasks use recv.
@@ -489,10 +490,12 @@ without a ticket needs more available units than there are overdue waiters. A
 selected waiter needs more than there are older overdue waiters. If a waiter
 is refused while units remain, it passes its retry to a sleeping older waiter.
 
-This discharges the finite barging premise for nonblocking and asynchronous
-callers. It is covered by tests, not by the proofs above, which still describe
-the shared retry body. `recv_batch_blocking` takes the complete queue and can
-overtake asynchronous receivers any number of times.
+The [reservation and coverage proofs](fair-queue.md) check admission,
+restoration, cancellation and selected payload movement. An overdue
+single-item operation eventually resolves given supply and service of the
+oldest selected ticket, including a poll with quota. The earlier generic
+retry proof still uses a finite-loss premise. `recv_batch_blocking` takes
+the complete queue and can overtake asynchronous receivers repeatedly.
 
 ## Endpoint and backpressure comparison
 
@@ -1676,13 +1679,15 @@ the executable branch breaks the physical retry coverage postcondition.
 
 SPSC, MPSC and MPMC now poll one private subscription containing the
 [actual suspended fields](../crates/ritsu/src/channel/suspension.rs).
-A send retains its message and a receive retains a unit token. An
-unregistered operation first charges the cooperative budget. Exhaustion
-returns pending before locking, consuming or registering. A ready first
-attempt needs no waker. A failed first check unlocks before cloning the
-waker, then rechecks under the registration lock. A subsequent poll with
-a live ticket spends no additional checkpoint. An unrelated wake cannot
-cause an unselected waiter to take the fast path.
+A send retains its message and a receive retains a unit token. A
+ready first attempt needs no waker clone. A failed first check unlocks
+before cloning the waker, then rechecks under the registration lock.
+Every grant spends one budget unit, including a retry after selection.
+Exhaustion defers a grant without consuming its payload or withdrawing
+its ticket. A blocked operation still installs the current observer.
+The [quota proof](fair-queue.md#cooperative-quota) covers the preview
+and the observer disposition. An unrelated wake cannot cause an
+unselected waiter to take the fast path.
 
 The [Verus client](../crates/ritsu/proofs/suspension.rs) checks payload
 initialization and transfer, the typed queue route and the retry cut.

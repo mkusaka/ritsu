@@ -51,8 +51,13 @@ For [selected sends and receives](../crates/ritsu/proofs/fair_payload.rs),
 the proof reads the occupancy from the deque itself. It checks the actual
 subscription poll, transfer of the value and both queues' retry coverage
 within the same transaction. First registration uses the same reservation
-comparison and poll. Tracking owners across separate mutex acquisitions
-and linking all direct callers to these transactions remain assumptions.
+comparison and poll. Direct sends and receives check unreserved capacity
+against that same deque. A rejected direct send returns the original
+value. A successful direct operation leaves every reservation backed
+by a value or free slot. Moving a selected callback preserves the
+live-key union and keeps waiting and selected owners disjoint.
+Tracking owners across separate mutex acquisitions, the payload builder
+and delivery of callbacks remain assumptions.
 The argument excludes withdrawals of unconsumed rendezvous offers and
 closing the channel.
 
@@ -69,3 +74,21 @@ transfer and writer retry coverage. A batch gives all capacity back at
 once, so the writer service argument still applies. Reader registrations
 survive unchanged. The reader service argument resumes on a suffix
 without further batch swaps.
+
+## Cooperative quota
+
+Charge successful and terminal grants, including a ticket selected
+during a previous poll. Pending registrations do not consume quota.
+A wait that already owns a retry can remain selected across a quota
+yield, so cancelling it still uses the ordinary forwarding rule.
+
+The [budget cut](../crates/ritsu/proofs/fair_payload.rs) proves that the
+exhausted-path preview agrees with the grant decision. It calls the
+actual registration, restoration and charge steps. A deferred grant
+keeps both the queue and ticket unchanged. A blocked poll installs the
+current observer, even when no quota remains. This avoids an immediate
+self-wake loop over a prefix of blocked children. The runtime performs
+the charge under the lock before delivering callbacks, so an operation
+cannot refund work performed by a reentrant observer. The proof takes
+the thread-local quota at the lock boundary as input and assumes a
+fresh quota on a later executor poll.

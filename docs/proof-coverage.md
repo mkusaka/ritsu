@@ -330,7 +330,7 @@ proof without counting as a gap.
 | ritsu/word_steps `word_steps!` | ritsu/ticket_executor | ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline, ritsu/proofs/inline_exit and 38 more | ritsu/ticket_words |
 | ritsu/worker_error_steps `worker_error_steps!` | ritsu/blocking | verus-memory/irc11/worker_error | ritsu/groups |
 | ritsu/writer_steps `writer_steps!` | ritsu/channel | ritsu/proofs/actor, ritsu/proofs/blocking, ritsu/proofs/channel, ritsu/proofs/composed and 19 more | ritsu/native_sync, ritsu/retry |
-| verus-async/budget `budget_steps!` | verus-async/lib | ritsu/proofs/e2e, ritsu/proofs/edge_budget, ritsu/proofs/panic_payload, verus-async/proofs/budget and 2 more | none |
+| verus-async/budget `budget_steps!` | verus-async/lib | ritsu/proofs/e2e, ritsu/proofs/edge_budget, ritsu/proofs/fair_payload, ritsu/proofs/panic_payload and 3 more | none |
 | verus-async/cancellation `sticky_broadcast!` | ritsu/sync | ritsu/proofs/cancellation, verus-async/temporal/cancellation, verus-memory/irc11/token | ritsu/cancellation |
 | verus-async/completion_queue `completion_steps!` | verus-async/lib | ritsu/proofs/panic_payload, verus-async/proofs/completion_queue, verus-async/temporal/join_set | ritsu/join_set |
 | verus-async/join `join_transitions!` | verus-async/lib | ritsu/proofs/atomic_fleet, ritsu/proofs/atomic_pool, ritsu/proofs/e2e, ritsu/proofs/inline and 40 more | ritsu/join_set, ritsu/remote, ritsu/steal, ritsu/ticket_words |

@@ -11,12 +11,31 @@ def exact(text, signature, expected):
         raise ValueError(f"review reservation projection at {signature}")
 
 
-def check(fair, primitives, channel, rendezvous, proof):
+def check(fair, primitives, channel, rendezvous, proof, payload, coop):
     queue = body(fair, "impl FairQueue")
     outside = body(queue, "fn unreserved(").replace("self.overdue.len()", "reserved")
     inside = body(queue, "fn admits(").replace("self.overdue.range(..ticket).count()", "older")
     exact(proof, "fn unreserved(", outside)
     exact(proof, "fn admits(", inside)
+    exact(queue, "fn grantable(", """
+        match ticket{
+            None=>closed||self.unreserved(available)>0,
+            Some(id)=>!self.waiting.contains(id)&&(closed||self.admits(id,available)),
+        }
+    """)
+    exact(payload, "fn grantable<W>(", """
+        match ticket{
+            None=>closed||unreserved(available,reserved)>0,
+            Some(id)=>!waiting.contains_key(&id)&&(closed||admits(available,older)),
+        }
+    """)
+    exact(primitives, "fn contains(&self,ticket:Ticket)", "self.pending.contains_key(&ticket)")
+    exact(coop, "fn exhausted(", "LEFT.get()==Some(0)")
+    exact(coop, "fn spend(", """
+        if let Some(left)=LEFT.get(){
+            LEFT.set(Some(verus_async::budget::charge(left).0));
+        }
+    """)
     exact(queue, "fn poll(", """
         let mut turn=Turn{granted:false,retired:None,forward:None,};
         let Some(id)=*ticket else{
@@ -63,6 +82,9 @@ def check(fair, primitives, channel, rendezvous, proof):
         retry_ready(SEND,state.closed,state.queue.len(),self.shared.limit)
     """)
     for text, operation in [
+        (channel, "if self.ready_first(&mut state){if crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}crate::coop::spend();return Poll::Ready(operation("),
+        (channel, "if crate::coop::exhausted()&&Self::queue(&mut state).grantable(self.pending.role.ticket,available,closed){drop(state);retire_committed(Some(wake));return crate::coop::defer(cx);}let turn=Self::queue(&mut state).poll("),
+        (channel, "if turn.granted{crate::coop::spend();}let(result,old)=retry_cut!("),
         (channel, "let reader=state.readers.select();"),
         (channel, "if pass_writer(waited,state.queue.len(),self.limit){state.writers.select()}else{None}"),
         (channel, "if start_writer(before,self.limit){state.writers.select()}else{None}"),
@@ -82,7 +104,7 @@ def check(fair, primitives, channel, rendezvous, proof):
 if __name__ == "__main__":
     inputs = [source("crates/ritsu/" + path) for path in (
         "src/channel/fair.rs", "src/primitives.rs", "src/channel.rs",
-        "src/channel/rendezvous.rs", "proofs/fair_channel.rs",
+        "src/channel/rendezvous.rs", "proofs/fair_channel.rs", "proofs/fair_payload.rs", "src/coop.rs",
     )]
     check(*inputs)
     changes = [
@@ -102,6 +124,11 @@ if __name__ == "__main__":
         (2, "letreader=state.readers.select();", "letreader=None;"),
         (2, "self.ready(&state),Self::queue", "false,Self::queue"),
         (2, "limit-self.queue.len()", "limit"),
+        (0, "!self.waiting.contains(id)", "true"),
+        (2, "ifturn.granted", "if!turn.granted"),
+        (2, "drop(state);returncrate::coop::defer(cx);", "returncrate::coop::defer(cx);"),
+        (5, "!waiting.contains_key(&id)", "true"),
+        (6, "LEFT.get()==Some(0)", "false"),
     ]
     for index, old, new in changes:
         changed = inputs.copy()

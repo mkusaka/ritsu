@@ -1,6 +1,7 @@
 // Compose the FairQueue reservation logic with the actual deque,
 // subscription poll, writer eligibility and observer movement. The
 // enclosing mutex is held throughout each transaction.
+mod quota { include!("../../verus-async/proofs/budget.rs"); }
 mod transaction {
 include!("composed.rs");
 use super::{admits,ahead as reserved_before,covers,demand,finish_turn,join_waiting,service_count,supply,unreserved};
@@ -154,6 +155,144 @@ fn drain<T,W>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>,limit:usize,
     let wake=supply(writers,true,before,limit,Ghost(w));
     assert(service_count(true,(before-1) as usize,limit)==service_count(true,0,limit));
     (true,wake)
+}
+
+// Returning a selected callback moves its key from waiting to selected.
+// Neither a fresh live key nor a duplicate obligation may appear.
+proof fn selection_boundary<W>(before:Map<u128,W>,after:Map<u128,W>,
+    selected:Set<u128>,picked:Option<(u128,W)>,writer:bool,used:usize,limit:usize)
+    requires used<=limit,update(before,after,selected,picked,writer,used,limit),
+        forall|j:u128| #[trigger] before.dom().contains(j) ==> !selected.contains(j),
+    ensures ({
+        let next=match picked {Some((id,_))=>selected.insert(id),None=>selected};
+        state(after,next,writer,used,limit)
+            && after.dom().union(next)==before.dom().union(selected)
+            && next.len()==selected.len()+(if picked.is_some() {1nat} else {0nat})
+    }),
+{
+    if let Some((id,_))=picked {
+        assert(before.dom().contains(id));
+        assert(!selected.contains(id));
+        let next=selected.insert(id);
+        assert forall|j:u128| #[trigger] after.dom().contains(j) implies !next.contains(j) by {
+            assert(before.dom().contains(j));
+            assert(j!=id);
+        }
+        assert(after.dom().union(next) =~= before.dom().union(selected));
+    }
+}
+
+// Open-queue nonblocking send. The input is returned intact on rejection,
+// even when physical space exists but is reserved for older senders.
+fn direct_send<T,W>(fifo:&mut VecDeque<T>,limit:usize,value:T,reserved:usize,
+    readers:&mut BTreeMap<u128,W>,Ghost(r):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Result<(),T>,Option<(u128,W)>))
+    requires btree_map_wf(old(readers)),old(fifo)@.len()<=limit,reserved==overdue.len(),
+        state(old(readers)@,r,false,old(fifo)@.len() as usize,limit),
+    ensures btree_map_wf(final(readers)),out.0.is_ok()==(old(fifo)@.len()+overdue.len()<limit),
+        update(old(readers)@,final(readers)@,r,out.1,false,final(fifo)@.len() as usize,limit),
+        if out.0.is_ok() {
+            final(fifo)@==old(fifo)@.push(value) && final(fifo)@.len()+overdue.len()<=limit
+        } else {
+            out.0==Err::<(),T>(value) && final(fifo)@==old(fifo)@
+                && out.1.is_none() && final(readers)@==old(readers)@
+        },
+{
+    let used=fifo.len();
+    if unreserved(limit-used,reserved)==0 {return (Err(value),None);}
+    let sent=payload_transfer::send(fifo,false,limit,value);
+    let reader=supply(readers,false,used,limit,Ghost(r));
+    (sent,reader)
+}
+
+// Open-queue nonblocking receive. A successful dequeue leaves all
+// overdue reservations backed by actual payloads.
+fn direct_receive<T,W>(fifo:&mut VecDeque<T>,limit:usize,reserved:usize,
+    writers:&mut BTreeMap<u128,W>,Ghost(w):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<T>,Option<(u128,W)>))
+    requires btree_map_wf(old(writers)),old(fifo)@.len()<=limit,reserved==overdue.len(),
+        state(old(writers)@,w,true,old(fifo)@.len() as usize,limit),
+    ensures btree_map_wf(final(writers)),out.0.is_some()==(old(fifo)@.len()>overdue.len()),
+        update(old(writers)@,final(writers)@,w,out.1,true,final(fifo)@.len() as usize,limit),
+        if out.0.is_some() {
+            out.0==Some(old(fifo)@[0]) && final(fifo)@==old(fifo)@.subrange(1,old(fifo)@.len() as int)
+                && final(fifo)@.len()>=overdue.len()
+        } else {
+            final(fifo)@==old(fifo)@ && out.1.is_none() && final(writers)@==old(writers)@
+        },
+{
+    let used=fifo.len();
+    if unreserved(used,reserved)==0 {return (None,None);}
+    let item=payload_transfer::receive(fifo,false);
+    let writer=supply(writers,true,used,limit,Ghost(w));
+    (item,writer)
+}
+
+spec fn entitled<W>(waiting:Map<u128,W>,ticket:Option<u128>,available:usize,
+    closed:bool,overdue:Set<u128>)->bool {
+    match ticket {
+        None=>closed || available>overdue.len(),
+        Some(id)=>!waiting.contains_key(id) && (closed || available>reserved_before(overdue,id).len()),
+    }
+}
+
+// Read-only exhausted-path preview. The caller holds the same channel
+// lock until it defers or runs the corresponding registration update.
+fn grantable<W>(waiting:&BTreeMap<u128,W>,ticket:Option<u128>,available:usize,
+    closed:bool,reserved:usize,older:usize,Ghost(overdue):Ghost<Set<u128>>)->(out:bool)
+    requires btree_map_wf(waiting),reserved==overdue.len(),
+        ticket.is_some() ==> older==reserved_before(overdue,ticket.unwrap()).len(),
+    ensures out==entitled(waiting@,ticket,available,closed,overdue),
+{
+    match ticket {
+        None=>closed || unreserved(available,reserved)>0,
+        Some(id)=>!waiting.contains_key(&id) && (closed || admits(available,older)),
+    }
+}
+
+// A deferred grant does not withdraw its ticket. An exhausted attempt
+// which would block instead installs the latest observer, even when it
+// must restore a selected key and forward another owner's callback.
+fn budget_poll<W>(waiting:&mut BTreeMap<u128,W>,next:&mut u128,ticket:&mut Option<u128>,
+    wake:W,available:usize,closed:bool,reserved:usize,older:usize,left:u32,
+    Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(u32,bool,bool,Option<W>,Option<(u128,W)>))
+    requires btree_map_wf(old(waiting)),fresh(old(waiting)@,*old(next)),
+        old(ticket).is_none() ==> *old(next)<u128::MAX,
+        old(ticket).is_some() ==> older==reserved_before(overdue,old(ticket).unwrap()).len(),
+        reserved==overdue.len(),
+    ensures btree_map_wf(final(waiting)),
+        out.1==(left==0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
+        out.2==(left>0 && entitled(old(waiting)@,*old(ticket),available,closed,overdue)),
+        out.0+(if out.2 {1int} else {0int})==left,
+        out.1 ==> *final(ticket)==*old(ticket) && final(waiting)@==old(waiting)@
+            && *final(next)==*old(next) && out.3==Some(wake) && out.4.is_none(),
+        out.2 ==> final(ticket).is_none() && final(waiting)@==old(waiting)@
+            && out.3==Some(wake) && out.4.is_none(),
+        !out.1 && !out.2 ==> final(ticket).is_some()
+            && final(waiting)@.contains_key(final(ticket).unwrap())
+            && final(waiting)@[final(ticket).unwrap()]==wake,
+        old(ticket).is_some() && !out.2 ==> *final(ticket)==*old(ticket),
+        old(ticket).is_some() && old(waiting)@.contains_key(old(ticket).unwrap()) ==>
+            out.3==Some(old(waiting)@[old(ticket).unwrap()]),
+{
+    if left==0 && grantable(waiting,*ticket,available,closed,reserved,older,Ghost(overdue)) {
+        return (left,true,false,Some(wake),None);
+    }
+    let ready=match *ticket {
+        None=>closed || unreserved(available,reserved)>0,
+        Some(id)=>{
+            if waiting.contains_key(&id) {false}
+            else if closed || admits(available,older) {true}
+            else {
+                let (forward,_)=super::restore_retry(waiting,id,wake,available,Ghost(overdue));
+                return (left,false,false,None,forward);
+            }
+        },
+    };
+    let (granted,retired)=poll_retry(waiting,next,ticket,wake,ready);
+    let remaining=if granted {super::quota::charge(left).0} else {left};
+    (remaining,false,granted,retired,None)
 }
 }
 }
