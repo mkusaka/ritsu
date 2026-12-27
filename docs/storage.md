@@ -7102,3 +7102,25 @@ A native regression keeps the old box alive and submits an
 equal-valued box into the same physical slot. It checks distinct
 addresses, theft order and the pinned survivor in both mobility
 cases, including the stale backward edge from the prior lifetime.
+
+### B636. Follow any ready prefix through the active JoinSet
+
+A JoinSet ready queue can contain first probes for pending
+members ahead of a completed member. The generated Arena
+projection already models an individual probe and a pair of
+members. For a finite prefix with no intervening publication,
+reuse that probe until the first completed member. Require
+the exact key, owner and result, retirement of only that
+generation, and the untouched ready suffix. Cooperative turns
+and worker mutations between probes remain separate assumptions.
+
+### B637. Retire only the first finished generation
+
+Iterate the projected poll and Arena operations up to the
+selected completion. Each pending member installs its own
+observer once. Its key and owner survive removal of the later
+result. The processed prefix, completed generation and untouched
+suffix are distinguished by position and slot identity. A
+mutation that treats the first probe as completed must fail.
+These witnesses require a well-formed queue and normal callback
+return. They do not establish a bound on worker scheduling.

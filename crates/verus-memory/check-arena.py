@@ -1,8 +1,10 @@
 """Run the public Arena wrappers against the checked slot transitions."""
 from pathlib import Path
+import runpy
 import subprocess
 
 HERE = Path(__file__).resolve().parent
+mutate = runpy.run_path(str(HERE.parents[1] / "scripts/mutate.py"))["mutate"]
 
 
 def project(text, exact):
@@ -995,6 +997,7 @@ def verify(directory, verifier, owner, exact):
         ("settle_worker", "proof {paired=false;}", "proof {paired=true;}", "assert(!paired)"),
         ("request_worker", "let waiter = disarm(worker);", "let waiter=None::<B>;",
          "assert(worker.is_none())"),
+        ("first_finished", "let selected=i==position;", "let selected=true;", "assert(result.is_some())"),
         ("consume_front", "selected.unwrap()", "{let _=take_ready(queue); selected.unwrap()}",
          "assert(queue@==old(queue)@.subrange(1,old(queue)@.len() as int))"),
         ("worker_complete", "let notified=push_key(queue,waiter,callback);",
@@ -1017,9 +1020,7 @@ def verify(directory, verifier, owner, exact):
         ("after_join", "let direct=tasks.get(old_key);", "let direct=tasks.get(current);",
          "assert(direct.is_none())"),
     ):
-        if combined.count(before) != 1:
-            raise ValueError(f"review JoinSet transition {before}")
-        target.write_text(combined.replace(before, after))
+        target.write_text(mutate(combined, before, after))
         mutant = subprocess.run([*command, "--verify-only-module", "join_arena",
                                  "--verify-function", function], cwd=HERE.parents[1], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1062,5 +1063,5 @@ def verify(directory, verifier, owner, exact):
         if (not mutant.returncode or "assertion failed" not in mutant.stdout or
                 expected not in mutant.stdout or "verification results::" not in mutant.stdout):
             raise RuntimeError(f"unexpected {function} result for {before}: {mutant.stdout}")
-    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, fifteen JoinSet regressions, reopened claim "
+    print(f"Arena projection matched. {len(cases)} wrapper mutations, retained locks, sixteen JoinSet regressions, reopened claim "
           f"and {len(controls)} physical owner mutations rejected.")

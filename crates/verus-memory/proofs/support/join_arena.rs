@@ -888,3 +888,93 @@ fn abandon_pair<H,T>(mut tasks:Arena<Member<(H,Signal<u64>),T>>,first:H,peer:H,
     (released,remaining,payload,queue.len())
 }
 }
+
+// The cooperative checkpoint can yield before each probe. This client
+// takes a finite prefix in which no worker changes a selected receipt.
+verus! {
+spec fn prefix_member<H,T>(initial:&Arena<Member<H,T>>,now:&Arena<Member<H,T>>,
+    key:Key,armed:bool)->bool {
+    let original=initial.slots@[key.index as int];
+    let current=now.slots@[key.index as int];
+    &&& super::valid_key(now,key)
+    &&& if armed {
+        current.value==Some((original.value.unwrap().0,Slot::<T,Key>::Waiting(Some(key))))
+    } else {current==original}
+}
+
+#[verifier::spinoff_prover]
+proof fn earlier_members<H,T>(initial:&Arena<Member<H,T>>,prior:&Arena<Member<H,T>>,
+    now:&Arena<Member<H,T>>,keys:Seq<Key>,i:int)
+    requires queue_ok(initial,keys),0<=i<keys.len(),peers(prior,now,keys[i].index),
+        forall|j:int| 0<=j<keys.len() ==> #[trigger] prefix_member(initial,prior,keys[j],j<i),
+    ensures forall|j:int| 0<=j<keys.len() && j!=i ==>
+        #[trigger] prefix_member(initial,now,keys[j],j<i),
+{
+    assert forall|j:int| 0<=j<keys.len() && j!=i implies
+        #[trigger] prefix_member(initial,now,keys[j],j<i) by {
+        let k=keys[j];
+        assert(prefix_member(initial,prior,k,j<i));
+        assert(k.index!=keys[i].index);
+        assert(now.slots@[k.index as int]==prior.slots@[k.index as int]);
+    }
+}
+
+#[verifier::spinoff_prover]
+fn first_finished<H,T>(tasks:&mut Arena<Member<H,T>>,queue:&mut VecDeque<Key>,position:usize,
+    recheck:bool,Ghost(chain):Ghost<Seq<usize>>,Ghost(active):Ghost<Set<usize>>)
+    ->(out:(Key,H,T))
+    requires consistent(old(tasks),chain,active),queue_ok(old(tasks),old(queue)@),
+        position<old(queue)@.len(),
+        forall|j:int| #![trigger old(queue)@[j]] 0<=j<position ==> old(tasks).slots@[old(queue)@[j].index as int]
+            .value.unwrap().1==Slot::<T,Key>::Waiting(None),
+        old(tasks).slots@[old(queue)@[position as int].index as int].value.unwrap().1 is Finished,
+    ensures out.0==old(queue)@[position as int],
+        old(tasks).slots@[out.0.index as int].value==Some((Some(out.1),Slot::<T,Key>::Finished(out.2))),
+        consistent(final(tasks),recycle(chain,out.0.index,out.0.generation),active.remove(out.0.index)),
+        expired(final(tasks).slots@,recycle(chain,out.0.index,out.0.generation),out.0.index,out.0.generation),
+        final(queue)@==old(queue)@.subrange(position as int+1,old(queue)@.len() as int),
+        forall|j:int| 0<=j<old(queue)@.len() && j!=position ==>
+            #[trigger] prefix_member(old(tasks),final(tasks),old(queue)@[j],j<position),
+{
+    let ghost keys=old(queue)@;
+    assert forall|j:int| 0<=j<keys.len() implies
+        #[trigger] prefix_member(old(tasks),tasks,keys[j],false) by {
+        assert(probeable(tasks,keys[j]));
+    }
+    let mut i=0usize;
+    loop
+        invariant i<=position<keys.len(),keys==old(queue)@,
+            queue_ok(old(tasks),keys),consistent(tasks,chain,active),queue_ok(tasks,queue@),
+            queue@==keys.subrange(i as int,keys.len() as int),
+            forall|j:int| 0<=j<keys.len() ==> #[trigger] prefix_member(old(tasks),tasks,keys[j],j<i),
+            forall|j:int| #![trigger keys[j]] 0<=j<position ==> old(tasks).slots@[keys[j].index as int]
+                .value.unwrap().1==Slot::<T,Key>::Waiting(None),
+            old(tasks).slots@[keys[position as int].index as int].value.unwrap().1 is Finished,
+        decreases position-i,
+    {
+        let ghost prior=*tasks;
+        let ghost head=keys[i as int];
+        assert(prefix_member(old(tasks),tasks,head,false));
+        assert(queue@[0]==head);
+        let (key,result)=consume_front(tasks,queue,recheck,Ghost(chain),Ghost(active));
+        assert(key==head);
+        proof {
+            earlier_members(old(tasks),&prior,tasks,keys,i as int);
+            assert(queue@ =~= keys.subrange(i as int+1,keys.len() as int));
+        }
+        let selected=i==position;
+        if selected {
+            assert(result.is_some());
+            let (owner,value)=result.unwrap();
+            return (key,owner,value);
+        }
+        assert(result.is_none());
+        assert(prefix_member(old(tasks),tasks,key,true));
+        assert forall|j:int| 0<=j<keys.len() implies
+            #[trigger] prefix_member(old(tasks),tasks,keys[j],j<i+1) by {
+            if j!=i {assert(prefix_member(old(tasks),tasks,keys[j],j<i));}
+        }
+        i+=1;
+    }
+}
+}
