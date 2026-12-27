@@ -3011,7 +3011,7 @@ aborting the test process. Cases cover previously sealed FIFO, priority,
 final broadcast reader and a slow broadcast reader leaving behind a
 subscriber with no interest in its prefix.
 
-For FIFO, `fifo_rights.rs::final_receiver` joins the tracked seal and
+For FIFO, `channel_disposal.rs::final_receiver` joins the tracked seal and
 pointer reclamation to the production visit body. Its outcome log
 corresponds position by position to the pre-close values, including
 the case where a producer sealed the channel earlier. It proves
@@ -3027,3 +3027,12 @@ immediately after an item is the next boundary. A nonempty suffix has
 a nonzero head count. Each removed boundary had zero interested
 readers, and the returned values appear in their original order.
 The Loom race covers simultaneous departure at distinct boundaries.
+
+The priority queue uses a different physical representation. For its
+cleanup, Verus can establish ordered iteration by repeated extraction
+from the detached B-tree. `priority_disposal.rs` relates the resulting key
+sequence to the original domain, with one failure observation per
+priority and payload pair. This assumes `BTreeMap::into_values`
+follows the same order as repeated minimum removal and transfers each
+value once. The production path does not materialize an intermediate
+vector.

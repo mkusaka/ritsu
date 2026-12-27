@@ -215,18 +215,9 @@ struct Buffer {
     reading: bool,
 }
 
-impl Buffer {
-    fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
-        let ready = &self.bytes[self.consumed..];
-        if ready.is_empty() {
-            return self.end.take().map(|end| end.map(|()| 0));
-        }
-        let count = ready.len().min(dst.len());
-        dst[..count].copy_from_slice(&ready[..count]);
-        self.consumed += count;
-        Some(Ok(count))
-    }
-}
+include!("stdio_steps.rs");
+macro_rules! input_items { ($($item:item)*) => { $($item)* }; }
+input_steps!(input_items);
 
 /// A blocking read into the given buffer.
 type Source = dyn Fn(&mut [u8]) -> io::Result<usize> + Send + Sync;
@@ -263,12 +254,26 @@ impl Input {
             crate::coop::checkpoint().await;
             let arrived = {
                 let mut buffer = self.lock();
-                if let Some(result) = buffer.take(dst) {
-                    return result;
-                }
-                if !buffer.reading {
-                    self.pool.submit(|| self.fill()).map_err(rejected)?;
-                    buffer.reading = true;
+                let start = buffer.consumed;
+                match input_action(
+                    start,
+                    buffer.bytes.len(),
+                    dst.len(),
+                    buffer.end.is_some(),
+                    buffer.reading,
+                ) {
+                    InputAction::Bytes(count) => {
+                        let stop = start + count;
+                        dst[..count].copy_from_slice(&buffer.bytes[start..stop]);
+                        buffer.consumed = stop;
+                        return Ok(count);
+                    }
+                    InputAction::Terminal => return buffer.end.take().unwrap().map(|()| 0),
+                    InputAction::Start => {
+                        self.pool.submit(|| self.fill()).map_err(rejected)?;
+                        buffer.reading = true;
+                    }
+                    InputAction::Wait => {}
                 }
                 // The thread publishes under this lock before it notifies.
                 self.arrived.listen()
@@ -279,20 +284,18 @@ impl Input {
 
     fn fill(&self) {
         let mut bytes = vec![0; INPUT];
-        let result = loop {
+        let result = crate::blocking::isolated(|| loop {
             match (self.source)(&mut bytes) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => break result,
             }
-        };
-        bytes.truncate(*result.as_ref().unwrap_or(&0));
+        })
+        .unwrap_or_else(|()| Err(io::Error::other("standard stream read panicked")));
+        let (count, end) = input_result(result);
+        bytes.truncate(count);
         {
             let mut buffer = self.lock();
-            buffer.end = match result {
-                Ok(0) => Some(Ok(())),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            };
+            buffer.end = end;
             buffer.bytes = bytes;
             buffer.consumed = 0;
             buffer.reading = false;
@@ -344,6 +347,26 @@ mod tests {
         assert_eq!(within(input.read(&mut bytes[2..])).unwrap(), 1);
         assert_eq!(&bytes[..3], b"abc");
         assert_eq!(within(input.read(&mut [])).unwrap(), 0);
+    }
+
+    #[test]
+    fn panicking_source_releases_the_read_slot() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let first = AtomicBool::new(true);
+        let input = Input::new(move |dst| {
+            assert!(!first.swap(false, Ordering::Relaxed), "failed read");
+            dst[0] = 42;
+            Ok(1)
+        })
+        .unwrap();
+        let input = Box::leak(Box::new(input));
+        let mut bytes = [0];
+        let error = within(input.read(&mut bytes)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!input.lock().reading);
+        assert_eq!(within(input.read(&mut bytes)).unwrap(), 1);
+        assert_eq!(bytes, [42]);
     }
 
     #[test]

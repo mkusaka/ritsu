@@ -551,3 +551,35 @@ if __name__ == "__main__":
             continue
         raise ValueError(f"unnoticed value retirement mutation: {cut}")
     print("Detached channel retirement matched, four mutations rejected")
+
+
+def check_input(streams):
+    ordered(body(streams, "async fn read(&'static self"),
+            "if dst.is_empty(){return Ok(0);}", "loop{crate::coop::checkpoint().await;",
+            "let arrived={let mut buffer=self.lock();let start=buffer.consumed;",
+            "match input_action(start,buffer.bytes.len(),dst.len(),buffer.end.is_some(),buffer.reading,){",
+            "InputAction::Bytes(count)=>{let stop=start+count;",
+            "dst[..count].copy_from_slice(&buffer.bytes[start..stop]);",
+            "buffer.consumed=stop;return Ok(count);}",
+            "InputAction::Terminal=>return buffer.end.take().unwrap().map(|()|0),",
+            "InputAction::Start=>{self.pool.submit(||self.fill()).map_err(rejected)?;",
+            "buffer.reading=true;}InputAction::Wait=>{}}",
+            "self.arrived.listen()};arrived.await;")
+    ordered(body(streams, "fn fill(&self)"), "crate::blocking::isolated(||loop{",
+            "match(self.source)(&mut bytes){", "io::ErrorKind::Interrupted=>continue,",
+            "let(count,end)=input_result(result);bytes.truncate(count);",
+            "{let mut buffer=self.lock();buffer.end=end;buffer.bytes=bytes;",
+            "buffer.consumed=0;buffer.reading=false;}self.arrived.notify_guarded();")
+
+
+if __name__ == "__main__":
+    streams = source("crates/ritsu/src/stdio.rs")
+    check_input(streams)
+    for cut in ("copy_from_slice", "buffer.consumed=stop;", "buffer.reading=true;",
+                "buffer.reading=false;", "isolated", "buffer.end.take()", "notify_guarded"):
+        try:
+            check_input(streams.replace(cut, ""))
+        except ValueError:
+            continue
+        raise ValueError(f"unnoticed standard input mutation: {cut}")
+    print("Standard input cuts matched, seven mutations rejected")
