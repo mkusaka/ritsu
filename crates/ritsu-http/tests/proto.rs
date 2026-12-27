@@ -1,4 +1,5 @@
 //! Framing tests that need no runtime.
+use ritsu::time::{RandomSource, SplitMix64};
 use ritsu_http::proto::*;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -359,15 +360,11 @@ fn each_limit_holds_at_its_boundary() {
     );
 }
 
-/// A small deterministic generator, so failures reproduce from the seed.
-struct Random(u64);
+/// Failures reproduce from the seed.
+struct Random(SplitMix64);
 impl Random {
     fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) % n as u64) as usize
+        (self.0.next_u64() % n as u64) as usize
     }
 }
 
@@ -398,7 +395,7 @@ fn random_mutations_parse_alike_in_one_piece_and_many() {
         .collect();
     let (mut accepted, mut rejected) = (0, 0);
     for seed in 0..20_000 {
-        let mut random = Random(seed);
+        let mut random = Random(SplitMix64::new(seed));
         let mut input = seeds[random.below(seeds.len())].clone();
         for _ in 0..random.below(4) {
             let at = random.below(input.len() + 1);
