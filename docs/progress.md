@@ -2542,3 +2542,27 @@ passed 15 clock cases and 25 standalone repetitions without extending the
 timer latency. The [Linux peer test](https://github.com/mkusaka/ritsu/actions/runs/52062998741/job/160980166720)
 passed after the worker changes, with only the replacement and writer
 notified behind a faulting first reader.
+
+## 2026-12-27 — External submission latency
+
+[First poll](https://github.com/mkusaka/ritsu/actions/runs/52065785127/job/160988959083)
+at 5ffb6ba on Linux, Xeon Platinum 8370C, rustc 1.101.0 release.
+One worker, no stealing, one outstanding submission. The timestamp
+ends inside the task before sending a receipt to the caller. There
+are nine rotating rounds per label, 20 warmups then 201 samples.
+The idle workload sleeps for 2 ms before submission. It does not check
+whether the worker entered the kernel. Each cell below is the median
+of nine nearest-rank per-round quantiles in microseconds.
+
+| Runtime | Immediate p50 | Immediate p99 | Idle p50 | Idle p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Ritsu reactor thread | 11.386 | 22.420 | 18.086 | 42.057 |
+| Ritsu worker driver | 11.726 | 24.201 | 18.203 | 41.416 |
+| Tokio | 11.402 | 25.083 | 17.967 | 38.470 |
+
+[Samples in observation order](../perf/first-poll-5ffb6ba.csv) and
+[round quantiles](../perf/first-poll-rounds-5ffb6ba.csv) are in ns.
+Idle p50 ranges overlap (15.54–19.58, 16.19–19.19 and 16.08–21.06 µs).
+A shared runner and one outstanding task do not establish equivalence
+or explain the earlier batch regression. Keep the default unchanged.
+Reproduce with `cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin first_poll`.
