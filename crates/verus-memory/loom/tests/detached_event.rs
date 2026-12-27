@@ -4,7 +4,6 @@ use loom::sync::{
     Arc, Mutex,
 };
 use loom::thread;
-use std::collections::BTreeMap;
 
 #[allow(dead_code)]
 #[path = "../../../ritsu/src/primitives/wait_steps.rs"]
