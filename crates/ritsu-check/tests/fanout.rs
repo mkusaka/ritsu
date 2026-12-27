@@ -21,6 +21,8 @@ enum Op {
     Send(u32),
     /// Watch only. It does not need a receiver.
     Replace(u32),
+    /// Watch only. Adds to the present value.
+    Modify(u32),
     Receive(usize),
     /// `try_recv` of a broadcast, `latest` of a watch.
     Look(usize),
@@ -46,8 +48,9 @@ enum Ret {
 fn random_op(rng: &mut Rng, serial: u32, client: usize) -> Op {
     match rng.below(40) {
         0..=13 => Op::Send(serial),
-        14 | 15 => Op::Replace(serial),
-        16..=30 => Op::Receive(client),
+        14 => Op::Replace(serial),
+        15 | 16 => Op::Modify(serial + 1),
+        17..=30 => Op::Receive(client),
         31..=34 => Op::Look(client),
         35 | 36 => Op::Subscribe(client),
         37 | 38 => Op::Leave(client),
@@ -72,10 +75,12 @@ impl Spec for Broadcast {
     fn step(&mut self, op: &Op) -> Option<Ret> {
         let receivers = self.seen.iter().flatten().count();
         Some(match *op {
-            Op::Send(value) | Op::Replace(value) if self.closed || receivers == 0 => {
+            Op::Send(value) | Op::Replace(value) | Op::Modify(value)
+                if self.closed || receivers == 0 =>
+            {
                 Ret::Rejected(value)
             }
-            Op::Send(value) | Op::Replace(value) => {
+            Op::Send(value) | Op::Replace(value) | Op::Modify(value) => {
                 self.history.push_back(value);
                 if self.history.len() > self.capacity {
                     self.history.pop_front();
@@ -164,7 +169,7 @@ check!(broadcast, Broadcast, lib => {
         fn start<'a>(&'a self, op: &'a Op) -> Call<'a, Ret> {
             Box::pin(async move {
                 match *op {
-                    Op::Send(value) | Op::Replace(value) => {
+                    Op::Send(value) | Op::Replace(value) | Op::Modify(value) => {
                         match self.sender.send(self.ledger.payload(value)) {
                             Ok(count) => Ret::Reached(count),
                             Err(back) => Ret::Rejected(back.0.value),
@@ -226,6 +231,12 @@ impl Spec for Watch {
         Some(match *op {
             Op::Send(value) if self.closed || receivers == 0 => Ret::Rejected(value),
             Op::Replace(value) if self.closed => Ret::Rejected(value),
+            Op::Modify(_) if self.closed => Ret::Closed,
+            // No update of another call gets lost in between.
+            Op::Modify(more) => {
+                (self.value, self.version) = (self.value + FIRST * more, self.version + 1);
+                Ret::Done
+            }
             Op::Send(value) => {
                 (self.value, self.version) = (value, self.version + 1);
                 Ret::Reached(receivers)
@@ -313,6 +324,13 @@ check!(watch, Watch, lib => {
                         match self.sender.send_replace(self.ledger.payload(value)) {
                             Ok(old) => Ret::Replaced(old.value),
                             Err(back) => Ret::Rejected(back.0.value),
+                        }
+                    }
+                    Op::Modify(more) => {
+                        if self.sender.send_modify(|value| value.value += FIRST * more) {
+                            Ret::Done
+                        } else {
+                            Ret::Closed
                         }
                     }
                     Op::Receive(client) => {

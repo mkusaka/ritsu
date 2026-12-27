@@ -78,6 +78,13 @@ pub struct Payload {
     ledger: Ledger,
 }
 
+/// The copy counts as a value of its own.
+impl Clone for Payload {
+    fn clone(&self) -> Self {
+        self.ledger.payload(self.value)
+    }
+}
+
 impl fmt::Debug for Payload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Payload({})", self.value)

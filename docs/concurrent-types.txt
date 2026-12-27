@@ -1,13 +1,14 @@
 # Public types that share memory between tasks. Checked by scripts/concurrent-types.py.
 # A type without a check needs a date and a reason. See docs/checking.md.
 
-channel.rs  RecvError, SendError, SingleSender, SingleReceiver  none 2026-12-27 Error values, and the same queue with one endpoint. sync_properties and channel_properties test it
+channel.rs  RecvError, SendError  none 2026-12-28 Error values
+channel.rs  SingleSender, SingleReceiver  check endpoints::mpsc, endpoints::spsc
 channel.rs  Sender, Receiver  check channel::bounded, endpoints::sides, endpoints::blocking
-channel/actor.rs  Address, Mailbox, Envelope  none 2026-12-27 Open. Its own tests exist, a specification does not
+channel/actor.rs  Address, Mailbox, Envelope  none 2026-12-28 Open. The bounded channel and oneshot in one, which have checks. A request joins the two and has none
 channel/fanout.rs  Sender, Receiver  check fanout::broadcast, fanout::watch
-channel/pipe.rs  Reader, Writer  none 2026-12-27 Open. Its own tests exist, a specification does not
-channel/priority.rs  Sender, Receiver  none 2026-12-27 Open. Its own tests exist, a specification does not
-channel/rendezvous.rs  Sender, Receiver  none 2026-12-27 Open. tests/channel_properties.rs compares it with a FIFO of offers
+channel/pipe.rs  Reader, Writer  check handoff::pipe
+channel/priority.rs  Sender, Receiver  check handoff::priority
+channel/rendezvous.rs  Sender, Receiver  check handoff::rendezvous
 channel/retry_role.rs  RetryRole  none 2026-12-27 Internal, public for the proofs
 channel/suspension.rs  Suspended  none 2026-12-27 Internal, public for the proofs
 diagnostics.rs  Snapshot  none 2026-12-27 Counters
@@ -25,13 +26,13 @@ io/time.rs  Timer  none 2026-12-27 Open. Needs a simulated driver, and the prese
 mailbox.rs  Sender, Receiver  none 2026-12-27 Open. Its own tests exist, a specification does not
 oneshot.rs  Sender, Receiver  check oneshot::oneshot
 oneshot.rs  Closed  none 2026-12-27 An error value
-primitives.rs  Event, Listener  none 2026-12-27 Broadcast without memory. The specification has to know who listens
+primitives.rs  Event, Listener  check meeting::event
 primitives.rs  Semaphore, OwnedPermit, Acquire  check locks::semaphore
 primitives/registration.rs  AtomicWaker, WaitQueue  none 2026-12-27 One observer each. tests/sync_properties.rs compares both with a model
-primitives/reset.rs  ManualResetEvent, ManualWait  none 2026-12-27 Open. Its own tests exist, a specification does not
+primitives/reset.rs  ManualResetEvent, ManualWait  check meeting::manual
 primitives/signals.rs  Notify, Notified, AutoResetEvent  check signals::notify
 primitives/signals.rs  Parker, Unparker  none 2026-12-28 They block a thread. Loom has no wait with a time limit and a condition
-primitives/versioned.rs  VersionedEvent, VersionListener  none 2026-12-27 Open. Its own tests exist, a specification does not
+primitives/versioned.rs  VersionedEvent, VersionListener  check meeting::versioned
 process.rs  Command, ChildStdin, ChildStdout, ChildStderr, LimitedOutput, Child  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 runtime.rs  Spawner, Runtime, TaskGroup  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/join_error.rs  JoinError  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
@@ -43,11 +44,14 @@ sim.rs  Clock, Sleep, Interval, Id, Completion, Driver  none 2026-12-27 A tool f
 stdio.rs  Stdin, Stdout, Stderr  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 supervisor.rs  RestartLimit, ChildSpec, Report, ChildId, SupervisorClosed, Restarting, SupervisorHandle, Supervisor  none 2026-12-27 Open. Its own tests exist, a specification does not
 sync.rs  CancellationToken  check signals::token
-sync/groups.rs  Barrier, BarrierWaitResult, CountdownLatch, WaitGroup, Worker  none 2026-12-27 Open. Its own tests exist, a specification does not
-sync/initialization.rs  OnceCell, Condvar  none 2026-12-27 Open. Its own tests exist, a specification does not
+sync/groups.rs  Barrier, BarrierWaitResult  check meeting::barrier
+sync/groups.rs  CountdownLatch  check meeting::latch
+sync/groups.rs  WaitGroup, Worker  check meeting::group
+sync/initialization.rs  OnceCell  check cells::once
+sync/initialization.rs  Condvar  check cells::condvar
 sync/locks.rs  Mutex, Lock, MutexGuard, OwnedMutexGuard  check locks::mutex
 sync/locks.rs  RwLock, RwLockReadGuard, RwLockWriteGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard  check locks::rwlock
-sync/phaser.rs  Phaser, Party  none 2026-12-27 Open. Its own tests exist, a specification does not
-time/rate.rs  RateLimiter, ExceedsCapacity  none 2026-12-27 Open. Its own tests exist, a specification does not
+sync/phaser.rs  Phaser, Party  check meeting::phaser
+time/rate.rs  RateLimiter, ExceedsCapacity  none 2026-12-28 Open. An acquire is judged by when it arrived and not by when it takes tokens, so a specification needs the time of each call. tests/time.rs tests it on a virtual clock
 uring.rs  Completion, Rejected, Operation, Handle, Recovery  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 uring/budget.rs  RingBudget  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one

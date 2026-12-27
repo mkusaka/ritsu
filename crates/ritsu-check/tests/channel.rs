@@ -1,4 +1,4 @@
-//! Channels of `ritsu::channel` that hold a bounded number of values.
+//! Channels of `ritsu::channel` with and without a limit.
 use ritsu_check::{
     check, Call, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject,
 };
@@ -91,7 +91,8 @@ impl Generate for Queue {
     fn initial(rng: &mut Rng) -> Self {
         Self {
             values: VecDeque::new(),
-            capacity: 1 + rng.below(3),
+            // The last one stands for a channel without a limit.
+            capacity: [1, 2, 3, usize::MAX][rng.below(4)],
             closed: false,
         }
     }
@@ -119,7 +120,10 @@ check!(bounded, Queue, lib => {
 
     impl Subject<Queue> for Channel {
         fn new(initial: &Queue, ledger: &Ledger) -> Self {
-            let (sender, receiver) = channel::bounded(initial.capacity);
+            let (sender, receiver) = match initial.capacity {
+                usize::MAX => channel::unbounded(),
+                capacity => channel::bounded(capacity),
+            };
             Self { sender, receiver, ledger: ledger.clone() }
         }
 

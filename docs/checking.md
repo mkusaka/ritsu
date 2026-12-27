@@ -185,6 +185,7 @@ The same sequential model should later be the abstract state of the Verus contra
 | --- | --- |
 | `Spec::waiting` | Tells the state how many calls wait. `Notify` stores a signal only if nobody does |
 | `Spec::may_be_stale` | A call that is one atomic load, such as `is_cancelled`. In Loom it can miss what another thread has just finished, which C11 allows |
+| `Spec::resolve` | A type that promises one of several answers |
 | `Generate::op_of` | Calls of one client, which can own an endpoint that a call borrows |
 | `Generate::last` | The last call of a client. If it ends the waits of all others, a run can contain calls that block their thread. A lost wake is then a deadlock |
 
@@ -261,12 +262,69 @@ And into the signals, the fanout channels and the ends of the bounded channel:
 | A blocked receiver is not notified | blocking | cannot run | 0 | 0 | 0 |
 | A batch from a full queue wakes no sender | blocking | cannot run | 9 | - | 6 |
 
+And into the types at which tasks meet, hand over or initialize:
+
+| Fault | Client | sequences | threads | Loom | Shuttle |
+| --- | --- | --- | --- | --- | --- |
+| Setting an event wakes nobody | manual | 0 | 1 | 3 | 1 |
+| A notification reaches the first listener only | event | 0 | 0 | 4 | 0 |
+| No task leads a barrier | barrier | 0 | 0 | 1 | 0 |
+| A dropped arrival still counts | barrier | 0 | 1 | 1 | 1 |
+| The last unit of work wakes nobody | group | 0 | 1 | 0 | 0 |
+| The same | latch | 4 | 3 | 6 | 3 |
+| Leaving does not complete a phase | phaser | 21 | 0 | - | 1 |
+| No second look before a wait | phaser | - | 1 | - | 6 |
+| The same | versioned | - | 2 | 1 | 0 |
+| A dropped receive keeps its wake | rendezvous | 9 | 1 | 18 | 7 |
+| A dropped send leaves its offer | rendezvous | 0 | 4 | 47 | 4 |
+| A send into an empty queue wakes nobody | priority | 6 | 3 | 0 | 3 |
+| A receive from a full queue wakes nobody | priority | 0 | 3 | 17 | 3 |
+| A read wakes no writer | pipe | 1 | 1 | 3 | 1 |
+| Waiting tasks do not hear of the value | once | 2 | 3 | 0 | 1 |
+| A dropped wait keeps its notification | condvar | 482 | 31 | 18 | 0 |
+| `send_modify` overwrites an update in between | watch | - | 33 | 3 | 0 |
+
 The fault of the last receiver was not found at first, because no call could see the
 values. The client asks for the length since then. A specification finds only what its
 calls can observe.
 
 The two marked `found` in the table of the locks ended the process before it could print the seed. The seed is
 printed since then. No client has found a fault in the code on main.
+
+**Real faults found in the code on main: none**, with 21 rows of the gate checked. The types
+had proofs, property tests and Loom tests before, so this says that those were good, and
+not that the checks are weak. The injected faults show that they can fail.
+
+### What these checks cannot see
+
+| Kind of fault | Why | What sees it |
+| --- | --- | --- |
+| A wrong specification | The checks compare with it. A promise that nobody wrote down is not checked, like the length after the last receiver | Review, mutations |
+| Something that no call returns | Extra wakes, too many allocations, a slow path | Benchmarks, counted limits |
+| Starvation without a promise | `priority` lets waiting senders race, so any order is right | Nothing. The documentation says so |
+| A spent budget | No client runs in a task with a budget | Tests of `ritsu` |
+| A waker or a destructor that panics or calls back | The harness has well-behaved wakers and payloads | Tests of `ritsu`, ritsu-stress |
+| A forgotten future or guard | Every client drops what it starts | Few tests |
+| Time | No specification knows a clock. So the rate limiter has none | Tests on a virtual clock |
+| Rare orders of more than a few threads | Loom is complete for tiny programs only, the others are random | More seeds at night |
+| Weak memory beyond Loom's programs | Shuttle is sequentially consistent, and real threads run on one kind of processor | Proofs in iRC11 |
+| Counts of a standard `Arc` | Loom does not see them | Miri, ThreadSanitizer |
+| Memory errors | A specification has no memory | Miri, ThreadSanitizer |
+
+### What specifying says about an interface
+
+- `Condvar` has no specification of its own. A wait touches a second object, the mutex, and
+  its result means nothing without the condition. The client checks a counter that uses
+  it. An interface that takes the condition is easier to use for the same reason.
+- `Phaser` keeps the arrival of a dropped call, unlike every other type here. That needs
+  the line "Nothing happened, but it had before", and a user can miss it as well.
+- `pipe` promises a prefix of any length. Its specification has to accept several answers,
+  see `Spec::resolve`. That is right for a stream, and callers need `write_all`.
+- `Event::listen` and `ManualResetEvent::wait` take effect when they are called, all other
+  waits at the first poll. The clients call and poll at once, so they do not see a caller
+  that relies on one or the other.
+- The rate limiter judges a call by the time at which it arrived. A specification would
+  need the time of each call and repeat most of the code.
 
 All four checks of the channel need about 12 seconds of processor time together. Miri runs
 `sequences` and `threads` with fewer seeds.
@@ -340,12 +398,12 @@ can go, once the proof of the queue is adapted, or stay as a shortcut.
 | Module for atomics, locks and time | Done for the channel. Plan [above](#replacing-the-two-loom-crates) |
 | Simulated events, sockets and clock | Done. The first user is the prototype of the task core |
 | Semaphore, Mutex, RwLock, oneshot | Done |
-| Gate | Done, with 8 rows checked and 42 with a reason |
+| Gate | Done, with 21 rows checked and 33 with a reason |
 | Notify, AutoResetEvent, CancellationToken, broadcast, watch | Done |
 | JoinSet | Waits for the task core, because it needs an executor |
 | Nightly jobs: 20 times the seeds, ThreadSanitizer, mutations | See [deep-checks.yml](../.github/workflows/deep-checks.yml). ThreadSanitizer found nothing in its first run in CI |
 | Wrong use that must not compile | Done for tasks and guards, see [misuse.md](../crates/ritsu-check/src/misuse.md) |
 
-Gaps of the channel: unbounded and single endpoints, budgets, wakers that panic. The present
-tests of `ritsu` cover them. `watch` has no check of `send_modify`, which is a loop of two
-steps.
+Of the 33 rows without a check, most wait for the task core or a simulated driver. Open among
+the rest: `actor`, `mailbox`, `FutureSet`, `Shared`, `Parker`, `AtomicWaker` with `WaitQueue`
+and the rate limiter.

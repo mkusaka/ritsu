@@ -60,7 +60,7 @@ impl Spec for Signal {
         matches!(op, Op::TryWait).then_some(Ret::Nothing)
     }
 
-    fn waiting(&mut self, change: Change, calls: usize) -> bool {
+    fn waiting(&mut self, change: Change, _: &Op, calls: usize) -> bool {
         // Nobody waits while a signal is stored.
         let stored = self.signals > self.waiting;
         self.waiting = calls;

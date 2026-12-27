@@ -271,7 +271,10 @@ impl<S: Spec> Search<'_, S> {
                     needs: line.needs,
                     overdue: false,
                 });
-                if !world.spec.waiting(Change::Joined, world.waiting.len()) {
+                if !world
+                    .spec
+                    .waiting(Change::Joined, &call.op, world.waiting.len())
+                {
                     if matches!(kind, Kind::MayJoin) {
                         return None;
                     }
@@ -308,7 +311,7 @@ impl<S: Spec> Search<'_, S> {
                     }
                     refusal
                 } else {
-                    world.spec.step(&call.op)
+                    world.spec.resolve(&call.op, seen)
                 };
                 if expected.as_ref() != Some(seen) {
                     let instead = match expected {
@@ -323,7 +326,10 @@ impl<S: Spec> Search<'_, S> {
                 }
                 if let Some(place) = place {
                     world.waiting.remove(place);
-                    if !world.spec.waiting(Change::Served, world.waiting.len()) {
+                    if !world
+                        .spec
+                        .waiting(Change::Served, &call.op, world.waiting.len())
+                    {
                         return Some(format!("#{record} {:?} cannot be over", call.op));
                     }
                 }
@@ -337,7 +343,10 @@ impl<S: Spec> Search<'_, S> {
             Kind::Leave => {
                 if let Some(place) = place {
                     world.waiting.remove(place);
-                    if !world.spec.waiting(Change::Left, world.waiting.len()) {
+                    if !world
+                        .spec
+                        .waiting(Change::Left, &call.op, world.waiting.len())
+                    {
                         return Some(format!("#{record} {:?} cannot be over", call.op));
                     }
                 }

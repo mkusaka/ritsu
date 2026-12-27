@@ -45,9 +45,16 @@ pub trait Spec: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 
     /// The number of calls that wait in a line is now `calls`. A type whose steps
     /// depend on it, such as a signal that is stored only if nobody waits, keeps the
-    /// number in its state. False means that this change is impossible here.
-    fn waiting(&mut self, _change: Change, _calls: usize) -> bool {
+    /// number in its state. If it matters which calls wait, as for a meeting point,
+    /// it keeps them. False means that this change is impossible here.
+    fn waiting(&mut self, _change: Change, _op: &Self::Op, _calls: usize) -> bool {
         true
+    }
+
+    /// As [`Spec::step`], for a call that returned `seen`. A type that promises only
+    /// one of several answers, such as a read of any length, accepts it here.
+    fn resolve(&mut self, op: &Self::Op, _seen: &Self::Ret) -> Option<Self::Ret> {
+        self.step(op)
     }
 }
 

@@ -244,9 +244,9 @@ impl<E> Drop for Lent<'_, E> {
 }
 
 macro_rules! real {
-    ($name:ident, $spec:ident, $effort:expr) => {
+    ($name:ident, $spec:ident, $module:ident, $effort:expr) => {
         check!($name, $spec, lib => {
-            use lib::channel::{bounded, Receiver, SendError, Sender, TryRecvError, TrySendError};
+            use lib::channel::{$module::{bounded, Receiver, Sender}, SendError, TryRecvError, TrySendError};
 
             pub struct Real {
                 senders: [Mutex<Option<Sender<Payload>>>; CLIENTS],
@@ -258,16 +258,14 @@ macro_rules! real {
                 fn new(initial: &$spec, ledger: &Ledger) -> Self {
                     let sides: &Sides = initial.sides();
                     let (sender, receiver) = bounded(sides.capacity);
-                    let own = |client| client < sides.clients;
-                    Self {
-                        senders: std::array::from_fn(|client| {
-                            Mutex::new((own(client) && sends(client)).then(|| sender.clone()))
-                        }),
-                        receivers: std::array::from_fn(|client| {
-                            Mutex::new((own(client) && !sends(client)).then(|| receiver.clone()))
-                        }),
-                        ledger: ledger.clone(),
-                    }
+                    let clients = 0..sides.clients;
+                    let senders = clients.clone().filter(|&client| sends(client));
+                    let receivers = clients.filter(|&client| !sends(client));
+                    let own = [const { Mutex::new(None) }; CLIENTS];
+                    real!(@share $module sender, senders, own);
+                    let read = [const { Mutex::new(None) }; CLIENTS];
+                    real!(@share_receiver $module receiver, receivers, read);
+                    Self { senders: own, receivers: read, ledger: ledger.clone() }
                 }
 
                 fn start<'a>(&'a self, op: &'a Op) -> Call<'a, Ret> {
@@ -285,8 +283,8 @@ macro_rules! real {
                             return lent.1.as_ref().map_or(Ret::NoEndpoint, |s| Ret::Count(s.len()));
                         }
                         if let Op::Send(_, value) | Op::TrySend(_, value) = *op {
-                            let lent = Lent::new(&self.senders[client]);
-                            let Some(sender) = &lent.1 else { return Ret::NoEndpoint };
+                            let mut lent = Lent::new(&self.senders[client]);
+                            let Some(sender) = &mut lent.1 else { return Ret::NoEndpoint };
                             let payload = self.ledger.payload(value);
                             if matches!(op, Op::Send(..)) {
                                 return match sender.send(payload).await {
@@ -300,8 +298,8 @@ macro_rules! real {
                                 Err(TrySendError::Closed(back)) => Ret::Rejected(back.value),
                             };
                         }
-                        let lent = Lent::new(&self.receivers[client]);
-                        let Some(receiver) = &lent.1 else { return Ret::NoEndpoint };
+                        let mut lent = Lent::new(&self.receivers[client]);
+                        let Some(receiver) = &mut lent.1 else { return Ret::NoEndpoint };
                         let got = |value: Payload| Ret::Received(value.value);
                         match op {
                             Op::Len(_) => Ret::Count(receiver.len()),
@@ -325,6 +323,78 @@ macro_rules! real {
             }
         } as Real, $effort);
     };
+    // An endpoint that cannot be cloned belongs to one client.
+    (@share spsc $end:ident, $clients:ident, $places:ident) => {
+        real!(@one $end, $clients, $places)
+    };
+    (@share $module:ident $end:ident, $clients:ident, $places:ident) => {
+        real!(@all $end, $clients, $places)
+    };
+    (@share_receiver mpmc $end:ident, $clients:ident, $places:ident) => {
+        real!(@all $end, $clients, $places)
+    };
+    (@share_receiver $module:ident $end:ident, $clients:ident, $places:ident) => {
+        real!(@one $end, $clients, $places)
+    };
+    (@all $end:ident, $clients:ident, $places:ident) => {
+        for client in $clients {
+            *$places[client].lock().unwrap() = Some($end.clone());
+        }
+        drop($end);
+    };
+    (@one $end:ident, $clients:ident, $places:ident) => {
+        let clients: Vec<_> = $clients.collect();
+        assert_eq!(clients.len(), 1, "one owner");
+        *$places[clients[0]].lock().unwrap() = Some($end);
+    };
 }
-real!(sides, Sides, Effort::PUSH);
-real!(blocking, Blocking, BLOCKING);
+real!(sides, Sides, mpmc, Effort::PUSH);
+real!(blocking, Blocking, mpmc, BLOCKING);
+
+// The same behavior with fewer clients, for endpoints that cannot be cloned.
+macro_rules! variant {
+    ($spec:ident, $clients:literal) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        struct $spec(Sides);
+        impl $spec {
+            fn sides(&self) -> &Sides {
+                &self.0
+            }
+        }
+        impl Spec for $spec {
+            type Op = Op;
+            type Ret = Ret;
+            fn step(&mut self, op: &Op) -> Option<Ret> {
+                self.0.step(op)
+            }
+            fn dropped(&self, op: &Op) -> Dropped {
+                self.0.dropped(op)
+            }
+            fn line(&self, op: &Op) -> Option<Line> {
+                self.0.line(op)
+            }
+            fn set_aside(&self, op: &Op) -> Option<Ret> {
+                self.0.set_aside(op)
+            }
+        }
+        impl Generate for $spec {
+            fn initial(rng: &mut Rng) -> Self {
+                Self(Sides::random(rng, $clients))
+            }
+            fn op(&self, _: &mut Rng, _: u32) -> Op {
+                unreachable!("every call belongs to a client")
+            }
+            fn op_of(&self, rng: &mut Rng, serial: u32, client: usize) -> Op {
+                Sides::calm_op(rng, serial, client)
+            }
+        }
+    };
+}
+variant!(SingleReceiver, 3);
+variant!(SinglePair, 2);
+const FEW: Effort = Effort {
+    size: (3, 7),
+    ..Effort::PUSH
+};
+real!(mpsc, SingleReceiver, mpsc, FEW);
+real!(spsc, SinglePair, spsc, FEW);

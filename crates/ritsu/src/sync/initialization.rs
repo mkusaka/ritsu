@@ -1,11 +1,12 @@
 use super::{CancellationToken, Mutex, MutexGuard};
 use crate::channel::SendInput;
 use crate::primitives::{wake_batch, Ticket, Tickets};
+use crate::sys::sync::Mutex as Cell;
 use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
-    sync::{Mutex as Cell, OnceLock as Storage},
+    sync::OnceLock as Storage,
     task::{Context, Poll},
 };
 

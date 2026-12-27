@@ -1,5 +1,6 @@
 use crate::primitives::DeferredEvent;
-use std::sync::{Arc, Mutex};
+use crate::sys::sync::Mutex;
+use std::sync::Arc;
 
 #[path = "phaser_steps.rs"]
 mod phaser_steps;

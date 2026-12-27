@@ -1,8 +1,9 @@
 use crate::primitives::{wake_batch, RegisteredTickets, Ticket};
+use crate::sys::sync::Mutex;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll},
 };
 
