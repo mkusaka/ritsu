@@ -1891,3 +1891,65 @@ fn last_consumer_finishes_guarded_wakes_before_the_first_fifo_panic_escapes() {
     drop(rejected);
     assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 4]);
 }
+
+#[test]
+fn selected_rendezvous_keeps_payload_and_writer_identity_after_wake_failure() {
+    struct Fail(AtomicUsize);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("committed writer");
+        }
+    }
+
+    let (tx, rx) = channel::rendezvous::channel();
+    let mut reader = std::pin::pin!(rx.recv());
+    assert!(once(reader.as_mut()).is_pending());
+    let first = Arc::new(42);
+    let other = Arc::new(42);
+    let mut a = std::pin::pin!(tx.send(first.clone()));
+    let mut b = std::pin::pin!(tx.send(other.clone()));
+    let calls = Arc::new(Fail(AtomicUsize::new(0)));
+    let waker = Waker::from(calls.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(a.as_mut().poll(&mut cx).is_pending());
+    assert!(once(b.as_mut()).is_pending());
+    let Poll::Ready(Ok(value)) = once(reader.as_mut()) else {
+        panic!("lost matched offer");
+    };
+    assert!(Arc::ptr_eq(&value, &first));
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+    assert_eq!(once(a.as_mut()), Poll::Ready(Ok(())));
+    assert!(tx.close());
+    let Poll::Ready(Err(channel::SendError(value))) = once(b.as_mut()) else {
+        panic!("lost unmatched offer");
+    };
+    assert!(Arc::ptr_eq(&value, &other));
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn cancelling_an_offer_keeps_the_observer_failure_and_drops_the_value_once() {
+    struct Item(Arc<AtomicUsize>);
+    impl Drop for Item {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("value retired");
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = channel::rendezvous::channel();
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut send = std::pin::pin!(tx.send(Item(drops.clone())));
+        let waker = Waker::from(Arc::new(PanicOnRetirement(calls.clone())));
+        let mut cx = Context::from_waker(&waker);
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+    }))
+    .unwrap_err();
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"observer retired"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+}

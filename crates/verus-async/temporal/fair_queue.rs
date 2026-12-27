@@ -63,6 +63,7 @@ mod live_offer {
     include!("../../ritsu/proofs/support/failure.rs");
     include!("batch_service.rs");
     include!("batch_observers.rs");
+    include!("../../ritsu/proofs/shared/visits.rs");
     verus! {
     type Callbacks<W>=BTreeMap<u128,PPtr<W>>;
     type WakeRights<W>=Claims<W>;
@@ -243,6 +244,64 @@ mod live_offer {
             }
         }
         (u,v,result,saved,log,primary)
+    }
+
+    enum CancelAction<W,T> { Retire(W), Discard(Option<T>) }
+
+    // The offer destructor never forwards a reader. The old observer and
+    // pending input leave the maps together, before either destructor runs.
+    fn cancel_and_dispose<T,W,F,R:Fn(CancelAction<W,T>)->Outcome<F>,D:Fn(F)>(
+        writers:&mut Callbacks<W>,offers:&mut BTreeMap<u128,PPtr<T>>,
+        Tracked(r):Tracked<&mut Claims<T>>,Tracked(wr):Tracked<&mut Claims<W>>,
+        id:u128,Ghost(s):Ghost<super::Window>,run:R,dispose:D)
+        ->(out:(Ghost<super::Window>,Option<F>,Ghost<Seq<Outcome<F>>>))
+        requires claim_table(old(offers)@,*old(r)),claim_table(old(writers)@,*old(wr)),
+            btree_map_wf(old(writers)),btree_map_wf(old(offers)),
+            old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==s.turn.q.available,
+            super::valid(s.turn.q),!s.turn.q.writer,!super::done()(s.turn),
+            old(r).contains_key(id) && s.turn.q.available==1 && s.turn.q.overdue.contains(s.turn.q.head)
+                ==> s.allowance>0,
+            forall|action:CancelAction<W,T>| #[trigger] run.requires((action,)),
+            forall|f:F| #[trigger] dispose.requires((f,)),
+        ensures claim_table(final(offers)@,*final(r)),claim_table(final(writers)@,*final(wr)),
+            btree_map_wf(final(writers)),btree_map_wf(final(offers)),
+            final(writers)@==old(writers)@.remove(id),final(offers)@==old(offers)@.remove(id),
+            *final(wr)==old(wr).remove(id),*final(r)==old(r).remove(id),
+            final(offers)@.dom().len()==out.0@.turn.q.available,super::valid(out.0@.turn.q),
+            first_failure(out.2@,out.1),disposed(dispose,out.2@),
+            if old(r).contains_key(id) {
+                &&& super::revoked(s,out.0@) && old(wr).contains_key(id) && out.2@.len()==2
+                &&& run.ensures((CancelAction::Retire(old(wr)[id].value()),),out.2@[0])
+                &&& run.ensures((CancelAction::Discard(Some(old(r)[id].value())),),out.2@[1])
+            } else {
+                &&& out.0@==s && !old(wr).contains_key(id) && out.2@.len()==1
+                &&& run.ensures((CancelAction::Discard(None),),out.2@[0])
+            },
+    {
+        let (old_wake,value,after)=super::reclaim_offer(writers,offers,Tracked(r),id,Ghost(s));
+        let mut actions:Vec<CancelAction<W,T>>=Vec::new();
+        if let Some(ptr)=old_wake {
+            assert(wr.contains_key(id));
+            let tracked right=wr.tracked_remove(id);
+            actions.push(CancelAction::Retire(ptr.into_inner(Tracked(right))));
+        } else {
+            assert(!wr.contains_key(id));
+            assert(*wr =~= old(wr).remove(id));
+        }
+        proof {
+            assert(wr.dom() =~= writers@.dom());
+            assert forall|k:u128| #[trigger] wr.contains_key(k) implies
+                wr[k].is_init() && wr[k].pptr()==writers@[k] by {assert(old(wr).contains_key(k));}
+        }
+        actions.push(CancelAction::Discard(value));
+        let ghost order=actions@;
+        let (saved,log)=visit_all(actions,run,dispose);
+        proof {
+            earliest(log@);
+            assert(run.ensures((order[0],),log@[0]));
+            if old(r).contains_key(id) {assert(run.ensures((order[1],),log@[1]));}
+        }
+        (after,saved,log)
     }
 
     pub(super) fn put<T>(offers:&mut BTreeMap<u128,T>,id:u128,value:T)
@@ -702,6 +761,7 @@ fn physical_selected<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,lim
     ensures btree_map_wf(final(waiting)),out.0==(available>older),
         step(q,out.3@,poll_event(q,id,out.0)),
         out.0 ==> out.1==Some(wake),
+        out.0 && !writer ==> out.2.is_none() && final(waiting)@==old(waiting)@,
         !out.0 ==> out.1.is_none() && final(waiting)@.contains_key(id) && final(waiting)@[id]==wake,
         ({
             let chosen=match out.2 {
@@ -1259,6 +1319,7 @@ fn accept_selected<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,
         q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
     ensures btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
         final(writers)@.dom()==final(offers)@.dom(),out.1==wake,out.4+1==left,
+        out.2.is_none(),final(readers)@==old(readers)@,
         live_offer::taken(old(writers)@,old(offers)@,final(writers)@,final(offers)@,out.0),
         final(offers)@.dom().len()==out.3@.q.available,
         terminal(true)(Turn{q,last:Event::Other},out.3@),
@@ -1336,7 +1397,7 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
     Tracked(r):Tracked<&mut Claims<T>>,
     readers:&mut BTreeMap<u128,W>,id:u128,wake:W,used:usize,older:usize,left:u32,
     Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
-    ->(out:(Option<(W,T)>,W,Option<(u128,W)>,Ghost<Turn>,u32))
+    ->(out:(Option<(W,T)>,W,Option<(u128,W)>,Ghost<Turn>,u32,Ghost<Option<u128>>))
     requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
         old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==used,
         valid(q),q.live.contains(q.target),!q.writer,q.available==used,id==q.target,
@@ -1350,22 +1411,24 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
         btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
         final(writers)@.dom()==final(offers)@.dom(),out.1==wake,
         final(offers)@.dom().len()==out.3@.q.available,
-        out.0.is_some()==(left>0),out.4+(if out.0.is_some() {1int} else {0int})==left,
+        out.2.is_none(),final(readers)@==old(readers)@,
+        out.5@.is_some()==(left>0),out.0.is_some()==(left>0),out.4+(if out.0.is_some() {1int} else {0int})==left,
         left==0 ==> {
             &&& *final(r)==*old(r) && final(writers)@==old(writers)@ && out.2.is_none()
             &&& final(offers)@==old(offers)@ && final(readers)@==old(readers)@
             &&& out.3@.q==q && step(q,out.3@.q,out.3@.last)
         },
         left>0 ==> terminal(true)(Turn{q,last:Event::Other},out.3@),
-        left>0 ==> exists|k:u128| {
-            &&& old(r).contains_key(k) && *final(r)==#[trigger] old(r).remove(k)
+        left>0 ==> {
+            let k=out.5@.unwrap();
+            &&& old(r).contains_key(k) && *final(r)==old(r).remove(k)
             &&& out.0==Some((old(writers)@[k],old(r)[k].value()))
             &&& final(writers)@==old(writers)@.remove(k)
             &&& forall|j:u128| #[trigger] old(r).contains_key(j) ==> k<=j
         },
 {
     if left==0 && admits(used,older) {
-        return (None,wake,None,Ghost(Turn{q,last:Event::Other}),left);
+        return (None,wake,None,Ghost(Turn{q,last:Event::Other}),left,Ghost(None));
     }
     let ((observer,ptr),old_wake,forward,t,remaining)=accept_selected(writers,offers,readers,id,wake,
         used,older,left,Ghost(q),Ghost(selected),Ghost(overdue));
@@ -1386,11 +1449,79 @@ fn consume_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,Of
     }
     let value=ptr.into_inner(Tracked(right));
     assert(*r==old(r).remove(k));
-    (Some((observer,value)),old_wake,forward,t,remaining)
+    (Some((observer,value)),old_wake,forward,t,remaining,Ghost(Some(k)))
 }
 }
 
 verus! {
+// A granted reader cannot forward an unrelated reader. Retire the
+// local clone before invoking the matched writer and returning its value.
+// Deferral retires only that clone and leaves both maps unchanged.
+fn deliver_offer<T,W,F,A:Fn(W)->Option<F>,R:Fn(W),D:Fn(F)>(writers:&mut BTreeMap<u128,OfferPtr<W>>,offers:&mut BTreeMap<u128,OfferPtr<T>>,
+    Tracked(r):Tracked<&mut Claims<T>>,
+    Tracked(wr):Tracked<&mut Claims<W>>,invoke:A,retire:R,dispose:D,
+    readers:&mut BTreeMap<u128,OfferPtr<W>>,id:u128,wake:W,used:usize,older:usize,left:u32,
+    Ghost(q):Ghost<Prefix>,Ghost(selected):Ghost<Set<u128>>,Ghost(overdue):Ghost<Set<u128>>)
+    ->(out:(Option<T>,Ghost<Turn>,u32,Ghost<Option<u128>>,Ghost<Option<F>>))
+    requires claim_table(old(offers)@,*old(r)),btree_map_wf(old(writers)),btree_map_wf(old(offers)),btree_map_wf(old(readers)),
+        old(writers)@.dom()==old(offers)@.dom(),old(offers)@.dom().len()==used,
+        valid(q),q.live.contains(q.target),!q.writer,q.available==used,id==q.target,
+        older==ahead(overdue,id).len(),older<used,selected.contains(id),
+        forall|k:u128| #[trigger] old(readers)@.dom().contains(k) ==> !selected.contains(k),
+        covers(old(readers)@.dom(),selected,service_count(false,used,usize::MAX)),
+        overdue.subset_of(old(readers)@.dom().union(selected)),
+        q.live==through(old(readers)@.dom().union(selected),q.target),
+        q.selected==through(selected,q.target),q.overdue==through(overdue,q.target),
+        claim_table(old(writers)@,*old(wr)),
+        forall|w:W| #[trigger] retire.requires((w,)),
+        forall|w:W| #[trigger] invoke.requires((w,)),
+        forall|f:F| #[trigger] dispose.requires((f,)),
+    ensures claim_table(final(offers)@,*final(r)),claim_table(final(writers)@,*final(wr)),
+        btree_map_wf(final(writers)),btree_map_wf(final(offers)),btree_map_wf(final(readers)),
+        final(writers)@.dom()==final(offers)@.dom(),final(readers)@==old(readers)@,
+        final(offers)@.dom().len()==out.1@.q.available,retire.ensures((wake,),()),
+        out.3@.is_some()==(left>0),out.0.is_some()==(left>0),
+        out.2+(if out.0.is_some() {1int} else {0int})==left,
+        left==0 ==> {
+            &&& *final(r)==*old(r) && *final(wr)==*old(wr) && out.4@.is_none()
+            &&& final(writers)@==old(writers)@ && final(offers)@==old(offers)@
+            &&& out.1@.q==q && step(q,out.1@.q,out.1@.last)
+        },
+        left>0 ==> {
+            let k=out.3@.unwrap();
+            &&& terminal(true)(Turn{q,last:Event::Other},out.1@)
+            &&& old(r).contains_key(k) && *final(r)==old(r).remove(k)
+            &&& old(wr).contains_key(k) && *final(wr)==old(wr).remove(k)
+            &&& out.0==Some(old(r)[k].value())
+            &&& invoke.ensures((old(wr)[k].value(),),out.4@)
+            &&& out.4@.is_some() ==> dispose.ensures((out.4@.unwrap(),),())
+            &&& forall|j:u128| #[trigger] old(r).contains_key(j) ==> k<=j
+        },
+{
+    let (ptr,Tracked(owner))=OfferPtr::new(wake);
+    let (pair,unused,forward,turn,remaining,key)=consume_offer(writers,offers,Tracked(r),
+        readers,id,ptr,used,older,left,Ghost(q),Ghost(selected),Ghost(overdue));
+    assert(forward.is_none());
+    retire(unused.into_inner(Tracked(owner)));
+    if let Some((observer,value))=pair {
+        let ghost k=key@.unwrap();
+        assert(old(writers)@.contains_key(k));
+        assert(wr.contains_key(k));
+        let tracked right=wr.tracked_remove(k);
+        proof {
+            assert(wr.dom() =~= writers@.dom());
+            assert forall|j:u128| #[trigger] wr.contains_key(j) implies
+                wr[j].is_init() && wr[j].pptr()==writers@[j] by {assert(old(wr).contains_key(j));}
+        }
+        let fault=invoke(observer.into_inner(Tracked(right)));
+        let ghost receipt=fault;
+        if let Some(payload)=fault {dispose(payload);}
+        (Some(value),turn,remaining,key,Ghost(receipt))
+    } else {
+        (None,turn,remaining,key,Ghost(None))
+    }
+}
+
 fn reclaim_offer<T,W>(writers:&mut BTreeMap<u128,W>,offers:&mut BTreeMap<u128,OfferPtr<T>>,
     Tracked(r):Tracked<&mut Claims<T>>,id:u128,Ghost(s):Ghost<Window>)
     ->(out:(Option<W>,Option<T>,Ghost<Window>))

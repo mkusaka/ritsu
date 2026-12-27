@@ -558,6 +558,7 @@ fn finish_turn<W>(waiting:&mut BTreeMap<u128,W>,writer:bool,used:usize,limit:usi
         forall|j:u128| #[trigger] old(waiting)@.dom().contains(j) ==> !selected.contains(j),
         covers(old(waiting)@.dom(),selected,service_count(writer,used,limit)),
     ensures btree_map_wf(final(waiting)),
+        !writer ==> out.is_none() && final(waiting)@==old(waiting)@,
         ({
             let required=service_count(writer,if writer {(used+1) as usize} else {(used-1) as usize},limit);
             match out {

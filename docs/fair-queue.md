@@ -355,3 +355,18 @@ each required disposal after the guarded wake pass.
 exhausts its budget, retries and recovers its unmatched offer before
 the detached maps run. The receipt for that exact writer remains
 necessary even when a reader has already failed.
+
+`deliver_offer` follows a selected rendezvous receive. The granted
+reader leaves the waiting map unchanged and never forwards a second
+reader. The accepted payload and the writer observer consume permissions
+at the same minimum ticket. After retiring the reader's local clone,
+the adapter invokes that writer and isolates any reported panic before
+returning the value. Deferral retires the clone but retains both maps.
+A regression uses two equal payloads with distinct allocation identities.
+
+`cancel_and_dispose` removes the writer and value permissions at the
+same ticket and feeds the observer followed by the input to the shared
+visit loop. A previously matched offer has no observer or value left,
+so cancellation can only discard an empty input. The adapter's capture
+of panics and conversion of action objects into destructor calls remain
+trusted. A regression makes both destructors panic in one cancellation.

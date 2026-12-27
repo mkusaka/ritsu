@@ -746,6 +746,8 @@ if __name__ == "__main__":
         (3, "ifaccepted||*closed", "if*closed"),
         (3, "ifturn.granted", "if!turn.granted"),
         (3, "readers.grantable(request.ticket,", "readers.grantable(None,"),
+        (3, "wake_committed(observer);value", "value"),
+        (3, "retire_committed(turn.retired);Poll::Ready", "Poll::Ready"),
     ]
     for index, old, new in changes:
         changed = inputs.copy()
