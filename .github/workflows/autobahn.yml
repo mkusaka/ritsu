@@ -1,0 +1,44 @@
+name: WebSocket conformance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/autobahn.yml'
+      - 'scripts/autobahn*'
+      - 'crates/ritsu-ws/**'
+concurrency:
+  group: autobahn-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  autobahn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Run the suite against the echo server and client
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/autobahn.sh |& tee autobahn.log
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo '```'
+            tail -n 40 autobahn.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: autobahn-${{ github.sha }}
+          path: |
+            autobahn.log
+            target/autobahn
+          retention-days: 30

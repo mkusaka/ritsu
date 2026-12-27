@@ -4,8 +4,9 @@ import json
 import sys
 
 # Informational cases have no required outcome. A non-strict result follows the
-# RFC but reports a violation later than the suite prefers. It is printed.
-PASSED = {"OK", "NON-STRICT", "INFORMATIONAL"}
+# RFC but reports a violation later than the suite prefers. It counts as a failure,
+# because the decoder promises to reject the first invalid byte.
+PASSED = {"OK", "INFORMATIONAL"}
 # Groups 1 to 7, 9 and 10 have about 300 cases. Far fewer mean a broken run.
 MINIMUM = 200
 
@@ -27,8 +28,6 @@ def check(path):
             results = (case["behavior"], case["behaviorClose"])
             if not PASSED.issuperset(results):
                 problems.append(f"case {number}: {results[0]}, close {results[1]}")
-            elif "NON-STRICT" in results:
-                print(f"  case {number} is non-strict")
     return problems
 
 
