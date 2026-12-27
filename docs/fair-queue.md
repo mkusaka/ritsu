@@ -27,11 +27,25 @@ uses a separate broadcast. No bounded wall-clock delay is claimed.
 ## Conditional service
 
 The [temporal proof](../crates/verus-async/temporal/fair_queue.rs) fixes
-one overdue ticket in an open bounded queue. It counts twice the number
-of live tickets up to that key, plus one when no unit is available.
-A successful poll removes one ticket even if it consumes the last unit.
-Later arrivals can use surplus units while preserving a positive balance.
-A failed retry leaves the prefix intact. Cancellation removes one key.
+one ticket at registration in an open bounded queue. A proof starting
+there is feasible because the oldest live ticket cannot lose a selection
+without polling, and a failed selected poll makes it overdue. These
+steps follow from the reservation operations above. The temporal model
+assumes that the ticket identities and pending selections in consecutive
+mutex cuts refer to those same operations.
+
+The rank counts four units per live ticket up to that key, plus a phase
+for the oldest live ticket. The phases in descending order are waiting
+without a reservation, selected without a reservation, overdue with no
+unit and overdue with supply. Before the first loss the unit may be
+taken but selection persists. The first lost poll establishes the
+reservation. Later arrivals can then take only surplus units. Removing
+a ticket decreases rank even if the next oldest starts in the first
+phase. The model needs no bound on newer traffic. The `first_supply` and
+`first_loss` clients call minimum extraction and retry restoration on
+the concrete observer map, including younger registrations. Negative controls
+allow a lost selection or a missed reservation, remove protection or
+count an unrelated poll as service.
 
 For every waiting reader, the number of older selected readers covers
 the available item count. Writers need one such owner while space is

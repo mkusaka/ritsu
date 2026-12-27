@@ -520,9 +520,10 @@ selected waiter needs more than there are older overdue waiters. If a waiter
 is refused while units remain, it passes its retry to a sleeping older waiter.
 
 The [reservation and coverage proofs](fair-queue.md) check admission,
-restoration, cancellation and selected payload movement. An overdue
-single-item operation eventually resolves given supply and service of the
-oldest selected ticket, including a poll with quota. The earlier generic
+restoration, cancellation and selected payload movement. From its first
+registration a bounded single-item operation eventually resolves given
+supply and service of the oldest selected ticket, including a poll with
+quota. Newer callers can continue to compete throughout. The earlier generic
 retry proof still uses a finite-loss premise. `recv_batch_blocking` takes
 the complete queue and can overtake asynchronous receivers repeatedly.
 
