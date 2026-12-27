@@ -666,12 +666,14 @@ mod tests {
             until(&|| started.load(Ordering::SeqCst));
             stop.cancel();
             hold.armed.store(true, Ordering::SeqCst);
-            // Registers with the last guard. With no grace period this also
-            // aborts the task, which then stops in the same place.
-            assert!(serving.as_mut().poll(&mut cx).is_pending());
-            end.cancel();
-            until(&|| hold.entered.load(Ordering::SeqCst));
-            let early = serving.as_mut().poll(&mut cx);
+            // With no grace period this poll aborts the task, which can be gone
+            // before the poll looks for it.
+            let mut early = serving.as_mut().poll(&mut cx);
+            if early.is_pending() {
+                end.cancel();
+                until(&|| hold.entered.load(Ordering::SeqCst));
+                early = serving.as_mut().poll(&mut cx);
+            }
             let taken = runtime.outstanding_tasks();
             *hold.open.lock().unwrap() = true;
             hold.changed.notify_all();
