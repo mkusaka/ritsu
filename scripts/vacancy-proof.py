@@ -488,6 +488,8 @@ if __name__ == '__main__':
                 raise RuntimeError(f'unexpected owner mutation result in {target}\n{run.stdout}')
             print(f'Rejected a swapped allocation receipt in {target}')
         controls = [
+            ('PollMarks{suspended:true,..m}', 'PollMarks{suspended:true,woken:false,..m}',
+             'advance_poll', 'postcondition not satisfied'),
             ('locked_retry(inbox,cap,1,false,directory,pending,join)',
              'locked_retry(inbox,cap,0,false,directory,pending,join)',
              'forwarded_refill', 'assertion failed'),
@@ -535,7 +537,7 @@ if __name__ == '__main__':
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
             path.write_text(change(code, old, new) if old else code)
-            if target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding'}:
+            if target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']

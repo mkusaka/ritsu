@@ -1019,7 +1019,44 @@ These passes assume a supplied receipt cut for each position and no
 intervening receipt edits between the two passes. Callback execution,
 weak upgrades, mutex acquisition and actual delivery remain trusted.
 
-`repeated_group_abort_keeps_results_across_a_busy_owner` exercises a
-published panic, a suspended child with an escaped waker, a busy poll and
-an unstarted child in the same group. It checks the original panic payload,
-the busy poll's successful result and both cancellations in submission order.
+### Interleavings around an armed poll
+
+The existing fleet transition relation can project a running child onto
+three facts. A request disarms the worker, a wake records a notification
+and Pending ends the user poll. `poll_prefix` follows any finite history
+of such actions interleaved with valid actions of other jobs, including
+other admissions, transfers, completions and owner closure. The model
+distinguishes an issued request from delivery of a wake.
+
+`interrupted_poll` uses the actual disarm operation at the first request.
+When both a wake and Pending have occurred, the current owner still holds
+the aborted job with exactly one enqueue obligation. A mutation forgets
+an earlier wake at Pending. The interval stops before queue publication
+or release. It assumes a valid projection, an armed receipt and actual
+wake delivery. The final wake can also come from a stale waker.
+
+The same interval now feeds `finish_interrupted`. The owner publishes and
+claims the cancellation ticket without permission for a second user poll,
+posts and drains one release, then resolves the join receipt. Its queue is
+unchanged. All other jobs and lanes retain their records, including when no
+other lane exists. With an attached observer the cancellation identity is
+published to that observer. With a withdrawn observer the caller retains
+the observer and the worker receives the undelivered result.
+
+When closure wins, direct invalidation of the unissued retry and a claim
+followed by release produce exactly the same fleet state. The final receipt
+step proves a single payload destruction and write in the rights model.
+If the observer withdrew, the worker consumes the rejected result.
+Otherwise a single receipt remains available.
+
+This last segment assumes no concurrent edits between final retirement
+and accounting, no outstanding deferred credits on that lane and successful
+payload destruction. A returned payload represents the destruction token.
+It does not certify the Rust destructor itself.
+
+The two-worker regression
+`closing_between_abort_and_pending_retires_the_armed_poll_once` interleaves
+a blocked poll with repeated aborts, escaped wakes and independent jobs
+on the other owner. A denied waiting submission witnesses closure before
+the poll resumes. Both attached and withdrawn runs check a single poll,
+one owner-local destructor and zero outstanding tasks after shutdown.

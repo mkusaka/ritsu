@@ -1168,3 +1168,62 @@ fn repeated_group_abort_keeps_results_across_a_busy_owner() {
     let status = escaped.try_recv().err();
     assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
 }
+
+#[test]
+fn closing_between_abort_and_pending_retires_the_armed_poll_once() {
+    use std::{future::poll_fn, task::Poll};
+
+    for withdraw in [false, true] {
+        let rt = Runtime::new(2, 1).unwrap();
+        let pool = rt.spawner();
+        let (started, seen) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let (log, disposed) = mpsc::channel();
+        let token = Output(log);
+        let body = poll_fn(move |cx| {
+            let _retain = &token;
+            let signal = (thread::current().id(), cx.waker().clone());
+            started.send(signal).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+            Poll::<()>::Pending
+        });
+        let task = pool.spawn_on(0, body).unwrap();
+        let (owner, stale) = seen.recv_timeout(LIMIT).unwrap();
+        let abort = task.abort_handle();
+        for value in 0..4 {
+            stale.wake_by_ref();
+            abort.abort();
+            let other = pool.spawn_on(1, async move { value }).unwrap();
+            assert_eq!(rt.block_on(other), Ok(value));
+            assert_eq!(pool.outstanding_on(0), Some(1));
+        }
+        let kept = if withdraw {
+            drop(task);
+            None
+        } else {
+            Some(task)
+        };
+        let stopping = thread::spawn(move || rt.shutdown());
+        // The blocked owner cannot return a slot. A closed refusal is
+        // therefore a deterministic barrier before the poll returns.
+        let local = LocalExecutor::new();
+        let denied = local.run_until(pool.spawn_on_wait(0, async {}));
+        let Err(error) = denied else {
+            panic!("closed worker accepted a submission");
+        };
+        assert_eq!(error.kind(), SpawnErrorKind::Closed);
+        stale.wake_by_ref();
+        resume.send(()).unwrap();
+        stopping.join().unwrap();
+        if let Some(kept) = kept {
+            assert!(local.run_until(kept).unwrap_err().is_cancelled());
+        }
+        assert_eq!(disposed.recv_timeout(LIMIT).unwrap(), owner);
+        abort.abort();
+        stale.wake();
+        assert_eq!(pool.outstanding_tasks(), 0);
+        assert_eq!(disposed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let status = seen.try_recv().err();
+        assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
+    }
+}

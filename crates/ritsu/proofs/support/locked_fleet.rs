@@ -316,7 +316,8 @@ fn retire_requested<F,H,O>(dst:&mut Locked<F,H>,job:(bool,F,u64),observer:O,with
         let end=states[events.len() as int];
         callback_interval(states,events,cap,events.len(),j,w);
         assert(end.jobs[j].aborted);
-        abort_held(end,cap,j,w,other);
+        abort_held(end,cap,j,w);
+        assert(end.workers.contains_key(j.home));
         assert(ties(end,w,j));
         assert(end.workers[w].queued.remove(j) =~= end.workers[w].queued);
     }
@@ -1096,5 +1097,251 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
     assert(queue_ids(w,batch@).len()==0);
     assert(queue_ids(w,batch@).to_set() =~= Set::<Job>::empty());
     (tokens,asked,Ghost(current))
+}
+}
+
+// One armed worker poll up to, but excluding, its next queue publication.
+// Other tasks may take arbitrary valid fleet steps. Wake delivery and
+// request are separate actions, including multiple stale wakes.
+verus! {
+struct PollMarks {
+    requested:bool,
+    woken:bool,
+    suspended:bool,
+}
+
+spec fn marks_rights(m:PollMarks)->Rights {
+    if m.suspended {
+        if m.woken {fresh()} else {idle_right()}
+    } else if m.woken {notified_right()} else {polling_right()}
+}
+
+spec fn marks_after(m:PollMarks,j:Job,k:Job,a:Action)->PollMarks {
+    if j!=k {m} else {
+        match a {
+            Action::Request=>PollMarks{requested:true,..m},
+            Action::Local(Event::Wake,_)=>PollMarks{woken:true,..m},
+            Action::Local(Event::Pending,_)=>PollMarks{suspended:true,..m},
+            _=>m,
+        }
+    }
+}
+
+spec fn poll_marks(events:Seq<(Job,Action)>,j:Job,n:nat)->PollMarks
+    decreases n,
+{
+    if n==0 {PollMarks{requested:false,woken:false,suspended:false}}
+    else {
+        let (k,a)=events[n-1];
+        marks_after(poll_marks(events,j,(n-1) as nat),j,k,a)
+    }
+}
+
+spec fn poll_action(s:Fleet,j:Job,k:Job,a:Action)->bool {
+    j!=k || match a {
+        Action::Stop(_)=>true,
+        Action::Request=>true,
+        Action::Local(e,t)=>(e==Event::Wake || e==Event::Pending) && dispatch(s.jobs[j].rights,e,t),
+        _=>false,
+    }
+}
+
+spec fn at_poll(s:Fleet,j:Job,w:nat,m:PollMarks)->bool {
+    &&& s.jobs.contains_key(j) && s.jobs[j].owner==w
+    &&& s.jobs[j].local && !s.jobs[j].released
+    &&& s.jobs[j].aborted==m.requested
+    &&& s.jobs[j].rights==marks_rights(m)
+}
+
+#[verifier::spinoff_prover]
+proof fn advance_poll(s:Fleet,cap:nat,j:Job,w:nat,m:PollMarks,k:Job,a:Action)
+    requires consistent(s,cap),at_poll(s,j,w,m),allowed(s,cap,k,a),poll_action(s,j,k,a),
+    ensures at_poll(evolve(s,k,a),j,w,marks_after(m,j,k,a)),
+{
+    if k==j {
+        match a {
+            Action::Local(e,t)=>{
+                assert(dispatch(marks_rights(m),e,t));
+                if e==Event::Pending {assert(!m.suspended);}
+            },
+            _=>{},
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn poll_prefix(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,j:Job,w:nat,n:nat)
+    requires states.len()==events.len()+1,n<=events.len(),consistent(states[0],cap),
+        follows(states,events,cap),at_poll(states[0],j,w,poll_marks(events,j,0)),
+        forall|i:int|0<=i<n ==> #[trigger] poll_action(states[i],j,events[i].0,events[i].1),
+    ensures consistent(states[n as int],cap),
+        at_poll(states[n as int],j,w,poll_marks(events,j,n)),
+    decreases n,
+{
+    if n>0 {
+        let i=n-1;
+        let (k,a)=events[i];
+        poll_prefix(states,events,cap,j,w,i as nat);
+        assert(states[i+1]==evolve(states[i],k,a));
+        assert(poll_action(states[i],j,k,a));
+        advance_poll(states[i],cap,j,w,poll_marks(events,j,i as nat),k,a);
+        preserve(states[i],cap,k,a);
+    }
+}
+
+proof fn after_request(events:Seq<(Job,Action)>,j:Job,request_index:nat,n:nat)
+    requires request_index < n <= events.len(),events[request_index as int]==(j,Action::Request),
+    ensures poll_marks(events,j,n).requested,
+    decreases n,
+{
+    if request_index+1 < n {after_request(events,j,request_index,(n-1) as nat);}
+    let (k,a)=events[n-1];
+    if request_index+1==n {assert(k==j && a==Action::Request);}
+    else {
+        match a {
+            Action::Local(e,_)=>{match e {Event::Wake=>{},Event::Pending=>{},_=>{}}},
+            _=>{},
+        }
+    }
+}
+
+// The supplied index selects an actual lock acquisition that disarms the
+// worker. Other requests may follow. The first one takes the only wake.
+#[verifier::spinoff_prover]
+fn interrupted_poll<H>(worker:&mut Option<Option<H>>,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(request_index):Ghost<nat>)
+        ->(wake:Option<H>)
+    requires states.len()==events.len()+1,request_index < events.len(),consistent(states[0],cap),
+        follows(states,events,cap),at_poll(states[0],j,w,poll_marks(events,j,0)),
+        forall|i:int|0<=i<events.len() ==> #[trigger] poll_action(states[i],j,events[i].0,events[i].1),
+        events[request_index as int]==(j,Action::Request),!poll_marks(events,j,request_index).requested,
+        old(worker).is_some(),old(worker).unwrap().is_some(),
+        poll_marks(events,j,events.len()).woken,poll_marks(events,j,events.len()).suspended,
+    ensures wake==old(worker).unwrap(),final(worker).is_none(),
+        consistent(states[events.len() as int],cap),
+        held_for_callback(states[events.len() as int],j,w),
+        states[events.len() as int].jobs[j].aborted,
+{
+    proof {
+        poll_prefix(states,events,cap,j,w,request_index);
+        poll_prefix(states,events,cap,j,w,events.len());
+        assert(allowed(states[request_index as int],cap,j,Action::Request));
+        assert(states[(request_index+1) as int]==evolve(states[request_index as int],j,Action::Request));
+        after_request(events,j,request_index,events.len());
+    }
+    abort(Ghost(states[request_index as int]),Ghost(cap),Ghost(j),worker)
+}
+}
+
+// The cancellation ticket must be claimed without another user Begin,
+// even if this is the only job in a one-worker runtime.
+verus! {
+// Closing the owner lets it invalidate the unissued local ticket directly.
+// This reaches the same accounting state as issuing and claiming it.
+spec fn cancellation_release(f:Fleet,j:Job)->Fleet {
+    evolve(claimed_local(f,j),j,Action::Release)
+}
+spec fn settled_cancel(f:Fleet,j:Job,withdrawn:bool)->Fleet {
+    let released=cancellation_release(f,j);
+    let resolved=evolve(released,j,Action::Local(Event::Wake,cleared_right()));
+    if withdrawn {evolve(resolved,j,Action::Local(Event::Wake,taken_right()))} else {resolved}
+}
+
+#[verifier::spinoff_prover]
+proof fn cancellation_receipt(f:Fleet,j:Job,w:nat,cap:nat,withdrawn:bool)
+    requires consistent(f,cap),held_for_callback(f,j,w),f.jobs[j].aborted,
+    ensures ({
+        let released=cancellation_release(f,j);
+        let done=settled_cancel(f,j,withdrawn);
+        let rights=done.jobs[j].rights;
+        &&& f.workers[w].closed ==> allowed(f,cap,j,Action::Release)
+            && released==evolve(f,j,Action::Release)
+        &&& consistent(done,cap) && done.workers==released.workers
+        &&& done.jobs[j].released && !allowed(done,cap,j,Action::Release)
+        &&& rights==if withdrawn {taken_right()} else {cleared_right()}
+        &&& rights.destroyed==1 && rights.written==1 && tickets(rights)==0
+        &&& rights.consumed==if withdrawn {1nat}else{0nat}
+        &&& rights.available==if withdrawn {0nat}else{1nat}
+    }),
+{
+    abort_held(f,cap,j,w);
+    let released=cancellation_release(f,j);
+    let direct=evolve(f,j,Action::Release);
+    if f.workers[w].closed {
+        assert(owner_retire(take_ticket())==owner_retire(fresh()));
+        assert(released.workers==direct.workers);
+        assert(released.jobs =~= direct.jobs);
+    }
+    let resolve=Action::Local(Event::Wake,cleared_right());
+    let resolved=evolve(released,j,resolve);
+    assert(queue_or_join(owner_retire(take_ticket()),cleared_right()));
+    preserve(released,cap,j,resolve);
+    if withdrawn {
+        assert(queue_or_join(cleared_right(),taken_right()));
+        preserve(resolved,cap,j,Action::Local(Event::Wake,taken_right()));
+    }
+}
+
+#[verifier::spinoff_prover]
+fn finish_interrupted<F,H,B,O>(dst:&mut Locked<F,H>,worker:&mut Option<Option<B>>,
+        job:(bool,F,u64),observer:O,withdrawn:bool,
+        Ghost(states):Ghost<Seq<Fleet>>,Ghost(events):Ghost<Seq<(Job,Action)>>,
+        Ghost(cap):Ghost<nat>,Ghost(j):Ghost<Job>,Ghost(w):Ghost<nat>,Ghost(idx):Ghost<nat>)
+        ->(out:(Option<B>,F,Option<O>,Result<Option<O>,u64>,Slot<u64,O>))
+    requires states.len()==events.len()+1,idx < events.len(),consistent(states[0],cap),
+        follows(states,events,cap),at_poll(states[0],j,w,poll_marks(events,j,0)),
+        forall|i:int|0<=i<events.len() ==> #[trigger] poll_action(states[i],j,events[i].0,events[i].1),
+        events[idx as int]==(j,Action::Request),!poll_marks(events,j,idx).requested,
+        old(worker).is_some(),old(worker).unwrap().is_some(),
+        poll_marks(events,j,events.len()).woken,poll_marks(events,j,events.len()).suspended,
+        j==identity(j.home,job),lane_represents(*old(dst),states[events.len() as int].workers[w],0),
+        old(dst).queue.len()<old(dst).live,
+    ensures out.0==old(worker).unwrap(),final(worker).is_none(),out.1==job.1,
+        final(dst).live+1==old(dst).live,final(dst).queue@==old(dst).queue@,
+        if withdrawn {
+            out.2==Some(observer) && out.3==Err(job.2) && out.4==Slot::<u64,O>::Taken
+        } else {
+            out.2.is_none() && out.3==Ok(Some(observer)) && out.4==Slot::<u64,O>::Finished(job.2)
+        },({
+            let end=states[events.len() as int];
+            let claimed=claimed_local(end,j);
+            let next=evolve(claimed,j,Action::Release);
+            let done=settled_cancel(end,j,withdrawn);
+            &&& end.workers[w].closed ==> next==evolve(end,j,Action::Release)
+            &&& consistent(done,cap) && done.workers==next.workers
+            &&& done.jobs[j].rights==if withdrawn {taken_right()} else {cleared_right()}
+            &&& done.jobs[j].rights.destroyed==1 && done.jobs[j].rights.written==1
+            &&& consistent(next,cap)
+            &&& lane_represents(*final(dst),next.workers[w],0)
+            &&& forall|other:Job|other!=j && end.jobs.contains_key(other) ==>
+                #[trigger] next.jobs[other]==end.jobs[other]
+            &&& forall|lane:nat|lane!=w && end.workers.contains_key(lane) ==>
+                #[trigger] next.workers[lane]==end.workers[lane]
+            &&& next.jobs[j].released && !allowed(next,cap,j,Action::Release)
+            &&& forall|u:Rights| #![trigger dispatch(take_ticket(),Event::Begin,u)]
+                dispatch(take_ticket(),Event::Begin,u) ==>
+                    !allowed(claimed,cap,j,Action::Local(Event::Begin,u))
+        }),
+{
+    let wake=interrupted_poll(worker,Ghost(states),Ghost(events),Ghost(cap),Ghost(j),Ghost(w),Ghost(idx));
+    proof {
+        let end=states[events.len() as int];
+        abort_held(end,cap,j,w);
+        cancellation_receipt(end,j,w,cap,withdrawn);
+        assert(end.workers[w].worker==w);
+    }
+    let mut slot=Slot::<u64,O>::Waiting(Some(observer));
+    let removed=if withdrawn {
+        let (old,prior)=withdraw_pair(worker,&mut slot);
+        assert(old.is_none());
+        let Slot::Waiting(displaced)=prior else {assert(false);unreachable!()};
+        displaced
+    } else {None};
+    let (posted,asked)=crate::live::post(false);
+    posted.drain(&mut dst.live);
+    let (stale,result)=resolve_pair(worker,&mut slot,job.2);
+    assert(stale.is_none());
+    (wake,job.1,removed,result,slot)
 }
 }

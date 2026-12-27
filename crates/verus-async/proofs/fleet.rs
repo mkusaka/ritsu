@@ -427,18 +427,19 @@ spec fn take_ticket()->Rights {
 // The cancellation request is recorded while the callback still owns
 // the moved entry. A different task may already occupy the source.
 #[verifier::spinoff_prover]
-proof fn abort_held(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
+proof fn abort_held(f:Fleet,cap:nat,j:Job,w:nat)
     requires consistent(f,cap),held_for_callback(f,j,w),f.jobs[j].aborted,
-        other!=j,f.jobs.contains_key(other),f.jobs[other].owner!=w,
     ensures ({
         let a=evolve(f,j,Action::Local(Event::Wake,queue_ticket()));
         let b=evolve(a,j,Action::Local(Event::Wake,take_ticket()));
         let c=evolve(b,j,Action::Release);
-        let source=f.jobs[other].owner;
         &&& consistent(c,cap)
         &&& allowed(b,cap,j,Action::Release)
         &&& c.workers[w].live+1==f.workers[w].live
-        &&& c.workers[source]==f.workers[source] && c.jobs[other]==f.jobs[other]
+        &&& c.workers[w].queued==f.workers[w].queued
+        &&& c.workers[w].closed==f.workers[w].closed && c.workers[w].worker==w
+        &&& forall|k:nat|k!=w && f.workers.contains_key(k) ==> #[trigger] c.workers[k]==f.workers[k]
+        &&& forall|other:Job|other!=j && f.jobs.contains_key(other) ==> #[trigger] c.jobs[other]==f.jobs[other]
         &&& c.jobs[j].rights==owner_retire(take_ticket()) && c.jobs[j].released
         &&& !allowed(c,cap,j,Action::Release)
         &&& forall|u:Rights| #![trigger dispatch(take_ticket(),Event::Begin,u)]
@@ -455,6 +456,7 @@ proof fn abort_held(f:Fleet,cap:nat,j:Job,w:nat,other:Job)
     preserve(a,cap,j,claim);
     no_reuse(a,cap,j,claim,j);
     assert(ties(b,w,j));
+    assert(b.workers[w].queued.remove(j) =~= b.workers[w].queued);
     super::release(b.workers[w],j,cap);
     preserve(b,cap,j,Action::Release);
 }
