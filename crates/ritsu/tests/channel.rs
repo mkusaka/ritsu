@@ -178,7 +178,7 @@ fn every_channel_and_service_error_is_a_standard_error() {
 fn the_mailbox_shares_the_channel_error_types() {
     use ritsu::channel::{RecvError, SendError, TryRecvError, TrySendError};
     let ex = ritsu::LocalExecutor::new();
-    let (tx, mut rx) = ritsu::mailbox::channel();
+    let (tx, mut rx) = ritsu::internal::mailbox::channel();
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(ex.run_until(tx.send(1)), Ok(()));
     rx.close();
@@ -225,7 +225,7 @@ fn detached_channel_values_have_independent_unwind_scopes() {
             }
             #[cfg(target_has_atomic = "64")]
             4 => {
-                let (tx, rx) = ritsu::mailbox::channel();
+                let (tx, rx) = ritsu::internal::mailbox::channel();
                 assert!(tx.try_send(Fault(&seen, 1)).is_ok());
                 assert!(tx.try_send(Fault(&seen, 2)).is_ok());
                 drop(rx);
@@ -305,8 +305,8 @@ fn withdrawing_an_offer_does_not_unwind_through_its_payload() {
 
     #[cfg(target_has_atomic = "64")]
     {
-        let (mail, _inbox) = ritsu::mailbox::channel();
-        for _ in 0..ritsu::mailbox::CAPACITY {
+        let (mail, _inbox) = ritsu::internal::mailbox::channel();
+        for _ in 0..ritsu::internal::mailbox::CAPACITY {
             assert!(mail.try_send(Payload(None)).is_ok());
         }
         withdraw(mail.send(Payload(Some(&seen))));

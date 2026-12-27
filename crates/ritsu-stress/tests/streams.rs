@@ -378,8 +378,8 @@ fn idle_connections_and_driver_restarts() {
             }
             scope.spawn(|| {
                 while !stop.load(Ordering::SeqCst) {
-                    io::shutdown_idle_reactor().unwrap();
-                    time::shutdown_idle_timer().unwrap();
+                    ritsu::internal::shutdown_idle_reactor().unwrap();
+                    ritsu::internal::shutdown_idle_timer().unwrap();
                     std::thread::yield_now();
                 }
             });

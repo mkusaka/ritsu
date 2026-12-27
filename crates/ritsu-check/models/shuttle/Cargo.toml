@@ -15,6 +15,11 @@ path = "../../../ritsu/src/lib.rs"
 test = false
 doctest = false
 
+# The checks use the internal parts too.
+[features]
+default = ["internals"]
+internals = []
+
 [dependencies]
 shuttle = "0.9.12"
 pin-project-lite = "0.2"
@@ -27,7 +32,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 [target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
 async-io = "2"
 
-# Features of ritsu are unknown here and stay off.
+# Other features of ritsu are unknown here and stay off.
 [lints.rust]
 unexpected_cfgs = "allow"
 

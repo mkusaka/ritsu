@@ -112,7 +112,7 @@ fn panic_after_take_retires_stale_signal_and_discards_payload() {
 #[cfg(target_has_atomic = "64")]
 #[test]
 fn selected_permit_withdrawal_then_mailbox_to_parent() {
-    use ritsu::{mailbox, primitives::Semaphore};
+    use ritsu::{internal::mailbox, primitives::Semaphore};
     use std::task::{Context, Waker};
     for cancel_first in [false, true] {
         let ex = LocalExecutor::new();

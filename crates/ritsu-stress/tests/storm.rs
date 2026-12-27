@@ -52,7 +52,7 @@ enum Tx {
     Priority(priority::Sender<Item>),
     Meeting(rendezvous::Sender<Item>),
     #[cfg(target_has_atomic = "64")]
-    Mailbox(ritsu::mailbox::Sender<Item>),
+    Mailbox(ritsu::internal::mailbox::Sender<Item>),
 }
 enum Rx {
     Mpmc(channel::Receiver<Item>),
@@ -60,7 +60,7 @@ enum Rx {
     Priority(priority::Receiver<Item>),
     Meeting(rendezvous::Receiver<Item>),
     #[cfg(target_has_atomic = "64")]
-    Mailbox(ritsu::mailbox::Receiver<Item>),
+    Mailbox(ritsu::internal::mailbox::Receiver<Item>),
 }
 impl Tx {
     fn another(&self) -> Option<Self> {
@@ -153,7 +153,7 @@ fn open(rng: &mut Rng) -> (Tx, Rx) {
         }
         #[cfg(target_has_atomic = "64")]
         5 => {
-            let (tx, rx) = ritsu::mailbox::channel();
+            let (tx, rx) = ritsu::internal::mailbox::channel();
             (Tx::Mailbox(tx), Rx::Mailbox(rx))
         }
         _ => {

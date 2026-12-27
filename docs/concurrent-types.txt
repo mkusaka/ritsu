@@ -42,7 +42,8 @@ runtime/join_set.rs  JoinSet  none 2026-12-28 It needs an executor, and the task
 runtime/reply.rs  Handle, AbortHandle  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shield.rs  DetachOnDrop  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shutdown.rs  RunningWorker, ShutdownTimeout  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
-sim.rs  Clock, Sleep, Interval, Id, Completion, Driver  none 2026-12-27 A tool for tests
+sim.rs  Clock, Sleep, Interval  none 2026-12-27 A tool for tests
+sim/completion.rs  Id, Completion, Driver  none 2026-12-27 A tool for tests
 stdio.rs  Stdin, Stdout, Stderr  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 supervisor.rs  RestartLimit, ChildSpec, Report, ChildId, SupervisorClosed, Restarting, SupervisorHandle, Supervisor  none 2026-12-27 Open. Its own tests exist, a specification does not
 sync.rs  CancellationToken  check signals::token

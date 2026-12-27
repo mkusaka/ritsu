@@ -231,7 +231,7 @@ fn main() -> io::Result<()> {
     // after its clients stop so both samples include the same services.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let stopped = ritsu::io::shutdown_idle_reactor()?;
+        let stopped = ritsu::internal::shutdown_idle_reactor()?;
         println!("reactor_stopped={stopped}");
     }
     let after = descriptors();

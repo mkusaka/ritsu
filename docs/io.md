@@ -4,7 +4,7 @@ Use `ritsu::io::Listener` and `Stream` for nonblocking TCP. Ritsu drives Linux r
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.
 
-The simulator is independent of the OS. `sim::Clock` wakes timers in deadline and registration order when advanced. `sim::Driver` gives every prepared request a process-unique ID. Cancel before submission returns the buffer immediately. Cancel after submission records intent and retains the buffer until completion. Completion wins against a later cancel. Duplicate and stale IDs have no effect. Destroying a simulated driver represents quiescence. A real completion backend must obtain that guarantee from the kernel.
+The simulator is independent of the OS. `sim::Clock` wakes timers in deadline and registration order when advanced. `internal::Driver` gives every prepared request a process-unique ID. Cancel before submission returns the buffer immediately. Cancel after submission records intent and retains the buffer until completion. Completion wins against a later cancel. Duplicate and stale IDs have no effect. Destroying a simulated driver represents quiescence. A real completion backend must obtain that guarantee from the kernel.
 
 ## Datagram and local IPC
 
@@ -325,7 +325,7 @@ value surviving a tie. Loom checks competing detach and cancellation.
 
 ### Idle Linux reactor shutdown
 
-`io::shutdown_idle_reactor()` joins a running idle reactor. It returns
+`internal::shutdown_idle_reactor()` joins a running idle reactor. It returns
 false if none is available, a client still holds it, or it would join
 itself. A successful attempt registers a one-off readable eventfd at
 reserved token zero and detaches the worker under the registry lock.
@@ -419,7 +419,7 @@ path off by default given the mixed tail results.
 
 ### Idle timer shutdown
 
-`io::shutdown_idle_timer()` returns true after joining an idle worker.
+`internal::shutdown_idle_timer()` returns true after joining an idle worker.
 A missing worker, a registered deadline or a call from the active
 worker returns false. The call can block on an already detached wake.
 Never join while holding a lock required by that callback. Concurrent

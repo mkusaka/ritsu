@@ -1,4 +1,4 @@
-use ritsu::primitives::Parker;
+use ritsu::internal::Parker;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},

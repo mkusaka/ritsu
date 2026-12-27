@@ -42,6 +42,8 @@ pub use executor::{Cancelled, LocalExecutor, Task};
 pub mod runtime;
 pub use runtime::{JoinError, Runtime};
 pub mod blocking;
+#[cfg(feature = "internals")]
+pub mod internal;
 pub mod io;
 pub mod sim;
 pub mod sync;
@@ -59,7 +61,8 @@ pub mod diagnostics;
 pub mod fs;
 pub mod future;
 #[cfg(target_has_atomic = "64")]
-pub mod mailbox;
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+mod mailbox;
 pub mod primitives;
 #[cfg(all(unix, feature = "process"))]
 pub mod process;

@@ -788,10 +788,10 @@ impl Listeners {
 one_start!(Listeners, QueueOp);
 
 check!(queue, Listeners, lib => {
-    pub struct Real(lib::sync::WaitQueue);
+    pub struct Real(lib::internal::WaitQueue);
     impl Subject<Listeners> for Real {
         fn new(_: &Listeners, _: &Ledger) -> Self {
-            Self(lib::sync::WaitQueue::new())
+            Self(lib::internal::WaitQueue::new())
         }
         fn start<'a>(&'a self, op: &'a QueueOp) -> Call<'a, usize> {
             Box::pin(async move {
@@ -854,10 +854,10 @@ impl Generate for Flag {
 check!(waker, Flag, lib => {
     use std::{sync::atomic::{AtomicBool, Ordering::SeqCst}, task::Poll};
     // Loom does not see the flag. It explores the lock of the waker.
-    pub struct Real(AtomicBool, lib::sync::AtomicWaker);
+    pub struct Real(AtomicBool, lib::internal::AtomicWaker);
     impl Subject<Flag> for Real {
         fn new(_: &Flag, _: &Ledger) -> Self {
-            Self(AtomicBool::new(false), lib::sync::AtomicWaker::new())
+            Self(AtomicBool::new(false), lib::internal::AtomicWaker::new())
         }
         fn start<'a>(&'a self, op: &'a FlagOp) -> Call<'a, ()> {
             Box::pin(async move {

@@ -761,10 +761,15 @@ pub fn from_interval(interval: crate::time::Interval) -> impl Stream<Item = Inst
     })
 }
 
-/// Yield the scheduled tick of a virtual interval.
-pub fn from_sim_interval(interval: crate::sim::Interval) -> impl Stream<Item = u64> {
-    unfold(interval, |mut interval| async move {
-        let tick = interval.tick().await?;
-        Some((tick, interval))
-    })
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+pub(crate) mod simulated {
+    use super::{unfold, Stream};
+
+    /// Yield the scheduled tick of a virtual interval.
+    pub fn from_sim_interval(interval: crate::sim::Interval) -> impl Stream<Item = u64> {
+        unfold(interval, |mut interval| async move {
+            let tick = interval.tick().await?;
+            Some((tick, interval))
+        })
+    }
 }

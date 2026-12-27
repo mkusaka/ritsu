@@ -1,7 +1,8 @@
 use ritsu::{
     blocking::Pool,
+    internal::Driver,
     io::{Listener, Stream},
-    sim::{Clock, Driver},
+    sim::Clock,
     time, LocalExecutor,
 };
 use std::{

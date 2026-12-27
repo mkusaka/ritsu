@@ -2,11 +2,11 @@
 //! presses Ctrl-C. Run a command of your own by passing it as arguments.
 use ritsu::{
     future::race,
-    io::shutdown_idle_reactor,
+    internal::{shutdown_idle_reactor, shutdown_idle_timer},
     process::{Child, Command},
     signal::shutdown,
     stdio::stdout,
-    time::{shutdown_idle_timer, timeout},
+    time::timeout,
     LocalExecutor,
 };
 use std::{io, process::Stdio, time::Duration};

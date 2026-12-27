@@ -1,4 +1,4 @@
-//! `ritsu::mailbox` and `ritsu::channel::actor`. Client 0 owns the only receiver.
+//! `ritsu::internal::mailbox` and `ritsu::channel::actor`. Client 0 owns the only receiver.
 use ritsu_check::{
     check, Call, Dropped, Generate, Ledger, Line, Payload, Rng, Rule, Spec, Subject, CLIENTS,
 };
@@ -109,7 +109,7 @@ impl Generate for Slots {
 }
 
 check!(mailbox, Slots, lib => {
-    use lib::mailbox::{channel, Receiver, SendError, Sender, TryRecvError, TrySendError};
+    use lib::internal::mailbox::{channel, Receiver, SendError, Sender, TryRecvError, TrySendError};
 
     pub struct Real {
         sender: Sender<Payload>,
@@ -118,7 +118,7 @@ check!(mailbox, Slots, lib => {
     }
     impl Subject<Slots> for Real {
         fn new(_: &Slots, ledger: &Ledger) -> Self {
-            assert_eq!(lib::mailbox::CAPACITY, CAPACITY);
+            assert_eq!(lib::internal::mailbox::CAPACITY, CAPACITY);
             let (sender, receiver) = channel();
             Self { sender, receiver: Mutex::new(Some(receiver)), ledger: ledger.clone() }
         }

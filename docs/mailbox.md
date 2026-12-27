@@ -1,6 +1,6 @@
 # Experimental bounded async mailbox
 
-`ritsu::mailbox::channel::<T>()` provides seven slots, cloneable senders
+`ritsu::internal::mailbox::channel::<T>()` provides seven slots, cloneable senders
 and one receiver on targets with 64-bit atomics. It is opt-in by API.
 Existing channels and scheduler queues are unchanged.
 

@@ -14,7 +14,7 @@
 pub use crate::io::time::{AutoAdvanceHold, TestClock};
 pub use crate::io::{
     interval::{Interval, MissedTick},
-    time::{now, shutdown_idle_timer, Timer},
+    time::{now, Timer},
 };
 use std::{
     future::Future,
@@ -52,7 +52,7 @@ impl<C: Clock + ?Sized> Clock for &C {
     }
 }
 
-/// The clock of [Timer] and [sleep], read with [now](crate::time::now). The
+/// The clock of [Timer] and [sleep], read with [now]. The
 /// origin is the creation of the value.
 ///
 /// This is the operating system clock. With the `test-clock` feature it is

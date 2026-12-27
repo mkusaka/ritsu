@@ -1,6 +1,6 @@
 #![cfg(all(unix, feature = "signal"))]
 use ritsu::{
-    io::shutdown_idle_reactor,
+    internal::shutdown_idle_reactor,
     signal::{ctrl_c, shutdown, Signal, SignalKind, Termination},
     time::timeout,
     LocalExecutor, Runtime,

@@ -11,7 +11,7 @@ loom = "0.7.3"
 shuttle = "0.9.12"
 
 [dev-dependencies]
-ritsu = { path = "../ritsu" }
+ritsu = { path = "../ritsu", features = ["internals"] }
 ritsu-loom = { path = "models/loom" }
 ritsu-shuttle = { path = "models/shuttle" }
 

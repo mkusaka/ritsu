@@ -1,6 +1,6 @@
 #![cfg(target_has_atomic = "64")]
 use ritsu::{
-    mailbox::{channel, RecvError, SendError, TrySendError, CAPACITY},
+    internal::mailbox::{channel, RecvError, SendError, TrySendError, CAPACITY},
     LocalExecutor,
 };
 use std::{
@@ -220,7 +220,7 @@ fn detached_values_can_reenter_through_the_last_producers() {
     use std::sync::atomic::AtomicUsize;
 
     struct Offer {
-        producer: Option<ritsu::mailbox::Sender<Offer>>,
+        producer: Option<ritsu::internal::mailbox::Sender<Offer>>,
         slot: usize,
         seen: Arc<AtomicUsize>,
     }

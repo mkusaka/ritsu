@@ -85,7 +85,8 @@ impl Source {
     }
 }
 
-/// The current time for [Timer], [super::timeout] and [super::Interval].
+/// The current time for [Timer], [timeout](crate::time::timeout) and
+/// [Interval](crate::time::Interval).
 ///
 /// This is `Instant::now()` unless the `test-clock` feature is enabled and the
 /// caller runs under a test clock. Use it to compute the absolute deadlines
@@ -167,6 +168,7 @@ fn retire_wakers(old: Option<Waker>, unused: Option<Waker>) {
 /// Returns false if absent, busy or called from the worker. A concurrent
 /// registration can start a new worker before this function returns.
 /// Do not hold locks needed by an outstanding wake callback while joining.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 pub fn shutdown_idle_timer() -> std::io::Result<bool> {
     let clock = clock();
     let worker = {

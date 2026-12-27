@@ -7,7 +7,7 @@ publish = false
 description = "Seeded stress and model tests for the public API of ritsu"
 
 [dependencies]
-ritsu = { path = "../ritsu" }
+ritsu = { path = "../ritsu", features = ["internals"] }
 
 # The end to end suites. Leave out optional features, because workspace builds
 # would enable them for the tests of those crates.

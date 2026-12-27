@@ -4,7 +4,8 @@
 
 use ritsu::{
     channel::{self, broadcast, priority, rendezvous, watch},
-    primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore, WaitQueue},
+    internal::WaitQueue,
+    primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore},
     sim,
     sync::{
         Barrier, CancellationToken, Condvar, CountdownLatch, Mutex, OnceCell, Phaser, RwLock,
@@ -121,7 +122,7 @@ fn subjects() -> Vec<Subject> {
     ));
     #[cfg(target_has_atomic = "64")]
     {
-        let (tx, rx) = ritsu::mailbox::channel::<u8>();
+        let (tx, rx) = ritsu::internal::mailbox::channel::<u8>();
         for _ in 0..7 {
             assert!(tx.try_send(0).is_ok());
         }

@@ -183,7 +183,7 @@ fn notify_preserves_distinct_waiters_and_merges_unused_redelivery() {
 #[test]
 fn park_consumes_one_buffered_or_remote_wake() {
     use std::time::Duration;
-    let mut parker = ritsu::primitives::Parker::new();
+    let mut parker = ritsu::internal::Parker::new();
     let sender = parker.unparker();
     sender.unpark();
     sender.unpark();
@@ -335,7 +335,7 @@ fn unwinding_guard_and_broadcast_preserve_original_failure() {
 
 #[test]
 fn inline_cancellation_keeps_older_overflow_subscriptions_first() {
-    let queue = ritsu::primitives::WaitQueue::new();
+    let queue = ritsu::internal::WaitQueue::new();
     let first = queue.register();
     let mut second = queue.register();
     drop(first);
@@ -426,7 +426,10 @@ fn a_delayed_recipient_keeps_one_grant_without_blocking_the_other() {
 
 #[test]
 fn selected_callbacks_during_unwind_preserve_the_outer_failure() {
-    use ritsu::sync::{AtomicWaker, Condvar, Mutex, WaitQueue};
+    use ritsu::{
+        internal::{AtomicWaker, WaitQueue},
+        sync::{Condvar, Mutex},
+    };
 
     struct Fail;
     impl Wake for Fail {

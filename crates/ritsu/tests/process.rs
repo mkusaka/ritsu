@@ -1,7 +1,8 @@
 #![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "process"))]
 use ritsu::{
     future::{join, try_join},
-    io::{shutdown_idle_reactor, AsyncRead, AsyncWrite, Transfer},
+    internal::shutdown_idle_reactor,
+    io::{AsyncRead, AsyncWrite, Transfer},
     process::{Child, Command, Overflow},
     signal::SignalKind,
     time::timeout,

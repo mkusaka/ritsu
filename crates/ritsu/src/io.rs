@@ -21,13 +21,13 @@
 //! [`Transfer`] to keep their progress.
 #[cfg(target_os = "macos")]
 #[path = "io/kqueue.rs"]
-mod driver;
+pub(crate) mod driver;
 #[cfg(target_os = "linux")]
 #[path = "io/linux.rs"]
-mod driver;
+pub(crate) mod driver;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/fallback.rs"]
-mod driver;
+pub(crate) mod driver;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod parker;
 mod polling;
@@ -38,8 +38,6 @@ pub(crate) mod worker;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/thread_only.rs"]
 pub(crate) mod worker;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use driver::shutdown_idle_reactor;
 #[cfg(target_os = "macos")]
 pub(crate) use driver::Alert;
 pub use driver::Async;
@@ -205,7 +203,7 @@ impl Stream {
     /// Resolve on the supplied blocking pool, for example
     /// [`FileSystem::shared`](crate::fs::FileSystem::shared), and try the addresses
     /// in order. The per-attempt duration excludes name resolution. Wrap
-    /// the whole call in [timeout] to also bound the wait for DNS.
+    /// the whole call in [timeout](crate::time::timeout) to also bound the wait for DNS.
     ///
     /// ```no_run
     /// use ritsu::{fs::FileSystem, io::Stream, LocalExecutor};
@@ -232,7 +230,7 @@ impl Stream {
         Self::connect_any(&addresses, per_attempt).await
     }
     /// Connect to an address. The system decides how long it tries, often more than
-    /// a minute, so wrap this in [`timeout`]. Dropping the future closes the socket,
+    /// a minute, so wrap this in [`timeout`](crate::time::timeout). Dropping the future closes the socket,
     /// but the peer may already have seen the connection.
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
         Async::<TcpStream>::connect(addr).await.map(Self)
@@ -731,7 +729,7 @@ mod attempt_tests {
             .run_until(connect_ordered(&addresses, Duration::from_millis(1), open))
             .unwrap();
         assert_eq!((value, attempts.get(), retired.get()), (1, 2, 2));
-        crate::time::shutdown_idle_timer().unwrap();
+        crate::io::time::shutdown_idle_timer().unwrap();
     }
 
     #[test]
@@ -750,6 +748,6 @@ mod attempt_tests {
         let result = crate::LocalExecutor::new().run_until(timeout_at(Instant::now(), operation));
         assert!(result.is_err());
         assert_eq!((attempts.get(), retired.get()), (1, 1));
-        crate::time::shutdown_idle_timer().unwrap();
+        crate::io::time::shutdown_idle_timer().unwrap();
     }
 }

@@ -1,5 +1,5 @@
 //! Measure short remote handoffs and sparse waits through LocalExecutor.
-use ritsu::{sync::AtomicWaker, LocalExecutor};
+use ritsu::{internal::AtomicWaker, LocalExecutor};
 use std::{
     future::poll_fn,
     sync::atomic::{AtomicUsize, Ordering},

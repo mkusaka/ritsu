@@ -199,7 +199,7 @@ fn timeouts_restart_per_item() {
     let mut never = pin!(stream::poll_fn(|_| Poll::<Option<()>>::Pending).timeout(limit));
     assert_eq!(run(never.next()), Some(Err(Elapsed)));
     // Miri reports a timer thread that outlives the process.
-    ritsu::time::shutdown_idle_timer().unwrap();
+    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn a_dropped_receiver_stream_consumes_nothing() {
 fn interval_adapters() {
     let clock = Clock::default();
     let ticks = clock.interval_at(5, NonZeroU64::new(5).unwrap());
-    let mut ticks = Box::pin(stream::from_sim_interval(ticks));
+    let mut ticks = Box::pin(ritsu::internal::from_sim_interval(ticks));
     cancel_next(&mut ticks);
     clock.advance(10);
     assert_eq!(run(ticks.next()), Some(5));
@@ -365,7 +365,7 @@ fn interval_adapters() {
     let real = stream::from_interval(Interval::at(start, period).unwrap());
     assert_eq!(run(real.take(2).collect()), [start, start + period]);
     // Miri reports a timer thread that outlives the process.
-    ritsu::time::shutdown_idle_timer().unwrap();
+    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]

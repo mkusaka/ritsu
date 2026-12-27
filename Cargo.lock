@@ -1050,6 +1050,7 @@ dependencies = [
  "io-uring",
  "pin-project-lite",
  "proptest",
+ "ritsu",
  "ritsu-macros",
  "rustix",
  "signal-hook",

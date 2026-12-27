@@ -194,10 +194,10 @@ impl Queue for Priority {
 struct Mailbox;
 #[cfg(target_has_atomic = "64")]
 impl Queue for Mailbox {
-    type Tx = ritsu::mailbox::Sender<Token>;
-    type Rx = ritsu::mailbox::Receiver<Token>;
+    type Tx = ritsu::internal::mailbox::Sender<Token>;
+    type Rx = ritsu::internal::mailbox::Receiver<Token>;
     fn make(_: usize) -> (Self::Tx, Self::Rx) {
-        ritsu::mailbox::channel()
+        ritsu::internal::mailbox::channel()
     }
     fn capacity(_: usize) -> Option<usize> {
         Some(7)

@@ -1,6 +1,6 @@
 //! Equal-capacity MPSC bursts and short-lived pairs without suspension.
 #![forbid(unsafe_code)]
-use ritsu::mailbox::{channel, CAPACITY};
+use ritsu::internal::mailbox::{channel, CAPACITY};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{alloc::System, hint::black_box, time::Instant};
 

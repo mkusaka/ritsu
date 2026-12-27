@@ -2,10 +2,13 @@
 //!
 //! Each object is created before its world, because operations borrow it.
 
-use ritsu::primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore, WaitQueue};
 use ritsu::sync::{
     Barrier, CancellationToken, Condvar, CountdownLatch, Mutex, MutexGuard, OnceCell, Party,
     Phaser, RwLock, VersionedEvent, WaitGroup,
+};
+use ritsu::{
+    internal::WaitQueue,
+    primitives::{AutoResetEvent, Event, ManualResetEvent, Notify, Semaphore},
 };
 use ritsu_stress::{explore, model, note, Ledger, Probe, Probes, Rng, Slot, Token, World};
 use std::{

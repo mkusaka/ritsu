@@ -1,6 +1,7 @@
 use ritsu::{
     channel::{self, TryRecvError, TrySendError},
-    sync::{AtomicWaker, Barrier, Mutex, RwLock, WaitQueue},
+    internal::{AtomicWaker, WaitQueue},
+    sync::{Barrier, Mutex, RwLock},
     LocalExecutor,
 };
 use std::{
@@ -2631,7 +2632,7 @@ fn private_sender_mailbox() {
     if !drop_child("private_sender_mailbox") {
         return;
     }
-    let (tx, mut rx) = ritsu::mailbox::channel();
+    let (tx, mut rx) = ritsu::internal::mailbox::channel();
     for defer in [false, true] {
         cancel_sender(defer, |value| tx.send(value));
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));

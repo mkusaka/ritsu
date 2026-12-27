@@ -1,7 +1,4 @@
-use ritsu::{
-    time::{shutdown_idle_timer, Timer},
-    LocalExecutor,
-};
+use ritsu::{internal::shutdown_idle_timer, time::Timer, LocalExecutor};
 use std::{
     future::Future,
     sync::{Arc, Barrier},

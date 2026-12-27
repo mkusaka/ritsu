@@ -25,6 +25,9 @@ diagnostics = []
 inline-readiness = []
 signal = ["dep:signal-hook"]
 process = ["signal", "rustix/process"]
+# Opens ritsu::internal for the tests and measurements of this repository.
+# Unstable, nothing there is covered by a version.
+internals = []
 # A pausable clock for timers in tests. See docs/time.md.
 test-clock = []
 uring = ["dep:io-uring"]
@@ -47,4 +50,6 @@ async-io = "2"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [dev-dependencies]
+# Tests and examples reach the internal parts without a flag.
+ritsu = { path = ".", features = ["internals"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

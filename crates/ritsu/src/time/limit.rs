@@ -9,7 +9,7 @@ use std::{
 /// Wait for a duration, measured from the first poll. A duration too large to
 /// represent never ends. Dropping the future removes the timer.
 ///
-/// Use [`Interval`] for regular work, since repeated sleeps drift by the time that
+/// Use [`Interval`](super::Interval) for regular work, since repeated sleeps drift by the time that
 /// the work takes.
 ///
 /// # Panics

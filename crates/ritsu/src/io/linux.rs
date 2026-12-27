@@ -107,6 +107,7 @@ static REACTOR: Mutex<Option<Running>> = Mutex::new(None);
 /// Stop the shared Linux readiness thread if no client holds it. A
 /// concurrent registration can start a successor before this returns.
 /// Returns false if it is busy, absent or called from the driver itself.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 pub fn shutdown_idle_reactor() -> io::Result<bool> {
     let running = {
         let mut shared = REACTOR.lock().unwrap();

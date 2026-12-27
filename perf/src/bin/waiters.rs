@@ -1,7 +1,10 @@
 //! Immediate waiter operations. No background executor, thread startup
 //! or external I/O in the timed region. A sampled batch includes the
 //! observer callbacks and terminal readiness assertions.
-use ritsu::primitives::{AtomicWaker, Event, Notify, Parker, WaitQueue};
+use ritsu::{
+    internal::{AtomicWaker, Parker, WaitQueue},
+    primitives::{Event, Notify},
+};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,

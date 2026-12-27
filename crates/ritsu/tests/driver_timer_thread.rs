@@ -1,11 +1,7 @@
 //! Which timers need the process-wide timer thread. The thread is shared, so
 //! this binary has one test for it, and one that runs in a child process.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
-use ritsu::{
-    io::IoDriver,
-    time::{shutdown_idle_timer, sleep},
-    LocalExecutor, Runtime,
-};
+use ritsu::{internal::shutdown_idle_timer, io::IoDriver, time::sleep, LocalExecutor, Runtime};
 use std::{fs::File, process::Command, time::Duration};
 const SHORT: Duration = Duration::from_millis(2);
 

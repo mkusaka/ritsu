@@ -12,15 +12,17 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-mod registration;
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+pub(crate) mod registration;
 mod reset;
-mod signals;
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+pub(crate) mod signals;
 pub(crate) mod version_steps;
 mod versioned;
 pub(crate) mod wait_steps;
-pub use registration::{AtomicWaker, WaitQueue};
+pub(crate) use registration::AtomicWaker;
 pub use reset::{ManualResetEvent, ManualWait};
-pub use signals::{AutoResetEvent, Notified, Notify, Parker, Unparker};
+pub use signals::{AutoResetEvent, Notified, Notify};
 pub use versioned::{VersionListener, VersionedEvent};
 pub(crate) use wait_steps::forward;
 use wait_steps::*;
@@ -376,7 +378,7 @@ pub(crate) fn run_batch<T>(items: impl IntoIterator<Item = T>, mut run: impl FnM
     }
 }
 
-/// A future for the next notification of an [`Event`] or [`WaitQueue`].
+/// A future for the next notification of an [`Event`].
 ///
 /// Dropping a pending listener unregisters it. Dropping one that was already
 /// selected does not pass the notification to another listener.

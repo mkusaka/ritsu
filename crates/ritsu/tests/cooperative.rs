@@ -167,7 +167,7 @@ mod metered {
         channel::oneshot,
         coop::DEFAULT_BUDGET,
         future::race,
-        mailbox,
+        internal::mailbox,
         sync::{CancellationToken, Mutex, Notify, RwLock, Semaphore},
         time::{timeout, Elapsed},
         LocalExecutor,

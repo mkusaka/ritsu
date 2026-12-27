@@ -236,7 +236,7 @@ proptest! {
 // Listener selection is remembered until poll, but unlike a permit,
 // cancelling a selected registration never transfers it to a peer.
 fn listener_trace(steps: &[(u8, usize, usize)]) {
-    let queue = ritsu::sync::WaitQueue::new();
+    let queue = ritsu::internal::WaitQueue::new();
     let mut calls = [const { None }; CLIENTS];
     let mut fifo = VecDeque::new();
     let mut observers = [None; CLIENTS];
@@ -295,7 +295,7 @@ fn observer_trace(steps: &[(u8, usize)]) {
     let counters: [Arc<Count>; CLIENTS] = std::array::from_fn(|_| Arc::default());
     let wakers = counters.each_ref().map(|c| Waker::from(c.clone()));
     let mut expected = [0usize; CLIENTS];
-    let mut slot = ritsu::sync::AtomicWaker::new();
+    let mut slot = ritsu::internal::AtomicWaker::new();
     let mut current = None;
     for &(op, id) in steps {
         match op {
@@ -317,7 +317,7 @@ fn observer_trace(steps: &[(u8, usize)]) {
                 }
             }
             _ => {
-                slot = ritsu::sync::AtomicWaker::new();
+                slot = ritsu::internal::AtomicWaker::new();
                 current = None;
             }
         }
