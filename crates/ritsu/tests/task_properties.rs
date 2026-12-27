@@ -283,7 +283,7 @@ fn round(owner: &LocalExecutor, serial: usize, steps: Vec<Step>, stale: &mut Vec
     stale.extend(actual.waker.take());
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Action {
     Wake(usize),
     Abort(usize),
@@ -381,7 +381,10 @@ fn check_fifo(actions: Vec<Action>) {
     assert!(!owner.tick());
     for job in jobs {
         assert_eq!(job.bodies.get(), 1);
-        assert_eq!(job.observe(Waker::noop()), Some(Poll::Ready(Err(Cancelled))));
+        assert_eq!(
+            job.observe(Waker::noop()),
+            Some(Poll::Ready(Err(Cancelled)))
+        );
     }
 }
 
