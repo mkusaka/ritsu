@@ -1178,3 +1178,13 @@ other path retiring the old observer requests cancellation. Reusing the
 same replacement needs no new clone, and a successful running poll
 notifies that replacement. Swapping the signalled and retired roles
 must fail verification.
+
+### Running the negative checks
+
+Run `RITSU_VACANCY_JOBS=2 python3 scripts/vacancy-proof.py` to run two
+negative checks at a time after the two successful verification passes.
+Each verifier gets a private directory and the same crate name. Both
+workers share immutable source strings and construct their own mutated
+input when ready. Diagnostics print in the original order. The default
+is one because the repository runner already parallelizes proof roots.
+Larger values are rejected to bound simultaneous verifier processes.

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -415,30 +416,44 @@ def project():
     return change(code, '// LOCKED_SUBMIT', mutex_offer()) + fleet_bridge()
 
 
+def check_mutation(temp, verus, case):
+    source, old, new, scope, target, args, expected, message = case
+    # Keep the same crate name and isolate generated verifier artifacts.
+    # Build the large mutated source only when a worker is available.
+    with tempfile.TemporaryDirectory(dir=temp) as directory:
+        path = Path(directory) / 'vacancy.rs'
+        path.write_text(change(source, old, new) if old else source)
+        run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not run.returncode or expected not in run.stdout:
+            raise RuntimeError(f'unexpected mutation result for {target}\n{run.stdout}')
+    return message
+
+
 if __name__ == '__main__':
+    # The outer runner already executes multiple roots concurrently.
+    jobs = int(os.getenv('RITSU_VACANCY_JOBS', '1'))
+    if jobs not in (1, 2):
+        raise ValueError('RITSU_VACANCY_JOBS must be 1 or 2')
     with tempfile.TemporaryDirectory(dir=ROOT / '.tools') as temp:
         path = Path(temp) / 'vacancy.rs'
         code = project()
         path.write_text(code)
         verus = os.getenv('VERUS', '.tools/verus-x86-linux/verus')
         subprocess.run([verus, path], check=True)
-        path.write_text(with_links(code))
+        linked = with_links(code)
+        path.write_text(linked)
         physical = 'fleet::execution::physical'
         subprocess.run([verus, path, '--verify-module', physical], check=True)
-        path.write_text(with_links(code, wrong_serial=True))
-        run = subprocess.run([verus, path, '--verify-only-module', physical, '--verify-function', 'issue_link'],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not run.returncode or 'postcondition not satisfied' not in run.stdout:
-            raise RuntimeError(f'unexpected mutation result for issue_link\n{run.stdout}')
-        print('Rejected a different join identity for a linked packet')
-        twice = change(with_links(code), 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));')
-        path.write_text(twice)
-        run = subprocess.run([verus, path, '--verify-only-module', physical, '--verify-function', 'boxed_result'],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not run.returncode or 'precondition not satisfied' not in run.stdout:
-            raise RuntimeError(f'unexpected second-clear mutation result\n{run.stdout}')
-        print('Rejected extracting a linked payload twice')
-        linked = with_links(code)
+
+        links = ['--verify-only-module', physical]
+        terminal = ['--verify-only-module', physical + '::terminal']
+        cases = [
+            (with_links(code, wrong_serial=True), None, None, links, 'issue_link', [],
+             'postcondition not satisfied', 'Rejected a different join identity for a linked packet'),
+            (linked, 'empty.reclaim();', 'let _again=empty.clear(Ghost(value));', links, 'boxed_result', [],
+             'precondition not satisfied', 'Rejected extracting a linked payload twice'),
+        ]
         for target, old, new in [
             ('repoll', 'assert(plan.is_none());arm(worker,wake)', 'assert(plan.is_none());(true,None)'),
             ('boxed_poll_history', 'pending,Ghost(prior),signal,Ghost(a.last()),',
@@ -451,12 +466,8 @@ if __name__ == '__main__':
             ('boxed_overlap', 'if requested && !busy {disarm(&mut worker)}',
              'if !requested && !busy {disarm(&mut worker)}'),
         ]:
-            path.write_text(change(linked, old, new))
-            run = subprocess.run([verus, path, '--verify-only-module', physical, '--verify-function', target],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if not run.returncode or 'postcondition not satisfied' not in run.stdout:
-                raise RuntimeError(f'unexpected linked mutation result for {target}\n{run.stdout}')
-            print(f'Rejected linked worker registration mutation in {target}')
+            cases.append((linked, old, new, links, target, [], 'postcondition not satisfied',
+                          f'Rejected linked worker registration mutation in {target}'))
         for target, old, new in [
             ('locate_tail', 'assert(order@[i as int]==0);\n    i',
              'assert(order@[i as int]==0);\n    0usize'),
@@ -475,26 +486,16 @@ if __name__ == '__main__':
             ('deliver', '(wake,(removed,None),Destination::Worker,value)',
              '(wake,(removed,None),Destination::Handle,value)'),
         ]:
-            path.write_text(change(linked, old, new))
-            run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
-                                  '--verify-function', target],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if not run.returncode or 'postcondition not satisfied' not in run.stdout:
-                raise RuntimeError(f'unexpected terminal mutation result for {target}\n{run.stdout}')
-            print(f'Rejected terminal ownership mutation in {target}')
+            cases.append((linked, old, new, terminal, target, [], 'postcondition not satisfied',
+                          f'Rejected terminal ownership mutation in {target}'))
         for target, old, new in [
             ('failure_owners', 'poll_value.clear(Ghost(original))',
              'poll_value.clear(Ghost(destructor))'),
             ('close_to_receipt', 'unstarted_result(&mut tokens,at,destruction,',
              'unstarted_result(&mut tokens,if at>0 {at-1} else {at},destruction,'),
         ]:
-            path.write_text(change(linked, old, new))
-            run = subprocess.run([verus, path, '--verify-only-module', physical + '::terminal',
-                                  '--verify-function', target],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if not run.returncode or 'precondition not satisfied' not in run.stdout:
-                raise RuntimeError(f'unexpected owner mutation result in {target}\n{run.stdout}')
-            print(f'Rejected a swapped allocation receipt in {target}')
+            cases.append((linked, old, new, terminal, target, [], 'precondition not satisfied',
+                          f'Rejected a swapped allocation receipt in {target}'))
         controls = [
             ('PollMarks{suspended:true,..m}', 'PollMarks{suspended:true,woken:false,..m}',
              'advance_poll', 'postcondition not satisfied'),
@@ -544,13 +545,14 @@ if __name__ == '__main__':
         ]
         for old, new, target, expected in controls:
             args = [] if old else ['--cfg', 'missing_register_fence_control']
-            path.write_text(change(code, old, new) if old else code)
             if target in {'checked_steal', 'rank_step', 'finish_closed', 'read_outstanding', 'advance_poll'}:
                 scope = ['--verify-only-module', 'fleet::execution']
             else:
                 scope = ['--verify-root']
-            run = subprocess.run([verus, path, *scope, '--verify-function', target, *args],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if not run.returncode or expected not in run.stdout:
-                raise RuntimeError(f'unexpected mutation result for {target}\n{run.stdout}')
-            print(f'Rejected vacancy mutation in {target}')
+            cases.append((code, old, new, scope, target, args, expected,
+                          f'Rejected vacancy mutation in {target}'))
+
+        # Report in source order regardless of verifier completion order.
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for message in pool.map(lambda case: check_mutation(temp, verus, case), cases):
+                print(message)
