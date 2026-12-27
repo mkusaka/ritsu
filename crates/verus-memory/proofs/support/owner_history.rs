@@ -39,9 +39,9 @@ fn until_last<T,R,F:FnOnce(T)->R>(value:T,steps:Vec<(bool,usize,usize)>,finish:F
             let loan=selected.deref();
             assert(*loan==value);
             if clone {
-                let trial=selected.clone_observed(seen,Tracked(&mut pool));
+                let trial=selected.clone_until_quiet(seen,Tracked(&mut pool));
                 assert(pool.credit.id()==old_id);
-                if let Ok(Some(fresh))=trial {
+                if let Some(fresh)=trial {
                     handles.push(fresh);
                 }
             } else if handles.len()>1 {

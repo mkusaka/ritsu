@@ -5,6 +5,7 @@ count may enter a retry. iRC11 separately accounts for interference. No unsafe c
 compiled into the verifier. The two Box conversions and NonNull::as_ref
 remain boundary operations, guarded here by exact source checks.
 """
+import argparse
 import os
 import re
 import runpy
@@ -332,10 +333,7 @@ impl<T> Counted<T> {
     {
         proof {self.ownership.borrow().agree(&s.credit);}
         CLONE_LOAD
-        match self.clone_observed(previous,Tracked(&mut *s)) {
-            Ok(value)=>value,
-            Err(_)=>{assert(false);None},
-        }
+        self.clone_until_quiet(previous,Tracked(&mut *s))
     }
 
     fn clone_observed(&self,seen:usize,Tracked(s):Tracked<&mut Pool<T>>)
@@ -361,6 +359,35 @@ impl<T> Counted<T> {
         let tracked fresh=s.credit.split_to(unit());
         let credit:Tracked<Share<T>>=Tracked(fresh);
         Ok(Some(CLONE_HANDLE))
+    }
+
+    // Interference stops after the initial observation. A stale candidate
+    // loses once. Its returned word must drive the next native attempt.
+    fn clone_until_quiet(&self,seen:usize,Tracked(s):Tracked<&mut Pool<T>>)
+        ->(out:Option<Counted<T>>)
+        requires linked(self.ptr.as_ptr(),old(s)),owns(old(s),&self.ownership@),
+        ensures linked(self.ptr.as_ptr(),final(s)),owns(final(s),&self.ownership@),
+            final(s).credit.resource()==old(s).credit.resource(),final(s).free==old(s).free,
+            match out {
+                None=>(seen==usize::MAX || seen==0 || old(s).count.value()==usize::MAX)
+                    && final(s).count.value()==old(s).count.value(),
+                Some(new)=>0<seen<usize::MAX && new.ptr.as_ptr()==self.ptr.as_ptr()
+                    && owns(final(s),&new.ownership@) && final(s).count.value()==old(s).count.value()+1,
+            },
+    {
+        let mut candidate=seen;
+        loop
+            invariant linked(self.ptr.as_ptr(),s),owns(s,&self.ownership@),
+                s.credit.resource()==old(s).credit.resource(),s.free==old(s).free,
+                s.count.value()==old(s).count.value(),
+                candidate==seen || (0<seen<usize::MAX && candidate==old(s).count.value()),
+            decreases if candidate==old(s).count.value() {0nat} else {1nat},
+        {
+            match self.clone_observed(candidate,Tracked(&mut *s)) {
+                Ok(answer)=>return answer,
+                Err(current)=>{candidate=current;},
+            }
+        }
     }
 }
 fn release_locked<T>(slot:&mut Option<Counted<T>>,p:*mut Allocation<T>,owner:Counted<T>,
@@ -576,6 +603,7 @@ def controls(source):
     cases = (
         ("clone_observed", "Some(cloned_owner!(Self, self, credit))", "None"),
         ("clone_retry", "return Err(previous)", "return Err(seen)"),
+        ("clone_until_quiet", "Err(current)=>{candidate=current;}", "Err(_)=>return None"),
         ("release_locked", "slot.as_ref().unwrap().strong_count(Tracked(&rest))", "0usize"),
         ("drop_active", "release_locked(slot,p,active,Tracked(current))", "(None,Tracked(current))"),
         ("retain_pair", "anchor.release(Tracked(current),|_:Slot<T>| ()).unwrap_err()", "Tracked(current)"),
@@ -590,16 +618,28 @@ def controls(source):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--show", choices=("owner", "slab", "queue"),
+                        help="write one generated Verus root to stdout without running Verus")
+    args = parser.parse_args()
     boxes = runpy.run_path(str(HERE / "check-box.py"))
-    boxes["check"](compact, exact, HELPERS["ordered"])
-    projected = checked_source()
+    slabs = runpy.run_path(str(HERE / "check-slab.py"))
+    report = boxes["check"](compact, exact, HELPERS["ordered"])
+    source = checked_source().replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
+    if args.show:
+        if args.show == "slab":
+            source = slabs["project"](source, exact)
+        elif args.show == "queue":
+            source = boxes["projection"](source)
+        print(source, end="")
+        raise SystemExit(0)
+    print(report)
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "owner_projection.rs"
-        source = projected.replace('"weak_raw.rs"', f'"{HERE}/proofs/weak_raw.rs"')
         target.write_text(source)
         verifier = os.environ.get("VERUS", ".tools/verus-x86-linux/verus")
         subprocess.run([verifier, str(target)], cwd=HERE.parents[1], check=True)
-        runpy.run_path(str(HERE / "check-slab.py"))["verify"](directory, verifier, source, exact)
+        slabs["verify"](directory, verifier, source, exact)
         boxes["verify"](directory, verifier, source)
         for function, mutant in controls(source):
             target.write_text(mutant)
@@ -609,4 +649,4 @@ if __name__ == "__main__":
             if (not run.returncode or "postcondition not satisfied" not in run.stdout or
                     "owner_projection.rs" not in run.stdout or "verification results::" not in run.stdout):
                 raise RuntimeError(f"unexpected result for {function}: {run.stdout}")
-    print("Strong projection matched, fifteen source and five verifier mutations rejected.")
+    print("Strong projection matched, fifteen source and six verifier mutations rejected.")

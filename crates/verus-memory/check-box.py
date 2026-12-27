@@ -191,7 +191,7 @@ def check(compact, exact, ordered):
         except ValueError:
             continue
         raise ValueError(f"BoxQueue mutation survived: {before}")
-    print("BoxQueue source sites matched. Eighteen mutations rejected.")
+    return "BoxQueue source sites matched. Eighteen mutations rejected."
 
 
 def projection(owner):

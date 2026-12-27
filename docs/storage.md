@@ -177,6 +177,14 @@ cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin queue
 cargo +stable run --locked --release --manifest-path perf/Cargo.toml --bin storage
 ```
 
+To inspect exactly the source checked in a temporary root, run
+`python3 crates/verus-memory/check-owner.py --show slab`. Substitute
+`owner` or `queue` to inspect the other roots. This mode runs the
+source checks and prints Rust without invoking Verus. The generated
+includes point at the current checkout. The normal checker verifies
+the full owner root, the slab's `node` module and the queue's `counted`
+module before requiring the corresponding mutations to fail.
+
 The storage harness verified eleven items and the queue harness seventeen
 including imported FIFO items. Counts are not additive. Tests cover full
 returns, undelivered shutdown, cross-thread Send-only values, ZSTs,
@@ -4308,3 +4316,14 @@ destroyed while a lease remains. The arena's unrelated value must
 then drop first and the retired node second, each exactly once.
 This exercises the native field order and the unrelated destructor
 that the B355 proof leaves outside its returned table state.
+
+### B357. Finish the native retain retry after interference stops
+
+A stale count in a group history now triggers another projected
+iteration using the winning count. Since the atomic permission remains
+exclusive after the supplied observation, a mismatched candidate can
+lose only once. The loop variant is one for a stale word and zero for
+the actual count. Only an invalid zero or saturation can return no
+handle. A control returns immediately after a lost CAS. This proves
+the quiet suffix, without assuming the native caller will eventually
+get such an interval.
