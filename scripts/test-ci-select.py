@@ -66,9 +66,10 @@ class Table(unittest.TestCase):
 
     def test_records_that_code_reads(self):
         # These pages are included in the crate documentation, so they hold doc tests.
-        self.check(WHOLE | STRESS | {"demo", "counts"}, edit=["crates/ritsu-http/README.md"])
-        for crate in ("tls", "ws"):
-            self.check(WHOLE | STRESS | {"demo"}, edit=[f"crates/ritsu-{crate}/README.md"])
+        # The counts measure the HTTP and WebSocket crates.
+        for crate in ("http", "ws"):
+            self.check(WHOLE | STRESS | {"demo", "counts"}, edit=[f"crates/ritsu-{crate}/README.md"])
+        self.check(WHOLE | STRESS | {"demo"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
