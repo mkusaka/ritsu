@@ -364,3 +364,14 @@ The virtual clock test isolates starvation when the read window repeatedly
 misses the handoff. The loaded replay saw no timeout in 30,705 runs. These
 are independent stress jobs with different scheduling. Their counts are
 not comparative throughput measures.
+
+### Checking the busy turn
+
+The driver-token check projects Poller::turn and checks the clock
+comparison, initialization and reset against the source. Verus checks
+that every non-serving step consumes one of the 32 remaining turns and
+has sampled an age below 50 microseconds. Either threshold triggers
+service and resets the count. Removing either trigger must fail.
+The input is the elapsed time at that boundary, rounded down to whole
+microseconds. Clock accuracy, calls to turn, the end of a running poll,
+a healthy queue and successful delivery are separate obligations.

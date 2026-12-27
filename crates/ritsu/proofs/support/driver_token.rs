@@ -6,6 +6,19 @@ fn main() {}
 verus! {
 // CONSTANTS
 
+// An unsuccessful wait still counts as an attempt. The clock and OS
+// are external. No claim bounds the length of a single task poll.
+fn turn(initial:u8,elapsed_us:u128)->(out:(bool,u8))
+    requires 1<=initial<=32,
+    ensures out.0==(initial==1 || elapsed_us>=50),
+        1<=out.1<=32,
+        out.0 ==> out.1==32,
+        !out.0 ==> out.1+1==initial && elapsed_us<50,
+{
+    let mut left=initial;
+    // TURN
+}
+
 fn swap(cell:&mut u8,value:u8)->(prior:u8)
     ensures prior==*old(cell),*final(cell)==value,
 {

@@ -101,6 +101,27 @@ def check_owner_edges(worker):
     print("Rejected four owner attendance and resume mutations")
 
 
+def cadence(worker, template):
+    # A sample is the monotonic age at the turn boundary in whole us.
+    if ("constTURNS:u8=32;" not in worker or
+            "constPATIENCE:Duration=Duration::from_micros(50);" not in worker or
+            "left:TURNS,seen:Instant::now()," not in worker or
+            not body(worker, "fn serve(").startswith("self.left=TURNS;") or
+            worker.count("self.left=") != 2):
+        raise ValueError("review poller initialization, reset or limits")
+    turn = body(worker, "fn turn(")
+    due = body(worker, "fn due(")
+    if due != "self.seen.elapsed()>=PATIENCE":
+        raise ValueError("review poller clock sampling")
+    condition = due.replace("self.seen.elapsed()", "elapsed_us").replace("PATIENCE", "50")
+    turn = (turn.replace("self.left", "left").replace("self.due()", condition)
+            .replace("self.serve(Some(Duration::ZERO));", "left=32;")
+            .replace("ifleft", "if left").replace("returntrue;", "return (true,left);"))
+    if not turn.endswith("}false") or "self." in turn:
+        raise ValueError("review worker turn")
+    return template.replace("// TURN", turn[:-5] + "(false,left)")
+
+
 def project():
     source = (IO / "parker.rs").read_text()
     text = compact(source)
@@ -122,6 +143,7 @@ def project():
         template = template.replace("// " + name.upper(), code)
     worker = compact((IO / "worker.rs").read_text())
     check_owner_edges(worker)
+    template = cadence(worker, template)
     expected = "ifself.token.notify(){ifletSome(queue)=self.queue.upgrade(){queue.interrupt();}}"
     if body(worker, "fn unpark(") != expected:
         raise ValueError("review notification to interrupt binding")
@@ -163,6 +185,8 @@ def verify():
         path.write_text(code)
         subprocess.run([verus, path], check=True)
         for before, after in [
+            ("left==0||elapsed_us>=50", "left==0"),
+            ("left==0||elapsed_us>=50", "elapsed_us>=50"),
             ("swap(cell,NOTIFIED)==PARKED", "swap(cell,NOTIFIED)==EMPTY"),
             ("cas(cell,EMPTY,PARKED)", "cas(cell,EMPTY,NOTIFIED)"),
             ("*rest=false; was} else", "*rest=true; was} else"),
