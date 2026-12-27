@@ -793,7 +793,7 @@ fn replacing_an_observer_can_close_admission_before_the_retry() {
                 let spawner = rt.spawner();
                 let marker = Arc::new(());
                 let payload = job(&marker);
-                let mut wait = Box::pin(async {
+                let mut wait = std::pin::pin!(async {
                     if pinned {
                         spawner.spawn_on_wait(0, payload).await
                     } else {

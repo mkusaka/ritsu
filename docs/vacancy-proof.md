@@ -241,3 +241,11 @@ gives its destructor the runtime. The destructor closes and joins the
 workers while the next observer is already registered. On both global
 and pinned queues, closure must wake that observer exactly once, return
 the same unstarted future and leave no accepted payload behind.
+
+The Verus cut `close_during_register` composes the same interleaving.
+The displaced callback owns the old observer. The consuming iterator
+delivers the replacement before retry observes Closed. The missing key
+on cancellation then creates a forwarding obligation, discharged on an
+empty queue in this cut. Other detached entries remain intact. The
+destructor calling close and the notification delivery are supplied by
+the environment. A control swaps the old and replacement callback.

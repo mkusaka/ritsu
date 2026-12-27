@@ -663,3 +663,45 @@ fn retry_history<W,F>(queue:&mut Queue<W>,id:u64,pending:&mut Option<F>,mut step
     events
 }
 }
+
+verus! {
+// The displaced waker's destructor can detach the new registration and
+// deliver it before submit returns. No map guard spans that callback.
+#[verifier::spinoff_prover]
+fn close_during_register<W,F>(queue:&mut Queue<W>,id:u64,wake:W,future:F,closed:&Vec<Offer>)
+    ->(out:(W,W,BTreeMap<u64,W>,Poll<Result<F,SpawnError<F>>>))
+    requires valid(*old(queue)),old(queue).parked@.contains_key(id),
+        forall|i:int|0<=i<closed.len() ==> #[trigger] closed@[i]==Offer::Closed,
+    ensures valid(*final(queue)),final(queue).parked@==Map::<u64,W>::empty(),
+        final(queue).next==old(queue).next,
+        out.0==old(queue).parked@[id],out.1==wake,out.2@==old(queue).parked@.remove(id),
+        out.3==Poll::Ready(Err(SpawnError{kind:SpawnErrorKind::Closed,future})),
+{
+    let ghost previous=queue.parked@;
+    let mut ticket=Some(id);
+    let displaced=register(queue,&mut ticket,wake).unwrap();
+    let mut batch=detach_cohort(queue);
+    let ghost start=detached(batch@.dom());
+    let delivered=yield_waker(&mut batch,id,Ghost(start));
+    proof {
+        assert(batch@ =~= previous.remove(id));
+        if closed@.contains(Offer::Accepted) {
+            let j=closed@.index_of(Offer::Accepted);
+            assert(closed@[j]==Offer::Closed);
+        }
+        if closed@.contains(Offer::Full) {
+            let j=closed@.index_of(Offer::Full);
+            assert(closed@[j]==Offer::Closed);
+        }
+    }
+    let mut pending=Some(future);
+    let outcome=retry(&mut pending,closed);
+    assert(pending.is_none());
+    let (observer,due)=cancel(queue,ticket);
+    assert(observer.is_none() && due);
+    proof {assert(queue.parked@ =~= Map::<u64,W>::empty());}
+    let next=forward(queue,due,None);
+    assert(next.is_none());
+    (displaced,delivered,batch,outcome)
+}
+}
