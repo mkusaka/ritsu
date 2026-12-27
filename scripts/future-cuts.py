@@ -622,7 +622,7 @@ def check_waiting_value(fifo, priority, mailbox):
     ordered(helper, "if self.1.is_some(){crate::primitives::run_batch([true,false],|observer|{",
             "if observer{drop(self.0.take());}else{drop(self.1.take());}",
             "let mut waiting=Waiting(Some(listener),Some(value));",
-            "waiting.0.as_mut().unwrap().await;waiting.1.take().unwrap()")
+            "wait_for_retry(waiting.0.as_mut().unwrap()).await;waiting.1.take().unwrap()")
     if "value=super::wait_with_input(value,listener).await;" not in priority:
         raise ValueError("review priority listener cancellation")
     if "value=crate::channel::wait_with_input(value,wait).await;" not in mailbox:
@@ -635,7 +635,7 @@ def check_waiting_value(fifo, priority, mailbox):
 if __name__ == "__main__":
     waiting = [groups[0], groups[1], source("crates/ritsu/src/mailbox.rs")]
     check_waiting_value(*waiting)
-    for i, cut in [(0, "true,false"), (0, "drop(self.1.take())"),
+    for i, cut in [(0, "true,false"), (0, "drop(self.1.take())"), (0, "wait_for_retry"),
                    (1, "wait_with_input"), (2, "wait_with_input"), (2, "run_batch")]:
         changed = waiting.copy()
         changed[i] = changed[i].replace(cut, "")
@@ -644,4 +644,4 @@ if __name__ == "__main__":
         except ValueError:
             continue
         raise ValueError(f"unnoticed listener cleanup mutation: {cut}")
-    print("Value-bearing waits and mailbox cleanup matched, five mutations rejected")
+    print("Value-bearing waits and mailbox cleanup matched, six mutations rejected")
