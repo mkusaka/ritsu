@@ -22,7 +22,7 @@ use ritsu_http::{
     Body, Error,
 };
 use ritsu_tls::{rustls::pki_types::ServerName, Connector, Transport};
-use ritsu_ws::{handshake::ClientRequest, CloseCode, CloseFrame, Config, Message, WebSocket};
+use ritsu_ws::{handshake::ClientRequest, CloseCode, Config, Message, WebSocket};
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -491,7 +491,7 @@ where
     };
     let ((), complete) = join(talk, listen).await;
     if complete {
-        let closed = receiver.close(CloseFrame::from(CloseCode::NORMAL)).await;
+        let closed = receiver.close(CloseCode::NORMAL).await;
         ctl.accept(closed, "chat close");
     }
 }

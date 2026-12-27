@@ -17,15 +17,11 @@ use ritsu::{
     io::{AsyncRead, AsyncWrite},
     sync::CancellationToken,
 };
-use ritsu_http::{
-    proto::{Headers, Status},
-    Error, Exchange, Response,
-};
+use ritsu_http::{proto::Status, Error, Exchange};
 use ritsu_tls::Transport;
 use ritsu_ws::{
-    frame::{Limits as FrameLimits, Role},
-    handshake::{ServerOptions, UpgradeRequest},
-    CloseCode, CloseFrame, Config, Message, WebSocket,
+    frame::Limits as FrameLimits, handshake::ServerOptions, http, CloseCode, CloseFrame, Config,
+    Message, WebSocket,
 };
 use std::{collections::BTreeMap, net::IpAddr, sync::Mutex, time::Duration};
 
@@ -114,35 +110,13 @@ impl Room {
         metrics: &Metrics,
         id: u64,
         name: &str,
-        mut exchange: Exchange<Tracked<S>>,
+        exchange: Exchange<Tracked<S>>,
     ) -> Result<Status, Error>
     where
         S: Transport + AsyncRead + AsyncWrite,
     {
-        let request = exchange.request();
-        let answer = self.options.respond(&UpgradeRequest::new(
-            request.method.as_str(),
-            &request.target,
-            request.headers.iter(),
-        ));
-        let upgrade = match answer {
-            Ok(upgrade) => upgrade,
-            Err(rejection) => {
-                let status = Status::new(rejection.status()).unwrap_or(Status::BAD_REQUEST);
-                let mut response = Response::text(status, format!("{rejection}\n"));
-                for (name, value) in rejection.headers() {
-                    response = response.header(name, value)?;
-                }
-                exchange.respond(response).await?;
-                return Ok(status);
-            }
-        };
         let shutdown = exchange.shutdown_token();
         let ip = exchange.peer().map(|peer| peer.ip());
-        let headers = Headers::from_pairs(upgrade.headers())?;
-        let (tracked, early) = exchange.upgrade(headers).await?.into_parts();
-        // The guard has to outlive the halves.
-        let Tracked { stream, guard } = tracked;
         let config = Config {
             limits: FrameLimits {
                 max_frame: MAX_TEXT,
@@ -152,18 +126,19 @@ impl Room {
             close_timeout: Duration::from_secs(2),
             ..Config::default()
         };
-        let socket = WebSocket::new(stream, Role::Server, config, early).map_err(Error::other)?;
-        let seat = (metrics, id, name, ip);
-        let result = self.talk(seat, socket, shutdown).await;
-        drop(guard);
-        result.map_err(Error::other)?;
-        Ok(Status::SWITCHING_PROTOCOLS)
+        match http::accept(exchange, &self.options, config).await? {
+            Ok(socket) => {
+                self.talk((metrics, id, name, ip), socket, shutdown).await?;
+                Ok(Status::SWITCHING_PROTOCOLS)
+            }
+            Err(rejection) => Ok(Status::new(rejection.status()).unwrap_or(Status::BAD_REQUEST)),
+        }
     }
 
     async fn talk<S>(
         &self,
         (metrics, id, name, ip): (&Metrics, u64, &str, Option<IpAddr>),
-        socket: WebSocket<S>,
+        socket: WebSocket<Tracked<S>>,
         shutdown: CancellationToken,
     ) -> Result<(), ritsu_ws::Error>
     where
@@ -177,7 +152,12 @@ impl Room {
         let mut feed = self.messages.subscribe();
         let mut presence = self.members.subscribe();
         let _seat = self.join(id, name);
-        let (mut receiver, mut sender) = socket.into_split(S::into_halves);
+        // The connection counts until both halves are gone.
+        let mut _guard = None;
+        let (mut receiver, mut sender) = socket.into_split(|Tracked { stream, guard }| {
+            _guard = Some(guard);
+            stream.into_halves()
+        });
 
         let receive = async {
             loop {

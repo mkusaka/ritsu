@@ -89,9 +89,8 @@ likely, medium means a workaround was needed, low means an annoyance.
 | High | No way to run a section to its end if the caller is dropped. A cancelled rename still happens later, so the lock around it must outlive the request | `uninterrupted` in [store.rs](../crates/ritsu-demo/src/store.rs): `Spawner::current`, `spawn_wait`, `detach` and a oneshot | Such a function on `Spawner`. Owned guards for `RwLock` and `Mutex` would help as well |
 | High | `Command::output` collects without a limit, so a child can exhaust memory | Discard the output | A limit, as `read_to_end` of ritsu-http has |
 | Medium | A timeout kills the child but not its descendants. `process_group` is reachable through `as_std_mut`, but no method signals the group | None. Documented | `kill_group_on_drop`, `signal_group` |
-| Medium | No count of live connections, although `serve` holds one | A wrapper for every stream, [tracked.rs](../crates/ritsu-demo/src/tracked.rs), which also has to be taken apart again before a WebSocket can be split | A gauge that can be read while serving |
+| Medium | No count of live connections, although `serve` holds one | A wrapper for every stream, [tracked.rs](../crates/ritsu-demo/src/tracked.rs) | A gauge that can be read while serving |
 | Medium | No count of live tasks per runtime or worker. `diagnostics::snapshot` has process totals of polls, but not tasks | Counters in the program. The test cannot see a leaked task that owns no connection | `Runtime::outstanding` |
-| Medium | A divided WebSocket cannot be reunited or taken apart. The documentation of `WebSocket` tells a server to end TLS after `recv` returns None, but only `into_inner` of the undivided form allows that | The connection ends without `close_notify` | `Receiver::reunite` |
 | Medium | A broadcast receiver learns of its lag only from its next receive. While its task waits for a slow socket, nobody notices, and the sender cannot tell either | `send_timeout` of the WebSocket | `Receiver::len`, or the largest lag on the sender |
 | Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | A deadline shared by `serve`, a wait group and `shutdown_graceful` |
 | Medium | A supervisor reports only the last failure of a child, after it ended | Log inside the child, count in the start function | An `on_restart` callback |
@@ -110,19 +109,13 @@ likely, medium means a workaround was needed, low means an annoyance.
 | Medium | Shutdown takes a full second, measured 1.1 s, whenever a client keeps an idle connection open and does not close it. This is `drain_timeout`, whose documentation speaks of discarding input |
 | Medium | macOS takes a connection out of the backlog before accept fails with EMFILE, so `serve` loses clients that would otherwise wait. 22 of 60 were lost with a limit of 48 descriptors. The kernel does this, but nothing warns of it. The connection limit must stay below the descriptor limit |
 | Low | `signal::shutdown` cannot see a second Ctrl-C and leaves both signals ignored, so a stuck shutdown cannot be interrupted. Two `Signal` values are needed for a program with a drain |
-| Low | `close(CloseCode::NORMAL)` does not compile. It needs `CloseFrame::from`, because the parameter is `Into<Option<CloseFrame>>` |
 | Low | Reading a `fs::File` into a slice needs `AsyncRead::read(&mut file, ..)`, while writing a slice needs `AsyncWrite::write`. The inherent `write_all` takes a vector and hides the one of the trait |
 | Low | `Headers::has_token` ignores case, so it is not correct for the ETags in If-None-Match. The demo only creates numeric ones |
 
 ### Verbose
 
-- A WebSocket behind ritsu-http takes about 40 lines before the first message:
-  build an `UpgradeRequest`, convert a rejection to a `Response` with its headers,
-  convert the accepted headers, upgrade, take the stream apart, wrap it. Every
-  program copies them from the example. A function from `Exchange` to `WebSocket`
-  would remove them.
-- Each crate has its own error, and none converts into another. The code is full of
-  `map_err(Error::other)`. `SpawnError` owns the future, so `?` rarely works.
+- Each crate has its own error. Those of ritsu-ws convert into `io::Error` and the
+  error of ritsu-http, others do not convert. `SpawnError` owns the future, so `?` rarely works.
 - Two listeners need two calls of `serve_with` with different stream types, a join
   and a rule for the case that one fails.
 - Running a supervised child on a worker needs a wrapper that turns a rejected
@@ -131,8 +124,8 @@ likely, medium means a workaround was needed, low means an annoyance.
 ### Undocumented
 
 - The [guide](guide.md) said that there was no HTTP, TLS, process handling, signals
-  or task locals. It still does not introduce them, nor streams, supervisors and
-  WebSocket. This change removes the wrong statements only.
+  or task locals. It still does not introduce them, nor streams and
+  supervisors.
 - The status of the response when a handler fails before it answered. It follows
   from the last failed read of the body, not from the error that the handler
   returns: 413 after `read_to_end`, 408 after a timeout, 400 for bad chunks,

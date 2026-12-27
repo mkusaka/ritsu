@@ -12,7 +12,7 @@ use ritsu_http::{
     proto::{Headers, Method},
     Body,
 };
-use ritsu_ws::{handshake::ClientRequest, CloseCode, CloseFrame, Config, Message, WebSocket};
+use ritsu_ws::{handshake::ClientRequest, CloseCode, Config, Message, WebSocket};
 use std::{
     future::Future,
     time::{Duration, Instant},
@@ -319,7 +319,7 @@ fn presence_and_binary_messages() {
         assert_eq!(text(&mut b).await, None);
         assert_eq!(b.peer_close().unwrap().code(), CloseCode::UNSUPPORTED);
         assert_eq!(text(&mut a).await.unwrap(), "here 1 ann");
-        a.close(CloseFrame::from(CloseCode::NORMAL)).await.unwrap();
+        a.close(CloseCode::NORMAL).await.unwrap();
     });
 }
 

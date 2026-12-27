@@ -276,6 +276,11 @@ and a timeout. The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes
 partial transfers, UDP and Unix sockets.
 
+[ritsu-ws](../crates/ritsu-ws/README.md) adds WebSocket. With its `http` feature,
+`ritsu_ws::http::accept` turns a request handled by
+[ritsu-http](../crates/ritsu-http/README.md) into a connection. `recv` can be
+dropped in a `select!` without losing a message.
+
 ## Current limits
 
 - No release, license or stable API yet.

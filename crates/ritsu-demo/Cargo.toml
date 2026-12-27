@@ -24,7 +24,7 @@ service = [
 ritsu = { path = "../ritsu", optional = true }
 ritsu-http = { path = "../ritsu-http", optional = true }
 ritsu-tls = { path = "../ritsu-tls", optional = true }
-ritsu-ws = { path = "../ritsu-ws", optional = true }
+ritsu-ws = { path = "../ritsu-ws", features = ["http"], optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
