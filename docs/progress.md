@@ -2434,3 +2434,22 @@ cross-platform checks are separate gates.
   rejected a timeout refund before retirement. [Library proofs](https://github.com/mkusaka/ritsu/actions/runs/52057320132/job/160962029462)
   passed 69 roots including both encoded chunk boundaries before the
   single-pass decoder change. Recheck the new decoder separately.
+
+## 2026-12-27 — Closure, interrupted waits and decoder checks
+
+- [Temporal checks](https://github.com/mkusaka/ritsu/actions/runs/52058601252/job/160966121643)
+  passed the whole-queue budget proof and its control before priority
+  service was added. Successful receives are a service assumption.
+- [Storage](https://github.com/mkusaka/ritsu/actions/runs/52058909523/job/160967112168)
+  passed 50 owner and 48 slab checks, then stopped on the outdated
+  queue projection signature. The queue integration needs separate
+  confirmation after the signature fix.
+- [Stable](https://github.com/mkusaka/ritsu/actions/runs/52058601252/job/160966121330)
+  covered failed cleanup. The pinned pending-abort extension and
+  right preservation across worker release need a fresh run.
+- [Library](https://github.com/mkusaka/ritsu/actions/runs/52057465780/job/160962491042)
+  passed 69 roots with the single-pass decoder.
+  [I/O controls](https://github.com/mkusaka/ritsu/actions/runs/52058362252/job/160965366344)
+  passed the corrected delimiter diagnostic and the [second prefix
+  comparison](http-framing.md). Neither test measures full HTTP service.
+  Driver withdrawal and weak early-wake visibility are separate obligations.
