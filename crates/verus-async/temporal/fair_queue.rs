@@ -724,6 +724,13 @@ proof fn locate_exit(e:Execution<Turn>,i:nat,n:nat,persistent:bool)
     }
 }
 
+proof fn specialize(model:TempPred<Turn>,claim:TempPred<Turn>,e:Execution<Turn>)
+    requires model.entails(claim),model.satisfied_by(e),
+    ensures claim.satisfied_by(e),
+{
+    assert(model.implies(claim).satisfied_by(e));
+}
+
 proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
     requires model.entails(always(lift_action(queue_next()))),
         forall|r:Role| #[trigger] model.entails(weak_fairness(duties().duty(r))),
@@ -736,13 +743,15 @@ proof fn terminal_service(model:TempPred<Turn>,persistent:bool)
     let edge=lift_action(terminal(persistent));
     assert forall|e:Execution<Turn>| #[trigger] model.satisfied_by(e) implies
         waiting.leads_to(edge).satisfied_by(e) by {
-        assert(waiting.leads_to(absent).satisfied_by(e));
-        assert(always(lift_action(queue_next())).satisfied_by(e));
-        if persistent {assert(always(lift_action(retained())).satisfied_by(e));}
+        specialize(model,waiting.leads_to(absent),e);
+        specialize(model,always(lift_action(queue_next())),e);
+        if persistent {specialize(model,always(lift_action(retained())),e);}
         assert forall|i:nat| #[trigger] waiting.implies(eventually(edge)).satisfied_by(e.suffix(i)) by {
             if waiting.satisfied_by(e.suffix(i)) {
                 assert(waiting.implies(eventually(absent)).satisfied_by(e.suffix(i)));
+                assert(eventually(absent).satisfied_by(e.suffix(i)));
                 let n=choose|n:nat| #[trigger] absent.satisfied_by(e.suffix(i).suffix(n));
+                assert(absent.satisfied_by(e.suffix(i).suffix(n)));
                 assert(lift_state(done()).satisfied_by(e.suffix(i).suffix(n).suffix(0)));
                 assert(done()(e.suffix(i+n).head()));
                 locate_exit(e,i,n,persistent);
