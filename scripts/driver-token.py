@@ -332,6 +332,8 @@ def rest_projection(text, worker, template):
         raise ValueError("review rest announcement")
     if decide != "if!quiet{self.0.store(false,Ordering::SeqCst);}quiet":
         raise ValueError("review scan result")
+    withdrawal = decide.removesuffix("quiet").replace("if!quiet", "if !quiet ")
+    withdrawal = withdrawal.replace("self.0.store(false,Ordering::SeqCst);", "rest=false;")
     exchange = "token_swap!(self.0,false)"
     disturb = body(text, "fn disturb(")
     if disturb != "fence(Ordering::SeqCst);self.0.load(Ordering::SeqCst)&&" + exchange:
@@ -339,7 +341,7 @@ def rest_projection(text, worker, template):
     if body(text, "fn end(") != "!" + exchange:
         raise ValueError("review watchdog exchange")
     return (template.replace("// ANNOUNCE", "rest=true;")
-            .replace("// DECIDE", "if !quiet {rest=false;} let sleep=quiet;")
+            .replace("// DECIDE", withdrawal + " let sleep=quiet;")
             .replace("// CLAIM", "if observed {let was=*rest; *rest=false; was} else {false}")
             .replace("// FINISH_REST", "let was=*rest; *rest=false; !was"))
 
@@ -369,6 +371,8 @@ def verify():
             ("claim", "*rest=false; was} else", "*rest=true; was} else"),
             ("finish_rest", "*rest=false; !was", "*rest=false; was"),
             ("active_owner", "let requested=peer || ours;", "let requested=peer;"),
+            ("withdrawn", "result=result || request;", "result=result || late[i];"),
+            ("watchdog", "if !quiet {rest=false;}", "if !quiet {rest=true;}"),
             ("watchdog", "let sleep=quiet;", "let sleep=true;"),
             ("run", "interrupt=interrupt || request;", "interrupt=request;"),
         ]:
@@ -380,8 +384,11 @@ def verify():
             # A mutation must fail in the function containing its source cut.
             run = subprocess.run([verus, path, "--verify-root", "--verify-function", function],
                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            reasons = ("postcondition not satisfied", "invariant not satisfied")
+            if before == "if !quiet {rest=false;}":
+                reasons = ("precondition not satisfied",)
             if not run.returncode or "verification results::" not in run.stdout or not any(
-                reason in run.stdout for reason in ("postcondition not satisfied", "invariant not satisfied")
+                reason in run.stdout for reason in reasons
             ):
                 raise RuntimeError(run.stdout)
             print("Rejected driver token mutation at", before)

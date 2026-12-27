@@ -573,8 +573,28 @@ fn contenders(rest:&mut bool,trace:&Vec<bool>,prior:bool)->(issued:bool)
     issued
 }
 
+// Owners which sampled true before withdrawal may still reach the
+// exchange, but none can take the withdrawn announcement.
+fn withdrawn(rest:&mut bool,late:&Vec<bool>)->(issued:bool)
+    requires ! *old(rest),
+    ensures !issued,! *final(rest),
+{
+    let mut result=false;
+    let mut i=0usize;
+    while i<late.len()
+        invariant i<=late.len(),!result,! *rest,
+        decreases late.len()-i,
+    {
+        let request=claim(rest,late[i]);
+        result=result || request;
+        i+=1;
+    }
+    result
+}
+
 fn watchdog(quiet:bool,during:&Vec<bool>,after:&Vec<bool>)->(out:(bool,bool,bool))
     ensures out.0==quiet,
+        !out.0 ==> (out.1==(during.len()>0) && !out.2),
         out.0 ==> (out.1==out.2),
         out.0 ==> (out.1==(during.len()>0 || after.len()>0)),
 {
@@ -582,7 +602,10 @@ fn watchdog(quiet:bool,during:&Vec<bool>,after:&Vec<bool>)->(out:(bool,bool,bool
     // ANNOUNCE
     let early=contenders(&mut rest,during,false);
     // DECIDE
-    if !sleep {return (false,early,false);}
+    if !sleep {
+        let late=withdrawn(&mut rest,after);
+        return (false,early,late);
+    }
     let issued=contenders(&mut rest,after,early);
     let claimed=finish_rest(&mut rest);
     (true,issued,claimed)
