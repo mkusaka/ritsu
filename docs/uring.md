@@ -987,3 +987,17 @@ success and replacing a late data tag with the reserved marker. The
 [source check](../scripts/ring-prefix-cuts.py) now covers the cut, the
 submission boundary, both completion paths, suffix disposal and drain
 retirement in addition to accounting. It rejects eighteen mutations.
+
+### Repeated reaper windows
+
+The reaper_windows client starts with the consumed prefix after suffix
+withdrawal. Each window supplies the armed observation and visible CQEs.
+The same slot array passes through all claim and retirement steps.
+Each surviving entry must be the original entry without a matching
+receipt or eligible drain. The charge is released only after exit with
+no survivors. A partial frozen submission cannot be retired by a marker.
+
+The verifier uses a no-op disposal callback to isolate slot ownership.
+It assumes the armed observation, CQE provenance and previous snapshot.
+This does not guarantee recovery if evidence never arrives or prove
+kernel pointer release. See the separate marker and transfer checks above.

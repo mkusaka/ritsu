@@ -322,3 +322,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs -
     exit 1
 fi
 echo 'Rejected replacing a late data tag by the reserved marker.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/drain_batch.rs --cfg partial_reap_control --verify-root --verify-function reaper_windows >"$tmp/reap" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/reap" ||
+   ! grep -Fq 'assert(!retire || pending==0)' "$tmp/reap"; then
+    cat "$tmp/reap" >&2
+    exit 1
+fi
+echo 'Rejected accepting a marker over a partial frozen submission.'

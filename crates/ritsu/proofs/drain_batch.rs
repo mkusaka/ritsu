@@ -542,3 +542,76 @@ fn frozen_charge<T,F:Fn(Entry<T>),G:Fn(Entry<T>)>(slots:&mut [Option<Entry<T>>],
     refunded
 }
 }
+
+verus! {
+struct Window {
+    armed:bool,
+    events:Vec<(u64,i32)>,
+}
+
+spec fn accounted<T>(entry:Option<Entry<T>>,i:int,pending:usize,
+    windows:Seq<Window>,n:nat)->bool
+    recommends n<=windows.len(),
+    decreases n,
+{
+    if n==0 {false} else {
+        let w=windows[n-1];
+        accounted(entry,i,pending,windows,(n-1) as nat)
+        || received(entry,i,tags(w.events@),w.events.len() as int)
+        || (pending==0 && w.armed && drain_seen(w.events@,w.events.len() as int))
+    }
+}
+
+// Start after withdrawal of the unentered suffix. Only the consumed
+// prefix is supplied. The charge is still for the original ring depth.
+fn reaper_windows<T>(slots:&mut [Option<Entry<T>>],prev:&[Option<Entry<T>>],
+    pending:usize,windows:&Vec<Window>,capacity:usize,depth:usize,exited:bool)
+    ->(refunded:bool)
+    requires old(slots)@==prev@,prev.len()<=depth,0<depth<=capacity,
+        forall|j:int|0<=j<prev.len() && (#[trigger] prev@[j]).is_some()
+            ==> prev@[j].unwrap().token<u64::MAX,
+    ensures final(slots).len()==prev.len(),
+        forall|j:int|0<=j<prev.len() ==> #[trigger] final(slots)@[j]==
+            if accounted(prev@[j],j,pending,windows@,windows.len() as nat)
+            {None} else {prev@[j]},
+        refunded <==> exited &&
+            (forall|j:int|0<=j<prev.len() ==> (#[trigger] final(slots)@[j]).is_none()),
+{
+    let mut i=0usize;
+    while i<windows.len()
+        invariant i<=windows.len(),slots.len()==prev.len(),
+            forall|j:int|0<=j<prev.len() ==> #[trigger] slots@[j]==
+                if accounted(prev@[j],j,pending,windows@,i as nat)
+                {None} else {prev@[j]},
+        decreases windows.len()-i,
+    {
+        let ghost before=slots@;
+        let w=&windows[i];
+        let ids=project_tags(w.events.as_slice());
+        let success=scan_marker(w.armed,0,w.events.as_slice());
+        let retire=success && (pending==0 || cfg!(partial_reap_control));
+        assert(!retire || pending==0);
+        consume_history(slots,ids.as_slice());
+        let ghost after=slots@;
+        let dispose=|_x:Entry<T>| {};
+        let _=retire_prefix(slots,retire,dispose);
+        assert forall|j:int|0<=j<prev.len() implies #[trigger] slots@[j]==
+            if accounted(prev@[j],j,pending,windows@,(i+1) as nat)
+            {None} else {prev@[j]} by {
+            let v=prev@[j];
+            if accounted(v,j,pending,windows@,i as nat) {
+                assert(before[j].is_none());
+                assert(after[j].is_none());
+            } else {
+                assert(before[j]==v);
+                assert(after[j]==if received(v,j,ids@,ids.len() as int) {None} else {v});
+            }
+        }
+        i+=1;
+    }
+    assert forall|j:int|0<=j<prev.len() && (#[trigger] slots@[j]).is_some()
+        implies prev@[j]==slots@[j] by {}
+    let (_,charge)=recovery_budget::settle_survivors(capacity,depth,prev,slots,exited);
+    charge.is_none()
+}
+}
