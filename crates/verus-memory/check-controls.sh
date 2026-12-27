@@ -203,7 +203,7 @@ cp crates/verus-memory/src/arena_id.rs "$tmp/src/"
 sed -i 's/Err(actual) => id = actual/Err(actual) => id = 0/' "$tmp/src/arena_claim.rs"
 if "$verus" "$tmp/proofs/arena_key.rs" --verify-root --verify-function claim_identifier >"$tmp/log" 2>&1 ||
     ! grep -Fq 'assertion failed' "$tmp/log" ||
-    ! grep -Fq 'assert($id==p.value())' "$tmp/log"; then
+    ! grep -Fq 'arena_claim!(project_claim)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -466,7 +466,7 @@ echo 'Negative control passed: public local placement must preserve affinity.'
 # The checked placement adapter must demand an empty prior slot.
 cp -r crates/verus-memory/{src,proofs} "$tmp"
 sed -i 's/matches!(\$exchange, Ok(None))/matches!($exchange, Ok(Some(_)))/' "$tmp/src/transport_api.rs"
-if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function insert >"$tmp/log" 2>&1 ||
+if "$verus" "$tmp/proofs/inline_queue.rs" --verify-root --verify-function place_held >"$tmp/log" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/log" ||
    ! grep -Fq 'assert(vacant)' "$tmp/log"; then
     cat "$tmp/log" >&2

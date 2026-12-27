@@ -3636,3 +3636,14 @@ MAX the caller gets no ID, and a successful caller receives exactly
 the old counter value. The projection checks the relaxed ordering
 tokens. The separate weak history supplies the monotone counter
 assumption. No eventual CPU service is inferred.
+
+### B302. Physical inline adapter arguments
+
+The native and Loom wrappers pass their inline module items through
+unchanged. The proof projection matches the transfer implementation,
+the leased cell type and public API invocation. Its place and remove
+clients execute the actual exchange arguments over exclusive slot
+permissions, alongside the previous result checks. The same two
+operations serve both the quiescent and overlapping clients. The
+public method projection itself still runs in inline_progress.
+The private wrapper field and Rust trait resolution remain trusted.

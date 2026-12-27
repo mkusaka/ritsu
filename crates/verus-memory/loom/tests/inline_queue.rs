@@ -17,6 +17,9 @@ mod box_queue {
     }
 }
 mod inline_queue {
+    macro_rules! inline_queue_items {
+        ($($item:item)*) => { $($item)* };
+    }
     include!("../../src/inline_queue.rs");
 
     type ClaimedQueue = InlineQueue<Box<u8>>;

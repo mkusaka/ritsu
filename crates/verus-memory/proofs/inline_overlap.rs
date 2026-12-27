@@ -40,9 +40,7 @@ fn stage<T>(cells:&mut Vec<AtomicSlot<T>>,Tracked(l):Tracked<&mut Ledger>,
         t.agree(&l.auth);
         assert(cell_ok(cells@,l.auth@,id));
     }
-    let result=cells[id as usize].exchange_held(Some(value));
-    let vacant=leased_transfer!(place result);
-    assert(vacant);
+    place_held(&mut cells[id as usize],value);
     proof {
         advance(l,t,Phase::Reserved,Phase::Initialized);
         assert forall |i:u8|i<7 implies #[trigger] cell_ok(cells@,l.auth@,i) by {

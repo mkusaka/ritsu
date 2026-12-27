@@ -38,6 +38,10 @@ mod atomic_slot;
 pub use atomic_slot::AtomicSlot;
 
 #[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
+macro_rules! inline_queue_items {
+    ($($item:item)*) => { $($item)* };
+}
+#[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
 mod inline_queue;
 #[cfg(all(target_has_atomic = "64", target_has_atomic = "8"))]
 pub use inline_queue::InlineQueue;
