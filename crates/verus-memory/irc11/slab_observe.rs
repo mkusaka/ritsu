@@ -3,6 +3,7 @@
 mod observation {
 include!("../src/group_steps.rs");
 include!("retry.rs");
+include!("../src/commit.rs");
 include!("../proofs/support/failed_load.rs");
 use vstd::thread_view::ViewSeen;
 use super::{READ,down,increment};
