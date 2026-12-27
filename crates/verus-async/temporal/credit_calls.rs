@@ -146,8 +146,8 @@ fn finish_signal_history<P,W>(s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut 
 verus! {
 // A callback that reports a fault can finish after both staging and
 // disposal. The charge must already have been returned in either branch.
-fn permit_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(W,W,usize))
-    ensures out==(wake,recheck,1usize),
+fn permit_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(W,Ghost<W>,usize))
+    ensures out.0==wake && out.1@==recheck && out.2==1,
 {
     let mut s=Pool::<u64,PPtr<W>>::new(1);
     let mut source=Some(7u64);
@@ -168,23 +168,30 @@ fn permit_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(W,W,usize))
         &mut incoming,&mut ticket,Tracked(h.tracked_unwrap()),recheck);
     assert(s.live@@.dom() =~= Set::empty());
     let ghost c=polled_grant(b,r,stage,recheck,old);
-    let (p,n)=finish_permit_history(&mut s,Tracked(&mut r),Ghost(c),stage.unwrap(),ok);
-    let ghost done=finished_grant(c,r,ok,n);
+    let (p,failed,n)=dispose_permit(&mut s,Tracked(&mut r),Ghost(c),stage.unwrap(),
+        old.unwrap(),false,|_:W| None::<()>,
+        |_observer:W|->(f:Option<()>) ensures f.is_none()==ok, {if ok {None}else{Some(())}},
+        |_:W| {});
+    assert(failed.is_none()==ok && n@.is_none());
+    let ghost done=finished_grant(c,r,ok,n@);
+    assert(grant_work(done)==1);
     if let Ok(charged)=p {
         let _=return_registered(&mut s,Tracked(&mut r),charged.pool,charged.grant);
     }
     let fault=signal_recipient::<u64,W,W,_,_>(Ghost(done),notify.unwrap(),false,|_:W|None,|w:W|->(f:Option<W>) ensures f==Some(w), {Some(w)});
     assert(grant_done()(acknowledged(done,wake)));
-    assert(r.is_empty() && s.held@@.is_empty());
-    (fault.unwrap(),old.unwrap(),s.free)
+    assert(r.is_empty());
+    assert(s.held@@.dom().len()==0);
+    assert(s.held@@.is_empty());
+    (fault.unwrap(),Ghost(recheck),s.free)
 }
 }
 
 verus! {
 // A second publication during disposal remains one stored signal. A
 // failed delivery merges its returned credit instead of losing the new one.
-fn notification_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(W,usize))
-    ensures out==(recheck,1usize),
+fn notification_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(Ghost<W>,usize))
+    ensures out.0@==recheck && out.1==1,
 {
     let mut s=Signals::<u64,PPtr<W>>::new(false);
     let tracked mut r=Map::<u128,PointsTo<W>>::tracked_empty();
@@ -209,9 +216,113 @@ fn notification_cycle<W>(wake:W,recheck:W,ok:bool)->(out:(W,usize))
     proof {issued_grant(c,r,again);}
     let ghost d=selected_grant(c,r,Change::Offer(again));
     let ghost prior=s.merged@;
-    let (_,n)=finish_signal_history(&mut s,Tracked(&mut r),Ghost(d),stage.unwrap(),ok);
+    assert(old==Some(recheck));
+    let (_,failed,n)=dispose_signal(&mut s,Tracked(&mut r),Ghost(d),stage.unwrap(),
+        old.unwrap(),false,|_:W| None::<()>,
+        |_observer:W|->(f:Option<()>) ensures f.is_none()==ok, {if ok {None}else{Some(())}},
+        |_:W| {});
+    assert(failed.is_none()==ok && n@.is_none());
     assert(s.merged@==prior+if ok {0nat}else{1nat});
-    assert(grant_done()(finished_grant(d,r,ok,n)));
-    (old.unwrap(),s.free)
+    assert(grant_done()(finished_grant(d,r,ok,n@)));
+    (Ghost(recheck),s.free)
+}
+}
+
+verus! {
+// Acquire::poll_grant arms Delivery before retiring the unused observer.
+// On ordinary disposal failure, Drop releases the same charge during
+// unwinding. Any resulting peer notification then uses the guarded adapter.
+fn dispose_permit<P,W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>,C:FnOnce(W)>(
+    s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    Ghost(a):Ghost<Grant<P,W>>,d:Staged<P>,unused:W,unwinding:bool,
+    guarded:A,ordinary:B,forward:C)
+    ->(out:(Result<Permit<P>,P>,Option<F>,Ghost<Option<W>>))
+    requires old(s).inv(),witnesses(old(s).queue@,*old(r)),valid_grant(a),a.queue==*old(r),
+        a.transfer==Transfer::Armed(d),old(s).staged(&d),
+        a.last==Change::Poll(unused,Some(unused)),
+        if unwinding {guarded.requires((unused,))} else {ordinary.requires((unused,))},
+        unwinding ==> forall|failure:Option<F>| #[trigger] guarded.ensures((unused,),failure)
+            ==> failure.is_none(),
+        forall|peer:W| #[trigger] forward.requires((peer,)),
+    ensures final(s).inv(),same_pool(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
+        final(s).live==old(s).live,
+        if unwinding {out.1.is_none() && guarded.ensures((unused,),out.1)}
+            else {ordinary.ensures((unused,),out.1)},
+        ({
+            let end=finished_grant(a,*final(r),out.1.is_none(),out.2@);
+            &&& grant_step()(a,end)
+            &&& grant_work(end)+1==grant_work(a)
+            &&& grant_done()(end)==a.debt.is_none()
+        }),
+        match out.0 {
+            Ok(p)=>out.1.is_none() && final(s).owns(&p) && p.pool==a.source
+                && p.grant@==d.grant@ && *final(s)==*old(s) && *final(r)==*old(r) && out.2@.is_none(),
+            Err(p)=>out.1.is_some() && p==a.source
+                && final(s).held@@==old(s).held@@.remove(d.grant@.key())
+                && final(s).held@@.dom().len()+1==old(s).held@@.dom().len()
+                && dispatches(*old(r),*final(r),out.2@),
+        },
+        out.2@.is_some() ==> forward.ensures((out.2@.unwrap(),),()),
+{
+    let failure=finish_one(unused,unwinding,guarded,ordinary);
+    let (permit,peer)=finish_permit_history(s,Tracked(&mut *r),Ghost(a),d,failure.is_none());
+    let ghost sent=peer;
+    proof {
+        let end=finished_grant(a,*r,failure.is_none(),sent);
+        service_step(a,end);
+        assert(!end.queue.contains_key(end.key));
+    }
+    if let Some(w)=peer {
+        finish_one(w,true,forward,|_:W| {});
+    }
+    (permit,failure,Ghost(sent))
+}
+}
+
+verus! {
+// A signal may be republished after staging and before the result of
+// observer retirement is applied. Resolve against the current inventory.
+fn dispose_signal<P,W,F,A:FnOnce(W)->Option<F>,B:FnOnce(W)->Option<F>,C:FnOnce(W)>(
+    s:&mut Signals<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    Ghost(a):Ghost<Grant<P,W>>,d:Staged<P>,unused:W,unwinding:bool,
+    guarded:A,ordinary:B,forward:C)
+    ->(out:(P,Option<F>,Ghost<Option<W>>))
+    requires old(s).inv(),witnesses(old(s).queue@,*old(r)),valid_grant(a),a.queue==*old(r),
+        a.transfer==Transfer::Armed(d),old(s).armed(&d),
+        if unwinding {guarded.requires((unused,))} else {ordinary.requires((unused,))},
+        unwinding ==> forall|failure:Option<F>| #[trigger] guarded.ensures((unused,),failure)
+            ==> failure.is_none(),
+        forall|peer:W| #[trigger] forward.requires((peer,)),
+    ensures final(s).inv(),linked(old(s),final(s)),witnesses(final(s).queue@,*final(r)),
+        final(s).live==old(s).live,
+        if unwinding {out.1.is_none() && guarded.ensures((unused,),out.1)}
+            else {ordinary.ensures((unused,),out.1)},
+        ({
+            let end=finished_grant(a,*final(r),out.1.is_none(),out.2@);
+            &&& grant_step()(a,end)
+            &&& grant_work(end)+1==grant_work(a)
+            &&& grant_done()(end)==a.debt.is_none()
+        }),
+        final(s).staged@@==old(s).staged@@.remove(d.grant@.key()),out.0==a.source,
+        final(s).published==old(s).published,
+        out.1.is_none()==(final(s).consumed@>old(s).consumed@),
+        old(s).free>0 ==> final(s).free==old(s).free,
+        final(s).merged@==old(s).merged@+if out.1.is_some() && old(s).free>0 {1nat}else{0nat},
+        if out.1.is_none() {*final(r)==*old(r) && out.2@.is_none()}
+            else {dispatches(*old(r),*final(r),out.2@)},
+        out.2@.is_some() ==> forward.ensures((out.2@.unwrap(),),()),
+{
+    let failure=finish_one(unused,unwinding,guarded,ordinary);
+    let (source,peer)=finish_signal_history(s,Tracked(&mut *r),Ghost(a),d,failure.is_none());
+    let ghost sent=peer;
+    proof {
+        let end=finished_grant(a,*r,failure.is_none(),sent);
+        service_step(a,end);
+        assert(!end.queue.contains_key(end.key));
+    }
+    if let Some(w)=peer {
+        finish_one(w,true,forward,|_:W| {});
+    }
+    (source,failure,Ghost(sent))
 }
 }

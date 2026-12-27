@@ -369,3 +369,53 @@ proof fn interruptible_credit<P,W>(model:TempPred<Grant<P,W>>)
     d.settle(model,active_grant(),done);
 }
 }
+
+verus! {
+// An ordinary observer destructor fails with a permit already staged.
+// The unwind adapter notifies the next waiter. If that waiter then
+// cancels, the same unit must be offered to the rest of the queue.
+fn rollback_then_cancel<P,W,F,D:FnOnce(W)->Option<F>,C:FnOnce(W)>(
+    s:&mut Pool<P,PPtr<W>>,Tracked(r):Tracked<&mut WakeRights<W>>,
+    Ghost(a):Ghost<Grant<P,W>>,d:Staged<P>,unused:W,dispose:D,forward:C,
+    id:u128,pool:P,Tracked(peer):Tracked<Waiting<P>>)
+    ->(out:(F,P,Option<W>))
+    requires old(s).inv(),witnesses(old(s).queue@,*old(r)),valid_grant(a),a.queue==*old(r),
+        a.transfer==Transfer::Armed(d),old(s).staged(&d),
+        a.last==Change::Poll(unused,Some(unused)),
+        dispose.requires((unused,)),
+        forall|f:Option<F>| #[trigger] dispose.ensures((unused,),f) ==> f.is_some(),
+        forall|w:W| #[trigger] forward.requires((w,)),
+        peer.id()==old(s).live@.id(),peer.key()==id,peer.value()==pool,
+        old(r).contains_key(id),position(*old(r),id)==Phase::Queued(0),
+    ensures final(s).inv(),witnesses(final(s).queue@,*final(r)),
+        dispose.ensures((unused,),Some(out.0)),
+        forward.ensures((old(r)[id].value(),),()),
+        final(s).held@@==old(s).held@@.remove(d.grant@.key()),
+        final(s).live@@==old(s).live@@.remove(id),out.1==pool,
+        dispatches(old(r).remove(id),*final(r),out.2),
+        ({
+            let selected=selected_grant(waiting_grant(*old(r),id,pool),old(r).remove(id),
+                Change::Offer(Some(old(r)[id].value())));
+            let seen=acknowledged(selected,old(r)[id].value());
+            let end=withdrawn(seen,*final(r),None,out.2);
+            &&& grant_step()(selected,seen)
+            &&& interrupt_grant()(seen,end)
+            &&& grant_done()(end)
+        }),
+{
+    let ghost target=waiting_grant(*r,id,pool);
+    let (p,f,w)=dispose_permit(s,Tracked(&mut *r),Ghost(a),d,unused,false,
+        |_:W| None::<F>,dispose,forward);
+    assert(f.is_some() && p.is_err());
+    assert(dispatches(*old(r),*r,w@));
+    assert(position(*r,id)==Phase::Selected);
+    assert(*r==old(r).remove(id) && w@==Some(old(r)[id].value()));
+    proof {issued_grant(target,*r,w@);}
+    let ghost selected=selected_grant(target,*r,Change::Offer(w@));
+    let ghost seen=acknowledged(selected,old(r)[id].value());
+    assert(grant_step()(selected,seen));
+    let (returned,retired,next)=cancel_permit_target(s,Tracked(r),pool,id,Tracked(peer),Ghost(seen));
+    assert(retired.is_none());
+    (f.unwrap(),returned,next)
+}
+}

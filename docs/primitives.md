@@ -1588,6 +1588,19 @@ waiter receives exactly one permit. Leaking a permit can still prevent
 drainage. This proof applies to a fixed-capacity semaphore. Notify uses
 separate coalescing accounting.
 
+The [delivery client](../crates/verus-async/temporal/credit_calls.rs)
+can connect observer retirement to either exposing the permit or
+returning the same charge and forwarding the next observer. The proof
+models disposal failure as an adapter result. Rust unwinding, destructor
+entry and the adapter’s isolation of secondary failures remain external.
+The two cases share one temporal rank, with an earlier outstanding
+selection notification still owed after disposal. The complete permit
+and notification clients now consume the unused observer through the
+production adapter selector. An intervening signal publication remains
+stored if the adapter reports failure, with the returned charge counted
+as a merge. A delayed selection callback can still fail after the permit
+has been returned.
+
 ## Mutex guard histories
 
 The [guard client](../crates/ritsu/proofs/guard.rs) checks arbitrary finite

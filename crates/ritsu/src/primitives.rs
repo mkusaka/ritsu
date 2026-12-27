@@ -776,6 +776,76 @@ mod lease_tests {
         assert_eq!(semaphore.available_permits(), 1);
     }
 
+    #[test]
+    fn failed_retirement_and_peer_wake_still_allow_selected_cancellation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Observer(Arc<AtomicUsize>);
+        impl std::task::Wake for Observer {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        impl Drop for Observer {
+            fn drop(&mut self) {
+                panic!("retirement");
+            }
+        }
+        struct Peer(AtomicUsize);
+        impl std::task::Wake for Peer {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                panic!("forward");
+            }
+        }
+
+        let semaphore = Semaphore::new(1);
+        let held = semaphore.try_acquire().unwrap();
+        let mut first = semaphore.acquire();
+        let mut second = semaphore.acquire();
+        let mut last = semaphore.acquire();
+        let mut cx = Context::from_waker(Waker::noop());
+        let peer = Arc::new(Peer(AtomicUsize::new(0)));
+        let wake = Waker::from(peer.clone());
+        let mut peer_cx = Context::from_waker(&wake);
+        assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut second).poll(&mut peer_cx).is_pending());
+        assert!(Pin::new(&mut last).poll(&mut cx).is_pending());
+        drop(held);
+
+        // Supply the last strong reference directly to the poll step.
+        // A normal Context would keep an extra reference during retirement.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let next = Waker::from(Arc::new(Observer(calls.clone())));
+            let mut state = semaphore.0.lock().unwrap();
+            let Pool { free, queue, .. } = &mut *state;
+            let (ready, old) = poll_credit(
+                &mut queue.pending,
+                &mut queue.next,
+                &mut first.ticket,
+                free,
+                next,
+            );
+            drop(state);
+            let _delivery = Delivery(stage_lease(&mut first.pool, ready));
+            retire_observer(old);
+        }));
+        let failure = failed.unwrap_err();
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"retirement"));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(peer.0.load(Ordering::Relaxed), 1);
+        drop(first);
+        assert!(Pin::new(&mut last).poll(&mut cx).is_pending());
+        drop(second);
+        assert!(semaphore.try_acquire().is_none());
+        let Poll::Ready(permit) = Pin::new(&mut last).poll(&mut cx) else {
+            panic!("lost returned permit")
+        };
+        drop(permit);
+        assert_eq!(semaphore.available_permits(), 1);
+    }
+
     fn exhausted(f: impl FnOnce()) {
         crate::coop::scoped(|| {
             for _ in 0..crate::coop::DEFAULT_BUDGET {
