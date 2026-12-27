@@ -113,7 +113,8 @@ fn read_until_match(counter:&PAtomicWeakUsize,Tracked(p):Tracked<&AtomicPointsTo
     Tracked(vs):Tracked<&mut ViewSeen>,Ghost(last):Ghost<nat>)
     ->(out:(usize,Ghost<nat>,Ghost<nat>,Ghost<nat>))
     requires counter.loc()==p.loc(),p.hist().is_max_timestamp(last),
-    ensures out.1@+out.3@<=out.2@<=last,
+    ensures out.1@+out.3@<=out.2@<=last,p.hist().contains_timestamp(out.1@),
+        p.get_timestamp(old(vs)@).is_some() ==> p.get_timestamp(old(vs)@).unwrap()<=out.1@,
         p.hist().get(out.2@).is_some(),p.hist().get(out.2@).unwrap().0==out.0,
         p.get_timestamp(final(vs)@).is_some(),p.get_timestamp(final(vs)@).unwrap()>=out.2@,
         final(vs)@.contains(old(vs)@),
@@ -126,7 +127,8 @@ fn read_until_match(counter:&PAtomicWeakUsize,Tracked(p):Tracked<&AtomicPointsTo
     while current>0 && current<usize::MAX
         invariant
             counter.loc()==p.loc(),p.hist().is_max_timestamp(last),
-            first+misses<=at<=last,
+            first+misses<=at<=last,p.hist().contains_timestamp(first),
+            p.get_timestamp(old(vs)@).is_some() ==> p.get_timestamp(old(vs)@).unwrap()<=first,
             p.hist().get(at).is_some(),p.hist().get(at).unwrap().0==current,
             p.get_timestamp(vs@).is_some(),p.get_timestamp(vs@).unwrap()>=at,
             vs@.contains(old(vs)@),

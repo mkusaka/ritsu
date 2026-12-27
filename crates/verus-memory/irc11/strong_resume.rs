@@ -110,6 +110,93 @@ fn finish_retry<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     assert forall|v:ThreadView| #[trigger] pool.seen.contains(v) implies vs@.contains(v) by {assert(live.seen.contains(v));}
     result.unwrap()
 }
+// Execute the finite failure-side observation loop on the real count,
+// then feed its last word into one checked production clone attempt.
+fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
+    Tracked(root):Tracked<&Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>)
+    ->(out:(Option<Tracked<Share<T>>>,Ghost<nat>))
+    requires linked(p,old(pool)),owns(old(pool),root),
+    ensures linked(p,final(pool)),owns(final(pool),root),
+        out.1@<=old(pool).last-old(pool).base,final(vs)@.contains(old(vs)@),
+        old(pool).count.get_timestamp(old(vs)@)==Some(old(pool).last) ==> out.1@==0,
+        final(pool).free==old(pool).free,final(pool).credit.resource()==old(pool).credit.resource(),
+        final(pool).seen==old(pool).seen,
+        match out.0 {
+            None=>final(pool).n==old(pool).n && final(pool).count==old(pool).count,
+            Some(new)=>final(pool).n==old(pool).n+1 && owns(final(pool),&new@),
+        },
+{
+    proof {
+        root.agree(&pool.credit);
+        assert(pool.count.hist().contains_timestamp(pool.last));
+        assert(pool.count.hist().is_max_timestamp(pool.last));
+    }
+    let header=ptr_ref(p as *const Allocation<T>,Tracked(root.borrow()));
+    let (candidate,Ghost(first),Ghost(at),misses)=super::read_until_match(&header.owners,
+        Tracked(&pool.count),Tracked(&mut *vs),Ghost(pool.last));
+    proof {
+        assert(pool.count.hist().contains_timestamp(at));
+        assert(pool.base<=first<=at<=pool.last);
+        assert(candidate>0);
+    }
+    let ghost loaded=vs@;
+    let result=retain(p,Tracked(pool),Tracked(root),Tracked(&mut *vs),candidate);
+    proof {ThreadView::contains_trans(vs@,loaded,old(vs)@);}
+    (result,misses)
+}
+// Hold the original loan across both the retry reads and the discharge
+// of any acquired peer. Only the final owner can consume the allocation.
+fn retire_measured<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
+    Tracked(root):Tracked<Share<T>>,Tracked(vs):Tracked<&mut ViewSeen>)->(out:(T,Ghost<nat>))
+    requires linked(p,&pool),owns(&pool,&root),pool.n==1,
+    ensures out.0==pool.credit.resource().value().value,out.1@<=pool.last-pool.base,
+        final(vs)@.contains(old(vs)@),
+        forall|v:ThreadView| #[trigger] pool.seen.contains(v) ==> final(vs)@.contains(v),
+{
+    proof {root.agree(&pool.credit);}
+    let loan=&ptr_ref(p as *const Allocation<T>,Tracked(root.borrow())).value;
+    let tracked mut active=pool;
+    let (trial,misses)=measured_retain(p,Tracked(&mut active),Tracked(&root),Tracked(&mut *vs));
+    if let Some(peer)=trial {
+        let ghost before=vs@;
+        let Tracked(remaining)=release(p,Tracked(active),peer,Tracked(&mut *vs),|_ignored:T| ()).unwrap_err();
+        proof {
+            ThreadView::contains_trans(vs@,before,old(vs)@);
+            active=remaining;
+        }
+    }
+    assert(active.n==1);
+    let alive=use_ref(loan);
+    assert(*alive==pool.credit.resource().value().value);
+    assert(pool.seen.subset_of(active.seen));
+    let ghost ready=vs@;
+    let result=release(p,Tracked(active),Tracked(root),Tracked(&mut *vs),|v:T|->(x:T) ensures x==v, {v});
+    proof {ThreadView::contains_trans(vs@,ready,old(vs)@);}
+    assert forall|v:ThreadView| #[trigger] pool.seen.contains(v) implies vs@.contains(v) by {
+        assert(active.seen.contains(v));
+    }
+    (result.unwrap(),misses)
+}
+// The creator starts at the current timestamp. Only a peer that first
+// acquired a share can release it and advance history between attempts.
+fn measured_cycle<T>(value:T,Tracked(peer):Tracked<ViewSeen>)->(out:(T,bool,Tracked<ViewSeen>))
+    requires size_of::<Allocation<T>>()>0,
+    ensures out.0==value,out.1 ==> out.2@@.contains(peer@),
+{
+    let (p,Tracked(mut pool),Tracked(root),Tracked(mut creator))=create(value);
+    let (trial,Ghost(first))=measured_retain(p,Tracked(&mut pool),Tracked(&root),Tracked(&mut creator));
+    assert(first==0);
+    let granted=trial.is_some();
+    if let Some(copy)=trial {
+        let tracked mut worker=peer;
+        let Tracked(rest)=release(p,Tracked(pool),copy,Tracked(&mut worker),|_ignored:T| ()).unwrap_err();
+        proof {pool=rest;}
+    }
+    assert(granted ==> pool.seen.contains(peer@));
+    let (result,_)=retire_measured(p,Tracked(pool),Tracked(root),Tracked(&mut creator));
+    assert(granted ==> creator@.contains(peer@));
+    (result,granted,Tracked(creator))
+}
 }
 }
 include!("strong_retry.rs");

@@ -2534,6 +2534,24 @@ fi
 if [[ -n "${IRC11_VERUS:-}" ]]; then
     cp -r crates/verus-memory/{src,proofs,irc11} "$tmp/"
     "$IRC11_VERUS" crates/verus-memory/irc11/strong_resume.rs
+    sed -i 's/if let Some(peer)=trial {/if let Some(peer)=trial { if false {/;s/^    assert(active.n==1);/    } assert(active.n==1);/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function retire_measured >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(active.n==1)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
+    echo 'Negative control passed: an acquired measured-retain peer cannot be skipped.'
+    sed -i 's/copy,Tracked(\&mut worker)/copy,Tracked(\&mut creator)/' "$tmp/irc11/strong_resume.rs"
+    if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function measured_cycle >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       ! grep -Fq 'assert(granted ==> pool.seen.contains(peer@))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp crates/verus-memory/irc11/strong_resume.rs "$tmp/irc11/"
+    echo 'Negative control passed: peer retirement must contribute its own view.'
     sed -i 's/if let Some(extra)=fresh {/if let Some(extra)=fresh { if false {/;s/^    assert(live.n==1);/    } assert(live.n==1);/' "$tmp/irc11/strong_resume.rs"
     if "$IRC11_VERUS" "$tmp/irc11/strong_resume.rs" --verify-only-module physical --verify-function finish_retry >"$tmp/log" 2>&1 ||
        ! grep -Fq 'assertion failed' "$tmp/log" ||

@@ -3824,3 +3824,27 @@ The control charges two steps per mismatch. This checks termination
 of the read projection over a fixed history. A matching observation
 may still be stale, and growing histories still need a progress
 assumption for an individual caller.
+
+### B318. Physical count read through clone and release
+
+The measured retain client in `irc11/strong_resume.rs` borrows the actual
+header from a live share. It runs B317 against that count, proves the
+returned word is positive from dense history, and uses it in the
+production clone attempt. No supplied sequence of observations is
+needed. At a single surviving owner, `retire_measured` keeps a loan
+through the discharge of a possible peer, checks the borrowed value
+and calls the physical final release. The control omits the peer
+release. Only the observation prefix is a read projection. The final
+attempt uses the checked CAS and makes no inference from a failed
+CAS about the actual history value.
+
+### B319. Allocation and peer visibility through measured retirement
+
+The first observation in B317 now respects the initial count timestamp.
+A creator starting at the newest timestamp has a zero mismatch budget.
+`measured_cycle` starts from allocation, attempts a peer share, releases
+an acquired share using a distinct supplied worker view, and executes
+the second probe and final release on the creator. On a grant the
+creator's final view contains the worker's initial view. The mutation
+substitutes the creator for the worker when releasing. Transport of a
+new share to the worker is not modeled by this sequential client.
