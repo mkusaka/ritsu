@@ -280,6 +280,7 @@ mod live_offer {
             rr.tracked_insert(0u128,right);
             assert(readers@.dom() =~= one);
             assert(rr.dom() =~= one);
+            assert(super::through(empty,0u128) =~= empty);
             assert(super::through(readers@.dom().union(empty),0u128) =~= q@.live);
             assert(claim_table(readers@,rr));
             assert(claim_table(writers@,wr));
