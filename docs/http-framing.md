@@ -27,6 +27,9 @@ and bounded body consumer call these functions directly.
   count and completion or error. An arbitrary suffix after a clean line
   and its CRLF is untouched. The proof checks the production scan loop
   over a real slice and the mutable Vec containing the partial line.
+  A received line is collected behind the fields before it. The caller adds
+  the start of the line to its limit, so the scanner sees a longer line with
+  an equally larger limit. That step is not part of the proof.
   The total head budget limits that scan. A blank line after the start
   terminates the head, including when its CR arrived separately. The
   witness checks the exact one- or two-byte suffix consumption.

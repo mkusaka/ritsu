@@ -5,8 +5,8 @@ use super::{
         chunk_data, chunk_delimiter, chunk_prefix, chunk_start, extension_total, is_text, take,
         Chunk,
     },
-    headers::is_token,
-    parse::{push_header, Line},
+    headers::{is_token, Incoming},
+    parse::{field_byte, push_header, Line},
     Framing, Headers, Limits, ParseError,
 };
 
@@ -33,7 +33,8 @@ pub struct ChunkedDecoder {
     line: Line,
     extensions: usize,
     trailer_bytes: usize,
-    trailers: Headers,
+    trailers: Incoming,
+    trailer_cr: bool,
     failure: Option<ParseError>,
 }
 
@@ -46,7 +47,8 @@ impl ChunkedDecoder {
             line: Line::default(),
             extensions: 0,
             trailer_bytes: 0,
-            trailers: Headers::new(),
+            trailers: Incoming::default(),
+            trailer_cr: false,
             failure: None,
         }
     }
@@ -90,7 +92,7 @@ impl ChunkedDecoder {
 
     /// Fields received after the last chunk. Complete once decoding ends.
     pub fn trailers(&self) -> &Headers {
-        &self.trailers
+        self.trailers.headers()
     }
 
     fn step(&mut self, byte: u8) -> Result<(), ParseError> {
@@ -108,6 +110,9 @@ impl ChunkedDecoder {
                     .ok_or(error)?;
                     self.line.bytes.clear();
                     self.state = chunk_start(size);
+                    if self.state == Chunk::Trailers {
+                        self.trailers.begin();
+                    }
                 }
             }
             Chunk::DataEnd(seen) => {
@@ -119,18 +124,16 @@ impl ChunkedDecoder {
                 }
                 self.trailer_bytes += 1;
                 let limit = self.limits.header_line;
-                if self.line.push(byte, limit, ParseError::HeaderTooLong)? {
-                    let line = &self.line.bytes;
-                    if line.is_empty() {
+                if field_byte(&mut self.trailers, &mut self.trailer_cr, byte, limit)? {
+                    if self.trailers.line().is_empty() {
+                        self.trailers.finish();
                         self.state = Chunk::Done;
                         return Ok(());
                     }
-                    push_header(&mut self.trailers, line, self.limits.headers)?;
-                    let last = self.trailers.iter().last();
-                    if last.is_some_and(|(name, _)| is_forbidden_trailer(name)) {
+                    let name = push_header(&mut self.trailers, self.limits.headers)?;
+                    if is_forbidden_trailer(name) {
                         return Err(ParseError::ForbiddenTrailer);
                     }
-                    self.line.bytes.clear();
                 }
             }
             Chunk::Data(_) | Chunk::Done => unreachable!("handled by decode"),

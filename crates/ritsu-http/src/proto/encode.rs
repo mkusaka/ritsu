@@ -8,7 +8,7 @@ use super::{
 use super::framing::{write_chunk, write_length, write_terminator, BodyLength};
 
 /// Fields derived from the connection state. Applications cannot set them.
-pub(crate) fn is_managed(name: &str) -> bool {
+pub(crate) fn is_managed(name: &[u8]) -> bool {
     [
         "connection",
         "content-length",
@@ -20,11 +20,11 @@ pub(crate) fn is_managed(name: &str) -> bool {
         "upgrade",
     ]
     .iter()
-    .any(|managed| name.eq_ignore_ascii_case(managed))
+    .any(|managed| name.eq_ignore_ascii_case(managed.as_bytes()))
 }
 
 /// Fields that lose their meaning or become dangerous after the body.
-pub(super) fn is_forbidden_trailer(name: &str) -> bool {
+pub(super) fn is_forbidden_trailer(name: &[u8]) -> bool {
     is_managed(name)
         || [
             "authorization",
@@ -41,12 +41,12 @@ pub(super) fn is_forbidden_trailer(name: &str) -> bool {
             "set-cookie",
         ]
         .iter()
-        .any(|other| name.eq_ignore_ascii_case(other))
+        .any(|other| name.eq_ignore_ascii_case(other.as_bytes()))
 }
 
 fn fields(out: &mut Vec<u8>, headers: &Headers) {
-    for (name, value) in headers.iter() {
-        out.extend_from_slice(name.as_bytes());
+    for (name, value) in headers.raw() {
+        out.extend_from_slice(name);
         out.extend_from_slice(b": ");
         out.extend_from_slice(value);
         out.extend_from_slice(b"\r\n");
@@ -65,8 +65,8 @@ fn write_head(
 ) -> Result<(), InvalidHeader> {
     let switching = connection == Some("Upgrade");
     let allowed =
-        |name: &str| !is_managed(name) || (switching && name.eq_ignore_ascii_case("upgrade"));
-    if !headers.iter().all(|(name, _)| allowed(name)) {
+        |name: &[u8]| !is_managed(name) || (switching && name.eq_ignore_ascii_case(b"upgrade"));
+    if !headers.raw().all(|(name, _)| allowed(name)) {
         return Err(InvalidHeader::Name);
     }
     if connection.is_some_and(|value| !value.bytes().all(super::framing::is_text)) {
@@ -166,7 +166,7 @@ pub fn encode_last_chunk(out: &mut Vec<u8>, trailers: &Headers) -> Result<(), In
         write_terminator(out);
         return Ok(());
     }
-    if trailers.iter().any(|(name, _)| is_forbidden_trailer(name)) {
+    if trailers.raw().any(|(name, _)| is_forbidden_trailer(name)) {
         return Err(InvalidHeader::Name);
     }
     out.extend_from_slice(b"0\r\n");

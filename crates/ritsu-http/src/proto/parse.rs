@@ -4,7 +4,7 @@ use super::{
         boundary, coding_step, consistent, head_line, head_part, is_text, line_byte, number,
         Boundary, Coding, HeadPart, LineStep,
     },
-    headers::{is_token, trim},
+    headers::{head_size, is_token, trim, Incoming},
     message::{split_absolute, valid_target},
     Headers, InvalidHeader, Method, RequestHead, ResponseHead, Status, Version,
 };
@@ -154,52 +154,60 @@ impl Line {
         limit: usize,
         too_long: ParseError,
     ) -> Result<bool, ParseError> {
-        Self::interpret(
+        interpret(
             line_byte(&mut self.bytes, &mut self.cr, byte, limit),
             too_long,
         )
     }
+}
 
-    fn interpret(step: LineStep, too_long: ParseError) -> Result<bool, ParseError> {
-        match step {
-            LineStep::Complete => Ok(true),
-            LineStep::More => Ok(false),
-            LineStep::BareCr => Err(ParseError::BareCr),
-            LineStep::BareLf => Err(ParseError::BareLf),
-            LineStep::TooLong => Err(too_long),
-        }
+/// True if the line is complete.
+fn interpret(step: LineStep, too_long: ParseError) -> Result<bool, ParseError> {
+    match step {
+        LineStep::Complete => Ok(true),
+        LineStep::More => Ok(false),
+        LineStep::BareCr => Err(ParseError::BareCr),
+        LineStep::BareLf => Err(ParseError::BareLf),
+        LineStep::TooLong => Err(too_long),
     }
 }
 
-/// Parse one header or trailer line into the list.
-pub(super) fn push_header(
-    headers: &mut Headers,
-    line: &[u8],
+/// As [Line::push], for a header or trailer line.
+pub(super) fn field_byte(
+    incoming: &mut Incoming,
+    cr: &mut bool,
+    byte: u8,
     limit: usize,
-) -> Result<(), ParseError> {
+) -> Result<bool, ParseError> {
+    let (text, limit) = incoming.target(limit);
+    interpret(line_byte(text, cr, byte, limit), ParseError::HeaderTooLong)
+}
+
+/// Accept the collected header or trailer line and return its name.
+pub(super) fn push_header(incoming: &mut Incoming, limit: usize) -> Result<&[u8], ParseError> {
+    let line = incoming.line();
     if matches!(line.first(), Some(b' ' | b'\t')) {
         return Err(ParseError::ObsoleteFold);
     }
     let colon = line.iter().position(|&b| b == b':');
     let colon = colon.ok_or(ParseError::InvalidHeaderName)?;
-    let (name, value) = (&line[..colon], &line[colon + 1..]);
-    if matches!(name.last(), Some(b' ' | b'\t')) {
+    if matches!(line[..colon].last(), Some(b' ' | b'\t')) {
         return Err(ParseError::WhitespaceBeforeColon);
     }
-    if headers.len() >= limit {
+    if incoming.fields() >= limit {
         return Err(ParseError::TooManyHeaders);
     }
-    let name = std::str::from_utf8(name).map_err(|_| ParseError::InvalidHeaderName)?;
-    headers.append(name, value).map_err(Into::into)
+    incoming.push(colon).map_err(Into::into)
 }
 
 /// State shared by both message directions. T is the parsed start line.
 struct Head<T> {
     limits: Limits,
-    line: Line,
+    /// The start line, then the fields.
+    incoming: Incoming,
+    cr: bool,
     total: usize,
     start: Option<T>,
-    headers: Headers,
     // A server tolerates one empty line, which some clients append to a body.
     skip_blank: bool,
     failure: Option<ParseError>,
@@ -208,10 +216,9 @@ struct Head<T> {
 impl<T> fmt::Debug for Head<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Head")
-            .field("line", &self.line)
+            .field("incoming", &self.incoming)
             .field("total", &self.total)
             .field("started", &self.start.is_some())
-            .field("headers", &self.headers)
             .field("failure", &self.failure)
             .finish_non_exhaustive()
     }
@@ -220,17 +227,17 @@ impl<T> Head<T> {
     fn new(limits: Limits, skip_blank: bool) -> Self {
         Self {
             limits,
-            line: Line::default(),
+            incoming: Incoming::default(),
+            cr: false,
             total: 0,
             start: None,
-            headers: Headers::new(),
             skip_blank,
             failure: None,
         }
     }
 
     fn is_partial(&self) -> bool {
-        self.start.is_some() || !self.line.bytes.is_empty()
+        self.start.is_some() || !self.incoming.is_empty()
     }
 
     fn parse(
@@ -253,15 +260,21 @@ impl<T> Head<T> {
         input: &[u8],
         start: fn(&[u8]) -> Result<T, ParseError>,
     ) -> Result<(usize, Option<(T, Headers)>), ParseError> {
+        if !input.is_empty() && self.incoming.is_empty() {
+            let size = head_size(input, self.limits.headers);
+            self.incoming.reserve(size);
+        }
         let mut used = 0;
         while used < input.len() {
             let (limit, error) = match self.start {
                 None => (self.limits.start_line, ParseError::StartLineTooLong),
                 Some(_) => (self.limits.header_line, ParseError::HeaderTooLong),
             };
+            // The scanner counts from the start of the buffer.
+            let (text, limit) = self.incoming.target(limit);
             let (n, step) = head_line(
-                &mut self.line.bytes,
-                &mut self.line.cr,
+                text,
+                &mut self.cr,
                 &input[used..],
                 limit,
                 &mut self.total,
@@ -269,10 +282,10 @@ impl<T> Head<T> {
             )
             .ok_or(ParseError::HeadTooLarge)?;
             used += n;
-            if !Line::interpret(step, error)? {
+            if !interpret(step, error)? {
                 continue;
             }
-            let line = &self.line.bytes;
+            let line = self.incoming.line();
             match head_part(
                 self.start.is_some(),
                 line.is_empty(),
@@ -280,15 +293,19 @@ impl<T> Head<T> {
                 self.total,
             ) {
                 HeadPart::LeadingBlank => (),
-                HeadPart::Start => self.start = Some(start(line)?),
-                HeadPart::Field => push_header(&mut self.headers, line, self.limits.headers)?,
+                HeadPart::Start => {
+                    self.start = Some(start(line)?);
+                    self.incoming.begin();
+                }
+                HeadPart::Field => {
+                    push_header(&mut self.incoming, self.limits.headers)?;
+                }
                 HeadPart::End => {
                     self.total = 0;
-                    let headers = std::mem::take(&mut self.headers);
+                    let headers = self.incoming.take();
                     return Ok((used, self.start.take().map(|start| (start, headers))));
                 }
             }
-            self.line.bytes.clear();
         }
         Ok((used, None))
     }
