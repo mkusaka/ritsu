@@ -654,6 +654,30 @@ fn dropping_a_running_supervisor_cancels_and_drops() {
 // clock. Join the timer after each case without racing a peer's timeout.
 static REAL_TIME: Mutex<()> = Mutex::new(());
 
+// These tests need one grace expiry and the task's abort acknowledgement.
+// Advancing real time twice can abandon the result before a worker reports
+// it. Only the stubborn child has a deadline. Register its timer, advance
+// through the first deadline and keep the second pending. The outer timeout
+// stays on the real clock to detect a missing acknowledgement.
+#[derive(Clone, Default)]
+struct OneGrace(Clock);
+
+impl ritsu::time::Clock for OneGrace {
+    type Sleep = ritsu::sim::Sleep;
+
+    fn now(&self) -> Duration {
+        ritsu::time::Clock::now(&self.0)
+    }
+
+    fn sleep_until(&self, deadline: Duration) -> Self::Sleep {
+        let timer = ritsu::time::Clock::sleep_until(&self.0, deadline);
+        if deadline == ns(1) && self.0.now() == 0 {
+            self.0.advance(1);
+        }
+        timer
+    }
+}
+
 #[test]
 fn runtime_children_restart_and_drain() {
     let _timer = REAL_TIME.lock().unwrap();
@@ -662,13 +686,13 @@ fn runtime_children_restart_and_drain() {
     let stop = CancellationToken::new();
     let starts = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
-    let group: Supervisor<&'static str> = Supervisor::new(stop.clone());
-    let policy = ChildSpec {
-        backoff: NO_DELAY,
-        grace: Some(Duration::from_millis(1)),
-        ..ChildSpec::new(Restart::OnFailure)
-    };
+    let group = Supervisor::<&'static str, _>::with_clock(stop.clone(), OneGrace::default());
     for child in 0..CHILDREN {
+        let policy = ChildSpec {
+            backoff: NO_DELAY,
+            grace: (child == 0).then_some(ns(1)),
+            ..ChildSpec::new(Restart::OnFailure)
+        };
         let (spawner, starts, live) = (rt.spawner(), starts.clone(), live.clone());
         let mut run = 0;
         group.add_abortable(policy, move |token| {
@@ -905,10 +929,10 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     let stop = CancellationToken::new();
     let gone = Arc::new(AtomicUsize::new(0));
     let policy = ChildSpec {
-        grace: Some(Duration::from_millis(1)),
+        grace: Some(ns(1)),
         ..ChildSpec::new(Restart::OnFailure)
     };
-    let group = Supervisor::<io::Error>::new(stop.clone());
+    let group = Supervisor::<io::Error, _>::with_clock(stop.clone(), OneGrace::default());
     let (count, end) = (gone.clone(), stop.clone());
     group.add_spawned(policy, &runtime.spawner(), move |_| {
         let (guard, end) = (Gone(count.clone()), end.clone());
