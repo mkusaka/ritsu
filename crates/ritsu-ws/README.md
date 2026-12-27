@@ -30,6 +30,10 @@ request that another component has parsed. It returns the response headers or a
   origin check alone passes. This matters most on loopback and private networks
 - subprotocols, chosen in the order of the server
 
+It accepts every path. To serve several endpoints or protect one, compare
+`UpgradeRequest::path()` with the paths you know. `target()` can be a whole URI. See
+[Paths](../ritsu-http/README.md#paths) for what stays as the client sent it.
+
 **Changed:** `*`, `admin/x` and other targets without a leading slash used to be
 upgraded, and so were URIs of another host. They now get 400.
 

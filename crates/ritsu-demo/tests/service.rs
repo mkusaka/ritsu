@@ -180,6 +180,22 @@ fn hostile_requests_are_refused() {
             let answer = raw(&server, &request).await;
             assert!(answer.starts_with("HTTP/1.1 400"), "{path}: {answer}");
         }
+        // Another spelling of a route is another route, except for a whole URI.
+        for (path, status) in [
+            ("/metrics", "200"),
+            (&*format!("http://{host}/metrics"), "200"),
+            (&*format!("http://{host}/pastes/../../secret"), "400"),
+            ("http://evil.example/metrics", "400"),
+            ("//metrics", "404"),
+            ("/./metrics", "404"),
+            ("/a/../metrics", "404"),
+            ("/%6detrics", "404"),
+        ] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            let answer = raw(&server, &request).await;
+            assert_eq!(answer.get(9..12), Some(status), "{path}: {answer}");
+        }
         // Each hides a second request that must never be answered.
         let hidden = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\n\r\n");
         for fields in [

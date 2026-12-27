@@ -317,6 +317,35 @@ fn bodies_and_trailers_have_exact_contents() {
     assert_eq!((origin.path(), origin.query()), ("/a", Some("b=c")));
 }
 
+/// A decision by path must see the same path in both forms, and other spellings
+/// unchanged. The documentation promises this to applications.
+#[test]
+fn paths_lose_the_authority_and_nothing_else() {
+    for path in [
+        "/",
+        "/a",
+        "/%61",
+        "/%2e%2E/a",
+        "/../a",
+        "/./a",
+        "//a",
+        "/a//",
+        "/a\\b",
+    ] {
+        for (target, query) in [
+            (path.to_owned(), None),
+            (format!("http://A:80{path}?b?/c"), Some("b?/c")),
+        ] {
+            let input = format!("GET {target} HTTP/1.1\r\nHost: a:80\r\n\r\n");
+            let head = &requests([input.as_bytes()], Limits::default()).messages[0].0;
+            assert_eq!((head.path(), head.query()), (path, query), "{target}");
+        }
+    }
+    let bare = b"GET http://a?b HTTP/1.1\r\nHost: a\r\n\r\n";
+    let bare = &requests([&bare[..]], Limits::default()).messages[0].0;
+    assert_eq!((bare.path(), bare.query()), ("/", Some("b")));
+}
+
 #[test]
 fn each_limit_holds_at_its_boundary() {
     use ParseError::*;

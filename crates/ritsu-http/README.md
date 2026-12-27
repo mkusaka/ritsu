@@ -25,6 +25,35 @@ before an empty reason. Every line, count and total has a limit in `Limits`.
 The encoder accepts only validated names, values, methods and targets. The
 library alone writes the connection and framing fields.
 
+## Paths
+
+Choose a resource by `RequestHead::path()`, not by the field `target`. A client may
+send `GET http://host/admin` instead of `GET /admin`, and both have the path `/admin`.
+
+| Sent | What ritsu does |
+| --- | --- |
+| A whole URI | Requires that it names the same host as `Host`. `path()` removes scheme and host |
+| A query | `path()` ends before it and `query()` returns it |
+| No path, as in `http://host?a` | `path()` is `/` |
+| Spaces, control bytes, bytes above ASCII or `#` | Answers 400 |
+| `%61`, `%2F`, `%2e%2e` | Nothing. The path stays encoded |
+| `/a/../b`, `/./b` | Nothing on the server. `Url::join` in the client removes such segments, but not encoded ones, and `Url::parse` keeps them |
+| `//b`, `/b/`, `/B` | Nothing. They differ from `/b` |
+
+Proxies and file systems may treat these spellings as equal, so ritsu does not guess.
+The application must:
+
+- Accept known paths and refuse the rest. A rule such as "refuse `/admin`" misses
+  `//admin` and `/%61dmin`, which a later step may turn into `/admin`
+- Decode a segment once, if at all, after splitting the path at its slashes. Then
+  check the result again, because it can contain `/`, `..`, `\` or a zero byte
+- Never join a path from a request to a directory
+- Not put a path at the start of a `Location`. `//evil.example` there is another host
+
+`ritsu-demo` does this. Its `route()` compares whole paths. `valid_name()` accepts a
+name of letters, digits, `-` and `_` only, so an encoded or dotted name is refused
+before it reaches a file. The test `hostile_requests_are_refused` lists the attempts.
+
 ## Credentials in logs
 
 Debug output hides the values of Authorization, Proxy-Authorization, Cookie and

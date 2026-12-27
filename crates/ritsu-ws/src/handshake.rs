@@ -8,7 +8,7 @@
 use crate::head::limits;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ritsu_http_proto::{
-    self as proto, is_token, split_absolute, valid_host, valid_target, without_query,
+    self as proto, is_token, split_absolute, target_path, valid_host, valid_target, without_query,
     Headers, Method, RequestParser, ResponseParser, Version,
 };
 use sha1::{Digest, Sha1};
@@ -67,6 +67,13 @@ impl<'a> UpgradeRequest<'a> {
     /// The request target.
     pub fn target(&self) -> &'a str {
         self.target
+    }
+    /// The target without scheme, authority and query, to choose or refuse an
+    /// endpoint. [`ServerOptions::respond`] accepts every path. Percent encoding,
+    /// dot segments and doubled slashes stay as sent, so accept known paths
+    /// instead of refusing some.
+    pub fn path(&self) -> &'a str {
+        target_path(self.target)
     }
     /// Every header in order.
     pub fn headers(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> + '_ {

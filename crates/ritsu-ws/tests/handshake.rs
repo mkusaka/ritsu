@@ -145,6 +145,8 @@ fn a_target_is_a_path_or_a_uri_of_this_host() {
     ] {
         assert_eq!(answer(target, host), Ok(()), "{target}");
     }
+    let path = |target| UpgradeRequest::new("GET", target, []).path();
+    assert_eq!(["/a?b", "http://a/a?b"].map(path), ["/a"; 2]);
     // Without a path, a check of its beginning would overlook these.
     for target in [
         "*",
