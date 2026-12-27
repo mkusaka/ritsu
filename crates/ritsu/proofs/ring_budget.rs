@@ -67,5 +67,41 @@ fn paired(capacity:usize,a:usize,b:usize,first:bool,pending:usize,exit:bool)->(a
     settle(&mut free,&mut y,true,0,Ghost(held(x) as nat));
     free
 }
+
+// Two possible replacement reservations share one reclaimed charge.
+// Each attempt may happen before or after the second terminal fact.
+// A failed setup returns only the slots actually reserved by that caller.
+fn compete(depth:usize,other:usize,exit_first:bool,cut:u8,
+    a:usize,b:usize,rollback:bool)->(out:(usize,bool,bool))
+    requires 0<depth<=256,depth+other<=usize::MAX,cut<=2,
+        0<a<=256,0<b<=256,
+    ensures out.1==(cut==0 && a<=depth),
+        out.2==(cut<=1 && b+(if out.1 && !rollback {a as int} else {0})<=depth),
+        out.0+(if out.1 && !rollback {a as int} else {0})+(if out.2 {b as int} else {0})==depth,
+        a+b>depth && !rollback ==> !(out.1 && out.2),
+{
+    let mut free=0usize;
+    let mut old_ring=Some(depth);
+    settle(&mut free,&mut old_ring,exit_first,if exit_first {1} else {0},Ghost(other as nat));
+    assert(free==0 && old_ring==Some(depth));
+    if cut==0 {
+        settle(&mut free,&mut old_ring,true,0,Ghost(other as nat));
+    }
+    let first=take_slots(&mut free,a);
+    if first && rollback { refund_slots(&mut free,a); }
+    let ghost committed=if first && !rollback {a as nat} else {0nat};
+    if cut==1 {
+        settle(&mut free,&mut old_ring,true,0,Ghost(other as nat+committed));
+    }
+    let second=take_slots(&mut free,b);
+    let ghost used=committed+(if second {b as nat} else {0nat});
+    settle(&mut free,&mut old_ring,true,0,Ghost(other as nat+used));
+    assert(old_ring.is_none());
+    let before=free;
+    if cfg!(replay_refund_control) && other as u128 + (depth as u128)*2 <= usize::MAX as u128 { old_ring=Some(depth); }
+    settle(&mut free,&mut old_ring,true,0,Ghost(other as nat+used));
+    assert(free==before);
+    (free,first,second)
+}
 }
 fn main() {}

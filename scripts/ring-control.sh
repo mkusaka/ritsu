@@ -426,3 +426,11 @@ if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/retirement_deliv
     exit 1
 fi
 echo 'Rejected treating retirement notification as evidence of owner exit.'
+
+if "${VERUS:-.tools/verus-x86-linux/verus}" crates/ritsu/proofs/ring_budget.rs --cfg replay_refund_control --verify-root --verify-function compete >"$tmp/replay_credit" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/replay_credit" ||
+   ! grep -Fq 'assert(free==before)' "$tmp/replay_credit"; then
+    cat "$tmp/replay_credit" >&2
+    exit 1
+fi
+echo 'Rejected replaying an already consumed driver reservation.'

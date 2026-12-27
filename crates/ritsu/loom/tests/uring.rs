@@ -560,3 +560,67 @@ fn enter_only_for_the_sole_unconsumed_marker() {
         );
     }
 }
+
+fn competing_replacements(replay_charge: bool) {
+    use loom::sync::Mutex;
+
+    loom::model(move || {
+        // One unrelated slot stays reserved throughout the whole schedule.
+        let free = Arc::new(Mutex::new(3usize));
+        assert!(take_slots(&mut free.lock().unwrap(), 3));
+        let progress = Arc::new(Mutex::new((Some(3usize), false, 1usize)));
+        let exiting = progress.clone();
+        let pool = free.clone();
+        let owner = thread::spawn(move || {
+            let mut slot = exiting.lock().unwrap();
+            let (charge, exited, pending) = &mut *slot;
+            *exited = true;
+            let _ = settle_charge(charge, *exited, Some(*pending), |n| {
+                refund_slots(&mut pool.lock().unwrap(), n);
+            });
+        });
+        let pool = free.clone();
+        let opener = thread::spawn(move || take_slots(&mut pool.lock().unwrap(), 3));
+
+        // Retire first, then attempt replacement outside the progress lock.
+        // A late owner exit may race both the callback and the other opener.
+        let report = || {
+            let mut slot = progress.lock().unwrap();
+            let (charge, exited, pending) = &mut *slot;
+            *pending = outstanding(&[None::<()>]);
+            let _ = settle_charge(charge, *exited, Some(*pending), |n| {
+                refund_slots(&mut free.lock().unwrap(), n);
+            });
+        };
+        report();
+        let callback = take_slots(&mut free.lock().unwrap(), 3);
+        if callback {
+            assert_eq!(*progress.lock().unwrap(), (None, true, 0));
+        }
+        owner.join().unwrap();
+        let other = opener.join().unwrap();
+        assert!(!(callback && other));
+        if replay_charge {
+            progress.lock().unwrap().0 = Some(3);
+        }
+        report();
+        assert_eq!(*progress.lock().unwrap(), (None, true, 0));
+        let remaining = *free.lock().unwrap();
+        assert_eq!(
+            remaining + 3 * usize::from(callback || other) + 1,
+            4,
+            "replayed retirement credit"
+        );
+    });
+}
+
+#[test]
+fn retirement_callback_and_opener_cannot_both_reuse_the_charge() {
+    competing_replacements(false);
+}
+
+#[test]
+#[should_panic(expected = "replayed retirement credit")]
+fn replayed_charge_is_observable_after_either_admission() {
+    competing_replacements(true);
+}
