@@ -532,3 +532,16 @@ for change in overcharge_output idle_child_control; do
     fi
     echo "Rejected ordered prefix mutation $change"
 done
+
+# Protect the last reserved unit and require an actual poll by its owner.
+fair_queue="$root/temporal/fair_queue.rs"
+"$verus" "${tla_args[@]}" "$fair_queue"
+for change in steal_overdue ignore_retry; do
+    if "$verus" "${tla_args[@]}" --cfg "$change" --verify-root --verify-function descent "$fair_queue" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'remaining(t)' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected fair queue mutation $change"
+done
