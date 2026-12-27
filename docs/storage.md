@@ -3429,3 +3429,23 @@ borrows the transferred permission. Both SC cancellation and standalone
 release now depend on this ordering. The permission handoff represents
 successful guard release. Mutex internals and OS wakeup are separate
 obligations.
+
+### B281. Count ABA through wrapped clone and release
+
+The existing finite interference and count-ABA clients can keep the
+original wrapped handle throughout the loan. Every successful retain
+mints a handle with the cloned pointer. The caller consumes that
+handle on the actual success branch. Peers store their detached share
+only after checking that its pointer equals the original. The count-ABA
+client drops the first owner and finalizes through the surviving clone.
+The failure-refresh and stale-success controls remain in place.
+
+### B283. Interrupted upgrade with a pending last release
+
+After the last active owner loses its fast probe, a native test
+interrupts an upgrade between the anchor and payload retains. Two
+rendezvous points expose the extra anchor credit and the untouched
+physical count. The poisoned lock must still allow final detachment.
+The Loom counterpart races a final drop against a guarded early
+return at the same cut. Loom unwraps mutex poisoning internally,
+so this counterpart covers credit ordering without an unwind.

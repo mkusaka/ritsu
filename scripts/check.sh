@@ -30,7 +30,7 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io; do bash "$0" "$suite"; done
     ;;
   miri-memory)
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --test box_queue --test inline_queue --test storage --test weak --test atomic_slot
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p verus-memory --lib --test box_queue --test inline_queue --test storage --test weak --test atomic_slot
     ;;
   miri-tasks)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test ticket_executor delayed_result_callbacks

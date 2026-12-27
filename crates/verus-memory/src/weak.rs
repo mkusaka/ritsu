@@ -132,6 +132,9 @@ impl<T> Clone for Weak<T> {
 // Run under both the crate test harness and Loom's instrumented atomics.
 #[cfg(test)]
 pub(super) fn check_partial_clone(guarded: bool) {
+    if guarded {
+        check_poisoned_detach();
+    }
     let source = StrongWithWeak::new(7);
     let weak = source.downgrade();
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -209,4 +212,45 @@ fn check_interleaving(stale: bool) {
     drop(replacement);
     assert!(observer.upgrade().is_none());
     assert_eq!(observer.anchor.strong_count(), 1);
+}
+
+// A real guard poisons on unwind. Loom's mutex unwraps poison internally,
+// so its companion test injects an early return at the same retain.
+#[cfg(test)]
+fn check_poisoned_detach() {
+    use std::sync::mpsc::sync_channel;
+
+    let owner = Strong::new(7);
+    let anchor = Strong::new(Mutex::new(Some(owner.clone())));
+    let weak = Weak {
+        anchor: anchor.clone(),
+    };
+    let Err(pending) = owner.release_if_shared() else {
+        panic!("the anchor still needs a locked final release")
+    };
+    let contender = weak.clone();
+    let (entered, started) = sync_channel(0);
+    let (resume, barrier) = sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        contender.upgrade_with(|payload| {
+            entered.send(payload.strong_count()).unwrap();
+            barrier.recv().unwrap();
+            panic!("interrupted upgrade");
+        })
+    });
+    let physical = started.recv().unwrap();
+    let provisional = anchor.strong_count();
+    resume.send(()).unwrap();
+    let Err(reason) = worker.join() else {
+        panic!("injection bypassed")
+    };
+    assert_eq!(reason.downcast_ref::<&str>(), Some(&"interrupted upgrade"));
+    assert_eq!(physical, 2);
+    assert_eq!(provisional, 4);
+    assert_eq!(anchor.strong_count(), 2);
+    assert!(anchor.lock().is_err());
+    release_locked(&anchor, pending, Strong::strong_count);
+    drop(anchor);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(weak.anchor.strong_count(), 1);
 }

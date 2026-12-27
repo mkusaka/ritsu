@@ -10,6 +10,37 @@ mod strong {
 use strong::Strong;
 mod weak {
     include!("../../src/weak.rs");
+
+    // The early return drops the provisional anchor while the lock
+    // remains held. Native tests also exercise panic and poison here.
+    fn interrupted(
+        weak: &Weak<i32>,
+        slot: &Option<Strong<i32>>,
+        retain: impl FnOnce(&Strong<i32>) -> Option<Strong<i32>>,
+    ) -> Option<(Anchor<i32>, Strong<i32>)> {
+        upgrade_pair!(slot, payload, weak.anchor.clone(), retain(payload)?)
+    }
+
+    #[test]
+    fn failed_upgrade_returns_anchor_before_final_release() {
+        loom::model(|| {
+            let owner = StrongWithWeak::new(7);
+            let weak = owner.downgrade();
+            let slot = weak.anchor.lock().unwrap();
+            let release = super::thread::spawn(move || drop(owner));
+            let result = interrupted(&weak, &slot, |payload| {
+                assert_eq!(weak.anchor.strong_count(), 3);
+                assert_eq!(payload.strong_count(), 2);
+                None
+            });
+            assert!(result.is_none());
+            assert_eq!(weak.anchor.strong_count(), 2);
+            drop(slot);
+            release.join().unwrap();
+            assert!(weak.upgrade().is_none());
+            assert_eq!(weak.anchor.strong_count(), 1);
+        });
+    }
 }
 mod slab {
     include!("../../src/slab.rs");

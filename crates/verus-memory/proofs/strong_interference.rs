@@ -13,17 +13,18 @@ fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
     requires size_of::<Allocation<T>>()>0,steps.len()+2<=usize::MAX,
     ensures out==value,
 {
-    let (p,Tracked(mut s),Tracked(root))=first(value);
-    proof {root.agree(&s.credit);}
-    let loan=independent(p,Tracked(&root));
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(root.borrow()));
+    let (p,Tracked(mut s),initial)=first(value);
+    let root=Counted{ptr:owner_pointer!(new p),ownership:initial};
+    proof {root.ownership.borrow().agree(&s.credit);}
+    let loan=independent(p,Tracked(root.ownership.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(root.ownership.borrow().borrow()));
     let mut previous=header.owners.load(Tracked(&s.count));
     let tracked mut peers=Map::<usize,Share<T>>::tracked_empty();
     let mut count=1usize;
     let mut i=0usize;
     let fresh=loop
         invariant i<=steps.len(),steps.len()+2<=usize::MAX,
-            linked(p,&s),owns(&s,&root),*loan==value,s.credit.resource().value().value==value,
+            root.ptr.as_ptr()==p,linked(p,&s),owns(&s,&root.ownership@),*loan==value,s.credit.resource().value().value==value,
             1<=count<=i+1,1<=previous<=i+1,count==s.count.value(),
             i==steps.len() ==> previous==count,
             forall|k:usize| #[trigger] peers.dom().contains(k)==(1<=k<count),
@@ -33,8 +34,9 @@ fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
         if i<steps.len() {
             let (retain,attempt_now)=steps[i];
             if retain || count==1 {
-                let other=clone_share(p,Tracked(&mut s),Tracked(&root),count).unwrap().unwrap();
-                let Tracked(h)=other;
+                let other=counted_clone(&root,Tracked(&mut s),count).unwrap().unwrap();
+                assert(other.ptr.as_ptr()==p);
+                let Tracked(h)=other.ownership;
                 proof {peers.tracked_insert(count,h);}
                 count+=1;
             } else {
@@ -48,7 +50,7 @@ fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
             i+=1;
             if !attempt_now && i<steps.len() {continue;}
         }
-        let attempt=clone_share(p,Tracked(&mut s),Tracked(&root),previous);
+        let attempt=counted_clone(&root,Tracked(&mut s),previous);
         assert((previous==count)==attempt.is_ok());
         if let Some(copy)=refresh_word!(previous,attempt) {
             assert(copy.is_some());
@@ -56,9 +58,9 @@ fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
         }
         assert(previous==count);
     };
-    let Tracked(mut rest)=release_share(p,Tracked(s),fresh,|_ignored:T| ()).unwrap_err();
+    let Tracked(mut rest)=release_share(owner_pointer!(raw fresh.ptr),Tracked(s),fresh.ownership,|_ignored:T| ()).unwrap_err();
     while count>1
-        invariant linked(p,&rest),owns(&rest,&root),count==rest.count.value(),
+        invariant root.ptr.as_ptr()==p,linked(p,&rest),owns(&rest,&root.ownership@),count==rest.count.value(),
             rest.credit.resource().value().value==value,*loan==value,
             forall|k:usize| #[trigger] peers.dom().contains(k)==(1<=k<count),
             forall|k:usize| #[trigger] peers.dom().contains(k) ==> owns(&rest,&peers[k]),
@@ -73,7 +75,7 @@ fn contended<T>(value:T,steps:Vec<(bool,bool)>)->(out:T)
     }
     let still_live=use_ref(loan);
     assert(*still_live==value);
-    release_share(p,Tracked(rest),Tracked(root),|v:T|->(x:T) ensures x==v, {v}).unwrap()
+    release_share(p,Tracked(rest),root.ownership,|v:T|->(x:T) ensures x==v, {v}).unwrap()
 }
 }
 
@@ -84,19 +86,20 @@ fn count_aba<T>(value:T)->(out:T)
     requires size_of::<Allocation<T>>()>0,
     ensures out==value,
 {
-    let (p,Tracked(mut s),Tracked(root))=first(value);
-    proof {root.agree(&s.credit);}
-    let loan=independent(p,Tracked(&root));
-    let header=ptr_ref(p as *const Allocation<T>,Tracked(root.borrow()));
+    let (p,Tracked(mut s),initial)=first(value);
+    let root=Counted{ptr:owner_pointer!(new p),ownership:initial};
+    proof {root.ownership.borrow().agree(&s.credit);}
+    let loan=independent(p,Tracked(root.ownership.borrow()));
+    let header=wrap_owner(p).allocation(Tracked(root.ownership.borrow().borrow()));
     let seen=header.owners.load(Tracked(&s.count));
-    let peer=clone_share(p,Tracked(&mut s),Tracked(&root),seen).unwrap().unwrap();
-    let Tracked(mut back)=release_share(p,Tracked(s),peer,|_ignored:T| ()).unwrap_err();
-    let resumed=clone_share(p,Tracked(&mut back),Tracked(&root),seen);
+    let peer=counted_clone(&root,Tracked(&mut s),seen).unwrap().unwrap();
+    let Tracked(mut back)=release_share(owner_pointer!(raw peer.ptr),Tracked(s),peer.ownership,|_ignored:T| ()).unwrap_err();
+    let resumed=counted_clone(&root,Tracked(&mut back),seen);
     assert(resumed.is_ok());
     let fresh=resumed.unwrap().unwrap();
     let live=use_ref(loan);
     assert(*live==value);
-    let Tracked(last)=release_share(p,Tracked(back),Tracked(root),|_ignored:T| ()).unwrap_err();
-    release_share(p,Tracked(last),fresh,|v:T|->(x:T) ensures x==v, {v}).unwrap()
+    let Tracked(last)=release_share(p,Tracked(back),root.ownership,|_ignored:T| ()).unwrap_err();
+    release_share(owner_pointer!(raw fresh.ptr),Tracked(last),fresh.ownership,|v:T|->(x:T) ensures x==v, {v}).unwrap()
 }
 }
