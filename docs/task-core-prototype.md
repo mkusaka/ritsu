@@ -407,6 +407,7 @@ The results and the open decisions are in the [report](task-core-report.md).
 
 **Fixed on 2026-12-28, before any of them started.** The limits stay as they were. No round is added
 or left out afterwards. A run that fails for a technical reason is repeated as a whole.
+The [evaluation](../perf/judge-prototype.py) was written before any result was read.
 
 | Run | Runtimes | Scenarios | Size |
 | --- | --- | --- | --- |
