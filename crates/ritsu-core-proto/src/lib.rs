@@ -4,6 +4,10 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod idle;
+mod park;
+pub mod runtime;
+mod slab;
 pub mod state;
 mod sys;
 pub mod task;

@@ -19,6 +19,7 @@ loom = "0.7.3"
 [features]
 checked-cells = []
 boxed-futures = ["checked-cells"]
+wake-slot = []
 
 [lints.rust]
 unexpected_cfgs = "allow"

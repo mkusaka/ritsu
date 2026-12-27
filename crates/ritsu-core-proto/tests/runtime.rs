@@ -1,0 +1,278 @@
+//! The scheduler with threads of the operating system.
+use ritsu_core_proto::{
+    runtime::{block_on, Builder, Runtime, Spawner, Stuck},
+    task::JoinError,
+};
+use std::{
+    future::{pending, poll_fn, Future},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        mpsc, Arc,
+    },
+    task::Poll,
+    thread,
+    time::Duration,
+};
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+fn runtime(workers: usize) -> Runtime {
+    Builder::new(workers).build().unwrap()
+}
+
+async fn yield_now() {
+    let mut first = true;
+    poll_fn(|context| {
+        if std::mem::take(&mut first) {
+            context.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(())
+    })
+    .await
+}
+
+/// Fails instead of hanging.
+fn within<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = mpsc::channel();
+    let thread = thread::spawn(move || done.send(test()));
+    let result = result.recv_timeout(LIMIT);
+    if result.is_err() && thread.is_finished() {
+        thread.join().unwrap().unwrap();
+    }
+    result.expect("the test did not end")
+}
+
+struct Count(Arc<AtomicUsize>);
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+#[test]
+fn many_tasks_from_inside_and_outside() {
+    within(|| {
+        for workers in [1, 2, 4] {
+            let runtime = runtime(workers);
+            let handles: Vec<_> = (0..100usize)
+                .map(|id| {
+                    runtime.spawn(async move {
+                        let spawner = Spawner::current().unwrap();
+                        let children: Vec<_> = (0..20)
+                            .map(|child| {
+                                spawner.spawn(async move {
+                                    yield_now().await;
+                                    child
+                                })
+                            })
+                            .collect();
+                        let mut sum = 0;
+                        for child in children {
+                            sum += child.await.unwrap();
+                        }
+                        (id, sum)
+                    })
+                })
+                .collect();
+            block_on(async {
+                for (id, handle) in handles.into_iter().enumerate() {
+                    assert_eq!(handle.await.unwrap(), (id, 190));
+                }
+            });
+            runtime.shutdown(LIMIT).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_started_task_leaves_a_blocked_worker() {
+    within(|| {
+        let runtime = runtime(2);
+        let (blocked, release) = mpsc::channel::<()>();
+        let turns = Arc::new(AtomicUsize::new(0));
+        let count = turns.clone();
+        // Both start on one worker and run in turn there.
+        let parent = runtime.spawn(async move {
+            let spawner = Spawner::current().unwrap();
+            let neighbour = spawner.spawn(async move {
+                loop {
+                    count.fetch_add(1, SeqCst);
+                    yield_now().await;
+                }
+            });
+            yield_now().await;
+            release.recv().unwrap();
+            drop(neighbour);
+        });
+        let mut before = 0;
+        for _ in 0..5 {
+            while turns.load(SeqCst) <= before {
+                thread::sleep(Duration::from_millis(1));
+            }
+            before = turns.load(SeqCst) + 100;
+        }
+        blocked.send(()).unwrap();
+        block_on(parent).unwrap();
+    });
+}
+
+#[test]
+fn a_task_queued_during_a_long_poll_is_rescued() {
+    within(|| {
+        let runtime = runtime(2);
+        let parent = runtime.spawn(async {
+            let (done, wait) = mpsc::channel();
+            // The only task in the queue, so nobody is called for it.
+            let child = Spawner::current()
+                .unwrap()
+                .spawn(async move { done.send(()) });
+            wait.recv().unwrap();
+            child.await.unwrap().unwrap();
+        });
+        block_on(parent).unwrap();
+    });
+}
+
+#[test]
+fn a_nested_block_on_keeps_the_tasks_going() {
+    within(|| {
+        let runtime = runtime(2);
+        let value = block_on(runtime.spawn(async {
+            let spawner = Spawner::current().unwrap();
+            block_on(async { spawner.spawn(async { 5 }).await.unwrap() })
+        }));
+        assert_eq!(value.unwrap(), 5);
+    });
+}
+
+#[test]
+fn dropping_the_runtime_destroys_every_future_once() {
+    within(|| {
+        for workers in [1, 3] {
+            let runtime = runtime(workers);
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let mut handles = Vec::new();
+            for id in 0..200 {
+                let guard = Count(dropped.clone());
+                let task = runtime.spawn(async move {
+                    let _guard = guard;
+                    if id % 3 == 0 {
+                        // Woken all the time while the workers end.
+                        loop {
+                            yield_now().await;
+                        }
+                    }
+                    pending::<()>().await
+                });
+                if id % 2 == 0 {
+                    task.detach();
+                } else {
+                    handles.push(task);
+                }
+            }
+            let spawner = runtime.spawner();
+            drop(runtime);
+            assert_eq!(dropped.load(SeqCst), 200);
+            for handle in handles {
+                assert!(matches!(block_on(handle), Err(JoinError::Cancelled)));
+            }
+            let late = spawner.spawn(pending::<()>());
+            assert!(matches!(block_on(late), Err(JoinError::Cancelled)));
+        }
+    });
+}
+
+#[test]
+fn a_stuck_worker_is_reported_and_its_tasks_still_end() {
+    within(|| {
+        let runtime = runtime(2);
+        let (release, wait) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = Count(dropped.clone());
+        let stuck = runtime.spawn(async move {
+            let _guard = guard;
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            pending::<()>().await
+        });
+        running.recv().unwrap();
+        let sleeping: Vec<_> = (0..10)
+            .map(|_| {
+                let guard = Count(dropped.clone());
+                runtime.spawn(async move {
+                    let _guard = guard;
+                    pending::<()>().await
+                })
+            })
+            .collect();
+        let error = runtime.shutdown(Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.workers.len(), 1);
+        assert_ne!(error, Stuck { workers: vec![] });
+        release.send(()).unwrap();
+        assert!(matches!(block_on(stuck), Err(JoinError::Cancelled)));
+        for task in sleeping {
+            assert!(matches!(block_on(task), Err(JoinError::Cancelled)));
+        }
+        assert_eq!(dropped.load(SeqCst), 11);
+    });
+}
+
+#[test]
+fn a_panic_ends_one_task_only() {
+    within(|| {
+        let runtime = runtime(2);
+        let bad = runtime.spawn(async { panic!("expected in this test") });
+        assert!(matches!(
+            block_on(bad),
+            Err::<(), _>(JoinError::Panicked(_))
+        ));
+        assert_eq!(block_on(runtime.spawn(async { 3 })).unwrap(), 3);
+    });
+}
+
+#[test]
+fn wakes_from_other_threads_are_not_lost() {
+    within(|| {
+        let runtime = Builder::new(3).watch(false).build().unwrap();
+        for _ in 0..if cfg!(miri) { 5 } else { 2000 } {
+            let ready = Arc::new(AtomicBool::new(false));
+            let (send, waker) = mpsc::channel();
+            let flag = ready.clone();
+            let task = runtime.spawn(poll_fn(move |context| {
+                if flag.load(SeqCst) {
+                    return Poll::Ready(());
+                }
+                send.send(context.waker().clone()).unwrap();
+                Poll::Pending
+            }));
+            let waker: std::task::Waker = waker.recv().unwrap();
+            ready.store(true, SeqCst);
+            waker.wake();
+            block_on(task).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_runtime_dropped_by_its_own_task_ends() {
+    within(|| {
+        let runtime = runtime(2);
+        let (send, receive) = mpsc::channel::<Runtime>();
+        let spawner = runtime.spawner();
+        let task = spawner.spawn(async move { drop(receive.recv().unwrap()) });
+        send.send(runtime).unwrap();
+        // The output exists before the worker notices the end.
+        block_on(task).unwrap();
+        while !matches!(block_on(spawner.spawn(async {})), Err(JoinError::Cancelled)) {}
+    });
+}
+
+fn _is_send<T: Send>(_: T) {}
+fn _handles_are_send(runtime: &Runtime) {
+    fn future<F: Future + Send>(future: F) -> F {
+        future
+    }
+    _is_send(future(runtime.spawn(async {})));
+}

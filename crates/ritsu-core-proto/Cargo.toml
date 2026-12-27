@@ -12,6 +12,8 @@ publish = false
 checked-cells = []
 # The future of a task lives in a box of its own, without unsafe code.
 boxed-futures = ["checked-cells"]
+# The latest task that a worker woke runs before the others, three times in a row at most.
+wake-slot = []
 
 [dev-dependencies]
 ritsu-core-loom = { path = "models/loom" }

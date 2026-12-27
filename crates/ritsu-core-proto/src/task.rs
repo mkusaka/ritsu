@@ -387,6 +387,12 @@ impl<H: Schedule> Drop for Runnable<H> {
 /// Keeps the memory of a task and can cancel it. It has no other right.
 pub struct Reference<H: Schedule>(Arc<dyn Run<H>>);
 
+impl<H: Schedule> Clone for Reference<H> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 impl<H: Schedule> Reference<H> {
     /// Ask the holder of the right to destroy the future.
     pub fn abort(self) {

@@ -19,6 +19,7 @@ shuttle = "0.9.12"
 [features]
 checked-cells = []
 boxed-futures = ["checked-cells"]
+wake-slot = []
 
 [lints.rust]
 unexpected_cfgs = "allow"
