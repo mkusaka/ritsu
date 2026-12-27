@@ -108,6 +108,10 @@ fn finish_retry<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     assert forall|v:ThreadView| #[trigger] pool.seen.contains(v) implies vs@.contains(v) by {assert(live.seen.contains(v));}
     result.unwrap()
 }
+spec fn outstanding_refresh(p:AtomicPointsTo<usize>,last:nat,v:ThreadView)->nat {
+    if p.get_timestamp(v).is_some() && p.get_timestamp(v).unwrap()<last {1} else {0}
+}
+
 // Execute the finite failure-side observation loop on the real count,
 // then feed its last word into one checked production clone attempt.
 fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
@@ -121,6 +125,12 @@ fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
         final(pool).seen==old(pool).seen,
         old(pool).count.get_timestamp(old(vs)@).is_some() ==>
             old(pool).count.get_timestamp(old(vs)@).unwrap()+out.1@<=old(pool).last,
+        one_step_back(old(pool).count,old(pool).last,old(vs)@) ==>
+            out.1@<=outstanding_refresh(old(pool).count,old(pool).last,old(vs)@),
+        out.0.is_none() && old(pool).count.get_timestamp(old(vs)@).is_some() ==>
+            final(pool).count.get_timestamp(final(vs)@).is_some() &&
+            final(pool).count.get_timestamp(final(vs)@).unwrap()>=
+                old(pool).count.get_timestamp(old(vs)@).unwrap()+out.1@,
         out.0.is_some() ==> final(pool).count.get_timestamp(final(vs)@).is_some()
             && final(pool).count.get_timestamp(final(vs)@).unwrap()>=final(pool).last,
         final(pool).last==old(pool).last+if out.0.is_some() {1nat} else {0nat},
@@ -144,7 +154,10 @@ fn measured_retain<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<&mut Pool<T>>,
     }
     let ghost loaded=vs@;
     let result=retain(p,Tracked(pool),Tracked(root),Tracked(&mut *vs),candidate);
-    proof {ThreadView::contains_trans(vs@,loaded,old(vs)@);}
+    proof {
+        ThreadView::contains_trans(vs@,loaded,old(vs)@);
+        if result.is_none() {pool.count.get_timestamp_monotonic(vs@,loaded);}
+    }
     (result,misses)
 }
 // Hold the original loan across both the retry reads and the discharge
@@ -154,6 +167,8 @@ fn retire_measured<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     requires linked(p,&pool),owns(&pool,&root),pool.n==1,
     ensures out.0==pool.credit.resource().value().value,out.1@<=pool.last-pool.base,
         final(vs)@.contains(old(vs)@),
+        one_step_back(pool.count,pool.last,old(vs)@) ==>
+            out.1@<=outstanding_refresh(pool.count,pool.last,old(vs)@),
         forall|v:ThreadView| #[trigger] pool.seen.contains(v) ==> final(vs)@.contains(v),
 {
     proof {root.agree(&pool.credit);}
@@ -258,6 +273,8 @@ fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
     ensures linked(p,&out.0@),owns(&out.0@,&out.1@),out.0@.n==1,
         out.0@.free==pool.free,out.0@.credit.resource()==pool.credit.resource(),
         out.2@@.contains(active@),out.6@<=1,
+        out.6@+outstanding_refresh(out.0@.count,out.0@.last,out.2@@)<=
+            outstanding_refresh(pool.count,pool.last,active@)+if out.4 {1nat} else {0nat},
         one_step_back(out.0@.count,out.0@.last,out.2@@),
         out.0@.last==pool.last+if out.4 {2nat} else {0nat},
         if out.4 {
@@ -297,9 +314,9 @@ fn rotate_credit<T>(p:*mut Allocation<T>,Tracked(pool):Tracked<Pool<T>>,
 
 #[verifier::spinoff_prover]
 fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
-    ->(out:(T,Ghost<Seq<ThreadView>>,Tracked<ViewSeen>))
+    ->(out:(T,Ghost<Seq<ThreadView>>,Tracked<ViewSeen>,Ghost<nat>))
     requires size_of::<Allocation<T>>()>0,
-    ensures out.0==value,out.1@.len()<=budget,
+    ensures out.0==value,out.3@<=out.1@.len()<=budget,
         out.1@.len()>0 ==> out.2@@.contains(peer@),
         forall|j:int| 0<=j<out.1@.len() ==> out.2@@.contains(#[trigger] out.1@[j]),
 {
@@ -309,10 +326,12 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
     let ghost free=pool.free;
     let ghost start=pool.last;
     let ghost mut departed=Seq::<ThreadView>::empty();
+    let ghost mut refreshes=0nat;
     let mut i=0usize;
     while i<budget
         invariant one_step_back(pool.count,pool.last,active@),
             i<=budget,departed.len()<=i,pool.last==start+2*departed.len(),
+            refreshes+outstanding_refresh(pool.count,pool.last,active@)<=departed.len(),
             linked(p,&pool),owns(&pool,&credit),pool.n==1,
             pool.credit.resource()==original,pool.free==free,original.value().value==value,
             departed.len()==0 ==> standby==peer,
@@ -326,6 +345,7 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
             rotate_credit(p,Tracked(pool),Tracked(credit),Tracked(active),Tracked(standby));
         proof {
             assert(misses<=1);
+            refreshes=refreshes+misses;
             if departed.len()>0 {
                 ThreadView::contains_trans(caller@,previous,peer@);
             }
@@ -349,14 +369,15 @@ fn rotate_many<T>(value:T,budget:usize,Tracked(peer):Tracked<ViewSeen>)
     assert(pool.last==start+2*departed.len());
     assert(pool.last<=start+2*budget);
     let ghost previous=active@;
-    let (result,_)=retire_measured(p,Tracked(pool),Tracked(credit),Tracked(&mut active));
+    let (result,Ghost(tail))=retire_measured(p,Tracked(pool),Tracked(credit),Tracked(&mut active));
+    assert(refreshes+tail<=departed.len());
     proof {
         if departed.len()>0 {ThreadView::contains_trans(active@,previous,peer@);}
         assert forall|j:int| 0<=j<departed.len() implies active@.contains(#[trigger] departed[j]) by {
             assert(pool.seen.contains(departed[j]));
         }
     }
-    (result,Ghost(departed),Tracked(active))
+    (result,Ghost(departed),Tracked(active),Ghost(refreshes+tail))
 }
 }
 }

@@ -5371,3 +5371,27 @@ modification behind, including after an unsuccessful retain that leaves
 the counter untouched. This limits the measured stale-read loop to one
 failed refresh per call. Additional writers invalidate that distance
 bound and remain outside this client.
+
+### B466. Account for freshness recovered by a failed attempt
+
+A retain attempt that did not mint a share cannot discard the timestamp
+advanced by its read loop. When at most one step behind, a failed
+refresh therefore consumes that lag. The final measured retirement
+inherits the same bound. These are observation counts, not elapsed
+time or a guarantee that an adversarial CAS must succeed.
+
+### B467. Charge all stale observations to completed transfers
+
+The alternating schedule now counts refresh failures through the retiring
+suffix. Each successful handoff can introduce at most one unit of lag.
+Any stale refresh consumes that lag even if the retain fails. An arbitrary
+number of unsuccessful offers cannot increase the total bound beyond the
+number of successful physical transfers. The check starts with the
+creator at the allocation's current timestamp.
+
+### B468. Reject phantom refreshes
+
+The weak control charges a further stale refresh on every offer,
+including offers made with an up-to-date view. It must violate the
+loop invariant that accounts for actual refreshes and outstanding lag
+using only the number of completed handoffs.
