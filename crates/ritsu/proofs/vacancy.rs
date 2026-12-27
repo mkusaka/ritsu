@@ -437,6 +437,57 @@ spec fn active<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,ti
             && edits[i]!=Edit::<W>::Drop(id)
 }
 
+// A ticket is stable across repolls, but its observer is not. Identify
+// the most recent registration for each cut that selects that ticket.
+spec fn assigns<W>(edits:Seq<Edit<W>>,id:u64,i:int)->bool {
+    match edits[i] {
+        Edit::Register(key,_)=>key==id,
+        _=>false,
+    }
+}
+
+spec fn observer_cut<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,
+        tip:int,origin:int)->bool {
+    &&& start<=origin<=tip
+    &&& origin==start || edits[origin]==Edit::Register(id,updates[origin][id])
+    &&& forall|i:int| origin<i<=tip ==> !(#[trigger] assigns(edits,id,i))
+    &&& forall|i:int| origin<=i<=tip ==> #[trigger] updates[i].contains_pair(id,updates[tip][id])
+}
+
+#[verifier::spinoff_prover]
+proof fn source_of_wait<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,
+        tip:int)->(origin:int)
+    requires active(updates,edits,id,start,tip),updates[tip].contains_key(id),
+    ensures observer_cut(updates,edits,id,start,tip,origin),
+    decreases tip-start,
+{
+    if start==tip {return start;}
+    assert(effect(updates[tip-1],updates[tip],edits[tip]));
+    if assigns(edits,id,tip) {
+        assert(edits[tip]==Edit::Register(id,updates[tip][id]));
+        return tip;
+    }
+    let before=updates[tip-1];
+    match edits[tip] {
+        Edit::Register(k,_)=>{assert(k!=id);},
+        Edit::Wake(Some(k))=>{assert(k!=id);},
+        Edit::Fallback(_,_,Some(k))=>{assert(k!=id);},
+        _=>{},
+    }
+    assert(before.contains_pair(id,updates[tip][id]));
+    assert(active(updates,edits,id,start,tip-1));
+    let prior=source_of_wait(updates,edits,id,start,tip-1);
+    assert forall|i:int| prior<=i<=tip implies
+        #[trigger] updates[i].contains_pair(id,updates[tip][id]) by {
+        if i<tip {assert(updates[i].contains_pair(id,before[id]));}
+    }
+    prior
+}
+
+spec fn traced_wait<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,tip:int)->bool {
+    exists|origin:int| #[trigger] observer_cut(updates,edits,id,start,tip,origin)
+}
+
 proof fn if_missing<W>(updates:Seq<Map<u64,W>>,edits:Seq<Edit<W>>,id:u64,start:int,tip:int)
     requires active(updates,edits,id,start,tip),!updates[tip].contains_key(id),
     ensures exists|k:int|start<k<=tip && #[trigger] issued(updates,edits,id,k),
@@ -477,12 +528,26 @@ fn release_check<W>(queue:&mut Queue<W>,observed:usize,id:u64,
                 && final(queue).parked@==old(queue).parked@.remove(key),
             None=>final(queue).parked@==old(queue).parked@,
         },
+        p.registered<=tip && updates[tip].contains_key(id) ==>
+            traced_wait(updates,edits,id,p.registered,tip),
+        forall|i:int| p.registered<i<=tip && #[trigger] issued(updates,edits,id,i) ==>
+            traced_wait(updates,edits,id,p.registered,i-1),
         depleted(masks,p.returned)
         || (exists|k:int|p.registered<k<=tip && #[trigger] issued(updates,edits,id,k))
         || (out.is_some() && out.unwrap().0<=id && updates[tip].contains_key(out.unwrap().0)
             && out.unwrap().1==updates[tip][out.unwrap().0]),
 {
     proof {
+        if p.registered<=tip && updates[tip].contains_key(id) {
+            let current=source_of_wait(updates,edits,id,p.registered,tip);
+            assert(observer_cut(updates,edits,id,p.registered,tip,current));
+        }
+        assert forall|i:int| p.registered<i<=tip && #[trigger] issued(updates,edits,id,i) implies
+            traced_wait(updates,edits,id,p.registered,i-1) by {
+            assert(active(updates,edits,id,p.registered,i-1));
+            let prior=source_of_wait(updates,edits,id,p.registered,i-1);
+            assert(observer_cut(updates,edits,id,p.registered,i-1,prior));
+        }
         if !depleted(masks,p.returned) {
             assert forall|k:int|p.returned<=k<masks.len() implies #[trigger] masks[k]!=0 by {}
             no_double_miss(p,updates,masks,id);

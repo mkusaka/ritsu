@@ -1551,3 +1551,148 @@ fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal(
         drop(held);
     });
 }
+
+#[test]
+fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
+    bounded(|| {
+        for (pinned, keep) in [(false, false), (false, true), (true, false), (true, true)] {
+            let rt = Runtime::new(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let wait = || {
+                let spawner = rt.spawner();
+                Box::pin(async move {
+                    if pinned {
+                        spawner.spawn_on_wait(0, pending::<()>()).await
+                    } else {
+                        spawner.spawn_wait(pending::<()>()).await
+                    }
+                })
+            };
+            let mut first = wait();
+            let mut next = wait();
+            let mut late = wait();
+            let callback = Arc::new(Repoll(std::sync::Mutex::new(None)));
+            let wake = Waker::from(callback.clone());
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending());
+            let stale = Arc::<Parent>::default();
+            assert!(stale.poll(next.as_mut()).is_pending());
+
+            let spawner = rt.spawner();
+            let (send, receive) = mpsc::channel();
+            *callback.0.lock().unwrap() = Some(Box::new(move || {
+                // Force both rechecks to fail. One keeps its existing
+                // ticket and the other is outside the release snapshot.
+                let guard = spawner.spawn(pending::<()>()).unwrap();
+                let current = Arc::<Parent>::default();
+                let newcomer = Arc::<Parent>::default();
+                assert!(current.poll(next.as_mut()).is_pending());
+                assert!(newcomer.poll(late.as_mut()).is_pending());
+                let retained = keep.then_some(next);
+                let batch = (guard, retained, late, current, newcomer);
+                send.send(batch).unwrap();
+                panic!("select the next observer after reentry");
+            }));
+            held.finish();
+            let (guard, retained, late, current, newcomer) = receive.recv_timeout(LIMIT).unwrap();
+            assert_eq!(stale.wakes(), 0);
+            assert_eq!(Arc::strong_count(&stale), 1);
+            assert_eq!(current.wakes(), usize::from(keep));
+            assert_eq!(newcomer.wakes(), 0);
+            drop(retained);
+            assert_eq!(newcomer.wakes(), usize::from(keep));
+            drop((first, late));
+            guard.abort();
+            assert!(rt.block_on(guard).unwrap_err().is_cancelled());
+        }
+    });
+}
+
+#[test]
+fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
+    struct Receipt(usize, Arc<AtomicUsize>);
+    impl Drop for Receipt {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            if self.0 != 0 {
+                std::panic::panic_any(self.0);
+            }
+        }
+    }
+
+    bounded(|| {
+        let rt = Runtime::with_work_stealing(2, 6).unwrap();
+        let spawner = rt.spawner();
+        let hold = |id| {
+            let (started, wait) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let task = spawner
+                .spawn_on(id, async move {
+                    started.send(thread::current().id()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                })
+                .unwrap();
+            (release, task, wait.recv_timeout(LIMIT).unwrap())
+        };
+        let (resume, owner, _) = hold(0);
+        let (release, thief, destination) = hold(1);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let enqueue = |id| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let receipt = Receipt(id, drops.clone());
+            let seen = polls.clone();
+            let task = spawner
+                .spawn_on(0, async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    drop(receipt);
+                })
+                .unwrap();
+            (id, task, drops)
+        };
+        let movable = || {
+            spawner
+                .spawn_preferred(0, async { thread::current().id() })
+                .unwrap()
+        };
+        let mut pinned = vec![enqueue(1)];
+        let left = movable();
+        pinned.push(enqueue(0));
+        let right = movable();
+        pinned.push(enqueue(2));
+        release.send(()).unwrap();
+        let ex = LocalExecutor::new();
+        ex.run_until(thief).unwrap();
+        for task in [left, right] {
+            assert_eq!(ex.run_until(task).unwrap(), destination);
+        }
+        // Reuse one of the two interior holes. Queue order now differs
+        // from the order of values in the backing vector.
+        pinned.push(enqueue(3));
+        let occupied = [(); 6].map(|()| spawner.spawn_on(1, pending::<()>()).unwrap());
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                // The second lane cannot admit a seventh job. Its
+                // rejection confirms closure before the owner resumes.
+                let request = spawner.spawn_on_wait(1, pending::<()>());
+                let error = LocalExecutor::new().run_until(request).unwrap_err();
+                assert!(error.is_closed());
+                resume.send(()).unwrap();
+            });
+            rt.shutdown();
+        });
+        ex.run_until(owner).unwrap();
+        drop(occupied);
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+        for (id, task, drops) in pinned {
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            let error = ex.run_until(task).unwrap_err();
+            if id == 0 {
+                assert!(error.is_cancelled());
+            } else {
+                assert_eq!(*error.into_panic().downcast::<usize>().unwrap(), id);
+            }
+        }
+    });
+}

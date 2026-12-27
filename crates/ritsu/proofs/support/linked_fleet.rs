@@ -1104,3 +1104,123 @@ proof fn linked_service(states:Seq<Fleet>,events:Seq<(Job,Action)>,cap:nat,
     assert(served_once(states,events,cap,j,i));
 }
 }
+
+// The detached Vec also owns cells outside its logical FIFO. At zero
+// length prove that the free list covers every cell, including holes
+// left by past steals. An empty FIFO alone would not imply this.
+verus! {
+spec fn cell_ids(n:nat)->Set<usize>
+    decreases n,
+{
+    if n==0 {Set::empty()} else {cell_ids((n-1) as nat).insert((n-1) as usize)}
+}
+
+proof fn cell_count(n:nat)
+    requires n<=usize::MAX,
+    ensures cell_ids(n).len()==n,
+        forall|id:usize| #[trigger] cell_ids(n).contains(id) == (id < n),
+    decreases n,
+{
+    if n==0 {
+        assert(cell_ids(n) =~= Set::<usize>::empty());
+    } else {
+        let id=(n-1) as usize;
+        cell_count(id as nat);
+        assert(!cell_ids(id as nat).contains(id));
+        assert(cell_ids(n) =~= cell_ids(id as nat).insert(id));
+        assert forall|k:usize| #[trigger] cell_ids(n).contains(k) == (k < n) by {
+            assert(cell_ids(id as nat).contains(k)==(k < id));
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn only_free_cells<T>(q:&AdmissionDeque<T>,free:Seq<usize>)
+    requires linked(q,Seq::empty(),free),
+    ensures forall|i:int| 0<=i<q.cells.len() ==> (#[trigger] q.cells[i].value).is_none(),
+{
+    let all=cell_ids(q.cells.len() as nat);
+    let available=free.to_set();
+    cell_count(q.cells.len() as nat);
+    free.unique_seq_to_set();
+    assert forall|id:usize| available.contains(id) implies #[trigger] all.contains(id) by {
+        let k=choose|k:int| 0<=k<free.len() && free[k]==id;
+        assert(vacant(q,free,k));
+    }
+    assert forall|i:int| 0<=i<q.cells.len() implies (#[trigger] q.cells[i].value).is_none() by {
+        let id=i as usize;
+        if !available.contains(id) {
+            assert(available.insert(id).subset_of(all));
+            vstd::set_lib::lemma_len_subset(available.insert(id),all);
+            assert(false);
+        }
+        let k=choose|k:int| 0<=k<free.len() && free[k]==id;
+        assert(vacant(q,free,k));
+    }
+}
+}
+
+// Normalize a detached batch to FIFO order with typed moves. The
+// consuming destructor may subsequently visit it in any permutation.
+verus! {
+#[verifier::spinoff_prover]
+fn collect_links<F>(q:&mut AdmissionDeque<(bool,F,u64)>,Ghost(ids):Ghost<Seq<usize>>,
+        Ghost(holes):Ghost<Seq<usize>>,Ghost(moves):Ghost<Seq<usize>>,Ghost(w):Ghost<nat>)
+        ->(out:Vec<(bool,F,u64)>)
+    requires realizes(old(q),ids,holes,moves,w),
+    ensures out@==items(old(q),ids),final(q).len==0,
+        forall|i:int| 0<=i<final(q).cells.len() ==> (#[trigger] final(q).cells[i].value).is_none(),
+{
+    let mut batch=Vec::new();
+    let ghost mut s=ids;
+    let ghost mut f=holes;
+    let ghost mut m=moves;
+    while q.len>0
+        invariant realizes(q,s,f,m,w),batch@+items(q,s)==items(old(q),ids),
+        decreases s.len(),
+    {
+        let ghost prior=items(q,s);
+        let ghost prefix=batch@;
+        let ghost rest=remaining_mobile(q,s,m,0);
+        let token=take_link(q,false,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
+        batch.push(token);
+        proof {
+            f=seq![s[0]]+f;
+            s=s.remove(0);
+            m=rest;
+            assert(prior =~= seq![token]+items(q,s));
+            assert(batch@+items(q,s) =~= prefix+prior);
+        }
+    }
+    proof {
+        assert(s =~= Seq::<usize>::empty());
+        only_free_cells(q,f);
+        assert(items(q,s) =~= Seq::<(bool,F,u64)>::empty());
+        assert(batch@ =~= items(old(q),ids));
+    }
+    batch
+}
+
+#[verifier::spinoff_prover]
+fn closed_links<F,H>(lane:&mut crate::Locked<F,H>,q:&mut AdmissionDeque<(bool,F,u64)>,
+        order:&Vec<usize>,count:usize,armed:bool,Ghost(run):Ghost<Fleet>,Ghost(w):Ghost<nat>,
+        Ghost(cap):Ghost<nat>,Ghost(s):Ghost<Seq<usize>>,Ghost(f):Ghost<Seq<usize>>,
+        Ghost(m):Ghost<Seq<usize>>)->(out:(Vec<(bool,F,u64)>,bool,Ghost<Fleet>))
+    requires consistent(run,cap),run.workers.contains_key(w),realizes(old(q),s,f,m,w),
+        super::retiring(*old(lane),items(old(q),s),run.workers[w],count),
+        order.len()==s.len(),
+        forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
+    ensures out.0.len()==s.len(),out.1==(armed && s.len()>0),
+        super::retirement_log(items(old(q),s),order@,out.0@),
+        final(lane).live+count+s.len()==old(lane).live,
+        consistent(out.2@,cap),out.2@.workers.contains_key(w),out.2@.workers[w].queued.is_empty(),
+        super::retiring(*final(lane),Seq::<(bool,F,u64)>::empty(),out.2@.workers[w],0),
+        final(q).len==0,
+        forall|i:int| 0<=i<final(q).cells.len() ==> (#[trigger] final(q).cells[i].value).is_none(),
+{
+    let mut batch=collect_links(q,Ghost(s),Ghost(f),Ghost(m),Ghost(w));
+    let disposal=super::finish_closed(lane,&mut batch,order,count,armed,Ghost(run),Ghost(w),Ghost(cap));
+    assert(batch@ =~= Seq::<(bool,F,u64)>::empty());
+    disposal
+}
+}

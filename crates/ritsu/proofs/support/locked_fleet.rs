@@ -963,6 +963,50 @@ fn discard_closed<F,H>(lane:&Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,at:usize,
 // step. This client retains the tokens instead of executing arbitrary
 // user destructors. The final serial drain can leave owner-local jobs.
 verus! {
+// Recover the exact typed packet at each destructor cut, even when
+// the caller's destruction order differs from the FIFO traversal.
+spec fn pending_batch<T>(source:Seq<T>,order:Seq<usize>,n:nat)->Seq<T>
+    decreases n,
+{
+    if n==0 || n>order.len() {source}
+    else {
+        let prior=pending_batch(source,order,(n-1) as nat);
+        let at=order[n-1] as int;
+        if at<prior.len() {prior.remove(at)} else {prior}
+    }
+}
+
+spec fn retirement_entry<T>(source:Seq<T>,order:Seq<usize>,log:Seq<T>,i:int)->bool {
+    let before=pending_batch(source,order,i as nat);
+    &&& order[i]<before.len()
+    &&& log[i]==before[order[i] as int]
+}
+
+spec fn retirement_log<T>(source:Seq<T>,order:Seq<usize>,log:Seq<T>)->bool {
+    &&& log.len()<=order.len()
+    &&& forall|i:int| 0<=i<log.len() ==> #[trigger] retirement_entry(source,order,log,i)
+}
+
+proof fn log_step<T>(source:Seq<T>,order:Seq<usize>,log:Seq<T>,rest:Seq<T>,at:usize)
+    requires retirement_log(source,order,log),log.len()<order.len(),
+        rest==pending_batch(source,order,log.len()),at==order[log.len() as int],at<rest.len(),
+    ensures retirement_log(source,order,log.push(rest[at as int])),
+        pending_batch(source,order,log.len()+1)==rest.remove(at as int),
+{
+    let out=log.push(rest[at as int]);
+    assert(out.len()<=order.len());
+    assert forall|i:int| 0<=i<out.len() implies #[trigger] retirement_entry(source,order,out,i) by {
+        if i<log.len() {
+            assert(retirement_entry(source,order,log,i));
+            assert(out[i]==log[i]);
+        } else {
+            assert(i==log.len());
+            assert(out[i]==rest[at as int]);
+        }
+    }
+    assert(retirement_log(source,order,out));
+}
+
 #[verifier::spinoff_prover]
 fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         order:&Vec<usize>,prior_count:usize,armed:bool,Ghost(f):Ghost<Fleet>,Ghost(w):Ghost<nat>,
@@ -972,6 +1016,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         order.len()==old(batch).len(),
         forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
     ensures final(batch).len()==0,out.0.len()==old(batch).len(),
+        retirement_log(old(batch)@,order@,out.0@),
         out.1==(armed && old(batch).len()>0),
         final(lane).live+prior_count+old(batch).len()==old(lane).live,
         consistent(out.2@,cap),out.2@.workers.contains_key(w),
@@ -989,6 +1034,8 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
             retiring(*lane,batch@,current.workers[w],due),pending.holds(due),
             lane.live==old(lane).live,
             tokens.len()+batch.len()==old(batch).len(),order.len()==old(batch).len(),
+            retirement_log(old(batch)@,order@,tokens@),
+            batch@==pending_batch(old(batch)@,order@,tokens.len() as nat),
             due==prior_count+tokens.len(),asked==(armed && tokens.len()>0),
             pending.armed()==(armed && tokens.len()==0),
             forall|i:int|0<=i<order.len() ==> #[trigger] order@[i]<order.len()-i,
@@ -997,6 +1044,7 @@ fn finish_closed<F,H>(lane:&mut Locked<F,H>,batch:&mut Vec<(bool,F,u64)>,
         let index=tokens.len();
         assert(order@[index as int]<order.len()-index);
         let at=order[index];
+        proof {log_step(old(batch)@,order@,tokens@,batch@,at);}
         let (token,next,wake)=discard_closed(lane,batch,at,pending,
             Ghost(current),Ghost(w),Ghost(cap),Ghost(due));
         proof {

@@ -424,6 +424,11 @@ if __name__ == '__main__':
         linked = with_links(code)
         for target, old, new in [
             ('repoll', 'assert(plan.is_none());arm(worker,wake)', 'assert(plan.is_none());(true,None)'),
+            ('closed_links', '\n    disposal\n', '\n    (disposal.0,false,disposal.2)\n'),
+            ('closed_links', '\n    disposal\n',
+             '\n    let (mut retired,wake,last)=disposal;'
+             'if retired.len()>0 {let v=retired.pop().unwrap();retired.push((!v.0,v.1,v.2));}'
+             '(retired,wake,last)\n'),
             ('boxed_overlap', 'if requested && !busy {disarm(&mut worker)}',
              'if !requested && !busy {disarm(&mut worker)}'),
         ]:
@@ -492,6 +497,7 @@ if __name__ == '__main__':
             ('*future = Some(error.into_inner());', '', 'retry', 'postcondition not satisfied'),
             ('future = rejected;', 'return Err(SpawnError{kind,future:rejected});',
              'submit', 'postcondition not satisfied'),
+            ('        return tip;', '        return start;', 'source_of_wait', 'postcondition not satisfied'),
             ('if observed!=0 {', 'if observed>1 {', 'release_check', 'postcondition not satisfied'),
             ('(batch,calls)', 'if calls.len()>0 {let _=calls.pop();}(batch,calls)',
              'consume_batch', 'postcondition not satisfied'),

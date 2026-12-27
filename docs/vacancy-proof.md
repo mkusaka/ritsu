@@ -719,3 +719,54 @@ callback cancels the second submission and panics. The iterator
 must still call both the stale observer and the last live one once.
 Six unstarted jobs return to their callers with a closed error.
 The three withdrawn jobs release their captures during the callbacks.
+
+### Latest observer at release
+
+A stable ticket alone cannot identify which waker was selected. The
+map history records the actual waker at registration, so this property
+can be checked without a stronger atomic model. For a still-live waiter,
+`source_of_wait` derives either its observer at the starting cut or
+the last registration before selection. It proves no newer binding
+intervenes and the exact entry persists throughout that interval.
+`release_check` covers the current map and every earlier selection
+after registration, including fallback and close. A control always
+attributes a refreshed ticket to its initial observer. The history
+assumes the queue lock serializes the recorded edits. It does not
+assume delivery of a selected callback.
+
+The corresponding runtime regression blocks a release callback while
+it replaces the next ticket's observer, registers a newer ticket, and
+optionally removes the original successor. The callback then panics.
+Only a surviving successor receives that release. Cancelling the
+selected successor passes the signal to the newer ticket. Both shared
+and pinned queues are exercised.
+
+### Physical slots at shutdown
+
+The closed-lane proof can use typed moves to normalize the detached
+`AdmissionDeque` to a batch before applying the existing arbitrary
+destruction order. Every linked extraction moves the original token.
+Once the logical sequence is empty, the free list is a duplicate-free
+sequence as long as the cell vector. Its index bounds then imply
+every cell is free, including holes left by steals. `closed_links`
+connects this empty storage to the fleet release and pending drain.
+A control suppresses the requested wake after disposal.
+
+This normalization is a proof of ownership at the destruction
+boundary. The production code drops the detached Vec directly.
+Rust drop glue must visit each occupied field once, and the existing
+serial drain and callback assumptions still apply.
+
+The shutdown regression blocks both workers and places two movable
+jobs between three pinned jobs on the first worker. The second worker
+steals both jobs. One freed cell is reused before closing the runtime.
+The first worker stays blocked until the second lane refuses admission,
+so none of the queued payloads begin polling. The test checks one
+destructor call per occupied cell, one clean cancellation, and three
+distinct cleanup panic payloads returned to their original handles.
+
+The returned retirement log is checked entry by entry. Given the
+caller's order of removals in the shrinking vector, each entry must
+be the corresponding complete packet from the original linked FIFO.
+This preserves payload and reservation identity when two jobs have
+the same movement policy or output type.
