@@ -20,7 +20,7 @@ use crate::{
         self,
         sync::{
             atomic::{
-                AtomicBool, AtomicU32, AtomicUsize,
+                AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
                 Ordering::{Relaxed, SeqCst},
             },
             Arc, Condvar, Mutex, MutexGuard,
@@ -43,8 +43,13 @@ use std::{
 const HAUL: usize = 32;
 /// Turns after which a busy worker looks at one other worker.
 const LOOK_AT_PEER: u32 = 32;
-/// Turns after which a busy worker looks for events.
+/// A busy worker looks for events after this many turns or this time, whichever is
+/// first. The time matters for long turns: 64 of 100 µs each would take 6.4 ms.
 const LOOK_AT_EVENTS: u32 = 64;
+const LOOK_AFTER: Duration = Duration::from_micros(50);
+/// Call a sleeper only for work that is still left after another turn. A short task is
+/// done before the sleeper has woken up. If the turn is a long one, the watcher helps.
+const PATIENT: bool = cfg!(feature = "patient-call");
 /// How long the watching sleeper lets a worker be busy with one turn.
 const WATCH: Duration = Duration::from_millis(5);
 /// How often in a row the slot for the latest wake is served first.
@@ -108,9 +113,12 @@ pub(crate) struct Shared {
     closing: AtomicBool,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: bool,
-    watched: AtomicBool,
-    /// The number of the watcher plus one while it sleeps without a limit.
+    /// The number of the watcher plus one, or zero.
+    watcher: AtomicUsize,
+    /// The same while the watcher sleeps without a limit, because all others sleep.
     resting: AtomicUsize,
+    /// Sleepers without a limit that are not the watcher.
+    deep: AtomicU64,
     ended: Mutex<Vec<usize>>,
     end: Condvar,
 }
@@ -341,7 +349,7 @@ impl Shared {
         locked.queue.push_woken(task);
         let spare = locked.queue.spare();
         drop(locked);
-        if spare {
+        if spare && !PATIENT {
             self.call();
         }
     }
@@ -457,9 +465,8 @@ impl Shared {
                 .others(me)
                 .any(|peer| self.workers[peer].lock().queue.spare());
         if !found {
-            if self.watch && !self.watched.swap(true, SeqCst) {
+            if self.watch {
                 self.watch(own);
-                self.watched.store(false, SeqCst);
             } else {
                 self.park(own, None);
             }
@@ -471,28 +478,69 @@ impl Shared {
         }
     }
 
-    /// Sleep like the others, but look for stuck workers meanwhile. If all sleep for a
-    /// whole period, nothing can be stuck, and the first one to wake up calls.
+    /// Sleep so that a worker with a long turn is noticed. **While a worker is awake, at
+    /// least one sleeper has a limit:**
+    ///
+    /// 1. Every sleep starts with a limit. Short ones end before it.
+    /// 2. After the first period one sleeper is the watcher and keeps its limit. The
+    ///    others sleep on without one.
+    /// 3. A watcher that leaves wakes one of those, which starts at 1. It has slept for a
+    ///    period, so this is rare.
+    /// 4. If all sleep, the watcher needs no limit either. The first one to leave wakes it.
     fn watch(&self, own: &mut Own) {
         let me = own.me;
+        for peer in self.others(me) {
+            own.seen[peer] = Some(self.workers[peer].turns.load(Relaxed));
+        }
         loop {
             if self.park(own, Some(WATCH)) || self.has_work(me) || !self.idle.is_asleep(me) {
                 return;
             }
+            let watches = self
+                .watcher
+                .compare_exchange(0, me + 1, SeqCst, SeqCst)
+                .is_ok();
+            if watches {
+                break;
+            }
+            self.deep.fetch_or(1 << me, SeqCst);
+            // A watcher that leaves clears its number first and then looks at the bits.
+            if self.watcher.load(SeqCst) != 0 {
+                self.park(own, None);
+                self.deep.fetch_and(!(1 << me), SeqCst);
+                return;
+            }
+            self.deep.fetch_and(!(1 << me), SeqCst);
+        }
+        self.keep_watch(own);
+        self.watcher.store(0, SeqCst);
+        let deep = self.deep.load(SeqCst);
+        if deep != 0 {
+            self.driver.unpark(deep.trailing_zeros() as usize);
+        }
+    }
+
+    /// The watcher after its first period.
+    fn keep_watch(&self, own: &mut Own) {
+        let me = own.me;
+        loop {
             for peer in self.others(me) {
                 if self.rescue(own, peer) {
                     return;
                 }
             }
+            let mut limit = Some(WATCH);
             if self.idle.all_asleep() {
-                self.resting.swap(me + 1, SeqCst);
+                self.resting.store(me + 1, SeqCst);
                 // Whoever wakes up after this look sees that we rest.
                 if self.idle.all_asleep() {
-                    self.park(own, None);
-                    self.resting.swap(0, SeqCst);
-                    return;
+                    limit = None;
                 }
-                self.resting.swap(0, SeqCst);
+            }
+            let woken = self.park(own, limit);
+            self.resting.store(0, SeqCst);
+            if woken || self.has_work(me) || !self.idle.is_asleep(me) {
+                return;
             }
         }
     }
@@ -501,13 +549,21 @@ impl Shared {
     fn work(&self, current: &Current, own: &mut Own) {
         let me = own.me;
         let worker = &self.workers[me];
+        let hub = Driver::hub_of(me);
         let mut again = None;
         let mut turn = 0u32;
+        let (mut turns, mut looked) = (0, sys::time::now());
+        let mut spare_before = false;
         while !self.closing.load(Relaxed) {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
-            if turn.is_multiple_of(LOOK_AT_EVENTS) {
-                self.driver.look(me, Driver::hub_of(me), &mut own.scratch);
+            turns += 1;
+            if self.driver.is_used(hub) {
+                let now = sys::time::now();
+                if turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER {
+                    (turns, looked) = (0, now);
+                    self.driver.look(me, hub, &mut own.scratch);
+                }
             }
             if turn.is_multiple_of(LOOK_AT_PEER) && self.workers.len() > 1 {
                 let round = (turn / LOOK_AT_PEER) as usize % (self.workers.len() - 1);
@@ -526,13 +582,17 @@ impl Shared {
             let Some(task) = next else {
                 if !self.search(me) {
                     self.sleep(own);
+                    // The sleep was a look as well.
+                    (turns, looked) = (0, sys::time::now());
                 }
+                spare_before = false;
                 continue;
             };
             self.idle.found(me);
-            if spare {
+            if spare && (spare_before || !PATIENT) {
                 self.call();
             }
+            spare_before = spare;
             if task.header().limit.is_some() {
                 again = run_limited(current, task);
             } else {
@@ -693,7 +753,7 @@ impl Spawner {
         let spare = locked.queue.spare();
         drop(locked);
         if here {
-            if spare {
+            if spare && !PATIENT {
                 shared.call();
             }
         } else if shared.idle.leave(home.worker) {
@@ -801,8 +861,9 @@ impl Builder {
             turn: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
             watch: self.watch,
-            watched: AtomicBool::new(false),
+            watcher: AtomicUsize::new(0),
             resting: AtomicUsize::new(0),
+            deep: AtomicU64::new(0),
             ended: Mutex::default(),
             end: Condvar::new(),
         });

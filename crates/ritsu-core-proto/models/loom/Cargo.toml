@@ -21,6 +21,7 @@ checked-cells = []
 boxed-futures = ["checked-cells"]
 wake-slot = []
 shared-driver = []
+patient-call = []
 
 [lints.rust]
 unexpected_cfgs = "allow"

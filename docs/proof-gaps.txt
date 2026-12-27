@@ -25,6 +25,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs close
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
+direct  crates/ritsu-core-proto/src/runtime.rs keep_watch
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs offer

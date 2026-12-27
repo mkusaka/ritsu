@@ -348,6 +348,59 @@ fn block_until(gate: &(Mutex<bool>, shuttle::sync::Condvar)) {
     }
 }
 
+/// Move the clock whenever somebody waits for it, until the guard is dropped.
+struct Clock(Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
+impl Clock {
+    fn start(world: &World) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let (stop, world) = (done.clone(), world.clone());
+        let thread = thread::spawn(move || {
+            while !stop.load(SeqCst) {
+                world.advance_to_next();
+                thread::yield_now();
+            }
+        });
+        Self(done, Some(thread))
+    }
+    fn stop(mut self) {
+        self.0.store(true, SeqCst);
+        self.1.take().unwrap().join().unwrap();
+    }
+}
+
+// Whoever slept first watched the others. If just this worker got the long turn, nobody
+// watched any more. All sleep for a while first, so that every role is taken.
+simulate!(
+    a_task_queued_during_a_long_turn_is_rescued,
+    (50, 15),
+    CALM,
+    |world, rng| {
+        let mut rng = rng;
+        let runtime = Builder::new(2 + rng.below(2)).build().unwrap();
+        let clock = Clock::start(&world);
+        for _ in 0..1 + rng.below(2) {
+            // From nothing to several periods of the watcher.
+            for _ in 0..rng.below(4) {
+                world.advance(Duration::from_millis(6));
+                (0..20).for_each(|_| thread::yield_now());
+            }
+            let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+            let parent = runtime.spawn(async move {
+                let open = gate.clone();
+                // The only task in the queue, so nobody is called for it.
+                let child = Spawner::current().unwrap().spawn(async move {
+                    *open.0.lock().unwrap() = true;
+                    open.1.notify_all();
+                });
+                block_until(&gate);
+                child.await.unwrap();
+            });
+            block_on(parent).unwrap();
+        }
+        clock.stop();
+    }
+);
+
 // One worker is blocked by a task that waits for a thing that only a socket of the same
 // worker brings. A sleeper has to look after it.
 simulate!(

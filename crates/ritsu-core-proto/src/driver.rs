@@ -24,7 +24,7 @@ use crate::{
                 AtomicBool, AtomicU8, AtomicUsize,
                 Ordering::{Relaxed, SeqCst},
             },
-            Condvar, Mutex,
+            Mutex,
         },
         Event,
     },
@@ -52,8 +52,61 @@ struct Seat {
     token: AtomicU8,
     /// Whether it sleeps in its hub. Written before PARKED.
     in_hub: AtomicBool,
+    bell: Bell,
+}
+
+/// The sleep of a worker that does not wait in a hub.
+#[cfg(not(ritsu_model = "shuttle"))]
+#[derive(Default)]
+struct Bell {
     lock: Mutex<()>,
-    bell: Condvar,
+    rung: sys::sync::Condvar,
+}
+#[cfg(not(ritsu_model = "shuttle"))]
+impl Bell {
+    fn new() -> io::Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn wait(&self, token: &AtomicU8, limit: Option<Duration>) {
+        let mut guard = self.lock.lock().unwrap();
+        while token.load(SeqCst) == PARKED {
+            match limit {
+                None => guard = self.rung.wait(guard).unwrap(),
+                Some(limit) => {
+                    drop(self.rung.wait_timeout(guard, limit).unwrap());
+                    break;
+                }
+            }
+        }
+    }
+
+    fn ring(&self) {
+        // The lock is held from the look at the token to the sleep.
+        drop(self.lock.lock().unwrap());
+        self.rung.notify_one();
+    }
+}
+
+/// The condition variable of Shuttle never times out, and then a watcher never looks. A
+/// queue without sources sleeps by the clock of the simulated world.
+#[cfg(ritsu_model = "shuttle")]
+struct Bell(Queue);
+#[cfg(ritsu_model = "shuttle")]
+impl Bell {
+    fn new() -> io::Result<Self> {
+        Queue::new().map(Self)
+    }
+
+    fn wait(&self, _: &AtomicU8, limit: Option<Duration>) {
+        let deadline = limit.map(|limit| sys::time::now() + limit);
+        self.0
+            .wait(&mut Queue::buffer(), &mut Vec::new(), false, deadline);
+    }
+
+    fn ring(&self) {
+        self.0.notify();
+    }
 }
 
 struct Sources {
@@ -181,13 +234,14 @@ impl Driver {
         Ok(Self {
             hubs: (0..hubs).map(|_| Hub::new()).collect::<io::Result<_>>()?,
             seats: (0..workers)
-                .map(|_| Seat {
-                    token: AtomicU8::new(EMPTY),
-                    in_hub: AtomicBool::new(false),
-                    lock: Mutex::new(()),
-                    bell: Condvar::new(),
+                .map(|_| {
+                    Ok(Seat {
+                        token: AtomicU8::new(EMPTY),
+                        in_hub: AtomicBool::new(false),
+                        bell: Bell::new()?,
+                    })
                 })
-                .collect(),
+                .collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
         })
     }
@@ -252,16 +306,7 @@ impl Driver {
             hub.queue
                 .wait(&mut scratch.raw, &mut scratch.events, false, deadline);
         } else {
-            let mut guard = seat.lock.lock().unwrap();
-            while seat.token.load(SeqCst) == PARKED {
-                match limit {
-                    None => guard = seat.bell.wait(guard).unwrap(),
-                    Some(limit) => {
-                        drop(seat.bell.wait_timeout(guard, limit).unwrap());
-                        break;
-                    }
-                }
-            }
+            seat.bell.wait(&seat.token, limit);
         }
         let woken = seat.token.swap(EMPTY, SeqCst) == NOTIFIED;
         if in_hub {
@@ -280,10 +325,13 @@ impl Driver {
         if seat.in_hub.load(SeqCst) {
             self.hubs[Self::hub_of(worker)].queue.notify();
         } else {
-            // The lock is held from the look at the token to the sleep.
-            drop(seat.lock.lock().unwrap());
-            seat.bell.notify_one();
+            seat.bell.ring();
         }
+    }
+
+    /// Whether a look can find anything.
+    pub(crate) fn is_used(&self, hub: usize) -> bool {
+        self.hubs[hub].used.load(SeqCst) != 0
     }
 
     /// Deliver what is there without waiting. `worker` is the current one and `hub` can

@@ -116,8 +116,8 @@ list of the tasks that were spawned there. See the rules at the top of
 | Spawn or wake on a worker | It stays there. A sleeper is called only if a task waits behind another one |
 | Wake from outside | The workers in turn. The chosen one is woken if it sleeps |
 | Search | Half of a queue, at most 32. While one worker searches, no other is called |
-| Stuck worker | It has not ended a turn between two looks. A busy peer looks every 32 turns, and one sleeper every 5 ms while anyone is awake. Then even the last task is taken |
-| Idle process | No periodic wakes. The looking sleeper rests after 5 ms in which all slept |
+| Stuck worker | It has not ended a turn between two looks. A busy peer looks every 32 turns, and at least one sleeper every 5 ms while anyone is awake. Then even the last task is taken. The rules are at `Shared::watch` |
+| Idle process | No periodic wakes. The watching sleeper rests after 5 ms in which all slept |
 | End of a worker | It refuses new tasks, aborts those in its list and stays until its queue is empty and its pinned tasks are gone. Later wakes go to other workers, or destroy the task if none is left |
 | Pinned against movable | They alternate |
 
@@ -157,6 +157,20 @@ Everything else reads until the kernel would block.
 
 **Known gap:** on Linux a sleep that is limited by a timer is rounded up to a
 millisecond. The present driver has a timerfd for that.
+
+### A fault in the first version
+
+macOS CI showed it once: a task that was queued during a long turn waited for the end of
+that turn. The first worker to sleep was the watcher, and all others slept without a limit.
+If the watcher itself got the long turn, nobody was left to look. Loom and the
+simulation missed it, because a condition variable never times out there, so no test
+could use the watcher.
+
+- **Checks:** in the simulation, workers now sleep by its clock. The first seed of the
+  new test finds the old fault.
+- **Protocol:** every sleep starts with a limit, one sleeper keeps it, and a watcher that
+  leaves wakes another one. It has slept for 5 ms by then, so this happens at most 200
+  times a second.
 
 ### Checks
 

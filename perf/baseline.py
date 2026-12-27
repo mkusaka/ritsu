@@ -28,6 +28,7 @@ import csv
 import math
 import os
 from pathlib import Path
+import re
 import resource
 import socket
 import statistics
@@ -50,7 +51,9 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # same source, built into a directory of its own. Name them with --runtimes.
 PROTOTYPES = {
     "proto-a": "proto", "proto-b": "proto-shared", "proto-a-slot": "proto-slot",
-    "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed",
+    "proto-a-checked": "proto-checked", "proto-a-boxed": "proto-boxed", "proto-a-patient": "proto-patient",
+    "proto-b-slot": "proto-shared-slot", "proto-b-checked": "proto-shared-checked",
+    "proto-b-boxed": "proto-shared-boxed", "proto-b-patient": "proto-shared-patient",
 }
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
@@ -416,6 +419,7 @@ def measure(options):
     else:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
         cases, take = SOCKETS[group], socket_sample
+    cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     cpus = defaults.cpu_sets()
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
@@ -583,6 +587,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--host", type=int, default=0, help="number of this host, for the order")
     parser.add_argument("--csv", type=Path, help="file for the summary of a report")
+    parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-a")
     options = parser.parse_args()

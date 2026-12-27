@@ -16,6 +16,8 @@ boxed-futures = ["checked-cells"]
 wake-slot = []
 # Driver B: one event queue for the runtime, with one sleeper that waits in it.
 shared-driver = []
+# A sleeper is called only for work that is left after another turn.
+patient-call = []
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net"] }

@@ -27,6 +27,11 @@ proto-shared = ["proto", "ritsu-core-proto/shared-driver"]
 proto-slot = ["proto", "ritsu-core-proto/wake-slot"]
 proto-checked = ["proto", "ritsu-core-proto/checked-cells"]
 proto-boxed = ["proto", "ritsu-core-proto/boxed-futures"]
+proto-patient = ["proto", "ritsu-core-proto/patient-call"]
+proto-shared-patient = ["proto-shared", "proto-patient"]
+proto-shared-slot = ["proto-shared", "proto-slot"]
+proto-shared-checked = ["proto-shared", "proto-checked"]
+proto-shared-boxed = ["proto-shared", "proto-boxed"]
 
 # For the size of the smallest program only. Everything else uses release.
 [profile.small]
