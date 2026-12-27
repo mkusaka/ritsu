@@ -550,7 +550,139 @@ fn close_workers(workers: usize, actions: Vec<(Control, bool)>) {
     assert_eq!(spawner.outstanding_tasks(), 0);
 }
 
+struct Unstarted {
+    polls: Arc<AtomicUsize>,
+    serial: usize,
+    fails: bool,
+    marker: Arc<()>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl Future for Unstarted {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        self.polls.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(())
+    }
+}
+
+impl Drop for Unstarted {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
+        if self.fails && !std::thread::panicking() {
+            // Deliver a real unwind without installing a process-wide panic hook.
+            std::panic::resume_unwind(Box::new((self.serial, self.marker.clone())));
+        }
+    }
+}
+
+fn close_unstarted(schedule: Vec<(Control, bool, bool, bool)>) {
+    use std::sync::mpsc::channel;
+
+    let runtime = ritsu::Runtime::new(1, schedule.len() + 1).unwrap();
+    let spawner = runtime.spawner();
+    let (release, wait) = channel();
+    let (started, busy) = channel();
+    let active = runtime
+        .spawn(async move {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(60)).unwrap();
+        })
+        .unwrap();
+    busy.recv_timeout(Duration::from_secs(60)).unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let mut receipts = Vec::new();
+    for (serial, (control, register, fails, compact)) in schedule.into_iter().enumerate() {
+        let marker = Arc::new(());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut task = runtime
+            .spawn(Unstarted {
+                polls: polls.clone(),
+                serial,
+                fails,
+                marker: marker.clone(),
+                drops: drops.clone(),
+            })
+            .unwrap();
+        let parent = Arc::new(Notice::default());
+        if register {
+            let wake = Waker::from(parent.clone());
+            let mut cx = Context::from_waker(&wake);
+            assert!(Pin::new(&mut task).poll(&mut cx).is_pending());
+        }
+        let abort = if compact {
+            task.compact_abort_handle()
+        } else {
+            task.abort_handle()
+        };
+        let task = match control {
+            Control::Keep => Some(task),
+            Control::Abort => {
+                abort.abort();
+                Some(task)
+            }
+            Control::Drop => {
+                if compact {
+                    task.detach();
+                }
+                None
+            }
+        };
+        receipts.push((task, parent, marker, drops, register, fails, abort));
+    }
+    // The worker is blocked and the queue is full. Closure is the only
+    // event that can resolve this extra admission before the gate opens.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let request = spawner.spawn_on_wait(0, std::future::pending::<()>());
+            let error = LocalExecutor::new().run_until(request).unwrap_err();
+            assert!(error.is_closed());
+            release.send(()).unwrap();
+        });
+        runtime.shutdown();
+    });
+    let owner = LocalExecutor::new();
+    owner.run_until(active).unwrap();
+    assert_eq!(spawner.outstanding_tasks(), 0);
+    assert_eq!(polls.load(Ordering::Relaxed), 0);
+    for (serial, receipt) in receipts.into_iter().enumerate() {
+        let (task, parent, marker, drops, register, fails, abort) = receipt;
+        abort.abort();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        let wakes = usize::from(register && task.is_some());
+        assert_eq!(parent.0.load(Ordering::Relaxed), wakes);
+        assert_eq!(Arc::strong_count(&parent), 1);
+        if let Some(task) = task {
+            let error = owner.run_until(task).unwrap_err();
+            if fails {
+                let payload = error.into_panic().downcast::<(usize, Arc<()>)>().unwrap();
+                assert_eq!(payload.0, serial);
+                assert!(Arc::ptr_eq(&payload.1, &marker));
+            } else {
+                assert!(error.is_cancelled());
+            }
+        }
+        assert_eq!(Arc::strong_count(&marker), 1);
+    }
+}
+
 proptest! {
+    #[test]
+    fn shutdown_matches_queued_bodies_to_their_cleanup_receipts(
+        schedule in prop::collection::vec(
+            (
+                prop_oneof![Just(Control::Keep), Just(Control::Abort), Just(Control::Drop)],
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..10
+        )
+    ) {
+        close_unstarted(schedule);
+    }
+
     #[test]
     fn worker_shutdown_reclaims_bodies_with_escaped_signals(
         workers in 1..4usize, schedule in nesting()
