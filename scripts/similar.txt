@@ -45,3 +45,6 @@ ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
 ritsu-core-proto/task.rs:poll ~ ritsu-core-proto/task_plain.rs:poll
 ritsu-core-proto/task.rs:refused ~ ritsu-core-proto/task_plain.rs:refused
 ritsu-core-proto/task.rs:run ~ ritsu-core-proto/task_plain.rs:run
+
+# The model has to offer the interface of the real queue, and that is the larger part.
+ritsu-core-proto/sys/epoll.rs:wait ~ ritsu-core-proto/sys/model.rs:wait
