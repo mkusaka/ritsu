@@ -1020,7 +1020,10 @@ mod budget_tests {
             for _ in 0..=coop::DEFAULT_BUDGET {
                 assert!(std::pin::pin!(rx.recv()).poll(&mut cx).is_pending());
             }
-            assert_eq!(std::pin::pin!(ready.recv()).poll(&mut cx), Poll::Ready(Ok(7)));
+            assert_eq!(
+                std::pin::pin!(ready.recv()).poll(&mut cx),
+                Poll::Ready(Ok(7))
+            );
         });
     }
 

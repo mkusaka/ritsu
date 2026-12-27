@@ -177,7 +177,18 @@ impl<T> Sender<T> {
                 next,
             } = &mut *state;
             if let Some(id) = offer.ticket {
-                if !offers.contains_key(&id) {
+                // Publishing an offer and acknowledging its outcome are
+                // separate turns. Refreshing an unmatched offer is free.
+                let accepted = !offers.contains_key(&id);
+                if accepted || *closed {
+                    if crate::coop::exhausted() {
+                        drop(state);
+                        retire_committed(Some(wake));
+                        return crate::coop::defer(cx);
+                    }
+                    crate::coop::spend();
+                }
+                if accepted {
                     offer.ticket = None;
                     drop(state);
                     retire_committed(Some(wake));
@@ -241,7 +252,6 @@ impl<T> Receiver<T> {
     /// Dropping the future before it completes takes nothing. The value stays
     /// with its sender for the next receiver.
     pub async fn recv(&self) -> Result<T, RecvError> {
-        crate::coop::checkpoint().await;
         let mut request = Request {
             channel: &self.0 .0,
             ticket: None,
@@ -256,7 +266,17 @@ impl<T> Receiver<T> {
                 offers,
                 ..
             } = &mut *state;
+            if crate::coop::exhausted()
+                && readers.grantable(request.ticket, offers.len(), *closed)
+            {
+                drop(state);
+                retire_committed(Some(wake));
+                return crate::coop::defer(cx);
+            }
             let turn = readers.poll(&mut request.ticket, wake, offers.len(), *closed);
+            if turn.granted {
+                crate::coop::spend();
+            }
             let result = if !turn.granted {
                 None
             } else if *closed {
@@ -279,5 +299,86 @@ impl<T> Receiver<T> {
             }))
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::coop;
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Wake},
+    };
+
+    #[derive(Default)]
+    struct Signal(AtomicUsize);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn exhausted<F: Future>(future: Pin<&mut F>, wakes: usize) {
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            let signal = Arc::new(Signal::default());
+            let waker = Waker::from(signal.clone());
+            assert!(future.poll(&mut Context::from_waker(&waker)).is_pending());
+            assert_eq!(signal.0.load(Ordering::Relaxed), wakes);
+        });
+    }
+
+    #[test]
+    fn yield_before_acceptance_and_before_acknowledgement() {
+        let (tx, rx) = channel();
+        let mut receiver = std::pin::pin!(rx.recv());
+        assert!(poll(receiver.as_mut()).is_pending());
+        let mut sender = std::pin::pin!(tx.send(7));
+        assert!(poll(sender.as_mut()).is_pending());
+        exhausted(receiver.as_mut(), 1);
+        exhausted(sender.as_mut(), 0);
+        assert_eq!(poll(receiver.as_mut()), Poll::Ready(Ok(7)));
+        exhausted(sender.as_mut(), 1);
+        assert_eq!(poll(sender.as_mut()), Poll::Ready(Ok(())));
+    }
+
+    #[test]
+    fn deferred_close_preserves_the_returned_payload() {
+        let (tx, rx) = channel();
+        let mut sender = std::pin::pin!(tx.send(9));
+        assert!(poll(sender.as_mut()).is_pending());
+        rx.close();
+        exhausted(sender.as_mut(), 1);
+        assert_eq!(poll(sender.as_mut()), Poll::Ready(Err(SendError(9))));
+    }
+
+    #[test]
+    fn cancelling_a_deferred_acceptance_transfers_the_offer() {
+        let (tx, rx) = channel();
+        let mut sender = std::pin::pin!(tx.send(5));
+        let mut successor = std::pin::pin!(rx.recv());
+        let signal = Arc::new(Signal::default());
+        let waker = Waker::from(signal.clone());
+        {
+            let mut first = std::pin::pin!(rx.recv());
+            exhausted(first.as_mut(), 0);
+            let mut cx = Context::from_waker(&waker);
+            assert!(successor.as_mut().poll(&mut cx).is_pending());
+            assert!(poll(sender.as_mut()).is_pending());
+            exhausted(first.as_mut(), 1);
+            assert_eq!(signal.0.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(signal.0.load(Ordering::Relaxed), 1);
+        assert_eq!(poll(successor.as_mut()), Poll::Ready(Ok(5)));
+        assert_eq!(poll(sender.as_mut()), Poll::Ready(Ok(())));
     }
 }
