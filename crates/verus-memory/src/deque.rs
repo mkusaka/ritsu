@@ -4,7 +4,6 @@ include!("ring_steps.rs");
 macro_rules! ring_rust {
     ($($i:item)*) => { $($i)* };
 }
-ring_steps!(ring_rust);
 include!("steal_steps.rs");
 steal_steps!(ring_rust);
 include!("erase_steps.rs");

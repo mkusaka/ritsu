@@ -15,7 +15,6 @@ pub struct Key {
 }
 
 include!("arena_steps.rs");
-arena_steps!(rust_items);
 include!("arena_lookup.rs");
 include!("arena_claim.rs");
 arena_claim!(rust_items);

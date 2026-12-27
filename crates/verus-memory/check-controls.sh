@@ -159,7 +159,8 @@ sed -i 's/physical(\*head, 1, slots.len())/physical(*head, 0, slots.len())/' "$t
 "$verus" crates/verus-memory/proofs/ring.rs
 if "$verus" "$tmp/proofs/ring.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'pop_slot' "$tmp/log"; then
+    ! grep -Fq 'src/ring_steps.rs' "$tmp/log" ||
+    ! grep -Fq 'ensures if *old(len) == 0' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -182,7 +183,7 @@ sed -i 's/\*free = slot.next.take();/*free = None;/' "$tmp/src/arena_steps.rs"
 "$verus" crates/verus-memory/proofs/arena.rs
 if "$verus" "$tmp/proofs/arena.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'allocate_cell' "$tmp/log"; then
+    ! grep -Fq 'src/arena_steps.rs' "$tmp/log" || ! grep -Fq 'ensures match *old(free)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -262,7 +263,8 @@ cp crates/verus-memory/src/grow_steps.rs "$tmp/src/"
 sed -i 's/Some(4usize)/Some(0usize)/' "$tmp/src/grow_steps.rs"
 if "$verus" "$tmp/proofs/grow.rs" --verify-root --verify-function capacity_for >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'out.unwrap()>n' "$tmp/log"; then
+   ! grep -Fq 'src/grow_steps.rs' "$tmp/log" ||
+   ! grep -Fq 'out.unwrap() > n' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -305,11 +307,11 @@ fi
 echo 'Negative control passed: a drained closed word is terminal.'
 
 # Two remaining credits include one active owner beside the anchor.
-sed -i 's/if remaining == 1/if remaining == 2/' "$tmp/src/weak_steps.rs"
+sed -i 's/^    if remaining == 1/    if remaining == 2/' "$tmp/src/weak_steps.rs"
 "$verus" crates/verus-memory/proofs/weak.rs
 if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures if $n==1' "$tmp/log"; then
+   ! grep -Fq 'ensures if remaining == 1' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
@@ -317,10 +319,10 @@ echo 'Negative control passed: a live owner prevents weak detachment.'
 
 # A bypass at two would strand the anchor with zero active owners.
 cp crates/verus-memory/src/weak_steps.rs "$tmp/src/"
-sed -i 's/previous > 2/previous > 1/' "$tmp/src/anchor_steps.rs"
+sed -i 's/^    if previous > 2/    if previous > 1/' "$tmp/src/anchor_steps.rs"
 if "$verus" "$tmp/proofs/weak.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'ensures out.is_some()==($n>2)' "$tmp/log"; then
+   ! grep -Fq 'ensures out.is_some() == (previous > 2)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi

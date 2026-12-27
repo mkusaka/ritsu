@@ -11,37 +11,6 @@ spec fn represents<T>(v:Seq<Option<T>>,h:usize,n:usize,q:Seq<T>)->bool {
         == if i<n {Some(q[i])} else {None}
 }
 }
-macro_rules! ring_checked {
-    (fn push_slot<T>($s:ident:&mut [Option<T>],$h:ident:usize,$n:ident:&mut usize,$x:ident:T)
-        ->Result<(),T> $push:block
-     fn pop_slot<T>($v:ident:&mut [Option<T>],$head:ident:&mut usize,$len:ident:&mut usize)
-        ->Option<T> $pop:block) => {
-    verus! {
-        fn push_slot<T>($s:&mut [Option<T>],$h:usize,$n:&mut usize,$x:T)->(out:Result<(),T>)
-            requires *old($n)<=old($s).len(),
-                *old($n)<old($s).len() ==> $h<old($s).len() &&
-                    old($s)@[pos($h as int,*old($n) as int,old($s).len() as int)].is_none(),
-            ensures if *old($n)==old($s).len() {
-                out==Err::<(),T>($x) && *final($n)==*old($n) && final($s)@==old($s)@
-            } else {
-                out==Ok::<(),T>(()) && *final($n)==*old($n)+1 &&
-                final($s)@==old($s)@.update(pos($h as int,*old($n) as int,old($s).len() as int),Some($x))
-            },
-        $push
-        fn pop_slot<T>($v:&mut [Option<T>],$head:&mut usize,$len:&mut usize)->(out:Option<T>)
-            requires *old($len)>0 ==> *old($head)<old($v).len(),
-            ensures if *old($len)==0 {
-                out.is_none() && *final($len)==0 && *final($head)==*old($head) && final($v)@==old($v)@
-            } else {
-                out==old($v)@[*old($head) as int] && *final($len)+1==*old($len) &&
-                *final($head)==pos(*old($head) as int,1,old($v).len() as int) &&
-                final($v)@==old($v)@.update(*old($head) as int,None)
-            },
-        $pop
-    }
-    };
-}
-ring_steps!(ring_checked);
 
 verus! {
 proof fn new_ring<T>(v:Seq<Option<T>>)

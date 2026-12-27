@@ -9,19 +9,14 @@ macro_rules! group_update {
     };
 }
 
-macro_rules! group_steps {
-    ($emit:ident) => {
-        $emit! {
-            fn retire_once(retired: &mut bool) -> bool {
-                if *retired {
-                    false
-                } else {
-                    *retired = true;
-                    true
-                }
-            }
-        }
-    };
+#[cfg_attr(verus_only, verus_spec(out => ensures *final(retired), out == !*old(retired)))]
+fn retire_once(retired: &mut bool) -> bool {
+    if *retired {
+        false
+    } else {
+        *retired = true;
+        true
+    }
 }
 
 // Under the lookup lock, a retired entry cannot acquire either kind

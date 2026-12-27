@@ -1,7 +1,7 @@
 mod arena {
 include!("../proofs/arena.rs");
 include!("../src/group_steps.rs");
-use super::{retire_once,Group,held,debit,Key,Node,Pool,Share,Groups,Allocation,owns,linked,live,ViewSeen,release,drain,Suffix,service,ThreadView};
+use super::{Group,held,debit,Key,Node,Pool,Share,Groups,Allocation,owns,linked,live,ViewSeen,release,drain,Suffix,service,ThreadView};
 
 verus! {
 type Stored<T>=(*mut Allocation<Node<T>>,Tracked<Share<Node<T>>>);
