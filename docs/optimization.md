@@ -14,7 +14,7 @@ CI repeats them on Linux and refuses a [larger number](../perf/baseline/limits.c
 | The same with 1,000 in flight | 2.5, 97 bytes | 3.2, 151 bytes |
 | HTTP request with 1 field | 5, 1,371 bytes | The same |
 | HTTP request with 10 fields | 5, 1,825 bytes | The same |
-| Idle HTTP connection, before its first request | See the limits | 3,236 bytes |
+| Idle HTTP connection, before its first request | 2,824 bytes | 3,236 bytes |
 
 macOS has more because its standard library allocates each mutex on first use. The
 ten fields are those of a browser. The numbers come from
