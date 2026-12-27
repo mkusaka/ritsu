@@ -597,3 +597,17 @@ if "$verus" "${tla_args[@]}" --cfg lose_selection_control --verify-root --verify
     exit 1
 fi
 echo 'Rejected withdrawal that strands a waiting clone of Shared.'
+
+# Both completion (including unwind) and explicit removal must set the
+# queued bit permanently. A stale publication can already be in flight.
+sed 's/let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);//' \
+    "$future_service" >"$tmp/child_retirement.rs"
+for method in complete_child remove_child; do
+    if "$verus" "${tla_args[@]}" --verify-root --verify-function "*$method*" "$tmp/child_retirement.rs" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+       ! grep -Fq 'final(self).tracks(final(m))' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected $method without sealing the queued flag."
+done

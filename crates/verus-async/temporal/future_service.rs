@@ -17,7 +17,7 @@ struct Child {
 
 spec fn valid(s:Child)->bool {
     &&& s.covered<=s.requested
-    &&& !s.live ==> !s.polling
+    &&& !s.live ==> !s.polling && s.queued
     &&& s.live ==> (s.queued==(s.entry!=Entry::Empty)
         && s.queued==(s.covered<s.requested))
 }
@@ -42,7 +42,7 @@ spec fn update(s:Child,a:Action)->Child {
         Action::Publish=>Child{entry:Entry::Queued,..s},
         Action::Begin=>Child{entry:Entry::Empty,queued:false,polling:true,covered:s.requested,..s},
         Action::Pending=>Child{polling:false,..s},
-        Action::Finish|Action::Remove=>Child{polling:false,live:false,..s},
+        Action::Finish|Action::Remove=>Child{polling:false,live:false,queued:true,..s},
         Action::Skip=>Child{entry:Entry::Empty,..s},
     }
 }
@@ -53,6 +53,7 @@ proof fn child_step(s:Child,a:Action)
         let t=update(s,a);
         &&& valid(t)
         &&& !s.live ==> !t.live && !t.polling && a!=Action::Begin
+        &&& !s.live && a==Action::Wake ==> t.entry==s.entry && t.queued
         &&& a==Action::Wake && s.polling ==> t.requested>t.covered && t.queued
         &&& a==Action::Pending && s.queued ==> t.queued && t.entry==s.entry
         &&& a!=Action::Begin ==> t.covered==s.covered
@@ -396,12 +397,14 @@ impl ChildQueue {
 
     fn initial<T>(key:u64,v:T)->(out:(ChildQueue,BTreeMap<u64,T>))
         ensures out.0.tracks(&out.1),out.0.guard.is_none(),out.0.key==key,
+            out.1@==Map::<u64,T>::empty().insert(key,v),
             out.0.ready@==seq![key],out.1@.contains_pair(key,v),out.0.child@.requested==1,
     {
         let mut children=BTreeMap::new();
         let mut ready=VecDeque::new();
         let (flag,right)=PAtomicBool::new(true);
         children.insert(key,v);
+        assert(children@ =~= Map::<u64,T>::empty().insert(key,v));
         ready.push_back(key);
         let child=Ghost(Child{live:true,polling:false,queued:true,entry:Entry::Queued,
             requested:1,covered:0});
@@ -475,6 +478,7 @@ impl ChildQueue {
                 self.child=Ghost(update(self.child@,Action::Pending));
             }
         } else {
+            let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);
             proof {
                 child_step(self.child@,Action::Finish);
                 self.child=Ghost(update(self.child@,Action::Finish));
@@ -490,6 +494,7 @@ impl ChildQueue {
             final(self).logical()==old(self).logical(),final(self).guard==old(self).guard,
     {
         let removed=m.remove(&self.key).unwrap();
+        let _=self.flag.swap(Tracked(self.right.borrow_mut()),true);
         proof {
             child_step(self.child@,Action::Remove);
             self.child=Ghost(update(self.child@,Action::Remove));
@@ -800,6 +805,108 @@ fn terminal_visit<W>(batch:&mut BTreeMap<u64,W>,driver:u64,Ghost(owed):Ghost<Map
             assert(batch@.remove(driver) =~= owed.remove(id));
             Some((id,wake,id!=driver))
         }
+    }
+}
+}
+
+verus! {
+impl ChildQueue {
+    fn publish_parent<W>(&mut self,parent:&mut Option<W>)->(out:Option<W>)
+        requires old(self).consistent(),old(self).child@.entry==Entry::Owed,
+            old(self).guard.is_none(),
+        ensures final(self).consistent(),final(self).same(old(self)),
+            final(self).child@==update(old(self).child@,Action::Publish),
+            final(self).guard.is_none(),
+            final(self).ready@==old(self).ready@.push(old(self).key),
+            out==*old(parent),final(parent).is_none(),
+    {
+        let key=self.key;
+        self.append(key);
+        parent.take()
+    }
+
+    // Project VecDeque::clear to an empty logical deque. No live entry
+    // remains, but the retiring child may still owe an earlier append.
+    fn clear_parent<T,W>(&mut self,m:&BTreeMap<u64,T>,parent:&mut Option<W>)->(out:Option<W>)
+        requires old(self).tracks(m),m@==Map::<u64,T>::empty(),
+            !old(self).child@.live,old(self).guard.is_none(),
+        ensures out==*old(parent),final(parent).is_none(),
+            final(self).tracks(m),final(self).same(old(self)),final(self).guard.is_none(),
+            final(self).ready@.len()==0,
+            final(self).child@==if old(self).child@.entry==Entry::Queued {
+                update(old(self).child@,Action::Skip)
+            } else { old(self).child@ },
+    {
+        self.ready=VecDeque::new();
+        proof {
+            if self.child@.entry==Entry::Queued {
+                child_step(self.child@,Action::Skip);
+                self.child=Ghost(update(self.child@,Action::Skip));
+            }
+            assert(!self.ready@.contains(self.key));
+        }
+        parent.take()
+    }
+}
+
+// A publication started before retirement can reach the queue after
+// clearing. It cannot poll a removed child. Later requests cannot start
+// another publication, even if the original entry has already drained.
+fn final_child<T,W>(child:T,waker:W,woke:bool,appended:bool)->(out:(T,W))
+    ensures out==(child,waker),
+{
+    let (mut queue,mut registry)=ChildQueue::initial(1,child);
+    queue.pop();
+    let entry=queue.claim_child(&mut registry).unwrap();
+    assert(registry@ =~= Map::<u64,T>::empty());
+    let mut parent=Some(waker);
+    let mut dispatched=None;
+    if woke {
+        let prior=queue.request();
+        assert(!prior);
+        if appended {dispatched=queue.publish_parent(&mut parent);}
+    }
+    queue.complete_child(&mut registry,None);
+    let retired=queue.clear_parent(&registry,&mut parent);
+    let late=queue.request();
+    assert(late && parent.is_none());
+    if woke && !appended {
+        let stale_parent=queue.publish_parent(&mut parent);
+        assert(stale_parent.is_none() && queue.ready@[0]==1);
+        queue.pop();
+        let stale=queue.claim_child(&mut registry);
+        assert(stale.is_none());
+    }
+    match dispatched {
+        Some(w)=>{assert(retired.is_none());(entry,w)}
+        None=>(entry,retired.unwrap()),
+    }
+}
+}
+
+verus! {
+// The exclusive borrow of a single suspended wait prevents another
+// registration. Publication and the cancellation destructor both take
+// the parent under the same lock. Neither can consume the other's right.
+fn cancel_parent_wait<T,W>(child:T,waker:W,first:bool)->(out:(T,W))
+    ensures out==(child,waker),
+{
+    let (mut queue,mut registry)=ChildQueue::initial(4,child);
+    queue.pop();
+    let entry=queue.claim_child(&mut registry).unwrap();
+    queue.complete_child(&mut registry,Some(entry));
+    let mut parent=Some(waker);
+    let already=queue.request();
+    assert(!already);
+    let retired=if first {parent.take()}else{None};
+    let dispatched=queue.publish_parent(&mut parent);
+    let retired=if first {retired}else{parent.take()};
+    assert(parent.is_none() && queue.ready@[0]==4);
+    queue.pop();
+    let value=queue.claim_child(&mut registry).unwrap();
+    match dispatched {
+        Some(w)=>{assert(!first && retired.is_none());(value,w)}
+        None=>{assert(first);(value,retired.unwrap())}
     }
 }
 }

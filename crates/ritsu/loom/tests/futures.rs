@@ -427,3 +427,55 @@ fn terminal_wake_racing_withdrawal_notifies_every_surviving_peer_once() {
         assert!(poll_once(&mut survivor, Waker::noop()).is_ready());
     });
 }
+
+#[test]
+fn final_removal_racing_publication_does_not_retain_the_parent() {
+    model(2, || {
+        let slot = WakerSlot::default();
+        let mut set = FutureSet::new();
+        let key = set.push(bits(1, Arc::new(AtomicUsize::new(0)), slot.clone()));
+        let parent = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(parent.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(set.poll_next(&mut cx).is_pending());
+
+        let child = taken(&slot);
+        let late = child.clone();
+        let sender = thread::spawn(move || child.wake());
+        drop(set.remove(key).unwrap());
+        sender.join().unwrap();
+        drop(waker);
+        assert_eq!(Arc::strong_count(&parent), 1);
+        let fired = parent.0.load(Ordering::SeqCst);
+        assert!(fired <= 1);
+        late.wake();
+        assert_eq!(parent.0.load(Ordering::SeqCst), fired);
+        assert!(set.is_empty());
+    });
+}
+
+#[test]
+fn cancelling_a_wait_racing_publication_keeps_the_child_ready() {
+    model(2, || {
+        let (seen, slot) = (Arc::new(AtomicUsize::new(0)), WakerSlot::default());
+        let mut set = FutureSet::new();
+        let key = set.push(bits(1, seen.clone(), slot.clone()));
+        let parent = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(parent.clone());
+        let sender = {
+            let mut wait = std::pin::pin!(set.next());
+            let mut cx = Context::from_waker(&waker);
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            let child = taken(&slot);
+            thread::spawn(move || {
+                seen.store(1, Ordering::Relaxed);
+                child.wake();
+            })
+        };
+        sender.join().unwrap();
+        drop(waker);
+        assert_eq!(Arc::strong_count(&parent), 1);
+        assert!(parent.0.load(Ordering::SeqCst) <= 1);
+        assert_eq!(block_on(set.next_with_key()), Some((key, ())));
+    });
+}

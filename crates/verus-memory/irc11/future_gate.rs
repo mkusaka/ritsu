@@ -1,5 +1,5 @@
-// The two swap operands and orders come from FutureSet's child waker
-// and poll claim. scripts/future-cuts.py checks them against production.
+// Wake and retirement set the same bit. Only a live poll can clear it.
+// scripts/future-cuts.py checks all three production swap sites.
 include!("queue.rs");
 include!("../proofs/support/history_dense.rs");
 use vstd::thread_view::{ViewSeen, ReleaseViewSeen, AcquireViewSeen};
@@ -65,5 +65,25 @@ proof fn during_poll(clear:Rmw<bool>,wake:Rmw<bool>)
     reveal(linked);
     assert(chain(q,0,1));
     visible(q,0,1);
+}
+}
+
+verus! {
+// The retiring owner first removed the child from the registry. A wake
+// already beyond its exchange may still append, but a later exchange
+// cannot create another publication. The map client excludes a later
+// claim of this key, so all subsequent exchanges set true.
+proof fn retired(q:Seq<Rmw<bool>>,cut:int,last:int)
+    requires chain(q,cut,last),cut<last,
+        forall|i:int| cut<=i<=last ==> #[trigger] q[i].next && q[i].order==Ordering::AcqRel,
+    ensures forall|i:int| cut<i<=last ==> #[trigger] q[i].previous
+            && q[i].end.contains(q[cut].start),
+{
+    reveal(linked);
+    assert forall|i:int| cut<i<=last implies #[trigger] q[i].previous
+            && q[i].end.contains(q[cut].start) by {
+        link(q[i-1],q[i]);
+        if receives(q[i]) {visible(q,cut,i);}
+    }
 }
 }

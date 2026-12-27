@@ -1101,3 +1101,39 @@ fn an_empty_reusable_set_releases_the_previous_parent() {
     assert_eq!(Arc::strong_count(&parent), 2);
     assert!(complete.is_empty() && cancelled.is_empty() && failed.is_empty());
 }
+
+#[test]
+fn cancelled_set_waits_release_only_their_parent_registration() {
+    let (old, waker) = counted();
+    let mut cx = Context::from_waker(&waker);
+    let (send, receive) = oneshot::channel();
+    let mut set = FutureSet::new();
+    let key = set.push(receive);
+    {
+        let mut wait = pin!(set.next_with_key());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(Arc::strong_count(&old), 3);
+    }
+    assert_eq!(Arc::strong_count(&old), 2);
+    send.send(17).unwrap();
+    assert_eq!(old.get(), 0);
+    let next = LocalExecutor::new().run_until(set.next_with_key());
+    assert_eq!(next, Some((key, Ok(17))));
+
+    let (send, receive) = oneshot::channel();
+    let mut ordered = OrderedSet::new(NonZeroUsize::new(2).unwrap());
+    assert!(ordered.try_push(receive).is_ok());
+    let (later, second) = oneshot::channel();
+    later.send(31).unwrap();
+    assert!(ordered.try_push(second).is_ok());
+    {
+        let mut wait = pin!(ordered.next());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(Arc::strong_count(&old), 2);
+    send.send(29).unwrap();
+    assert_eq!(old.get(), 0);
+    let executor = LocalExecutor::new();
+    assert_eq!(executor.run_until(ordered.next()), Some(Ok(29)));
+    assert_eq!(executor.run_until(ordered.next()), Some(Ok(31)));
+}

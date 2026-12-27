@@ -52,7 +52,8 @@ def check(child, shared, weak):
     if not publish or len(claim) != 1:
         raise ValueError("child swap control flow changed")
     swaps = re.findall(r"cell\.swap\(((?:true|false),Ordering::\w+),Tracked", weak)
-    if swaps != [publish[1], claim[0]]:
+    retirement = re.findall(r"child\.queued\.swap\((true,Ordering::\w+)\);", body(child, "fn retire("))
+    if swaps != [publish[1], claim[0]] or retirement != [publish[1]]:
         raise ValueError("production and weak-atomic swaps differ")
     ordered(poll,
             "if self.is_empty() {self.queue.retain(|_|false);self.stale=0;return Poll::Ready(None);}",
@@ -83,6 +84,20 @@ def check(child, shared, weak):
         }
     """):
         raise ValueError("unwind must retire before the removed entry is dropped")
+    waiter = body(child, "Drop for ParentWait<'_, S, Q>")
+    if waiter != compact("""
+        fn drop(&mut self){
+            if let Some(owner)=self.owner.take(){
+                let old=(self.queue)(owner).0.lock().unwrap().parent.take();
+                crate::primitives::retire_committed(old);
+            }
+        }
+    """):
+        raise ValueError("cancellation must retire the parent without consuming a child")
+    ordered(body(child, "async fn wait_next<S, T>("),
+            "let mut wait=ParentWait{owner:Some(owner),queue,};",
+            "let result=poll_fn(|cx|poll(wait.owner.as_deref_mut().unwrap(),cx)).await;",
+            "wait.owner=None;result")
     ordered(body(child, "fn pop("), "self.0.lock().unwrap().children.pop_front()")
     ordered(body(child, "fn unpop("), "self.0.lock().unwrap().children.push_front(child);")
     ordered(body(child, "fn push("),
@@ -92,7 +107,7 @@ def check(child, shared, weak):
     ordered(body(child, "fn remove("),
             "let Entry{future,child,..}=registry_pull(&mut self.children,key.0)?;self.retire(&child);Some(future.release())")
     ordered(body(child, "fn retire("),
-            "let queued=child.queued.swap(true,Ordering::AcqRel);",
+            f"let queued=child.queued.swap({retirement[0]});",
             "if self.children.is_empty(){let old={let mut woken=self.queue.0.lock().unwrap();",
             "woken.children.clear();woken.parent.take()};",
             "self.stale=0;crate::primitives::retire_committed(old);",
@@ -184,6 +199,10 @@ if __name__ == "__main__":
     shared = body(shared, "fn poll(")
     check(child, shared, weak)
     controls = [
+        (child.replace("wait.owner=None;", ""), shared),
+        (child.replace("(self.queue)(owner).0.lock().unwrap().parent.take()", "None"), shared),
+        (child.replace("letqueued=child.queued.swap(true,Ordering::AcqRel);",
+                       "letqueued=child.queued.swap(true,Ordering::Relaxed);"), shared),
         (child.replace("woken.children.clear();woken.parent.take()", "None"), shared),
         (child.replace("crate::primitives::retire_committed(old);", "drop(old);"), shared),
         (child.replace("self.owner.retire(child);", ""), shared),

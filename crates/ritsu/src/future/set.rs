@@ -240,15 +240,46 @@ impl<F> FutureSet<F> {
     }
 }
 
+// The exclusive borrow covers the whole wait. On cancellation no other
+// caller can have installed its parent yet. A concurrent publication may
+// have taken that registration already, but its ready entry stays queued.
+struct ParentWait<'a, S, Q: Fn(&S) -> &ReadyQueue> {
+    owner: Option<&'a mut S>,
+    queue: Q,
+}
+
+impl<S, Q: Fn(&S) -> &ReadyQueue> Drop for ParentWait<'_, S, Q> {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            let old = (self.queue)(owner).0.lock().unwrap().parent.take();
+            crate::primitives::retire_committed(old);
+        }
+    }
+}
+
+async fn wait_next<S, T>(
+    owner: &mut S,
+    queue: impl Fn(&S) -> &ReadyQueue,
+    poll: impl Fn(&mut S, &mut Context<'_>) -> Poll<T>,
+) -> T {
+    let mut wait = ParentWait {
+        owner: Some(owner),
+        queue,
+    };
+    let result = poll_fn(|cx| poll(wait.owner.as_deref_mut().unwrap(), cx)).await;
+    wait.owner = None;
+    result
+}
+
 impl<F: Future> FutureSet<F> {
     /// Wait for the next completed child. Returns None if the set is empty.
     /// Dropping this future loses no output and cancels no child.
     pub async fn next(&mut self) -> Option<F::Output> {
-        poll_fn(|cx| self.poll_next(cx)).await
+        wait_next(self, |set| &set.queue, Self::poll_next).await
     }
     /// Like [next](Self::next), with the key returned by [push](Self::push).
     pub async fn next_with_key(&mut self) -> Option<(Key, F::Output)> {
-        poll_fn(|cx| self.poll_next_with_key(cx)).await
+        wait_next(self, |set| &set.queue, Self::poll_next_with_key).await
     }
     /// Poll form of [next](Self::next).
     pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<F::Output>> {
@@ -387,7 +418,7 @@ impl<F: Future> OrderedSet<F> {
     /// Wait for the oldest undelivered output. Returns None if the set is
     /// empty. Dropping this future loses no output and cancels no child.
     pub async fn next(&mut self) -> Option<F::Output> {
-        poll_fn(|cx| self.poll_next(cx)).await
+        wait_next(self, |set| &set.active.queue, Self::poll_next).await
     }
     /// Poll form of [next](Self::next).
     pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<F::Output>> {

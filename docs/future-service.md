@@ -174,3 +174,35 @@ An already publishing child may still append a stale key. Registry
 membership checks continue to exclude it from polling. A regression
 checks the parent's reference count on all three paths, and two source
 mutations remove detachment or disposal isolation.
+
+The SC child client now executes the retirement exchange on both removal
+and completion. It sets the bit permanently. The iRC11 history proof
+covers each later true exchange on the same location, conditional on
+registry exclusion of any further claim. A publication that acquired
+its right before retirement can still reach the deque. The final-child
+client checks all three cases. With no publication, retirement takes
+the parent. With an early append, the publisher took it already. With
+a delayed append, the retired registry rejects the stale entry and the
+old parent is gone. The clearing step models an empty logical deque,
+without claiming anything about allocation capacity. The production
+Loom case races removal with publication and checks the parent count
+after both operations complete. It uses the standard Arc and cannot
+interleave inside its reference-count operations.
+
+## Cancellation of an individual wait
+
+A pending `FutureSet::next`, `FutureSet::next_with_key` or
+`OrderedSet::next` owns the only mutable borrow of its set. Dropping it
+takes the parent registration under the queue mutex, then disposes of
+that waker outside the lock. A concurrent publication can win the race
+and take the parent first. Either order preserves the child's ready
+entry and any buffered output. A ready return disarms this cancellation
+guard. Direct manual polling has no separate wait object to drop.
+
+The `cancel_parent_wait` client checks both lock orders after a wake
+obtains its publication right. Exactly one side takes the original
+registration and the next claim still returns the original child.
+Tests check reference counts for both set types. Loom races cancellation
+with publication using the production queue, then receives the original
+key. Source checks guard the withdrawal and disarm. Exclusive borrowing,
+destructor execution and callback behavior remain Rust assumptions.
