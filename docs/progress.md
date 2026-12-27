@@ -2578,3 +2578,41 @@ Reproduce with `cargo +stable run --manifest-path perf/Cargo.toml --release --lo
 | 256 | 325 / 387 | 385 / 440 | 198 / 268 |
 
 The largest batch shows a gap during submission. Timing alone cannot distinguish wake overhead from interference by consumers. Run `python3 scripts/spawn-probe.py` on Linux to count submitter-side unpark attempts and parked driver claims in a disposable copy of HEAD. Instrumentation perturbs scheduling, so use uninstrumented builds for timing. The default remains unchanged.
+
+## Driver notifications and external bursts
+
+The [terminal delivery client](uring.md#reentrant-retirement-delivery) passed
+[37 checks](https://github.com/mkusaka/ritsu/actions/runs/52069051526/job/160999413890).
+Finite batch coverage assumes an already detached queue and a total callback adapter.
+
+The mutex executor uses Queue::notify. The first probe counted a different
+executor and its route counts are excluded. Before plain sleeps, the corrected
+[probe](../perf/wake-probe-0518715.csv) measured median per-round notification
+costs of 771 ns (condition variable) and 1035 ns (driver) for batches of one.
+The earlier [ready](../perf/spin-cc003d6.csv) and [4 KiB](../perf/spin-4k-2ddc214.csv)
+experiments compared fixed budgets of 32 and 128 to zero.
+
+After 8206fc2, [run 52068752809](https://github.com/mkusaka/ritsu/actions/runs/52068752809)
+compared zero, 128, and a budget of 128 after at least two dispatches since
+the last parking decision. The experiment instruments a temporary build.
+All variants pay the extra thread-local counter cost in the spin experiments.
+Two workers, no stealing. Times below are medians in ns/task across eight
+rounds. Wall time covers submission through joining the last result. CPU
+time charges the entire child process to both warmup and measured tasks
+(8192 each), including startup and shutdown. Each cell runs in a new process.
+
+| 4 KiB capture | Dedicated | Worker | Worker burst | Worker 128 |
+| --- | ---: | ---: | ---: | ---: |
+| Single wall | 26605 | 28068 | 28481 | 26546 |
+| Single CPU | 17828 | 18510 | 19548 | 17523 |
+| Batch 256 wall | 2003 | 2126 | 1773 | 1563 |
+| Batch 256 CPU | 3690 | 4087 | 3676 | 3463 |
+
+Run `python3 scripts/spawn-probe.py` for [wake counts](../perf/after-plain-wakes.csv),
+`--spin` for [small ready tasks](../perf/after-plain-ready.csv), and
+`--cpu` for [4 KiB captures](../perf/after-plain-4k.csv). The modes used
+separate shared runners. A parked claim can now use a condition variable.
+It does not imply an eventfd write. Large bursts improved on this runner,
+but single-task results vary and the burst heuristic increased CPU cost
+for singles. No default changes. Idle CPU, mixed I/O and timer tails still
+need evaluation before enabling any nonzero budget.
