@@ -737,3 +737,39 @@ simulate!(
         clock.stop();
     }
 );
+
+// A sleeper that was called may have woken up by itself meanwhile and sleep again. It must not
+// count as searching then, or nobody is called any more. All rest at the end, so a new timer
+// from outside is noticed only through a call.
+simulate!(
+    a_call_that_comes_late_does_not_mute_the_next_one,
+    (60, 15),
+    CALM,
+    stalls | world,
+    rng | {
+        let mut rng = rng;
+        let runtime = Arc::new(Builder::new(3).build().unwrap());
+        let clock = Clock::start(&world, runtime.spawner());
+        let callers: Vec<_> = (0..2)
+            .map(|_| {
+                let (here, pause) = (runtime.clone(), rng.below(30));
+                thread::spawn(move || {
+                    for _ in 0..3 {
+                        (0..pause).for_each(|_| thread::yield_now());
+                        here.block_on(sleep(Duration::from_micros(500)));
+                    }
+                })
+            })
+            .collect();
+        callers
+            .into_iter()
+            .for_each(|caller| caller.join().unwrap());
+        // Long enough that all rest.
+        for _ in 0..4 {
+            world.advance(Duration::from_millis(2));
+            (0..20).for_each(|_| thread::yield_now());
+        }
+        runtime.block_on(sleep(Duration::from_millis(1)));
+        clock.stop();
+    }
+);

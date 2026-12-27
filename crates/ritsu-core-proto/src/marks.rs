@@ -162,6 +162,11 @@ impl Marks {
     pub(crate) fn set_searching(&self, worker: usize) {
         self.searching.fetch_or(1 << worker, SeqCst);
     }
+    /// After a call that found no bit to take. If somebody else has called this worker as
+    /// well, then it counts no more, and one more sleeper may be called.
+    pub(crate) fn clear_searching(&self, worker: usize) {
+        self.searching.fetch_and(!(1 << worker), SeqCst);
+    }
     pub(crate) fn found(&self, me: &Me) {
         if self.searching.load(SeqCst) & (1 << me.worker) != 0 {
             self.searching.fetch_and(!(1 << me.worker), SeqCst);

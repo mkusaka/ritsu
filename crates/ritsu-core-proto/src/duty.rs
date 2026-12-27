@@ -352,10 +352,14 @@ impl Duty {
             let worker = asleep.trailing_zeros() as usize;
             #[cfg(verus_only)]
             proof! { lowest(asleep); }
+            // It counts as searching before its bit is taken. The other way round it could wake
+            // up by itself in between and sleep again. Then it would count although it sleeps,
+            // and nobody would be called any more.
+            self.marks.set_searching(worker);
             if let Some(wake) = self.marks.take_asleep(worker) {
-                self.marks.set_searching(worker);
                 return Some(wake);
             }
+            self.marks.clear_searching(worker);
         }
     }
 

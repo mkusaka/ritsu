@@ -1329,6 +1329,8 @@ impl Marks {
     #[verifier::external_body]
     pub fn set_searching(&self, worker: usize) { unimplemented!() }
     #[verifier::external_body]
+    pub fn clear_searching(&self, worker: usize) { unimplemented!() }
+    #[verifier::external_body]
     pub fn found(&self, me: &Me) { unimplemented!() }
 }
 

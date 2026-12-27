@@ -143,6 +143,8 @@ row itself only when new evidence confirms or refines it.
 | 0112 | 2026-12-28 | The sleep rules of the prototype are functions that take the place of their worker as a value | open | Steps in a wrong order then do not verify, and the older transcript had differed from the code in two places without notice. | [state of the proof](task-core-prototype.md#a-fault-in-the-first-version) |
 | 0113 | 2026-12-28 | The ring driver asks for its operations at setup and needs Linux 5.6 | adopted | On 5.1 to 5.5 the setup succeeded and every read and write then failed with EINVAL, without a fallback. | [kernel version](uring.md#kernel-version) |
 | 0114 | 2026-12-28 | Policy::Auto uses threads if a ring is refused with ENOMEM | adopted | Until Linux 5.11 that is the memlock limit of the user, which threads do not need, and with too little memory starting threads reports it as well. | [policies](files.md) |
+| 0115 | 2026-12-28 | A call in the prototype marks a sleeper as searching before it takes its bit | adopted | In the other order a worker could count as searching while it slept, and then nobody was called any more. | [fault](task-core-prototype.md#a-call-that-muted-all-later-ones) |
+| 0116 | 2026-12-28 | Simulated orders that hold up one thread for long, as an option | adopted | They find a fault at seed 35 that 150 seeds of the other orders had missed. | [simulation](checking.md#a-whole-scheduler-from-one-seed) |
 
 ## Sources that disagree
 

@@ -348,6 +348,17 @@ of workers. Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it 
 | Who waits for events | Proved for the rules only. The model lets every worker that parks take a free role. The code does so only while there are sources or timers |
 | Condition variables, the kernel queue, clocks, fairness of the system | Assumed: a limited sleep ends, and a worker on its way gets the processor |
 
+**Not proved**, so no number should rely on it:
+
+| Open | Consequence |
+| --- | --- |
+| That a limit ends, and that a worker on its way gets the processor | Left to the clock and the system |
+| That the look after the limit takes the task that waits | `patrol` and `steal` are not in the model. Histories and simulation cover them |
+| A bound in milliseconds | Only measured |
+| How long it takes while the duty changes hands | It can be more than one limit |
+| Anything about a long turn in a runtime without a watcher | There only the call of another worker helps |
+| That a call finds a sleeper | [One fault](#a-call-that-muted-all-later-ones) was in there. A test and Loom cover it now |
+
 **Why the proof has to read the production text.** The transcript before it ended a sleep in one
 step: the token was taken and the bit in `deep` cleared together. The code does the former in
 `park` and the latter afterwards. In between, the claim of the transcript was false, because such a
@@ -364,6 +375,24 @@ The rules now take it, and the claim still holds.
   stranded by it. It registers, looks and sleeps in the same order, so the proof that no wake is lost
   covers its own sleep. And it hands on its duties like any other, so a sleeper that needs a limit or a
   watcher that rests is told. What it waits for are its pinned tasks, and only their wakes matter.
+
+### A call that muted all later ones
+
+While one worker searches for spare work, no other is called. `call` took the bit of a sleeper and
+then marked it as searching. If the sleeper woke up by itself in between, found nothing and slept
+again, then the mark came too late: it counted as searching while it slept. From then on every
+call found somebody who searches and called nobody. If all slept, a new timer or socket of a thread
+outside was not noticed any more. This was found while `searching` was written into the rules.
+
+- **The mark comes first now.** A worker that sleeps again clears it. If the bit is gone when the
+  call wants to take it, then the call clears the mark and looks for another sleeper. If two calls
+  chose the same one, the mark can be gone too early, and then one worker more is called.
+- **Loom** refuses the old order in 0.03 s, with one worker and one caller, in
+  [call_loom.rs](../crates/ritsu-core-proto/tests/call_loom.rs).
+- **The simulation missed it** with 150 seeds of 25 orders. The window between the two operations is
+  one step, and a random order rarely leaves a thread alone long enough for a whole wake and sleep of
+  another. With [orders that hold up one thread](checking.md#a-whole-scheduler-from-one-seed) it finds
+  the old order at seed 35, without any change of the code under test.
 
 ### Who helps a long poll
 

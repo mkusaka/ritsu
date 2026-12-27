@@ -18,6 +18,7 @@ direct  crates/ritsu-core-proto/src/driver.rs unpark
 direct  crates/ritsu-core-proto/src/marks.rs clear_asleep
 direct  crates/ritsu-core-proto/src/marks.rs clear_deep
 direct  crates/ritsu-core-proto/src/marks.rs clear_resting
+direct  crates/ritsu-core-proto/src/marks.rs clear_searching
 direct  crates/ritsu-core-proto/src/marks.rs count
 direct  crates/ritsu-core-proto/src/marks.rs end_watch
 direct  crates/ritsu-core-proto/src/marks.rs found
@@ -37,7 +38,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs count
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs end
-direct  crates/ritsu-core-proto/src/runtime.rs level
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
@@ -118,6 +118,7 @@ model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
+no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu/src/io/plain.rs
 no-proof  crates/ritsu/src/runtime/returns.rs
