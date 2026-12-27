@@ -75,6 +75,33 @@ cargo run -p ritsu-compat --features hyper --example https_client -- https://exa
 - **End of a connection:** hyper ends it with `close_notify`. If the peer leaves without
   one, open streams fail and no body looks complete.
 
+## Large downloads
+
+**The default is slow for one large download.** hyper reads in the task of the connection
+and hands each piece to your task. Ritsu starts these tasks on different workers, so pieces
+wake a thread. Put both on one worker:
+
+```rust,ignore
+let worker = 0;
+let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
+let download = runtime.spawner().spawn_on(worker, fetch(uri, executor))?;
+```
+
+One download over HTTP/2 with TLS against hyper on Tokio, lowest to highest of three hosts:
+
+| | Throughput | CPU time per GiB |
+| --- | ---: | ---: |
+| default | 0.69 to 1.11 | 1.09 to 1.89 |
+| on one worker | 0.94 to 1.27 | 0.77 to 0.91 |
+
+- With HTTP/1.1 the default reached 0.07 to 0.55 of Tokio's throughput. This was before
+  [larger reads](../../docs/receive.md#larger-reads), and a new run is still to come.
+- **Do not do this for many large streams at once** on one connection, or for handlers that
+  compute. The connection and all of its streams share that worker, whatever the others do.
+- A task core whose spawns stay on their worker may make this unnecessary.
+
+[All numbers](../../docs/receive.md)
+
 ## HTTP/2
 
 The client and the server of hyper work, with and without TLS. hyper spawns a task

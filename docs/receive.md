@@ -4,7 +4,12 @@ How Ritsu receives a body of several GiB through [ritsu-compat](../crates/ritsu-
 against hyper on Tokio with `TokioIo`. The [driver](../perf/receive.py), the
 [programs](../perf/receive) and the [workflow](../.github/workflows/receive.yml) can repeat it.
 
-The rule and the scenarios were fixed before the first run. **There is no verdict yet.**
+The rule and the scenarios were fixed before the first run.
+
+**In short, before any change:** the default of ritsu-compat misses the rule everywhere
+except with four connections of HTTP/2 over TLS, where it is unclear. With the connection
+and its consumer on one worker, HTTP/2 is about level with Tokio, and HTTP/1.1 is not. A run
+with [larger reads](#larger-reads) is still to come.
 
 ## Rule
 
@@ -37,6 +42,26 @@ The rule and the scenarios were fixed before the first run. **There is no verdic
 | own-N, thread-N | A buffer of the connection or of the thread, up to N KiB, then a copy |
 | direct-N | The memory of hyper, up to N KiB. The one unsafe step is in hyper-util |
 | +near | The connection and its consumer on one worker, with `HyperExecutor::on_worker` |
+
+## First run
+
+[Run 52177865152](https://github.com/mkusaka/ritsu/actions/runs/52177865152) at 4784c330, before
+any change. Ratios to Tokio, lowest to highest of three hosts. All variants and hosts are
+in [the summary](../perf/receive-52177865152.csv).
+
+| Protocol, connections | ritsu, throughput | CPU per GiB | Rule | ritsu+near, throughput | CPU per GiB | Rule |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| h1, 1 | 0.07 to 0.15 | 6.58 to 19.58 | misses | 0.35 to 0.57 | 2.36 to 2.52 | misses |
+| h1, 4 | 0.19 to 0.42 | 2.41 to 4.93 | misses | 0.39 to 0.54 | 2.09 to 3.41 | misses |
+| h2, 1 | 0.82 to 1.08 | 1.73 to 2.22 | misses | 1.03 to 1.04 | 1.10 to 1.10 | misses |
+| h2, 4 | 0.71 to 1.01 | 1.06 to 1.11 | misses | 1.03 to 1.05 | 0.94 to 1.01 | good enough |
+| h1-tls, 1 | 0.25 to 0.26 | 3.18 to 3.99 | misses | 0.72 to 1.58 | 0.65 to 1.31 | unclear |
+| h1-tls, 4 | 0.37 to 0.55 | 1.62 to 1.91 | misses | 0.63 to 0.81 | 1.22 to 1.71 | misses |
+| h2-tls, 1 | 0.69 to 1.11 | 1.09 to 1.89 | misses | 0.94 to 1.27 | 0.77 to 0.91 | unclear |
+| h2-tls, 4 | 0.81 to 1.05 | 0.91 to 1.01 | unclear | 0.97 to 1.03 | 0.89 to 1.04 | good enough |
+
+The hosts disagree widely about one connection of HTTP/1.1 with TLS, and nobody has
+looked into that.
 
 ## Counts
 
@@ -86,3 +111,14 @@ and is not given back. Heap after 4 MiB on macOS: 47 to 472 KB without TLS and 1
 A small message pays for the clearing. [This program](../perf/receive/src/bin/small.rs)
 measures it without a socket: 101 ns in place of 5 for a read of 64 bytes, and 2.3 µs once
 for the first one after a large burst.
+
+### What is left for HTTP/1.1
+
+A profile of both clients on the Mac, h1-tls on one worker: decryption, the system call and
+copies take most of the time on both. Only Ritsu clears memory, with 9.5% of the samples, and
+copies take 16.7% in place of 12.6%. So clearing 256 KiB at a time costs more than the time
+for 8 KiB suggests.
+
+**Dropped:** letting rustls read from the socket itself saves the copy of the ciphertext. Over
+7 interleaved rounds the CPU time stayed at 0.80 against 0.81 s for HTTP/1.1 and 1.04 against
+1.06 s for HTTP/2, while socket reads rose from 58,600 to 68,000 and from 60,800 to 110,900.
