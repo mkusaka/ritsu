@@ -49,18 +49,7 @@ pub mod waiter {
     waiter_transitions!(documented);
 }
 
-/// Cooperative work accounting. The boolean means that the caller must
-/// arrange a future poll and return Pending without starting the operation.
-pub mod budget {
-    include!("budget.rs");
-    macro_rules! documented {
-        ($f0:item) => {
-            /// Charge one unit. Returns the remaining budget and whether to yield.
-            $f0
-        };
-    }
-    budget_steps!(documented);
-}
+pub mod budget;
 
 /// Worker registration and paired inbox accounting at serialized action boundaries.
 pub mod remote {

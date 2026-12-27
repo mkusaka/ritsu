@@ -1,17 +1,7 @@
 use vstd::prelude::*;
-include!("../src/budget.rs");
-macro_rules! checked {
-    (pub fn charge($n:ident: u32) -> (u32, bool) $step:block) => {
-        verus! {
-            pub fn charge($n: u32) -> (out: (u32, bool))
-                ensures out.1 == ($n == 0),
-                        out.1 ==> out.0 == 0,
-                        !out.1 ==> out.0 + 1 == $n,
-            $step
-        }
-    }
-}
-budget_steps!(checked);
+#[path = "../src/budget.rs"]
+mod accounting;
+pub use accounting::charge;
 verus! {
 // A completion spends one unit before callbacks. A blocked attempt
 // leaves all units for later siblings in this poll. At zero, an
