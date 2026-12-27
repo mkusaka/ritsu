@@ -1589,3 +1589,25 @@ body returns to its slot. Neither the free list nor live counts change.
 The control suppresses publication after an enqueue decision. The
 cancelling branch of `finish_service` yields the uninstalled body for
 destruction. It does not release the index before that destructor.
+
+### Abort and cleanup through the ready deque
+
+`cancel_and_repoll` starts at an authorized poll that will return
+Pending. The remote abort takes the registration on either side of
+Pending and delivers a Wake to the local signal. Both orders restore
+the same body in the registry, retain the lease and enqueue exactly
+one cleanup turn behind the existing FIFO. A control loses the wake
+after Pending.
+
+`cleanup_turn` dequeues the matching slot after service of those older
+entries. It connects the local executor's Begin and Ready around the
+disarmed remote poll with the existing cancellation receipt and physical
+pending return. No second user poll is authorized. The returned credit,
+withdrawn or delivered result and single destruction right all belong
+to the same trace. The disarmed poll returns Ready without entering
+user code. The local lease returns its index and the signal retires
+before the submitted wrapper drops. The old body and its credit stay
+independent of that free index. The typed retirement value still
+stands for the destructor boundary. A control suppresses lease release.
+The replay assumes matching live signal identity, a returning user poll
+and callbacks, no intervening shutdown, and continued owner turns.
